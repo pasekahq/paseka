@@ -1,5 +1,5 @@
 """Test of ``deploy/install.sh`` on a release directory and fake homes (ADR-0042 section 10,
-ADR-0056 section 6, ADR-0103).
+ADR-0056 section 6, ADR-0103) and of its ``--system`` mode in scratch roots (ADR-0111).
 
 ``python3 ci/install_run.py RELEASE_DIR WORKDIR`` runs the install script on RELEASE_DIR (the
 files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``systemctl`` and
@@ -13,14 +13,22 @@ copy. The class slices carry their CPUWeight and CPUQuota, and the IOPS caps of 
 ``DIR/test`` with their modes, a second run rewrites nothing, a corrupted connector file is
 refused by both forms before any copy, and an unknown name is refused. ``--verify`` accepts the
 release, naming every binary, and refuses it, writing nothing, with any one of those binaries
-removed from its files or from SHA256SUMS: the check ``ci/release.sh`` runs on its output. Each
-check's result is one GitHub annotation; any failed check makes the exit status 1.
+removed from its files or from SHA256SUMS: the check ``ci/release.sh`` runs on its output.
+``--system`` for the running account with ``--root`` and synthetic parameters puts the engine's
+system unit, its gateway proxy's units and the drop-ins 10, 20 and 30 filled into the scratch
+root and not 40, skips a drop-in whose parameters are not given with one line naming it, adds 40
+only with ``--owner-full-access``, leaves a foreign file of the drop-in directory as it was,
+replaces and names a changed shipped file, says that a second run changes nothing and changes
+nothing, and refuses an unknown key, a relative path and a run without root or ``--root`` with
+one line before writing. Each check's result is one GitHub annotation; any failed check makes the
+exit status 1.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -55,6 +63,19 @@ NO_HOST_IO = "no [host.io] in"
 CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "ulei-connector-test": 0o755}
 TIMEOUT = 60.0
+SYSTEM_DIR = ROOT / "deploy/systemd/system"
+SYSTEM_UNITS = ("ulei-engine.service", "ulei-qb-proxy.socket", "ulei-qb-proxy.service")
+DROPIN_DIR = "etc/systemd/system/ulei-engine.service.d"
+DROPINS = ("10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf")
+FULL_ACCESS = "40-owner-full-access.conf"
+PARAMS = {
+    "ULEI_HOST_DENY": "-/srv/synthetic/token /srv/synthetic/keys",
+    "ULEI_SECRETARY_CHECKOUT": "/srv/synthetic/agent",
+    "ULEI_SECRETARY_BRAIN": "/srv/synthetic/brain",
+    "ULEI_HEALTH_LOG": "/srv/synthetic/health-log",
+    "ULEI_HEALTH_DATA": "/srv/synthetic/health",
+}
+FOREIGN = {"50-local.conf": "[Service]\nEnvironment=SYNTHETIC=1\n", "20-home-allowlist.conf.bak": "x\n"}
 
 
 class Failure(Exception):
@@ -93,20 +114,84 @@ class Installer:
     def run(
         self, release: Path, home: Path, config: Path | None = None, args: tuple[str, ...] = ()
     ) -> subprocess.CompletedProcess:
+        return self.invoke([*args, str(release)], home, config)
+
+    def system(self, home: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess:
+        """``--system`` for the running account with ``args``."""
+        return self.invoke(["--system", account()["ULEI_USER"], *args], home)
+
+    def invoke(
+        self, args: list[str], home: Path, config: Path | None = None
+    ) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
         env["HOME"] = str(home)
         env["PATH"] = f"{self.bindir}{os.pathsep}{env.get('PATH', '')}"
         if config is not None:
             env["XDG_CONFIG_HOME"] = str(config)
         done = subprocess.run(
-            ["sh", str(SCRIPT), *args, str(release)], env=env, capture_output=True, text=True,
+            ["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True,
             timeout=TIMEOUT, check=False,
         )
-        print(f"$ HOME={home} sh {SCRIPT} {' '.join(args)} {release}: exit {done.returncode}")
+        print(f"$ HOME={home} sh {SCRIPT} {' '.join(args)}: exit {done.returncode}")
         print(done.stdout + done.stderr, flush=True)
         if self.calls.exists():
             raise Failure(f"the script called {self.calls.read_text().strip()!r}")
         return done
+
+
+def account() -> dict[str, str]:
+    """The placeholders ``--system`` fills from the running account's passwd entry."""
+    entry = pwd.getpwuid(os.getuid())
+    return {"ULEI_USER": entry.pw_name, "ULEI_UID": str(entry.pw_uid), "ULEI_HOME": entry.pw_dir}
+
+
+def params_file(path: Path, keys: tuple[str, ...]) -> Path:
+    path.write_text("# synthetic\n" + "".join(f"{k}={PARAMS[k]}\n" for k in keys),
+                    encoding="utf-8")
+    return path
+
+
+def filled(template: Path, keys: tuple[str, ...]) -> bytes:
+    """``template`` with the account's placeholders and the PARAMS of ``keys`` filled."""
+    text = template.read_text(encoding="utf-8")
+    for key, value in {**account(), **{k: PARAMS[k] for k in keys}}.items():
+        text = text.replace(f"<{key}>", value)
+    if "<ULEI_" in text:
+        raise Failure(f"{template} keeps a placeholder with {keys}")
+    return text.encode()
+
+
+def expect_system(
+    root: Path, done: subprocess.CompletedProcess, dropins: tuple[str, ...], keys: tuple[str, ...],
+    foreign: tuple[str, ...] = (),
+) -> str:
+    """Exit 0 and under ``root`` exactly the filled system units, the filled ``dropins`` with mode
+    0644 and the ``foreign`` files of the drop-in directory; returns the drop-ins as measured."""
+    if done.returncode != 0:
+        raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
+    want = {root / "etc/systemd/system" / unit: filled(SYSTEM_DIR / unit, keys)
+            for unit in SYSTEM_UNITS}
+    for name in dropins:
+        want[root / DROPIN_DIR / name] = filled(SYSTEM_DIR / "ulei-engine.service.d" / name, keys)
+    written = {p for p in root.rglob("*") if not p.is_dir()}
+    extra = written - set(want) - {root / DROPIN_DIR / name for name in foreign}
+    missing = set(want) - written
+    if extra or missing:
+        raise Failure(f"wrote {sorted(map(str, extra))}, did not write {sorted(map(str, missing))}")
+    for path, data in want.items():
+        if path.is_symlink() or path.read_bytes() != data:
+            raise Failure(f"{path} is not its template filled for the account and {keys}")
+        if path.stat().st_mode & 0o7777 != 0o644:
+            raise Failure(f"{path} has mode {path.stat().st_mode & 0o7777:o}, not 644")
+    return f"{', '.join(SYSTEM_UNITS)} and the drop-ins {', '.join(dropins) or 'none'} filled, 0644"
+
+
+def skipped(done: subprocess.CompletedProcess, name: str, *named: str) -> str:
+    """The one output line that skips the drop-in ``name``, naming each of ``named``."""
+    lines = [line for line in done.stdout.splitlines() if line.startswith(f"skipped {name}")]
+    if len(lines) != 1 or not all(word in lines[0] for word in named):
+        raise Failure(f"not one line skipping {name} naming {named}: {lines}")
+    return lines[0]
 
 
 def cpus() -> int:
@@ -424,6 +509,101 @@ def run(release: Path, work: Path) -> bool:
         line = refused(done, "connector", "nosuch", fresh, target)
         return f"exit 1 with {line!r}, nothing written"
 
+    sys_home = work / "home-system"
+    sys_home.mkdir()
+    full = work / "root-full"
+    full_args = ("--params", str(params_file(work / "params-all", tuple(PARAMS))),
+                 "--root", str(full), "--owner-full-access")
+
+    def system_default() -> str:
+        root = work / "root-default"
+        args = ("--params", str(params_file(work / "params-default", tuple(PARAMS))),
+                "--root", str(root))
+        done = installer.system(sys_home, args)
+        found = expect_system(root, done, DROPINS, tuple(PARAMS))
+        line = skipped(done, FULL_ACCESS, "--owner-full-access")
+        if "skipped" in done.stdout.replace(line, ""):
+            raise Failure("a drop-in other than 40 is skipped with every parameter given")
+        return f"with every parameter: {found}; {line!r}"
+
+    def system_skips() -> str:
+        partial = work / "root-partial"
+        args = ("--params", str(params_file(work / "params-deny", ("ULEI_HOST_DENY",))),
+                "--root", str(partial))
+        done = installer.system(sys_home, args)
+        found = expect_system(partial, done, DROPINS[:2], ("ULEI_HOST_DENY",))
+        line = skipped(done, DROPINS[2], *list(PARAMS)[1:])
+        bare = work / "root-bare"
+        done = installer.system(sys_home, ("--root", str(bare)))
+        alone = expect_system(bare, done, DROPINS[1:2], ())
+        host = skipped(done, DROPINS[0], "ULEI_HOST_DENY")
+        skipped(done, DROPINS[2], *list(PARAMS)[1:])
+        return (f"only ULEI_HOST_DENY: {found}, {line!r}; no --params: {alone}, {host!r} and "
+                f"the line skipping {DROPINS[2]}")
+
+    def system_full() -> str:
+        dropdir = full / DROPIN_DIR
+        dropdir.mkdir(parents=True)
+        for name, text in FOREIGN.items():
+            (dropdir / name).write_text(text, encoding="utf-8")
+        before = snapshot(dropdir)
+        done = installer.system(sys_home, full_args)
+        found = expect_system(full, done, (*DROPINS, FULL_ACCESS), tuple(PARAMS), tuple(FOREIGN))
+        after = snapshot(dropdir)
+        kept = {name: after.get(name) for name in FOREIGN}
+        if kept != {name: before[name] for name in FOREIGN}:
+            raise Failure(f"the foreign files changed: {before} -> {after}")
+        return (f"with --owner-full-access: {found}; the foreign {', '.join(FOREIGN)} keep their "
+                "bytes, inode and mtime")
+
+    def system_again() -> str:
+        said = []
+
+        def again() -> subprocess.CompletedProcess:
+            done = installer.system(sys_home, full_args)
+            said.append(done.stdout)
+            return done
+
+        result = unchanged(full, again)
+        if "nothing changed in" not in said[0]:
+            raise Failure("the second run does not say that nothing changed")
+        without = installer.system(sys_home, full_args[:-1])
+        if without.returncode != 0 or f"kept {full / DROPIN_DIR / FULL_ACCESS}" not in without.stdout:
+            raise Failure(f"a run without --owner-full-access does not keep {FULL_ACCESS}")
+        return f"{result}, and says nothing changed; without --owner-full-access 40 is kept"
+
+    def system_replaced() -> str:
+        target = full / DROPIN_DIR / DROPINS[1]
+        target.write_bytes(target.read_bytes() + b"# a local edit\n")
+        before = snapshot(full)
+        done = installer.system(sys_home, full_args)
+        expect_system(full, done, (*DROPINS, FULL_ACCESS), tuple(PARAMS), tuple(FOREIGN))
+        if f"replaced {target}" not in done.stdout:
+            raise Failure(f"the output does not name {target} as replaced")
+        after = snapshot(full)
+        changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        if changed != [str(target.relative_to(full))]:
+            raise Failure(f"the run changed {changed}, not only {target}")
+        return f"a changed {DROPINS[1]} is replaced by its filled template and named; nothing else"
+
+    def system_refused() -> str:
+        if os.getuid() == 0:
+            raise Failure("runs as root, where a run without --root writes /etc")
+        found = []
+        bad = {"unknown": "ULEI_NO_SUCH=/srv/synthetic\n",
+               "relative": "ULEI_HEALTH_LOG=srv/synthetic\n"}
+        for case, text in bad.items():
+            root = work / f"root-{case}"
+            root.mkdir()
+            (work / f"params-{case}").write_text(text, encoding="utf-8")
+            done = installer.system(sys_home, ("--params", str(work / f"params-{case}"),
+                                               "--root", str(root)))
+            word = text.split("=")[0]
+            found.append(refused(done, "params", word, root))
+        done = installer.system(sys_home, ())
+        found.append(refused(done, "system", "root", sys_home))
+        return "; ".join(f"exit 1 with {line!r}" for line in found) + ", nothing written"
+
     results = [
         check("install", install),
         check("install class slices from [host.io]", host_io),
@@ -436,6 +616,12 @@ def run(release: Path, work: Path) -> bool:
         check("install corrupted connector file", connector_corrupt),
         check("install unknown connector", unknown),
         check("install --verify, the installer's binaries in the release", verify_set),
+        check("install --system default drop-ins", system_default),
+        check("install --system skips a drop-in without its parameters", system_skips),
+        check("install --system --owner-full-access beside foreign drop-ins", system_full),
+        check("install --system idempotent", system_again),
+        check("install --system replaces a changed drop-in", system_replaced),
+        check("install --system refusals", system_refused),
     ]
     return all(results)
 

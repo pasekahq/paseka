@@ -34,6 +34,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<LIVE_BOT_API_FILE_BASE>` | Case (gate): the gate's file base, the part of a file URL before `<credential>/<file path>`; it ends with `/file/bot`. |
 | `<LIVE_BOT_CREDENTIAL_FILE>` | Case (gate): the credential the gate gives the old runtime, in a file of mode 0600 owned by `<ULEI_USER>`. It has the shape of a bot token (`digits:chars`) but is not the token. |
 | `<GUEST_GATE_TOKEN_FILE>` | A copy of the bearer token the guest gate's `/internal/telegram` checks (the token the old runtime's `guest-gate-ingress` plugin reads), mode 0600, owned by `<ULEI_USER>`, outside the brain directories and outside `<HERMES_HOME>`. Only when a guest gate runs on the host. |
+| `<SECRETARY_CHECKOUT>`, `<SECRETARY_BRAIN>`, `<HEALTH_LOG_DIR>`, `<HEALTH_DATA_DIR>` | Case (b), drop-in 30 of 6.3: the secretary's checkout (with `secrets/` and `brain/` in it), its brain repository, the health log directory and the health data directory. |
 | `<STT_ENV_FILE>` | Env-file with the speech to text key of voice notes (ADR-0035 section 3); mode 0600. |
 | `<PILOT_ROOT>` | `<STATE_HOME>/ulei/inbox`, the pilot's inbox root. |
 | `<COPY_DIR>` | A fresh directory of `<ULEI_USER>`, outside `<LIVE_ROOT>`, for the shadow's copy. |
@@ -1149,26 +1150,52 @@ other tokens). Then check as in 6.4.
 
 ### 6.3 Case (b): the engine as a system unit
 
-As root, from `<ULEI_CHECKOUT>`, with `<ULEI_HOME>` the home of `<ULEI_USER>`:
+The engine runs from `deploy/systemd/system/ulei-engine.service` with the gateway proxy
+`ulei-qb-proxy.socket` and `ulei-qb-proxy.service` and the drop-ins of
+`deploy/systemd/system/ulei-engine.service.d/` (ADR-0069, ADR-0111). `deploy/install.sh --system`
+fills their placeholders for the account and for the host parameters of a file outside the
+checkout, and puts them into `/etc/systemd/system` and `/etc/systemd/system/ulei-engine.service.d/`.
+
+systemd reads the unit and then its drop-ins in name order, 10 < 20 < 30 < 40. A list option
+(`TemporaryFileSystem=`, `InaccessiblePaths=`, `BindPaths=`, `BindReadOnlyPaths=`) of a later file
+adds to the earlier ones; an empty assignment resets the list it names, and only 40 has one.
+
+| Drop-in | Parameters | Installed | What it does |
+|---|---|---|---|
+| `10-host.conf` | `ULEI_HOST_DENY` | when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
+| `20-home-allowlist.conf` | the account's home | always | `TemporaryFileSystem=<ULEI_HOME>:ro` hides the home; binds back the engine binary and `ulei.toml` (read), `<ULEI_HOME>/.local/state/ulei/engine` (written) and the channel's attachments (read, if present). |
+| `30-secretary-health.conf` | `ULEI_SECRETARY_CHECKOUT`, `ULEI_SECRETARY_BRAIN`, `ULEI_HEALTH_LOG`, `ULEI_HEALTH_DATA` | when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
+| `40-owner-full-access.conf` | none | only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of the unit and of 10 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
+
+Parameters are `KEY=VALUE` lines; `#` starts a comment line. `ULEI_HOST_DENY` takes absolute
+paths separated by spaces, each with a leading `-` to skip a path the host lacks; the others take
+one absolute path each. A path takes only `A-Z a-z 0-9 . _ / @ + -`. A drop-in whose parameters
+the file does not give is skipped with one line naming it. Since 20 hides the home, every path
+`ulei.toml` names in the home beside those 20 binds back (for example `engine.soul_file` and
+`engine.skills_dir`) needs 30 or a drop-in of the host's own, such as `50-local.conf`; the
+installer never removes or rewrites a file it does not ship.
+
+As root, from `<ULEI_CHECKOUT>`, with the paths of the host:
 
 ```sh
-for f in ulei-engine.service ulei-qb-proxy.socket ulei-qb-proxy.service; do
-  sed -e 's/<ULEI_USER>/<the account>/g; s/<ULEI_UID>/<its uid>/g; s#<ULEI_HOME>#<its home>#g' \
-    "deploy/systemd/system/$f" > "/etc/systemd/system/$f"
-done
-grep -n '<' /etc/systemd/system/ulei-engine.service /etc/systemd/system/ulei-qb-proxy.*   # prints nothing
-mkdir -p /etc/systemd/system/ulei-engine.service.d
-printf '[Service]\nInaccessiblePaths=-%s\n' '<LIVE_BOT_TOKEN_FILE>' \
-  > /etc/systemd/system/ulei-engine.service.d/10-host.conf
+install -d -m 0755 /etc/ulei
+cat > /etc/ulei/engine-dropins.conf <<'EOF'
+ULEI_HOST_DENY=-<LIVE_BOT_TOKEN_FILE>
+ULEI_SECRETARY_CHECKOUT=<SECRETARY_CHECKOUT>
+ULEI_SECRETARY_BRAIN=<SECRETARY_BRAIN>
+ULEI_HEALTH_LOG=<HEALTH_LOG_DIR>
+ULEI_HEALTH_DATA=<HEALTH_DATA_DIR>
+EOF
+deploy/install.sh --system <ULEI_USER> --params /etc/ulei/engine-dropins.conf
 systemd-analyze verify /etc/systemd/system/ulei-engine.service /etc/systemd/system/ulei-qb-proxy.service
 ```
 
-The engine reaches the qb gateway through `ulei-qb-proxy.socket`, which its unit requires and
-starts (ADR-0069 section 4): `qb.socket` stays the gateway's path
-`/run/user/<ULEI_UID>/qb-gateway/gateway.sock`, and the proxy connects to that path, so a gateway
-restart that deletes and makes its directory again needs no engine restart. Add every other secret
-path of the host to `10-host.conf`. Then, as `<ULEI_USER>`, skip the user unit of the same name
-and hand the socket over:
+Add every other secret path of the host to `ULEI_HOST_DENY`. Expected: one `installed` line per
+file and one `skipped` line per drop-in left out. The engine reaches the qb gateway through
+`ulei-qb-proxy.socket`, which its unit requires and starts (ADR-0069 section 4): `qb.socket` stays
+the gateway's path `/run/user/<ULEI_UID>/qb-gateway/gateway.sock`, and the proxy connects to that
+path, so a gateway restart that deletes and makes its directory again needs no engine restart.
+Then, as `<ULEI_USER>`, skip the user unit of the same name and hand the socket over:
 
 ```sh
 d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-engine.service.d
@@ -1194,11 +1221,17 @@ log is then `journalctl -u ulei-engine` (as root or a member of `adm`), not `--u
 status` reads the same socket. `deploy/install.sh` keeps upgrading the binary; restart the engine
 as root after an upgrade.
 
-The three installed files are filled copies. After a change of any of them in `<ULEI_CHECKOUT>`,
-run the `sed` loop above again as root, then `systemctl daemon-reload && systemctl stop
-ulei-qb-proxy.service && systemctl restart ulei-qb-proxy.socket ulei-engine.service`.
+After a change of the units or drop-ins in `<ULEI_CHECKOUT>` or of the parameter file, run the
+same `deploy/install.sh --system` again as root. It names each file it replaces, and with nothing
+to change it prints `nothing changed in /etc/systemd/system`. After a replacement: `systemctl
+daemon-reload && systemctl stop ulei-qb-proxy.service && systemctl restart ulei-qb-proxy.socket
+ulei-engine.service`. A run without `--owner-full-access` keeps an installed 40 and says so.
 
-Roll back: as root `systemctl disable --now ulei-engine.service ulei-qb-proxy.socket
+Roll back one drop-in: as root `rm /etc/systemd/system/ulei-engine.service.d/<NN-name>.conf`,
+`systemctl daemon-reload && systemctl restart ulei-engine.service`. The next run of the installer
+puts 20 back, and 10 or 30 while the parameter file still gives their keys; remove the keys first.
+
+Roll back the system unit: as root `systemctl disable --now ulei-engine.service ulei-qb-proxy.socket
 ulei-qb-proxy.service`, remove the three units and the engine's `.d` directory, `systemctl
 daemon-reload`; as `<ULEI_USER>` remove `90-system-unit.conf` and the
 six `90-system-engine.conf`, `systemctl --user daemon-reload && systemctl --user start

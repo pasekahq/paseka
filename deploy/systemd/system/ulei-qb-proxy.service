@@ -3,7 +3,7 @@
 # socket were deleted and made again is reached at its next connection. The path is the engine's
 # qb.socket.
 #
-# Fill <ULEI_USER> and <ULEI_UID> (sed, docs/runbooks/mvp-pilot-cutover.md part 6) and install as
+# deploy/install.sh --system fills its placeholders and installs it as
 # /etc/systemd/system/ulei-qb-proxy.service (root, 0644); ulei-qb-proxy.socket starts it.
 [Unit]
 Description=qb gateway proxy of the ulei engine (system unit of <ULEI_USER>)

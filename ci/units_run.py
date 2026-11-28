@@ -48,10 +48,15 @@ placeholders filled for the runner's account (ADR-0069 section 4) and starts the
 with the fake qb at the gateway's path, twice: first the units of the base revision ``BASE_SHA``
 (the engine's and, where the base has them, the gateway proxy's; the commit fetched when the
 checkout lacks it), whose turn after the re-created gateway directory is recorded whatever its
-outcome; then this checkout's engine unit and gateway proxy, which must pass the same turns as
-the user unit. A base that cannot be set up fails the mode; the units are removed after each run.
+outcome; then this checkout's engine unit and gateway proxy, installed by ``deploy/install.sh
+--system`` without its drop-ins, which must pass the same turns as the user unit. A base that
+cannot be set up fails the mode; the units are removed after each run. Before that it installs
+this checkout's units with every drop-in through ``deploy/install.sh --system`` with synthetic
+parameters and ``--owner-full-access``: ``systemd-analyze verify`` must accept the engine's unit
+and the proxy's with them, and the manager must load the four in order, 40 resetting the home's
+tmpfs and the deny lists of the others, and without 40 those of 10, 20 and 30 in force (ADR-0111).
 
-The passed checks are folded into four notices (one in MODE ``system``), one line per check with
+The passed checks are folded into four notices (two in MODE ``system``), one line per check with
 its measured value; a failed check is an error annotation of its own. Every check whose units
 started runs, and any failed check makes the exit status 1.
 """
@@ -120,11 +125,14 @@ WRITES = {
 # The bearer token of `ulei-hive-mcp` in the synthetic config.
 HIVE_TOKEN = "synthetic-units-hive-token-0123456789abcdef"
 MODES = ("default", "sandbox", "system")
-# The engine's system unit and the gateway proxy it requires (ADR-0069 section 2), with the
-# placeholders the runbook fills.
-SYSTEM_DIR = ROOT / "deploy/systemd/system"
+# The engine's system unit and the gateway proxy it requires (ADR-0069 section 2).
 SYSTEM_UNITS = ("ulei-engine.service", "ulei-qb-proxy.socket", "ulei-qb-proxy.service")
 SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
+DROPIN_DIR = SYSTEM_UNIT_DIR / "ulei-engine.service.d"
+DROPINS = (
+    "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf",
+    "40-owner-full-access.conf",
+)
 # The session of the turns around the gateway's re-created directory, apart from the owner's.
 GATEWAY_SESSION = "units-gateway"
 QB_TEXT = "Synthetic answer of the fake qb."
@@ -732,14 +740,20 @@ def base_units() -> tuple[str, dict[str, str]]:
     return base, units
 
 
-def install_system(home: Path, units: dict[str, str]) -> None:
-    """Installs ``units``, unit texts by name, filled for the runner's account as part 6.3 of the
-    cutover runbook does, with the account's own group made when it has none."""
+def own_group() -> str:
+    """The runner's account, with its own group, the units' ``Group=``, made when it has none."""
     account = pwd.getpwuid(os.getuid()).pw_name
     try:
         grp.getgrnam(account)
     except KeyError:
         root(["groupadd", account])
+    return account
+
+
+def install_system(home: Path, units: dict[str, str]) -> None:
+    """Installs ``units``, unit texts by name, filled for the runner's account by plain
+    replacement of their placeholders."""
+    account = own_group()
     fills = {"<ULEI_USER>": account, "<ULEI_UID>": str(os.getuid()), "<ULEI_HOME>": str(home)}
     for name, text in units.items():
         for placeholder, value in fills.items():
@@ -750,8 +764,82 @@ def install_system(home: Path, units: dict[str, str]) -> None:
     root(["systemctl", "daemon-reload"])
 
 
+def install_script(*args: str) -> str:
+    """Runs ``deploy/install.sh --system`` as root for the runner's account; returns its output."""
+    command = ["sh", str(ROOT / "deploy/install.sh"), "--system", own_group(), *args]
+    done = subprocess.run(
+        ["sudo", "-n", *command], capture_output=True, text=True, check=False, timeout=60,
+    )
+    if done.returncode != 0:
+        raise Failure(f"sudo {' '.join(command)}: exit {done.returncode} {done.stderr.strip()}")
+    root(["systemctl", "daemon-reload"])
+    return done.stdout
+
+
+def lists() -> dict[str, str]:
+    return show(
+        "ulei-engine.service", "DropInPaths", "TemporaryFileSystem", "InaccessiblePaths",
+        "BindPaths", system=True,
+    )
+
+
+def dropins_loaded(home: Path, work: Path) -> str:
+    """Every drop-in through ``deploy/install.sh --system`` with synthetic parameters:
+    ``systemd-analyze verify`` accepts the units with them, and the manager applies them in order,
+    with 40 and then without it."""
+    synthetic = work / "dropins"
+    paths = {
+        "ULEI_SECRETARY_CHECKOUT": synthetic / "agent",
+        "ULEI_SECRETARY_BRAIN": synthetic / "brain",
+        "ULEI_HEALTH_LOG": synthetic / "health-log",
+        "ULEI_HEALTH_DATA": synthetic / "health",
+    }
+    for path in (*paths.values(), paths["ULEI_SECRETARY_CHECKOUT"] / "brain"):
+        path.mkdir(parents=True, exist_ok=True)
+    deny = synthetic / "token"
+    params = work / "dropins.params"
+    params.write_text(
+        f"ULEI_HOST_DENY=-{deny}\n" + "".join(f"{k}={v}\n" for k, v in paths.items()),
+        encoding="utf-8",
+    )
+    install_script("--params", str(params), "--owner-full-access")
+    verified = subprocess.run(
+        ["sudo", "-n", "systemd-analyze", "verify", str(SYSTEM_UNIT_DIR / "ulei-engine.service"),
+         str(SYSTEM_UNIT_DIR / "ulei-qb-proxy.service")],
+        capture_output=True, text=True, check=False, timeout=60,
+    )
+    named = [line for line in (verified.stdout + verified.stderr).splitlines() if "ulei-" in line]
+    if verified.returncode != 0 or named:
+        raise Failure(f"systemd-analyze verify: exit {verified.returncode}: {named}")
+    full = lists()
+    loaded = [Path(p).name for p in full["DropInPaths"].split() if Path(p).parent == DROPIN_DIR]
+    if loaded != list(DROPINS):
+        raise Failure(f"DropInPaths names {loaded}, not {list(DROPINS)}")
+    uid = os.getuid()
+    if f"{home}:ro" in full["TemporaryFileSystem"] or \
+            f"/run/user/{uid}:ro" not in full["TemporaryFileSystem"]:
+        raise Failure(f"with 40, TemporaryFileSystem={full['TemporaryFileSystem']}")
+    if str(deny) in full["InaccessiblePaths"] or "/run/docker.sock" not in full["InaccessiblePaths"]:
+        raise Failure(f"with 40, InaccessiblePaths={full['InaccessiblePaths']}")
+    if str(paths["ULEI_SECRETARY_BRAIN"]) not in full["BindPaths"]:
+        raise Failure(f"with 40, BindPaths={full['BindPaths']} lost drop-in 30's")
+    root(["rm", "-f", str(DROPIN_DIR / DROPINS[-1])])
+    root(["systemctl", "daemon-reload"])
+    tight = lists()
+    if f"{home}:ro" not in tight["TemporaryFileSystem"]:
+        raise Failure(f"without 40, TemporaryFileSystem={tight['TemporaryFileSystem']}")
+    for path in (deny, home / ".ssh", paths["ULEI_SECRETARY_CHECKOUT"] / "secrets"):
+        if str(path) not in tight["InaccessiblePaths"]:
+            raise Failure(f"without 40, InaccessiblePaths={tight['InaccessiblePaths']} lacks {path}")
+    return (f"verify accepts {', '.join(DROPINS)}; with 40 TemporaryFileSystem="
+            f"{full['TemporaryFileSystem']} and InaccessiblePaths={full['InaccessiblePaths']}; "
+            f"without it TemporaryFileSystem={tight['TemporaryFileSystem']} and the deny lists of "
+            "10, 30 and the unit")
+
+
 def remove_system() -> None:
     system_ctl("stop", *SYSTEM_UNITS)
+    root(["rm", "-rf", str(DROPIN_DIR)])
     root(["rm", "-f", *(str(SYSTEM_UNIT_DIR / name) for name in SYSTEM_UNITS)])
     system_ctl("daemon-reload")
     system_ctl("reset-failed")
@@ -797,15 +885,17 @@ def system_engine(check: Callable[[], str], values: dict[str, str | int | bool])
 
 def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Path) -> str:
     """The gateway turns under the base revision's system units, whose second turn may fail, then
-    under this checkout's, whose second turn must complete."""
+    under this checkout's from ``deploy/install.sh --system`` without drop-ins, whose second turn
+    must complete. Drop-in 20 hides the home, where the synthetic config keeps the soul file."""
     base, units = base_units()
     install_system(home, units)
     try:
         lost = system_engine(lambda: gateway_lost(qb, values), values)
     finally:
         remove_system()
-    install_system(home, {name: (SYSTEM_DIR / name).read_text(encoding="utf-8")
-                          for name in SYSTEM_UNITS})
+    install_script()
+    root(["rm", "-rf", str(DROPIN_DIR)])
+    root(["systemctl", "daemon-reload"])
     kept = system_engine(
         lambda: gateway_recreated(qb, values, "ulei-engine.service", system=True), values
     )
@@ -1282,10 +1372,13 @@ def system_checks(notices: Notices, work: Path, bindir: Path) -> bool:
     fake_qb = FakeQb(dirs["qb"])
     fake_qb.start()
     title = "system ulei-engine.service: qb gateway re-created"
+    loaded = "system ulei-engine.service: drop-ins"
     try:
         values = settings(dirs, free_port(), dirs["qb"], Bed(bindir, work), bindir)
         write_config(dirs, values)
-        return notices.check(
+        passed = notices.check(loaded, loaded, lambda: dropins_loaded(dirs["home"], work))
+        remove_system()
+        return passed & notices.check(
             title, title, lambda: base_and_candidate(fake_qb, values, dirs["home"]),
         )
     finally:

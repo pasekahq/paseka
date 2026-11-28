@@ -1,10 +1,11 @@
 #!/bin/sh
 # Installs a ulei release for the current account, without root (ADR-0042 section 10, ADR-0056
 # section 6, ADR-0070, ADR-0071 section 8, ADR-0075, ADR-0078,
-# ADR-0097, ADR-0101, ADR-0103).
+# ADR-0097, ADR-0101, ADR-0103), or as root the engine's system unit (ADR-0069, ADR-0111).
 #   deploy/install.sh RELEASE_DIR
 #   deploy/install.sh --connector NAME --dir DIR RELEASE_DIR
 #   deploy/install.sh --verify RELEASE_DIR
+#   deploy/install.sh --system ACCOUNT [--params FILE] [--owner-full-access] [--root DIR]
 # Before copying anything, all three check every file RELEASE_DIR/SHA256SUMS lists against it, and
 # that it lists every ulei binary and otherwise only the root helper ulei-priv and connector files
 # connectors/<name>/<file>; the third stops there and writes nothing. The first puts the binaries into $HOME/.local/bin (mode 0755) and the
@@ -14,9 +15,15 @@
 # the CPUs (nproc), and the IOPS caps shares of the [host.io] table of ulei.toml, without which
 # they get none; it says so, and whether the user manager has the io controller. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
-# A file already in place with the same bytes is left as it is. It never writes ulei.toml or a
-# secret and never calls systemctl: it prints the next steps for the operator. A failure exits 1
-# (2 for usage) with one line naming the step.
+# The fourth, as root, fills the placeholders of systemd/system/ulei-engine.service, its gateway
+# proxy's two units and the drop-ins of systemd/system/ulei-engine.service.d for ACCOUNT and the
+# KEY=VALUE lines of FILE, and puts them into /etc/systemd/system (under DIR with --root, which
+# needs no root); a drop-in with a placeholder neither fills is skipped with one line, and
+# 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
+# foreign file of the drop-in directory stays.
+# A file already in place with the same bytes is left as it is, and one with other bytes is
+# replaced and named. It never writes ulei.toml or a secret and never calls systemctl: it prints
+# the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
 
 fail() {
@@ -26,12 +33,13 @@ fail() {
 
 usage() {
   echo "usage: deploy/install.sh [--connector NAME --dir DIR | --verify] RELEASE_DIR" >&2
+  echo "       deploy/install.sh --system ACCOUNT [--params FILE] [--owner-full-access] [--root DIR]" >&2
   exit 2
 }
 
 # Puts $1 at $2 with mode $3 through a rename in the target directory, so a running binary is
-# replaced rather than rewritten; a regular file with the same bytes is left in place. On a failure
-# it returns 1 with the tool's message in $reason.
+# replaced rather than rewritten; a regular file with the same bytes is left in place. A write
+# sets $changed to 1. On a failure it returns 1 with the tool's message in $reason.
 place() {
   if [ -d "$2" ]; then
     reason="$2 is a directory"
@@ -42,12 +50,15 @@ place() {
     echo "unchanged $2"
     return 0
   fi
+  written=installed
+  if [ -e "$2" ] || [ -L "$2" ]; then written=replaced; fi
   tmp="$2.install.$$"
   if ! reason=$( { cp "$1" "$tmp" && chmod "$3" "$tmp" && mv -f "$tmp" "$2"; } 2>&1 ); then
     rm -f "$tmp"
     return 1
   fi
-  echo "installed $2"
+  changed=1
+  echo "$written $2"
 }
 
 # Splits the SHA256SUMS line $1 into $want and $file.
@@ -136,6 +147,153 @@ is_name() {
   [ "${#1}" -ge 1 ] && [ "${#1}" -le 64 ]
 }
 
+# Whether $1 is an absolute path of only characters a unit file takes unquoted and as no
+# specifier, without a .. component.
+is_path() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[!A-Za-z0-9._/@+-]* | */../* | */..) return 1 ;;
+  esac
+}
+
+# Appends the KEY=VALUE lines of the parameter file $1 to the sed script $script and their keys
+# to $given.
+read_params() {
+  { [ -f "$1" ] && [ -r "$1" ]; } || fail params "cannot read $1"
+  keys="ULEI_HOST_DENY, ULEI_SECRETARY_CHECKOUT, ULEI_SECRETARY_BRAIN, ULEI_HEALTH_LOG and ULEI_HEALTH_DATA"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "" | "#"*) continue ;;
+    esac
+    key=${line%%=*}
+    value=${line#*=}
+    [ "$key" != "$line" ] || fail params "$1: not KEY=VALUE: $line"
+    case "$given" in
+      *" $key "*) fail params "$1: $key is given twice" ;;
+    esac
+    case "$key" in
+      ULEI_HOST_DENY)
+        case "$value" in
+          "" | *[!A-Za-z0-9._/@+\ -]*)
+            fail params "$1: $key must be absolute paths separated by spaces, got $value" ;;
+        esac
+        list=""
+        for item in $value; do
+          is_path "${item#-}" || fail params "$1: $key must be absolute paths separated by spaces, got $item"
+          list="$list${list:+ }$item"
+        done
+        [ -n "$list" ] || fail params "$1: $key names no path"
+        value=$list ;;
+      ULEI_SECRETARY_CHECKOUT | ULEI_SECRETARY_BRAIN | ULEI_HEALTH_LOG | ULEI_HEALTH_DATA)
+        is_path "$value" || fail params "$1: $key must be one absolute path of [A-Za-z0-9._/@+-], got $value" ;;
+      *) fail params "$1: no key $key; the keys are $keys" ;;
+    esac
+    given="$given$key "
+    echo "s|<$key>|$value|g" >> "$script"
+  done < "$1"
+}
+
+# Fills the template $1 into $2 by $script; returns 1 with the placeholders of $1 that $given
+# lacks in $missing.
+render() {
+  missing=""
+  for found in $(grep -o '<ULEI_[A-Z_]*>' "$1" | sort -u); do
+    found=${found#<}
+    found=${found%>}
+    case "$given" in
+      *" $found "*) ;;
+      *) missing="$missing${missing:+ }$found" ;;
+    esac
+  done
+  [ -z "$missing" ] || return 1
+  sed -f "$script" "$1" > "$2" || fail system "cannot fill $1"
+  if grep -q '<ULEI_' "$2"; then fail system "$1 keeps a placeholder after filling"; fi
+}
+
+# The engine's system unit, its gateway proxy's units and the drop-ins, filled for $account.
+system_install() {
+  case "$account" in
+    "" | -* | *[!A-Za-z0-9._-]*) fail system "$account is not an account name" ;;
+  esac
+  if [ -z "$root" ] && [ "$(id -u)" -ne 0 ]; then
+    fail system "run as root, or stage the files under a directory with --root DIR"
+  fi
+  entry=$(getent passwd "$account") || fail system "no account $account"
+  uid=$(printf '%s\n' "$entry" | cut -d: -f3)
+  home=$(printf '%s\n' "$entry" | cut -d: -f6)
+  [ "$uid" != 0 ] || fail system "$account is root; name the account that owns the deployment"
+  is_path "$home" || fail system "the home $home of $account is not an absolute path of [A-Za-z0-9._/@+-]"
+  work=$(mktemp -d) || fail system "mktemp failed"
+  trap 'rm -rf "$work"' EXIT
+  script=$work/fill.sed
+  printf 's|<ULEI_USER>|%s|g\ns|<ULEI_UID>|%s|g\ns|<ULEI_HOME>|%s|g\n' "$account" "$uid" "$home" \
+    > "$script"
+  given=" ULEI_USER ULEI_UID ULEI_HOME "
+  if [ -n "$params" ]; then read_params "$params"; fi
+
+  source=$here/systemd/system
+  unitdir=$root/etc/systemd/system
+  dropdir=$unitdir/ulei-engine.service.d
+  optional=40-owner-full-access.conf
+  changed=0
+  reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"
+  for unit in ulei-engine.service ulei-qb-proxy.socket ulei-qb-proxy.service; do
+    render "$source/$unit" "$work/$unit" || fail system "$unit has placeholders no input fills: $missing"
+    place "$work/$unit" "$unitdir/$unit" 0644 || fail system "$reason"
+  done
+  for template in "$source"/ulei-engine.service.d/*.conf; do
+    name=${template##*/}
+    if [ "$name" = "$optional" ] && [ "$full" -eq 0 ]; then
+      if [ -e "$dropdir/$name" ]; then
+        echo "kept $dropdir/$name: without --owner-full-access, as this script removes nothing (docs/runbooks/mvp-pilot-cutover.md part 6.3)"
+      else
+        echo "skipped $name: only with --owner-full-access"
+      fi
+      continue
+    fi
+    if ! render "$template" "$work/$name"; then
+      echo "skipped $name: no $missing in the parameters"
+      continue
+    fi
+    place "$work/$name" "$dropdir/$name" 0644 || fail system "$reason"
+  done
+  if [ "$changed" -eq 0 ]; then
+    echo "nothing changed in $unitdir: every file is in place with the same bytes"
+    return 0
+  fi
+  cat <<EOF
+next, as root:
+  systemctl daemon-reload
+  systemctl enable --now ulei-engine.service  # the first time
+  systemctl stop ulei-qb-proxy.service && systemctl restart ulei-qb-proxy.socket ulei-engine.service  # on a change
+and as $account the user units' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3
+EOF
+}
+
+here=$(dirname "$0")
+if [ "${1:-}" = --system ]; then
+  [ "$#" -ge 2 ] || usage
+  account=$2 params="" full=0 root=""
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --params) [ "$#" -ge 2 ] || usage; params=$2; shift 2 ;;
+      --owner-full-access) full=1; shift ;;
+      --root) [ "$#" -ge 2 ] || usage; root=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  case "$root" in
+    "" | /*) ;;
+    *) root=$(pwd)/$root ;;
+  esac
+  system_install
+  exit 0
+fi
+
 connector="" dir="" connector_mode=0 dir_given=0 verify_mode=0
 while [ "$#" -gt 1 ]; do
   case "$1" in
@@ -151,7 +309,6 @@ case "$1" in
   -*) usage ;;
 esac
 release=$1
-here=$(dirname "$0")
 set -- ulei ulei-inbox ulei-engine ulei-web ulei-tg ulei-connectors ulei-memory ulei-hive-mcp \
   ulei-garden ulei-garden-embed
 units="ulei-engine.service ulei-inbox.service ulei-tg.service ulei-connectors.service ulei-memory.service
