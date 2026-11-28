@@ -87,7 +87,7 @@ outside() {
     echo "no install record $record: binaries replaced outside install.sh cannot be named"
     return 0
   fi
-  [ -f "$record" ] && [ -r "$record" ] || fail record "cannot read $record"
+  { [ -f "$record" ] && [ -r "$record" ]; } || fail record "cannot read $record"
   identity_was="" installed_was=""
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
@@ -493,10 +493,16 @@ if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
     "" | *[!A-Za-z0-9._+-]*) fail record "$bindir/ulei-engine --version answers ulei-engine $identity" ;;
   esac
   made="$record.install.$$"
+  lines=""
+  for bin in "$@"; do
+    lines="${lines}sha256 $(sum_of "$bin" "$release_sums") $bin
+"
+  done
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || fail record "date failed"
   if ! reason=$( {
-    printf 'identity %s\ninstalled %s\n' "$identity" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" &&
-      for bin in "$@"; do printf 'sha256 %s %s\n' "$(sum_of "$bin" "$release_sums")" "$bin"; done
-  } 2>&1 > "$made" && mv -f "$made" "$record" 2>&1 ); then
+    printf 'identity %s\ninstalled %s\n%s' "$identity" "$now" "$lines" > "$made" &&
+      mv -f "$made" "$record"
+  } 2>&1 ); then
     rm -f "$made"
     fail record "$reason"
   fi
