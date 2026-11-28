@@ -47,12 +47,8 @@ if [ "$#" -eq 2 ]; then rebuild=$(absolute "$2"); fi
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
 
-annotate() {
-  local level=$1 title=$2 message=$3
-  message=${message//'%'/'%25'}
-  message=${message//$'\n'/'%0A'}
-  echo "::$level title=$title::$message"
-}
+# shellcheck source=ci/annotations.sh
+. "$root/ci/annotations.sh"
 
 # The build identity of ADR-0109; the reason and a non-zero exit when the checkout cannot give it.
 identity() {
