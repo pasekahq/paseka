@@ -122,7 +122,7 @@ outside() {
     echo "no binary in $bindir was replaced outside install.sh since it installed $identity_was at $installed_was"
     return 0
   fi
-  echo "replaced outside install.sh since it installed $identity_was at $installed_was ($record):"
+  echo "binaries replaced outside install.sh since it installed $identity_was at $installed_was ($record):"
   printf '%s' "$found"
 }
 
