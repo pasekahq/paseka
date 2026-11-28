@@ -45,7 +45,8 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<EVENT_ID_IDLE>`, `<EVENT_ID_BUSY>` | Two event ids not used before on this inbox, matching `^[a-zA-Z0-9:_-]{1,96}$`. |
 | `<MCP_URL>`, `<MCP_TOOL>` | A loopback `http://` URL of a Streamable HTTP MCP server run for the smoke, and a tool of it that has no side effects. |
 
-Shell helpers, as `<ULEI_USER>`, used from step 7 on:
+Shell helpers, as `<ULEI_USER>`, used from step 7 on: (the journal runs WAL, ADR-0108, so a `sqlite3 -readonly` read
+never blocks the engine's writes):
 
 ```sh
 J=<STATE_HOME>/ulei/engine/journal.sqlite3

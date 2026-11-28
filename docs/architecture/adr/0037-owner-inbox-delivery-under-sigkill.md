@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-19
 Amended by: ADR-0099 (the owner's `reconcile` closes an `uncertain` row as `done`).
+Amended by: ADR-0108 (the journal runs WAL with `synchronous=FULL`; a SIGKILL still leaves a turn appended whole or not at all).
 Affects: crates/core, crates/engine, contract:C6, contract:C8
 
 ## Context

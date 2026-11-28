@@ -15,7 +15,7 @@ use super::{
 use crate::compress::to_u64;
 use crate::journal::marks::{Target, provenance};
 use crate::journal::search::{Hit, Search, Sort};
-use crate::journal::{Journal, Turn, unix_now};
+use crate::journal::{self, Journal, Turn, Writer, unix_now};
 use crate::policy::Origin;
 use crate::zone::rfc3339;
 use crate::{archive, garden};
@@ -126,8 +126,20 @@ impl Forget {
         }
     }
 
+    /// A read-only connection to the journal.
     fn open(&self) -> Result<Journal, String> {
-        Journal::open(&self.journal).map_err(|e| e.to_string())
+        Journal::open_read_only(&self.journal).map_err(|e| e.to_string())
+    }
+
+    /// Runs the journal write `op` named `what` on the process's writer.
+    fn write<T>(
+        &self,
+        what: std::fmt::Arguments<'_>,
+        op: impl FnOnce(&mut Journal) -> Result<T, journal::Error>,
+    ) -> Result<T, String> {
+        Writer::open(&self.journal)
+            .and_then(|writer| writer.write(what, op))
+            .map_err(|e| e.to_string())
     }
 
     /// The history candidates of `query` within the filters of `args`, then the seedbed's.
@@ -284,11 +296,11 @@ impl Forget {
             .map_err(|e| kept_forest(e, &named, "marked"))?;
         let mut marked = sent.marks + forest;
         let mut already = sent.unchanged + forest_unchanged;
-        if let Some(mut journal) = journal {
+        if journal.is_some() {
             let targets: Vec<Target> = messages.iter().copied().map(Target::Message).collect();
-            let marking = journal
-                .mark(&targets, reason, self.turn, unix_now())
-                .map_err(|e| e.to_string())?;
+            let marking = self.write(format_args!("forget mark"), |journal| {
+                journal.mark(&targets, reason, self.turn, unix_now())
+            })?;
             marked += marking.marked as u64;
             already += marking.already as u64;
         }
@@ -312,11 +324,11 @@ impl Forget {
             .send(refs, &messages, None)
             .map_err(|e| kept_forest(e, &named, "lifted"))?;
         let mut lifted = sent.marks + forest;
-        if let Some(mut journal) = journal {
+        if journal.is_some() {
             let targets: Vec<Target> = messages.iter().copied().map(Target::Message).collect();
-            let count = journal
-                .lift(&targets, self.turn, unix_now())
-                .map_err(|e| e.to_string())?;
+            let count = self.write(format_args!("forget lift"), |journal| {
+                journal.lift(&targets, self.turn, unix_now())
+            })?;
             lifted += count as u64;
         }
         let fields = vec![
