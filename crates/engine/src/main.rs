@@ -14,18 +14,18 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use ulei_contracts::generated::c4g::{CacheMode, Role};
+use ulei_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
 use ulei_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
 use ulei_engine::compress::{self, Compaction, Compressor, Window};
 use ulei_engine::config::{self, Config};
-use ulei_engine::gateway::Client;
+use ulei_engine::gateway::{self, Client};
 use ulei_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
 use ulei_engine::journal::{self, Journal, Writer, unix_now};
 use ulei_engine::mcp::{self, Server};
@@ -52,7 +52,7 @@ use ulei_engine::trace::{self, Trace};
 use ulei_engine::wire::c6::TurnOutcome;
 use ulei_engine::wire::c8::Session;
 use ulei_engine::zone::{self, Zone};
-use ulei_engine::{archive, garden, night};
+use ulei_engine::{archive, garden, night, window};
 
 const USAGE: &str = "usage: ulei-engine --version | ulei-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | ulei-engine serve [--config PATH] | ulei-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]\n";
 
@@ -106,6 +106,9 @@ enum Route {
 /// How a turn ended: its C6 outcome, and its answer or an exit code and one stderr line.
 type Finish = (TurnOutcome, Result<String, (u8, String)>);
 
+/// The gateway's routes as its last answer that could be read listed them; `None` before one.
+type Pins = Mutex<Option<RoutesAnswer>>;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "--version" {
@@ -141,7 +144,7 @@ fn main() -> ExitCode {
         Ok((config, cache))
     }) {
         Ok((config, cache)) => match interrupt_on_signals(&interrupt) {
-            Ok(()) => turn(&config, cache, &run, &interrupt).1,
+            Ok(()) => turn(&config, cache, &run, &interrupt, &Mutex::new(None)).1,
             Err(e) => Err((EXIT_FAILURE, format!("ulei-engine: signal handler: {e}"))),
         },
         Err(e) => Err((EXIT_FAILURE, format!("ulei-engine: {e}"))),
@@ -367,6 +370,15 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         if !serve::is_route_alias(&route) {
             return Err(invalid(config::DEFAULT_ROUTE, "must be a qb route alias"));
         }
+        let compression = config
+            .text(
+                config::COMPRESSION_ROUTE,
+                env(config::COMPRESSION_ROUTE.env),
+            )?
+            .unwrap_or_else(|| compress::DEFAULT_ROUTE.to_owned());
+        let night = config
+            .text(night::ROUTE, env(night::ROUTE.env))?
+            .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
         let db = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
         // Each turn reads the core again; a fault found here refuses the start, not every turn.
         Core::from_settings(&config, &env)?;
@@ -383,12 +395,12 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok((
             socket,
             owner,
-            route,
+            (route, compression, night),
             db,
             (prompt_cache(&config)?, budget, inbox),
         ))
     })();
-    let (socket, owner, route, db, (cache, budget, inbox)) = match settings {
+    let (socket, owner, (route, compression, night), db, (cache, budget, inbox)) = match settings {
         Ok(settings) => settings,
         Err(e) => return refused(&e),
     };
@@ -409,6 +421,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(listener) => listener,
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
+    let pins = windows(&config, &[&route, &compression, &night]);
     let mut out = std::io::stdout().lock();
     if let Err(e) =
         writeln!(out, "ulei-engine ready {}", socket.display()).and_then(|()| out.flush())
@@ -422,11 +435,30 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         cache,
         budget,
         jobs: jobs.clone(),
+        pins,
     };
     let e = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
         .with_jobs(jobs)
         .run(&listener);
     fail(&format!("accept: {e}"))
+}
+
+/// Writes the line of [`window::line`] for `configured` under the settings of `config` and the
+/// routes the gateway lists to stderr, and returns those routes, `None` when they could not be
+/// read.
+fn windows(config: &Config, configured: &[&str]) -> Pins {
+    let routes = config
+        .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+        .map_err(|e| e.to_string())
+        .and_then(|socket| gateway_routes(&socket).map_err(|e| e.to_string()));
+    let line = window::line(
+        config,
+        &env,
+        configured,
+        routes.as_ref().map_err(String::as_str),
+    );
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+    Mutex::new(routes.ok())
 }
 
 /// The turns of `serve` on the route their session stores, else the default route, under the
@@ -438,6 +470,7 @@ struct Turns {
     cache: Option<CacheMode>,
     budget: Option<Duration>,
     jobs: Option<Jobs>,
+    pins: Pins,
 }
 
 impl Runner for Turns {
@@ -465,6 +498,7 @@ impl Runner for Turns {
             &run,
             interrupt,
             Some(interim),
+            &self.pins,
         ) {
             Ok(ran) => {
                 let resets_at = match &ran.ended {
@@ -502,17 +536,23 @@ impl Runner for Turns {
             .config
             .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
             .map_err(|e| e.to_string())?;
-        let routes = Client::new(socket, CONNECT_TIMEOUT, CONNECT_TIMEOUT)
-            .routes()
-            .map_err(|e| e.to_string())?;
-        Ok(routes.routes.iter().any(|r| r.alias == alias))
+        let routes = gateway_routes(&socket).map_err(|e| e.to_string())?;
+        let listed = routes.routes.iter().any(|r| r.alias == alias);
+        *self.pins.lock().unwrap_or_else(PoisonError::into_inner) = Some(routes);
+        Ok(listed)
     }
 }
 
 /// Runs and journals one turn under the settings of `config` and the prompt cache mode `cache`
-/// until `interrupt` fires.
-fn turn(config: &Config, cache: Option<CacheMode>, run: &Run, interrupt: &Interrupt) -> Finish {
-    match journaled(config, (cache, None), run, interrupt, None) {
+/// until `interrupt` fires; the gateway's routes come from `pins`.
+fn turn(
+    config: &Config,
+    cache: Option<CacheMode>,
+    run: &Run,
+    interrupt: &Interrupt,
+    pins: &Pins,
+) -> Finish {
+    match journaled(config, (cache, None), run, interrupt, None, pins) {
         Ok(outcome) => answer(outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
@@ -521,13 +561,14 @@ fn turn(config: &Config, cache: Option<CacheMode>, run: &Run, interrupt: &Interr
 /// Runs one turn until `interrupt` fires, handing `interim` its interim texts, and appends it to
 /// the journal; its outcome, or an exit code and one stderr line for a failure before or after
 /// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
-/// a top-level owner turn's tool calls run under `owner`.
+/// a top-level owner turn's tool calls run under `owner`; the route's window comes from `pins`.
 fn journaled(
     config: &Config,
     (cache, owner): (Option<CacheMode>, Option<OwnerBudget<'_>>),
     run: &Run,
     interrupt: &Interrupt,
     interim: Option<&mut dyn FnMut(&str)>,
+    pins: &Pins,
 ) -> Result<Outcome, (u8, String)> {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("ulei-engine: {e}"));
     let socket = config
@@ -563,11 +604,12 @@ fn journaled(
         .route_positive(config::ROUTE_MAX_TOKENS, route, &env)
         .map_err(|e| fail(&e))?
         .unwrap_or(MAX_TOKENS);
+    let context_length = context_length(config, &socket, route, pins).map_err(|e| fail(&e))?;
     let (mut compressor, window) = compressor(
         config,
         &socket,
         (redactor(config), zone.clone()),
-        (route, max_tokens, cache),
+        (context_length, max_tokens, cache),
         (&journal, session.id),
     )
     .map_err(|e| fail(&*e))?;
@@ -667,20 +709,44 @@ fn loop_settings(config: &Config) -> Result<(Option<Duration>, usize, bool), con
     Ok((batch_timeout, max_steps, empty_guard))
 }
 
+/// The context length of `route` under the settings of `config` as [`window::resolve`] finds
+/// it, with the routes `pins` holds; when it holds none and the route has no setting, it first
+/// reads them from the gateway at `socket`, and a failed read leaves the setting alone.
+fn context_length(
+    config: &Config,
+    socket: &Path,
+    route: &str,
+    pins: &Pins,
+) -> Result<Option<u64>, config::Error> {
+    let mut pins = pins.lock().unwrap_or_else(PoisonError::into_inner);
+    if pins.is_none()
+        && config
+            .route_positive(config::ROUTE_CONTEXT_LENGTH, route, &env)?
+            .is_none()
+    {
+        *pins = gateway_routes(socket).ok();
+    }
+    Ok(window::resolve(config, &env, route, pins.as_ref())?.map(|(tokens, _)| tokens))
+}
+
+/// The routes the gateway at `socket` lists.
+fn gateway_routes(socket: &Path) -> Result<RoutesAnswer, gateway::Error> {
+    Client::new(socket, CONNECT_TIMEOUT, CONNECT_TIMEOUT).routes()
+}
+
 /// The compressor bound to `session` of `journal` with the usage of its last step, and the
-/// window of `route` whose steps reserve `max_tokens`, under the settings of `config`; its
-/// summary turns use the gateway at `socket` with the prompt cache mode `cache`.
+/// window of a route of `context_length` tokens whose steps reserve `max_tokens`, under the
+/// settings of `config`; its summary turns use the gateway at `socket` with the prompt cache
+/// mode `cache`.
 fn compressor(
     config: &Config,
     socket: &Path,
     (redactor, zone): (Redactor, Zone),
-    (route, max_tokens, cache): (&str, u64, Option<CacheMode>),
+    (context_length, max_tokens, cache): (Option<u64>, u64, Option<CacheMode>),
     (journal, session): (&Journal, u64),
 ) -> Result<(Compressor, Option<Window>), Box<dyn std::error::Error>> {
     let settings = compress::Settings::from_settings(config, &env, MAX_TOKENS, cache)?;
-    let window = config
-        .route_positive(config::ROUTE_CONTEXT_LENGTH, route, &env)?
-        .map(|context_length| settings.window(context_length, max_tokens));
+    let window = context_length.map(|tokens| settings.window(tokens, max_tokens));
     let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let mut compressor = Compressor::new(client, settings, redactor, zone);
     compressor.bind(session);

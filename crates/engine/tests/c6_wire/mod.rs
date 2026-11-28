@@ -28,6 +28,17 @@ pub(crate) struct Engine {
     pub(crate) socket: PathBuf,
 }
 
+impl Engine {
+    /// The next line `serve` wrote to stderr.
+    pub(crate) fn stderr_line(&mut self) -> String {
+        let mut line = String::new();
+        BufReader::new(self.child.stderr.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        line
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.child.kill();

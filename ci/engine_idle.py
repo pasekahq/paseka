@@ -66,6 +66,10 @@ SKILL_CATEGORIES = 17
 DESCRIBED_CATEGORIES = 16
 SKILL_BYTES = 10_000
 LARGEST_SKILL_BYTES = 72_000
+ROUTES_ANSWER = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n"
+    b"Connection: close\r\n\r\n{\"routes\": []}"
+)
 STREAM_HEAD = (
     b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
     b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
@@ -93,14 +97,29 @@ def accept(listener: socket.socket, engine: subprocess.Popen) -> socket.socket:
                 raise Failure(f"no gateway connection within {REQUEST_TIMEOUT} s") from None
 
 
-def read_turn(conn: socket.socket) -> dict:
-    """The complete `POST /v1/model/turn` request body; nothing is answered."""
+def accept_turn(listener: socket.socket, engine: subprocess.Popen) -> tuple[socket.socket, dict]:
+    """The engine's connection carrying its turn request and that request's body."""
+    while True:
+        conn = accept(listener, engine)
+        request = read_turn(conn)
+        if request is not None:
+            return conn, request
+        conn.close()
+
+
+def read_turn(conn: socket.socket) -> dict | None:
+    """The complete `POST /v1/model/turn` request body, nothing answered; ``None`` after
+    answering a `GET /v1/model/routes`, which the engine sends before a turn on a route without
+    a window setting, with no routes."""
     conn.settimeout(REQUEST_TIMEOUT)
     received = b""
     while b"\r\n\r\n" not in received:
         received += receive(conn, len(received))
     head, body = received.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
+    if lines[0].startswith(b"GET /v1/model/routes "):
+        conn.sendall(ROUTES_ANSWER)
+        return None
     if not lines[0].startswith(b"POST /v1/model/turn "):
         raise Failure(f"expected a turn request, got {lines[0].decode(errors='replace')}")
     length = None
@@ -319,8 +338,8 @@ def measure(engine_bin: str, work: Path) -> dict[str, int | str]:
             cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
-            with accept(listener, engine) as conn:
-                request = read_turn(conn)
+            conn, request = accept_turn(listener, engine)
+            with conn:
                 if "<available_skills>" not in str(request.get("system")):
                     raise Failure("the turn request carries no skills index")
                 time.sleep(SETTLE_SECONDS)
