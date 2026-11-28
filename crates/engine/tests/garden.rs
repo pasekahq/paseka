@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
 use serde_json::{Value, json};
-use ulei_engine::garden::{self, POINTERS_DEADLINE};
+use ulei_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
 use ulei_engine::policy::Origin;
 use ulei_engine::prompt::garden::{CoreProfile, pointers, with_core_block};
 use ulei_engine::tools::{
@@ -435,6 +435,20 @@ fn pointers_are_fenced_hint_lines_without_fact_text_and_none_on_a_miss() {
     );
 }
 
+/// A garden answering `pointers` with one pointer after `delay`.
+fn garden_answering_after(delay: Duration) -> FakeGateway {
+    let fake = FakeGateway::start(vec![]);
+    let bytes = serde_json::to_vec(&json!({"pointers": [pointer("Anna")]})).unwrap();
+    fake.respond(
+        "POST /v1/pointers",
+        Box::new(move |_| {
+            std::thread::sleep(delay);
+            json_bytes(200, &bytes)
+        }),
+    );
+    fake
+}
+
 #[test]
 fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
     let dir = Scratch::new();
@@ -443,7 +457,7 @@ fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
     let e = pointers(&down, "Anna").unwrap_err();
     assert!(e.to_string().starts_with("garden socket: "), "{e}");
     assert!(
-        started.elapsed() < POINTERS_DEADLINE,
+        started.elapsed() < DEFAULT_POINTERS_DEADLINE,
         "{:?}",
         started.elapsed()
     );
@@ -460,9 +474,38 @@ fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
     let e = pointers(&garden::Client::new(slow.socket()), "Anna").unwrap_err();
     let took = started.elapsed();
     assert_eq!(e.to_string(), "garden timed out");
-    assert!(took >= POINTERS_DEADLINE, "{took:?}");
+    assert!(took >= DEFAULT_POINTERS_DEADLINE, "{took:?}");
     // The read stops at the deadline; the slack is for a loaded runner.
     assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+#[test]
+fn the_default_pointers_deadline_of_400_ms_takes_an_answer_after_250_ms() {
+    assert_eq!(DEFAULT_POINTERS_DEADLINE, Duration::from_millis(400));
+    let fake = garden_answering_after(Duration::from_millis(250));
+    let context = pointers(
+        &garden::Client::new(fake.socket()),
+        "When is Anna's birthday?",
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        context.contains("there is a fact about Anna (person)"),
+        "{context}"
+    );
+}
+
+#[test]
+fn a_configured_pointers_deadline_of_100_ms_times_out_an_answer_after_250_ms() {
+    let deadline = Duration::from_millis(100);
+    let fake = garden_answering_after(Duration::from_millis(250));
+    let client = garden::Client::with_pointers_deadline(fake.socket(), deadline);
+    let started = Instant::now();
+    let e = pointers(&client, "Anna").unwrap_err();
+    let took = started.elapsed();
+    assert_eq!(e.to_string(), "garden timed out");
+    assert!(took >= deadline, "{took:?}");
+    assert!(took < Duration::from_millis(250), "{took:?}");
 }
 
 #[test]

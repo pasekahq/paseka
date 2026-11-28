@@ -89,6 +89,13 @@ pub const GARDEN_CORE_CHAR_LIMIT: Setting = Setting {
     env: "ULEI_GARDEN_CORE_CHAR_LIMIT",
 };
 
+/// Milliseconds of the whole C7 `pointers` call of an owner turn, above 0, at most 5000 (a larger
+/// value is cut to it); a later answer starts the turn without pointers (ADR-0107).
+pub const GARDEN_POINTERS_DEADLINE_MS: Setting = Setting {
+    key: "garden.pointers_deadline_ms",
+    env: "ULEI_GARDEN_POINTERS_DEADLINE_MS",
+};
+
 /// Unix socket of the archive's C10, which `archive_search` and `archive_read` call; unset, the
 /// archive is not configured.
 pub const MEMORY_SOCKET: Setting = Setting {

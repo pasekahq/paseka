@@ -177,14 +177,17 @@ redact_secrets = true
 # stands for $XDG_STATE_HOME/ulei and /run/example for $XDG_RUNTIME_DIR/ulei. `producer_key_file`
 # is the `producer.key` the inbox creates in `inbox.root`. Setup: docs/runbooks/garden-service.md.
 # ulei-engine reads `socket` for its tools `forget`, `archive_search`, `garden_search` and
-# `garden_propose` and the pointers of an owner turn, and `core_file` and `core_char_limit` for
-# the core profile block that ends the system prompt (ADR-0077).
+# `garden_propose` and the pointers of an owner turn, `pointers_deadline_ms` for the deadline of
+# that `pointers` call (milliseconds above 0, at most 5000, default 400; a later answer starts the
+# turn without pointers, ADR-0107), and `core_file` and `core_char_limit` for the core profile
+# block that ends the system prompt (ADR-0077).
 [garden]
 store = "/srv/example/state/garden/garden.sqlite3"
 socket = "/run/example/garden.sock"
 producer_key_file = "/srv/example/inbox/producer.key"
 core_file = "/srv/example/state/garden/core.md"
 core_char_limit = 1375
+pointers_deadline_ms = 400
 domains_file = "/srv/example/garden/domains.json"
 reranker = "none"
 second_level = "none"

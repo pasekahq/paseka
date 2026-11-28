@@ -49,6 +49,7 @@ fn engine(cwd: &Path) -> Command {
         .env_remove("ULEI_GARDEN_SOCKET")
         .env_remove("ULEI_GARDEN_CORE_FILE")
         .env_remove("ULEI_GARDEN_CORE_CHAR_LIMIT")
+        .env_remove("ULEI_GARDEN_POINTERS_DEADLINE_MS")
         .env_remove("ULEI_MEMORY_SOCKET")
         .env_remove("ULEI_ENGINE_JOURNAL")
         .env_remove("ULEI_ENGINE_TERMINAL_OUTPUT")

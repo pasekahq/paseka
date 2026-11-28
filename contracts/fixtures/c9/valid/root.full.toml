@@ -135,6 +135,7 @@ producer_key_file = "/srv/example/inbox/producer.key"
 domains_file = "/srv/example/garden/domains.json"
 core_file = "/srv/example/brain/CORE.md"
 core_char_limit = 1375
+pointers_deadline_ms = 400
 reranker = "none"
 second_level = "none"
 

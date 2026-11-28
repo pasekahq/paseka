@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/engine
+Amended by: ADR-0107 (the deadline of `pointers` is `garden.pointers_deadline_ms`, default 400 ms, instead of 150 ms).
 
 ## Context
 

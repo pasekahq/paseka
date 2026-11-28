@@ -71,7 +71,7 @@ pub fn with_core_block(prompt: &str, block: &str) -> String {
 /// blank prompt or a miss.
 ///
 /// # Errors
-/// [`garden::Error`] of the call, a call past [`garden::POINTERS_DEADLINE`] included.
+/// [`garden::Error`] of the call, a call past the client's `pointers` deadline included.
 pub fn pointers(garden: &garden::Client, prompt: &str) -> Result<Option<String>, garden::Error> {
     let q = prompt.trim();
     if q.is_empty() {
