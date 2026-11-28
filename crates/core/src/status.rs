@@ -268,7 +268,11 @@ session: unknown: engine down\nlast turn: unknown: engine down\n",
             };
         }
     };
-    let mut text = format!("engine: up {}\n", settings.engine.display());
+    let mut text = format!(
+        "engine: up {}{}\n",
+        settings.engine.display(),
+        version(idle.version.as_deref())
+    );
     let channel = idle.channel == Some(true);
     text.push_str(match idle.channel {
         Some(true) => "channel: up\n",
@@ -365,7 +369,7 @@ fn qb(settings: &Settings) -> Part {
 }
 
 /// The `hive-mcp` line: an unauthenticated `GET` of the endpoint answered `401` proves the
-/// server listens there without reading its token.
+/// server listens there without reading its token; its `Server` header is the version.
 fn hive_mcp(hive: &HiveMcp) -> String {
     let (addr, host, target, via) = match hive {
         HiveMcp::NotConfigured => return "hive-mcp: not configured\n".to_owned(),
@@ -379,13 +383,14 @@ fn hive_mcp(hive: &HiveMcp) -> String {
     };
     let named = via.map_or_else(|| host.clone(), |key| format!("{host} ({key})"));
     match unauthorized(addr, host, target) {
-        Ok(()) => format!("hive-mcp: up {named}\n"),
+        Ok(server) => format!("hive-mcp: up {named}{}\n", version(server.as_deref())),
         Err(reason) => format!("hive-mcp: down {named}: {reason}\n"),
     }
 }
 
-/// `Ok` when `GET target` without a token is answered `401`; else the reason.
-fn unauthorized(addr: &SocketAddr, host: &str, target: &str) -> Result<(), String> {
+/// The answer's `Server` header when `GET target` without a token is answered `401`; else the
+/// reason.
+fn unauthorized(addr: &SocketAddr, host: &str, target: &str) -> Result<Option<String>, String> {
     let deadline = Instant::now() + CALL_TIMEOUT;
     let late = || format!("no answer within {} s", CALL_TIMEOUT.as_secs());
     let mut stream = TcpStream::connect_timeout(addr, c6::CONNECT_TIMEOUT)
@@ -400,9 +405,9 @@ fn unauthorized(addr: &SocketAddr, host: &str, target: &str) -> Result<(), Strin
         .set_write_timeout(Some(left().ok_or_else(late)?))
         .and_then(|()| stream.write_all(request.as_bytes()))
         .map_err(|e| socket_reason(&e, late))?;
-    let mut head = Vec::with_capacity(64);
-    let mut piece = [0u8; 64];
-    while !head.windows(2).any(|w| w == b"\r\n") && head.len() < 256 {
+    let mut head = Vec::with_capacity(256);
+    let mut piece = [0u8; 256];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < MAX_HEAD {
         stream
             .set_read_timeout(Some(left().ok_or_else(late)?))
             .map_err(|e| socket_reason(&e, late))?;
@@ -413,7 +418,10 @@ fn unauthorized(addr: &SocketAddr, host: &str, target: &str) -> Result<(), Strin
             Err(e) => return Err(socket_reason(&e, late)),
         }
     }
-    let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+    let mut lines = head
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    let line = lines.next().unwrap_or_default();
     let mut words = line.split(|b| *b == b' ');
     let status = match (words.next(), words.next()) {
         (Some(version), Some(code)) if version.starts_with(b"HTTP/1.") && code.len() == 3 => {
@@ -423,8 +431,16 @@ fn unauthorized(addr: &SocketAddr, host: &str, target: &str) -> Result<(), Strin
         }
         _ => None,
     };
+    let server = || {
+        lines
+            .take_while(|l| !l.is_empty())
+            .filter_map(|l| std::str::from_utf8(l).ok()?.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("server"))
+            .map(|(_, value)| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
+    };
     match status {
-        Some(401) => Ok(()),
+        Some(401) => Ok(server()),
         Some(other) => Err(format!("answered {other}, not 401")),
         None => Err(MALFORMED.to_owned()),
     }
@@ -451,6 +467,8 @@ fn route_line(text: &mut String, route: &RouteStatus) {
 }
 
 pub(crate) const MALFORMED: &str = "malformed answer";
+/// The most bytes of the `ulei-hive-mcp` answer head `status` reads.
+const MAX_HEAD: usize = 1024;
 
 /// ` (<version>)` when the daemon names one.
 fn version(version: Option<&str>) -> String {

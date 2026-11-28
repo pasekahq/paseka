@@ -200,7 +200,7 @@ fn version_succeeds_and_other_invocations_print_usage() {
     assert!(out.status.success());
     assert_eq!(
         stdout(&out),
-        format!("ulei-engine {}\n", env!("CARGO_PKG_VERSION"))
+        format!("ulei-engine {}\n", ulei_contracts::BUILD_VERSION)
     );
     assert_eq!(stderr(&out), "");
 

@@ -112,7 +112,7 @@ fn main() -> ExitCode {
         return match writeln!(
             std::io::stdout().lock(),
             "ulei-engine {}",
-            env!("CARGO_PKG_VERSION")
+            ulei_contracts::BUILD_VERSION
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(EXIT_FAILURE),

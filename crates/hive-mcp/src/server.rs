@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 
 use crate::config::Settings;
 use crate::hive;
@@ -247,7 +248,7 @@ impl Server {
         let result = json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "ulei-hive-mcp", "version": env!("CARGO_PKG_VERSION")},
+            "serverInfo": {"name": "ulei-hive-mcp", "version": BUILD_VERSION},
             "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), and claim, send or withdraw a due reminder or watchdog alert (hive_reminder).",
         });
         Response::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)

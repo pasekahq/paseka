@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::generated::c1::{
     AckRequest, ClaimRequest, CountsRequest, ErrorCode, GetRequest, HealthRequest, PullRequest,
     PullResponse, ReconcileRequest, RenewRequest, RetryRequest, StartRequest, UncertainList,
@@ -39,7 +40,6 @@ pub const UNCERTAIN_LIMIT: u32 = 20;
 /// Largest `limit` of an `uncertain` request.
 pub const MAX_UNCERTAIN_LIMIT: u32 = 100;
 
-const SERVER: &str = concat!("ulei-inbox ", env!("CARGO_PKG_VERSION"));
 const CHUNK: usize = 8 * 1024;
 
 /// A C1 `x-methods` operation.
@@ -291,7 +291,7 @@ impl Server {
             }
             Op::Health => {
                 let HealthRequest {} = input(fields)?;
-                json!({ "ok": true, "version": SERVER })
+                json!({ "ok": true, "version": format!("ulei-inbox {BUILD_VERSION}") })
             }
             Op::Counts => {
                 let CountsRequest {} = input(fields)?;

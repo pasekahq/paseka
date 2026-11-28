@@ -26,7 +26,7 @@ fn main() -> ExitCode {
             let mut out = std::io::stdout().lock();
             let _ = std::io::Write::write_all(
                 &mut out,
-                format!("ulei-hive-mcp {}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
+                format!("ulei-hive-mcp {}\n", ulei_contracts::BUILD_VERSION).as_bytes(),
             );
             return ExitCode::SUCCESS;
         }

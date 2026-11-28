@@ -223,6 +223,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.busy.json");
     roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.channel_busy.json");
     roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.idle.json");
+    roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.version.json");
     roundtrip::<c::InboxTurns>("c6/valid/InboxTurns.released.json");
     roundtrip::<c::InboxTurns>("c6/valid/InboxTurns.turn.json");
     roundtrip::<c::InboxTurnsRequest>("c6/valid/InboxTurnsRequest.owner.json");

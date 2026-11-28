@@ -7,7 +7,8 @@
 //! `cargo xtask arch`): thin wire helpers plus the two decoders of C9, [`config`] (finds
 //! `ulei.toml`, reads it and checks it against `c9::KEYS`) and [`env_file`] (reads an env-file
 //! the config names). These two are the only code in the crate that reads a file or the
-//! environment; nothing else in it holds logic.
+//! environment at run time; nothing else in it holds logic. [`BUILD_VERSION`] is the build
+//! identity every binary prints and every daemon names in its health answer (ADR-0109).
 //!
 //! This crate depends on no other workspace crate. Python components (the current agent
 //! runtime, the current Hive, the A2A gate) talk to Rust code only over the wire using these
@@ -20,3 +21,10 @@ pub mod env_file;
 pub mod generated;
 
 pub use generated::{CONTRACTS, Contract};
+
+/// The build identity: `ULEI_BUILD_VERSION` at compile time, the `git describe` form
+/// `ci/release.sh` sets (ADR-0109); `unreleased` in a build without it.
+pub const BUILD_VERSION: &str = match option_env!("ULEI_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => "unreleased",
+};

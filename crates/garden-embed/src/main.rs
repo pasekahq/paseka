@@ -10,6 +10,7 @@
 //!                           [--tokenizer-pipeline whitespace-split|collapse-spaces]
 //!                           [--max-tokens N] --out FILE
 //! ulei-garden-embed verify FILE
+//! ulei-garden-embed --version
 //! ```
 //! The backend is picked by `--embedder`, by default `auto`: by the model file in `--model-dir`
 //! (ADR-0087 E6). A directory with the encoder engine's weight file `model.ulei-infer` runs
@@ -423,6 +424,16 @@ fn verify(args: impl Iterator<Item = OsString>) -> Result<String, (u8, String)> 
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.len() == 1 && args.peek().is_some_and(|a| a == "--version") {
+        return match writeln!(
+            io::stdout(),
+            "ulei-garden-embed {}",
+            ulei_contracts::BUILD_VERSION
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        };
+    }
     if args.peek().is_some_and(|a| a == "verify") {
         args.next();
         return match verify(args) {

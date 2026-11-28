@@ -6,6 +6,7 @@
 //! one stderr line.
 //! `ulei-memory import [--skip N] [--config PATH]`: puts each line of stdin, a C10 `PutRequest`,
 //! through the daemon's socket; its counts are the last stderr line.
+//! `ulei-memory --version` prints the build identity.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +22,7 @@ use ulei_memory::pull::Engine;
 use ulei_memory::serve::{self as daemon, Server, Settings, TIMEOUT, bind};
 
 const USAGE: &str = "usage: ulei-memory serve [--config PATH]\n       \
+                     ulei-memory --version\n       \
                      ulei-memory delete <id> --reason <text> [--config PATH]\n       \
                      ulei-memory import [--skip N] [--config PATH] < items.jsonl\n";
 
@@ -56,6 +58,16 @@ fn main() -> ExitCode {
             }
             Err(line) => line,
         },
+        None if matches!(args.as_slice(), [v] if v == "--version") => {
+            return match writeln!(
+                std::io::stdout(),
+                "ulei-memory {}",
+                ulei_contracts::BUILD_VERSION
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
+            };
+        }
         None if matches!(args.as_slice(), [h] if h == "--help" || h == "-h") => {
             return match std::io::stdout().lock().write_all(USAGE.as_bytes()) {
                 Ok(()) => ExitCode::SUCCESS,
