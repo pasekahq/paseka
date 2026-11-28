@@ -144,6 +144,8 @@ jobs:
         run: cargo xtask module-map --check
       - name: ADR gate
         run: cargo xtask adr --base "$BASE_SHA"
+      - name: No path fragment of the owner's host under deploy/
+        run: cargo xtask personal
       - name: Shell scripts
         run: shellcheck ci/*.sh deploy/*.sh
       - name: Rollback script on a fake environment
@@ -645,10 +647,12 @@ jobs:
         run: |
           python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/ulei-memory" \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-e2e.XXXXXX)"
-      # ADR-0069 section 2: the engine's system unit with its qb gateway proxy, filled for the
-      # runner's account and installed with sudo, keeps reaching the fake qb across a re-created
-      # gateway directory; the step removes the units again.
-      - name: Engine system unit across a re-created gateway directory
+      # ADR-0069 section 2, ADR-0111: the engine's system unit with its qb gateway proxy and its
+      # drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
+      # systemd-analyze verify and the manager's lists with the drop-ins, then the unit without
+      # them keeps reaching the fake qb across a re-created gateway directory; the step removes the
+      # units again.
+      - name: Engine system unit, its drop-ins, across a re-created gateway directory
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
