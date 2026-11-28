@@ -113,7 +113,10 @@ class Gateway:
                     self.turn_done.set()
 
     def answer(self, conn: socket.socket, arrived: float) -> None:
-        last = read_turn(conn)["messages"][-1]
+        request = read_turn(conn)
+        if request is None:
+            return
+        last = request["messages"][-1]
         results = [block for block in last["content"] if block["type"] == "tool_result"]
         if results:
             self.after_call(conn, arrived, results)

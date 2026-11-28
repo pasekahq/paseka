@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
+Amended by: ADR-0110 (a route without `context_length` takes the default window of the model qb pins to it).
 
 ## Context
 

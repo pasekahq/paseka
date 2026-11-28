@@ -20,7 +20,9 @@ use fake_gateway::{
 use fake_mcp::{FakeMcp, Reply, Spec};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{BlockType, Error as GatewayError, ErrorClass, StopReason};
+use ulei_contracts::generated::c4g::{
+    BlockType, Error as GatewayError, ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
+};
 use ulei_engine::journal::{Journal, SCHEMA_VERSION};
 
 const BIN: &str = env!("CARGO_BIN_EXE_ulei-engine");
@@ -2183,6 +2185,102 @@ fn read_step(id: &str, path: &Path, input: u64) -> Answer {
         usage_of(input, 5),
         stop(StopReason::ToolUse),
     ])
+}
+
+/// A gateway that pins `model` to the alias `main`.
+fn pinning(model: &str, script: Vec<Answer>) -> FakeGateway {
+    FakeGateway::with_routes(
+        script,
+        RoutesAnswer {
+            routes: vec![RouteStatus {
+                alias: "main".into(),
+                state: RouteState::Ready,
+                vendor: Some("vendor-a".into()),
+                model: Some(model.into()),
+                resets_at: None,
+            }],
+        },
+    )
+}
+
+#[test]
+fn a_route_without_a_setting_compacts_and_spills_at_the_window_of_its_pinned_model() {
+    let dir = Scratch::new();
+    let note = dir.0.join("note.txt");
+    fs::write(&note, "a short note\n").unwrap();
+    let command = "head -c 30000 /dev/zero | tr '\\0' a";
+    // A 32768-token model: its threshold is under 31000 prompt tokens and a result of 30000
+    // chars is over 15 percent of its window; neither holds for 1M tokens or an unknown window.
+    let cases = [
+        ("solar-mini-250422", None, true),
+        ("solar-mini-250422", Some(1_000_000), false),
+        ("model-a", None, false),
+        ("claude-opus-4-8", Some(32_768), true),
+    ];
+    for (i, (model, setting, compacts)) in cases.into_iter().enumerate() {
+        let mut script: Vec<Answer> = (0..6)
+            .map(|n| read_step(&format!("r{n}"), &note, 10))
+            .collect();
+        script.push(Answer::Events(vec![
+            route(),
+            text("Read."),
+            usage_of(31_000, 3),
+            stop(StopReason::End),
+        ]));
+        if compacts {
+            script.push(text_step("## Goal\nRead the note."));
+        }
+        script.extend([
+            tool_step(vec![call("t1", "terminal", json!({"command": command}))]),
+            text_step("Done."),
+        ]);
+        let fake = pinning(model, script);
+        let db = dir.0.join(format!("journal-{i}.sqlite3"));
+        let trace = dir.0.join(format!("trace-{i}.ndjson"));
+        let routes = setting.map_or(String::new(), |tokens| {
+            format!("[engine.routes.main]\ncontext_length = {tokens}\n")
+        });
+        let text = format!(
+            "{}trace_file = \"{}\"\n{routes}",
+            config_text(fake.socket(), &db, &dir.0),
+            trace.display()
+        );
+        let config = write_config(&dir.0, &text);
+        for prompt in ["Read the note.", "Make some output."] {
+            let out = engine(&dir.0)
+                .args(run_args("s", prompt))
+                .env("ULEI_CONFIG", &config)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(0), "{model}: {}", stderr(&out));
+        }
+
+        let sent = turns(&fake);
+        let routes: Vec<String> = sent[7..].iter().map(|b| request(b).route).collect();
+        let want: &[&str] = if compacts {
+            &["compact", "main", "main"]
+        } else {
+            &["main", "main"]
+        };
+        assert_eq!(routes, want, "{model} {setting:?}");
+        let compactions = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["kind"] == "compaction")
+            .count();
+        assert_eq!(compactions, usize::from(compacts), "{model} {setting:?}");
+        let last = request(sent.last().unwrap());
+        let result = last.messages.last().unwrap().content[0]
+            .content
+            .clone()
+            .unwrap();
+        assert_eq!(
+            result.starts_with("<persisted-output>"),
+            compacts,
+            "{model} {setting:?}: {}",
+            &result[..80]
+        );
+    }
 }
 
 /// The `cache` field of a recorded turn request; `None` when it is absent.

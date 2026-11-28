@@ -29,7 +29,9 @@ use fake_gateway::{
 use fake_mcp::{FakeMcp, Spec};
 use serde_json::{Value, json};
 use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::generated::c4g::{ErrorClass, StopReason};
+use ulei_contracts::generated::c4g::{
+    ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
+};
 use ulei_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
     InterruptResponse, RouteSet, SessionStatus, SubmitTurnResponse, TurnEventType, TurnEventsPage,
@@ -310,7 +312,7 @@ fn a_set_route_or_inject_body_off_its_schema_answers_400() {
         );
     }
     assert_eq!(status(&engine.socket, "chat", None).route, "main");
-    assert_eq!(fake.requests().len(), 0);
+    assert_eq!(turns(&fake).len(), 0);
 }
 
 #[test]
@@ -1223,7 +1225,7 @@ fn a_record_whose_turn_never_started_answers_that_turn_which_reads_unknown() {
     assert_eq!(inject(s, "e1", 2), answer, "a later claim");
     assert_eq!(report(s, OWNER, never), unknown(never));
     assert!(is_idle(s).idle, "nothing started");
-    assert_eq!(fake.requests().len(), 0);
+    assert_eq!(turns(&fake).len(), 0);
 }
 
 #[test]
@@ -2724,4 +2726,59 @@ fn a_turn_ends_and_its_held_events_are_answered_while_an_inject_waits_for_the_jo
     let owner: SessionStatus =
         serde_json::from_slice(&call("status", json!({"session": OWNER}))).unwrap();
     assert_eq!((owner.running, owner.last_turn), (false, None));
+}
+
+#[test]
+fn the_start_names_the_window_of_every_route_and_those_without_one() {
+    let pinned = |alias: &str, model: Option<&str>| RouteStatus {
+        alias: alias.into(),
+        state: RouteState::Ready,
+        vendor: model.map(|_| "vendor-a".into()),
+        model: model.map(Into::into),
+        resets_at: None,
+    };
+    let fake = FakeGateway::with_routes(
+        Vec::new(),
+        RoutesAnswer {
+            routes: vec![
+                pinned("cheap", Some("model-a")),
+                pinned("chat", None),
+                pinned("main", Some("claude-haiku-4-5")),
+                pinned("opus", Some("claude-opus-4-8")),
+            ],
+        },
+    );
+    let dir = Scratch::new();
+    let path = config(&dir.0, fake.socket(), &dir.path("c6.sock"));
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str("[engine.routes.chat]\ncontext_length = 100000\n");
+    fs::write(&path, &text).unwrap();
+    let mut engine = start(&dir.0, &path);
+    assert_eq!(
+        engine.stderr_line(),
+        "ulei-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5), \
+         opus 1000000 (claude-opus-4-8), compact none, small none; \
+         without a window: cheap, compact, small\n"
+    );
+    drop(engine);
+
+    let gone = dir.path("gone.sock");
+    fs::write(
+        &path,
+        text.replace(
+            &fake.socket().display().to_string(),
+            &gone.display().to_string(),
+        ),
+    )
+    .unwrap();
+    let mut engine = start(&dir.0, &path);
+    let line = engine.stderr_line();
+    assert!(
+        line.starts_with("ulei-engine windows: gateway unreachable (")
+            && line.ends_with(
+                "), settings only; main none, compact none, small none; \
+                 without a window: main, compact, small\n"
+            ),
+        "{line}"
+    );
 }
