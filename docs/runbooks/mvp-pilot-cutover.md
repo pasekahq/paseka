@@ -140,8 +140,8 @@ after the last binary is in place, when it wrote a binary or found no record; a 
 leaves the previous record. Before it copies a binary, the install, and `--verify` which writes
 nothing, print one of three: `no install record <path>: binaries replaced outside install.sh
 cannot be named`; `no binary in <dir> was replaced outside install.sh since it installed
-<identity> at <time>`; or the heading `replaced outside install.sh since it installed <identity>
-at <time> (<path>):` followed by one line `  <binary> <first 12 hex of its sha256>` for each
+<identity> at <time>`; or the heading `binaries replaced outside install.sh since it installed
+<identity> at <time> (<path>):` followed by one line `  <binary> <first 12 hex of its sha256>` for each
 installed binary whose sha256 is neither the record's nor the release's. The install then replaces
 those binaries like any other; keep a copy of one first if it is still needed.
 

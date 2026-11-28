@@ -66,7 +66,7 @@ HOST_IO = f'[host.io]\ndevice = "{DEVICE}"  # synthetic\nread_iops = 300\nwrite_
 NO_HOST_IO = "no [host.io] in"
 RECORD = "ulei-install.record"
 NO_RECORD = "binaries replaced outside install.sh cannot be named"
-OUTSIDE = "replaced outside install.sh since it installed "
+OUTSIDE = "binaries replaced outside install.sh since it installed "
 CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "ulei-connector-test": 0o755}
 TIMEOUT = 60.0
