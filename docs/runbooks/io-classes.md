@@ -4,7 +4,7 @@ A manual procedure, never run in CI and never run by an agent on its own: the ow
 secretary on the owner's word, runs it on the deployment host as the account that runs the ulei
 units. It puts the class slices of ADR-0103 in force: it delegates the io controller to the user
 manager if it is missing, gives `ulei.toml` the disk's values, installs the slices, removes the
-hand-made drop-ins that would override them, and checks the caps the kernel applies. Section 1 is
+drop-ins that would override them, and checks the caps the kernel applies. Section 1 is
 the reference for reading the classes at any time.
 
 Placeholders. Fill them on the host only; never write a value into this repository.
@@ -18,6 +18,9 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<READ_IOPS>`, `<WRITE_IOPS>` | What `<DEVICE>` sustains in random 4 KiB reads and writes, from the provider's figure or a measurement with a random 4 KiB O_DIRECT reader. |
 | `<HIVE_CONFIG>` | The Hive's config file (`HIVE_CONFIG` of the dispatcher). |
 | `<MANAGER>` | `/sys/fs/cgroup/user.slice/user-<UID>.slice/user@<UID>.service`. |
+| `<RUNTIME>` | `$XDG_RUNTIME_DIR` of the account (`/run/user/<UID>`). |
+| `<SLICE>` | One of `ulei.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and `background.slice`. |
+| `<KEY>=<VALUE>` | A key of a slice the host keeps that is no CPU or IO key, such as the heads' memory ceiling `MemoryHigh`. |
 
 ## 1. The classes and how to read them
 
@@ -28,9 +31,15 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | urgent owner heads | `hive-urgent.slice` | the at most two urgent runs, `CPUWeight=1000`, best-effort IO class at level 0 | `CPUWeight=1000`, 15 % and 10 % |
 | background | `background.slice` | ulei-night, ulei-connectors and its runs, the host's backups, imports and other batch work, idle IO class | `CPUWeight=1`, `CPUQuota` a quarter of the CPUs, 25 % and 20 % |
 
-`hive-heads.slice` and `hive-urgent.slice` lie under `hive.slice`; their cgroups are
+`hive-heads.slice` and `hive-urgent.slice` lie under `hive.slice`, which has `CPUWeight=30` and
+no cap: the whole hive yields the CPU to `ulei.slice` and `app.slice` at 100. Their cgroups are
 `<MANAGER>/hive.slice/hive-heads.slice` and `<MANAGER>/hive.slice/hive-urgent.slice`, the
 others `<MANAGER>/<slice>`. A slice's cgroup exists while a unit runs in it.
+
+A CPU or IO key is one whose name starts with `CPU`, `IO`, `AllowedCPUs`, `StartupCPU`,
+`StartupIO` or `StartupAllowedCPUs`. The slice files set those; any other key the host needs on a
+slice lives in a host drop-in `<CONFIG_HOME>/systemd/user/<SLICE>.d/<name>.conf`, which
+`install.sh` never writes or removes.
 
 - `systemctl --user show <slice> -p IOReadIOPSMax -p IOWriteIOPSMax -p CPUQuotaPerSecUSec -p CPUWeight -p DropInPaths`:
   what systemd holds for the slice and every drop-in that changes it.
@@ -87,15 +96,25 @@ write_iops = <WRITE_IOPS>
 cd <ULEI_CHECKOUT> && deploy/install.sh <RELEASE_DIR>
 ```
 
-It writes `ulei.slice`, `hive-heads.slice`, `hive-urgent.slice` and `background.slice` into
-`<CONFIG_HOME>/systemd/user/` with the caps of section 1 and prints a line when `[host.io]` is
-missing or the user manager has no io controller.
+It writes `ulei.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and
+`background.slice` into `<CONFIG_HOME>/systemd/user/` with the caps of section 1 and prints a line
+when `[host.io]` is missing or the user manager has no io controller. Before it replaces a slice
+file of other bytes, it prints `the new <SLICE> drops from <path>: <KEY>=<VALUE>; ...`, each
+`Key=value` the installed file has and the new one lacks. Keep a named key the host needs that is
+no CPU or IO key in a host drop-in (2.4).
 
-### 2.4 Remove the hand-made drop-ins
+### 2.4 Remove the drop-ins that override the classes
 
-Any of these left in place overrides the installed caps: an empty assignment such as
-`IOReadIOPSMax=` resets the list, drop-ins apply after the unit file, and `user.control` wins over
-the same name in `<CONFIG_HOME>/systemd/user`. Remove each that exists:
+A slice's drop-ins live in three directories:
+
+- `<CONFIG_HOME>/systemd/user/<SLICE>.d/`: written by hand or `systemctl --user edit`;
+- `<CONFIG_HOME>/systemd/user.control/<SLICE>.d/`: written by `systemctl --user set-property`;
+- `<RUNTIME>/systemd/user.control/<SLICE>.d/`: written by `systemctl --user set-property
+  --runtime`, in force until removed or until the account's runtime directory goes.
+
+A drop-in in any of them that sets a CPU or IO key overrides the installed caps: an empty
+assignment such as `IOReadIOPSMax=` resets the list, drop-ins apply after the unit file, and
+`user.control` wins over the same name in `<CONFIG_HOME>/systemd/user`. Remove each that exists:
 
 - `<CONFIG_HOME>/systemd/user.control/background.slice.d/50-IOReadIOPSMax.conf`
 - `<CONFIG_HOME>/systemd/user.control/background.slice.d/50-IOWriteIOPSMax.conf`
@@ -105,7 +124,26 @@ the same name in `<CONFIG_HOME>/systemd/user`. Remove each that exists:
 - `<CONFIG_HOME>/systemd/user.control/hive-heads.slice.d/50-IOWriteIOPSMax.conf`
 - `<CONFIG_HOME>/systemd/user/hive-heads.slice.d/20-iops-budget.conf`
 - `<CONFIG_HOME>/systemd/user/hive-heads.slice.d/30-cpu.conf`
+- the drop-in of `<CONFIG_HOME>/systemd/user/hive.slice.d/` that sets `CPUWeight=30`, the shipped
+  weight of `hive.slice`
+- `<RUNTIME>/systemd/user.control/hive.slice.d/50-CPUWeight.conf`
+- any other drop-in of a `<SLICE>` in the three directories that sets a CPU or IO key
 - a `Slice=` drop-in of `hive-run-.service`, if one exists: the dispatcher names each head's slice.
+
+Keep a host drop-in that sets no CPU or IO key, such as
+`<CONFIG_HOME>/systemd/user/hive-heads.slice.d/10-memory-high.conf` with the heads' `MemoryHigh`.
+A key `install.sh` named as dropped in 2.3 that the host needs goes into one:
+
+```sh
+mkdir -p <CONFIG_HOME>/systemd/user/<SLICE>.d
+printf '[Slice]\n<KEY>=<VALUE>\n' > <CONFIG_HOME>/systemd/user/<SLICE>.d/10-<name>.conf
+```
+
+`systemctl --user revert <SLICE>` removes the slice's `<SLICE>.d/` in all three directories at
+once, host drop-ins included, and keeps the installed slice file, which has no vendor copy under
+`/usr`. It is safe for a slice with no host drop-in to keep, such as `hive.slice` on the
+deployment host; for a slice with one, such as `hive-heads.slice` with its `MemoryHigh`, remove
+the overriding files one by one instead.
 
 In `<HIVE_CONFIG>`, replace the `head_io_device`, `head_io_read_max` and `head_io_write_max`
 lines, commented out or not, with `head_io_device` and the per-head `head_io_read_iops` and
@@ -116,17 +154,23 @@ and with one stderr line naming it.
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user show hive-heads.slice hive-urgent.slice background.slice -p DropInPaths
+slices="ulei.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
+systemctl --user show $slices -p Id -p DropInPaths
+systemctl --user show $slices -p DropInPaths --value | tr ' ' '\n' |
+  xargs -r grep -HE '^[[:space:]]*(Startup)?(CPU|IO|AllowedCPUs)'
 ```
 
-`DropInPaths` must be empty for each: `install.sh` writes whole slice files and no drop-in. With a
-head and a background unit running:
+`DropInPaths` may list only host drop-ins of 2.4, each under `<CONFIG_HOME>/systemd/user/`, and
+the `grep` must print nothing: no remaining drop-in sets a CPU or IO key. `systemctl --user cat
+<SLICE>` shows the slice file and each drop-in's lines under its path. With a head and a
+background unit running:
 
 ```sh
+cat <MANAGER>/hive.slice/cpu.weight
 cat <MANAGER>/hive.slice/hive-heads.slice/io.max <MANAGER>/hive.slice/hive-heads.slice/cpu.max
 cat <MANAGER>/background.slice/io.max <MANAGER>/background.slice/cpu.max
 ```
 
-`io.max` names the device of `<DEVICE>` with the `riops` and `wiops` of section 1 and `cpu.max`
-the quota. Rollback: put the removed files back from the account's backup and
+`hive.slice`'s weight is 30, `io.max` names the device of `<DEVICE>` with the `riops` and `wiops`
+of section 1 and `cpu.max` the quota. Rollback: put the removed files back from the account's backup and
 `systemctl --user daemon-reload`.

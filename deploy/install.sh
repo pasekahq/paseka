@@ -13,7 +13,9 @@
 # no connector and not ulei-priv, which the owner installs as root (ADR-0073). The class slices
 # hive-heads, hive-urgent and background get their caps appended (ADR-0103): CPUQuota a share of
 # the CPUs (nproc), and the IOPS caps shares of the [host.io] table of ulei.toml, without which
-# they get none; it says so, and whether the user manager has the io controller. The second
+# they get none; it says so, and whether the user manager has the io controller. Before it
+# replaces a slice of other bytes, it prints one line naming each Key=value of the installed file
+# that the new one lacks; it writes and removes no drop-in of a slice. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
 # The fourth, as root, fills the placeholders of systemd/system/ulei-engine.service, its gateway
 # proxy's two units and the drop-ins of systemd/system/ulei-engine.service.d for ACCOUNT and the
@@ -171,23 +173,47 @@ host_io() {
   fi
 }
 
-# Writes to $2 the class slice $1 of deploy/systemd with its caps appended: CPUQuota of $cpus
-# CPUs and, with $device set, the IOPS shares of $read_iops and $write_iops; the percentages are
-# ADR-0103's.
+# Writes to $2 the slice $1 of deploy/systemd with its caps appended: CPUQuota of $cpus CPUs and,
+# with $device set, the IOPS shares of $read_iops and $write_iops; the percentages are ADR-0103's.
+# ulei.slice and hive.slice get none.
 class_slice() {
   case "$1" in
     hive-heads.slice) cpu=50 read=33 write=20 ;;
     hive-urgent.slice) cpu=0 read=15 write=10 ;;
     background.slice) cpu=25 read=25 write=20 ;;
+    *) cpu=0 read=0 write=0 ;;
   esac
   {
     cat "$here/systemd/$1"
     if [ "$cpu" -gt 0 ]; then echo "CPUQuota=$((cpus * cpu))%"; fi
-    if [ -n "$device" ]; then
+    if [ -n "$device" ] && [ "$read" -gt 0 ]; then
       echo "IOReadIOPSMax=$device $(share "$read_iops" "$read")"
       echo "IOWriteIOPSMax=$device $(share "$write_iops" "$write")"
     fi
   } > "$2"
+}
+
+# Prints one line naming each Key=value of the installed slice $2 that the file $1 about to
+# replace it lacks in the same section, nothing when $2 is missing, has $1's bytes or loses no key.
+# On a failure it returns 1 with the reason in $reason.
+dropped() {
+  { [ -f "$2" ] && ! cmp -s "$1" "$2"; } || return 0
+  keys=$(awk '
+    FNR == 1 { section = ""; new = FILENAME == ARGV[1] }
+    /^[ \t]*([#;]|$)/ { next }
+    /^[ \t]*\[/ { section = $0; gsub(/[ \t]/, "", section); next }
+    {
+      key = $0; sub(/^[ \t]*/, "", key); sub(/[ \t]*=.*$/, "", key)
+      value = $0; sub(/^[^=]*=?[ \t]*/, "", value); sub(/[ \t]*$/, "", value)
+      item = key "=" value
+      if (new) { carried[section SUBSEP item] = 1; next }
+      if (!((section SUBSEP item) in carried)) { out = out sep item; sep = "; " }
+    }
+    END { print out }
+  ' "$1" "$2" 2>&1) || { reason="cannot read $2: $keys"; return 1; }
+  if [ -n "$keys" ]; then
+    echo "the new ${2##*/} drops from $2: $keys; a host-local key belongs in a drop-in $2.d/<name>.conf, which this script leaves in place (docs/runbooks/io-classes.md 2.4)"
+  fi
 }
 
 # $2 percent of $1, at least 1.
@@ -372,8 +398,8 @@ set -- ulei ulei-inbox ulei-engine ulei-web ulei-tg ulei-connectors ulei-memory 
   ulei-garden ulei-garden-embed
 units="ulei-engine.service ulei-inbox.service ulei-tg.service ulei-connectors.service ulei-memory.service
   ulei-hive-mcp.service ulei-garden.service ulei-night.service ulei-night.timer ulei-uncertain.service
-  ulei-uncertain.timer ulei-hive-watchdog.service ulei-hive-watchdog.timer ulei.slice"
-slices="hive-heads.slice hive-urgent.slice background.slice"
+  ulei-uncertain.timer ulei-hive-watchdog.service ulei-hive-watchdog.timer"
+slices="ulei.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
 case "${HOME:-}" in
@@ -516,6 +542,7 @@ done
 for slice in $slices; do
   made="$unitdir/.$slice.$$"
   reason=$(class_slice "$slice" "$made" 2>&1) || { rm -f "$made"; fail slices "$reason"; }
+  dropped "$made" "$unitdir/$slice" || { rm -f "$made"; fail slices "$reason"; }
   place "$made" "$unitdir/$slice" 0644 || { rm -f "$made"; fail slices "$reason"; }
   rm -f "$made"
 done
