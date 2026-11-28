@@ -946,16 +946,21 @@ fn a_journal_locked_past_the_request_deadline_answers_500_within_it() {
     let dir = Scratch::new();
     let deadline = Duration::from_millis(300);
     let server = server(&dir, own_uid(), deadline);
+    // Another process's write lock: in WAL (ADR-0107) a read goes on beside it, a write waits.
     let lock = rusqlite::Connection::open(dir.path("journal.sqlite3")).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let body = json!({"session": "chat"}).to_string();
-    let (raw, elapsed) = serve_pair(&server, &request("status", body.as_bytes()));
+    let status = json!({"session": "chat"}).to_string();
+    let (raw, elapsed) = serve_pair(&server, &request("status", status.as_bytes()));
+    assert_eq!(parse(&raw).status, 200);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let set = json!({"session": "chat", "route": "deep"}).to_string();
+    let (raw, elapsed) = serve_pair(&server, &request("set_route", set.as_bytes()));
     let response = parse(&raw);
     assert_eq!(response.status, 500, "{}", response.head);
     // The journal's own lock wait is 10 s; the rest of the margin is room for a loaded host.
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
     lock.execute_batch("ROLLBACK").unwrap();
-    let (raw, _) = serve_pair(&server, &request("status", body.as_bytes()));
+    let (raw, _) = serve_pair(&server, &request("set_route", set.as_bytes()));
     assert_eq!(parse(&raw).status, 200);
 }
 

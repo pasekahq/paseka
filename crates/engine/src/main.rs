@@ -548,14 +548,7 @@ fn journaled(
         policies(config, run, &db, &terminal_output, &socket, cache).map_err(|e| fail(&*e))?;
     let cwd = std::env::current_dir().map_err(|e| fail(&format!("working directory: {e}")))?;
 
-    // The process's writer, made here for `run`; reads go to a read-only connection (ADR-0107).
-    let writer = Writer::open(&db).map_err(|e| fail(&e))?;
-    let journal = Journal::open_read_only(&db).map_err(|e| fail(&e))?;
-    let (session, base) = writer
-        .write(format_args!("session key={}", run.session), |journal| {
-            session_of(journal, run)
-        })
-        .map_err(|e| fail(&e))?;
+    let (writer, journal, (session, base)) = open_journal(&db, run).map_err(|e| fail(&e))?;
     let route = route_of(run, &session, &base);
     let next = journal.next_turn(session.id).map_err(|e| fail(&e))?;
     let stores = stores(config).map_err(|e| fail(&e))?;
@@ -943,6 +936,21 @@ fn journal_tools(
         tools.register(Box::new(GardenPropose::new(garden, origin)))?;
     }
     Ok(())
+}
+
+/// The process's writer of the journal `db` (made here for `run`, ADR-0107), a read-only
+/// connection for the turn's reads, and the session `run` runs in with its default route
+/// ([`session_of`]).
+fn open_journal(
+    db: &Path,
+    run: &Run,
+) -> Result<(Writer, Journal, (Session, String)), journal::Error> {
+    let writer = Writer::open(db)?;
+    let journal = Journal::open_read_only(db)?;
+    let session = writer.write(format_args!("session key={}", run.session), |journal| {
+        session_of(journal, run)
+    })?;
+    Ok((writer, journal, session))
 }
 
 /// The session `run` runs in, a new one of its key for `run.new`, and the route alias a session
