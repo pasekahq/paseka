@@ -81,7 +81,7 @@ fn append_commits_while_a_reader_holds_a_read_transaction() {
     let session = journal.session("main").unwrap().id;
     append(&mut journal, session, "first").unwrap();
 
-    let (held, hold) = mpsc::channel();
+    let (snapshot, snapshot_taken) = mpsc::channel();
     let (done, release) = mpsc::channel::<()>();
     let reader = {
         let path = path.clone();
@@ -92,7 +92,7 @@ fn append_commits_while_a_reader_holds_a_read_transaction() {
             let count: i64 = conn
                 .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
                 .unwrap();
-            held.send(count).unwrap();
+            snapshot.send(count).unwrap();
             // Holds the read transaction for five busy timeouts, or until the append is done.
             let _ = release.recv_timeout(busy * 5);
             let still: i64 = conn
@@ -102,7 +102,7 @@ fn append_commits_while_a_reader_holds_a_read_transaction() {
             (count, still)
         })
     };
-    let before = hold.recv().unwrap();
+    let before = snapshot_taken.recv().unwrap();
     let appended = append(&mut journal, session, "second");
     done.send(()).unwrap();
     let (count, still) = reader.join().unwrap();
