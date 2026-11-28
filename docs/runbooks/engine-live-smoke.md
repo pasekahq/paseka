@@ -1064,6 +1064,100 @@ Roll back the whole smoke, in this order, each step's own roll back:
 4. Telegram: revoke the smoke bot's token with BotFather when the bot is not kept, and remove
    `<BOT_TOKEN_FILE>`.
 
+## 16. Route windows on an existing host
+
+A step of its own on a host that already runs the units, after a release with ADR-0110 is
+installed: every qb alias the owner can pick with `/model` gets a compaction window. The aliases
+of such a host are `opus`, `sonnet`, `haiku`, `chat`, `compact` and `cheap`; below, `<ALIAS>`
+is each in turn. Do it while `ulei status` shows the session `idle`.
+
+Confirm. As `<ULEI_USER>`:
+
+```sh
+systemctl --user restart ulei-engine.service
+journalctl --user -u ulei-engine -n 20 | grep 'ulei-engine windows:'
+curl -sS --unix-socket <QB_GATEWAY_SOCKET> http://localhost/v1/model/routes; echo
+```
+
+The windows line names every alias (section "Reference: `ulei-engine serve`"). For each
+`<ALIAS>`:
+
+- `<ALIAS> <tokens> (setting)`: the key in `ulei.toml` sets it; nothing to add.
+- `<ALIAS> <tokens> (<model>)`: the default of the model qb pins, from the per-model table of
+  "Reference: settings". It applies unless the alias's logins serve a smaller window than the
+  table gives that model, as a 200000-token login of a Claude model the table lists at 1000000;
+  then add the key with the smaller window.
+- `<ALIAS> none`: a ladder route (no `model` in qb's answer), or a model the table lacks; add the
+  key with the smallest window of the models the route can reach.
+- `gateway unreachable (...)`: fix qb first (step 4) and restart the engine again; the line then
+  lists qb's aliases.
+
+Edit. Back up the file, then add one section per alias that needs a key (`<TOKENS>` from the
+vendor's model documentation), and `trace_file` under `[engine]` when it is unset:
+
+```sh
+cp -p <CONFIG_HOME>/ulei/ulei.toml <CONFIG_HOME>/ulei/ulei.toml.bak
+```
+
+```toml
+[engine]
+trace_file = "<STATE_HOME>/ulei/engine/trace.ndjson"
+
+[engine.routes.<ALIAS>]
+context_length = <TOKENS>
+```
+
+```sh
+~/.local/bin/ulei status; echo "exit $?"
+systemctl --user restart ulei-engine.service
+journalctl --user -u ulei-engine -n 20 | grep 'ulei-engine windows:'
+```
+
+Expected: `ulei status` exits 0 (2 is a config it refused, with the line of ADR-0040 section 2),
+and the windows line ends with `every route has a window`.
+
+Live check, once per `<ALIAS>`. Read the session's last prompt size with the shell helpers before step 1
+(`$J`, `$S`):
+
+```sh
+sqlite3 -readonly "$J" "SELECT json_extract(usage, '$.input') + json_extract(usage, '$.cache_read')
+  + json_extract(usage, '$.cache_write') FROM steps
+  WHERE session = (SELECT max(id) FROM sessions WHERE key = '$S') ORDER BY turn DESC, step DESC LIMIT 1"
+```
+
+Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `ulei.toml`
+(the cap applies only to a route with a window, so a compaction proves the window), restart the
+engine, and in Telegram send:
+
+```text
+/model <ALIAS>
+Reply with the word: compacted
+```
+
+Then, as `<ULEI_USER>`:
+
+```sh
+T=<STATE_HOME>/ulei/engine/trace.ndjson
+grep '"kind":"turn"' "$T" | tail -1
+grep '"kind":"compaction"' "$T" | tail -1
+```
+
+Expected: the last `turn` line holds `"route":"<ALIAS>"`, and the last `compaction` line has the
+same `"session"` and `"turn"` with `"ok":true`. Afterwards remove the `threshold_tokens` line,
+restart the engine and send `/model` with the alias the owner uses.
+
+Pass: every alias in the windows line with a window and a `compaction` line on each. Fail: an
+alias `none` after the edit (its key is missing or misspelt: the section name is the alias), or
+no `compaction` line on a turn of that route (the windows line of the last start names the
+route's window).
+
+Roll back:
+
+```sh
+cp -p <CONFIG_HOME>/ulei/ulei.toml.bak <CONFIG_HOME>/ulei/ulei.toml
+systemctl --user restart ulei-engine.service
+```
+
 ## Reference: `ulei-engine run`
 
 ```sh
@@ -1101,7 +1195,8 @@ ulei-engine serve [--config PATH]
 ```
 
 Reads its settings once, opens the journal, binds the C6 socket `engine.c6_socket` with mode
-0600, prints `ulei-engine ready <socket>` to stdout and serves C6 per ADR-0008 until `accept`
+0600, reads qb's routes and writes the windows line to stderr, prints `ulei-engine ready
+<socket>` to stdout and serves C6 per ADR-0008 until `accept`
 fails: `inject` and `is_idle` on the session `engine.owner_session`, `status`, `submit_turn`,
 `interrupt` and `set_route` (ADR-0028). `interrupt` ends the running turn of a session as a
 signal ends the turn of `run` and drops the turn queued next; the turn reports `interrupted`
@@ -1117,6 +1212,20 @@ not the user's or that other users can access fails the start, as does any setti
 failed start or a failed `accept` exits 1 with one stderr line `ulei-engine: <reason>`.
 SIGINT and SIGTERM end `serve` at once: running turns are not appended, and their tool process
 groups end only with the service unit's control group (ADR-0029).
+
+The windows line names each alias qb lists, then `engine.default_route`,
+`engine.compression.route` and `night.route` when qb does not list them, each with its window
+(see `engine.routes.<alias>.context_length`) and where it came from, then the aliases without
+one:
+
+```text
+ulei-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5); without a window: cheap
+ulei-engine windows: gateway unreachable (<reason>), settings only; main none, compact none, small none; without a window: main, compact, small
+```
+
+The routes read at the start serve every turn; when that read failed, each turn reads them
+again, and each C6 `set_route` replaces them with its own read. A turn on an alias without a
+window runs as the settings row says.
 
 ## Reference: settings
 
@@ -1213,9 +1322,63 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.compression.proactive_prune_tokens` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS` | Prompt tokens, read as the compaction reads them, from which a step after tool calls that did not compact prunes old tool results without a model turn, with or without a window (ADR-0098); a non-negative integer, `0` never prunes. Default 120000. |
 | `engine.compression.proactive_prune_min_result_chars` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS` | Characters above which such a prune replaces a tool result outside the last `protect_last_n` messages with its one-line description; a non-negative integer, at least 200, `0` is the default. Default 8000. |
 | `engine.compression.proactive_prune_min_reclaim_tokens` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS` | Rough tokens such a prune must reclaim to be kept; a kept prune waits for the session to regrow by at least `proactive_prune_tokens` before the next. A non-negative integer, `0` keeps any prune. Default 4096. |
-| `engine.routes.<alias>.context_length` | `ULEI_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. Set: a step whose prompt, as the last step's usage reports it (`input` + `cache_read` + `cache_write`), reaches the threshold compacts the session first. Unset: only a `context_too_long` answer compacts, sized for a 256000-token window. |
+| `engine.routes.<alias>.context_length` | `ULEI_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a step whose prompt, as the last step's usage reports it (`input` + `cache_read` + `cache_write`), reaches the threshold compacts the session first. Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
 | `engine.routes.<alias>.max_tokens` | `ULEI_ENGINE_ROUTES_<ALIAS>_MAX_TOKENS` | `max_tokens` of every step on the route alias, which the window reserves for output; a positive integer. Default 16384. A compaction summary turn always reserves 16384. |
 | `security.redact_secrets` | `ULEI_SECURITY_REDACT_SECRETS` | Masks secrets in the output of `terminal`, `read_file` and `search_files`; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+
+Per-model default windows: a model id, lowercased, takes the tokens of the longest text of the
+table it contains, the earlier row on a tie, so `claude-opus-4-8-20261001` takes 1000000 from
+`claude-opus-4-8` and `claude-haiku-4-5` takes 200000 from `claude`.
+
+| Text the model id contains | Tokens |
+|---|---|
+| `claude-fable-5`, `claude-fable`, `claude-opus-5`, `claude-sonnet-5`, `claude-opus-4-8`, `claude-opus-4.8`, `claude-opus-4-7`, `claude-opus-4.7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-opus-4.6`, `claude-sonnet-4.6` | 1000000 |
+| `claude` | 200000 |
+| `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.6-sol`, `gpt-5.5` | 1050000 |
+| `gpt-5.4-nano`, `gpt-5.4-mini` | 400000 |
+| `gpt-5.4` | 1050000 |
+| `gpt-5.3-codex-spark`, `gpt-5.1-chat` | 128000 |
+| `gpt-5` | 400000 |
+| `gpt-4.1` | 1047576 |
+| `gpt-4` | 128000 |
+| `gemini` | 1048576 |
+| `gemma-4`, `gemma4`, `gemma-4-31b` | 256000 |
+| `gemma-3` | 131072 |
+| `gemma` | 8192 |
+| `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-chat`, `deepseek-reasoner` | 1000000 |
+| `deepseek` | 128000 |
+| `llama` | 131072 |
+| `qwen3.8-max` | 1000000 |
+| `qwen3.6-plus`, `qwen3.7-plus` | 1048576 |
+| `qwen3-coder-plus` | 1000000 |
+| `qwen3-coder`, `qwen3-max` | 262144 |
+| `qwen` | 131072 |
+| `minimax-m3` | 1000000 |
+| `minimax` | 204800 |
+| `glm-5.2` | 1048576 |
+| `glm-5.2:free` | 256000 |
+| `glm` | 202752 |
+| `grok-composer` | 200000 |
+| `grok-build-latest` | 500000 |
+| `grok-build`, `grok-code-fast` | 256000 |
+| `grok-2-vision` | 8192 |
+| `grok-4-fast`, `grok-4.20` | 2000000 |
+| `grok-4.6`, `grok-4.5` | 500000 |
+| `grok-4.3` | 1000000 |
+| `grok-4` | 256000 |
+| `grok-3`, `grok-2`, `grok` | 131072 |
+| `kimi-k3` | 1048576 |
+| `kimi`, `solar-open2` | 262144 |
+| `solar-pro3` | 131072 |
+| `solar-pro2` | 65536 |
+| `solar-mini` | 32768 |
+| `hy3-preview`, `hy3` | 262144 |
+| `x-preview-f`, `ox-alpha` | 1048576 |
+| `nemotron-3.5-lightning` | 1000000 |
+| `nemotron` | 131072 |
+| `laguna-s-2.1`, `laguna-xs-2.1`, `trinity`, `elephant` | 262144 |
+| `mimo-v2-pro`, `mimo-v2.5-pro`, `mimo-v2.5` | 1048576 |
+| `mimo-v2-omni`, `mimo-v2-flash` | 262144 |
 
 The config file accepts only section headers, `key = "string"`, `key = integer`,
 `key = true` or `false`, comments and blank lines; any other line fails with
