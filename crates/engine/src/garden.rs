@@ -1,10 +1,12 @@
 //! Client of the garden's C7 `forget`, `pointers`, `propose` and `search`: HTTP/1.1 with JSON
 //! bodies over its Unix socket, one request per connection, every connect, read and write within
-//! 5 s; a `pointers` call ends within [`POINTERS_DEADLINE`] (ADR-0047 section 3b). A `propose`
+//! 5 s; a `pointers` call ends within its deadline, `garden.pointers_deadline_ms`, by default
+//! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose`
 //! that times out is sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one
 //! connection at a time, so a busy daemon can write the record and answer after the client gave
 //! up, and the seedbed answers the same candidate again with the record it already holds.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -15,17 +17,32 @@ use ulei_contracts::generated::c7::{
     SearchRequest, SearchResponse,
 };
 
+use crate::config::{self, Config};
 use crate::gateway::{self, Malformed};
 
 /// The C7 deadline of every read and write of a connection, used for the connect too.
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// The whole `pointers` call, connect to last byte: a later answer starts the turn without
-/// pointers (ADR-0047 section 3b).
-pub const POINTERS_DEADLINE: Duration = Duration::from_millis(150);
+/// The whole `pointers` call, connect to last byte, when `garden.pointers_deadline_ms` is unset:
+/// a later answer starts the turn without pointers (ADR-0047 section 3b, ADR-0107).
+pub const DEFAULT_POINTERS_DEADLINE: Duration = Duration::from_millis(400);
 /// The connect and every read and write of the second `propose` after the first timed out.
 pub const PROPOSE_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most bytes of a C7 body.
 const MAX_BODY: usize = 1024 * 1024;
+
+/// The `pointers` deadline `garden.pointers_deadline_ms` names: `env` when set, else the file's
+/// integer, else [`DEFAULT_POINTERS_DEADLINE`]; milliseconds above 0, a value past 5 s cut to it.
+///
+/// # Errors
+/// [`config::Error::NotPositive`] for a value that is not a positive decimal integer.
+pub fn pointers_deadline(
+    config: &Config,
+    env: Option<OsString>,
+) -> Result<Duration, config::Error> {
+    let default = usize::try_from(DEFAULT_POINTERS_DEADLINE.as_millis()).unwrap_or(usize::MAX);
+    let ms = config.positive(config::GARDEN_POINTERS_DEADLINE_MS, env, default)?;
+    Ok(Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)).min(TIMEOUT))
+}
 
 /// Why a garden call failed.
 #[derive(Debug)]
@@ -67,31 +84,42 @@ impl std::error::Error for Error {}
 pub struct Client {
     http: gateway::Client,
     /// The same socket with the connect and every read and write bounded by
-    /// [`POINTERS_DEADLINE`].
+    /// `pointers_deadline`.
     quick: gateway::Client,
+    /// The whole `pointers` call.
+    pointers_deadline: Duration,
     /// The same socket with the connect and every read and write bounded by
     /// [`PROPOSE_RETRY_TIMEOUT`], for the second `propose`.
     patient: gateway::Client,
 }
 
 impl Client {
-    /// A client of the garden listening at `socket`.
+    /// A client of the garden listening at `socket`, its `pointers` deadline
+    /// [`DEFAULT_POINTERS_DEADLINE`].
     pub fn new(socket: impl Into<PathBuf>) -> Self {
+        Self::with_pointers_deadline(socket, DEFAULT_POINTERS_DEADLINE)
+    }
+
+    /// A client of the garden listening at `socket` whose `pointers` calls end within
+    /// `deadline`, at most the 5 s of every C7 read and write.
+    pub fn with_pointers_deadline(socket: impl Into<PathBuf>, deadline: Duration) -> Self {
         let socket = socket.into();
+        let deadline = deadline.min(TIMEOUT);
         Self {
             http: gateway::Client::new(socket.clone(), TIMEOUT, TIMEOUT),
-            quick: gateway::Client::new(socket.clone(), POINTERS_DEADLINE, POINTERS_DEADLINE),
+            quick: gateway::Client::new(socket.clone(), deadline, deadline),
+            pointers_deadline: deadline,
             patient: gateway::Client::new(socket, PROPOSE_RETRY_TIMEOUT, PROPOSE_RETRY_TIMEOUT),
         }
     }
 
-    /// C7 `pointers`, the whole call within [`POINTERS_DEADLINE`].
+    /// C7 `pointers`, the whole call within the client's deadline.
     ///
     /// # Errors
     /// [`Error`]; a call past the deadline is [`Error::Unreachable`] with
     /// [`gateway::Error::Timeout`].
     pub fn pointers(&self, request: &PointersRequest) -> Result<PointersResponse, Error> {
-        let deadline = Instant::now() + POINTERS_DEADLINE;
+        let deadline = Instant::now() + self.pointers_deadline;
         let body = serde_json::to_vec(request)
             .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
         let answer = answer(self.quick.exchange(

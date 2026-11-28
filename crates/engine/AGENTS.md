@@ -16,7 +16,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
-  context, within `garden::POINTERS_DEADLINE` (150 ms), a failure one stderr line and never a
+  context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 400 ms, when
+  unset; ADR-0107), a failure one stderr line and never a
   failed or delayed turn; and the tools `garden_search` and `garden_propose`, registered only
   when the socket is set, with `garden_review` (C7 `reconcile_review`, what the night's judge
   changed on its own; it never reports changes unasked). `tests/garden.rs` runs them on the fake

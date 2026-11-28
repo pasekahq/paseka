@@ -16,6 +16,7 @@ use ulei_engine::config::{
     CONCURRENT_TOOL_TIMEOUT, Config, Error, MAX_STEPS, MAX_TIMEOUT, ROUTE_CONTEXT_LENGTH,
     ROUTE_MAX_TOKENS, WEB_BASE_URL,
 };
+use ulei_engine::garden;
 use ulei_engine::policy::GuardrailConfig;
 use ulei_engine::tools::Budget;
 
@@ -600,4 +601,39 @@ fn the_spill_keys_set_the_thresholds_of_saving_tool_results_to_files() {
         refused("spill_step_chars = \"lots\""),
         "config {path} line 2: engine.spill_step_chars must be an integer"
     );
+}
+
+#[test]
+fn the_garden_pointers_deadline_comes_from_the_environment_then_the_file_and_refuses_zero() {
+    let dir = Scratch::new();
+    let garden_file =
+        |line: &str| read(&write(&dir, &format!("[garden]\n{line}\n")), &|_| None).unwrap();
+    assert_eq!(
+        garden::pointers_deadline(&empty(), None).unwrap(),
+        Duration::from_millis(400)
+    );
+    let config = garden_file("pointers_deadline_ms = 250");
+    assert_eq!(
+        garden::pointers_deadline(&config, None).unwrap(),
+        Duration::from_millis(250)
+    );
+    assert_eq!(
+        garden::pointers_deadline(&config, Some(OsString::from("120"))).unwrap(),
+        Duration::from_millis(120)
+    );
+    // Past the 5 s of every C7 read and write, the deadline is cut to it.
+    assert_eq!(
+        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 60000"), None).unwrap(),
+        Duration::from_secs(5)
+    );
+    assert_eq!(
+        garden::pointers_deadline(&garden_file("pointers_deadline_ms = 0"), None)
+            .unwrap_err()
+            .to_string(),
+        "garden.pointers_deadline_ms (ULEI_GARDEN_POINTERS_DEADLINE_MS) must be a positive integer"
+    );
+    for env in ["0", "-5", "fast", "0.3"] {
+        let error = garden::pointers_deadline(&config, Some(OsString::from(env))).unwrap_err();
+        assert!(matches!(error, Error::NotPositive(_)), "{env}: {error}");
+    }
 }

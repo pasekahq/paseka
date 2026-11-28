@@ -586,6 +586,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `Message` (a C4G `Message` in canonical form at its position in the session) and `Step`
   (request id, route and usage of one gateway request of a turn).
 
+## C9 0.18.0
+- Key `garden.pointers_deadline_ms` (`integer`, milliseconds above 0, a value past 5000 cut to
+  it, default 400; additive, ADR-0107): the engine's deadline of the C7 `pointers` call of an
+  owner turn, until now a fixed 150 ms.
+
 ## C9 0.17.0
 - Section `host` with the table `host.io` (additive, ADR-0103): `device` (`string`, a path under
   `/dev/`), `read_iops` and `write_iops` (`integer`, what the device sustains). No daemon reads

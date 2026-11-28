@@ -471,6 +471,10 @@
           "type": "integer",
           "description": "Characters of the core profile; default 1375."
         },
+        "pointers_deadline_ms": {
+          "type": "integer",
+          "description": "Milliseconds of the engine's whole C7 `pointers` call of an owner turn, above 0, a value past 5000 cut to it; default 400 (ADR-0107)."
+        },
         "reranker": {
           "type": "string",
           "description": "The reranker; only `none`, the default, is accepted."
