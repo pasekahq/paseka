@@ -13,7 +13,7 @@ use ulei_contracts::generated::c4g;
 
 use super::{Args, Context, Output, SET_MODEL, json_array, json_object, json_str, object_schema};
 use crate::gateway;
-use crate::journal::Journal;
+use crate::journal::{Journal, Writer};
 use crate::policy::Origin;
 
 /// How long a journal write waits for a lock held by another turn.
@@ -99,12 +99,14 @@ impl SetModel {
         }
         let global = args.opt_bool("global")?.unwrap_or(false);
         let stored_default = (alias != self.configured).then_some(alias);
-        Journal::open(&self.journal)
-            .and_then(|mut journal| {
-                if global {
-                    journal.store_default_route(stored_default, JOURNAL_WAIT)?;
-                }
-                journal.store_route(&self.key, alias, JOURNAL_WAIT)
+        Writer::open(&self.journal)
+            .and_then(|writer| {
+                writer.write(format_args!("set_model key={}", self.key), |journal| {
+                    if global {
+                        journal.store_default_route(stored_default, JOURNAL_WAIT)?;
+                    }
+                    journal.store_route(&self.key, alias, JOURNAL_WAIT)
+                })
             })
             .map_err(|e| format!("journal write failed ({e}); the model was not changed"))?;
         let note = if global {
@@ -124,7 +126,7 @@ impl SetModel {
 
     /// The alias in force for the session's next turn: the stored one, else the default.
     fn current(&self) -> Result<String, String> {
-        let stored = Journal::open(&self.journal)
+        let stored = Journal::open_read_only(&self.journal)
             .and_then(|journal| journal.route(&self.key, JOURNAL_WAIT))
             .map_err(|e| format!("journal read failed: {e}"))?;
         Ok(stored.unwrap_or_else(|| self.default_route.clone()))

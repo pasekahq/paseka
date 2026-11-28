@@ -114,7 +114,7 @@ impl ArchiveSearch {
             Ok(facts) => (facts, None),
             Err(why) => (Vec::new(), Some(why)),
         };
-        let journal = Journal::open(&self.journal).map_err(|e| e.to_string())?;
+        let journal = Journal::open_read_only(&self.journal).map_err(|e| e.to_string())?;
         let (forest, forest_error) = match self.forest_tier(&journal, &query) {
             Ok(Ok(records)) => (records, None),
             Ok(Err(why)) => (Vec::new(), Some(why)),
