@@ -10,6 +10,7 @@
 //! - `adr [--base REV]`         ADR format, and (with a base) "new crate/dependency/pin/contract
 //!   needs an ADR with a matching `Affects:` line"
 //! - `units`                    every user service of deploy/systemd sets a class `Slice=`
+//! - `personal`                 no path fragment of the owner's host under deploy/
 //! - `check [--base REV]`       all of the above in check mode
 
 mod adr;
@@ -17,6 +18,7 @@ mod arch;
 mod codegen;
 mod contracts;
 mod map;
+mod personal;
 mod pytree;
 mod units;
 mod util;
@@ -41,14 +43,16 @@ fn main() -> ExitCode {
         "contracts" => contracts::run(&root, base),
         "adr" => adr::run(&root, base),
         "units" => units::run(&root),
+        "personal" => personal::run(&root),
         "check" => arch::run(&root)
             .and_then(|()| map::run(&root, true))
             .and_then(|()| contracts::run(&root, base))
             .and_then(|()| adr::run(&root, base))
-            .and_then(|()| units::run(&root)),
+            .and_then(|()| units::run(&root))
+            .and_then(|()| personal::run(&root)),
         _ => {
             eprintln!(
-                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | check [--base REV]>"
+                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | personal | check [--base REV]>"
             );
             return ExitCode::from(2);
         }
