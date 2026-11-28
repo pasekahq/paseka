@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::params;
 
 use super::search::MessageRole;
-use super::{Error, Journal, waiting};
+use super::{Error, Journal};
 
 const RAW: &str = "SELECT m.n, m.session, s.key, m.seq, m.at, f.role, f.content, m.message FROM messages m JOIN sessions s ON s.id = m.session JOIN messages_fts f ON f.rowid = m.n WHERE m.origin = 'turn' AND m.n > ?1 AND (?2 IS NULL OR m.at >= ?2) AND (?3 IS NULL OR m.at <= ?3) ORDER BY m.n LIMIT ?4";
 
@@ -55,7 +55,7 @@ impl Journal {
         within: Duration,
         mut take: impl FnMut(Raw) -> bool,
     ) -> Result<(), Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             let mut stmt = conn.prepare(RAW)?;
             let mut rows = stmt.query(params![
                 i64::try_from(after).unwrap_or(i64::MAX),

@@ -17,7 +17,7 @@ use ulei_contracts::generated::c6::{JobOutcome, JobResult};
 use ulei_contracts::generated::c8;
 
 use crate::gateway;
-use crate::journal::{self, Journal};
+use crate::journal::{self, Journal, Writer};
 use crate::tools::{
     Context, Detached, INTERRUPTED_BEFORE_RUN, Interrupt, JobSpill, Output, Registry, json_object,
     json_str,
@@ -64,6 +64,8 @@ pub struct Jobs {
 #[derive(Debug)]
 struct Inner {
     journal: PathBuf,
+    /// The process's one writer of `journal`.
+    writer: Writer,
     inbox: PathBuf,
     /// The start in microseconds, the first part of every job id.
     epoch: u128,
@@ -90,12 +92,15 @@ impl Jobs {
     /// # Errors
     /// The journal could not be opened or written.
     pub fn start(journal: &Path, inbox: PathBuf) -> Result<Self, journal::Error> {
-        let mut store = Journal::open(journal)?;
-        store.lose_jobs(now())?;
-        let waiting = store.has_ended_jobs()?;
+        let writer = Writer::open(journal)?;
+        let waiting = writer.write(format_args!("lose_jobs"), |store| {
+            store.lose_jobs(now())?;
+            store.has_ended_jobs()
+        })?;
         let jobs = Self {
             inner: Arc::new(Inner {
                 journal: journal.to_owned(),
+                writer,
                 inbox,
                 epoch: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -121,7 +126,7 @@ impl Jobs {
         limit: usize,
         within: Duration,
     ) -> Result<Vec<JobResult>, journal::Error> {
-        let jobs = Journal::open(&self.inner.journal)?.ended_jobs(limit, within)?;
+        let jobs = Journal::open_read_only(&self.inner.journal)?.ended_jobs(limit, within)?;
         Ok(jobs.into_iter().filter_map(result_of).collect())
     }
 
@@ -130,7 +135,12 @@ impl Jobs {
     /// # Errors
     /// The journal could not be written.
     pub fn confirm(&self, ids: &[String], within: Duration) -> Result<usize, journal::Error> {
-        let removed = Journal::open(&self.inner.journal)?.confirm_jobs(ids, within)?;
+        let removed = self
+            .inner
+            .writer
+            .write(format_args!("confirm_jobs"), |store| {
+                store.confirm_jobs(ids, within)
+            })?;
         self.lock().dirty = true;
         self.inner.changed.notify_all();
         Ok(removed)
@@ -144,7 +154,11 @@ impl Jobs {
             return Ok(None);
         }
         let id = format!("{}-{}", self.inner.epoch, state.issued + 1);
-        Journal::open(&self.inner.journal)?.start_job(id.as_str(), tool, started, PULL_TIMEOUT)?;
+        self.inner
+            .writer
+            .write(format_args!("start_job id={id}"), |store| {
+                store.start_job(id.as_str(), tool, started, PULL_TIMEOUT)
+            })?;
         state.issued += 1;
         state.running += 1;
         Ok(Some(id))
@@ -160,8 +174,12 @@ impl Jobs {
             c8::JobOutcome::Ok
         };
         let content = spill.cap(call, output, JOB_OUTPUT_CHARS);
-        let ended = Journal::open(&self.inner.journal)
-            .and_then(|mut store| store.end_job(id, now(), outcome, &content));
+        let ended = self
+            .inner
+            .writer
+            .write(format_args!("end_job id={id}"), |store| {
+                store.end_job(id, now(), outcome, &content)
+            });
         if let Err(e) = ended {
             eprintln!("ulei-engine: could not record the end of job {id}: {e}");
         }
@@ -201,7 +219,8 @@ fn notifier(inner: &Inner) {
     let mut failing = false;
     loop {
         lock(&inner.state).dirty = false;
-        let waiting = Journal::open(&inner.journal).and_then(|store| store.has_ended_jobs());
+        let waiting =
+            Journal::open_read_only(&inner.journal).and_then(|store| store.has_ended_jobs());
         if let Ok(false) = waiting {
             let mut state = lock(&inner.state);
             if !state.dirty {
