@@ -12,7 +12,6 @@
 //! ended background jobs to the owner inbox (ADR-0102).
 
 use std::any::Any;
-use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, DirBuilder};
@@ -40,7 +39,7 @@ use ulei_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
 use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
-use crate::journal::{self, Journal};
+use crate::journal::{self, Journal, Writer};
 use crate::policy::Sender;
 use crate::tools::{Interrupt, Reaction};
 
@@ -500,9 +499,11 @@ impl Lane {
 }
 
 /// The server: the journal that holds the sessions' routes, their `last_turn` after a restart
-/// and the inbox delivery records, the sessions' turns and the settings read at its start.
+/// and the inbox delivery records, read on its own read-only connection and written through the
+/// process's writer, the sessions' turns and the settings read at its start.
 pub struct Server {
-    journal: RefCell<Journal>,
+    journal: Journal,
+    writer: Writer,
     shared: Arc<Shared>,
     runner: Arc<dyn Runner>,
     owner: String,
@@ -513,11 +514,12 @@ pub struct Server {
 }
 
 impl Server {
-    /// A server whose turns `runner` runs, taking `inject` and answering `is_idle` for session
-    /// key `owner`, with `route` as the route of a session that stores none, for peers of `uid`;
-    /// it closes a connection whose request has not fully arrived within `timeout`.
+    /// A server over the journal `writer` writes and the read-only `journal` reads, whose turns
+    /// `runner` runs, taking `inject` and answering `is_idle` for session key `owner`, with
+    /// `route` as the route of a session that stores none, for peers of `uid`; it closes a
+    /// connection whose request has not fully arrived within `timeout`.
     pub fn new(
-        journal: Journal,
+        (writer, journal): (Writer, Journal),
         runner: Arc<dyn Runner>,
         (owner, route): (String, String),
         uid: u32,
@@ -527,7 +529,8 @@ impl Server {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         Self {
-            journal: RefCell::new(journal),
+            journal,
+            writer,
             shared: Arc::new(Shared {
                 lanes: Mutex::new(Lanes {
                     started: start.as_secs_f64(),
@@ -811,7 +814,6 @@ impl Server {
     /// is never removed, so the answer stays true once it is.
     fn owner_journaled(&self, deadline: Instant) -> Result<bool, Reply> {
         self.journal
-            .borrow()
             .has_session(
                 &self.owner,
                 deadline.saturating_duration_since(Instant::now()),
@@ -901,7 +903,6 @@ impl Server {
         };
         let count = usize::try_from(limit).unwrap_or(usize::MAX);
         self.journal
-            .borrow()
             .raw(
                 after,
                 window,
@@ -967,11 +968,16 @@ impl Server {
         let Some(event_id) = event_id else {
             return refused(None);
         };
-        let settled = self.journal.borrow_mut().settle_delivery(
-            &event_id,
-            &report.turn,
-            recorded(report.delivery),
-            deadline.saturating_duration_since(Instant::now()),
+        let settled = self.writer.write(
+            format_args!("settle_delivery event={event_id} turn={}", report.turn),
+            |journal| {
+                journal.settle_delivery(
+                    &event_id,
+                    &report.turn,
+                    recorded(report.delivery),
+                    deadline.saturating_duration_since(Instant::now()),
+                )
+            },
         );
         match settled {
             Ok(true) => {}
@@ -1046,7 +1052,7 @@ impl Server {
 
     /// The status `request` asks for; a journal read is given up at `deadline`.
     fn status(&self, request: StatusRequest, deadline: Instant) -> Result<SessionStatus, Reply> {
-        let journal = self.journal.borrow();
+        let journal = &self.journal;
         let failed = |_| error(ErrorCode::Internal, "journal read failed");
         let within = || deadline.saturating_duration_since(Instant::now());
         let route = match journal.route(&request.session, within()).map_err(failed)? {
@@ -1182,7 +1188,6 @@ impl Server {
         let within = || deadline.saturating_duration_since(Instant::now());
         let recorded = self
             .journal
-            .borrow()
             .delivery(&event.event_id, within())
             .map_err(|_| error(ErrorCode::Internal, "journal read failed"))?;
         if let Some(recorded) = recorded.filter(|r| {
@@ -1210,9 +1215,11 @@ impl Server {
             turn: id.clone(),
             delivery: None,
         };
-        self.journal
-            .borrow_mut()
-            .record_delivery(&record, within())
+        self.writer
+            .write(
+                format_args!("record_delivery event={} turn={id}", record.event_id),
+                |journal| journal.record_delivery(&record, within()),
+            )
             .map_err(|_| error(ErrorCode::Internal, "journal write failed"))?;
         let input = Input {
             request: SubmitTurnRequest {
@@ -1234,10 +1241,10 @@ impl Server {
         );
         if let Err(reply) = started {
             // A record left behind names a turn that never ran, which reads `unknown`.
-            let _ = self
-                .journal
-                .borrow_mut()
-                .forget_delivery(&record.event_id, &id, within());
+            let _ = self.writer.write(
+                format_args!("forget_delivery event={} turn={id}", record.event_id),
+                |journal| journal.forget_delivery(&record.event_id, &id, within()),
+            );
             return Err(reply);
         }
         self.shared.appended.notify_all();
@@ -1269,14 +1276,17 @@ impl Server {
                 }
             }
             let stored = (request.route != self.route).then_some(request.route.as_str());
-            self.journal
-                .borrow_mut()
-                .store_default_route(stored, within())
+            self.writer
+                .write(format_args!("store_default_route"), |journal| {
+                    journal.store_default_route(stored, within())
+                })
                 .map_err(failed)?;
         }
-        self.journal
-            .borrow_mut()
-            .store_route(&request.session, &request.route, within())
+        self.writer
+            .write(
+                format_args!("store_route key={}", request.session),
+                |journal| journal.store_route(&request.session, &request.route, within()),
+            )
             .map_err(failed)?;
         Ok(RouteSet {
             session: request.session,
