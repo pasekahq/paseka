@@ -8,7 +8,9 @@
 //! `ulei.toml`, reads it and checks it against `c9::KEYS`) and [`env_file`] (reads an env-file
 //! the config names). These two are the only code in the crate that reads a file or the
 //! environment at run time; nothing else in it holds logic. [`BUILD_VERSION`] is the build
-//! identity every binary prints and every daemon names in its health answer (ADR-0109).
+//! identity (ADR-0109) every binary prints with `--version`, the inbox, memory and garden name
+//! in their `health` answers, the engine in its `is_idle` answers, `ulei-hive-mcp` in its
+//! `Server` header and `ulei-web` in its `User-Agent`.
 //!
 //! This crate depends on no other workspace crate. Python components (the current agent
 //! runtime, the current Hive, the A2A gate) talk to Rust code only over the wire using these

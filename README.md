@@ -282,7 +282,9 @@ cd <release-dir> && sha256sum -c SHA256SUMS && cd -   # compare with the run's n
 The script needs no root: it checks every file of `SHA256SUMS` before it copies anything, puts the
 binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` into
 `$XDG_CONFIG_HOME/systemd/user` (default `$HOME/.config/systemd/user`, mode 0644), and leaves a
-file with the same bytes as it is, so a second run changes nothing. It installs no connector and
+file with the same bytes as it is, so a second run changes nothing. It keeps the install record
+`$HOME/.local/bin/ulei-install.record` and, before it copies a binary, names the installed ones
+replaced outside it (`docs/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
 not `ulei-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
 `/usr/local/lib/ulei/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
 part 5.2, ADR-0073). It
