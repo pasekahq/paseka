@@ -1,14 +1,6 @@
-"""Test of ``ci/release_assets.sh`` on synthetic release directories (ADR-0112).
-
-``python3 ci/release_assets_run.py WORKDIR`` builds release directories of the layout of
-``ci/release.sh`` with synthetic files under WORKDIR and runs the script on them. It checks that
-the assets are the archive and its sha256 line, that the archive unpacks to exactly
-``SHA256SUMS`` and the files it lists with their bytes and modes, that a second run gives the
-same bytes, and that a release whose file differs from ``SHA256SUMS``, one without a binary the
-installer expects, a malformed ``SHA256SUMS`` and an existing assets directory are each refused
-with one error annotation naming the step and no assets left. Passed checks fold into one notice;
-a failed check is an error annotation; any failed check makes the exit status 1.
-"""
+"""Test of ``ci/release_assets.sh`` on synthetic releases: the assets it writes, unpacked, and its
+refusals, each one error annotation naming the step with no assets left (ADR-0112 section 5).
+``python3 ci/release_assets_run.py WORKDIR``; exit 1 on a failed check."""
 
 from __future__ import annotations
 

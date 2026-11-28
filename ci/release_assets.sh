@@ -1,16 +1,7 @@
 #!/usr/bin/env bash
-# The GitHub release assets of a release directory of ci/release.sh (ADR-0112).
-#   ci/release_assets.sh RELEASE_DIR ASSETS_DIR
-# ASSETS_DIR must not exist. It gets two files, as a release asset name holds no '/':
-#   ulei-x86_64-unknown-linux-musl.tar.gz         SHA256SUMS and every file it lists, by its
-#                                                 relative path with its mode, owner 0, the
-#                                                 checkout's commit time, in byte order
-#   ulei-x86_64-unknown-linux-musl.tar.gz.sha256  the sha256sum line of the archive
-# Then it copies them into a fresh directory, as the download of docs/runbooks/mvp-pilot-cutover.md
-# part 1.3 puts them, and runs that part's checks there: `sha256sum -c` of the archive's line, the
-# archive unpacked into a fresh directory, `sha256sum -c SHA256SUMS` and `deploy/install.sh
-# --verify` on it under an empty home. One notice names the assets and the checks; a failure is
-# one error annotation naming the step and exit 1 (2 for usage), with ASSETS_DIR removed.
+# ci/release_assets.sh RELEASE_DIR ASSETS_DIR: the release assets of ADR-0112 section 5 into the
+# new ASSETS_DIR, then unpacked as runbook mvp-pilot-cutover.md part 1.3 downloads them and checked
+# there; a failure is one error annotation naming the step, exit 1 and no ASSETS_DIR.
 set -euo pipefail
 
 ARCHIVE=ulei-x86_64-unknown-linux-musl.tar.gz
@@ -21,13 +12,8 @@ release=$1
 assets=$2
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 
-annotate() {
-  local level=$1 message=$2
-  message=${message//'%'/'%25'}
-  message=${message//$'\r'/}
-  message=${message//$'\n'/'%0A'}
-  echo "::$level title=release assets::$message"
-}
+# shellcheck source=ci/annotations.sh
+. "$root/ci/annotations.sh"
 
 work=""
 made=0
@@ -39,7 +25,7 @@ trap cleanup EXIT
 
 # One error annotation "release assets: <step>: <reason>" and exit 1.
 fail() {
-  annotate error "release assets: $1: ${2//$'\n'/ }"
+  annotate error "release assets" "release assets: $1: ${2//$'\n'/ }"
   exit 1
 }
 
@@ -79,7 +65,7 @@ sums=$(cd "$unpacked" && sha256sum -c SHA256SUMS 2>&1) || fail SHA256SUMS "sha25
 verified=$(HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" \
   sh "$root/deploy/install.sh" --verify "$unpacked" 2>&1) || fail verify "$verified"
 
-annotate notice "$(cd "$assets" && stat -c '%n %s bytes' "$ARCHIVE" "$SUM")
+annotate notice "release assets" "$(cd "$assets" && stat -c '%n %s bytes' "$ARCHIVE" "$SUM")
 $(cat "$assets/$SUM")
 unpacked as the runbook's download does: $checked; sha256sum -c SHA256SUMS: $(grep -c ': OK$' <<< "$sums") files OK
 $verified"
