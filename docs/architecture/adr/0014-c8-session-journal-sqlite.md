@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-17
 Affects: contract:C8, dep:rusqlite
-Amended by: ADR-0107 (WAL instead of the rollback journal; one read-write connection per process, every other read-only; the schema check once at start).
+Amended by: ADR-0108 (WAL instead of the rollback journal; one read-write connection per process, every other read-only; the schema check once at start).
 
 ## Context
 
@@ -97,7 +97,7 @@ CREATE TABLE deliveries (
 
 Pragmas and settings are those of the `ulei-inbox` store (ADR-0007 section 4) plus foreign
 keys: `journal_mode=DELETE`, `synchronous=FULL`, `cache_size=-512`, `foreign_keys=ON`, a busy
-timeout of 10 s, opened read-write and create with `SQLITE_OPEN_NOFOLLOW`. (ADR-0107: the journal
+timeout of 10 s, opened read-write and create with `SQLITE_OPEN_NOFOLLOW`. (ADR-0108: the journal
 runs WAL; one read-write connection per process opens it so, every other connection opens it
 read-only.) `Journal::open`
 creates a missing directory 0700 and a missing file 0600 (`O_EXCL`, so never through a

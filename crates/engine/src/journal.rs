@@ -41,7 +41,7 @@ pub const SCHEMA_VERSION: i64 = 10;
 pub const MAX_KEY_CHARS: usize = 128;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Settings of the read-write connection after `journal_mode=WAL` (ADR-0107).
+/// Settings of the read-write connection after `journal_mode=WAL` (ADR-0108).
 const PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA cache_size=-512; PRAGMA foreign_keys=ON;";
 const SCHEMA: &str = "CREATE TABLE sessions (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT);
@@ -227,10 +227,10 @@ pub struct Journal {
     busy: Duration,
 }
 
-/// The one read-write connection of this process to each journal file (ADR-0107), by path.
+/// The one read-write connection of this process to each journal file (ADR-0108), by path.
 static WRITERS: Mutex<Vec<(PathBuf, Weak<Mutex<Journal>>)>> = Mutex::new(Vec::new());
 
-/// The one read-write connection of this process to a journal file (ADR-0107): every write of
+/// The one read-write connection of this process to a journal file (ADR-0108): every write of
 /// the engine goes through it, one operation at a time, and nothing else writes the file in this
 /// process. Readers use [`Journal::open_read_only`]; in WAL mode neither blocks the other.
 #[derive(Debug, Clone)]
@@ -279,7 +279,7 @@ impl Writer {
 }
 
 /// Writes one stderr line naming the operation `what` and its wait since `start` when `e` is
-/// `SQLITE_BUSY`, so a lock that outlasted the wait is diagnosable (ADR-0107).
+/// `SQLITE_BUSY`, so a lock that outlasted the wait is diagnosable (ADR-0108).
 pub fn busy_line(e: &Error, what: fmt::Arguments<'_>, start: Instant) {
     if let Error::Sqlite(e) = e
         && e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)

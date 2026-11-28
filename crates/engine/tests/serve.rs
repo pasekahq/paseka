@@ -946,7 +946,7 @@ fn a_journal_locked_past_the_request_deadline_answers_500_within_it() {
     let dir = Scratch::new();
     let deadline = Duration::from_millis(300);
     let server = server(&dir, own_uid(), deadline);
-    // Another process's write lock: in WAL (ADR-0107) a read goes on beside it, a write waits.
+    // Another process's write lock: in WAL (ADR-0108) a read goes on beside it, a write waits.
     let lock = rusqlite::Connection::open(dir.path("journal.sqlite3")).unwrap();
     lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let status = json!({"session": "chat"}).to_string();

@@ -1,4 +1,4 @@
-//! One writer per journal file and WAL (ADR-0107, issue #290): a reader never fails a turn's
+//! One writer per journal file and WAL (ADR-0108, issue #290): a reader never fails a turn's
 //! append, lanes of one process write through one connection, and a file of the rollback journal
 //! converts on open.
 
@@ -191,7 +191,7 @@ fn rollback_journal_file_converts_to_wal_on_open() {
         append(&mut journal, session, "kept").unwrap();
         session
     };
-    // The file as an engine before ADR-0107 left it.
+    // The file as an engine before ADR-0108 left it.
     assert_eq!(pragma(&path, "journal_mode=DELETE"), "delete");
     assert_eq!(header_versions(&path), (1, 1));
 

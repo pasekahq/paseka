@@ -392,7 +392,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(settings) => settings,
         Err(e) => return refused(&e),
     };
-    // The process's one writer: created, migrated and switched to WAL once, here (ADR-0107).
+    // The process's one writer: created, migrated and switched to WAL once, here (ADR-0108).
     let journal = match Writer::open(&db).and_then(|writer| {
         let reader = Journal::open_read_only(&db)?;
         Ok((writer, reader))
@@ -938,7 +938,7 @@ fn journal_tools(
     Ok(())
 }
 
-/// The process's writer of the journal `db` (made here for `run`, ADR-0107), a read-only
+/// The process's writer of the journal `db` (made here for `run`, ADR-0108), a read-only
 /// connection for the turn's reads, and the session `run` runs in with its default route
 /// ([`session_of`]).
 fn open_journal(

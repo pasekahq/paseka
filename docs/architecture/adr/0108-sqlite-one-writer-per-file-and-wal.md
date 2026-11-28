@@ -1,4 +1,4 @@
-# ADR-0107: SQLite: one writer per file and WAL
+# ADR-0108: SQLite: one writer per file and WAL
 
 Status: accepted
 Date: 2026-11-28
