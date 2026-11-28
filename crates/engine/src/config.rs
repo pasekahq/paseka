@@ -433,7 +433,8 @@ pub const COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS: Setting = Setting {
     env: "ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS",
 };
 
-/// Context length in tokens of a route alias; unset, no compaction runs before a step.
+/// Context length in tokens of a route alias; unset, the default of the model the gateway pins
+/// to the alias ([`crate::window`]).
 pub const ROUTE_CONTEXT_LENGTH: ItemSetting = ItemSetting {
     section: "engine.routes",
     field: "context_length",

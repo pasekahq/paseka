@@ -245,6 +245,8 @@ class Gateway:
             except (Failure, OSError):
                 harness.count("gateway_cut")
                 return
+            if request is None:
+                return
             users = [m for m in request["messages"] if m["role"] == "user"]
             tail = tail_of(text_of(users[-1])) if users else None
             harness.count("gateway_turns")

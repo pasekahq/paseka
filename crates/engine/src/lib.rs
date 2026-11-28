@@ -25,6 +25,7 @@ pub mod tools;
 pub mod trace;
 #[cfg(feature = "web")]
 pub mod web;
+pub mod window;
 pub mod zone;
 
 /// Wire types of the contracts this module speaks (`[package.metadata.ulei] contracts`).
