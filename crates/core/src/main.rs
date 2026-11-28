@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     let arg = std::env::args_os().nth(1);
     let mut out = std::io::stdout().lock();
     let result = match arg.as_ref().and_then(|a| a.to_str()) {
-        None | Some("--version" | "-V") => writeln!(out, "ulei {}", ulei_core::VERSION),
+        None | Some("--version" | "-V") => writeln!(out, "ulei {}", ulei_contracts::BUILD_VERSION),
         Some("contracts") => ulei_contracts::CONTRACTS
             .iter()
             .try_for_each(|c| writeln!(out, "{} {} {}", c.id, c.version, c.file)),

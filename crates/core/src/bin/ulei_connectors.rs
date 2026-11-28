@@ -14,14 +14,15 @@ use std::sync::mpsc;
 
 use ulei_contracts::config::Config;
 use ulei_contracts::generated::c11::RunOutcome;
-use ulei_core::cli::flags;
+use ulei_core::cli::{flags, version};
 use ulei_core::config::string;
 use ulei_core::connectors::{
     self, Discovery, Launch, Paths, REFUSED_EXIT, Runs, refusal_line, say,
 };
 use ulei_core::inbox::own_uid;
 
-const USAGE: &str = "usage: ulei-connectors serve [--config PATH]
+const USAGE: &str = "usage: ulei-connectors --version
+       ulei-connectors serve [--config PATH]
        ulei-connectors list [--config PATH]
        ulei-connectors run NAME [--config PATH]
        ulei-connectors reset NAME [--config PATH]
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
             }
         }
         Some("exec") => exec(&args.collect::<Vec<_>>()),
+        Some("--version") if args.len() == 0 => version("ulei-connectors"),
         Some("--help" | "-h") => match std::io::stdout().lock().write_all(USAGE.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),

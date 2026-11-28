@@ -18,7 +18,8 @@ NoNewPrivs, a seccomp filter and its cgroup limits, and that a stop is clean.
 stop that run's unit and leave its record (ADR-0056 section 4).
 ``ulei-hive-mcp.service`` must answer ``initialize`` and a ``hive_list`` call over its loopback
 address, running the fake hive CLI inside the unit, which writes its log in the hive's root
-(ADR-0071 section 8), and ``ulei status`` must show it up (ADR-0074). ``ulei-garden.service``
+(ADR-0071 section 8), and ``ulei status`` must show it up (ADR-0074) with the version the
+installed ``ulei-hive-mcp --version`` prints (ADR-0109). ``ulei-garden.service``
 runs without the embedder, its model or ONNX Runtime and must answer C7 `health` with
 `dense: off` and a lexical `search` (ADR-0075).
 ``ulei-night.service``, the night gardener's oneshot, started once by hand on that garden must
@@ -1080,7 +1081,8 @@ def mcp_post(port: int, message: dict, session: str | None) -> tuple[int, dict[s
 
 def hive_call(values: dict[str, str | int | bool], ulei: Path, config: Path) -> str:
     """`initialize` and a `hive_list` call through the unit's server: the fake hive CLI runs
-    inside the unit and writes its log in the hive's root; then `ulei status` shows it up."""
+    inside the unit and writes its log in the hive's root; then `ulei status` shows it up with
+    the version the installed binary prints."""
     port = int(str(values["hive_mcp.listen"]).rpartition(":")[2])
     deadline = time.monotonic() + START_TIMEOUT
     while True:
@@ -1105,7 +1107,11 @@ def hive_call(values: dict[str, str | int | bool], ulei: Path, config: Path) -> 
     if status != 200 or result.get("isError") is not False:
         raise Failure(f"hive_list answered {status}: {answer}")
     cards = len(result["structuredContent"]["cards"])
-    want = f"hive-mcp: up {values['hive_mcp.listen']}"
+    version = subprocess.run(
+        [str(ulei.with_name("ulei-hive-mcp")), "--version"],
+        capture_output=True, text=True, check=True, timeout=15,
+    ).stdout.strip()
+    want = f"hive-mcp: up {values['hive_mcp.listen']} ({version})"
     lines = status_up(ulei, config).splitlines()
     if want not in lines:
         raise Failure(f"ulei status has no line {want!r}: {lines}")

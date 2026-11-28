@@ -18,9 +18,6 @@ mod scratch;
 pub mod serve;
 pub mod status;
 
-/// Version of the core crate (and of the `ulei` binary).
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 /// Wire types of the contracts this module speaks (`[package.metadata.ulei] contracts`).
 pub mod wire {
     pub use ulei_contracts::generated::{c1, c2, c6};

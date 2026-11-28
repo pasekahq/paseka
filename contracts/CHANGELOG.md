@@ -226,6 +226,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Draft owner side of the A2A gate (preview, consent bound to SHA-256, released) and the
   application objects of wire profile 0.4.
 
+## C6 0.15.0
+- `IdleStatus` gains optional `version` (additive, ADR-0109): the runtime's name and build
+  identity as its `--version` prints them; the engine sends `ulei-engine <build identity>` on
+  every answer, and `ulei status` prints it on the `engine` line. `IdleStatus` is closed, so
+  `ulei-inbox` and `ulei-engine` deploy together for C6 0.15.0.
+
 ## C6 0.14.0
 - Methods `job_results` and `jobs_done` (additive, ADR-0102): `JobResultsRequest` (optional
   `limit`, 1 to 64, 16 when absent) answered by `JobResults`, the finished background jobs whose

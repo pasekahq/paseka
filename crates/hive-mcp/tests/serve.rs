@@ -12,6 +12,7 @@ use std::process::Command;
 
 use common::{FAKE_HIVE, Running, SERVER, Scratch, TOKEN, write_config};
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 
 fn fake(dir: &Scratch, extra: &str) -> Running {
     let hive_config = dir.0.join("hive.toml");
@@ -51,6 +52,7 @@ fn the_transport_refuses_what_the_spec_and_the_token_refuse() {
     let (status, head, _) = send(&json_headers(&[]), "POST", &init);
     assert_eq!(status, 401);
     assert!(head.contains("WWW-Authenticate: Bearer"));
+    assert!(head.contains(&format!("Server: ulei-hive-mcp {BUILD_VERSION}\r\n")));
     let wrong = format!("Bearer {}x", &TOKEN[1..]);
     assert_eq!(
         send(
@@ -172,6 +174,7 @@ fn initialize_negotiates_the_engine_handshake_versions() {
             json!({"tools": {"listChanged": false}})
         );
         assert_eq!(result["serverInfo"]["name"], "ulei-hive-mcp");
+        assert_eq!(result["serverInfo"]["version"], BUILD_VERSION);
     }
     let session = server.session();
     let (_, _, body) = server.post(

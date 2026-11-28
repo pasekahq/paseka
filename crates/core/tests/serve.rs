@@ -121,7 +121,7 @@ fn every_operation_maps_to_the_store_end_to_end() {
     assert!(health.ok);
     assert_eq!(
         health.version.as_deref(),
-        Some(format!("ulei-inbox {}", ulei_core::VERSION).as_str())
+        Some(format!("ulei-inbox {}", ulei_contracts::BUILD_VERSION).as_str())
     );
 
     let first = vector(&vectors, "int_source_ts");

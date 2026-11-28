@@ -1,8 +1,10 @@
 //! `ulei-web`: one Exa call of the web tools per process (ADR-0015). The request comes as one
 //! JSON object on stdin; the tool result goes to stdout, exit 0 on success and 1 on failure.
+//! `ulei-web --version` prints the build identity and reads no stdin.
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -15,6 +17,19 @@ const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let [flag] = args.as_slice()
+        && flag == "--version"
+    {
+        return match writeln!(
+            std::io::stdout(),
+            "ulei-web {}",
+            ulei_contracts::BUILD_VERSION
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let mut input = Vec::new();
     if std::io::stdin().lock().read_to_end(&mut input).is_err() {
         return ExitCode::FAILURE;

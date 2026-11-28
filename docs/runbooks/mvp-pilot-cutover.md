@@ -134,7 +134,8 @@ Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
 `connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
 The script prints `installed` or `unchanged` for each binary in `$HOME/.local/bin` and each unit in
 `<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/ulei/ulei.toml before the first start`
-and the `systemctl --user` commands; it starts nothing and installs no connector.
+and the `systemctl --user` commands; it starts nothing and installs no connector. `ulei --version`
+prints `ulei <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
 
 Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (nothing was copied)
 or another `install.sh: <step>: <reason>` line.
