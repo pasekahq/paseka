@@ -27,6 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::generated::c6::{
     Ack, Delivery, DeliveryReport, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
     InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
@@ -849,6 +850,7 @@ impl Server {
                 idle: false,
                 since: None,
                 channel,
+                version: Some(format!("ulei-engine {BUILD_VERSION}")),
             });
         }
         let lane = lanes.sessions.get(&self.owner);
@@ -856,6 +858,7 @@ impl Server {
             idle: true,
             since: Some(lane.and_then(last_end).unwrap_or(lanes.started)),
             channel,
+            version: Some(format!("ulei-engine {BUILD_VERSION}")),
         })
     }
 

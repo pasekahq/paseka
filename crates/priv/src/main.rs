@@ -41,7 +41,11 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "-V" | "--version" if words.is_empty() => {
-                let _ = writeln!(std::io::stdout(), "ulei-priv {}", env!("CARGO_PKG_VERSION"));
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "ulei-priv {}",
+                    ulei_contracts::BUILD_VERSION
+                );
                 return ExitCode::SUCCESS;
             }
             _ => {

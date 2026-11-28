@@ -28,6 +28,7 @@ use fake_gateway::{
 };
 use fake_mcp::{FakeMcp, Spec};
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::generated::c4g::{ErrorClass, StopReason};
 use ulei_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
@@ -741,6 +742,7 @@ fn is_idle_reports_the_owner_session() {
             idle: false,
             since: None,
             channel: Some(true),
+            version: Some(format!("ulei-engine {BUILD_VERSION}")),
         }
     );
     let queued = prompt(s, OWNER, "more");
@@ -1274,6 +1276,7 @@ fn not_free(s: &std::path::Path, fake: &FakeGateway, channel: bool) {
             idle: false,
             since: None,
             channel: Some(channel),
+            version: Some(format!("ulei-engine {BUILD_VERSION}")),
         }
     );
     let sent = turns(fake).len();

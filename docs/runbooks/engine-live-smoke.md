@@ -306,7 +306,8 @@ Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
 `connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
 The script prints `installed` or `unchanged` for each binary in `$HOME/.local/bin` and each unit in
 `<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/ulei/ulei.toml before the first start`
-and the `systemctl --user` commands; it starts nothing and installs no connector.
+and the `systemctl --user` commands; it starts nothing and installs no connector. `ulei --version`
+prints `ulei <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
 
 Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (a file does not
 match `SHA256SUMS`; nothing was copied) or another `install.sh: <step>: <reason>` line.
@@ -439,12 +440,12 @@ systemctl --user enable --now ulei-engine.service ulei-inbox.service ulei-tg.ser
 ~/.local/bin/ulei status; echo "exit $?"
 ```
 
-Expected (ADR-0040 section 5, ADR-0042 sections 4 and 7, ADR-0074):
+Expected (ADR-0040 section 5, ADR-0042 sections 4 and 7, ADR-0074, ADR-0109):
 
 ```text
-inbox: up <RUNTIME_DIR>/ulei/inbox.sock (ulei-inbox <version>)
+inbox: up <RUNTIME_DIR>/ulei/inbox.sock (ulei-inbox <identity>)
 queue: pending 0, leased 0, processing 0, deferred 0, uncertain 0, reconciled 0
-engine: up <RUNTIME_DIR>/ulei/c6.sock
+engine: up <RUNTIME_DIR>/ulei/c6.sock (ulei-engine <identity>)
 channel: up
 session: agent:main:telegram:dm:<OWNER_CHAT_ID> idle since <time>, queue 0, route <ROUTE_MAIN>
 last turn: none
@@ -457,7 +458,8 @@ exit 0
 
 The two `route` lines come in qb's order of the aliases. The `hive-mcp` line reads `up` only once
 `docs/runbooks/mvp-pilot-cutover.md` item 4.6 is set up, and never changes the exit status
-(ADR-0074). `journalctl --user -u ulei-inbox -n 20`
+(ADR-0074); up, it ends in `(ulei-hive-mcp <identity>)`. `<identity>` is the build identity
+the release's `ulei --version` prints. `journalctl --user -u ulei-inbox -n 20`
 has no `owner inbox delivery off` line, and `journalctl --user -u ulei-engine -n 20` holds
 `ulei-engine ready <RUNTIME_DIR>/ulei/c6.sock`.
 

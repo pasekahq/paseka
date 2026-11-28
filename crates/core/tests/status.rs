@@ -142,12 +142,17 @@ fn inbox_error(status: u16, code: InboxCode) -> Vec<u8> {
 }
 
 fn idle(channel: Option<bool>) -> Vec<u8> {
+    idle_of(channel, Some("ulei-engine 9.9.9"))
+}
+
+fn idle_of(channel: Option<bool>, version: Option<&str>) -> Vec<u8> {
     json_answer(
         200,
         &IdleStatus {
             idle: true,
             since: Some(1.0),
             channel,
+            version: version.map(str::to_owned),
         },
     )
 }
@@ -338,7 +343,7 @@ impl Stand {
                 self.inbox.socket.display()
             ),
             format!(
-                "engine: up {}\nchannel: up\n\
+                "engine: up {} (ulei-engine 9.9.9)\nchannel: up\n\
                  session: {SESSION} idle since 2023-11-14T22:13:20Z, queue 0, route main\n\
                  last turn: turn-7 completed at 2023-11-14T22:14:20Z\n",
                 self.engine.socket.display()
@@ -526,7 +531,7 @@ fn a_failed_second_call_is_an_unknown_line_and_keeps_exit_0() {
     let out = stand.run();
     let want = format!(
         "inbox: up {} (ulei-inbox 9.9.9)\nqueue: unknown: 500 internal\n\
-         engine: up {}\nchannel: up\n\
+         engine: up {} (ulei-engine 9.9.9)\nchannel: up\n\
          session: unknown: malformed answer\nlast turn: unknown: malformed answer\n\
          qb: up {} (qb 1.2.3)\nroutes: unknown: 503 unavailable\n{HIVE_NONE}",
         stand.inbox.socket.display(),
@@ -731,7 +736,7 @@ impl HiveFake {
 }
 
 const UNAUTHORIZED: &[u8] =
-    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    b"HTTP/1.1 401 Unauthorized\r\nServer: ulei-hive-mcp 9.9.9\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// A free loopback port nobody listens on.
 fn closed_port() -> String {
@@ -746,7 +751,7 @@ fn hive_mcp_answering_401_without_a_token_is_up_and_keeps_exit_0() {
     stand.write_config_with(&[], &format!("[hive_mcp]\nlisten = \"{}\"\n", hive.addr));
     let out = stand.run();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let want = format!("hive-mcp: up {}\n", hive.addr);
+    let want = format!("hive-mcp: up {} (ulei-hive-mcp 9.9.9)\n", hive.addr);
     assert_eq!(stdout(&out), stand.up_lines().concat() + &want);
     let seen = hive.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -758,6 +763,25 @@ fn hive_mcp_answering_401_without_a_token_is_up_and_keeps_exit_0() {
         !seen[0].to_ascii_lowercase().contains("authorization"),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_daemon_that_names_no_version_is_up_without_one() {
+    let hive = HiveFake::start(
+        b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\n\r\n",
+    );
+    let engine = engine_with(
+        idle_of(Some(true), None),
+        session(false, 0, Some(completed())),
+    );
+    let stand = Stand::new(inbox_up(), engine, qb_up());
+    stand.write_config_with(&[], &format!("[hive_mcp]\nlisten = \"{}\"\n", hive.addr));
+    let out = stand.run();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let [inbox, engine, qb] = stand.up_lines();
+    let engine = engine.replace(" (ulei-engine 9.9.9)", "");
+    let hive = format!("hive-mcp: up {}\n", hive.addr);
+    assert_eq!(stdout(&out), format!("{inbox}{engine}{qb}{hive}"));
 }
 
 #[test]
@@ -829,7 +853,7 @@ fn without_hive_mcp_listen_the_engine_url_of_the_hive_server_is_probed() {
         );
         let out = stand.run();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        let want = format!("hive-mcp: up {host} (engine.mcp.hive.url)\n");
+        let want = format!("hive-mcp: up {host} (engine.mcp.hive.url) (ulei-hive-mcp 9.9.9)\n");
         assert_eq!(stdout(&out), stand.up_lines().concat() + &want, "{url}");
         let last = hive.seen().pop().expect("a request");
         assert!(
