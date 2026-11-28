@@ -6,10 +6,11 @@
 # drops to <ULEI_USER>, so every option below applies; nothing of the host's sysctl or AppArmor
 # changes.
 #
-# Fill <ULEI_USER>, <ULEI_UID> and <ULEI_HOME> (sed, docs/runbooks/mvp-pilot-cutover.md part 6),
-# install as /etc/systemd/system/ulei-engine.service (root, 0644) with ulei-qb-proxy.socket and
-# ulei-qb-proxy.service, and install system/user-engine-off.conf so that the user unit of the same
-# name never starts beside it.
+# deploy/install.sh --system fills its placeholders for the account and installs it as
+# /etc/systemd/system/ulei-engine.service (root, 0644) with ulei-qb-proxy.socket,
+# ulei-qb-proxy.service and the drop-ins of ulei-engine.service.d/ (part 6.3 of
+# docs/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the same
+# name from starting beside it.
 # The rest is the user unit's (deploy/systemd/ulei-engine.service): same restart, limits and
 # filters. The other ulei units stay user units: they reach this one over its socket.
 [Unit]
@@ -52,8 +53,7 @@ PrivateTmp=yes
 TemporaryFileSystem=/run/user/<ULEI_UID>:ro
 BindPaths=/run/user/<ULEI_UID>/ulei
 BindReadOnlyPaths=/run/ulei-qb-proxy:/run/user/<ULEI_UID>/qb-gateway
-# As ../ulei-engine.service.d/10-deny-secrets.conf; add the host's own paths in a
-# drop-in (systemctl edit ulei-engine.service).
+# As ../ulei-engine.service.d/10-deny-secrets.conf; the host's own paths are drop-in 10-host.conf.
 InaccessiblePaths=-<ULEI_HOME>/.ssh -<ULEI_HOME>/.gnupg -<ULEI_HOME>/.netrc -<ULEI_HOME>/.git-credentials -<ULEI_HOME>/.config/gh -<ULEI_HOME>/.docker -<ULEI_HOME>/.aws -<ULEI_HOME>/.claude -<ULEI_HOME>/.codex -<ULEI_HOME>/.config/qb
 InaccessiblePaths=-<ULEI_HOME>/.hermes
 InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock

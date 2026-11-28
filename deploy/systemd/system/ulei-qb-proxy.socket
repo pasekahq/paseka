@@ -3,7 +3,7 @@
 # directory /run/user/<ULEI_UID>/qb-gateway, and ulei-qb-proxy.service relays each connection to
 # the gateway's socket. The directory is root's and outlives any re-creation of the gateway's.
 #
-# Fill <ULEI_USER> (sed, docs/runbooks/mvp-pilot-cutover.md part 6) and install as
+# deploy/install.sh --system fills its placeholders and installs it as
 # /etc/systemd/system/ulei-qb-proxy.socket (root, 0644) beside ulei-qb-proxy.service.
 [Unit]
 Description=qb gateway socket of the ulei engine (system unit of <ULEI_USER>)
