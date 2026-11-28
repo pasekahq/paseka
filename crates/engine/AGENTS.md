@@ -80,5 +80,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   content, and the engine holds no producer key. A job's thread and the pull thread exist only
   while there is work. `interrupt` leaves jobs alone; a start ends the jobs the journal still
   holds running `lost`. Its tests are `tests/budget.rs` (half a second budget, a fake inbox).
+- The journal (`src/journal.rs`, ADR-0014, ADR-0107) runs WAL and has one writer per process:
+  every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
+  read-write `Journal`, made, migrated and switched to WAL at the start of `serve` and `run`),
+  holding it for one operation only, never across a model call, a tool run or network I/O. Every
+  read opens `Journal::open_read_only`, which neither migrates nor locks for writing. Do not open
+  a second read-write `Journal` outside tests and do not add a retry on `SQLITE_BUSY`; a write
+  that meets it writes one `journal busy:` stderr line. Tests: `tests/journal_wal.rs`.
 - Talk to other modules only through `ulei-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

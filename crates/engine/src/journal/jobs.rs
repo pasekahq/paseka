@@ -6,7 +6,7 @@ use std::time::Duration;
 use rusqlite::{OptionalExtension, Row, params};
 use ulei_contracts::generated::c8::{Job, JobOutcome};
 
-use super::{Error, Journal, waiting};
+use super::{Error, Journal};
 
 /// The table, created with the schema and by the migration to version 10.
 pub(super) const SCHEMA: &str = "CREATE TABLE jobs (
@@ -30,7 +30,7 @@ impl Journal {
         started: f64,
         within: Duration,
     ) -> Result<(), Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             conn.execute(
                 "INSERT INTO jobs (id, tool, started) VALUES (?1, ?2, ?3)",
                 params![id, tool, started],
@@ -76,7 +76,7 @@ impl Journal {
     /// # Errors
     /// [`Error::Json`] for a stored outcome that is not a C8 one, or [`Error::Sqlite`].
     pub fn ended_jobs(&self, limit: usize, within: Duration) -> Result<Vec<Job>, Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             let mut statement = conn.prepare(
                 "SELECT id, tool, started, ended, outcome, output FROM jobs \
                  WHERE outcome IS NOT NULL ORDER BY n LIMIT ?1",
@@ -133,7 +133,7 @@ impl Journal {
             tx.commit()?;
             Ok(removed)
         })();
-        self.conn.busy_timeout(super::BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         removed
     }
 }

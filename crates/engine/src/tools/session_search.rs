@@ -392,7 +392,7 @@ impl super::Tool for SessionSearch {
     }
 
     fn run(&self, input: &Map<String, Value>, _ctx: Context<'_>) -> Output {
-        match Journal::open(&self.journal) {
+        match Journal::open_read_only(&self.journal) {
             Ok(journal) => self.call(&journal, &Args(input)),
             Err(e) => failure(format!("Session database not available: {e}.")),
         }

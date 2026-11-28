@@ -27,7 +27,7 @@ use ulei_engine::compress::{self, Compaction, Compressor, Window};
 use ulei_engine::config::{self, Config};
 use ulei_engine::gateway::Client;
 use ulei_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
-use ulei_engine::journal::{self, Journal, unix_now};
+use ulei_engine::journal::{self, Journal, Writer, unix_now};
 use ulei_engine::mcp::{self, Server};
 use ulei_engine::policy::{
     Chain, Classifier, DEFAULT_TIMEOUT, GuardrailConfig, Hardline, INSTRUCTION_FIELDS, NOTE_FIELDS,
@@ -392,7 +392,11 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(settings) => settings,
         Err(e) => return refused(&e),
     };
-    let journal = match Journal::open(&db) {
+    // The process's one writer: created, migrated and switched to WAL once, here (ADR-0107).
+    let journal = match Writer::open(&db).and_then(|writer| {
+        let reader = Journal::open_read_only(&db)?;
+        Ok((writer, reader))
+    }) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
@@ -544,8 +548,14 @@ fn journaled(
         policies(config, run, &db, &terminal_output, &socket, cache).map_err(|e| fail(&*e))?;
     let cwd = std::env::current_dir().map_err(|e| fail(&format!("working directory: {e}")))?;
 
-    let mut journal = Journal::open(&db).map_err(|e| fail(&e))?;
-    let (session, base) = session_of(&mut journal, run).map_err(|e| fail(&e))?;
+    // The process's writer, made here for `run`; reads go to a read-only connection (ADR-0107).
+    let writer = Writer::open(&db).map_err(|e| fail(&e))?;
+    let journal = Journal::open_read_only(&db).map_err(|e| fail(&e))?;
+    let (session, base) = writer
+        .write(format_args!("session key={}", run.session), |journal| {
+            session_of(journal, run)
+        })
+        .map_err(|e| fail(&e))?;
     let route = route_of(run, &session, &base);
     let next = journal.next_turn(session.id).map_err(|e| fail(&e))?;
     let stores = stores(config).map_err(|e| fail(&e))?;
@@ -570,7 +580,7 @@ fn journaled(
     .map_err(|e| fail(&*e))?;
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
     let system = system_prompt(
-        &mut journal,
+        &writer,
         &session,
         !history.is_empty(),
         (&brain, &zone, config),
@@ -618,8 +628,11 @@ fn journaled(
         &mut ThreadSleeper,
     );
     sessions.close();
-    journal
-        .append(next, &input, &outcome, unix_now())
+    writer
+        .write(
+            format_args!("append session={} turn={}", next.session, next.number),
+            |journal| journal.append(next, &input, &outcome, unix_now()),
+        )
         .map_err(|e| fail(&e))?;
     Ok(outcome)
 }
@@ -1130,7 +1143,7 @@ fn web(config: &Config) -> Result<Option<Web>, config::Error> {
 /// garden's file `config` names, read now, in place of the one it has; stored with the session
 /// when it changed.
 fn system_prompt(
-    journal: &mut Journal,
+    writer: &Writer,
     session: &Session,
     has_history: bool,
     (brain, zone, config): (&Brain, &Zone, &Config),
@@ -1144,7 +1157,10 @@ fn system_prompt(
     };
     let system = garden_prompt::with_core_block(&base, &core);
     if stored != Some(system.as_str()) {
-        journal.store_system_prompt(session.id, &system)?;
+        writer.write(
+            format_args!("store_system_prompt session={}", session.id),
+            |journal| journal.store_system_prompt(session.id, &system),
+        )?;
     }
     Ok(system)
 }

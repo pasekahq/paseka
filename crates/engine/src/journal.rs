@@ -17,10 +17,13 @@ use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Statement, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior, params,
+};
 use serde_json::{Map, Value};
 use ulei_contracts::generated::c4g::{Message, Usage};
 use ulei_contracts::generated::c8::{
@@ -38,7 +41,8 @@ pub const SCHEMA_VERSION: i64 = 10;
 pub const MAX_KEY_CHARS: usize = 128;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
-const PRAGMAS: &str = "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=-512; PRAGMA foreign_keys=ON;";
+/// Settings of the read-write connection after `journal_mode=WAL` (ADR-0107).
+const PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA cache_size=-512; PRAGMA foreign_keys=ON;";
 const SCHEMA: &str = "CREATE TABLE sessions (
   id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT);
 CREATE INDEX sessions_key ON sessions (key, id);
@@ -218,18 +222,118 @@ impl RequestIds {
 #[derive(Debug)]
 pub struct Journal {
     conn: Connection,
+    /// How long a statement waits for a lock another connection holds, unless the caller
+    /// gives its own wait.
+    busy: Duration,
+}
+
+/// The one read-write connection of this process to each journal file (ADR-0107), by path.
+static WRITERS: Mutex<Vec<(PathBuf, Weak<Mutex<Journal>>)>> = Mutex::new(Vec::new());
+
+/// The one read-write connection of this process to a journal file (ADR-0107): every write of
+/// the engine goes through it, one operation at a time, and nothing else writes the file in this
+/// process. Readers use [`Journal::open_read_only`]; in WAL mode neither blocks the other.
+#[derive(Debug, Clone)]
+pub struct Writer(Arc<Mutex<Journal>>);
+
+impl Writer {
+    /// The writer of the journal at `path`: the one this process holds already, else a new one
+    /// from [`Journal::open`], which creates the file, migrates it and switches it to WAL once.
+    /// A writer lives while a clone of it does; the C6 server holds one for its life.
+    ///
+    /// # Errors
+    /// Those of [`Journal::open`].
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let mut writers = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.retain(|(_, journal)| journal.strong_count() > 0);
+        let held = writers
+            .iter()
+            .find(|(held, _)| held == path)
+            .and_then(|(_, journal)| journal.upgrade());
+        if let Some(journal) = held {
+            return Ok(Self(journal));
+        }
+        let journal = Arc::new(Mutex::new(Journal::open(path)?));
+        writers.push((path.to_owned(), Arc::downgrade(&journal)));
+        Ok(Self(journal))
+    }
+
+    /// Runs the write `op` on the writer, holding it only while `op` runs. A failure on a lock
+    /// another process holds (`SQLITE_BUSY`) writes one stderr line naming `what` and the wait;
+    /// it is not retried.
+    ///
+    /// # Errors
+    /// Those of `op`.
+    pub fn write<T>(
+        &self,
+        what: fmt::Arguments<'_>,
+        op: impl FnOnce(&mut Journal) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let start = Instant::now();
+        let out = op(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Err(e) = &out {
+            busy_line(e, what, start);
+        }
+        out
+    }
+}
+
+/// Writes one stderr line naming the operation `what` and its wait since `start` when `e` is
+/// `SQLITE_BUSY`, so a lock that outlasted the wait is diagnosable (ADR-0107).
+pub fn busy_line(e: &Error, what: fmt::Arguments<'_>, start: Instant) {
+    if let Error::Sqlite(e) = e
+        && e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+    {
+        eprintln!(
+            "ulei-engine: journal busy: {what} waited={}ms",
+            start.elapsed().as_millis()
+        );
+    }
 }
 
 impl Journal {
-    /// Opens the journal at `path`, creating a missing directory 0700, a missing file 0600 and
-    /// its schema, and migrating a file of an older version; the conversation history is
-    /// readable by the owner only.
+    /// Opens the journal at `path` read-write, creating a missing directory 0700, a missing file
+    /// 0600 and its schema, migrating a file of an older version and switching it to WAL; the
+    /// conversation history is readable by the owner only. The engine opens it once per process,
+    /// through [`Writer::open`].
     ///
     /// # Errors
     /// [`Error::Io`], [`Error::SchemaVersion`] when the file has a version above
     /// [`SCHEMA_VERSION`], [`Error::Json`] for a message of a migrated file that is not a C4G
     /// `Message`, or [`Error::Sqlite`].
     pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_waiting(path, BUSY_TIMEOUT)
+    }
+
+    /// Opens the journal at `path` read-only, for reads beside the writer: no schema check
+    /// beyond its version, no migration, no write lock. The file must exist at
+    /// [`SCHEMA_VERSION`]; the writer's [`Journal::open`] made it so.
+    ///
+    /// # Errors
+    /// [`Error::SchemaVersion`] for a file at another version, or [`Error::Sqlite`], as for a
+    /// missing file.
+    pub fn open_read_only(path: &Path) -> Result<Self, Error> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.execute_batch("PRAGMA cache_size=-512;")?;
+        match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+            SCHEMA_VERSION => Ok(Self {
+                conn,
+                busy: BUSY_TIMEOUT,
+            }),
+            found => Err(Error::SchemaVersion(found)),
+        }
+    }
+
+    /// [`Journal::open`] whose statements wait at most `busy` for a lock another connection
+    /// holds.
+    ///
+    /// # Errors
+    /// Those of [`Journal::open`].
+    pub fn open_waiting(path: &Path, busy: Duration) -> Result<Self, Error> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             DirBuilder::new()
                 .recursive(true)
@@ -252,7 +356,14 @@ impl Journal {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut conn = Connection::open_with_flags(path, flags)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.busy_timeout(busy)?;
+        // Persistent in the file once set; a file of the rollback journal converts here.
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(Error::Io(io::Error::other(format!(
+                "journal mode {mode}, not wal"
+            ))));
+        }
         conn.execute_batch(PRAGMAS)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
@@ -289,7 +400,7 @@ impl Journal {
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
-        Ok(Self { conn })
+        Ok(Self { conn, busy })
     }
 
     /// The current session of `key` with its stored system prompt and route, created empty
@@ -331,7 +442,7 @@ impl Journal {
         check_key(key)?;
         self.conn.busy_timeout(within)?;
         let current = self.current(key);
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         current
     }
 
@@ -350,7 +461,7 @@ impl Journal {
             )?;
             Ok(())
         });
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         stored
     }
 
@@ -370,7 +481,7 @@ impl Journal {
                 |r| r.get(0),
             )
             .optional();
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         Ok(route?)
     }
 
@@ -396,7 +507,7 @@ impl Journal {
                 .conn
                 .execute("DELETE FROM settings WHERE name=?1", [DEFAULT_ROUTE]),
         };
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         stored.map(drop).map_err(Error::from)
     }
 
@@ -605,7 +716,7 @@ impl Journal {
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )
             .optional();
-        self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        self.conn.busy_timeout(self.busy)?;
         Ok(last?.map(|(session, number)| Turn {
             session: session.cast_unsigned(),
             number: number.cast_unsigned(),
@@ -763,7 +874,7 @@ impl Journal {
         event_id: &str,
         within: Duration,
     ) -> Result<Option<InboxDelivery>, Error> {
-        let row = waiting(&self.conn, within, |conn| {
+        let row = self.waiting(within, |conn| {
             Ok(conn
                 .query_row(
                     "SELECT attempt, turn, delivery FROM deliveries WHERE event_id=?1",
@@ -801,7 +912,7 @@ impl Journal {
         record: &InboxDelivery,
         within: Duration,
     ) -> Result<(), Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             conn.execute(
                 "INSERT OR REPLACE INTO deliveries (event_id, attempt, turn, delivery) VALUES (?1, ?2, ?3, ?4)",
                 params![
@@ -826,7 +937,7 @@ impl Journal {
         turn: &str,
         within: Duration,
     ) -> Result<(), Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             conn.execute(
                 "DELETE FROM deliveries WHERE event_id=?1 AND turn=?2",
                 [event_id, turn],
@@ -848,13 +959,26 @@ impl Journal {
         delivery: InboxDeliveryDelivery,
         within: Duration,
     ) -> Result<bool, Error> {
-        waiting(&self.conn, within, |conn| {
+        self.waiting(within, |conn| {
             let updated = conn.execute(
                 "UPDATE deliveries SET delivery=?3 WHERE event_id=?1 AND turn=?2 AND delivery IS NULL",
                 [event_id, turn, delivery.as_str()],
             )?;
             Ok(updated == 1)
         })
+    }
+
+    /// Runs `op` on the connection waiting at most `within` for a lock another connection
+    /// holds.
+    fn waiting<T>(
+        &self,
+        within: Duration,
+        op: impl FnOnce(&Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.conn.busy_timeout(within)?;
+        let out = op(&self.conn);
+        self.conn.busy_timeout(self.busy)?;
+        out
     }
 
     fn known(&self, session: u64) -> Result<(), Error> {
@@ -882,18 +1006,6 @@ pub fn check_key(key: &str) -> Result<(), Error> {
         return Err(Error::InvalidKey);
     }
     Ok(())
-}
-
-/// Runs `op` on `conn` waiting at most `within` for a lock another connection holds.
-fn waiting<T>(
-    conn: &Connection,
-    within: Duration,
-    op: impl FnOnce(&Connection) -> Result<T, Error>,
-) -> Result<T, Error> {
-    conn.busy_timeout(within)?;
-    let out = op(conn);
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    out
 }
 
 fn exists(conn: &Connection, session: u64) -> Result<bool, Error> {

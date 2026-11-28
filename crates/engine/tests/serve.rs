@@ -36,7 +36,7 @@ use ulei_contracts::generated::c6::{
 };
 use ulei_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use ulei_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
-use ulei_engine::journal::Journal;
+use ulei_engine::journal::{Journal, Writer};
 use ulei_engine::serve::{
     Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner, Server,
 };
@@ -841,9 +841,10 @@ fn server(dir: &Scratch, uid: u32, timeout: Duration) -> Server {
 
 /// A server whose turns `runner` runs, over a journal in `dir`.
 fn server_with(dir: &Scratch, runner: Arc<dyn Runner>, uid: u32, timeout: Duration) -> Server {
-    let journal = Journal::open(&dir.path("journal.sqlite3")).unwrap();
+    let path = dir.path("journal.sqlite3");
+    let writer = Writer::open(&path).unwrap();
     Server::new(
-        journal,
+        (writer, Journal::open_read_only(&path).unwrap()),
         runner,
         (OWNER.to_owned(), "main".to_owned()),
         uid,
