@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::config::{self, Config, Entry};
 
 use crate::archive::{self, Archive, Begun, Item, MAX_RANGE, Upload};
@@ -30,8 +31,6 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_BODY: usize = 1024 * 1024;
 /// Most bytes of the request line, header lines and empty line together.
 pub const MAX_HEAD: usize = 8 * 1024;
-/// The server name `health` answers.
-pub const VERSION: &str = concat!("ulei-memory ", env!("CARGO_PKG_VERSION"));
 
 const CHUNK: usize = 8 * 1024;
 
@@ -406,7 +405,7 @@ impl Server {
                 let skipped = self.archive.skipped().map_err(|e| failure(&e))?;
                 let forest = self.archive.forest_records().map_err(|e| failure(&e))?;
                 serde_json::to_vec(&c10::Health {
-                    version: VERSION.to_owned(),
+                    version: format!("ulei-memory {BUILD_VERSION}"),
                     items: self.archive.items().map_err(|e| failure(&e))?,
                     forest: (forest > 0).then_some(forest),
                     last_sync_at: self.last_sync_at,

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::config::{self, Config, Entry};
 
 use crate::api::{ApiConfig, ApiError, Garden, Hybrid, MAX_SEARCH_K};
@@ -40,8 +41,6 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_BODY: usize = 1024 * 1024;
 /// Most bytes of the request line, header lines and empty line together.
 pub const MAX_HEAD: usize = 8 * 1024;
-/// The server name `health` answers.
-pub const VERSION: &str = concat!("ulei-garden ", env!("CARGO_PKG_VERSION"));
 
 const CHUNK: usize = 8 * 1024;
 
@@ -957,7 +956,7 @@ impl<C: Clock> Server<C> {
             .dense_coverage(g.store())
             .map_err(|e| failure(&e.into()))?;
         Ok(c7::Health {
-            version: VERSION.to_owned(),
+            version: format!("ulei-garden {BUILD_VERSION}"),
             dense,
             dense_error,
             failed_proposes: self.failed_proposes,

@@ -5,10 +5,13 @@ ADR-0056 section 6, ADR-0103) and of its ``--system`` mode in scratch roots (ADR
 files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``systemctl`` and
 ``sudo`` on PATH that record any call. It checks that every binary and unit lands in place with
 its mode and bytes and no connector, no ``ulei-priv`` (the owner's root step) or other file is
-written, that ``XDG_CONFIG_HOME`` moves the
-units, that a second run rewrites nothing, and that a corrupted binary is refused before any
-copy. The class slices carry their CPUWeight and CPUQuota, and the IOPS caps of a synthetic
-``[host.io]`` of ``ulei.toml`` (none without it, which the output says), and a malformed
+written but the install record, which holds the release's identity, the install time and every
+binary's sha256; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
+and that a corrupted binary is refused before any copy. A run without a record says in one line
+that it cannot name replaced binaries; with one, ``--verify`` (writing nothing) and the install
+name exactly a binary overwritten by other bytes before any copy, the install writes a new
+record, and a failed install leaves the record as it was. The class slices carry their CPUWeight
+and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``ulei.toml`` (none without it, which the output says), and a malformed
 ``[host.io]`` is refused before any copy; with ``--connector test --dir DIR``, that exactly the test connector's files land in
 ``DIR/test`` with their modes, a second run rewrites nothing, a corrupted connector file is
 refused by both forms before any copy, and an unknown name is refused. ``--verify`` accepts the
@@ -32,6 +35,7 @@ import pwd
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -60,6 +64,9 @@ SLICES = {
 DEVICE = "/dev/vdz"
 HOST_IO = f'[host.io]\ndevice = "{DEVICE}"  # synthetic\nread_iops = 300\nwrite_iops = 200\n'
 NO_HOST_IO = "no [host.io] in"
+RECORD = "ulei-install.record"
+NO_RECORD = "binaries replaced outside install.sh cannot be named"
+OUTSIDE = "binaries replaced outside install.sh since it installed "
 CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "ulei-connector-test": 0o755}
 TIMEOUT = 60.0
@@ -250,6 +257,52 @@ def expect_io_controller(done: subprocess.CompletedProcess) -> str:
     return want or "the user manager has the io controller"
 
 
+def identity(release: Path) -> str:
+    """The identity the release's ``ulei-engine --version`` names."""
+    out = subprocess.run([str(release / "ulei-engine"), "--version"], capture_output=True,
+                         text=True, timeout=TIMEOUT, check=True).stdout.strip()
+    name, _, found = out.partition(" ")
+    if name != "ulei-engine" or not found:
+        raise Failure(f"ulei-engine --version answers {out!r}")
+    return found
+
+
+def expect_record(release: Path, home: Path, since: datetime) -> str:
+    """The install record in ``home/.local/bin`` names the release's identity, a UTC install time
+    from ``since`` on and the release sha256 of every binary; returns its identity and time."""
+    path = home / ".local/bin" / RECORD
+    lines = path.read_text(encoding="utf-8").splitlines()
+    want_head = f"identity {identity(release)}"
+    if len(lines) != 2 + len(BINS) or lines[0] != want_head:
+        raise Failure(f"{path} holds {lines!r}, not {want_head!r}, the time and {len(BINS)} sums")
+    key, _, stamp = lines[1].partition(" ")
+    try:
+        at = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError as e:
+        raise Failure(f"{path} has {lines[1]!r}: {e}") from e
+    if key != "installed" or not since.replace(microsecond=0) <= at <= datetime.now(timezone.utc):
+        raise Failure(f"{path} has {lines[1]!r}, not an install time since {since:%H:%M:%S}")
+    sums = [f"sha256 {hashlib.sha256((release / bin).read_bytes()).hexdigest()} {bin}"
+            for bin in BINS]
+    if lines[2:] != sums:
+        raise Failure(f"{path} lists {lines[2:]!r}, not the release's sums {sums!r}")
+    return f"{lines[0]}, {lines[1]} and the sha256 of the {len(BINS)} binaries"
+
+
+def listing(done: subprocess.CompletedProcess) -> tuple[int, list[str]]:
+    """The index of the heading of replaced binaries in the output and the lines under it."""
+    lines = done.stdout.splitlines()
+    heads = [i for i, line in enumerate(lines) if line.startswith(OUTSIDE)]
+    if len(heads) != 1:
+        raise Failure(f"not one heading {OUTSIDE!r}: {done.stdout!r}")
+    under = []
+    for line in lines[heads[0] + 1:]:
+        if not line.startswith("  "):
+            break
+        under.append(line)
+    return heads[0], under
+
+
 def expect_installed(
     release: Path, home: Path, units: Path, done: subprocess.CompletedProcess,
     config: Path | None = None,
@@ -265,6 +318,9 @@ def expect_installed(
         want[units / unit] = ((UNIT_DIR / unit).read_bytes(), 0o644)
     for name in SLICES:
         want[units / name] = ((units / name).read_bytes(), 0o644)
+    record = home / ".local/bin" / RECORD
+    if record.exists():
+        want[record] = (record.read_bytes(), record.stat().st_mode & 0o7777)
     roots = {home, units}
     if config is not None:
         want[config] = (config.read_bytes(), config.stat().st_mode & 0o7777)
@@ -403,12 +459,78 @@ def run(release: Path, work: Path) -> bool:
     connector_args = ("--connector", CONNECTOR, "--dir", str(connectors))
 
     def install() -> str:
+        since = datetime.now(timezone.utc)
         done = installer.run(release, home)
         caps = expect_installed(release, home, home / ".config/systemd/user", done)
-        return (f"{len(BINS)} binaries ({', '.join(BINS)}) with mode 0755 in ~/.local/bin, the "
+        record = expect_record(release, home, since)
+        said = [line for line in done.stdout.splitlines() if NO_RECORD in line]
+        if len(said) != 1 or OUTSIDE in done.stdout:
+            raise Failure(f"without a record, not one line saying {NO_RECORD!r}: {said}")
+        return (f"{len(BINS)} binaries ({', '.join(BINS)}) with mode 0755 and the record {RECORD} "
+                f"in ~/.local/bin, the "
                 f"{len(UNITS)} units ({', '.join(UNITS)}) unchanged and the {len(SLICES)} class "
                 "slices with mode 0644 in ~/.config/systemd/user, no connector, not the root "
-                f"helper ulei-priv and no other file; without ulei.toml, no IOPS caps: {caps}")
+                f"helper ulei-priv and no other file; without ulei.toml, no IOPS caps: {caps}; "
+                f"the record holds {record}; without a previous record: {said[0]!r}")
+
+    outside_home = work / "home-outside"
+    outside_home.mkdir()
+    hand = outside_home / ".local/bin" / BINS[4]
+
+    def outside_verify() -> str:
+        done = installer.run(release, outside_home)
+        if done.returncode != 0:
+            raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
+        hand.write_bytes(b"synthetic hand-built binary\n")
+        short = hashlib.sha256(hand.read_bytes()).hexdigest()[:12]
+        before = snapshot(outside_home)
+        done = installer.run(release, outside_home, args=("--verify",))
+        if done.returncode != 0:
+            raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
+        _, under = listing(done)
+        if under != [f"  {BINS[4]} {short}"]:
+            raise Failure(f"--verify lists {under!r}, not only {BINS[4]} {short}")
+        if snapshot(outside_home) != before:
+            raise Failure("--verify changed a file under HOME")
+        return f"{BINS[4]} overwritten by other bytes: --verify lists {under!r} and writes nothing"
+
+    def outside_install() -> str:
+        record = outside_home / ".local/bin" / RECORD
+        old = record.stat().st_ino
+        since = datetime.now(timezone.utc)
+        done = installer.run(release, outside_home)
+        expect_installed(release, outside_home, outside_home / ".config/systemd/user", done)
+        head, under = listing(done)
+        short = hashlib.sha256(b"synthetic hand-built binary\n").hexdigest()[:12]
+        if under != [f"  {BINS[4]} {short}"]:
+            raise Failure(f"the install lists {under!r}, not only {BINS[4]} {short}")
+        lines = done.stdout.splitlines()
+        copies = [i for i, line in enumerate(lines) if line.startswith(("installed ", "replaced "))]
+        if not copies or copies[0] <= head + len(under):
+            raise Failure(f"the listing does not precede the first copy: {done.stdout!r}")
+        if f"replaced {hand}" not in lines:
+            raise Failure(f"the output does not name {hand} as replaced")
+        found = expect_record(release, outside_home, since)
+        if record.stat().st_ino == old:
+            raise Failure(f"{record} was not written anew")
+        return (f"the listing {lines[head]!r} {under!r} precedes the first copy line "
+                f"{lines[copies[0]]!r}; {BINS[4]} is replaced and the new record holds {found}")
+
+    def outside_failed() -> str:
+        record = outside_home / ".local/bin" / RECORD
+        kept = record.read_bytes(), record.stat().st_ino
+        hand.write_bytes(b"synthetic hand-built binary\n")
+        last = outside_home / ".local/bin" / BINS[-1]
+        last.unlink()
+        last.mkdir()
+        done = installer.run(release, outside_home)
+        lines = done.stderr.strip().splitlines()
+        one = len(lines) == 1 and lines[0].startswith("install.sh: binaries: ")
+        if done.returncode != 1 or not one:
+            raise Failure(f"exit {done.returncode}, not one binaries line: {done.stderr!r}")
+        if (record.read_bytes(), record.stat().st_ino) != kept:
+            raise Failure(f"the failed install changed {record}")
+        return f"exit 1 with {lines[0]!r}; {RECORD} keeps its bytes and inode"
 
     def host_io() -> str:
         other = work / "home-host-io"
@@ -610,6 +732,9 @@ def run(release: Path, work: Path) -> bool:
         check("install malformed [host.io]", host_io_malformed),
         check("install XDG_CONFIG_HOME", config_home),
         check("install idempotent", again),
+        check("install --verify names a binary replaced outside the installer", outside_verify),
+        check("install names a binary replaced outside it before any copy", outside_install),
+        check("install failed leaves the previous record", outside_failed),
         check("install corrupted binary", corrupt),
         check("install connector", connector),
         check("install connector idempotent", connector_again),

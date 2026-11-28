@@ -127,9 +127,23 @@ As `<ULEI_USER>`, from the artifact `ulei-x86_64-unknown-linux-musl` of the CI r
 ```sh
 unzip ulei-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
 (cd <RELEASE_DIR> && sha256sum -c SHA256SUMS)
+<ULEI_CHECKOUT>/deploy/install.sh --verify <RELEASE_DIR>
 <ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
 ~/.local/bin/ulei --version
 ```
+
+The install record `~/.local/bin/ulei-install.record` is plain text, one field per line:
+`identity <identity>` (what the installed `ulei-engine --version` names after `ulei-engine `),
+`installed <YYYY-MM-DDTHH:MM:SSZ>` (UTC), then `sha256 <sha256> <binary>` for every binary the
+script installs. The script writes it to a temporary file beside it and renames it over the old one
+after the last binary is in place, when it wrote a binary or found no record; a failed install
+leaves the previous record. Before it copies a binary, the install, and `--verify` which writes
+nothing, print one of three: `no install record <path>: binaries replaced outside install.sh
+cannot be named`; `no binary in <dir> was replaced outside install.sh since it installed
+<identity> at <time>`; or the heading `binaries replaced outside install.sh since it installed
+<identity> at <time> (<path>):` followed by one line `  <binary> <first 12 hex of its sha256>` for each
+installed binary whose sha256 is neither the record's nor the release's. The install then replaces
+those binaries like any other; keep a copy of one first if it is still needed.
 
 Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
 `connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
@@ -141,7 +155,7 @@ prints `ulei <identity>`, its line in the `versions` notice of the run's `releas
 Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (nothing was copied)
 or another `install.sh: <step>: <reason>` line.
 
-Roll back: `rm ~/.local/bin/ulei ~/.local/bin/ulei-inbox ~/.local/bin/ulei-engine
+Roll back: `rm ~/.local/bin/ulei-install.record ~/.local/bin/ulei ~/.local/bin/ulei-inbox ~/.local/bin/ulei-engine
 ~/.local/bin/ulei-web ~/.local/bin/ulei-tg ~/.local/bin/ulei-connectors
 <CONFIG_HOME>/systemd/user/ulei-engine.service <CONFIG_HOME>/systemd/user/ulei-inbox.service
 <CONFIG_HOME>/systemd/user/ulei-tg.service <CONFIG_HOME>/systemd/user/ulei-connectors.service`,

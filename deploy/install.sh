@@ -21,6 +21,11 @@
 # needs no root); a drop-in with a placeholder neither fills is skipped with one line, and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
 # foreign file of the drop-in directory stays.
+# The first keeps the record $HOME/.local/bin/ulei-install.record: the release's identity (the
+# installed ulei-engine --version), the install time in UTC and the sha256 of every binary, written by a
+# rename after the last binary is in place, when a binary was written or no record exists. Before
+# copying a binary, the first and third name every installed binary whose sha256 is neither the
+# record's nor the release's (docs/runbooks/mvp-pilot-cutover.md part 1.3).
 # A file already in place with the same bytes is left as it is, and one with other bytes is
 # replaced and named. It never writes ulei.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
@@ -66,6 +71,59 @@ entry() {
   want=${1%% *}
   file=${1#"$want" }
   file=${file#[ *]}
+}
+
+# The sha256 that the "<sha256>  <name>" lines $2 give the name $1, empty without one.
+sum_of() {
+  printf '%s\n' "$2" | awk -v name="$1" '$2 == name { print $1; exit }'
+}
+
+# Prints the installed binaries of $@ in $bindir whose sha256 is neither the one the record
+# $record gives them nor the release's in $release_sums, under one heading line, or the one line
+# that no record names them. Sets $recorded to the record's binary lines.
+outside() {
+  recorded=""
+  if [ ! -e "$record" ]; then
+    echo "no install record $record: binaries replaced outside install.sh cannot be named"
+    return 0
+  fi
+  { [ -f "$record" ] && [ -r "$record" ]; } || fail record "cannot read $record"
+  identity_was="" installed_was=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "identity "?*) identity_was=${line#identity } ;;
+      "installed "?*) installed_was=${line#installed } ;;
+      "sha256 "*)
+        sha=${line#sha256 }
+        name=${sha#* }
+        sha=${sha%% *}
+        case "$sha:$name" in
+          *[!0-9a-f]*:* | *:"" | *:*[!A-Za-z0-9._-]*) fail record "$record has a malformed line: $line" ;;
+        esac
+        [ "${#sha}" -eq 64 ] || fail record "$record has a malformed line: $line"
+        recorded="$recorded$sha  $name
+" ;;
+      *) fail record "$record has a malformed line: $line" ;;
+    esac
+  done < "$record"
+  { [ -n "$identity_was" ] && [ -n "$installed_was" ]; } ||
+    fail record "$record lacks its identity or installed line"
+  found=""
+  for bin in $bins; do
+    [ -f "$bindir/$bin" ] || continue
+    got=$(sha256sum < "$bindir/$bin" 2>&1) || fail record "$got"
+    got=${got%% *}
+    if [ "$got" != "$(sum_of "$bin" "$recorded")" ] && [ "$got" != "$(sum_of "$bin" "$release_sums")" ]; then
+      found="$found  $bin $(printf '%.12s' "$got")
+"
+    fi
+  done
+  if [ -z "$found" ]; then
+    echo "no binary in $bindir was replaced outside install.sh since it installed $identity_was at $installed_was"
+    return 0
+  fi
+  echo "binaries replaced outside install.sh since it installed $identity_was at $installed_was ($record):"
+  printf '%s' "$found"
 }
 
 # Reads the table [host.io] of the ulei.toml $1 into $device, $read_iops and $write_iops, all
@@ -330,7 +388,7 @@ fi
 sums=$release/SHA256SUMS
 [ -f "$sums" ] || fail verify "no SHA256SUMS in $release"
 [ -r "$sums" ] || fail verify "cannot read $sums"
-listed=" " released=" "
+listed=" " released=" " release_sums=""
 alien="which is neither a ulei binary, ulei-priv nor a file connectors/<name>/<file>"
 while IFS= read -r line || [ -n "$line" ]; do
   entry "$line"
@@ -358,6 +416,8 @@ while IFS= read -r line || [ -n "$line" ]; do
   [ -r "$release/$file" ] || fail verify "cannot read $release/$file"
   got=$(sha256sum < "$release/$file" 2>&1) || fail verify "$got"
   [ "$want" = "${got%% *}" ] || fail verify "$file does not match SHA256SUMS"
+  release_sums="$release_sums$want  $file
+"
 done < "$sums"
 for bin in "$@"; do
   case "$listed" in
@@ -365,8 +425,12 @@ for bin in "$@"; do
     *) fail verify "SHA256SUMS does not list $bin" ;;
   esac
 done
+bins=$*
+bindir=$HOME/.local/bin
+record=$bindir/ulei-install.record
 if [ "$verify_mode" -eq 1 ]; then
   echo "verified $release: SHA256SUMS matches every file it lists, among them the $# binaries this script installs: $*"
+  outside
   exit 0
 fi
 
@@ -405,7 +469,6 @@ case "${XDG_CONFIG_HOME:-}" in
   /*) config=$XDG_CONFIG_HOME ;;
   *) config=$HOME/.config ;;
 esac
-bindir=$HOME/.local/bin
 unitdir=$config/systemd/user
 for unit in $units $slices; do
   [ -f "$here/systemd/$unit" ] || fail verify "$unit is missing in $here/systemd"
@@ -413,10 +476,38 @@ done
 host_io "$config/ulei/ulei.toml"
 cpus=$(nproc 2>&1) || fail slices "nproc: $cpus"
 
+outside
+
 reason=$(mkdir -p "$bindir" 2>&1) || fail binaries "$reason"
+changed=0
 for bin in "$@"; do
   place "$release/$bin" "$bindir/$bin" 0755 || fail binaries "$reason"
 done
+if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
+  identity=$("$bindir/ulei-engine" --version 2>&1) || fail record "$bindir/ulei-engine --version: $identity"
+  case "$identity" in
+    "ulei-engine "*) identity=${identity#ulei-engine } ;;
+    *) fail record "$bindir/ulei-engine --version answers $identity" ;;
+  esac
+  case "$identity" in
+    "" | *[!A-Za-z0-9._+-]*) fail record "$bindir/ulei-engine --version answers ulei-engine $identity" ;;
+  esac
+  made="$record.install.$$"
+  lines=""
+  for bin in "$@"; do
+    lines="${lines}sha256 $(sum_of "$bin" "$release_sums") $bin
+"
+  done
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || fail record "date failed"
+  if ! reason=$( {
+    printf 'identity %s\ninstalled %s\n%s' "$identity" "$now" "$lines" > "$made" &&
+      mv -f "$made" "$record"
+  } 2>&1 ); then
+    rm -f "$made"
+    fail record "$reason"
+  fi
+  echo "recorded $identity in $record"
+fi
 
 reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
 for unit in $units; do
