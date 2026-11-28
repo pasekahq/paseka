@@ -54,7 +54,7 @@ fn post(call: &Call<'_>) -> Result<Value, ExaError> {
         .proxy(None)
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(call.timeout))
-        .user_agent(concat!("ulei-web/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("ulei-web/{}", ulei_contracts::BUILD_VERSION))
         .build()
         .new_agent();
     let other = |e: ureq::Error| ExaError::Other(e.to_string());
