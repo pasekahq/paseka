@@ -200,14 +200,15 @@ read_params() {
 # lacks in $missing.
 render() {
   missing=""
-  for found in $(grep -o '<ULEI_[A-Z_]*>' "$1" | sort -u); do
+  grep -o '<ULEI_[A-Z_]*>' "$1" | sort -u > "$work/placeholders"
+  while IFS= read -r found; do
     found=${found#<}
     found=${found%>}
     case "$given" in
       *" $found "*) ;;
       *) missing="$missing${missing:+ }$found" ;;
     esac
-  done
+  done < "$work/placeholders"
   [ -z "$missing" ] || return 1
   sed -f "$script" "$1" > "$2" || fail system "cannot fill $1"
   if grep -q '<ULEI_' "$2"; then fail system "$1 keeps a placeholder after filling"; fi
