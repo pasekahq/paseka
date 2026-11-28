@@ -47,7 +47,10 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<BRIDGE_UNIT>` | The user unit of the MCP bridge whose journal says `token refresh refused`. |
 | `<HIVE_MCP_PORT>` | A free loopback TCP port for `ulei-hive-mcp`. |
 | `<EVENT_ID_IDLE>`, `<EVENT_ID_LOAD>`, `<EVENT_ID_HIVE>` | Event ids not used before on the root they are published to, matching `^[a-zA-Z0-9:_-]{1,96}$`; `<EVENT_ID_LOAD>` also with the suffixes `-1` to `-5` of 4.7. |
-| `<COMMIT>`, `<ULEI_CHECKOUT>`, `<RELEASE_DIR>`, `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>`, `<QB_USER>`, `<QBD_SOCKET>`, `<QB_GATEWAY_SOCKET>`, `<QB_LOGIN_SUB>`, `<QB_LOGIN_KEY>`, `<ROUTE_MAIN>`, `<ROUTE_KEY>`, `<VENDOR_KEY>`, `<MODEL_KEY>` | As in `docs/runbooks/engine-live-smoke.md`, with `<ULEI_USER>` of this table. |
+| `<TAG>` | The release tag to install, `v*`: a GitHub release of this repository that the workflow `Release` built (ADR-0112). |
+| `<ULEI_CHECKOUT>` | A checkout of `<TAG>`, or of `<COMMIT>` on the second path of 1.3. |
+| `<DOWNLOAD_DIR>` | An empty directory for the release assets of `<TAG>`. |
+| `<COMMIT>`, `<RELEASE_DIR>`, `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>`, `<QB_USER>`, `<QBD_SOCKET>`, `<QB_GATEWAY_SOCKET>`, `<QB_LOGIN_SUB>`, `<QB_LOGIN_KEY>`, `<ROUTE_MAIN>`, `<ROUTE_KEY>`, `<VENDOR_KEY>`, `<MODEL_KEY>` | As in `docs/runbooks/engine-live-smoke.md`, with `<ULEI_USER>` of this table. |
 
 The live bot is reached in one of two ways; find out which before part 2:
 
@@ -119,18 +122,34 @@ the pilot and the cutover; roll those steps back only when the pilot is abandone
 
 Pass: the `routes` call of step 4 answers as `<ULEI_USER>`.
 
-### 1.3 The release of `<COMMIT>`
+### 1.3 The release of `<TAG>`
 
-As `<ULEI_USER>`, from the artifact `ulei-x86_64-unknown-linux-musl` of the CI run of `<COMMIT>`
-(README, "Release and install"; ADR-0042 section 10):
+As `<ULEI_USER>`, from the assets of the GitHub release `<TAG>` (README, "Release and install";
+ADR-0112), with `<ULEI_CHECKOUT>` at `<TAG>`:
 
 ```sh
-unzip ulei-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
+git -C <ULEI_CHECKOUT> fetch --tags origin && git -C <ULEI_CHECKOUT> checkout --detach <TAG>
+git -C <ULEI_CHECKOUT> describe --tags --long --dirty
+mkdir -p <DOWNLOAD_DIR> <RELEASE_DIR>
+gh release download <TAG> --repo pasekahq/ulei --dir <DOWNLOAD_DIR>
+(cd <DOWNLOAD_DIR> && sha256sum -c ulei-x86_64-unknown-linux-musl.tar.gz.sha256)
+tar -xzf <DOWNLOAD_DIR>/ulei-x86_64-unknown-linux-musl.tar.gz -C <RELEASE_DIR>
 (cd <RELEASE_DIR> && sha256sum -c SHA256SUMS)
 <ULEI_CHECKOUT>/deploy/install.sh --verify <RELEASE_DIR>
 <ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
 ~/.local/bin/ulei --version
 ```
+
+Without `gh`, the two assets are
+`https://github.com/pasekahq/ulei/releases/download/<TAG>/ulei-x86_64-unknown-linux-musl.tar.gz` and
+the same URL with `.sha256` appended; `curl -fL -o <DOWNLOAD_DIR>/<name> <URL>` fetches each.
+
+The second path, for a commit without a tag only: from the artifact `ulei-x86_64-unknown-linux-musl`
+of the CI run of `<COMMIT>`, with `<ULEI_CHECKOUT>` at `<COMMIT>`, `unzip
+ulei-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>` takes the place of the download, the
+`.sha256` check and `tar`; the other commands are the same. Its identity is `untagged-...` or
+`<tag>-<n>-g<sha>` with `<n>` above 0, and its `SHA256SUMS` is the `SHA256SUMS` notice of that
+run's `release` job.
 
 The install record `~/.local/bin/ulei-install.record` is plain text, one field per line:
 `identity <identity>` (what the installed `ulei-engine --version` names after `ulei-engine `),
@@ -145,21 +164,36 @@ cannot be named`; `no binary in <dir> was replaced outside install.sh since it i
 installed binary whose sha256 is neither the record's nor the release's. The install then replaces
 those binaries like any other; keep a copy of one first if it is still needed.
 
-Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
-`connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
-The script prints `installed` or `unchanged` for each binary in `$HOME/.local/bin` and each unit in
-`<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/ulei/ulei.toml before the first start`
-and the `systemctl --user` commands; it starts nothing and installs no connector. `ulei --version`
-prints `ulei <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
+Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
+`ulei-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for the 13
+files `SHA256SUMS` lists: the eleven binaries `ulei`, `ulei-inbox`, `ulei-engine`, `ulei-web`,
+`ulei-tg`, `ulei-connectors`, `ulei-memory`, `ulei-hive-mcp`, `ulei-priv`, `ulei-garden`,
+`ulei-garden-embed` and the two files of `connectors/test/`; that `SHA256SUMS` equals the one in
+the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...` naming the ten
+binaries the script installs (all but `ulei-priv`, which is 5.2's) and one of the three record
+lines. The install prints `installed` or `unchanged` for each of the ten binaries in
+`$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
+`write <CONFIG_HOME>/ulei/ulei.toml before the first start` and the `systemctl --user` commands;
+it starts nothing and installs no connector. `ulei --version` prints `ulei <TAG>-0-g<sha>`, the
+output of `git describe` above (ADR-0109).
 
-Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (nothing was copied)
-or another `install.sh: <step>: <reason>` line.
+Pass: exit 0 and the ten binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
+`install.sh: verify: ...` (nothing was copied) or another `install.sh: <step>: <reason>` line.
 
-Roll back: `rm ~/.local/bin/ulei-install.record ~/.local/bin/ulei ~/.local/bin/ulei-inbox ~/.local/bin/ulei-engine
-~/.local/bin/ulei-web ~/.local/bin/ulei-tg ~/.local/bin/ulei-connectors
-<CONFIG_HOME>/systemd/user/ulei-engine.service <CONFIG_HOME>/systemd/user/ulei-inbox.service
-<CONFIG_HOME>/systemd/user/ulei-tg.service <CONFIG_HOME>/systemd/user/ulei-connectors.service`,
-`systemctl --user daemon-reload`.
+Roll back: remove what the install printed as `installed`; on a host without an earlier release
+that is every file below. A file it printed as `replaced` or `unchanged` was there before this step
+(an earlier release, or a slice of the host's hive) and stays.
+
+```sh
+cd ~/.local/bin && rm ulei-install.record ulei ulei-inbox ulei-engine ulei-web ulei-tg \
+  ulei-connectors ulei-memory ulei-hive-mcp ulei-garden ulei-garden-embed
+cd <CONFIG_HOME>/systemd/user && rm ulei-engine.service ulei-inbox.service ulei-tg.service \
+  ulei-connectors.service ulei-memory.service ulei-hive-mcp.service ulei-garden.service \
+  ulei-night.service ulei-night.timer ulei-uncertain.service ulei-uncertain.timer \
+  ulei-hive-watchdog.service ulei-hive-watchdog.timer \
+  ulei.slice hive.slice hive-heads.slice hive-urgent.slice background.slice
+systemctl --user daemon-reload
+```
 
 ### 1.4 `ulei.toml`, the brain files and the pilot inbox root
 
@@ -1033,8 +1067,8 @@ ADR-0073 section 2) or drops it. The user units need `<ULEI_USER>`'s user manage
 
 ### 5.2 Install the helper
 
-As root, from `<ULEI_CHECKOUT>` at `<COMMIT>`, with `<RELEASE_DIR>` checked by `sha256sum -c
-SHA256SUMS` (1.3):
+As root, from `<ULEI_CHECKOUT>` at the release of 1.3, with `<RELEASE_DIR>` checked by
+`sha256sum -c SHA256SUMS` (1.3):
 
 ```sh
 install -d -o root -g root -m 0755 /usr/local/lib/ulei /etc/ulei

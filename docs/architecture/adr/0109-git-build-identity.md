@@ -71,6 +71,9 @@ built from. The comparison across commits remains available by building both wit
 - `ulei-inbox`: C1 `health` `version` is `ulei-inbox <identity>`.
 - `ulei-engine`: C6 0.15.0 adds the optional `IdleStatus.version`; the engine sends
   `ulei-engine <identity>` on every `is_idle` answer.
+- `ulei-memory`: C10 `health` `version` is `ulei-memory <identity>`.
+- `ulei-garden`: C7 `health` `version` is `ulei-garden <identity>`.
+- `ulei-web`: every request it sends carries `User-Agent: ulei-web/<identity>`.
 - `ulei-hive-mcp`: every HTTP answer carries `Server: ulei-hive-mcp <identity>`, the `401` of an
   unauthenticated request included; `initialize` names `<identity>` as `serverInfo.version`.
 - `ulei status` appends ` (<version>)` to the `up` line of the inbox, the engine, `ulei-hive-mcp`

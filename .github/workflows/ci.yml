@@ -151,6 +151,9 @@ jobs:
       - name: Rollback script on a fake environment
         timeout-minutes: 2
         run: python3 ci/rollback_run.py "$(mktemp -d)"
+      - name: Release assets script on synthetic releases
+        timeout-minutes: 2
+        run: python3 ci/release_assets_run.py "$(mktemp -d)"
       # ADR-0096: the frozen selection set equals its generator, and the judge eval runner
       # renders the night's prompt and scores a scripted judge (no model is called).
       - name: Reconcile evals without a model
@@ -394,6 +397,10 @@ jobs:
           name: ulei-x86_64-unknown-linux-musl
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
+      # ADR-0112: the tag workflow's assets of this release, unpacked and checked as the runbook does.
+      - name: Release assets, unpacked and verified as downloaded
+        timeout-minutes: 5
+        run: ci/release_assets.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/assets"
       - name: Install script on the artifact files
         timeout-minutes: 5
         run: python3 ci/install_run.py "$RUNNER_TEMP/release" "$(mktemp -d)"

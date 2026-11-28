@@ -260,24 +260,37 @@ engine (ADR-0075, ADR-0104), and the test connector
 `deploy/connectors/test/`), twice, the second time from a clean target directory at another path,
 and fails unless both builds give the same `SHA256SUMS`, which lists every file by its relative
 path, and `deploy/install.sh --verify` accepts the release, so it holds and lists every binary
-the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-0075, ADR-0104). Where to find a release of commit `<commit>`:
+the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-0075, ADR-0104).
 
-- the artifact `ulei-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run
-  of `<commit>`, Artifacts; the download needs a GitHub login): the eleven binaries, the
-  `connectors/test/` tree and `SHA256SUMS`;
-- the `SHA256SUMS` notice of the `release` job, readable without a login, beside the `toolchain`
-  notice with the `rustc` and `cargo` versions the build used.
+A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
+the same way, refuses a tag whose commit is not on `main` or whose build identity is not
+`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with two assets:
+`ulei-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
+with its mode) and its sha256 line `ulei-x86_64-unknown-linux-musl.tar.gz.sha256`; the release notes hold the identity
+and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
+run makes the same assets and checks them unpacked, so only the publishing differs.
 
-`ci/release.sh <out-dir>` in a checkout of `<commit>`, with that toolchain, its musl target and
-`musl-tools`, builds the same files and `SHA256SUMS`.
-
-Verify and install, as the account that owns the deployment, from a checkout of `<commit>`:
+Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
+`<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
 
 ```sh
-unzip ulei-x86_64-unknown-linux-musl.zip -d <release-dir>
-cd <release-dir> && sha256sum -c SHA256SUMS && cd -   # compare with the run's notice too
+gh release download <tag> --repo pasekahq/ulei --dir <download-dir>
+(cd <download-dir> && sha256sum -c ulei-x86_64-unknown-linux-musl.tar.gz.sha256)
+mkdir <release-dir> && tar -xzf <download-dir>/ulei-x86_64-unknown-linux-musl.tar.gz -C <release-dir>
+(cd <release-dir> && sha256sum -c SHA256SUMS)   # compare with the release notes too
+<checkout>/deploy/install.sh --verify <release-dir>
 <checkout>/deploy/install.sh <release-dir>
 ```
+
+A commit without a tag installs from its CI run instead: the artifact
+`ulei-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
+Artifacts; the download needs a GitHub login) holds the eleven binaries, the `connectors/test/`
+tree and `SHA256SUMS`, which is also the `SHA256SUMS` notice of the `release` job, readable without
+a login, beside the `toolchain` notice with the `rustc` and `cargo` versions the build used.
+`unzip ulei-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
+check and `tar` above, from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
+tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
+`SHA256SUMS`.
 
 The script needs no root: it checks every file of `SHA256SUMS` before it copies anything, puts the
 binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` into
