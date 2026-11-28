@@ -44,7 +44,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import garden_e2e_lib as C  # noqa: E402
 
 E5, BGE, OTHER = "e5", "bge", "other"
-# ADR-0087 section 6 budgets (kB) and ADR-0047's 150 ms deadline of `pointers`.
+# ADR-0087 section 6 budgets (kB) and ADR-0047's 150 ms target of `pointers` (the engine's
+# deadline is `garden.pointers_deadline_ms`, 400 ms by default since ADR-0107).
 BUDGET = {
     E5: {"dirty_kb": 60 * 1000, "clean_kb": 100 * 1000, "idle_dirty_kb": 20 * 1000},
     BGE: {"dirty_kb": 150 * 1000, "clean_kb": 350 * 1000, "idle_dirty_kb": 20 * 1000},

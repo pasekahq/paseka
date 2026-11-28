@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, contract:C7, contract:C9, dep:hmac, dep:sha2, dep:rustix
 Amended by: ADR-0087 (section 8: with the encoder engine's weight file, a corrupted file or a failed content check starts the daemon lexical-only with `dense: down`; the worker checks the file every `garden.schedule.verify_interval`, C9 0.11.0. Section 9: a helper that announces `"lanes": 2` in its ready line answers a query while a passage is in flight, on a query lane and an indexing lane of the same pipe; the single-lane exchange below stays for a helper without them.).
+Amended by: ADR-0107 (section 3b: the engine's deadline of `pointers` is `garden.pointers_deadline_ms`, default 400 ms, C9 0.18.0).
 Amended by: ADR-0104 (sections 1 and 7: the helper is the binary of its own package `ulei-garden-embed`; the release ships its static musl build with the encoder engine, `native`, and its glibc build with `onnx` is not released).
 
 ## Context

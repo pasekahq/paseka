@@ -1062,10 +1062,17 @@ fn stores(config: &Config) -> Result<Stores, config::Error> {
     })
 }
 
-/// The client of the garden `garden.socket` names, or none when it is unset.
+/// The client of the garden `garden.socket` names with the deadline of
+/// `garden.pointers_deadline_ms`, or none when the socket is unset.
 fn garden(config: &Config) -> Result<Option<garden::Client>, config::Error> {
     match config.path(config::GARDEN_SOCKET, env(config::GARDEN_SOCKET.env)) {
-        Ok(socket) => Ok(Some(garden::Client::new(socket))),
+        Ok(socket) => {
+            let deadline =
+                garden::pointers_deadline(config, env(config::GARDEN_POINTERS_DEADLINE_MS.env))?;
+            Ok(Some(garden::Client::with_pointers_deadline(
+                socket, deadline,
+            )))
+        }
         Err(config::Error::Missing(_)) => Ok(None),
         Err(e) => Err(e),
     }
