@@ -1,8 +1,10 @@
 //! The HTTP/1.1 of one connection: one request read within its limits, one answer with
-//! `Content-Length` and `Connection: close`.
+//! `Server: ulei-hive-mcp <build identity>`, `Content-Length` and `Connection: close`.
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
+
+use ulei_contracts::BUILD_VERSION;
 
 /// The most bytes of a request head.
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -78,7 +80,11 @@ impl Response {
     /// # Errors
     /// The write error.
     pub fn write(&self, out: &mut impl Write, head_only: bool) -> io::Result<()> {
-        let mut text = format!("HTTP/1.1 {} {}\r\n", self.status, reason(self.status));
+        let mut text = format!(
+            "HTTP/1.1 {} {}\r\nServer: ulei-hive-mcp {BUILD_VERSION}\r\n",
+            self.status,
+            reason(self.status)
+        );
         for (name, value) in &self.headers {
             let _ = write!(text, "{name}: {value}\r\n");
         }

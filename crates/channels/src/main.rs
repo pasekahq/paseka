@@ -46,7 +46,11 @@ fn main() -> ExitCode {
     let path = match args.as_slice() {
         [] => None,
         [flag] if flag == "--version" => {
-            return match writeln!(io::stdout().lock(), "ulei-tg {}", env!("CARGO_PKG_VERSION")) {
+            return match writeln!(
+                io::stdout().lock(),
+                "ulei-tg {}",
+                ulei_contracts::BUILD_VERSION
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::from(EXIT_FAILURE),
             };

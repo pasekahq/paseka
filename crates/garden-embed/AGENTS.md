@@ -9,7 +9,8 @@ Read the root `AGENTS.md` and `crates/garden/AGENTS.md` first. Rules specific to
 
 - It is a binary package (class `"bin"`, ADR-0104) of the module `ulei-garden`: no library, no
   build script, no contract of its own. It depends on `ulei-garden`, on `ulei-infer` (feature
-  `bert`), whose `users` name it, and on `serde_json` and `sha2`; a new dependency needs an ADR.
+  `bert`), whose `users` name it, on `ulei-contracts` for the build identity (ADR-0109), and on
+  `serde_json` and `sha2`; a new dependency needs an ADR.
 - Its reason to exist is the release profile: it builds at opt-level 3
   (`[profile.release.package.ulei-garden-embed]` in the workspace `Cargo.toml`), so that under
   fat LTO the engine's loops are vectorised in the helper, while `ulei-garden` builds at `"s"`

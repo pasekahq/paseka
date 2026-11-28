@@ -9,9 +9,13 @@
 # deploy/connectors/test), writes OUT_DIR/SHA256SUMS over exactly these files by relative path,
 # and fails unless each binary is static, OUT_DIR holds no other file, the released
 # `ulei-connectors list` accepts the manifest and `deploy/install.sh --verify` accepts OUT_DIR, so
-# the release holds and lists every binary the installer expects. With REBUILD_DIR, which must not
-# exist, it builds a second time from a clean REBUILD_DIR/target at the same time and fails, naming
-# the file, unless both SHA256SUMS are identical. Results are GitHub annotations: one notice with
+# the release holds and lists every binary the installer expects. Every binary embeds the build
+# identity of ADR-0109, `git describe --tags --long --dirty` of the checkout (`untagged-<commits>-
+# g<sha>[-dirty]` without a tag), passed as ULEI_BUILD_VERSION; a checkout it cannot describe, a
+# shallow one included, fails before any build, and every binary must answer `--version` with
+# `<name> <identity>`. With REBUILD_DIR, which must not exist, it builds a second time from a clean
+# REBUILD_DIR/target at the same time and fails, naming the file, unless both SHA256SUMS are
+# identical. Results are GitHub annotations: one notice with every binary's `--version`, one with
 # every binary's linkage, one with SHA256SUMS, one with the connector tree, one with the
 # installer's check, one with the toolchain, and one with the comparison; an error per failed
 # file.
@@ -42,6 +46,45 @@ if [ "$#" -eq 2 ]; then rebuild=$(absolute "$2"); fi
 
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$root"
+
+annotate() {
+  local level=$1 title=$2 message=$3
+  message=${message//'%'/'%25'}
+  message=${message//$'\n'/'%0A'}
+  echo "::$level title=$title::$message"
+}
+
+# The build identity of ADR-0109; the reason and a non-zero exit when the checkout cannot give it.
+identity() {
+  local shallow described commits
+  shallow=$(git rev-parse --is-shallow-repository 2>&1) || { echo "$shallow" >&2; return 1; }
+  if [ "$shallow" != false ]; then
+    echo "the checkout is shallow; fetch the whole history and its tags" >&2
+    return 1
+  fi
+  if described=$(git describe --tags --long --dirty 2>/dev/null); then
+    echo "$described"
+    return
+  fi
+  if git describe --tags --abbrev=0 >/dev/null 2>&1; then
+    echo "git describe --tags --long --dirty fails with a reachable tag" >&2
+    return 1
+  fi
+  described=$(git describe --always --dirty 2>&1) || { echo "$described" >&2; return 1; }
+  commits=$(git rev-list --count HEAD 2>&1) || { echo "$commits" >&2; return 1; }
+  echo "untagged-$commits-g$described"
+}
+if ! ULEI_BUILD_VERSION=$(identity 2>&1); then
+  annotate error "build identity" \
+    "release: cannot obtain the build identity: ${ULEI_BUILD_VERSION//$'\n'/ }"
+  exit 1
+fi
+if ! [[ $ULEI_BUILD_VERSION =~ ^.+-[0-9]+-g[0-9a-f]{7,}(-dirty)?$ ]]; then
+  annotate error "build identity" \
+    "release: the build identity $ULEI_BUILD_VERSION is not of the git describe shape"
+  exit 1
+fi
+export ULEI_BUILD_VERSION
 cargo_home=$(mkdir -p "${CARGO_HOME:-$HOME/.cargo}" && cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0
@@ -85,13 +128,6 @@ build() (
   sha256sum "${FILES[@]}" > SHA256SUMS
 )
 
-annotate() {
-  local level=$1 title=$2 message=$3
-  message=${message//'%'/'%25'}
-  message=${message//$'\n'/'%0A'}
-  echo "::$level title=$title::$message"
-}
-
 if [ -n "$rebuild" ]; then
   if [ -e "$rebuild" ]; then
     annotate error reproducibility "the rebuild directory $rebuild exists; it must be clean"
@@ -105,6 +141,16 @@ fi
 build "$root/target" "$out"
 
 status=0
+versions=""
+for bin in "${BINS[@]}"; do
+  if said=$("$out/$bin" --version 2>&1 </dev/null) && [ "$said" = "$bin $ULEI_BUILD_VERSION" ]; then
+    versions="$versions$said"$'\n'
+  else
+    annotate error "version $bin" "--version answers '$said', not '$bin $ULEI_BUILD_VERSION'"
+    status=1
+  fi
+done
+if [ -n "$versions" ]; then annotate notice versions "${versions%$'\n'}"; fi
 static=""
 for bin in "${BINS[@]}" "$TEST/ulei-connector-test"; do
   desc=$(file -b "$out/$bin")

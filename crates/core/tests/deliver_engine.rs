@@ -18,6 +18,7 @@ use common::daemon::{Daemon, Started, call, launch};
 use common::http::{json_answer, read_request};
 use common::{Scratch, sign, write_mode};
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 use ulei_contracts::generated::c1::PublishResponse;
 use ulei_contracts::generated::c4g::{
     Error as GatewayError, ErrorClass, EventType, RouteInfo, RoutesAnswer, StopReason, StreamEvent,
@@ -480,7 +481,10 @@ fn no_event_is_claimed_while_the_holder_of_inbox_turns_is_gone() {
         thread::sleep(Duration::from_millis(20));
     }
     for answer in proxy.answers("is_idle") {
-        assert_eq!(answer, json!({"idle": false, "channel": false}));
+        assert_eq!(
+            answer,
+            json!({"idle": false, "channel": false, "version": format!("ulei-engine {BUILD_VERSION}")})
+        );
     }
     assert_eq!(proxy.answers("inject"), Vec::<Value>::new());
     let row = inbox.get("evt:1").expect("get").expect("row");

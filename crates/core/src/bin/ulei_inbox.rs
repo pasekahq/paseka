@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ulei_contracts::config::{Config, Value};
 use ulei_core::c6::{CALL_TIMEOUT, CONNECT_TIMEOUT, Client};
-use ulei_core::cli::flags;
+use ulei_core::cli::{flags, version};
 use ulei_core::config::string;
 use ulei_core::deliver::{self, Consumer, Pace};
 use ulei_core::inbox::shadow::{self, Failure};
@@ -25,8 +25,8 @@ use ulei_core::reconcile;
 use ulei_core::serve::{READ_TIMEOUT, Server, bind};
 use ulei_core::status;
 
-const USAGE: &str =
-    "usage: ulei-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] \
+const USAGE: &str = "usage: ulei-inbox --version
+       ulei-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] \
 [--retry-delay-ms N]
        ulei-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
        ulei-inbox status [--config PATH]
@@ -82,6 +82,7 @@ fn main() -> ExitCode {
             Some([Some(live_root), Some(state), Some(out)]) => run_shadow(&live_root, &state, &out),
             _ => usage(),
         },
+        Some("--version") if args.len() == 0 => version("ulei-inbox"),
         Some("--help" | "-h") => match std::io::stdout().lock().write_all(USAGE.as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),

@@ -1290,6 +1290,7 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "sha2",
+ "ulei-contracts",
  "ulei-garden",
  "ulei-infer",
 ]
@@ -1342,6 +1343,7 @@ version = "0.0.1"
 dependencies = [
  "rustix",
  "serde_json",
+ "ulei-contracts",
 ]
 
 [[package]]

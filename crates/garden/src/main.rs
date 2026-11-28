@@ -1,3 +1,5 @@
+//! `ulei-garden --version` prints the build identity.
+//!
 //! `ulei-garden serve [--config PATH]`: the garden daemon, the one process that opens the live
 //! store (ADR-0047 section 2). Every failure to start is one stderr line: exit 2 when the config
 //! is refused (no restart fixes it, ADR-0075), else exit 1, a producer key file that does not
@@ -33,6 +35,7 @@ use ulei_garden::worker::{self, Clock, SystemClock, Wake, Worker};
 
 const USAGE: &str = "\
 usage: ulei-garden serve [--config PATH]
+       ulei-garden --version
        ulei-garden places import FILE [--dry-run] [--config PATH]
        ulei-garden places search [--cuisine TERM]... [--near 'LAT, LON'] [--max-distance-m M]
            [--min-rating X] [--max-price-for-two X] [--status STATUS]... [--vibe WORDS]
@@ -76,6 +79,16 @@ fn main() -> ExitCode {
             Some(PathBuf::from(path))
         }
         [flag] if flag == "--help" || flag == "-h" => return help(),
+        [flag] if flag == "--version" => {
+            return match writeln!(
+                std::io::stdout(),
+                "ulei-garden {}",
+                ulei_contracts::BUILD_VERSION
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
+            };
+        }
         _ => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
             return ExitCode::from(2);
