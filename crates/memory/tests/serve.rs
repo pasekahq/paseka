@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fake_engine::{FakeEngine, c4g, message, skipped};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 use ulei_memory::archive::{Archive, HIT_TEXT_CHARS};
 use ulei_memory::pull::{Engine, KIND, SOURCE};
 use ulei_memory::serve::{MAX_BODY, Server, TIMEOUT};
@@ -247,7 +248,7 @@ fn put_search_read_sync_and_health_answer_per_c10_over_the_socket() {
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
 
     let health: c10::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
-    assert!(health.version.starts_with("ulei-memory "), "{health:?}");
+    assert_eq!(health.version, format!("ulei-memory {BUILD_VERSION}"));
     assert_eq!(health.items, 0);
     assert!(
         health.last_sync_at.is_some_and(|at| at >= before),

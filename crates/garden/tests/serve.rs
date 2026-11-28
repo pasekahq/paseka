@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use helper_bin::embed;
 use serde_json::{Value, json};
+use ulei_contracts::BUILD_VERSION;
 use ulei_garden::api::ApiConfig;
 use ulei_garden::edge::EdgeConfig;
 use ulei_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
@@ -350,7 +351,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     assert_eq!(
         health,
         c7::Health {
-            version: format!("ulei-garden {}", env!("CARGO_PKG_VERSION")),
+            version: format!("ulei-garden {BUILD_VERSION}"),
             dense: c7::DenseState::Off,
             dense_error: None,
             failed_proposes: 0,
@@ -620,7 +621,7 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
     assert_eq!(line, "garden: worker: sqlite_constraint\n");
     let health: c7::Health =
         serde_json::from_slice(&ok(&scratch.socket(), "health", &json!({}))).unwrap();
-    assert_eq!(health.version, ulei_garden::serve::VERSION);
+    assert_eq!(health.version, format!("ulei-garden {BUILD_VERSION}"));
     let found = search(&scratch.socket(), &json!({"q": "ice cream"}));
     assert_eq!(found.facts.len(), 0, "expired, though its pass failed");
 

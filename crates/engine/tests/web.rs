@@ -134,10 +134,9 @@ fn search_sends_the_sdk_request_and_answers_the_reference_shape() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].target(), "POST /search");
     assert_eq!(header(&requests[0], "x-api-key").as_deref(), Some(KEY));
-    assert!(
-        header(&requests[0], "user-agent")
-            .unwrap()
-            .starts_with("ulei-web/")
+    assert_eq!(
+        header(&requests[0], "user-agent"),
+        Some(format!("ulei-web/{}", ulei_contracts::BUILD_VERSION))
     );
     assert_eq!(header(&requests[0], "accept-encoding"), None);
     assert_eq!(
