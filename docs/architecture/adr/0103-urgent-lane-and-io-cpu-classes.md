@@ -78,6 +78,11 @@ chain, not a port.
   dispatcher (`systemd-run --slice=`); the background units set theirs in their unit files, and
   the connector runner gives each run's transient unit `--slice=background.slice` with the same.
 - No unit, slice or launcher sets `IOWeight`.
+- `hive-heads.slice` and `hive-urgent.slice` lie under `hive.slice`, which `deploy/systemd`
+  ships with `CPUWeight=30` and no cap. Under CPU contention the whole hive, urgent runs
+  included, takes 30 against the 100 of `ulei.slice` and the host's `app.slice`, so the owner's
+  turn and sessions come first while the heads' own weights split the hive's share. The deployment
+  host ran the hive at this weight.
 - Every `deploy/systemd/*.service` sets one `Slice=` of these four in `[Service]`; `cargo xtask
   units`, part of `cargo xtask check`, refuses a unit without one or with another. Timers run no
   process; the system units of `deploy/systemd/system/` are outside the user classes.
@@ -93,8 +98,18 @@ chain, not a port.
   `CPUQuota` as the class's percent times `nproc`, and with `[host.io]`
   `IOReadIOPSMax=<device> <share>` and `IOWriteIOPSMax=<device> <share>`, the share the class's
   percent of the capacity, rounded down, at least 1. `CPUWeight` is the class's own, in the
-  shipped file. It writes no drop-in, so a `systemctl --user show -p DropInPaths` of a class slice
-  lists only the owner's.
+  shipped file. `ulei.slice` and `hive.slice` are written as shipped.
+- Before it replaces one of these five slice files whose bytes differ from what it writes,
+  `install.sh` prints one line naming each `Key=value` of the installed file that the new file
+  lacks in the same section, such as a hand-set `MemoryHigh`; comments, blank lines and section
+  headers are not compared. An identical file or a first install prints none.
+- A host-local key of a slice that is no CPU or IO key (a name starting with `CPU`, `IO`,
+  `AllowedCPUs` or `Startup` and one of those), such as `MemoryHigh` of `hive-heads.slice`, the
+  memory ceiling of all heads, lives in a host drop-in `<slice>.d/<name>.conf` of the account's
+  unit directory. `install.sh` never writes or removes a drop-in, so a
+  `systemctl --user show -p DropInPaths` of a slice lists only the host's, and the runbook's check
+  accepts a drop-in that sets no CPU or IO key. Such a key stays out of `ulei.toml`: no ulei code
+  reads it, and a `[host...]` key there would change C9.
 
 ### 5. Without the values or without io delegation
 
@@ -129,6 +144,6 @@ more than 15 % above its cap. When the priority shows no effect, the IOPS caps a
 - The secretary's external-executor ceiling that subtracted the urgent reserve has no reserve to
   subtract.
 - A host whose user manager lacks the io controller gets the CPU settings but not the IOPS caps
-  until the owner delegates it; hand-made drop-ins of the same slices override the installed
-  values until removed (the runbook lists them).
+  until the owner delegates it; drop-ins of the same slices that set a CPU or IO key, persistent
+  or runtime, override the installed values until removed (the runbook lists them).
 - The scheduled units' IO no longer competes uncapped with the owner's turn.

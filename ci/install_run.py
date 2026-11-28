@@ -12,7 +12,9 @@ that it cannot name replaced binaries; with one, ``--verify`` (writing nothing) 
 name exactly a binary overwritten by other bytes before any copy, the install writes a new
 record, and a failed install leaves the record as it was. The class slices carry their CPUWeight
 and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``ulei.toml`` (none without it, which the output says), and a malformed
-``[host.io]`` is refused before any copy; with ``--connector test --dir DIR``, that exactly the test connector's files land in
+``[host.io]`` is refused before any copy; ``hive.slice`` carries its CPUWeight, and an
+installed slice with a key the new one lacks is named in one line before it is replaced, a second
+run naming none; with ``--connector test --dir DIR``, that exactly the test connector's files land in
 ``DIR/test`` with their modes, a second run rewrites nothing, a corrupted connector file is
 refused by both forms before any copy, and an unknown name is refused. ``--verify`` accepts the
 release, naming every binary, and refuses it, writing nothing, with any one of those binaries
@@ -52,8 +54,9 @@ UNITS = (
     "ulei-engine.service", "ulei-inbox.service", "ulei-tg.service", "ulei-connectors.service",
     "ulei-memory.service", "ulei-hive-mcp.service", "ulei-garden.service", "ulei-night.service",
     "ulei-night.timer", "ulei-uncertain.service", "ulei-uncertain.timer", "ulei-hive-watchdog.service",
-    "ulei-hive-watchdog.timer", "ulei.slice",
+    "ulei-hive-watchdog.timer", "ulei.slice", "hive.slice",
 )
+HIVE_WEIGHT = "30"
 # The class slices install.sh appends caps to (ADR-0103): CPUWeight as shipped, CPUQuota percent per
 # CPU, and the read and write IOPS caps of HOST_IO.
 SLICES = {
@@ -61,6 +64,8 @@ SLICES = {
     "hive-urgent.slice": {"CPUWeight": "1000", "cpu": 0, "io": ("45", "20")},
     "background.slice": {"CPUWeight": "1", "cpu": 25, "io": ("75", "40")},
 }
+# The line install.sh prints naming the keys a slice it replaces drops.
+DROPS = " drops from "
 DEVICE = "/dev/vdz"
 HOST_IO = f'[host.io]\ndevice = "{DEVICE}"  # synthetic\nread_iops = 300\nwrite_iops = 200\n'
 NO_HOST_IO = "no [host.io] in"
@@ -337,6 +342,9 @@ def expect_installed(
     if (NO_HOST_IO in done.stdout) == host_io:
         raise Failure(f"the output {'names' if host_io else 'does not name'} {NO_HOST_IO!r}")
     caps = expect_slices(units, host_io)
+    hive = slice_caps(units / "hive.slice")
+    if hive != {"CPUWeight": HIVE_WEIGHT}:
+        raise Failure(f"{units / 'hive.slice'} has [Slice] {hive}, not CPUWeight={HIVE_WEIGHT}")
     for command in ("systemctl --user daemon-reload", "systemctl --user enable --now",
                     "ulei-priv is not installed here"):
         if command not in done.stdout:
@@ -346,7 +354,7 @@ def expect_installed(
     for timer in ("ulei-uncertain.timer", "ulei-hive-watchdog.timer"):
         if not any(timer in words for words in enables):
             raise Failure(f"no printed enable line names {timer}")
-    return f"{caps}; {expect_io_controller(done)}"
+    return f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}"
 
 
 def expect_connector(
@@ -553,6 +561,41 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"wrote {config / 'systemd'} before refusing")
         return f"exit 1 with {line!r}, nothing written"
 
+    def slice_dropped() -> str:
+        other = work / "home-dropped"
+        other.mkdir()
+        units = other / ".config/systemd/user"
+        done = installer.run(release, other)
+        expect_installed(release, other, units, done)
+        if DROPS in done.stdout:
+            raise Failure(f"the first install names dropped keys: {done.stdout!r}")
+        target = units / "hive-heads.slice"
+        target.write_text(target.read_text(encoding="utf-8") + "MemoryHigh=2560M\n",
+                          encoding="utf-8")
+        done = installer.run(release, other)
+        expect_installed(release, other, units, done)
+        lines = done.stdout.splitlines()
+        named = [i for i, line in enumerate(lines) if DROPS in line]
+        want = f"the new hive-heads.slice drops from {target}: MemoryHigh=2560M; "
+        if len(named) != 1 or not lines[named[0]].startswith(want):
+            raise Failure(f"not one line starting {want!r}: {done.stdout!r}")
+        copy = f"replaced {target}"
+        if copy not in lines or lines.index(copy) < named[0]:
+            raise Failure(f"{copy!r} does not follow the line naming MemoryHigh: {done.stdout!r}")
+        said = []
+
+        def again() -> subprocess.CompletedProcess:
+            done = installer.run(release, other)
+            said.append(done.stdout)
+            return done
+
+        result = unchanged(other, again)
+        if DROPS in said[0]:
+            raise Failure(f"the second run names dropped keys: {said[0]!r}")
+        return (f"no such line on the first install; with MemoryHigh=2560M added to "
+                f"hive-heads.slice: {lines[named[0]]!r} before {copy!r}; then {result} "
+                "and names no key")
+
     def config_home() -> str:
         other = work / "home-xdg"
         other.mkdir()
@@ -730,6 +773,7 @@ def run(release: Path, work: Path) -> bool:
         check("install", install),
         check("install class slices from [host.io]", host_io),
         check("install malformed [host.io]", host_io_malformed),
+        check("install names the keys a replaced slice drops", slice_dropped),
         check("install XDG_CONFIG_HOME", config_home),
         check("install idempotent", again),
         check("install --verify names a binary replaced outside the installer", outside_verify),
