@@ -964,7 +964,7 @@ impl Store {
 
     /// Inserts or replaces an entity with its aliases and re-indexes its facts under the new
     /// names; returns the id it stored or resolved to. For a kind a name identifies
-    /// ([`EntityKind::is_identity`]), a new id whose name or an alias equals ([`norm`]) the name
+    /// ([`EntityKind::is_identity`]), a new id whose name or an alias equals (`norm`) the name
     /// or an alias of exactly one other entity of its kind writes nothing and resolves to it.
     ///
     /// # Errors
@@ -1062,7 +1062,7 @@ impl Store {
         }
     }
 
-    /// Entities not merged away whose name or an alias equals `name_or_alias` after [`norm`],
+    /// Entities not merged away whose name or an alias equals `name_or_alias` after `norm`,
     /// by id.
     ///
     /// # Errors
@@ -2446,7 +2446,7 @@ impl Store {
     /// 0) when none passed. Their facts are without a vector again and are embedded again once
     /// a sound model is back; the vectors computed before stay. Returns how many went.
     ///
-    /// The hints computed from those vectors go with them ([`withdraw_reconciled`]): the facts
+    /// The hints computed from those vectors go with them (`withdraw_reconciled`): the facts
     /// that wait for the judge with dense hints computed since that start wait for their hints
     /// again (ADR-0087 section 8 as ADR-0096 section 6 amends it).
     ///
