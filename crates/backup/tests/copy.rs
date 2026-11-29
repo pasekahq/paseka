@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
 
-use common::{Root, s, stderr, stdout, write};
+use common::{Root, add_rows, make_db, s, state, stderr, stdout, write};
 use paseka_backup::config::{self, Check};
 use paseka_backup::copy::{Copies, copy_databases};
 use paseka_backup::pattern::escape;
@@ -18,35 +18,6 @@ use paseka_backup::plan::{self, Plan};
 use paseka_backup::spool::Spool;
 use paseka_backup::sqlite::{self, CopyError, QUICK_ABOVE};
 use rusqlite::Connection;
-
-/// A table `items` with an index on `body`, `rows` rows added in one transaction.
-fn make_db(path: &Path, journal: &str, rows: i64) {
-    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    let conn = Connection::open(path).expect("open");
-    conn.query_row(&format!("PRAGMA journal_mode = {journal}"), [], |_| Ok(()))
-        .expect("journal mode");
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS items_body ON items (body);",
-    )
-    .expect("schema");
-    add_rows(&conn, rows);
-}
-
-fn add_rows(conn: &Connection, rows: i64) {
-    let start: i64 = conn
-        .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
-        .expect("count");
-    conn.execute_batch("BEGIN").expect("begin");
-    for i in start + 1..=start + rows {
-        conn.execute(
-            "INSERT INTO items (id, body) VALUES (?1, ?2)",
-            (i, format!("body-{i:04}")),
-        )
-        .expect("insert");
-    }
-    conn.execute_batch("COMMIT").expect("commit");
-}
 
 /// Row count, smallest and largest id of a copy.
 fn rows(path: &Path) -> (i64, i64, i64) {
@@ -94,27 +65,6 @@ fn damage_index(db: &Path) {
     fs::write(db, bytes).expect("write");
 }
 
-/// The default spool of the scratch account.
-fn spool_of(root: &Root) -> PathBuf {
-    root.dirs.cache.join("paseka-backup/spool")
-}
-
-/// A manifest of `[[state]]` blocks of module `example`, each given as its keys after `module`.
-fn states(root: &Root, blocks: &[String]) {
-    root.backup_toml("[backup]\ncore = false\n");
-    let mut text = String::new();
-    for block in blocks {
-        text.push_str("[[state]]\nmodule = \"example\"\n");
-        text.push_str(block);
-        text.push('\n');
-    }
-    root.manifest("m.toml", &text);
-}
-
-fn sqlite_state(path: &Path, extra: &str) -> String {
-    format!("path = \"{}\"\nkind = \"sqlite\"\n{extra}", s(path))
-}
-
 /// Steps 2 and 5 of a run through the library: the spool and the plan.
 fn spool_and_plan(root: &Root) -> (Spool, Plan) {
     let config = config::load(&root.dirs).expect("config");
@@ -151,7 +101,7 @@ fn a_copy_during_wal_commits_holds_every_earlier_row_in_one_file_of_mode_0600() 
     let root = Root::new();
     let db = root.srv.join("app.db");
     make_db(&db, "WAL", 5000);
-    states(&root, &[sqlite_state(&db, "")]);
+    root.without_core("", &state(&db, "sqlite", ""));
     let committed = Arc::new(AtomicI64::new(5000));
     let stop = Arc::new(AtomicBool::new(false));
     let writer = {
@@ -178,7 +128,7 @@ fn a_copy_during_wal_commits_holds_every_earlier_row_in_one_file_of_mode_0600() 
     writer.join().expect("writer thread");
 
     assert_eq!(out.failures, Vec::<String>::new());
-    let copy = spool_of(&root).join("example/app.db");
+    let copy = root.spool().join("example/app.db");
     assert!(has(
         &out.lines,
         &format!("copied {} -> {} (check integrity, ", s(&db), s(&copy))
@@ -238,8 +188,7 @@ fn check_auto_is_integrity_up_to_the_limit_and_quick_above_it() {
         other => panic!("{other:?}"),
     }
 
-    let states_auto = [sqlite_state(&db, "")];
-    states(&root, &states_auto);
+    root.without_core("", &state(&db, "sqlite", ""));
     let out = copies(&root, 0);
     assert_eq!(out.failures, Vec::<String>::new());
     assert!(has(&out.lines, &format!("copied {} -> ", s(&db))));
@@ -251,8 +200,8 @@ fn a_failed_check_or_copy_keeps_the_previous_copy_and_fails_the_run() {
     let root = Root::new();
     let db = root.srv.join("app.db");
     make_db(&db, "DELETE", 20);
-    states(&root, &[sqlite_state(&db, "check = \"integrity\"\n")]);
-    let copy = spool_of(&root).join("example/app.db");
+    root.without_core("", &state(&db, "sqlite", "check = \"integrity\"\n"));
+    let copy = root.spool().join("example/app.db");
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let previous = fs::read(&copy).expect("copy");
@@ -289,8 +238,8 @@ fn an_unchanged_database_is_reused_and_a_changed_one_copied_again() {
     let root = Root::new();
     let db = root.srv.join("app.db");
     make_db(&db, "WAL", 5);
-    states(&root, &[sqlite_state(&db, "")]);
-    let copy = spool_of(&root).join("example/app.db");
+    root.without_core("", &state(&db, "sqlite", ""));
+    let copy = root.spool().join("example/app.db");
     let reused = format!("reused {} -> {}", s(&db), s(&copy));
     let copied = format!("copied {} -> {} (check integrity, ", s(&db), s(&copy));
 
@@ -341,8 +290,8 @@ fn a_missing_damaged_or_changed_copy_or_unreadable_fingerprints_give_a_new_copy(
     let root = Root::new();
     let db = root.srv.join("app.db");
     make_db(&db, "DELETE", 5);
-    states(&root, &[sqlite_state(&db, "")]);
-    let spool = spool_of(&root);
+    root.without_core("", &state(&db, "sqlite", ""));
+    let spool = root.spool();
     let copy = spool.join("example/app.db");
     let copied = format!("copied {} -> {} (check integrity, ", s(&db), s(&copy));
     let reused = vec![format!("reused {} -> {}", s(&db), s(&copy))];
@@ -388,7 +337,7 @@ fn a_missing_damaged_or_changed_copy_or_unreadable_fingerprints_give_a_new_copy(
     assert!(has(&lines, &copied), "{lines:?}");
     assert_eq!(run(), reused);
 
-    states(&root, &[sqlite_state(&db, "check = \"quick\"\n")]);
+    root.without_core("", &state(&db, "sqlite", "check = \"quick\"\n"));
     assert!(
         has(
             &run(),
@@ -416,7 +365,7 @@ fn scan_sqlite_copies_databases_outside_the_excludes_once_under_nested_trees() {
             s(&inner)
         ),
     );
-    let spool = spool_of(&root);
+    let spool = root.spool();
     let found = |module: &str, db: &Path| {
         spool
             .join(module)
@@ -454,15 +403,13 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
         make_db(db, "WAL", 2);
     }
     make_db(&scan.join("kept.db"), "WAL", 2);
-    states(
-        &root,
+    root.without_core(
+        "",
         &[
-            format!(
-                "path = \"{}\"\nkind = \"dir\"\nscan_sqlite = true\n",
-                s(&scan)
-            ),
-            sqlite_state(&optional, "optional = true\n"),
-        ],
+            state(&scan, "dir", "scan_sqlite = true\n"),
+            state(&optional, "sqlite", "optional = true\n"),
+        ]
+        .join("\n"),
     );
     let (spool, plan) = spool_and_plan(&root);
     assert_eq!(plan.databases.len(), 3, "{:?}", plan.databases);
@@ -492,15 +439,13 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     let mut header = b"SQLite format 3\0".to_vec();
     header.extend_from_slice(&[0xff; 200]);
     write(&broken, header);
-    states(
-        &root,
+    root.without_core(
+        "",
         &[
-            format!(
-                "path = \"{}\"\nkind = \"dir\"\nscan_sqlite = true\n",
-                s(&scan)
-            ),
-            sqlite_state(&required, ""),
-        ],
+            state(&scan, "dir", "scan_sqlite = true\n"),
+            state(&required, "sqlite", ""),
+        ]
+        .join("\n"),
     );
     let (spool, plan) = spool_and_plan(&root);
     fs::remove_file(&required).expect("rm");
@@ -535,8 +480,11 @@ fn spool_free_space_below_the_copies_stops_the_run_before_any_copy() {
     let big = root.srv.join("big.db");
     make_db(&small, "DELETE", 2);
     make_db(&big, "DELETE", 2);
-    states(&root, &[sqlite_state(&small, ""), sqlite_state(&big, "")]);
-    let spool = spool_of(&root);
+    root.without_core(
+        "",
+        &[state(&small, "sqlite", ""), state(&big, "sqlite", "")].join("\n"),
+    );
+    let spool = root.spool();
     let free = Spool::open(&spool)
         .expect("spool")
         .free_bytes()
@@ -569,7 +517,7 @@ fn spool_free_space_below_the_copies_stops_the_run_before_any_copy() {
 fn the_spool_is_a_0700_directory_a_link_is_refused_and_a_held_lock_refuses_the_run() {
     let root = Root::new();
     root.backup_toml("[backup]\ncore = false\n");
-    let spool = spool_of(&root);
+    let spool = root.spool();
     let out = root.run(&["backup"]);
     assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
     assert_eq!(fs::metadata(&spool).expect("spool").mode() & 0o7777, 0o700);

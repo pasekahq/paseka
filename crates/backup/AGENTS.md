@@ -37,4 +37,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that
   records its argv and environment; the real restic runs only in CI job `systemd-units`.
+- Helpers used by more than one test file live in `tests/common/mod.rs`.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -5,34 +5,15 @@ mod common;
 
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use common::{Root, s, stderr, stdout, write};
+use common::{Root, make_db, s, state, stderr, stdout, write};
 use paseka_backup::spool::Spool;
-use rusqlite::Connection;
 
 const MIB: u64 = 1 << 20;
 /// Well above a killed or ended child's run, well below a timeout nobody enforced.
 const PROMPT: Duration = Duration::from_secs(20);
-
-fn spool(root: &Root) -> PathBuf {
-    root.dirs.cache.join("paseka-backup/spool")
-}
-
-/// An existing repository and its key, so that a run is not the first use.
-fn initialised(root: &Root) {
-    let data = root.dirs.data();
-    write(&data.join("repo/config"), "");
-    write(&data.join("password"), "synthetic-key-value-7f3a");
-}
-
-/// `backup.toml` without the core's manifest and one manifest of `blocks`.
-fn manifest(root: &Root, blocks: &[String]) {
-    root.backup_toml("[backup]\ncore = false\n");
-    root.manifest("m.toml", &blocks.join("\n"));
-}
 
 fn toml_array(argv: &[&str]) -> String {
     let items: Vec<String> = argv.iter().map(|a| format!("\"{a}\"")).collect();
@@ -41,13 +22,6 @@ fn toml_array(argv: &[&str]) -> String {
 
 fn pre(argv: &[&str], extra: &str) -> String {
     format!("[[pre]]\nargv = {}\n{extra}", toml_array(argv))
-}
-
-fn sqlite_state(path: &Path) -> String {
-    format!(
-        "[[state]]\nmodule = \"example\"\npath = \"{}\"\nkind = \"sqlite\"\n",
-        s(path)
-    )
 }
 
 /// A command state `example/dump.bin` labelled `/srv/example/dump`.
@@ -59,26 +33,15 @@ fn command_state(argv: &[&str], extra: &str) -> String {
     )
 }
 
-fn make_db(path: &Path) {
-    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    Connection::open(path)
-        .expect("open")
-        .execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
-        .expect("schema");
-}
-
 /// The paths the last `restic backup` call got in its list.
 fn files_from(root: &Root) -> Vec<String> {
     let n = root.restic_calls().len();
-    root.recorded("files-from", n)
-        .lines()
-        .map(str::to_owned)
-        .collect()
+    root.recorded_lines("files-from", n)
 }
 
 /// The names in the spool directory of module `example`.
 fn module_files(root: &Root) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(spool(root).join("example"))
+    let mut names: Vec<String> = fs::read_dir(root.spool().join("example"))
         .expect("module dir")
         .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
         .collect();
@@ -96,9 +59,9 @@ fn timed(root: &Root) -> (Output, Duration) {
 #[test]
 fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let db = root.srv.join("app.db");
-    make_db(&db);
+    make_db(&db, "DELETE", 1);
     let absent = root.srv.join("no-such-program");
     let script = "readlink /proc/self/fd/0; echo pre-err >&2; exit 3";
     let pres = |fatal: bool| {
@@ -107,7 +70,7 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
             pre(&["sh", "-c", script], &extra),
             pre(&["sleep", "30"], &format!("timeout_s = 1\n{extra}")),
             pre(&[&s(&absent)], &extra),
-            sqlite_state(&db),
+            state(&db, "sqlite", ""),
         ]
     };
     let exited = format!("sh -c {script}: exited 3");
@@ -116,9 +79,9 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
         "{}: cannot be run: No such file or directory (os error 2)",
         s(&absent)
     );
-    let copy = spool(&root).join("example/app.db");
+    let copy = root.spool().join("example/app.db");
 
-    manifest(&root, &pres(false));
+    root.without_core("", &pres(false).join("\n"));
     let stdin = root.srv.join("stdin.txt");
     write(&stdin, "the run's own stdin\n");
     let started = Instant::now();
@@ -151,7 +114,7 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
     assert_eq!(root.restic_calls().len(), 2);
     assert!(files_from(&root).contains(&s(&copy)));
 
-    manifest(&root, &pres(true));
+    root.without_core("", &pres(true).join("\n"));
     let (out, took) = timed(&root);
     assert!(took < PROMPT);
     assert_eq!(
@@ -181,18 +144,15 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
 #[test]
 fn a_command_output_within_max_mb_lands_in_the_spool_and_a_failed_one_keeps_the_previous() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let source = root.srv.join("source.bin");
     let bytes: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
     write(&source, &bytes);
-    let dest = spool(&root).join("example/dump.bin");
+    let dest = root.spool().join("example/dump.bin");
 
-    manifest(
-        &root,
-        &[command_state(
-            &["head", "-c", "1000", &s(&source)],
-            "max_mb = 1\n",
-        )],
+    root.without_core(
+        "",
+        &command_state(&["head", "-c", "1000", &s(&source)], "max_mb = 1\n"),
     );
     let out = root.run(&["backup"]);
     assert_eq!(
@@ -228,10 +188,7 @@ fn a_command_output_within_max_mb_lands_in_the_spool_and_a_failed_one_keeps_the_
         ),
     ];
     for (argv, extra, reason) in cases {
-        manifest(
-            &root,
-            &[command_state(argv, &format!("max_mb = 1\n{extra}"))],
-        );
+        root.without_core("", &command_state(argv, &format!("max_mb = 1\n{extra}")));
         let (out, took) = timed(&root);
         assert!(took < PROMPT, "{argv:?} took {took:?}");
         assert_eq!(
@@ -256,22 +213,22 @@ fn a_command_output_within_max_mb_lands_in_the_spool_and_a_failed_one_keeps_the_
 #[test]
 fn a_command_whose_requires_is_missing_is_skipped_and_keeps_its_previous_output() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let requires = root.srv.join("docs");
     fs::create_dir_all(&requires).expect("mkdir");
-    let dest = spool(&root).join("example/dump.bin");
+    let dest = root.spool().join("example/dump.bin");
     let requires_key = format!("max_mb = 1\nrequires = \"{}\"\n", s(&requires));
 
-    manifest(
-        &root,
-        &[command_state(&["echo", "synthetic dump"], &requires_key)],
+    root.without_core(
+        "",
+        &command_state(&["echo", "synthetic dump"], &requires_key),
     );
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(fs::read(&dest).expect("output"), b"synthetic dump\n");
 
     fs::remove_dir(&requires).expect("rm");
-    manifest(&root, &[command_state(&["false"], &requires_key)]);
+    root.without_core("", &command_state(&["false"], &requires_key));
     let out = root.run(&["backup"]);
     assert_eq!(
         (out.status.code(), stderr(&out)),
@@ -297,25 +254,26 @@ fn a_command_whose_requires_is_missing_is_skipped_and_keeps_its_previous_output(
 #[test]
 fn the_free_space_check_counts_max_mb_of_each_due_command_state() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let db = root.srv.join("app.db");
-    make_db(&db);
+    make_db(&db, "DELETE", 1);
     let size = fs::metadata(&db).expect("db").len();
-    let spool = spool(&root);
+    let spool = root.spool();
     let free = Spool::open(&spool)
         .expect("spool")
         .free_bytes()
         .expect("free");
     assert!(size < free, "the database alone fits");
-    let max_mb = free / MIB + 1;
-    let state = |extra: &str| {
+    // Twice the free space, so that what parallel tests free meanwhile cannot make it fit.
+    let max_mb = 2 * (free / MIB) + 1;
+    let dump = |extra: &str| {
         command_state(
             &["echo", "synthetic dump"],
             &format!("max_mb = {max_mb}\n{extra}"),
         )
     };
 
-    manifest(&root, &[sqlite_state(&db), state("")]);
+    root.without_core("", &[state(&db, "sqlite", ""), dump("")].join("\n"));
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(1));
     let err = stderr(&out);
@@ -333,12 +291,13 @@ fn the_free_space_check_counts_max_mb_of_each_due_command_state() {
     assert_eq!(root.restic_calls(), [vec!["version".to_owned()]]);
 
     let absent = root.srv.join("absent");
-    manifest(
-        &root,
+    root.without_core(
+        "",
         &[
-            sqlite_state(&db),
-            state(&format!("requires = \"{}\"\n", s(&absent))),
-        ],
+            state(&db, "sqlite", ""),
+            dump(&format!("requires = \"{}\"\n", s(&absent))),
+        ]
+        .join("\n"),
     );
     let out = root.run(&["backup"]);
     assert_eq!(
