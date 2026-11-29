@@ -1,16 +1,20 @@
 //! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118).
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
-use paseka_backup::{Dirs, config, plan, run};
+use paseka_backup::day::Day;
+use paseka_backup::{Dirs, config, init, plan, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
 
   paseka-backup backup   the run: the copies of the databases into the spool,
-                         then restic backup into each repository
+                         then restic backup into each repository, forget and check
   paseka-backup plan     what a backup would do, without running anything
+  paseka-backup init     the password file when it is absent and each missing
+                         repository
 
 Config: $XDG_CONFIG_HOME/paseka/backup.toml and the module manifests
 $XDG_CONFIG_HOME/paseka/backup.d/*.toml. Exit 1: a config error, a missing
@@ -30,15 +34,8 @@ fn main() -> ExitCode {
             let _ = writeln!(stdout, "paseka-backup {}", paseka_contracts::BUILD_VERSION);
             ExitCode::SUCCESS
         }
-        ["plan"] => {
-            let config = match load() {
-                Ok(config) => config,
-                Err(line) => {
-                    eprintln!("paseka-backup: config: {line}");
-                    return ExitCode::from(1);
-                }
-            };
-            let plan = plan::plan(&config.0, &config.1);
+        ["plan"] => run(|config, dirs| {
+            let plan = plan::plan(config, dirs);
             for line in &plan.lines {
                 let _ = writeln!(stdout, "{line}");
             }
@@ -46,13 +43,16 @@ fn main() -> ExitCode {
             for line in &plan.missing {
                 eprintln!("{line}");
             }
-            if plan.missing.is_empty() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
+            u8::from(!plan.missing.is_empty())
+        }),
+        ["backup"] => run(|config, dirs| match Day::today() {
+            Ok(today) => run::backup(config, dirs, &parent_env(), today, &mut stdout),
+            Err(line) => {
+                eprintln!("{line}");
+                1
             }
-        }
-        ["backup"] => backup(&mut stdout),
+        }),
+        ["init"] => run(|config, dirs| init::init(config, dirs, &parent_env(), &mut stdout)),
         _ => {
             eprint!("{HELP}");
             ExitCode::from(2)
@@ -60,17 +60,20 @@ fn main() -> ExitCode {
     }
 }
 
-/// `backup`: the run of ADR-0118 section 6.
-fn backup(stdout: &mut impl Write) -> ExitCode {
-    let (config, dirs) = match load() {
-        Ok(config) => config,
+/// `command` on the checked configuration and the directories it was read against, or exit 1
+/// with the config's one line.
+fn run(command: impl FnOnce(&config::Config, &Dirs) -> u8) -> ExitCode {
+    match load() {
+        Ok((config, dirs)) => ExitCode::from(command(&config, &dirs)),
         Err(line) => {
             eprintln!("paseka-backup: config: {line}");
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
-    };
-    let env: Vec<_> = std::env::vars_os().collect();
-    ExitCode::from(run::backup(&config, &dirs, &env, stdout))
+    }
+}
+
+fn parent_env() -> Vec<(OsString, OsString)> {
+    std::env::vars_os().collect()
 }
 
 /// The checked configuration and the directories it was read against.

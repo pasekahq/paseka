@@ -33,12 +33,6 @@ fn command_state(argv: &[&str], extra: &str) -> String {
     )
 }
 
-/// The paths the last `restic backup` call got in its list.
-fn files_from(root: &Root) -> Vec<String> {
-    let n = root.restic_calls().len();
-    root.recorded_lines("files-from", n)
-}
-
 /// The names in the spool directory of module `example`.
 fn module_files(root: &Root) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(root.spool().join("example"))
@@ -111,8 +105,8 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
         .collect();
     assert_eq!(output, ["pre output: /dev/null", "pre output: pre-err"]);
     assert!(copy.is_file());
-    assert_eq!(root.restic_calls().len(), 2);
-    assert!(files_from(&root).contains(&s(&copy)));
+    assert_eq!(root.restic_calls_any_day().len(), 4);
+    assert!(root.last_files_from().contains(&s(&copy)));
 
     root.without_core("", &pres(true).join("\n"));
     let (out, took) = timed(&root);
@@ -132,8 +126,8 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
             .iter()
             .any(|l| l.starts_with(&format!("reused {} -> ", s(&db))))
     );
-    assert_eq!(root.restic_calls().len(), 4);
-    assert_eq!(root.restic_calls()[3][2], "backup");
+    assert_eq!(root.restic_calls_any_day().len(), 8);
+    assert_eq!(root.restic_calls_any_day()[5][2], "backup");
     assert!(
         stdout(&out)
             .last()
@@ -163,7 +157,7 @@ fn a_command_output_within_max_mb_lands_in_the_spool_and_a_failed_one_keeps_the_
     );
     assert_eq!(fs::read(&dest).expect("output"), bytes);
     assert_eq!(fs::metadata(&dest).expect("output").mode() & 0o777, 0o600);
-    assert!(files_from(&root).contains(&s(&dest)));
+    assert!(root.last_files_from().contains(&s(&dest)));
     assert!(
         stdout(&out).iter().any(|l| l.starts_with(&format!(
             "command example/dump.bin -> {}: 1000 B (",
@@ -203,7 +197,7 @@ fn a_command_output_within_max_mb_lands_in_the_spool_and_a_failed_one_keeps_the_
         );
         assert_eq!(fs::read(&dest).expect("output"), bytes, "{argv:?}");
         assert_eq!(module_files(&root), ["dump.bin"], "{argv:?}");
-        assert!(files_from(&root).contains(&s(&dest)), "{argv:?}");
+        assert!(root.last_files_from().contains(&s(&dest)), "{argv:?}");
         if reason == "exited 2" {
             assert!(stdout(&out).contains(&"command example/dump.bin stderr: why".to_owned()));
         }
@@ -248,7 +242,7 @@ fn a_command_whose_requires_is_missing_is_skipped_and_keeps_its_previous_output(
         )]
     );
     assert_eq!(fs::read(&dest).expect("output"), b"synthetic dump\n");
-    assert!(files_from(&root).contains(&s(&dest)));
+    assert!(root.last_files_from().contains(&s(&dest)));
 }
 
 #[test]
