@@ -9,7 +9,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The `paseka` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
 - Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
   forwards `paseka inbox ...`, `paseka status ...` and `paseka doctor ...` to its sibling (ADR-0007,
-  ADR-0040 section 6). `doctor` (`doctor.rs`) reuses the gateway probe of `status.rs` and checks the
+  ADR-0040 section 6). `doctor` (`doctor.rs`) reuses the gateway probes of `status.rs` (`health`, and
+  `GET /v1/model/routes` for the routes the config's turns run on), asks the user manager and the
+  system manager (the system units whose engine names this config, and root units), connects to
+  each socket and sends nothing, and checks the
   bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
   the two constants there.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).

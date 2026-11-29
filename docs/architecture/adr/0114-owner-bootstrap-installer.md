@@ -191,8 +191,12 @@ login` of profile `minimal` runs on a pseudo-terminal that types a scripted past
 - `default_route` and `engine.compression.route` are `main` and `qb.socket` is
   `$XDG_RUNTIME_DIR/qb-gateway/gateway.sock`, which root mode provides; an account install without
   that socket prints one line naming root mode. Account mode installs no qb.
-- The gateway answers `health` before `qb login`, so `paseka doctor`'s `qb` line is green before the
-  sign-in; the engine's turns fail until the credential exists.
+- The gateway answers `health` before `qb login`, so `paseka doctor`'s `qb` line was green before the
+  sign-in; the engine's turns fail until the credential exists. Amended 2026-11-29: the `qb` check
+  also asks C4G `GET /v1/model/routes` for the routes the turns run on and fails, naming `qb login`,
+  on an unknown or `unavailable` one. qb 0.2.0 reads a login without a credential `ready` until the
+  first turn, when qbd marks it `auth_dead`; from then on the line is a `FAIL`
+  (`ci/bootstrap_run.py` root mode checks it).
 - qb's units come from its source archive at the pinned commit, which no checksum of
   `ecosystem.lock` covers; the trust is the same HTTPS fetch as the script's own files.
 - In root mode from a pipe, the account install and its uninstall run the `bootstrap.sh` of the
