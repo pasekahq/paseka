@@ -30,7 +30,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 | Path | What |
 |---|---|
 | `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, and the read-only snapshots `inspect.py` (ADR-0086). |
-| `scripts/hive.py` | The CLI; `hive_steward.py`, `hive_worktree_rotation.py` and the two store migrations `hive_migrate_*.py`. Each puts this directory on `sys.path` itself. |
+| `scripts/hive.py` | The CLI; `hive_steward.py`, `hive_worktree_rotation.py` (Rotation, below) and the two store migrations `hive_migrate_*.py`. Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `source_schema.json` the SOURCE schema, which a fresh store extends only by the reform columns, and `source_config_keys.json` the config keys, all recorded at `SOURCE`. |
 | `config.example.toml` | Every config key with a synthetic value. |
 | `texts/` | Neutral samples of the texts the config names under `[texts]`. |
@@ -205,6 +205,34 @@ An alert is a reminder card of the actor `watchdog` (class `system`, title `watc
 template of the facts, never model output. The secretary claims, sends and withdraws it as a reminder; the dispatcher's
 tick sends it as an overdue reminder too. The summary `{sent, lock, fired, published, errors}` is one JSON line on
 stdout; a source that fails is one stderr line each, the other conditions still run, and the exit is 1.
+
+## Rotation
+
+`scripts/hive_worktree_rotation.py` is a oneshot of the deployment's timer (every 4 hours); it writes no row of
+`hive.db` and needs no dispatcher restart. A dry run by default, `--apply` to act; nothing inside the backup window
+03:00-05:00 of `owner_tz`. Each run takes two batches of at most `--batch` (1000) cards from `hive.db` in finish order
+(`finished_at`, else `updated_at`, then id) through the index `cards_finished` (`store.ROTATION_INDEXES`; with
+`--apply` the script makes it on a store that lacks it), each after its own cursor in the state file (`--state`,
+default `<rotation_log without suffix>.state.json` beside the log, `{"cards": [finish, id], "series_runs": [finish,
+id]}`). Only an applied run moves a cursor, and a card is looked at once (`--reset-cursor` starts over). After
+`--max-seconds` (600) it takes no new card and the cursors stop before the first card it did not finish.
+
+- `cards`: final cards (`done`, `cancelled`, `blocked` without `wait_reason`) finished `--min-age-hours` (6) ago. Their
+  workspace `<workspaces>/<id>` is walked `--max-depth` (4) levels down, never through a symlink, `.git`, `target`,
+  `node_modules`, `venv` or `.venv`. Build output (`target`, `venv`, `.venv`, `node_modules`) is removed, inside a
+  checkout only when `git ls-files` lists nothing in it (even when the checkout stays). A checkout below the root is
+  removed when clean, pushed, without a stash, hosting no other worktree and lending its objects to no clone under the
+  workspaces root; a linked worktree through `git worktree remove`.
+- `series_runs`: cards of class `series_run`, not `owner_visible`, `done` or `cancelled` `--series-age-hours` (24) ago,
+  with no `[NEWS]` or `[SERIES-STOPPED]` in `result` or any run's `report`, no `series_stopped` and no `loop_stopped`
+  event. The whole workspace is removed when it holds no git checkout. Their reports stay in `runs.report`; `inspect`
+  shows the workspace as not existing and `hive.py file` refuses with "no longer exists".
+
+A workspace must be a real directory directly inside the workspaces root; a symlink or anything resolving outside is
+skipped and logged. Each removal or skip is one JSON line in `rotation_log` (`what`: `checkout`, `build`,
+`workspace`); stdout is one summary `{apply, skipped_window, cards, series_runs, removed, skipped, build_removed,
+build_skipped, workspaces_removed, workspaces_skipped, more, deadline_hit, freed_bytes, elapsed_s, cursor,
+skip_reasons}` (`removed`/`skipped` count checkouts; `more` means the next run has cards waiting).
 
 ## Disputes
 
