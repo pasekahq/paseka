@@ -32,9 +32,11 @@ symbolic link and a root-owned ``paseka.toml`` refused
 before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
-``paseka doctor`` printing ``ok qb`` with route ``main`` ready, then, with the credential moved away
-and one turn sent (qbd marks the login ``auth_dead``, as before ``qb login``), ``FAIL qb`` naming
-``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway reloaded; an idempotent rerun skipping the login; an uninstall removing
+``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
+then, with the credential moved away and no turn sent (a fresh install before ``qb login``: qb
+reads the route ``ready``), ``FAIL qb`` saying the model is not connected and naming ``qb login``
+and exit 1, and after one turn (qbd marks the login ``auth_dead``) ``FAIL qb`` with the route
+``unavailable`` naming ``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway reloaded; an idempotent rerun skipping the login; an uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's and the gateway with the kept
@@ -964,39 +966,54 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "the bearer")
 
     def doctor() -> str:
-        """``ok qb`` with route main ready once signed in; without the credential, as before
-        ``qb login``, the first turn has qbd mark the login auth_dead and doctor fails the qb check
-        naming ``qb login``; the credential back and the gateway reloaded, as that todo says, ok
+        """``ok qb`` with route main ready and the login's credential present once signed in;
+        with the credential moved away and no turn sent, the fresh install's state before
+        ``qb login``, qb 0.2.0 still reads route main ``ready`` and doctor fails the qb check
+        saying the model is not connected and naming ``qb login`` (ADR-0120); after one turn
+        qbd marks the login auth_dead and the route reads ``unavailable``, still naming
+        ``qb login``; the credential back and the gateway reloaded, as that todo says, ok
         again."""
         uid, home = account()
         socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
         cred = qb_paths(home)["cred"]
+        present = f", credential of login {QB_LOGIN} present"
 
         def signed_in() -> list[str]:
             lines: list[str] = []
             for _ in range(20):
                 lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
                 if any(x.startswith("ok qb: health ") and socket in x and ", route main ready" in x
-                       for x in lines):
+                       and x.endswith(present) for x in lines):
                     return lines
                 time.sleep(0.5)
             raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket} with "
-                          f"route main ready: {lines}")
+                          f"route main ready and the credential present: {lines}")
+
+        def qb_fail(done: subprocess.CompletedProcess[str], *words: str) -> str:
+            lines = done.stdout.splitlines()
+            failed = [x for x in lines if x.startswith("FAIL qb: ")]
+            if done.returncode != 1 or not failed or \
+                    "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0] or \
+                    not all(word in failed[0] for word in words):
+                raise Failure(f"paseka doctor exited {done.returncode} without a FAIL qb line "
+                              f"naming {words} and qb login: {lines}")
+            return failed[0]
 
         before = signed_in()
         away = f"{cred}.doctor-away"
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
         try:
+            fresh = qb_fail(as_account(f"{home}/.local/bin/paseka", "doctor"),
+                            ", route main ready",
+                            f"but the model is not connected: login {QB_LOGIN} has no "
+                            f"credential at {cred} (qb login not done)")
             turn = as_account("python3", "-c", TURN, socket)
-            done = as_account(f"{home}/.local/bin/paseka", "doctor")
-            lines = done.stdout.splitlines()
-            failed = [x for x in lines if x.startswith("FAIL qb: ")]
-            if done.returncode != 1 or not failed or "route main is unavailable" not in failed[0] or \
-                    "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
-                raise Failure(f"without the credential, after a turn answered "
-                              f"{turn.stdout.strip()[:400]!r}, paseka doctor exited "
-                              f"{done.returncode} with {lines}")
+            try:
+                dead = qb_fail(as_account(f"{home}/.local/bin/paseka", "doctor"),
+                               "route main is unavailable")
+            except Failure as e:
+                raise Failure(f"after a turn answered {turn.stdout.strip()[:400]!r}: {e}") from e
         finally:
             if sudo("mv", away, cred).returncode != 0:
                 raise Failure(f"sudo mv {away} {cred} failed")
@@ -1005,8 +1022,10 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"systemctl --user reload qb-gateway.service: {reloaded.stderr.strip()}")
         after = signed_in()
         return (f"paseka doctor as {ACCOUNT}: " + "; ".join(before)
-                + f" | without the credential after one turn, exit 1: {failed[0]}"
-                + " | the credential back and the gateway reloaded: "
+                + f" | without the credential and no turn sent, as a fresh install before qb "
+                f"login, exit 1: {fresh}"
+                + f" | after one turn, exit 1: {dead}"
+                + " | the credential back and the gateway reloaded, exit 0: "
                 + next(x for x in after if x.startswith("ok qb: ")))
 
     def qb_again() -> str:

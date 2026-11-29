@@ -381,9 +381,13 @@ whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
 refused`), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
-are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names `qb login`; the
-gateway's login without a credential reads `unavailable` from the first turn on, when qbd marks it
-`auth_dead`), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names `qb login`), and
+a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `deploy/bootstrap.sh`
+writes) that can serve them has its credential file: qb reads a login that was never signed in
+`ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
+route main ready, but the model is not connected: login anthropic-1 has no credential at <path>
+(qb login not done), sign the gateway in: ...` (doctor only looks the file up, never reads it;
+without that gateway config the line says the credential was not checked; ADR-0120), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 

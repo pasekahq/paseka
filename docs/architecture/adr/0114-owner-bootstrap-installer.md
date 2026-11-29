@@ -196,7 +196,11 @@ login` of profile `minimal` runs on a pseudo-terminal that types a scripted past
   also asks C4G `GET /v1/model/routes` for the routes the turns run on and fails, naming `qb login`,
   on an unknown or `unavailable` one. qb 0.2.0 reads a login without a credential `ready` until the
   first turn, when qbd marks it `auth_dead`; from then on the line is a `FAIL`
-  (`ci/bootstrap_run.py` root mode checks it).
+  (`ci/bootstrap_run.py` root mode checks it). Amended again by ADR-0120: before that first turn
+  the check also finds the login's credential path in the gateway config this script writes and
+  fails, saying the model is not connected and naming `qb login`, when no login of a turn route has
+  its file, so a fresh install before `qb login` is a `FAIL` too (`ci/bootstrap_run.py` root mode
+  checks it with no turn sent).
 - qb's units come from its source archive at the pinned commit, which no checksum of
   `ecosystem.lock` covers; the trust is the same HTTPS fetch as the script's own files.
 - In root mode from a pipe, the account install and its uninstall run the `bootstrap.sh` of the
