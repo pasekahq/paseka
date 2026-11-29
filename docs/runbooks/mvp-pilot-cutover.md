@@ -131,7 +131,7 @@ ADR-0112), with `<PASEKA_CHECKOUT>` at `<TAG>`:
 git -C <PASEKA_CHECKOUT> fetch --tags origin && git -C <PASEKA_CHECKOUT> checkout --detach <TAG>
 git -C <PASEKA_CHECKOUT> describe --tags --long --dirty
 mkdir -p <DOWNLOAD_DIR> <RELEASE_DIR>
-gh release download <TAG> --repo pasekahq/ulei --dir <DOWNLOAD_DIR>
+gh release download <TAG> --repo pasekahq/paseka --dir <DOWNLOAD_DIR>
 (cd <DOWNLOAD_DIR> && sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256)
 tar -xzf <DOWNLOAD_DIR>/paseka-x86_64-unknown-linux-musl.tar.gz -C <RELEASE_DIR>
 (cd <RELEASE_DIR> && sha256sum -c SHA256SUMS)
@@ -141,7 +141,7 @@ tar -xzf <DOWNLOAD_DIR>/paseka-x86_64-unknown-linux-musl.tar.gz -C <RELEASE_DIR>
 ```
 
 Without `gh`, the two assets are
-`https://github.com/pasekahq/ulei/releases/download/<TAG>/paseka-x86_64-unknown-linux-musl.tar.gz` and
+`https://github.com/pasekahq/paseka/releases/download/<TAG>/paseka-x86_64-unknown-linux-musl.tar.gz` and
 the same URL with `.sha256` appended; `curl -fL -o <DOWNLOAD_DIR>/<name> <URL>` fetches each.
 
 The second path, for a commit without a tag only: from the artifact `paseka-x86_64-unknown-linux-musl`
