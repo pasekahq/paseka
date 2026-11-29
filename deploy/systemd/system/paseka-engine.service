@@ -1,18 +1,19 @@
-# paseka engine as a system unit running as <PASEKA_USER> (ADR-0069), for a host whose user manager
-# cannot create namespaces: part 6 of docs/runbooks/mvp-pilot-cutover.md reads (b), for example
-# Ubuntu 24.04 with kernel.apparmor_restrict_unprivileged_userns=1. There the user unit's
-# ProtectSystem, ProtectHome, PrivateTmp, ReadWritePaths and InaccessiblePaths are ignored, and the
-# engine's tools read the whole home. The system manager sets the namespace up as root before it
-# drops to <PASEKA_USER>, so every option below applies; nothing of the host's sysctl or AppArmor
-# changes.
+# paseka engine as a system unit running as <PASEKA_USER> (ADR-0069, ADR-0117). By default it
+# runs as a plain process of the account: no sandbox, so the engine's tools may use sudo where the
+# account has it (the owner's choice of ADR-0117). The sandbox is drop-in
+# paseka-engine.service.d/05-sandbox.conf, which deploy/install.sh --system writes only with
+# --sandbox; it is for a host whose user manager cannot create namespaces (part 6 of
+# docs/runbooks/mvp-pilot-cutover.md reads (b), for example Ubuntu 24.04 with
+# kernel.apparmor_restrict_unprivileged_userns=1): the system manager sets the namespace up as
+# root before it drops to <PASEKA_USER>, so every option of that drop-in applies.
 #
 # deploy/install.sh --system fills its placeholders for the account and installs it as
 # /etc/systemd/system/paseka-engine.service (root, 0644) with paseka-qb-proxy.socket,
-# paseka-qb-proxy.service and the drop-ins of paseka-engine.service.d/ (part 6.3 of
-# docs/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the same
-# name from starting beside it.
-# The rest is the user unit's (deploy/systemd/paseka-engine.service): same restart, limits and
-# filters. The other paseka units stay user units: they reach this one over its socket.
+# paseka-qb-proxy.service and, with --sandbox, the drop-ins of paseka-engine.service.d/ (part 6.3
+# of docs/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the
+# same name from starting beside it.
+# Restart and limits are the user unit's (deploy/systemd/paseka-engine.service). The other paseka
+# units stay user units: they reach this one over its socket.
 [Unit]
 Description=paseka engine (system unit of <PASEKA_USER>)
 StartLimitIntervalSec=0
@@ -27,7 +28,7 @@ Type=exec
 User=<PASEKA_USER>
 Group=<PASEKA_USER>
 Environment=PASEKA_CONFIG=<PASEKA_HOME>/.config/paseka/paseka.toml XDG_RUNTIME_DIR=/run/user/<PASEKA_UID>
-# Root, outside the sandbox: the socket directory the paseka-inbox user unit shares (its
+# Root, outside any sandbox: the socket directory the paseka-inbox user unit shares (its
 # RuntimeDirectory=paseka), and the work directory.
 ExecStartPre=+/usr/bin/install -d -o <PASEKA_USER> -g <PASEKA_USER> -m 0700 /run/user/<PASEKA_UID>/paseka <PASEKA_HOME>/.local/state/paseka/engine/work
 ExecStart=<PASEKA_HOME>/.local/bin/paseka-engine serve
@@ -40,43 +41,7 @@ RestartPreventExitStatus=2
 OOMPolicy=continue
 # "-": ExecStartPre runs before the directory exists, and in the home then.
 WorkingDirectory=-<PASEKA_HOME>/.local/state/paseka/engine/work
-
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=<PASEKA_HOME>/.local/state/paseka/engine
-PrivateTmp=yes
-# Of the account's runtime directory only the paseka sockets (written) and, at the qb gateway's
-# socket directory, the stable directory of paseka-qb-proxy.socket (connected to): no user bus, no
-# systemd socket, no agent sockets of other tools. A bind pins its source directory, so a bind of
-# the gateway's own directory would lose the gateway once that directory is made again.
-TemporaryFileSystem=/run/user/<PASEKA_UID>:ro
-BindPaths=/run/user/<PASEKA_UID>/paseka
-BindReadOnlyPaths=/run/paseka-qb-proxy:/run/user/<PASEKA_UID>/qb-gateway
-# As ../paseka-engine.service.d/10-deny-secrets.conf; the host's own paths are drop-in 10-host.conf.
-InaccessiblePaths=-<PASEKA_HOME>/.ssh -<PASEKA_HOME>/.gnupg -<PASEKA_HOME>/.netrc -<PASEKA_HOME>/.git-credentials -<PASEKA_HOME>/.config/gh -<PASEKA_HOME>/.docker -<PASEKA_HOME>/.aws -<PASEKA_HOME>/.claude -<PASEKA_HOME>/.codex -<PASEKA_HOME>/.config/qb
-InaccessiblePaths=-<PASEKA_HOME>/.hermes
-InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
-SystemCallArchitectures=native
-RestrictNamespaces=yes
-LockPersonality=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-# What a system unit adds over the user unit, which a user manager cannot apply.
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-ProtectProc=invisible
-PrivateDevices=yes
-CapabilityBoundingSet=
-# No MemoryDenyWriteExecute: MCP servers and terminal commands may run a JIT.
-UMask=0077
+# The limits stay with or without the sandbox: a sudo child runs in this cgroup too.
 MemoryMax=512M
 TasksMax=256
 

@@ -253,6 +253,24 @@ def test_read_file_stays_in_the_workspace(env, tmp_path):
     assert [e['path'] for e in snap['files']['results']] == ['@out/named.md']
 
 
+def test_a_removed_workspace_leaves_the_report_readable_from_the_store(env, tmp_path, capsys):
+    """The rotation removes the workspace of a quiet series run; inspect and `hive file` say so and keep working."""
+    from scripts import hive as cli
+    cfg, conn, _ = env
+    cid = mk(conn, 'quiet run')
+    finished(conn, cid, 1, 'worker', 'RESULT: done nothing new')
+    conn.execute("UPDATE cards SET state='done', finished_at=?, workdir=? WHERE id=?",
+                 (NOW - 100, str(tmp_path / 'gone' / cid), cid))
+    c = conn.execute('SELECT * FROM cards WHERE id=?', (cid,)).fetchone()
+    with pytest.raises(inspect.FileError, match='no longer exists'):
+        inspect.read_file(cfg, c, 'REPORT.md')
+    snap = inspect.card(conn, cfg, cid, NOW, probe(tmp_path))
+    assert snap['files']['exists'] is False and snap['files']['entries'] == []
+    assert [r['report'] for rnd in snap['rounds'] for r in rnd['runs']] == ['RESULT: done nothing new']
+    assert cli.main(['file', cid, 'REPORT.md']) == 2
+    assert 'no longer exists' in capsys.readouterr().err
+
+
 def test_cli_inspect_health_file_and_list_filters(env, tmp_path, capsys):
     from scripts import hive as cli
     cfg, conn, _ = env

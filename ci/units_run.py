@@ -12,7 +12,12 @@ through ``paseka-memory import`` in parts within its MemoryMax and give it back 
 hides from the units.
 It then checks that ``paseka status`` exits 0, that each unit's ReadWritePaths hold exactly the
 paths ``paseka.toml`` names for it and that the daemon wrote them, that each process runs with
-NoNewPrivs, a seccomp filter and its cgroup limits, and that a stop is clean.
+NoNewPrivs, a seccomp filter and its cgroup limits, and that a stop is clean. ``paseka-engine``
+is the exception in MODE ``default``, installed without ``--sandbox`` (ADR-0117): it must load no
+drop-in of its own and run as a plain process, NoNewPrivs 0, no seccomp filter, CAP_SETUID in its
+bounding set, in the host's mount and user namespace with the home writable, within its cgroup
+limits; MODE ``sandbox`` needs the release installed with ``--sandbox`` and requires its drop-in
+``05-sandbox.conf`` loaded.
 ``paseka-connectors.service`` must run the enabled test connector to ``ok`` into the archive of
 ``paseka-memory.service``, and a stop of it during the run of the enabled ``slow`` connector must
 stop that run's unit and leave its record (ADR-0056 section 4).
@@ -49,13 +54,16 @@ with the fake qb at the gateway's path, twice: first the units of the base revis
 (the engine's and, where the base has them, the gateway proxy's; the commit fetched when the
 checkout lacks it), whose turn after the re-created gateway directory is recorded whatever its
 outcome, as is a base without the engine's unit of this name; then this checkout's engine unit
-and gateway proxy, installed by ``deploy/install.sh --system`` without its drop-ins, which must
-pass the same turns as the user unit. A base with the engine's unit that cannot be set up fails
-the mode; the units are removed after each run. Before that it installs
-this checkout's units with every drop-in through ``deploy/install.sh --system`` with synthetic
-parameters and ``--owner-full-access``: ``systemd-analyze verify`` must accept the engine's unit
-and the proxy's with them, and the manager must load the four in order, 40 resetting the home's
-tmpfs and the deny lists of the others, and without 40 those of 10, 20 and 30 in force (ADR-0111).
+and gateway proxy, installed by ``deploy/install.sh --system``, twice: without ``--sandbox``,
+whose engine must run with NoNewPrivs 0, no seccomp filter and CAP_SETUID in its bounding set
+(ADR-0117), and with ``--sandbox`` keeping only its drop-in 05, whose engine must run with
+NoNewPrivs 1 and an empty bounding set; both must pass the same turns as the user
+unit. A base with the engine's unit that cannot be set up fails the mode; the units are removed
+after each run. Before that it installs this checkout's units with every drop-in through
+``deploy/install.sh --system --sandbox`` with synthetic parameters and ``--owner-full-access``:
+``systemd-analyze verify`` must accept the engine's unit and the proxy's with them, and the
+manager must load the five in order, 40 resetting the home's tmpfs and the deny lists of the
+others, and without 40 those of 05, 10, 20 and 30 in force (ADR-0111).
 
 The passed checks are folded into four notices (two in MODE ``system``), one line per check with
 its measured value; a failed check is an error annotation of its own. Every check whose units
@@ -90,6 +98,9 @@ from inbox_load import Failure, call, proc_field
 from status_run import ANSWERS, read_target
 from tg_idle import OWNER_ID, OWNER_SESSION, TOKEN, FakeBotApi
 
+ENGINE = "paseka-engine.service"
+# The engine's sandbox drop-in, which deploy/install.sh writes only with --sandbox (ADR-0117).
+ENGINE_SANDBOX = "05-sandbox.conf"
 CONNECTORS = "paseka-connectors.service"
 MEMORY = "paseka-memory.service"
 HIVE_MCP = "paseka-hive-mcp.service"
@@ -131,7 +142,7 @@ SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-pr
 SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
 DROPIN_DIR = SYSTEM_UNIT_DIR / "paseka-engine.service.d"
 DROPINS = (
-    "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf",
+    "05-sandbox.conf", "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf",
     "40-owner-full-access.conf",
 )
 # The session of the turns around the gateway's re-created directory, apart from the owner's.
@@ -469,6 +480,61 @@ def check_process(unit: str, pid: str) -> str:
     seccomp = proc_field(int(pid), "status", "Seccomp")
     if (nnp, seccomp) != (1, 2):
         raise Failure(f"NoNewPrivs {nnp}, Seccomp {seccomp}; expected 1 and 2 (filter)")
+    return f"NoNewPrivs 1, seccomp filter, {check_limits(unit, pid)}"
+
+
+def cap_bounding(pid: int) -> int:
+    """The capability bounding set of ``pid``, which /proc gives in hexadecimal."""
+    for line in Path(f"/proc/{pid}/status").read_text(encoding="ascii").splitlines():
+        key, _, value = line.partition(":")
+        if key == "CapBnd":
+            return int(value.strip(), 16)
+    raise Failure(f"/proc/{pid}/status has no CapBnd")
+
+
+def no_sandbox(pid: int) -> str:
+    """``pid`` runs as a plain process (ADR-0117): NoNewPrivs 0, no seccomp filter and a bounding
+    set with CAP_SETUID, so a set-uid sudo can gain root where sudoers allows it."""
+    nnp = proc_field(pid, "status", "NoNewPrivs")
+    seccomp = proc_field(pid, "status", "Seccomp")
+    bounding = cap_bounding(pid)
+    setuid = 1 << 7
+    if (nnp, seccomp) != (0, 0) or not bounding & setuid:
+        raise Failure(f"NoNewPrivs {nnp}, Seccomp {seccomp}, CapBnd {bounding:x}; expected 0, 0 "
+                      "and CAP_SETUID in the bounding set")
+    return f"NoNewPrivs 0, Seccomp 0, CapBnd {bounding:x}"
+
+
+def engine_dropins() -> list[str]:
+    """The names of the drop-ins the user manager loaded from the engine's own drop-in directory,
+    not the distribution's for every service."""
+    paths = show(ENGINE, "DropInPaths")["DropInPaths"]
+    return [Path(path).name for path in paths.split()
+            if Path(path).parent.name == f"{ENGINE}.d"]
+
+
+def engine_plain(values: dict[str, str | int | bool], home: Path) -> str:
+    """The engine's user unit as deploy/install.sh writes it without --sandbox (ADR-0117): no
+    drop-in, a plain process in the host's mount namespace that writes its files, within its cgroup
+    limits."""
+    dropins = engine_dropins()
+    if dropins:
+        raise Failure(f"{ENGINE} loads the drop-ins {dropins} after an install without --sandbox")
+    missing = [str(path) for path in written(ENGINE, values) if not path.exists()]
+    if missing:
+        raise Failure(f"the daemon did not write {' '.join(missing)}")
+    pid = show(ENGINE, "MainPID")["MainPID"]
+    if os.readlink(f"/proc/{pid}/ns/mnt") != os.readlink("/proc/self/ns/mnt") or \
+            os.readlink(f"/proc/{pid}/ns/user") != os.readlink("/proc/self/ns/user"):
+        raise Failure(f"pid {pid} runs in a mount or user namespace of its own")
+    if read_only(mounts(pid), home):
+        raise Failure(f"the home {home} is read-only in pid {pid}")
+    return (f"pid {pid}: no drop-in, host mount and user namespace, home writable; "
+            f"{no_sandbox(int(pid))}, {check_limits(ENGINE, pid)}")
+
+
+def check_limits(unit: str, pid: str) -> str:
+    """The cgroup limits and slice of ``unit``'s process ``pid``."""
     cgroup = next(
         line.removeprefix("0::")
         for line in Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
@@ -482,10 +548,7 @@ def check_process(unit: str, pid: str) -> str:
         if file.read_text(encoding="ascii").strip() != limits[prop]:
             raise Failure(f"{unit}: {file} is {file.read_text().strip()}, {prop} is {limits[prop]}")
     placed = check_slice(unit, cgroup)
-    return (
-        f"NoNewPrivs 1, seccomp filter, memory.max {limits['MemoryMax']}, "
-        f"pids.max {limits['TasksMax']}; {placed}"
-    )
+    return f"memory.max {limits['MemoryMax']}, pids.max {limits['TasksMax']}; {placed}"
 
 
 def check_slice(unit: str, cgroup: str) -> str:
@@ -800,7 +863,7 @@ def dropins_loaded(home: Path, work: Path) -> str:
         f"PASEKA_HOST_DENY=-{deny}\n" + "".join(f"{k}={v}\n" for k, v in paths.items()),
         encoding="utf-8",
     )
-    install_script("--params", str(params), "--owner-full-access")
+    install_script("--sandbox", "--params", str(params), "--owner-full-access")
     verified = subprocess.run(
         ["sudo", "-n", "systemd-analyze", "verify", str(SYSTEM_UNIT_DIR / "paseka-engine.service"),
          str(SYSTEM_UNIT_DIR / "paseka-qb-proxy.service")],
@@ -832,7 +895,7 @@ def dropins_loaded(home: Path, work: Path) -> str:
     return (f"verify accepts {', '.join(DROPINS)}; with 40 TemporaryFileSystem="
             f"{full['TemporaryFileSystem']} and InaccessiblePaths={full['InaccessiblePaths']}; "
             f"without it TemporaryFileSystem={tight['TemporaryFileSystem']} and the deny lists of "
-            "10, 30 and the unit")
+            "05, 10 and 30")
 
 
 def remove_system() -> None:
@@ -881,10 +944,24 @@ def system_engine(check: Callable[[], str], values: dict[str, str | int | bool])
     return f"pid {pid}: {result}"
 
 
+def no_new_privs(want: int) -> str:
+    """The system engine's main process: without the sandbox (``want`` 0) a plain process, with
+    drop-in 05 (``want`` 1) NoNewPrivs 1 and an empty bounding set."""
+    pid = int(show("paseka-engine.service", "MainPID", system=True)["MainPID"])
+    if want == 0:
+        return no_sandbox(pid)
+    nnp = proc_field(pid, "status", "NoNewPrivs")
+    bounding = cap_bounding(pid)
+    if (nnp, bounding) != (1, 0):
+        raise Failure(f"NoNewPrivs {nnp}, CapBnd {bounding:x} of pid {pid}, expected 1 and 0")
+    return "NoNewPrivs 1, CapBnd 0"
+
+
 def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Path) -> str:
     """The gateway turns under the base revision's system units, whose second turn may fail, then
-    under this checkout's from ``deploy/install.sh --system`` without drop-ins, whose second turn
-    must complete. Drop-in 20 hides the home, where the synthetic config keeps the soul file."""
+    under this checkout's from ``deploy/install.sh --system``, without the sandbox and with only
+    its drop-in 05, whose second turns must complete. Drop-in 20 hides the home, where the
+    synthetic config keeps the soul file."""
     base, units = base_units()
     if "paseka-engine.service" in units:
         install_system(home, units)
@@ -895,12 +972,23 @@ def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Pa
     else:
         lost = "no paseka-engine.service to run"
     install_script()
-    root(["rm", "-rf", str(DROPIN_DIR)])
-    root(["systemctl", "daemon-reload"])
-    kept = system_engine(
-        lambda: gateway_recreated(qb, values, "paseka-engine.service", system=True), values
+    if DROPIN_DIR.exists():
+        raise Failure(f"deploy/install.sh --system without --sandbox wrote {DROPIN_DIR}")
+    plain = system_engine(
+        lambda: f"{no_new_privs(0)}, "
+        + gateway_recreated(qb, values, "paseka-engine.service", system=True), values
     )
-    return f"base {base[:12]} ({', '.join(units)}), {lost}; candidate, {kept}"
+    remove_system()
+    install_script("--sandbox")
+    for name in DROPINS[1:]:
+        root(["rm", "-f", str(DROPIN_DIR / name)])
+    root(["systemctl", "daemon-reload"])
+    sandboxed = system_engine(
+        lambda: f"{no_new_privs(1)}, "
+        + gateway_recreated(qb, values, "paseka-engine.service", system=True), values
+    )
+    return (f"base {base[:12]} ({', '.join(units)}), {lost}; candidate without the sandbox, "
+            f"{plain}; candidate with drop-in 05, {sandboxed}")
 
 
 def tg_abort(paseka: Path, config: Path) -> str:
@@ -1128,6 +1216,11 @@ def status(paseka: Path, config: Path) -> str:
 
 
 def sandbox(unit: str, values: dict[str, str | int | bool], home: Path, mode: str) -> str:
+    if unit == ENGINE and mode == "default":
+        return engine_plain(values, home)
+    if unit == ENGINE and ENGINE_SANDBOX not in engine_dropins():
+        raise Failure(f"{ENGINE} loads {engine_dropins()}, not its sandbox {ENGINE_SANDBOX}: "
+                      "install the release with deploy/install.sh --sandbox before this mode")
     dirs = writable(unit)
     check_writes(unit, values, dirs)
     missing = [str(path) for path in written(unit, values) if not path.exists()]

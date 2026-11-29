@@ -13,8 +13,11 @@ EXAMPLE = HERE.parents[1] / 'config.example.toml'
 TOML_TYPES = {str: 'string', int: 'integer', float: 'float', bool: 'boolean', list: 'array'}
 # Columns the reform adds to the source cards table (ADR-0068 section 5), appended by the add-column path.
 REFORM_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0'
-# Indexes the reform adds (ADR-0068 section 5: additive, through CREATE INDEX IF NOT EXISTS): the board's (store.BOARD_INDEXES).
+# Indexes the reform adds (ADR-0068 section 5: additive, through CREATE INDEX IF NOT EXISTS): the board's
+# (store.BOARD_INDEXES) and the worktree rotation's (store.ROTATION_INDEXES).
 REFORM_INDEXES = [['index', 'cards_board', 'cards', 'CREATE INDEX cards_board ON cards(card_class, kind, id)'],
+                  ['index', 'cards_finished', 'cards', 'CREATE INDEX cards_finished ON cards(COALESCE(finished_at, '
+                   'updated_at), id, state, wait_reason, card_class, owner_visible)'],
                   ['index', 'links_followup', 'links', "CREATE INDEX links_followup ON links(card_id) WHERE kind='followup'"]]
 # The reminders' table and its index (ADR-0100, store.REMINDERS: additive, through CREATE ... IF NOT EXISTS).
 REFORM_TABLES = [
