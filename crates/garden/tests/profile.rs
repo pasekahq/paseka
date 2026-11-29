@@ -4,16 +4,16 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::cell::Cell;
+mod support;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use paseka_garden::api::ApiConfig;
@@ -28,45 +28,11 @@ use paseka_garden::store::{Store, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
+use support::{Fake, Scratch};
 
 const NOW: i64 = 1_800_000_000;
 
-/// A clock the test sets.
-#[derive(Clone, Default)]
-struct Fake(Rc<Cell<i64>>);
-
-impl Fake {
-    fn at(t: i64) -> Self {
-        let clock = Self::default();
-        clock.0.set(t);
-        clock
-    }
-}
-
-impl Clock for Fake {
-    fn now(&self) -> i64 {
-        self.0.get()
-    }
-}
-
-/// A fresh 0700 directory, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("paseka-garden-profile-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     fn core(&self) -> PathBuf {
         self.0.join("brain/CORE.md")
     }
@@ -106,12 +72,6 @@ impl Scratch {
     /// The core file read back; it must exist.
     fn read_core(&self) -> String {
         fs::read_to_string(self.core()).unwrap()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

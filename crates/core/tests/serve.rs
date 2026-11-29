@@ -581,13 +581,18 @@ fn socket_path_is_limited_to_107_bytes() {
 #[test]
 fn stale_socket_is_replaced() {
     let scratch = Scratch::new();
-    drop(UnixListener::bind(scratch.socket()).expect("bind"));
-    // A child another test is spawning holds a copy of the listener until it execs.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while UnixStream::connect(scratch.socket()).is_ok() {
-        assert!(Instant::now() < deadline, "nobody listens");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // A socket inode no socket was ever bound to: no listening fd exists that a child another
+    // test is spawning could inherit, so a connect is refused at once.
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        scratch.socket(),
+        rustix::fs::FileType::Socket,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .expect("mknod");
+    let refused = UnixStream::connect(scratch.socket()).expect_err("nobody listens");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
     let daemon = start(&scratch, &scratch.root());
     assert_eq!(post_raw(&daemon.socket, "health", b"{}").status, 200);
 }

@@ -3,15 +3,17 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::store::Store;
 use serde_json::{Value, json};
+use support::Scratch;
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 const FIXTURE: &str = concat!(
@@ -19,29 +21,7 @@ const FIXTURE: &str = concat!(
     "/tests/fixtures/places-fennwick.md"
 );
 
-/// A fresh 0700 directory short enough for a socket path, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= 48 {
-            temp
-        } else {
-            PathBuf::from("/tmp")
-        };
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("paseka-garden-pi-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     /// `paseka.toml` of a daemon on the scratch store, with a synthetic producer key.
     fn config(&self) -> PathBuf {
         let key = self.0.join("producer.key");
@@ -74,12 +54,6 @@ impl Scratch {
         let path = self.0.join(name);
         fs::write(&path, text).unwrap();
         path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
