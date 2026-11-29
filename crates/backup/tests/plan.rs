@@ -28,9 +28,7 @@ fn fake_db(path: &Path) {
 }
 
 fn found_copy(root: &Root, module: &str, db: &Path) -> PathBuf {
-    root.dirs
-        .cache
-        .join("paseka-backup/spool")
+    root.spool()
         .join(module)
         .join(".found")
         .join(db.strip_prefix("/").expect("absolute"))

@@ -3,7 +3,6 @@
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -11,6 +10,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use serde_json::{Map, Value};
 
+use crate::child::{self, KEEP, Lines, Stderr, clip};
 use crate::config::Url;
 use crate::{Dirs, escape_controls, shown};
 
@@ -40,11 +40,6 @@ const DROPPED: [&str; 4] = [
     "RESTIC_REPOSITORY_FILE",
 ];
 
-/// How many of restic's error messages, and of its last other lines, a run keeps.
-const KEEP: usize = 20;
-/// The longest kept line, in characters.
-const LINE_MAX: usize = 500;
-
 /// The restic program of a run and the environment of its children.
 #[derive(Debug)]
 pub struct Restic {
@@ -55,8 +50,8 @@ pub struct Restic {
 /// What one restic call printed and how it ended.
 #[derive(Debug, Default)]
 pub struct Output {
-    /// Its exit status; none when it could not be waited for.
-    pub status: Option<ExitStatus>,
+    /// Its exit status.
+    pub status: ExitStatus,
     /// The last JSON message of type `summary`.
     pub summary: Option<Map<String, Value>>,
     /// The first 20 JSON messages of type `error`.
@@ -159,13 +154,19 @@ impl Restic {
         Ok(())
     }
 
-    /// restic with the children's environment and stdin `/dev/null`, `--repo` when given.
-    pub fn command(&self, repository: Option<&Url>) -> Command {
-        let mut command = Command::new(&self.program);
+    /// `program` with the children's environment, found on its `PATH`, and stdin `/dev/null`.
+    pub fn child(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
         command
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         command.stdin(Stdio::null());
+        command
+    }
+
+    /// restic as [`Restic::child`], `--repo` when given.
+    pub fn command(&self, repository: Option<&Url>) -> Command {
+        let mut command = self.child(&self.program);
         if let Some(url) = repository {
             command.arg("--repo").arg(url_arg(url));
         }
@@ -175,23 +176,16 @@ impl Restic {
     /// Runs `command` with its stdout and stderr in one pipe and sorts what it prints.
     ///
     /// # Errors
-    /// The pipe or the child cannot be made.
-    pub fn run(&self, mut command: Command) -> std::io::Result<Output> {
-        let (reader, writer) = std::io::pipe()?;
-        command.stdout(writer.try_clone()?).stderr(writer);
-        let mut child = command.spawn()?;
-        drop(command);
+    /// The pipe or the child cannot be made, or the child cannot be waited for.
+    pub fn run(&self, command: Command) -> std::io::Result<Output> {
+        let mut lines = Lines::default();
         let mut out = Output::default();
-        let mut reader = BufReader::new(reader);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => out.take(&String::from_utf8_lossy(&line)),
-            }
-        }
-        out.status = child.wait().ok();
+        let ended = child::run(command, &Stderr::Merged, None, |block| {
+            lines.feed(block, |line| out.take(&String::from_utf8_lossy(line)));
+            true
+        })?;
+        lines.finish(|line| out.take(&String::from_utf8_lossy(line)));
+        out.status = ended.status;
         Ok(out)
     }
 }
@@ -274,8 +268,4 @@ fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
 
 fn dotted((major, minor, patch): (u64, u64, u64)) -> String {
     format!("{major}.{minor}.{patch}")
-}
-
-fn clip(line: &str) -> String {
-    line.chars().take(LINE_MAX).collect()
 }
