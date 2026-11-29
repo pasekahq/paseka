@@ -16,9 +16,11 @@ the two lists, then per repository in order its init when it is a new local one,
 of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
 source, the source got none, its init with the source's chunker parameters or the copy fails, and
 after its snapshot `forget` and `check`; `src/day.rs` is the run's UTC day, its weekday and ISO
-week; `src/init.rs` is `paseka-backup init`, the key and the missing repositories. `snapshots`,
-`restore` and `restore-test` are not built yet, and the release still installs ADR-0115's
-`deploy/backup.sh` as `paseka-backup`.
+week; `src/init.rs` is `paseka-backup init`, the key and the missing repositories;
+`src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
+`manifest.json` to their source paths under the target and checks them, and `restore-test`, which
+compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
+The release still installs ADR-0115's `deploy/backup.sh` as `paseka-backup`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -32,8 +34,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - No path of the owner's host in code, tests or fixtures: tests use their scratch account under
   cargo's target tmp directory and `/srv/example`, `backup.example.org`, `final-2026`.
 - Dependencies are `paseka-contracts` for the build identity (ADR-0109), `paseka-toml-subset`
-  (ADR-0122), and `rusqlite` with `backup`, `rustix` and `serde_json` (ADR-0123); a new one needs
-  an ADR. Budgets are ADR-0118 section 13.
+  (ADR-0122), `rusqlite` with `backup`, `rustix` and `serde_json` (ADR-0123), and `sha2`
+  (ADR-0124); a new one needs an ADR. Budgets are ADR-0118 section 13.
 - A copy never replaces the previous one until it is checked, nor a command output until it is
   whole (exit 0, not empty, within `max_mb`, before `timeout_s`): a failure removes the temporary
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.
