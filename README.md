@@ -29,7 +29,7 @@ yet; not ready for use.
 | `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
 | `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
 | `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
-| `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for the engine, which has no sudo (ADR-0073) |
+| `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for an engine installed with its sandbox, which has no sudo (ADR-0073, ADR-0117) |
 
 Modules never depend on each other; they share only the generated contract types and talk
 over the wire. Standalone products (for example [qb](https://github.com/pasekahq/quota-balancer))
@@ -320,9 +320,11 @@ it skips the login and says so; without a terminal it prints the command for the
 A `/etc/qb/qbd.toml` it did not write is refused: it sets qbd up only where there is none. On a
 host where the user manager cannot create namespaces (`docs/runbooks/mvp-pilot-cutover.md` part
 6.1 case (b), for example Ubuntu 24.04), `--profile system` also installs the engine's system
-unit, its qb proxy and its drop-ins through `deploy/install.sh --system` (`--deny <path>` for
-drop-in 10, `--owner-full-access` for 40), leaves the engine's user unit out with the user
-drop-ins of part 6.3, and enables the system engine. Without root, `--user` and `--profile
+unit and its qb proxy through `deploy/install.sh --system`, leaves the engine's user unit out with
+the user drop-ins of part 6.3, and enables the system engine. Either engine unit runs without a
+sandbox, so its tools may use `sudo` where the account has it (ADR-0117); `--sandbox` installs the
+engine's sandbox drop-ins, with `--profile system` also `--deny <path>` for drop-in 10 and
+`--owner-full-access` for 40. Without root, `--user` and `--profile
 system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
 binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
@@ -430,6 +432,17 @@ systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-
 A written path outside the table needs its directory in a drop-in
 (`systemctl --user edit <unit>`, `ReadWritePaths=<dir>`). The units' mount options need a host
 that lets the user manager create unprivileged user namespaces.
+
+`paseka-engine.service` is the exception (ADR-0117): by default it has no sandbox and runs as a
+plain process of the account, so the engine's tools read and write what the account can and run
+`sudo` where the account's sudoers allows it; paseka writes no sudoers rule. Its sandbox, the
+hardening of the other units with `NoNewPrivileges=yes`, `ProtectSystem=strict`, the system call
+filter and the writes limited to the table, is the drop-in
+[`paseka-engine.service.d/05-sandbox.conf`](deploy/systemd/paseka-engine.service.d/05-sandbox.conf),
+which `deploy/install.sh --sandbox <release-dir>` (or `deploy/bootstrap.sh --sandbox`) adds; a run
+without `--sandbox` keeps an installed one and names it. With the sandbox root commands go through
+`paseka-priv` (`docs/runbooks/mvp-pilot-cutover.md` part 5). The engine's system unit has the same
+option: `deploy/install.sh --system <account> [--sandbox ...]` (part 6.3).
 
 `paseka-connectors.service` starts each run as a transient unit of the same manager through
 `systemd-run --user`, so it allows `AF_UNIX`, `AF_INET` and `AF_INET6` (the user bus, C10 on

@@ -1,8 +1,11 @@
-# paseka engine (user unit, ADR-0042): serves C6 on engine.c6_socket and runs turns on the qb
-# gateway. Its tools and their child processes share the unit's sandbox: they write only the
-# engine state directory, the socket directory and a private /tmp, and start in the writable
-# work directory. Paths they must not read: the drop-in of paseka-engine.service.d/ (ADR-0069);
-# on a host whose user manager cannot create namespaces: system/paseka-engine.service.
+# paseka engine (user unit, ADR-0042, ADR-0117): serves C6 on engine.c6_socket and runs turns on
+# the qb gateway. By default it runs as a plain process of the account, without a sandbox, so the
+# engine's tools may use sudo where the account has it (the owner's choice of ADR-0117): nothing
+# here sets NoNewPrivileges or an option that implies it or a user namespace, which in a user unit
+# makes every set-uid program fail. The sandbox is drop-in paseka-engine.service.d/05-sandbox.conf,
+# which deploy/install.sh writes only with --sandbox; paths a sandboxed engine must not read: the
+# drop-in 10-deny-secrets.conf (ADR-0069); on a host whose user manager cannot create namespaces:
+# system/paseka-engine.service.
 [Unit]
 Description=paseka engine
 StartLimitIntervalSec=0
@@ -29,23 +32,8 @@ RuntimeDirectory=paseka
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=%S/paseka/engine %t/paseka
-# The home is read-only: a relative path of write_file or terminal lands here, not in $HOME.
+# A relative path of write_file or terminal lands here, not in $HOME.
 WorkingDirectory=%S/paseka/engine/work
-PrivateTmp=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
-SystemCallArchitectures=native
-RestrictNamespaces=yes
-LockPersonality=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-# No MemoryDenyWriteExecute: MCP servers and terminal commands may run a JIT.
-UMask=0077
 MemoryMax=512M
 TasksMax=256
 

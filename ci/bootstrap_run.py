@@ -31,8 +31,8 @@ gateway, its ``qb login`` taking a scripted paste and writing the credential 060
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's and the gateway with the kept
-credential, and the engine's system units with the drop-in of ``--deny`` and without 40 accepted
-by ``systemd-analyze verify``; an idempotent rerun; an uninstall removing the system units, qb, the
+credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
+drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; an idempotent rerun; an uninstall removing the system units, qb, the
 account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
 the token, the state and the qb credentials; a second uninstall doing nothing.
 
@@ -278,6 +278,7 @@ def run(release: Path, work: Path) -> bool:
     statedir = home / ".local/state/paseka"
     bindir = home / ".local/bin"
     answers = ("--lang", "en", "--token-file", str(bootstrap.token_file), "--owner-id", OWNER)
+    sandbox_dir = unitdir / "paseka-engine.service.d"
 
     def config_lines() -> set[str]:
         return set(toml.read_text(encoding="utf-8").splitlines())
@@ -298,6 +299,8 @@ def run(release: Path, work: Path) -> bool:
                 raise Failure(f"{unit} is missing or has another mode than 0644")
         if not (bindir / "paseka-install.record").is_file():
             raise Failure("no install record")
+        if sandbox_dir.exists():
+            raise Failure(f"{sandbox_dir} exists without --sandbox (ADR-0117)")
         for path in (toml, token):
             if mode(path) != 0o600:
                 raise Failure(f"{path} has mode {mode(path):o}, not 600")
@@ -433,6 +436,32 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return f"--profile full without answers keeps them and adds [memory] and [garden]; {want}"
 
+    def sandboxed() -> str:
+        before, calls = snapshot(home), len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release), "--system-engine", "--sandbox"))
+        if done.returncode != 2 or "usage:" not in done.stderr or new_calls(calls) or \
+                changed(before, snapshot(home)):
+            raise Failure(f"--system-engine --sandbox: exit {done.returncode}, "
+                          f"changed {changed(before, snapshot(home))}, calls {new_calls(calls)}")
+        done = bootstrap(home, ("--release-dir", str(release), "--sandbox"))
+        ok(done)
+        dropin = sandbox_dir / "05-sandbox.conf"
+        shipped = UNIT_DIR / "paseka-engine.service.d" / "05-sandbox.conf"
+        if not dropin.is_file() or dropin.read_bytes() != shipped.read_bytes() or mode(dropin) != 0o644:
+            raise Failure(f"{dropin} is not the shipped sandbox drop-in with mode 0644")
+        if f"file {dropin}" not in (confdir / "bootstrap.record").read_text(encoding="utf-8"):
+            raise Failure(f"bootstrap.record does not name {dropin}")
+        diff = changed(before, snapshot(home))
+        want_diff = sorted(str(p.relative_to(home)) for p in (dropin, confdir / "bootstrap.record"))
+        if diff != want_diff:
+            raise Failure(f"the run changed {diff}, not {want_diff}")
+        services = [u for u in (*MINIMAL, *FULL_EXTRA) if u.endswith(".service")]
+        want = ["--user daemon-reload", "--user restart " + " ".join(services)]
+        if new_calls(calls) != want:
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
+        return (f"--system-engine --sandbox refused with the usage; --sandbox adds only {dropin.name}, "
+                f"0644, recorded; {want}")
+
     def corrupted() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--tag", CORRUPT_TAG, *answers))
@@ -465,6 +494,8 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         left = [b for b in (*BINS, BACKUP) if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
+        if sandbox_dir.exists():
+            left.append(str(sandbox_dir))
         for path in (bindir / "paseka-install.record", confdir / "bootstrap.record"):
             if path.exists():
                 left.append(str(path))
@@ -475,7 +506,7 @@ def run(release: Path, work: Path) -> bool:
         for path in (toml, token, statedir):
             if not path.exists() or f"kept {path}" not in done.stdout:
                 raise Failure(f"{path} is not kept and named")
-        return (f"{want}; binaries, units and both records removed; {PRESENT_SLICE} of before, "
+        return (f"{want}; binaries, units, the sandbox drop-in and both records removed; {PRESENT_SLICE} of before, "
                 "paseka.toml, the token file and the state directory kept and named")
 
     def uninstall_again() -> str:
@@ -496,6 +527,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
             check("bootstrap full profile", full),
+            check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap corrupted asset", corrupted),
             check("bootstrap no release", no_release),
@@ -849,7 +881,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"removed; the bearer, the credential and {ACCOUNT} kept and named")
 
     def system() -> str:
-        done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--deny", DENY,
+        done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--sandbox", "--deny", DENY,
                     *github, *answers, stdin=SCRIPT.read_bytes(), cwd=cwd)
         ok(done)
         uid, home = account()
@@ -887,7 +919,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"qb-gateway.service is {gateway}")
         dropins = sorted(p.name for p in DROPIN_DIR.iterdir())
         if not all((SYSTEM_DIR / u).is_file() for u in SYSTEM_UNITS) or \
-                dropins != ["10-host.conf", "20-home-allowlist.conf"]:
+                dropins != ["05-sandbox.conf", "10-host.conf", "20-home-allowlist.conf"]:
             raise Failure(f"system units {SYSTEM_UNITS} not all in place, drop-ins {dropins}")
         verified = sudo("systemd-analyze", "verify", str(SYSTEM_DIR / "paseka-engine.service"),
                         str(SYSTEM_DIR / "paseka-qb-proxy.service"))
