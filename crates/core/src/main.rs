@@ -2,7 +2,7 @@
 //!
 //! `--version` and `contracts` are answered here; `inbox ...`, `status ...` and `doctor ...` run
 //! the `paseka-inbox` binary next to this one (ADR-0007, ADR-0040), so this binary links no
-//! `SQLite`.
+//! `SQLite`, and `report ...` runs `paseka-engine report ...` (ADR-0116).
 
 #![forbid(unsafe_code)]
 
@@ -12,10 +12,12 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str =
     "usage: paseka [--version | contracts | inbox ARGS... | status [--config PATH] \
-| doctor [--config PATH] | --help]
+| doctor [--config PATH] | report export [--config PATH] [--out PATH] | --help]
   status   the daemons, the owner session and the gateway routes, one line each
   doctor   after an install: kernel, systemd, units, sockets, qb health and the bot token,
            one ok or FAIL line each; exit 0 only when every check is ok
+  report   export the engine's event journal, which holds no conversation text, into one
+           file to send by hand; nothing is sent
 ";
 
 fn main() -> ExitCode {
@@ -29,8 +31,9 @@ fn main() -> ExitCode {
             .iter()
             .try_for_each(|c| writeln!(out, "{} {} {}", c.id, c.version, c.file)),
         Some("--help" | "-h") => out.write_all(USAGE.as_bytes()),
-        Some("inbox") => return forward_inbox(2),
-        Some("status" | "doctor") => return forward_inbox(1),
+        Some("inbox") => return forward("paseka-inbox", 2),
+        Some("status" | "doctor") => return forward("paseka-inbox", 1),
+        Some("report") => return forward("paseka-engine", 1),
         Some(_) => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
             return ExitCode::from(2);
@@ -42,11 +45,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Replaces this process with `paseka-inbox` from the directory of this executable, never from
-/// `PATH`, passing the arguments from position `from` on unchanged; returns only on failure.
-fn forward_inbox(from: usize) -> ExitCode {
+/// Replaces this process with the binary `name` from the directory of this executable, never
+/// from `PATH`, passing the arguments from position `from` on unchanged; returns only on failure.
+fn forward(name: &str, from: usize) -> ExitCode {
     let sibling = match std::env::current_exe() {
-        Ok(exe) => exe.with_file_name("paseka-inbox"),
+        Ok(exe) => exe.with_file_name(name),
         Err(e) => {
             let _ = writeln!(std::io::stderr(), "paseka: own executable path: {e}");
             return ExitCode::from(1);
