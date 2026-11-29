@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs paseka for an account in one command (ADR-0114).
-#   curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 #   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine]
 #     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL]
 #     [--github-api URL]
@@ -9,7 +9,7 @@
 #   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--deny PATH]...
 #     [--owner-full-access] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
-# The release is the GitHub release TAG of pasekahq/ulei, by default the newest one the API lists,
+# The release is the GitHub release TAG of pasekahq/paseka, by default the newest one the API lists,
 # prereleases included: its archive must match its .sha256 line before it is unpacked into a
 # temporary directory. --release-dir takes an unpacked release directory instead. install.sh
 # --verify checks SHA256SUMS before anything is written, then install.sh installs the release.
@@ -62,7 +62,7 @@
 # them. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
 
-repo=pasekahq/ulei
+repo=pasekahq/paseka
 asset=paseka-x86_64-unknown-linux-musl.tar.gz
 nl="
 "

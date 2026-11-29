@@ -67,7 +67,7 @@ from tg_idle import FakeBotApi
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/bootstrap.sh"
-REPO = "/pasekahq/ulei"
+REPO = "/pasekahq/paseka"
 ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"

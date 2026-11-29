@@ -260,13 +260,13 @@ runs:
   `edge.rs`), `ci/judge_eval.py`, `ci/reconcile_eval/`, the pinned CLI in `ci/claude-cli/` or
   the workflow itself; a fork's pull request skips it, since the run would hold the credential;
 - weekly, Wednesdays 03:41 UTC, to catch drift of the model behind the alias;
-- by hand: `gh workflow run judge-eval.yml -R pasekahq/ulei -f model=sonnet`, with
+- by hand: `gh workflow run judge-eval.yml -R pasekahq/paseka -f model=sonnet`, with
   `-f limit=25` for a smoke run of the first 25 cases.
 
 It needs one of two repository secrets, used only by this workflow: `CLAUDE_CODE_OAUTH_TOKEN`, a
 subscription token (`claude setup-token` on a machine logged in to the subscription, then
-`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R pasekahq/ulei` and paste it), or `ANTHROPIC_API_KEY`
-(`gh secret set ANTHROPIC_API_KEY -R pasekahq/ulei`); with both set, the token is used. With
+`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R pasekahq/paseka` and paste it), or `ANTHROPIC_API_KEY`
+(`gh secret set ANTHROPIC_API_KEY -R pasekahq/paseka`); with both set, the token is used. With
 neither, the job ends green with the notice `judge eval skipped: no Claude credential` and
 calls nothing. A full Haiku run takes about 6 minutes and costs about 0.05 to 0.07 USD.
 
