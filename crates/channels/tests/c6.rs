@@ -22,7 +22,8 @@ use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn, Zone};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound, SentTexts, spawn_vital,
+    Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
+    spawn_vital,
 };
 use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};
@@ -797,6 +798,30 @@ fn a_failed_turn_shows_the_request_failed_text_with_its_line() {
              Try again or use /reset to start a fresh session."
         )]
     );
+}
+
+#[test]
+fn a_turn_failed_by_a_transient_gateway_error_shows_the_russian_notice_without_reset() {
+    let lines = [
+        "paseka-engine: gateway error unavailable: vendor stream broke: Peer disconnected",
+        "gateway error overloaded: no message",
+    ];
+    for line in lines {
+        let mut h = Harness::new(Duration::from_secs(2));
+        let engine = h.engine();
+        script_sends(&h.bot, 1);
+        engine.script("submit_turn", accepted(0));
+        engine.script(
+            "turn_events",
+            page("t-0", "ended", &[start(), end(2, "failed", Some(line))]),
+        );
+        h.turn(7, "сделай", None);
+        h.bot.wait_sent(1);
+        assert_eq!(h.finish(), [sent(7, TRANSIENT_FAILURE)], "{line}");
+    }
+    assert!(TRANSIENT_FAILURE.starts_with("⚠️ Не получилось ответить"));
+    assert!(!TRANSIENT_FAILURE.contains("/reset"));
+    assert!(!TRANSIENT_FAILURE.contains("Peer disconnected"));
 }
 
 #[test]

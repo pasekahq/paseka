@@ -498,9 +498,13 @@ fn quota_exhausted_exits_3_with_its_line_and_keeps_the_prompt() {
 
 #[test]
 fn a_gateway_failure_exits_1_with_one_line() {
+    // Not retryable, so the step is not resent after a backoff.
     let fake = FakeGateway::start(vec![Answer::Reject(
         503,
-        gateway_error(ErrorClass::Unavailable),
+        GatewayError {
+            retryable: false,
+            ..gateway_error(ErrorClass::Unavailable)
+        },
     )]);
     let dir = Scratch::new();
     let out = engine(&dir.0)
