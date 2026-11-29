@@ -17,6 +17,7 @@ contracts, budgets.
 python3 -m ci.broad_check     # fmt, clippy -D warnings, tests, cargo xtask check
 cargo deny check advisories bans licenses sources
 ```
+Running the tests locally, the fixtures and fakes, and the optional live tests: [docs/testing.md](docs/testing.md).
 CI also runs gitleaks, MSRV, budgets, contract and kill tests. `main` is protected: every change
 lands through a pull request with green CI.
 

@@ -2,9 +2,13 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support {
+    pub(crate) mod scratch;
+}
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use paseka_memory::archive::{
     Archive, Begun, Caller, DEFAULT_LIST_TEXT_CHARS, Error, Item, MAX_LIST_BODY, MAX_LIST_LIMIT,
@@ -13,32 +17,7 @@ use paseka_memory::archive::{
 use paseka_memory::wire::c10::{ErrorCode, ListRequest, ListResponse, PutStatus, SearchRequest};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("paseka-archive-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn file(&self) -> PathBuf {
-        self.0.join("store").join("memory.archive")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn own() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
+use support::scratch::{Scratch, own};
 
 const CALLER: Caller = Caller {
     pid: 4242,
