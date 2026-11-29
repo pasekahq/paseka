@@ -5,8 +5,9 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use std::fs;
-use std::path::PathBuf;
+mod support {
+    pub(crate) mod scratch;
+}
 
 use paseka_memory::archive::forest::{MAX_FOREST_LIMIT, MAX_LINKS};
 use paseka_memory::archive::{Archive, Error, Item};
@@ -15,31 +16,7 @@ use paseka_memory::wire::c10::{
     PutStatus,
 };
 use rusqlite::Connection;
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("paseka-forest-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn file(&self) -> PathBuf {
-        self.0.join("store").join("memory.archive")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn own() -> u32 {
-    rustix::process::geteuid().as_raw()
-}
+use support::scratch::{Scratch, own};
 
 /// An archive holding the messages `s-1/m-1` to `s-1/m-4` and `s-2/m-1` of source `old-runtime`
 /// and one item of source `notes`; answers it with each entry's `(seq, id)` by external id.
