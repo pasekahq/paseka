@@ -12,7 +12,9 @@ its key of mode 0600. The directories are then deleted, ``paseka-backup restore`
 fresh directory and they are moved back: every plain file has its bytes and mode, no ``-wal``,
 ``-shm`` or staging file comes back, both databases pass ``integrity_check``, and the WAL database
 holds every row committed before the start and no row past the last commit before the end. A
-second start adds a snapshot, and the default retention leaves one per day. A run without restic
+second and a third start each add a snapshot, and the default retention leaves exactly the
+snapshots restic's policy keeps: the newest of each day and week and the oldest while its buckets
+have counts left, so the third run removes the second's on one day. A run without restic
 on PATH, a restore into a non-empty directory and a start with an unknown env-file key each fail
 with one stderr line naming their step. The passed checks fold into one notice, a failed check is
 an error of its own; the env-file, the drop-in, the repository and the cache are removed at the
@@ -30,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import date
 from pathlib import Path
 
 from annotations import Notices, annotate
@@ -284,20 +287,52 @@ def restored(
             f"({seen['after']}); the rollback-mode one its {INBOX_ROWS}")
 
 
-def second_run(seen: dict) -> str:
-    """A second run adds a snapshot; the default retention keeps one per day."""
+def kept_by_default(found: list[dict]) -> set[str]:
+    """The ids that restic 0.16's ``forget --keep-daily 7 --keep-weekly 4`` keeps of ``found``
+    (oldest first): per bucket the newest snapshot of each day or ISO week while the bucket has
+    counts left, and the oldest snapshot too while it has."""
+    def day(snap: dict) -> str:
+        return snap["time"][:10]
+
+    def week(snap: dict) -> tuple[int, int]:
+        return date.fromisoformat(day(snap)).isocalendar()[:2]
+
+    buckets = [[7, None, day], [4, None, week]]
+    newest_first = list(reversed(found))
+    kept = set()
+    for nr, snap in enumerate(newest_first):
+        for bucket in buckets:
+            if bucket[0] <= 0:
+                continue
+            value = bucket[2](snap)
+            if value != bucket[1] or nr == len(newest_first) - 1:
+                kept.add(snap["id"])
+                bucket[1] = value
+                bucket[0] -= 1
+    return kept
+
+
+def next_run(seen: dict, which: str) -> str:
+    """A further run adds a snapshot, and the default retention leaves exactly the snapshots its
+    policy keeps of those made so far."""
     result = started()
     found = snapshots()
-    first, last = seen["first"], found[-1]
-    if last["id"] == first["id"]:
-        raise Failure("the second run made no new snapshot")
-    days = len({first["time"][:10], last["time"][:10]})
-    if len(found) != days:
-        raise Failure(f"{len(found)} snapshots after the second run, not {days} (one per day)")
+    made = seen.setdefault("made", [seen["first"]])
+    last = found[-1]
+    if last["id"] in {snap["id"] for snap in made}:
+        raise Failure(f"the {which} run made no new snapshot")
+    made.append(last)
+    want = kept_by_default(made)
+    got = {snap["id"] for snap in found}
+    if got != want:
+        raise Failure(f"the {which} run left {len(got)} snapshots {sorted(got)}, not the "
+                      f"{len(want)} the retention keeps of {len(made)}: {sorted(want)}")
     if (REPOSITORY / "config").read_bytes() != seen["config"]:
-        raise Failure("the second run initialised the repository again")
-    return (f"{result}; snapshot {last['short_id']} added, {len(found)} left by "
-            "--keep-daily 7 --keep-weekly 4; the repository config unchanged")
+        raise Failure(f"the {which} run initialised the repository again")
+    removed = [snap["short_id"] for snap in made if snap["id"] not in want]
+    return (f"{result}; snapshot {last['short_id']} added, {len(found)} of {len(made)} left by "
+            f"--keep-daily 7 --keep-weekly 4 (removed: {', '.join(removed) or 'none'}); the "
+            "repository config unchanged")
 
 
 def without_restic(work: Path) -> str:
@@ -381,7 +416,8 @@ def round_trip(notices: Notices, work: Path) -> bool:
     finally:
         writer.halt()
     ok = ok and notices.check(FOLD, "restore", lambda: restored(work, dirs, files, dbs, seen))
-    ok = ok and notices.check(FOLD, "second run", lambda: second_run(seen))
+    ok = ok and notices.check(FOLD, "second run", lambda: next_run(seen, "second"))
+    ok = ok and notices.check(FOLD, "third run", lambda: next_run(seen, "third"))
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
     return notices.check(FOLD, "unknown key", unknown_key) and ok
