@@ -1,35 +1,35 @@
-# ulei
+# paseka
 
 [![CI](https://github.com/pasekahq/ulei/actions/workflows/ci.yml/badge.svg)](https://github.com/pasekahq/ulei/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/pasekahq/ulei/badge)](https://scorecard.dev/viewer/?uri=github.com/pasekahq/ulei)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
-`ulei` is the home of a personal agent ecosystem: the pieces around an AI assistant that
+`paseka` is the home of a personal agent ecosystem: the pieces around an AI assistant that
 should outlive any particular agent runtime. It is a Rust cargo workspace with strict module
 boundaries, language-neutral contracts and resource budgets enforced in CI.
 
 **Status:** pre-alpha, building the MVP (see [roadmap](docs/roadmap.md)). The agent loop
-(`ulei-engine`, against qb's model gateway), the Telegram channel (`ulei-channels`) and the owner
-inbox (`ulei-core`) are being built in sprints U1–U4; `ulei-memory` serves the archive store as a
-daemon; `ulei-hive` and `ulei-glue` are still empty shells. Code moves in step by step from the existing Python system. No release
+(`paseka-engine`, against qb's model gateway), the Telegram channel (`paseka-channels`) and the owner
+inbox (`paseka-core`) are being built in sprints U1–U4; `paseka-memory` serves the archive store as a
+daemon; `paseka-hive` and `paseka-glue` are still empty shells. Code moves in step by step from the existing Python system. No release
 yet; not ready for use.
 
 ## Modules
 
 | Crate | Purpose |
 |---|---|
-| `ulei-contracts` | Rust types generated from `contracts/` |
-| `ulei-core` | owner inbox and events, module registry, config, notifications, MCP tools, `ulei` CLI, `ulei-connectors` runner of the source connectors |
-| `ulei-hive` | task cards executed by agent "heads", acceptance, delivery |
-| `ulei-garden` | garden of typed facts about the owner's life and their retrieval ([README](crates/garden/README.md)) |
-| `ulei-memory` | archive of raw items of every source and the forest of session summaries made from it (C10) ([README](crates/memory/README.md)) |
-| `ulei-runtime-adapters` | bridges to agent runtimes |
-| `ulei-channels` | owner channels (Telegram first) |
-| `ulei-glue` | bridges to standalone products (quota balancer, A2A gate) |
-| `ulei-engine` | own agent loop: tools, sessions; models only through the qb gateway |
-| `ulei-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
-| `ulei-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
-| `ulei-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for the engine, which has no sudo (ADR-0073) |
+| `paseka-contracts` | Rust types generated from `contracts/` |
+| `paseka-core` | owner inbox and events, module registry, config, notifications, MCP tools, `paseka` CLI, `paseka-connectors` runner of the source connectors |
+| `paseka-hive` | task cards executed by agent "heads", acceptance, delivery |
+| `paseka-garden` | garden of typed facts about the owner's life and their retrieval ([README](crates/garden/README.md)) |
+| `paseka-memory` | archive of raw items of every source and the forest of session summaries made from it (C10) ([README](crates/memory/README.md)) |
+| `paseka-runtime-adapters` | bridges to agent runtimes |
+| `paseka-channels` | owner channels (Telegram first) |
+| `paseka-glue` | bridges to standalone products (quota balancer, A2A gate) |
+| `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
+| `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
+| `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
+| `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for the engine, which has no sudo (ADR-0073) |
 
 Modules never depend on each other; they share only the generated contract types and talk
 over the wire. Standalone products (for example [qb](https://github.com/pasekahq/quota-balancer))
@@ -66,7 +66,7 @@ The switch of the live hive to `hive-py/` and its rollback: [docs/runbooks/hive-
 | C6 | runtime adapter protocol |
 | C7 | garden search and proposals |
 | C8 | session journal of the engine |
-| C9 | `ulei.toml`, the deployment config |
+| C9 | `paseka.toml`, the deployment config |
 | C10 | archive of raw source items |
 | C11 | source connector and its runner |
 
@@ -86,32 +86,32 @@ ones) can use them.
 cargo build --workspace
 cargo test --workspace
 python3 -m ci.broad_check     # fmt, clippy, tests, architecture and contract checks
-cargo run -p ulei-core --bin ulei -- contracts
+cargo run -p paseka-core --bin paseka -- contracts
 ```
 
-Release build and budgets: `ci/budgets.sh` measures the static musl binaries `ulei`,
-`ulei-inbox`, `ulei-engine`, `ulei-web` (and its `web-loopback-http` test build), `ulei-tg`,
-`ulei-garden`, `ulei-memory`, `ulei-connectors` and the garden's helper `ulei-garden-embed`, and that
+Release build and budgets: `ci/budgets.sh` measures the static musl binaries `paseka`,
+`paseka-inbox`, `paseka-engine`, `paseka-web` (and its `web-loopback-http` test build), `paseka-tg`,
+`paseka-garden`, `paseka-memory`, `paseka-connectors` and the garden's helper `paseka-garden-embed`, and that
 helper's glibc build with `onnx`, which is not released. The builds and the call are the last
 lines of [AGENTS.md, Commands](AGENTS.md#commands-all-must-pass-before-you-push).
 
-## `ulei status`
+## `paseka status`
 
 ```sh
-ulei status [--config PATH]
+paseka status [--config PATH]
 ```
 
 It reads `inbox.socket`, `engine.c6_socket`, `engine.owner_session` and `qb.socket` from
-`ulei.toml` (the file from `--config`, else `ULEI_CONFIG`, else `$XDG_CONFIG_HOME/ulei/ulei.toml`,
-else `~/.config/ulei/ulei.toml`), probes the inbox, the engine and the qb gateway at once over
+`paseka.toml` (the file from `--config`, else `PASEKA_CONFIG`, else `$XDG_CONFIG_HOME/paseka/paseka.toml`,
+else `~/.config/paseka/paseka.toml`), probes the inbox, the engine and the qb gateway at once over
 their sockets and prints one line per item within 10 s. It opens no database and writes
-nothing. The engine's `ULEI_*` variables are not read, so a unit that sets them can serve other
+nothing. The engine's `PASEKA_*` variables are not read, so a unit that sets them can serve other
 sockets than the file names.
 
 ```text
-inbox: up /run/ulei/inbox.sock (ulei-inbox 0.0.1)
+inbox: up /run/paseka/inbox.sock (paseka-inbox 0.0.1)
 queue: pending 0, leased 0, processing 0, deferred 0, uncertain 0, reconciled 0
-engine: up /run/ulei/engine.sock
+engine: up /run/paseka/engine.sock
 channel: up
 session: owner-session idle since 2026-01-01T09:00:00Z, queue 0, route main
 last turn: turn-1 completed at 2026-01-01T09:00:00Z
@@ -120,7 +120,7 @@ route main: ready vendor-a/model-a
 hive-mcp: up 127.0.0.1:8740
 ```
 
-The last line is `ulei-hive-mcp` (ADR-0074): an unauthenticated request to `hive_mcp.listen`,
+The last line is `paseka-hive-mcp` (ADR-0074): an unauthenticated request to `hive_mcp.listen`,
 else to the engine's `engine.mcp.hive.url` (then ` (engine.mcp.hive.url)` follows the address),
 answered `401`; `hive-mcp: not configured` when the file has neither. It never changes the exit
 status.
@@ -131,19 +131,19 @@ reported. Every line, its down forms and reasons are in ADR-0040 section 5. Exit
 `engine`, `channel` and `qb` read `up`; 1 when one of them reads `down` or `unknown`; 2 for a
 usage error or a config without one of the four keys, with nothing probed.
 
-## `ulei inbox reconcile`
+## `paseka inbox reconcile`
 
 ```sh
-ulei inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
+paseka inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
 ```
 
 The owner closes an owner-inbox event that is `uncertain` although a later turn delivered its
-message (ADR-0099). It reads `inbox.socket` from `ulei.toml` (found as for `ulei status`) and asks
-the running `ulei-inbox serve` through C1 `reconcile`; it opens no database. Only an `uncertain`
+message (ADR-0099). It reads `inbox.socket` from `paseka.toml` (found as for `paseka status`) and asks
+the running `paseka-inbox serve` through C1 `reconcile`; it opens no database. Only an `uncertain`
 row closes: it becomes `done` with outcome `reconciled-delivered`, and the daemon stores one audit
 line (event, outcome, former reason, note, the caller's uid and pid, time) in the same
 transaction. The note is 1 to 500 characters, not blank, on one line; it is visible in the
-process list, so it never holds a secret. The `uncertain` count of `ulei status` drops by the
+process list, so it never holds a secret. The `uncertain` count of `paseka status` drops by the
 closed event and its `queue` line counts the audit lines as `reconciled <n>`.
 
 ```text
@@ -155,21 +155,21 @@ found`, `409 conflict: event is pending, not uncertain`, a row already reconcile
 (reconciled-delivered)`) or could not be reached; 2 with one stderr line, nothing sent, for
 another outcome, a missing, blank, multi-line or longer note, or an unusable config.
 
-## `ulei-connectors`
+## `paseka-connectors`
 
 ```sh
-ulei-connectors serve [--config PATH]
-ulei-connectors list [--config PATH]
-ulei-connectors run NAME [--config PATH]
-ulei-connectors reset NAME [--config PATH]
-ulei-connectors exec NAME DATA_DIR DIR [--key FILE] [--read PATH]... [--write PATH]...
+paseka-connectors serve [--config PATH]
+paseka-connectors list [--config PATH]
+paseka-connectors run NAME [--config PATH]
+paseka-connectors reset NAME [--config PATH]
+paseka-connectors exec NAME DATA_DIR DIR [--key FILE] [--read PATH]... [--write PATH]...
                      [--landlock-off] [--direct [--port N]...] -- PROGRAM [ARG...]
 ```
 
 The runner of the source connectors (ADR-0056, contract C11). It reads `connectors.dir`,
 `connectors.enabled`, `connectors.state`, `connectors.log`, `connectors.run_dir`,
-`connectors.sync_every`, `memory.socket` and the owner's `[connectors.<name>]` from `ulei.toml`.
-`serve` reads them once at start, writes its ready line `ulei-connectors: ready: <n> connectors,
+`connectors.sync_every`, `memory.socket` and the owner's `[connectors.<name>]` from `paseka.toml`.
+`serve` reads them once at start, writes its ready line `paseka-connectors: ready: <n> connectors,
 sync every <s> s` on stderr once its schedule is set, and runs each connected connector on its
 schedule: due at `max(last start + every, not_before)`, at once for one never run or overdue after
 downtime, and then once per period, never once per missed period. It calls C10 `sync` at start and
@@ -185,7 +185,7 @@ without its keys. Each enabled name without a valid manifest is one stderr line 
 scheduled. `list` prints `name transport every Ns` for each enabled name whose directory holds a
 valid `connector.json`, and one stderr line for each enabled name that does not (exit 1 then). `run`
 starts one run of a connector now as a transient service of the user manager, `systemd-run --user
---wait --pipe --collect --unit=ulei-connector-<name>-<unix time>`, with the seccomp and limit
+--wait --pipe --collect --unit=paseka-connector-<name>-<unix time>`, with the seccomp and limit
 properties of ADR-0056 section 5.1 (no socket of any family, `MemoryMax=256M`, `TasksMax=64`,
 `RuntimeMaxSec=` the manifest's `timeout`); the unit's stdio are the runner's pipes. Before it
 starts the unit, the runner listens on its network broker `<connectors.run_dir>/<unit>.sock` (mode
@@ -206,7 +206,7 @@ file in `run_dir`. Under the owner's `network = "direct"` the unit gets
 of `source.addresses` and `allow`; the broker is still passed. The run hands the connector its C11
 `Request`: a `stdio` connector gets it as one stdin line and answers C11 `Line`s; an `mcp` connector
 is an MCP server on the same pipes, which the runner initializes (protocol `2025-11-25`, client
-`mcp` `0.1.0`, an answered version among ADR-0026's) and calls `tools/call` `ulei_pull` with the
+`mcp` `0.1.0`, an answered version among ADR-0026's) and calls `tools/call` `paseka_pull` with the
 `Request` as arguments, again with each page's `cursor` while `more` is true. An `isError` result is
 the connector's `Error`; a server request is answered with JSON-RPC error `-32601`, a notification
 ignored. A message that is not JSON-RPC 2.0 or not the answer to the pending id, a JSON-RPC error
@@ -234,7 +234,7 @@ flight.
 
 `exec` is the launcher the unit runs, not a command for the owner. It refuses unless
 `/proc/self/status` shows `NoNewPrivs: 1` and `Seccomp: 2` and `/proc/self/cgroup` ends in the unit
-`ulei-connector-<NAME>-<unix time>.service`. Unless `--landlock-off`, it then restricts itself with
+`paseka-connector-<NAME>-<unix time>.service`. Unless `--landlock-off`, it then restricts itself with
 Landlock (ADR-0056 section 5.2): read and execute on `/usr`, `/etc`, `/lib`, `/lib64`, `/bin`,
 `/sbin` and `DIR`, read on `/proc`, the random and zero devices and `--read` paths, read and write
 on `/dev/null`, read on the `--key` file alone, and every right but execute on `DATA_DIR` and the
@@ -242,21 +242,21 @@ on `/dev/null`, read on the `--key` file alone, and every right but execute on `
 With `--direct` on ABI 4 or later it also limits TCP connect to the `--port` values
 (`LANDLOCK_ACCESS_NET_CONNECT_TCP`); UDP, DNS included, is not limited. A kernel without Landlock or
 below ABI 3 refuses with code `landlock` and a reason naming `ENOSYS`, `EOPNOTSUPP` or the ABI seen.
-It then writes `ulei-connectors: exec landlock abi <n>`, followed by ` connect <ports>`
-(comma-separated, or `none`) when it limits connect ports, or `ulei-connectors: exec landlock off`
+It then writes `paseka-connectors: exec landlock abi <n>`, followed by ` connect <ports>`
+(comma-separated, or `none`) when it limits connect ports, or `paseka-connectors: exec landlock off`
 on stderr, clears the environment, sets `HOME` and `TMPDIR` to `DATA_DIR`, `PATH=/usr/bin:/bin` and
 `LANG=C.UTF-8`, keeps `LISTEN_FDS`, `LISTEN_FDNAMES` and `LISTEN_PID`, and executes the connector in
-`DATA_DIR`. A refusal is one stderr line `ulei-connectors: exec refused <code>: <reason>` and exit
+`DATA_DIR`. A refusal is one stderr line `paseka-connectors: exec refused <code>: <reason>` and exit
 125, which the run records as outcome `refused` with that code. A program that is missing, or a link
 in `DIR` to one outside the execute paths, fails `execve` after the Landlock line; that refusal has
 code `exec_failed`, and the run takes it only as the line right after the Landlock line.
 ## Release and install
 
-The `release` job of every CI run builds the static `x86_64-unknown-linux-musl` binaries `ulei`,
-`ulei-inbox`, `ulei-engine`, `ulei-web`, `ulei-tg`, `ulei-connectors`, `ulei-memory`, `ulei-hive-mcp`,
-`ulei-priv`, `ulei-garden` and the garden's embedder helper `ulei-garden-embed` with the encoder
+The `release` job of every CI run builds the static `x86_64-unknown-linux-musl` binaries `paseka`,
+`paseka-inbox`, `paseka-engine`, `paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`,
+`paseka-priv`, `paseka-garden` and the garden's embedder helper `paseka-garden-embed` with the encoder
 engine (ADR-0075, ADR-0104), and the test connector
-`connectors/test/` (its binary `ulei-connector-test` and its `connector.json`, kept in
+`connectors/test/` (its binary `paseka-connector-test` and its `connector.json`, kept in
 `deploy/connectors/test/`), twice, the second time from a clean target directory at another path,
 and fails unless both builds give the same `SHA256SUMS`, which lists every file by its relative
 path, and `deploy/install.sh --verify` accepts the release, so it holds and lists every binary
@@ -265,8 +265,8 @@ the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-00
 A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
 the same way, refuses a tag whose commit is not on `main` or whose build identity is not
 `<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with two assets:
-`ulei-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
-with its mode) and its sha256 line `ulei-x86_64-unknown-linux-musl.tar.gz.sha256`; the release notes hold the identity
+`paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
+with its mode) and its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`; the release notes hold the identity
 and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
 run makes the same assets and checks them unpacked, so only the publishing differs.
 
@@ -275,19 +275,19 @@ Verify and install the release `<tag>`, as the account that owns the deployment,
 
 ```sh
 gh release download <tag> --repo pasekahq/ulei --dir <download-dir>
-(cd <download-dir> && sha256sum -c ulei-x86_64-unknown-linux-musl.tar.gz.sha256)
-mkdir <release-dir> && tar -xzf <download-dir>/ulei-x86_64-unknown-linux-musl.tar.gz -C <release-dir>
+(cd <download-dir> && sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256)
+mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.tar.gz -C <release-dir>
 (cd <release-dir> && sha256sum -c SHA256SUMS)   # compare with the release notes too
 <checkout>/deploy/install.sh --verify <release-dir>
 <checkout>/deploy/install.sh <release-dir>
 ```
 
 A commit without a tag installs from its CI run instead: the artifact
-`ulei-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
+`paseka-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
 Artifacts; the download needs a GitHub login) holds the eleven binaries, the `connectors/test/`
 tree and `SHA256SUMS`, which is also the `SHA256SUMS` notice of the `release` job, readable without
 a login, beside the `toolchain` notice with the `rustc` and `cargo` versions the build used.
-`unzip ulei-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
+`unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
 check and `tar` above, from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
 tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
 `SHA256SUMS`.
@@ -296,102 +296,104 @@ The script needs no root: it checks every file of `SHA256SUMS` before it copies 
 binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` into
 `$XDG_CONFIG_HOME/systemd/user` (default `$HOME/.config/systemd/user`, mode 0644), and leaves a
 file with the same bytes as it is, so a second run changes nothing. It keeps the install record
-`$HOME/.local/bin/ulei-install.record` and, before it copies a binary, names the installed ones
+`$HOME/.local/bin/paseka-install.record` and, before it copies a binary, names the installed ones
 replaced outside it (`docs/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
-not `ulei-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
-`/usr/local/lib/ulei/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
+not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
+`/usr/local/lib/paseka/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
 part 5.2, ADR-0073). It
-never writes `ulei.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
+never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
+A host whose install still runs under the core's old names (ADR-0113) moves to these names by
+[docs/runbooks/host-migration-to-paseka.md](docs/runbooks/host-migration-to-paseka.md).
 
 `<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
 same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
-`ulei.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
-puts the items into the archive daemon `ulei-memory`, released and installed with the others.
+`paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
+puts the items into the archive daemon `paseka-memory`, released and installed with the others.
 
 ## systemd user units
 
-[`deploy/systemd/`](deploy/systemd) holds the user units `ulei-inbox.service`,
-`ulei-engine.service`, `ulei-tg.service` (ADR-0042), `ulei-connectors.service`, the connector
-runner's `ulei-connectors serve` (ADR-0056), `ulei-memory.service`, the archive's
-`ulei-memory serve` (ADR-0070), `ulei-hive-mcp.service` (ADR-0071) and `ulei-garden.service`, the
-garden's `ulei-garden serve` with its embedder helper (ADR-0075), and the oneshot
-`ulei-night.service` with its timer `ulei-night.timer`, the night gardener `ulei-engine night`
-(ADR-0078), the oneshot `ulei-uncertain.service` with its timer `ulei-uncertain.timer`, the
-uncertain alerter `ulei-tg uncertain` (ADR-0097), and the oneshot `ulei-hive-watchdog.service` with
-its timer `ulei-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101). They run as the account that owns the deployment,
-start `ulei-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
+[`deploy/systemd/`](deploy/systemd) holds the user units `paseka-inbox.service`,
+`paseka-engine.service`, `paseka-tg.service` (ADR-0042), `paseka-connectors.service`, the connector
+runner's `paseka-connectors serve` (ADR-0056), `paseka-memory.service`, the archive's
+`paseka-memory serve` (ADR-0070), `paseka-hive-mcp.service` (ADR-0071) and `paseka-garden.service`, the
+garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the oneshot
+`paseka-night.service` with its timer `paseka-night.timer`, the night gardener `paseka-engine night`
+(ADR-0078), the oneshot `paseka-uncertain.service` with its timer `paseka-uncertain.timer`, the
+uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
+its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101). They run as the account that owns the deployment,
+start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
 
 | Directory | Holds |
 |---|---|
-| `<state>/ulei/inbox` | `inbox.root` |
-| `<state>/ulei/engine` | `engine.journal`, `engine.terminal_output`, `engine.web_store`, `engine.no_ask_guard.log`, `engine.memory_file`, `engine.user_file`, `engine.skills_dir` |
-| `<state>/ulei/telegram` | `telegram.attachments_dir` |
-| `<state>/ulei/connectors` | `connectors.state`, `connectors.log` |
-| `<state>/ulei/memory` | `memory.archive` |
-| `<state>/ulei/garden` | `garden.store`, `garden.core_file` |
-| `<state>/ulei/night` | `night.state` |
-| `<runtime>/ulei` | `inbox.socket`, `engine.c6_socket`, `memory.socket`, `garden.socket` |
-| `<runtime>/ulei-connectors` | `connectors.run_dir` |
+| `<state>/paseka/inbox` | `inbox.root` |
+| `<state>/paseka/engine` | `engine.journal`, `engine.terminal_output`, `engine.web_store`, `engine.no_ask_guard.log`, `engine.memory_file`, `engine.user_file`, `engine.skills_dir` |
+| `<state>/paseka/telegram` | `telegram.attachments_dir` |
+| `<state>/paseka/connectors` | `connectors.state`, `connectors.log` |
+| `<state>/paseka/memory` | `memory.archive` |
+| `<state>/paseka/garden` | `garden.store`, `garden.core_file` |
+| `<state>/paseka/night` | `night.state` |
+| `<runtime>/paseka` | `inbox.socket`, `engine.c6_socket`, `memory.socket`, `garden.socket` |
+| `<runtime>/paseka-connectors` | `connectors.run_dir` |
 
 `<state>` is `$XDG_STATE_HOME` (default `$HOME/.local/state`), `<runtime>` is `$XDG_RUNTIME_DIR`,
-and each unit reads `$XDG_CONFIG_HOME/ulei/ulei.toml` (default `$HOME/.config/ulei/ulei.toml`)
-through `ULEI_CONFIG`. `deploy/install.sh` (see [Release and install](#release-and-install))
+and each unit reads `$XDG_CONFIG_HOME/paseka/paseka.toml` (default `$HOME/.config/paseka/paseka.toml`)
+through `PASEKA_CONFIG`. `deploy/install.sh` (see [Release and install](#release-and-install))
 puts the binaries into `$HOME/.local/bin` and the units into `$XDG_CONFIG_HOME/systemd/user/`
 (default `$HOME/.config/systemd/user/`); then, as that account:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now ulei-engine.service ulei-inbox.service ulei-tg.service
-~/.local/bin/ulei status
+systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service
+~/.local/bin/paseka status
 ```
 
 A written path outside the table needs its directory in a drop-in
 (`systemctl --user edit <unit>`, `ReadWritePaths=<dir>`). The units' mount options need a host
 that lets the user manager create unprivileged user namespaces.
 
-`ulei-connectors.service` starts each run as a transient unit of the same manager through
+`paseka-connectors.service` starts each run as a transient unit of the same manager through
 `systemd-run --user`, so it allows `AF_UNIX`, `AF_INET` and `AF_INET6` (the user bus, C10 on
 `memory.socket`, the broker's TCP connections). A stop sends SIGTERM to `serve` alone
 (`KillMode=mixed`), which stops its runs' units, writes their records and exits 0 within
-`TimeoutStopSec=30s`. Once `ulei.toml` has `[connectors]` and `memory.socket`:
-`systemctl --user enable --now ulei-connectors.service`.
+`TimeoutStopSec=30s`. Once `paseka.toml` has `[connectors]` and `memory.socket`:
+`systemctl --user enable --now paseka-connectors.service`.
 
-`ulei-memory.service` allows `AF_UNIX` only (its socket and the engine's C6 socket). It starts
+`paseka-memory.service` allows `AF_UNIX` only (its socket and the engine's C6 socket). It starts
 after the engine when both start, and without it too: a failed pull is no failure to start, and
-C10 `health` names it. Once `ulei.toml` has `[memory]`:
-`systemctl --user enable --now ulei-memory.service`, then restart the engine so its archive tools
+C10 `health` names it. Once `paseka.toml` has `[memory]`:
+`systemctl --user enable --now paseka-memory.service`, then restart the engine so its archive tools
 reach `memory.socket`. Setting it up and importing the old runtime's history:
 [docs/runbooks/memory-archive.md](docs/runbooks/memory-archive.md).
 
-`ulei-garden.service` allows `AF_UNIX` only (its socket and the inbox's) and starts the embedder
+`paseka-garden.service` allows `AF_UNIX` only (its socket and the inbox's) and starts the embedder
 helper as its child, inside its limits. It starts without the embedder, its model and ONNX
-Runtime: `health` then answers `dense: off` and `search` is lexical. Once `ulei.toml` has
-`[garden]`: `systemctl --user enable --now ulei-garden.service`. Enabling it, adding the
+Runtime: `health` then answers `dense: off` and `search` is lexical. Once `paseka.toml` has
+`[garden]`: `systemctl --user enable --now paseka-garden.service`. Enabling it, adding the
 embedder and moving from a hand-made unit:
 [docs/runbooks/garden-service.md](docs/runbooks/garden-service.md).
 
-`ulei-night.service` runs `ulei-engine night` once: it clears the garden's forget queue, sorts the
+`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts the
 seedbed and the history of the archive sources `night.sources` into the garden through the model
 on `night.route`, within `night.max_usd` a run, and exits. It allows `AF_UNIX` only (the gateway,
-the garden and the archive) and has no `[Install]`; `ulei-night.timer` starts it each night. Once
-`ulei.toml` has `[night]`, after a dry run: `systemctl --user enable --now ulei-night.timer`.
+the garden and the archive) and has no `[Install]`; `paseka-night.timer` starts it each night. Once
+`paseka.toml` has `[night]`, after a dry run: `systemctl --user enable --now paseka-night.timer`.
 [docs/runbooks/night-gardener.md](docs/runbooks/night-gardener.md).
 
-`ulei-uncertain.service` runs `ulei-tg uncertain` once: it asks the owner inbox over C1 for its
+`paseka-uncertain.service` runs `paseka-tg uncertain` once: it asks the owner inbox over C1 for its
 `uncertain` events and tells the owner through the bot when one is new, every 24 h while any stay,
-and when the inbox cannot be read; it keeps what it told in `<state>/ulei/uncertain`. It has no
-`[Install]`; `ulei-uncertain.timer` starts it every 10 minutes and is enabled with the inbox and
+and when the inbox cannot be read; it keeps what it told in `<state>/paseka/uncertain`. It has no
+`[Install]`; `paseka-uncertain.timer` starts it every 10 minutes and is enabled with the inbox and
 the channel.
 
-`ulei-hive-watchdog.service` runs the hive's `hive.py watchdog` once: it sends the hive's overdue
-stall alerts through `ulei-tg notify`, checks the stall conditions of the hive config's
+`paseka-hive-watchdog.service` runs the hive's `hive.py watchdog` once: it sends the hive's overdue
+stall alerts through `paseka-tg notify`, checks the stall conditions of the hive config's
 `[watchdog]` and publishes an alert for each new one to the owner inbox. The interpreter, `hive.py`
-and the hive's config come from `$XDG_CONFIG_HOME/ulei/hive-watchdog.env` (`HIVE_CLI`,
+and the hive's config come from `$XDG_CONFIG_HOME/paseka/hive-watchdog.env` (`HIVE_CLI`,
 `HIVE_CONFIG`), and a drop-in names the directory of the hive's store in `ReadWritePaths=`. It
-allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `ulei-hive-watchdog.timer`
+allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-watchdog.timer`
 starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](docs/runbooks/mvp-pilot-cutover.md)
 part 7.
 
@@ -399,17 +401,17 @@ part 7.
 
 | | Limit |
 |---|---|
-| `ulei` CLI binary (static) | ≤ 512 KiB |
-| `ulei --version` peak RSS / cold start / syscalls | ≤ 1 MiB / ≤ 3 ms / ≤ 40, no file opens |
-| `ulei-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms, ≤ 128 KiB written per event |
-| `ulei status` run | 1 file opened (`ulei.toml`), ≤ 4 MiB peak RSS |
-| `ulei-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
-| `ulei-web` helper (static) | ≤ 2 MiB binary, ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
-| `ulei-tg` channel (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
-| `ulei-garden` daemon (static) | ≤ 2.5 MiB binary, ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, ≤ 128 KiB written per seedbed write and per processed record |
-| `ulei-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
-| `ulei-memory` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `put` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 10,000 items, ≤ 128 KiB written per stored `put` |
-| `ulei-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of about 1 MB and one of 2 MiB over the cap, ≤ 16 KiB written per run |
+| `paseka` CLI binary (static) | ≤ 512 KiB |
+| `paseka --version` peak RSS / cold start / syscalls | ≤ 1 MiB / ≤ 3 ms / ≤ 40, no file opens |
+| `paseka-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms, ≤ 128 KiB written per event |
+| `paseka status` run | 1 file opened (`paseka.toml`), ≤ 4 MiB peak RSS |
+| `paseka-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
+| `paseka-web` helper (static) | ≤ 2 MiB binary, ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
+| `paseka-tg` channel (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
+| `paseka-garden` daemon (static) | ≤ 2.5 MiB binary, ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, ≤ 128 KiB written per seedbed write and per processed record |
+| `paseka-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
+| `paseka-memory` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `put` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 10,000 items, ≤ 128 KiB written per stored `put` |
+| `paseka-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of about 1 MB and one of 2 MiB over the cap, ≤ 16 KiB written per run |
 | each future daemon | ≤ 2.5 MiB binary, ≤ 4 MiB RSS, 0 wake-ups when idle |
 
 ## Tooling
@@ -425,10 +427,10 @@ part 7.
 
 ## License
 
-Copyright (C) 2026 the ulei contributors.
+Copyright (C) 2026 the paseka contributors.
 
 Licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (SPDX: `AGPL-3.0-only`).
-If you run a modified `ulei` for users over a network, section 13 asks you to offer them its source.
+If you run a modified `paseka` for users over a network, section 13 asks you to offer them its source.
 Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Contributions are accepted under the same license with a DCO sign-off; see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -1,4 +1,4 @@
-//! `ulei-hive-mcp serve` over HTTP with the fake hive CLI: the transport's refusals (token,
+//! `paseka-hive-mcp serve` over HTTP with the fake hive CLI: the transport's refusals (token,
 //! `Host`, `Origin`, method, session, protocol version), the MCP methods, each tool's argv and
 //! cleared environment, the C2 outputs and tool errors, the timeout and output cap, and the
 //! refused configs.
@@ -11,8 +11,8 @@ use std::fs;
 use std::process::Command;
 
 use common::{FAKE_HIVE, Running, SERVER, Scratch, TOKEN, write_config};
+use paseka_contracts::BUILD_VERSION;
 use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
 
 fn fake(dir: &Scratch, extra: &str) -> Running {
     let hive_config = dir.0.join("hive.toml");
@@ -52,7 +52,7 @@ fn the_transport_refuses_what_the_spec_and_the_token_refuse() {
     let (status, head, _) = send(&json_headers(&[]), "POST", &init);
     assert_eq!(status, 401);
     assert!(head.contains("WWW-Authenticate: Bearer"));
-    assert!(head.contains(&format!("Server: ulei-hive-mcp {BUILD_VERSION}\r\n")));
+    assert!(head.contains(&format!("Server: paseka-hive-mcp {BUILD_VERSION}\r\n")));
     let wrong = format!("Bearer {}x", &TOKEN[1..]);
     assert_eq!(
         send(
@@ -173,7 +173,7 @@ fn initialize_negotiates_the_engine_handshake_versions() {
             result["capabilities"],
             json!({"tools": {"listChanged": false}})
         );
-        assert_eq!(result["serverInfo"]["name"], "ulei-hive-mcp");
+        assert_eq!(result["serverInfo"]["name"], "paseka-hive-mcp");
         assert_eq!(result["serverInfo"]["version"], BUILD_VERSION);
     }
     let session = server.session();
@@ -356,7 +356,7 @@ fn each_tool_runs_its_argv_in_a_cleared_environment_and_answers_c2() {
     assert_eq!(failed["isError"], true);
     assert_eq!(
         failed["content"][0]["text"],
-        "reminder send failed: ulei-tg notify: exit 1: synthetic failure"
+        "reminder send failed: paseka-tg notify: exit 1: synthetic failure"
     );
     let not_one = server.call(
         &session,
@@ -462,9 +462,9 @@ fn each_tool_runs_its_argv_in_a_cleared_environment_and_answers_c2() {
         assert_eq!(env, ["HIVE_CONFIG", "HOME", "LANG", "PATH"], "{run}");
     }
     let log = server.stderr().join("\n");
-    assert!(log.contains("ulei-hive-mcp: hive_create - ok "), "{log}");
+    assert!(log.contains("paseka-hive-mcp: hive_create - ok "), "{log}");
     assert!(
-        log.contains("ulei-hive-mcp: hive_show h_00000000 error "),
+        log.contains("paseka-hive-mcp: hive_show h_00000000 error "),
         "{log}"
     );
     assert!(
@@ -592,6 +592,6 @@ fn a_refused_config_exits_2_naming_the_key() {
     assert!(
         String::from_utf8(out.stdout)
             .unwrap()
-            .starts_with("ulei-hive-mcp ")
+            .starts_with("paseka-hive-mcp ")
     );
 }

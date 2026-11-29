@@ -4,14 +4,14 @@
 ``python3 ci/garden_encoder.py model DIR HELPER`` writes a tiny fp32 BERT checkpoint into
 ``DIR/checkpoint`` (``config.json``, ``model.safetensors``, the character-level ``tokenizer.json``
 of ``ci/garden_onnx.py`` without its normaliser and the identity row order) and converts it with ``HELPER convert`` to
-``DIR/model/model.ulei-infer``, the model directory the helper reads, and checks it with ``HELPER
+``DIR/model/model.paseka-infer``, the model directory the helper reads, and checks it with ``HELPER
 verify`` (ADR-0087 E6c). The checkpoint's width is
 its vocabulary size: the token table is the identity, every other embedding zero, and its one
 layer has all weights and biases zero, so each layer adds nothing and its LayerNorm keeps the
 normalised one-hot of the token. Mean pooling then gives the text's character histogram (minus a
 constant), as the ONNX job's tiny model does.
 
-``python3 ci/garden_encoder.py serve ULEI_GARDEN HELPER MODEL_DIR WORKDIR`` runs the check of
+``python3 ci/garden_encoder.py serve PASEKA_GARDEN HELPER MODEL_DIR WORKDIR`` runs the check of
 ``ci/garden_onnx.py serve`` on that model directory: the daemon starts the helper as for ONNX
 Runtime (with an ``ort_library`` that does not exist, which the engine ignores), the helper picks
 the engine by the weight file, and `search` must find the fact by its letters alone.
@@ -94,11 +94,11 @@ def write_model(directory: Path, helper: str) -> str:
         [helper, "convert", "--checkpoint", str(checkpoint),
          "--token-order", str(checkpoint / "order.u32"), "--pooling", "mean",
          "--query-prefix", "", "--passage-prefix", "", "--max-tokens", str(MAX_TOKENS),
-         "--out", str(model / "model.ulei-infer")],
+         "--out", str(model / "model.paseka-infer")],
         capture_output=True, text=True, check=False)
     if out.returncode != 0:
         raise Failure(f"convert failed: {out.stderr.strip()}")
-    checked = subprocess.run([helper, "verify", str(model / "model.ulei-infer")],
+    checked = subprocess.run([helper, "verify", str(model / "model.paseka-infer")],
                              capture_output=True, text=True, check=False)
     if checked.returncode != 0 or not checked.stdout.startswith("OK "):
         raise Failure(f"verify failed: {checked.stderr.strip()}")
@@ -119,7 +119,7 @@ def main(argv: list[str]) -> int:
     except (Failure, OSError, KeyError, ValueError) as e:
         print(f"garden_encoder: {e}", file=sys.stderr)
         return 1
-    print("usage: garden_encoder.py model DIR HELPER | serve ULEI_GARDEN HELPER MODEL_DIR WORKDIR",
+    print("usage: garden_encoder.py model DIR HELPER | serve PASEKA_GARDEN HELPER MODEL_DIR WORKDIR",
           file=sys.stderr)
     return 2
 

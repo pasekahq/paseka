@@ -1,5 +1,5 @@
 [package]
-name = "ulei-channels"
+name = "paseka-channels"
 description = "Owner channels (Telegram first): ingress, coalescing, delivery."
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "ulei-tg"
+name = "paseka-tg"
 path = "src/main.rs"
 
 [dependencies]
-ulei-contracts.workspace = true
+paseka-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
@@ -25,7 +25,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = 2
 role = "Owner channels (Telegram first)."
 contracts = ["C1", "C6", "C9"]

@@ -11,12 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fake_gateway::{Scratch, copy_tree};
-use ulei_engine::compress::estimate_tokens_rough;
-use ulei_engine::config::Config;
-use ulei_engine::prompt::core::{Core, Kind};
-use ulei_engine::prompt::{self, Brain, CONTEXT_FILE_MAX_CHARS, Error, Host};
-use ulei_engine::skills::Skills;
-use ulei_engine::zone::{self, Zone};
+use paseka_engine::compress::estimate_tokens_rough;
+use paseka_engine::config::Config;
+use paseka_engine::prompt::core::{Core, Kind};
+use paseka_engine::prompt::{self, Brain, CONTEXT_FILE_MAX_CHARS, Error, Host};
+use paseka_engine::skills::Skills;
+use paseka_engine::zone::{self, Zone};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prompt");
 const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/skills");
@@ -332,7 +332,7 @@ fn core_of(
     text: &str,
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Core, String> {
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).unwrap();
     let config = Config::read(Some(&path), env).map_err(|e| e.to_string())?;
     Core::from_settings(&config, env)
@@ -415,7 +415,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
     )));
 
     let off =
-        |name: &str| (name == "ULEI_ENGINE_CORE_TERMINAL_AND_FILES_ENABLED").then(|| "0".into());
+        |name: &str| (name == "PASEKA_ENGINE_CORE_TERMINAL_AND_FILES_ENABLED").then(|| "0".into());
     let core = core_of(&dir, &text, &off).unwrap();
     let ids: Vec<&str> = core.items.iter().map(|i| i.id).collect();
     assert_eq!(
@@ -456,12 +456,14 @@ fn an_unknown_core_id_or_a_bad_override_file_is_an_error_naming_its_key() {
             &|_| None
         )
         .unwrap_err(),
-        format!("config <DIR>/ulei.toml line 3: engine.core.no_money names an unknown id; {known}")
+        format!(
+            "config <DIR>/paseka.toml line 3: engine.core.no_money names an unknown id; {known}"
+        )
     );
     assert_eq!(
         core_of(&dir, "[engine.core.no-unasked-messages]\n", &|_| None).unwrap_err(),
         format!(
-            "config <DIR>/ulei.toml line 1: engine.core.no-unasked-messages names an unknown id; {known}"
+            "config <DIR>/paseka.toml line 1: engine.core.no-unasked-messages names an unknown id; {known}"
         )
     );
     assert_eq!(
@@ -473,15 +475,15 @@ fn an_unknown_core_id_or_a_bad_override_file_is_an_error_naming_its_key() {
             &|_| None
         )
         .unwrap_err(),
-        "engine.core.search.file (ULEI_ENGINE_CORE_SEARCH_FILE) <DIR>/absent.md: No such file or directory (os error 2)"
+        "engine.core.search.file (PASEKA_ENGINE_CORE_SEARCH_FILE) <DIR>/absent.md: No such file or directory (os error 2)"
     );
     fs::write(dir.path("blank.md"), " \n\t\n").unwrap();
     let blank = |name: &str| {
-        (name == "ULEI_ENGINE_CORE_SEARCH_FILE").then(|| dir.path("blank.md").into_os_string())
+        (name == "PASEKA_ENGINE_CORE_SEARCH_FILE").then(|| dir.path("blank.md").into_os_string())
     };
     assert_eq!(
         core_of(&dir, "", &blank).unwrap_err(),
-        "engine.core.search.file (ULEI_ENGINE_CORE_SEARCH_FILE) names a blank file"
+        "engine.core.search.file (PASEKA_ENGINE_CORE_SEARCH_FILE) names a blank file"
     );
 }
 

@@ -13,7 +13,7 @@ workflow) makes the latency checks informational: a shared runner's timing is no
 machine's, which the BitLaunch run measures. ``disk_full`` mounts a loop device and
 ``memory_pressure`` uses ``systemd-run --scope``: run as root (the workflow uses sudo).
 
-BIN holds ulei-garden and ulei-garden-embed (static musl, native). --e5 is the converted e5-small
+BIN holds paseka-garden and paseka-garden-embed (static musl, native). --e5 is the converted e5-small
 file (ci/encoder_model.py), --other a second weight file of another digest and width (the CI tiny
 model of ci/garden_encoder.py, or bge-m3) for replace_model, --bge (optional) bge-m3 for
 memory_pressure. The corpus is built from --texts (the reference pack's synthetic texts) by
@@ -64,8 +64,8 @@ class Ctx:
         self.seed = a.seed
         self.passages_1s = a.passages_1s
         self.reference = not a.no_reference
-        self.daemon = a.bin.resolve() / "ulei-garden"
-        self.helper = a.bin.resolve() / "ulei-garden-embed"
+        self.daemon = a.bin.resolve() / "paseka-garden"
+        self.helper = a.bin.resolve() / "paseka-garden-embed"
         self.models = {E5: a.e5.resolve(), OTHER: a.other.resolve(), BGE: a.bge.resolve() if a.bge else None}
         self.big = BGE if a.bge else E5
         self.info = a.runner == "ci"
@@ -75,15 +75,15 @@ class Ctx:
     def model_dir(self, name: str, model: str = E5) -> Path:
         d = self.work / name / "model"
         d.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.models[model], d / "model.ulei-infer")
+        shutil.copyfile(self.models[model], d / "model.paseka-infer")
         return d
 
     def sound_dir(self, model: str) -> Path:
         """A copy for the reference helper that no scenario touches."""
         d = self.work / f"sound-{model}"
-        if not (d / "model.ulei-infer").exists():
+        if not (d / "model.paseka-infer").exists():
             d.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.models[model], d / "model.ulei-infer")
+            shutil.copyfile(self.models[model], d / "model.paseka-infer")
         return d
 
 
@@ -160,7 +160,7 @@ class Load(threading.Thread):
         return [x["ms"] for x in self.rows if x["op"] == op and not x["err"] and (cls is None or x["class"] == cls)]
 
 
-def wait_indexed(root: Path, timeout: float, d: C.Daemon, model_prefix: str | None = "ulei-infer") -> float | None:
+def wait_indexed(root: Path, timeout: float, d: C.Daemon, model_prefix: str | None = "paseka-infer") -> float | None:
     """Seconds until every fact has a vector of the engine's model (`model_prefix`; vectors of
     an older backend left in an upgraded store do not count), None on timeout."""
     t0 = time.time()
@@ -412,7 +412,7 @@ def index_query_1s(ctx: Ctx) -> C.Result:
         procs0 = (time.time(), os.times(), thread_ticks(d.proc.pid), thread_ticks(hp))
         progress, took = [], None
         while time.time() - t0 < 3600 and d.alive():
-            f, v = counts(d.root, "ulei-infer")
+            f, v = counts(d.root, "paseka-infer")
             progress.append([round(time.time() - t0, 1), v])
             if f and v >= f:
                 took = time.time() - t0
@@ -639,7 +639,7 @@ def corrupt_inplace(ctx: Ctx) -> C.Result:
     res = C.Result("corrupt_inplace")
     interval = 20
     md = ctx.model_dir("corrupt_inplace")
-    f = md / "model.ulei-infer"
+    f = md / "model.paseka-infer"
     d = new_daemon(ctx, "corrupt_inplace", md, {"verify_interval": interval})
     d.start()
     try:
@@ -692,7 +692,7 @@ def truncate_inplace(ctx: Ctx) -> C.Result:
     res = C.Result("truncate_inplace")
     interval = 20
     md = ctx.model_dir("truncate_inplace")
-    f = md / "model.ulei-infer"
+    f = md / "model.paseka-infer"
     d = new_daemon(ctx, "truncate_inplace", md, {"verify_interval": interval})
     d.start()
     try:
@@ -708,7 +708,7 @@ def truncate_inplace(ctx: Ctx) -> C.Result:
         res.check("dense down", down is not None, down, 4 * interval + 60)
         res.check("every query answered", not [x for x in load.rows if x["err"]],
                   len([x for x in load.rows if x["err"]]), 0)
-        tmp = md / "model.ulei-infer.new"
+        tmp = md / "model.paseka-infer.new"
         shutil.copyfile(ctx.models[E5], tmp)
         os.rename(tmp, f)
         up = d.wait_dense("ready", 4 * interval + 120)
@@ -734,9 +734,9 @@ def replace_model(ctx: Ctx) -> C.Result:
     try:
         fill(res, d, ctx.passages[:300])
         res.check("e5 index complete", wait_indexed(d.root, 1800, d) is not None, None, 1800)
-        tmp = md / "model.ulei-infer.new"
+        tmp = md / "model.paseka-infer.new"
         shutil.copyfile(ctx.models[OTHER], tmp)
-        os.rename(tmp, md / "model.ulei-infer")
+        os.rename(tmp, md / "model.paseka-infer")
         sampler.start()
         load = Load(d, ctx.queries, every=4.0, seed=ctx.seed + 5)
         load.start()
@@ -779,7 +779,7 @@ def unusable_while_running(ctx: Ctx) -> C.Result:
     res = C.Result("unusable_while_running")
     interval = 15
     md = ctx.model_dir("unusable")
-    f = md / "model.ulei-infer"
+    f = md / "model.paseka-infer"
     d = new_daemon(ctx, "unusable", md, {"verify_interval": interval})
     d.start()
     try:
@@ -821,7 +821,7 @@ def start_states(ctx: Ctx) -> C.Result:
     res = C.Result("start_states")
     # (a) truncated file: lexical-only start, then recovery when a sound file is renamed in.
     md = ctx.model_dir("start_truncated")
-    f = md / "model.ulei-infer"
+    f = md / "model.paseka-infer"
     os.truncate(f, f.stat().st_size // 2)
     d = new_daemon(ctx, "start_truncated", md, {"verify_interval": 15})
     d.start()
@@ -849,7 +849,7 @@ def start_states(ctx: Ctx) -> C.Result:
                                      reseal(p)), "convert the model again"),
     ):
         md = ctx.model_dir(f"start_{name}")
-        prep(md / "model.ulei-infer")
+        prep(md / "model.paseka-infer")
         d = new_daemon(ctx, f"start_{name}", md)
         d.start(expect_ready=False)
         rc = d.wait_exit(60)
@@ -1041,10 +1041,10 @@ def fixture(a) -> int:
     a.out = a.out.resolve()
     root = a.out / "store-root"
     C.rm_tree(root)
-    cfg = C.write_config(root, {"enabled": True, "helper": str(a.old_bin / "ulei-garden-embed"),
+    cfg = C.write_config(root, {"enabled": True, "helper": str(a.old_bin / "paseka-garden-embed"),
                                 "model_dir": str(a.onnx_model), "ort_library": str(a.ort),
                                 "threads": 2, "load_timeout": 300})
-    d = C.Daemon(a.old_bin / "ulei-garden", root, cfg)
+    d = C.Daemon(a.old_bin / "paseka-garden", root, cfg)
     d.start(ready_timeout=300)
     texts = [json.loads(l) for l in open(a.texts, encoding="utf-8")]
     passages, _ = C.build(texts, 6000, 20261126)

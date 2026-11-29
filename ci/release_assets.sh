@@ -4,7 +4,7 @@
 # there; a failure is one error annotation naming the step, exit 1 and no ASSETS_DIR.
 set -euo pipefail
 
-ARCHIVE=ulei-x86_64-unknown-linux-musl.tar.gz
+ARCHIVE=paseka-x86_64-unknown-linux-musl.tar.gz
 SUM=$ARCHIVE.sha256
 
 [ "$#" -eq 2 ] || { echo "usage: ci/release_assets.sh RELEASE_DIR ASSETS_DIR" >&2; exit 2; }

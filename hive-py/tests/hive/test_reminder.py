@@ -1,12 +1,12 @@
 """Reminders (ADR-0100): at not_before a reminder publishes one `reminder_due` carrying its text verbatim and starts no
 head; the secretary claims it, then sends or withdraws it; unclaimed or silent, the hive sends the original text through
-`ulei-tg notify` and tells the secretary. Delivered only with a Telegram receipt."""
+`paseka-tg notify` and tells the secretary. Delivered only with a Telegram receipt."""
 import json
 from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
-from test_delivery_adapter import c1, ulei_keys  # noqa: F401
+from test_delivery_adapter import c1, paseka_keys  # noqa: F401
 from test_hive import env, fake_time, mk, mk_series, record_spawns  # noqa: F401
 from hive import api, delivery, dispatcher, store
 
@@ -18,7 +18,7 @@ EXAMPLE = Path(__file__).resolve().parents[2] / 'config.example.toml'
 @pytest.fixture
 def hive(env, monkeypatch, tmp_path):
     """(cfg, conn, d, now, adapter): the test hive with `now` its clock and time.time, at START, and its events handed to
-    `adapter`; the CLI reads the same store and the same fake ulei-tg."""
+    `adapter`; the CLI reads the same store and the same fake paseka-tg."""
     cfg, conn, _ = env
     adapter = FakeAdapter()
     monkeypatch.setitem(delivery.ADAPTERS, 'fake', lambda c: adapter)
@@ -141,8 +141,8 @@ def test_withdrawn_or_cancelled_reminder_is_never_sent(hive, tmp_path, capsys):
 
 
 @pytest.mark.parametrize('answer,error', [
-    (1, 'ulei-tg notify: exit 1: ulei-tg notify: sent 0 of 1 messages, then telegram network: synthetic failure 1'),
-    ('no-receipt', 'ulei-tg notify: exit 0 without a receipt'),
+    (1, 'paseka-tg notify: exit 1: paseka-tg notify: sent 0 of 1 messages, then telegram network: synthetic failure 1'),
+    ('no-receipt', 'paseka-tg notify: exit 0 without a receipt'),
 ])
 def test_failed_send_is_not_delivered_and_is_retried_on_a_later_tick(hive, tmp_path, answer, error):
     _, conn, d, now, adapter = hive
@@ -176,7 +176,7 @@ def test_reminder_failing_max_attempts_blocks_the_card_and_tells_the_secretary(h
     at(d, now, START + 240)
     card = api.get(conn, cid)
     assert (card['state'], card['wait_reason'], card['reminder_state']['state']) == ('blocked', None, 'failed')
-    assert card['block_reason'].startswith('reminder not delivered after 2 attempts: ulei-tg notify: exit 3')
+    assert card['block_reason'].startswith('reminder not delivered after 2 attempts: paseka-tg notify: exit 3')
     assert [e.id for e in adapter.events if e.kind == 'task_blocked'] == [f'hive:{cid}:blocked']
     at(d, now, START + 7200)
     assert len(tg_calls(tmp_path)) == 2
@@ -224,7 +224,7 @@ def test_failed_secretary_send_exits_1_and_the_fallback_sends_later(hive, tmp_pa
     assert cli(capsys, 'reminder', 'claim', cid)[0] == 0
     code, out, err = cli(capsys, 'reminder', 'send', cid)
     assert (code, out) == (1, '')
-    assert err == ('hive: reminder send failed: ulei-tg notify: exit 1: ulei-tg notify: sent 0 of 1 messages, '
+    assert err == ('hive: reminder send failed: paseka-tg notify: exit 1: paseka-tg notify: sent 0 of 1 messages, '
                    'then telegram network: synthetic failure 1\n')
     state = api.get(conn, cid)['reminder_state']
     assert (state['state'], state['attempts'], state['receipt']) == ('claimed', 1, None)
@@ -314,7 +314,7 @@ def test_due_and_claimed_reminders_wait_on_the_board(hive, capsys):
 
 def test_reminder_events_are_valid_c1_packets_for_the_owner_inbox(hive, tmp_path, c1):
     cfg, conn, _, now, _ = hive
-    d = dispatcher.Dispatcher(dict(cfg, delivery='ulei', **ulei_keys(tmp_path, c1.path)), conn,
+    d = dispatcher.Dispatcher(dict(cfg, delivery='paseka', **paseka_keys(tmp_path, c1.path)), conn,
                               limits_fetcher=lambda c: {})
     d.clock = lambda: now[0]
     cid = remind(conn)
@@ -325,8 +325,8 @@ def test_reminder_events_are_valid_c1_packets_for_the_owner_inbox(hive, tmp_path
 
 
 @pytest.mark.parametrize('old,new,error', [
-    ('tg_binary = "/srv/hive/bin/ulei-tg"\n', '', 'config: missing key reminders.tg_binary$'),
-    ('tg_config = "/srv/hive/ulei.toml"\n', 'tg_config = ""\n', "config: reminders.tg_config must be a path, got ''$"),
+    ('tg_binary = "/srv/hive/bin/paseka-tg"\n', '', 'config: missing key reminders.tg_binary$'),
+    ('tg_config = "/srv/hive/paseka.toml"\n', 'tg_config = ""\n', "config: reminders.tg_config must be a path, got ''$"),
     ('unclaimed_s = 180\n', 'unclaimed_s = 0\n', 'config: reminders.unclaimed_s must be a positive number, got 0$'),
     ('max_attempts = 20\n', 'max_attempts = 1.5\n', 'config: reminders.max_attempts must be a positive integer, got 1.5$'),
 ])

@@ -1,7 +1,7 @@
 //! The tokenizer of a real weight file against the reference's ids (ADR-0087 E2), and random
-//! text through it. Ignored: needs `ULEI_INFER_TOKENIZER_FILE` (a weight file with its tokenizer
+//! text through it. Ignored: needs `PASEKA_INFER_TOKENIZER_FILE` (a weight file with its tokenizer
 //! section, or a weight file of the tokenizer alone) and, for the parity test,
-//! `ULEI_INFER_TOKENIZER_CASES`: JSON lines `{"text": ..., "ids": [...]}` of the reference (the
+//! `PASEKA_INFER_TOKENIZER_CASES`: JSON lines `{"text": ..., "ids": [...]}` of the reference (the
 //! `transformers` tokenizer of the checkpoint with truncation at the file's `max_tokens`).
 //! Run at opt-level 3.
 
@@ -10,23 +10,23 @@
 use std::io::BufRead;
 use std::path::PathBuf;
 
+use paseka_infer::text::Tokenizer;
+use paseka_infer::weights::file::WeightFile;
 use serde_json::Value;
-use ulei_infer::text::Tokenizer;
-use ulei_infer::weights::file::WeightFile;
 
 fn weight_file() -> Option<WeightFile> {
-    let path = std::env::var_os("ULEI_INFER_TOKENIZER_FILE").map(PathBuf::from)?;
+    let path = std::env::var_os("PASEKA_INFER_TOKENIZER_FILE").map(PathBuf::from)?;
     Some(WeightFile::open(&path).unwrap())
 }
 
 #[test]
-#[ignore = "needs ULEI_INFER_TOKENIZER_FILE and ULEI_INFER_TOKENIZER_CASES"]
+#[ignore = "needs PASEKA_INFER_TOKENIZER_FILE and PASEKA_INFER_TOKENIZER_CASES"]
 fn ids_equal_the_reference() {
     let (Some(file), Some(cases)) = (
         weight_file(),
-        std::env::var_os("ULEI_INFER_TOKENIZER_CASES").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_TOKENIZER_CASES").map(PathBuf::from),
     ) else {
-        panic!("set ULEI_INFER_TOKENIZER_FILE and ULEI_INFER_TOKENIZER_CASES");
+        panic!("set PASEKA_INFER_TOKENIZER_FILE and PASEKA_INFER_TOKENIZER_CASES");
     };
     let t = Tokenizer::from_file(&file).unwrap();
     let reader = std::io::BufReader::new(std::fs::File::open(&cases).unwrap());
@@ -59,11 +59,11 @@ fn ids_equal_the_reference() {
 }
 
 #[test]
-#[ignore = "needs ULEI_INFER_TOKENIZER_FILE"]
+#[ignore = "needs PASEKA_INFER_TOKENIZER_FILE"]
 fn random_text_stays_in_bounds() {
-    let file = weight_file().expect("set ULEI_INFER_TOKENIZER_FILE");
+    let file = weight_file().expect("set PASEKA_INFER_TOKENIZER_FILE");
     let t = Tokenizer::from_file(&file).unwrap();
-    let rounds: usize = std::env::var("ULEI_INFER_FUZZ_ROUNDS")
+    let rounds: usize = std::env::var("PASEKA_INFER_FUZZ_ROUNDS")
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(100_000);

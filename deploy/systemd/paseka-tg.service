@@ -1,0 +1,42 @@
+# paseka Telegram channel (user unit, ADR-0042): polls the Bot API and relays the owner's chats to
+# the engine. Writes only telegram.attachments_dir.
+[Unit]
+Description=paseka Telegram channel
+Wants=paseka-engine.service
+After=paseka-engine.service
+StartLimitIntervalSec=0
+
+[Service]
+# On the owner turn's path, outside any IO-capped slice (ADR-0042 section 11).
+Slice=paseka.slice
+Type=exec
+Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
+ExecStart=%h/.local/bin/paseka-tg
+Restart=on-failure
+RestartSec=5s
+RestartSteps=5
+RestartMaxDelaySec=60s
+RestartPreventExitStatus=2
+StateDirectory=paseka/telegram
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/telegram
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+MemoryMax=32M
+TasksMax=16
+
+[Install]
+WantedBy=default.target

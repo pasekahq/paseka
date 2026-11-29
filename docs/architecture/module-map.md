@@ -2,63 +2,63 @@
 
 # Module map
 
-Modules talk to each other only through `ulei-contracts` (types generated from `contracts/`) and the wire. Library crates (class `lib`) hold pure computation, depend on no workspace crate and are linked only by the modules listed as their users. A binary package (class `bin`) holds binaries of the one module it names and links that module. Class-1 products live in their own repositories and are pinned in `ecosystem.lock`. Rules: [ADR-0001](adr/0001-cargo-workspace-and-module-classes.md), [ADR-0072](adr/0072-library-crate-class.md), [ADR-0104](adr/0104-garden-embed-binary-package.md).
+Modules talk to each other only through `paseka-contracts` (types generated from `contracts/`) and the wire. Library crates (class `lib`) hold pure computation, depend on no workspace crate and are linked only by the modules listed as their users. A binary package (class `bin`) holds binaries of the one module it names and links that module. Class-1 products live in their own repositories and are pinned in `ecosystem.lock`. Rules: [ADR-0001](adr/0001-cargo-workspace-and-module-classes.md), [ADR-0072](adr/0072-library-crate-class.md), [ADR-0104](adr/0104-garden-embed-binary-package.md).
 
 ## Crates
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
-| `ulei-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `ulei-contracts` | rustix, serde, serde_json, signal-hook, ureq |
-| `ulei-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as ulei_pull pages. | C11 | `ulei-contracts` | listenfd, serde_json |
-| `ulei-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `ulei-contracts` | listenfd, rustix, serde_json |
-| `ulei-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
-| `ulei-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `ulei` CLI, source connectors' runner (C11). | C1, C2, C4G, C6, C9, C10, C11 | `ulei-contracts` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
-| `ulei-engine` | `crates/engine` | 2 | Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009). | C1, C4G, C6, C7, C8, C9, C10 | `ulei-contracts` | regex-lite, ring, rusqlite, rustix, serde_json, sha2, signal-hook, ureq |
-| `ulei-garden` | `crates/garden` | 2 | Garden: typed facts with two time axes, provenance, hybrid retrieval (C7). | C1, C7, C9 | `ulei-contracts`, `ulei-infer` | hmac, ort, rusqlite, rustix, serde_json, sha2, spm_precompiled |
-| `ulei-garden-embed` | `crates/garden-embed` | bin (module: `ulei-garden`) | The garden's embedder helper: the model behind `embed::pipe`, `convert` and `verify` (ADR-0087, ADR-0104). | — | `ulei-contracts`, `ulei-garden`, `ulei-infer` | serde_json, sha2 |
-| `ulei-glue` | `crates/glue` | 2 | Glue to class-1 products: qb (C4), gate (C5). | C1, C4, C5, C7 | `ulei-contracts` | — |
-| `ulei-hive` | `crates/hive` | 2 | Hive: cards, heads, acceptance, delivery (C3). | C1, C3 | `ulei-contracts` | — |
-| `ulei-hive-mcp` | `crates/hive-mcp` | 2 | Hive tools: the five C2 hive tools over MCP on loopback for the engine, each run as the hive's CLI (ADR-0071). | C2, C9 | `ulei-contracts` | serde_json |
-| `ulei-infer` | `crates/infer` | lib (users: `ulei-garden`, `ulei-garden-embed`) | Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087). | — | — | rustix, serde_json |
-| `ulei-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `ulei-memory serve`. | C6, C10 | `ulei-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
-| `ulei-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `ulei-contracts` | rustix, serde_json |
-| `ulei-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `ulei-contracts` | rustix, serde_json |
+| `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts` | rustix, serde, serde_json, signal-hook, ureq |
+| `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
+| `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
+| `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
+| `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11). | C1, C2, C4G, C6, C9, C10, C11 | `paseka-contracts` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
+| `paseka-engine` | `crates/engine` | 2 | Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009). | C1, C4G, C6, C7, C8, C9, C10 | `paseka-contracts` | regex-lite, ring, rusqlite, rustix, serde_json, sha2, signal-hook, ureq |
+| `paseka-garden` | `crates/garden` | 2 | Garden: typed facts with two time axes, provenance, hybrid retrieval (C7). | C1, C7, C9 | `paseka-contracts`, `paseka-infer` | hmac, ort, rusqlite, rustix, serde_json, sha2, spm_precompiled |
+| `paseka-garden-embed` | `crates/garden-embed` | bin (module: `paseka-garden`) | The garden's embedder helper: the model behind `embed::pipe`, `convert` and `verify` (ADR-0087, ADR-0104). | — | `paseka-contracts`, `paseka-garden`, `paseka-infer` | serde_json, sha2 |
+| `paseka-glue` | `crates/glue` | 2 | Glue to class-1 products: qb (C4), gate (C5). | C1, C4, C5, C7 | `paseka-contracts` | — |
+| `paseka-hive` | `crates/hive` | 2 | Hive: cards, heads, acceptance, delivery (C3). | C1, C3 | `paseka-contracts` | — |
+| `paseka-hive-mcp` | `crates/hive-mcp` | 2 | Hive tools: the five C2 hive tools over MCP on loopback for the engine, each run as the hive's CLI (ADR-0071). | C2, C9 | `paseka-contracts` | serde_json |
+| `paseka-infer` | `crates/infer` | lib (users: `paseka-garden`, `paseka-garden-embed`) | Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087). | — | — | rustix, serde_json |
+| `paseka-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`. | C6, C10 | `paseka-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
+| `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts` | rustix, serde_json |
+| `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
 
 ## Dependency graph
 
 ```mermaid
 graph LR
-  ulei_channels["ulei-channels"]
-  ulei_connector_mcp_example["ulei-connector-mcp-example"]
-  ulei_connector_test["ulei-connector-test"]
-  ulei_contracts["ulei-contracts"]
-  ulei_core["ulei-core"]
-  ulei_engine["ulei-engine"]
-  ulei_garden["ulei-garden"]
-  ulei_garden_embed["ulei-garden-embed"]
-  ulei_glue["ulei-glue"]
-  ulei_hive["ulei-hive"]
-  ulei_hive_mcp["ulei-hive-mcp"]
-  ulei_infer["ulei-infer"]
-  ulei_memory["ulei-memory"]
-  ulei_priv["ulei-priv"]
-  ulei_runtime_adapters["ulei-runtime-adapters"]
-  ulei_channels --> ulei_contracts
-  ulei_connector_mcp_example --> ulei_contracts
-  ulei_connector_test --> ulei_contracts
-  ulei_core --> ulei_contracts
-  ulei_engine --> ulei_contracts
-  ulei_garden --> ulei_contracts
-  ulei_garden --> ulei_infer
-  ulei_garden_embed --> ulei_contracts
-  ulei_garden_embed --> ulei_garden
-  ulei_garden_embed --> ulei_infer
-  ulei_glue --> ulei_contracts
-  ulei_hive --> ulei_contracts
-  ulei_hive_mcp --> ulei_contracts
-  ulei_memory --> ulei_contracts
-  ulei_priv --> ulei_contracts
-  ulei_runtime_adapters --> ulei_contracts
+  paseka_channels["paseka-channels"]
+  paseka_connector_mcp_example["paseka-connector-mcp-example"]
+  paseka_connector_test["paseka-connector-test"]
+  paseka_contracts["paseka-contracts"]
+  paseka_core["paseka-core"]
+  paseka_engine["paseka-engine"]
+  paseka_garden["paseka-garden"]
+  paseka_garden_embed["paseka-garden-embed"]
+  paseka_glue["paseka-glue"]
+  paseka_hive["paseka-hive"]
+  paseka_hive_mcp["paseka-hive-mcp"]
+  paseka_infer["paseka-infer"]
+  paseka_memory["paseka-memory"]
+  paseka_priv["paseka-priv"]
+  paseka_runtime_adapters["paseka-runtime-adapters"]
+  paseka_channels --> paseka_contracts
+  paseka_connector_mcp_example --> paseka_contracts
+  paseka_connector_test --> paseka_contracts
+  paseka_core --> paseka_contracts
+  paseka_engine --> paseka_contracts
+  paseka_garden --> paseka_contracts
+  paseka_garden --> paseka_infer
+  paseka_garden_embed --> paseka_contracts
+  paseka_garden_embed --> paseka_garden
+  paseka_garden_embed --> paseka_infer
+  paseka_glue --> paseka_contracts
+  paseka_hive --> paseka_contracts
+  paseka_hive_mcp --> paseka_contracts
+  paseka_memory --> paseka_contracts
+  paseka_priv --> paseka_contracts
+  paseka_runtime_adapters --> paseka_contracts
 ```
 
 ## Python trees
@@ -73,18 +73,18 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Id | Version | Status | Kind | File | Title | Used by |
 |---|---|---|---|---|---|---|
-| C1 | 1.7.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `ulei-channels`, `ulei-core`, `ulei-engine`, `ulei-garden`, `ulei-glue`, `ulei-hive`, `ulei-runtime-adapters`, `hive-py` |
-| C2 | 0.7.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `ulei-core`, `ulei-hive-mcp`, `ulei-runtime-adapters` |
-| C3 | 0.1.0 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `ulei-hive` |
-| C4 | 0.3.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `ulei-glue` |
-| C5 | 0.1.0 | draft | openapi | `contracts/c5-gate.openapi.json` | A2A gate owner side | `ulei-glue` |
-| C6 | 0.15.0 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `ulei-channels`, `ulei-core`, `ulei-engine`, `ulei-memory`, `ulei-runtime-adapters` |
-| C7 | 0.14.0 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `ulei-engine`, `ulei-garden`, `ulei-glue` |
-| C8 | 0.11.0 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `ulei-engine` |
-| C9 | 0.18.0 | draft | json-schema | `contracts/c9-ulei-toml.schema.json` | ulei.toml | `ulei-channels`, `ulei-core`, `ulei-engine`, `ulei-garden`, `ulei-hive-mcp` |
-| C10 | 0.6.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `ulei-core`, `ulei-engine`, `ulei-memory` |
-| C11 | 0.2.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `ulei-connector-mcp-example`, `ulei-connector-test`, `ulei-core` |
-| C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `ulei-core`, `ulei-engine`, `hive-py` |
+| C1 | 1.7.1 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
+| C2 | 0.7.1 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
+| C3 | 0.1.1 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
+| C4 | 0.3.1 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-glue` |
+| C5 | 0.1.1 | draft | openapi | `contracts/c5-gate.openapi.json` | A2A gate owner side | `paseka-glue` |
+| C6 | 0.15.1 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
+| C7 | 0.14.1 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
+| C8 | 0.11.1 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
+| C9 | 0.19.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-hive-mcp` |
+| C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
+| C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
+| C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-core`, `paseka-engine`, `hive-py` |
 
 ## Class-1 products (ecosystem.lock)
 

@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use ulei_contracts::generated::c10::{
+use paseka_contracts::generated::c10::{
     Error as WireError, ErrorCode, PutRequest, PutResponse, PutStatus, SyncResponse,
 };
 

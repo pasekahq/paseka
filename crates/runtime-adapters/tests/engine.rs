@@ -1,4 +1,4 @@
-//! The C6 client against the engine's C6 server: the `ulei-engine` binary of the same workspace
+//! The C6 client against the engine's C6 server: the `paseka-engine` binary of the same workspace
 //! build serves on a socket, its turns on a fake C4G gateway, and every call goes through
 //! [`Client`]. The binary is reached only over C6; `cargo test --workspace` builds it before
 //! any test runs.
@@ -16,16 +16,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Scratch, response};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, RouteInfo,
     RoutesAnswer, StopReason, StreamEvent, Usage,
 };
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     ErrorCode, InjectRequest, InterruptRequest, InterruptResponse, SetRouteRequest, StatusRequest,
     SubmitTurnRequest, TurnOutcome, TurnReport, TurnState,
 };
-use ulei_runtime_adapters::client::{Client, Error};
+use paseka_runtime_adapters::client::{Client, Error};
+use serde_json::{Value, json};
 
 const OWNER: &str = "owner";
 /// A prompt that contains this holds its turn at the gateway until released or cancelled.
@@ -309,21 +309,21 @@ fn read_request(stream: &mut UnixStream) -> Option<(String, Vec<u8>)> {
     Some((target, buf.split_off(end)))
 }
 
-/// The `ulei-engine` binary of this build: in the target directory that holds this test.
+/// The `paseka-engine` binary of this build: in the target directory that holds this test.
 fn engine_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
     exe.ancestors()
-        .map(|dir| dir.join("ulei-engine"))
+        .map(|dir| dir.join("paseka-engine"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-engine above {}; build the workspace (cargo test --workspace)",
+                "no paseka-engine above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
 }
 
-/// A running `ulei-engine serve` on a fake gateway with a client of its socket; the engine is
+/// A running `paseka-engine serve` on a fake gateway with a client of its socket; the engine is
 /// killed on drop.
 struct Engine {
     child: Child,
@@ -352,7 +352,7 @@ impl Engine {
             brain.join("skills").display(),
             dir.path("c6.sock").display(),
         );
-        let config_path = dir.path("ulei.toml");
+        let config_path = dir.path("paseka.toml");
         fs::write(&config_path, config).expect("config");
         let mut child = Command::new(engine_binary())
             .args(["serve", "--config"])
@@ -370,7 +370,7 @@ impl Engine {
             .read_line(&mut line)
             .expect("ready line");
         let socket = PathBuf::from(
-            line.strip_prefix("ulei-engine ready ")
+            line.strip_prefix("paseka-engine ready ")
                 .unwrap_or_else(|| panic!("no ready line: {line:?}"))
                 .trim_end(),
         );

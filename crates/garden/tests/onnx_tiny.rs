@@ -1,7 +1,7 @@
 //! The ONNX embedder and its helper on ONNX Runtime with the tiny model of `ci/garden_onnx.py`,
 //! whose CLS vector is the token histogram plus the CLS token. Ignored by default; the CI job
-//! `garden-onnx` runs them with `ULEI_GARDEN_TINY_MODEL_DIR` (the model directory) and
-//! `ULEI_GARDEN_ORT_LIB` (`libonnxruntime.so`): `cargo test -p ulei-garden --features onnx
+//! `garden-onnx` runs them with `PASEKA_GARDEN_TINY_MODEL_DIR` (the model directory) and
+//! `PASEKA_GARDEN_ORT_LIB` (`libonnxruntime.so`): `cargo test -p paseka-garden --features onnx
 //! --test onnx_tiny -- --ignored`.
 
 #![cfg(feature = "onnx")]
@@ -17,11 +17,11 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use helper_bin::embed;
+use paseka_garden::embed::onnx::{MAX_TOKENS, OnnxEmbedder};
+use paseka_garden::embed::pipe::{CALL_DEADLINE, Helper, Identity};
+use paseka_garden::embed::tokenizer::Tokenizer;
+use paseka_garden::embed::{Embedder, ONNX_FILE, TOKENIZER_FILE, dot, l2_normalize};
 use sha2::{Digest, Sha256};
-use ulei_garden::embed::onnx::{MAX_TOKENS, OnnxEmbedder};
-use ulei_garden::embed::pipe::{CALL_DEADLINE, Helper, Identity};
-use ulei_garden::embed::tokenizer::Tokenizer;
-use ulei_garden::embed::{Embedder, ONNX_FILE, TOKENIZER_FILE, dot, l2_normalize};
 
 struct Tiny {
     dir: PathBuf,
@@ -39,8 +39,8 @@ fn env_path(key: &str) -> PathBuf {
 fn tiny() -> &'static Tiny {
     static TINY: OnceLock<Tiny> = OnceLock::new();
     TINY.get_or_init(|| {
-        let dir = env_path("ULEI_GARDEN_TINY_MODEL_DIR");
-        let lib = env_path("ULEI_GARDEN_ORT_LIB");
+        let dir = env_path("PASEKA_GARDEN_TINY_MODEL_DIR");
+        let lib = env_path("PASEKA_GARDEN_ORT_LIB");
         let embedder = OnnxEmbedder::load(&dir, &lib, 1).unwrap();
         let json = fs::read_to_string(dir.join(TOKENIZER_FILE)).unwrap();
         let tokenizer = Tokenizer::from_json(&json).unwrap();
@@ -87,7 +87,7 @@ fn sha256_hex(path: &Path) -> String {
 }
 
 #[test]
-#[ignore = "needs ULEI_GARDEN_TINY_MODEL_DIR and ULEI_GARDEN_ORT_LIB"]
+#[ignore = "needs PASEKA_GARDEN_TINY_MODEL_DIR and PASEKA_GARDEN_ORT_LIB"]
 fn a_query_vector_is_the_unit_length_cls_row_of_the_last_hidden_state() {
     let t = tiny();
     assert_eq!(t.embedder.dim(), t.vocab);
@@ -111,7 +111,7 @@ fn a_query_vector_is_the_unit_length_cls_row_of_the_last_hidden_state() {
 }
 
 #[test]
-#[ignore = "needs ULEI_GARDEN_TINY_MODEL_DIR and ULEI_GARDEN_ORT_LIB"]
+#[ignore = "needs PASEKA_GARDEN_TINY_MODEL_DIR and PASEKA_GARDEN_ORT_LIB"]
 fn a_long_input_is_cut_to_the_token_limit_with_its_frame() {
     let t = tiny();
     let text = format!("{}zq", "ab ".repeat(400));
@@ -132,7 +132,7 @@ fn a_long_input_is_cut_to_the_token_limit_with_its_frame() {
 }
 
 #[test]
-#[ignore = "needs ULEI_GARDEN_TINY_MODEL_DIR and ULEI_GARDEN_ORT_LIB"]
+#[ignore = "needs PASEKA_GARDEN_TINY_MODEL_DIR and PASEKA_GARDEN_ORT_LIB"]
 fn a_passage_batched_with_longer_ones_gets_its_own_vector_in_input_order() {
     let t = tiny();
     let passages: Vec<String> = (0..11)
@@ -147,7 +147,7 @@ fn a_passage_batched_with_longer_ones_gets_its_own_vector_in_input_order() {
 }
 
 #[test]
-#[ignore = "needs ULEI_GARDEN_TINY_MODEL_DIR and ULEI_GARDEN_ORT_LIB"]
+#[ignore = "needs PASEKA_GARDEN_TINY_MODEL_DIR and PASEKA_GARDEN_ORT_LIB"]
 fn the_helper_names_the_model_and_both_digests_and_answers_with_the_same_vectors() {
     let t = tiny();
     let mut command = Command::new(embed());

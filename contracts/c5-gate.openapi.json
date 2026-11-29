@@ -2,10 +2,10 @@
   "openapi": "3.1.0",
   "info": {
     "title": "A2A gate: owner-side events and decisions",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "C5 (draft): the gate's owner-facing API as the ecosystem consumes it, plus the application objects of the guest wire profile. Derived from vladmesh/agent-peer-protocol docs/WIRE-V04.md at commit 52e261da02422b719826f78308b08d2d8530e2fd and the product shape. The gate publishes no OpenAPI yet; after step G this file becomes a vendored copy pinned in ecosystem.lock. Owner approval binds to the exact bytes: consent carries the preview id and the SHA-256 the owner saw."
   },
-  "x-ulei-vendored": {
+  "x-paseka-vendored": {
     "product": "guest-gate",
     "repo": "https://github.com/vladmesh/agent-peer-protocol",
     "commit": "52e261da02422b719826f78308b08d2d8530e2fd",

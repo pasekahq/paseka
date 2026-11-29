@@ -1,22 +1,22 @@
-# Runbook: end-to-end live smoke of `ulei-tg`, `ulei-engine` and `qb gateway`
+# Runbook: end-to-end live smoke of `paseka-tg`, `paseka-engine` and `qb gateway`
 
 A manual procedure, never run in CI: CI and tests reach only fakes (`crates/engine/AGENTS.md`,
 ADR-0042 section 9). The owner runs it on the deployment host. One scenario, in order: qb from
-the release that `ecosystem.lock` pins (never downgraded), the ulei release installed with
-`deploy/install.sh`, one `ulei.toml`, the three user units, then turns through Telegram on a
+the release that `ecosystem.lock` pins (never downgraded), the paseka release installed with
+`deploy/install.sh`, one `paseka.toml`, the three user units, then turns through Telegram on a
 route with a subscription login and an API-key login, and inbox events. Every step names its command, what Telegram,
-`ulei status`, the engine journal and qb show, how to tell pass from fail, and how to roll the
+`paseka status`, the engine journal and qb show, how to tell pass from fail, and how to roll the
 step back. A step that fails stops the run: record the command, its output and exit code, the
-`ulei status` lines, the journal rows of the turn and `journalctl --user -u <unit> -n 50` of each
-ulei unit, then roll back from that step upwards.
+`paseka status` lines, the journal rows of the turn and `journalctl --user -u <unit> -n 50` of each
+paseka unit, then roll back from that step upwards.
 
 Placeholders. Fill them on the host only; never write a value into this repository.
 
 | Placeholder | Meaning |
 |---|---|
-| `<ULEI_USER>`, `<ULEI_UID>` | The account that runs the ulei units, and its uid. |
+| `<PASEKA_USER>`, `<PASEKA_UID>` | The account that runs the paseka units, and its uid. |
 | `<QB_USER>`, `<QB_UID>` | The account that owns the qb credentials and runs `qb gateway`, and its uid. |
-| `<QB_GROUP>` | A group of `<QB_USER>` that `<ULEI_USER>` joins to reach the gateway socket. |
+| `<QB_GROUP>` | A group of `<QB_USER>` that `<PASEKA_USER>` joins to reach the gateway socket. |
 | `<QB_SOCKET_DIR>` | A directory for the gateway socket, owned by `<QB_USER>` and `<QB_GROUP>`, mode 2750, outside `<QB_USER>`'s runtime directory (which is 0700) and outside `/tmp` and `/var/tmp`, which PrivateTmp hides from the engine unit. Its setgid bit gives the socket the group `<QB_GROUP>`, which need not be `<QB_USER>`'s primary group. |
 | `<QB_GATEWAY_SOCKET>` | `<QB_SOCKET_DIR>/gateway.sock`. |
 | `<QBD_SOCKET>`, `<QBD_CONFIG>` | Socket and config file of the system `qbd` (qb's defaults: `docs/config.md` and `README.md` at the pin). |
@@ -33,25 +33,25 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<ROUTE_MAIN>` | Route alias: the ladder of `<QB_ROLE>`, subscription first, key last. |
 | `<ROUTE_KEY>` | Route alias: a pin of `<VENDOR_KEY>` and `<MODEL_KEY>`. |
 | `<KEY_ENV_FILE>`, `<KEY_VAR>` | An env-file holding the API key, and the name of its line. |
-| `<COMMIT>` | The ulei commit under test. |
-| `<ULEI_CHECKOUT>` | A checkout of `<COMMIT>`. |
+| `<COMMIT>` | The paseka commit under test. |
+| `<PASEKA_CHECKOUT>` | A checkout of `<COMMIT>`. |
 | `<RELEASE_DIR>` | An empty directory for the release files of `<COMMIT>`. |
-| `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`) and `$XDG_RUNTIME_DIR` of `<ULEI_USER>`, written out as absolute paths. |
-| `<BOT_TOKEN_FILE>` | File holding the token of a Telegram bot that no other process polls, mode 0600, owned by `<ULEI_USER>`. |
+| `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`) and `$XDG_RUNTIME_DIR` of `<PASEKA_USER>`, written out as absolute paths. |
+| `<BOT_TOKEN_FILE>` | File holding the token of a Telegram bot that no other process polls, mode 0600, owned by `<PASEKA_USER>`. |
 | `<OWNER_CHAT_ID>` | The owner's Telegram user id, which is also the id of the owner's direct chat with the bot. |
 | `<HERMES_HOME>/profiles/<PROFILE>` | The reference agent's profile whose `SOUL.md` the smoke copies, read only. |
-| `<SMOKE_DIR>` | A fresh directory of `<ULEI_USER>` for the `ulei-engine run` checks. |
-| `<BACKUP_DIR>` | A fresh directory of `<ULEI_USER>` for a copy of an earlier ulei deployment (step 6). |
+| `<SMOKE_DIR>` | A fresh directory of `<PASEKA_USER>` for the `paseka-engine run` checks. |
+| `<BACKUP_DIR>` | A fresh directory of `<PASEKA_USER>` for a copy of an earlier paseka deployment (step 6). |
 | `<EVENT_ID_IDLE>`, `<EVENT_ID_BUSY>` | Two event ids not used before on this inbox, matching `^[a-zA-Z0-9:_-]{1,96}$`. |
 | `<MCP_URL>`, `<MCP_TOOL>` | A loopback `http://` URL of a Streamable HTTP MCP server run for the smoke, and a tool of it that has no side effects. |
 
-Shell helpers, as `<ULEI_USER>`, used from step 7 on: (the journal runs WAL, ADR-0108, so a `sqlite3 -readonly` read
+Shell helpers, as `<PASEKA_USER>`, used from step 7 on: (the journal runs WAL, ADR-0108, so a `sqlite3 -readonly` read
 never blocks the engine's writes):
 
 ```sh
-J=<STATE_HOME>/ulei/engine/journal.sqlite3
+J=<STATE_HOME>/paseka/engine/journal.sqlite3
 S='agent:main:telegram:dm:<OWNER_CHAT_ID>'
-c1() { curl -sS --unix-socket <RUNTIME_DIR>/ulei/inbox.sock -H 'Content-Type: application/json' -d "$2" "http://localhost/v1/$1"; echo; }
+c1() { curl -sS --unix-socket <RUNTIME_DIR>/paseka/inbox.sock -H 'Content-Type: application/json' -d "$2" "http://localhost/v1/$1"; echo; }
 steps() {
   sqlite3 -readonly "$J" "SELECT turn, step, json_extract(route, '$.login_label'),
     json_extract(route, '$.vendor'), json_extract(route, '$.model') FROM steps
@@ -59,7 +59,7 @@ steps() {
 }
 ```
 
-Read the units' journal only while `ulei status` shows the session `idle`: a read holds a shared
+Read the units' journal only while `paseka status` shows the session `idle`: a read holds a shared
 lock that the engine's next append waits for.
 
 ## 1. Accounts, groups and the socket directory
@@ -67,22 +67,22 @@ lock that the engine's next append waits for.
 As root:
 
 ```sh
-id <ULEI_USER>; id <QB_USER>
-loginctl show-user <ULEI_USER> -p Linger; loginctl show-user <QB_USER> -p Linger
-usermod -aG <QB_GROUP> <ULEI_USER>
+id <PASEKA_USER>; id <QB_USER>
+loginctl show-user <PASEKA_USER> -p Linger; loginctl show-user <QB_USER> -p Linger
+usermod -aG <QB_GROUP> <PASEKA_USER>
 install -d -o <QB_USER> -g <QB_GROUP> -m 2750 <QB_SOCKET_DIR>
 ```
 
 Expected: both accounts exist, both print `Linger=yes`, and `<QB_SOCKET_DIR>` is
-`drwxr-s---` of `<QB_USER>:<QB_GROUP>`. `<ULEI_USER>`'s user manager has the new group only when
-it starts after the `usermod`: `systemd-run --user --wait --pipe id -G`, run as `<ULEI_USER>`,
+`drwxr-s---` of `<QB_USER>:<QB_GROUP>`. `<PASEKA_USER>`'s user manager has the new group only when
+it starts after the `usermod`: `systemd-run --user --wait --pipe id -G`, run as `<PASEKA_USER>`,
 must list `<QB_GROUP>`; until it does, restart that manager (`systemctl restart
-user@<ULEI_UID>.service`), which restarts every user unit of `<ULEI_USER>`. A directory under
+user@<PASEKA_UID>.service`), which restarts every user unit of `<PASEKA_USER>`. A directory under
 `/run` is gone after a reboot; create it again before step 7.
 
 Pass: the group shows in the manager's list. Fail: it does not after the restart.
 
-Roll back: `gpasswd -d <ULEI_USER> <QB_GROUP>`, `rmdir <QB_SOCKET_DIR>`.
+Roll back: `gpasswd -d <PASEKA_USER> <QB_GROUP>`, `rmdir <QB_SOCKET_DIR>`.
 
 ## 2. qb from the release of the pin
 
@@ -92,7 +92,7 @@ replaced by a lower version: `qbd` and the other clients of the host may need wh
 (ADR-0038 section 1). As `<QB_USER>`:
 
 ```sh
-grep -E '^(version|commit|artifact|sha256) = ' <ULEI_CHECKOUT>/ecosystem.lock
+grep -E '^(version|commit|artifact|sha256) = ' <PASEKA_CHECKOUT>/ecosystem.lock
 for b in /usr/local/bin/qb ~/.local/bin/qb; do [ -x "$b" ] && echo "$b: $("$b" --version)"; done
 ```
 
@@ -132,7 +132,7 @@ sha256sum <QB_CHECKOUT>/docs/openapi-gateway.json
 
 Expected: `sha256sum -c` prints `qb: OK`, `qb --version` prints `qb <QB_VERSION> (` and the
 first 12 hex digits of `<QB_COMMIT>`, every qb on the host is at `<QB_VERSION>` or higher, and the
-gateway contract's sum equals the one ADR-0038 section 1 gives (ulei's C4G is that file byte for
+gateway contract's sum equals the one ADR-0038 section 1 gives (paseka's C4G is that file byte for
 byte).
 
 Pass: all hold. Fail: a sum that does not match (install nothing), or another gateway contract
@@ -226,8 +226,8 @@ qbd_socket = "<QBD_SOCKET>"
 
 # The engine runs as another uid.
 [[clients]]
-name = "ulei-engine"
-uid = <ULEI_UID>
+name = "paseka-engine"
+uid = <PASEKA_UID>
 
 [[logins]]
 name = "<QB_LOGIN_SUB>"
@@ -270,7 +270,7 @@ qb --socket <QB_GATEWAY_SOCKET> health
 curl -sS --unix-socket <QB_GATEWAY_SOCKET> http://localhost/v1/model/routes; echo
 ```
 
-Then as `<ULEI_USER>`:
+Then as `<PASEKA_USER>`:
 
 ```sh
 curl -sS --unix-socket <QB_GATEWAY_SOCKET> http://localhost/v1/model/routes; echo
@@ -282,8 +282,8 @@ file; neither command prints a token. `journalctl --user -u qb-gateway -n 20` ho
 Both `routes` calls answer `{"routes": [...]}` with `<ROUTE_KEY>` `ready` and its vendor and
 model, and `<ROUTE_MAIN>` `ready` (C4G `GET /v1/model/routes`, ADR-0038).
 
-Pass: the second `routes` call, as `<ULEI_USER>`, answers. Fail: exit code 2 of the gateway
-with a field path; `Permission denied` on the socket (step 1); a 401 `auth` (`<ULEI_UID>` is not
+Pass: the second `routes` call, as `<PASEKA_USER>`, answers. Fail: exit code 2 of the gateway
+with a field path; `Permission denied` on the socket (step 1); a 401 `auth` (`<PASEKA_UID>` is not
 in `[[clients]]`).
 
 Roll back: `systemctl --user disable --now qb-gateway.service`, `rm
@@ -291,24 +291,24 @@ Roll back: `systemctl --user disable --now qb-gateway.service`, `rm
 daemon-reload`, `rm -r <QB_CREDENTIALS_DIR>`. The sign-in of `<QB_LOGIN_SUB>` stays valid at the
 vendor until revoked there.
 
-## 5. The ulei release of `<COMMIT>`
+## 5. The paseka release of `<COMMIT>`
 
-As `<ULEI_USER>`, from the artifact `ulei-x86_64-unknown-linux-musl` of the CI run of `<COMMIT>`
+As `<PASEKA_USER>`, from the artifact `paseka-x86_64-unknown-linux-musl` of the CI run of `<COMMIT>`
 (README, "Release and install"; ADR-0042 section 10):
 
 ```sh
-unzip ulei-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
+unzip paseka-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
 (cd <RELEASE_DIR> && sha256sum -c SHA256SUMS)
-<ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
-~/.local/bin/ulei --version
+<PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
+~/.local/bin/paseka --version
 ```
 
 Expected: `sha256sum -c` prints `OK` for the six binaries and the two files of
 `connectors/test/`, and `SHA256SUMS` equals the `SHA256SUMS` notice of the run's `release` job.
 The script prints `installed` or `unchanged` for each binary in `$HOME/.local/bin` and each unit in
-`<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/ulei/ulei.toml before the first start`
-and the `systemctl --user` commands; it starts nothing and installs no connector. `ulei --version`
-prints `ulei <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
+`<CONFIG_HOME>/systemd/user`, the line `write <CONFIG_HOME>/paseka/paseka.toml before the first start`
+and the `systemctl --user` commands; it starts nothing and installs no connector. `paseka --version`
+prints `paseka <identity>`, its line in the `versions` notice of the run's `release` job (ADR-0109).
 
 Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (a file does not
 match `SHA256SUMS`; nothing was copied) or another `install.sh: <step>: <reason>` line.
@@ -316,57 +316,57 @@ match `SHA256SUMS`; nothing was copied) or another `install.sh: <step>: <reason>
 Roll back: remove the files the script reported `installed`, or run `deploy/install.sh` of the
 release that was in place before; `systemctl --user daemon-reload`.
 
-## 6. `ulei.toml`, the brain files and the inbox root
+## 6. `paseka.toml`, the brain files and the inbox root
 
-As `<ULEI_USER>`. The roll back of this step and step 15 remove `<CONFIG_HOME>/ulei` and
-`<STATE_HOME>/ulei` whole, so `<ULEI_USER>` must have no ulei deployment there:
+As `<PASEKA_USER>`. The roll back of this step and step 15 remove `<CONFIG_HOME>/paseka` and
+`<STATE_HOME>/paseka` whole, so `<PASEKA_USER>` must have no paseka deployment there:
 
 ```sh
-ls -d <CONFIG_HOME>/ulei <STATE_HOME>/ulei
+ls -d <CONFIG_HOME>/paseka <STATE_HOME>/paseka
 ```
 
-Expected: `No such file or directory` for both. When either exists, the account has a ulei
-deployment: take another `<ULEI_USER>`, or stop its units (`systemctl --user stop
-ulei-tg.service ulei-inbox.service ulei-engine.service`) and keep a copy first, then copy it back
+Expected: `No such file or directory` for both. When either exists, the account has a paseka
+deployment: take another `<PASEKA_USER>`, or stop its units (`systemctl --user stop
+paseka-tg.service paseka-inbox.service paseka-engine.service`) and keep a copy first, then copy it back
 after the roll back:
 
 ```sh
 install -d -m 0700 <BACKUP_DIR>
-cp -a <CONFIG_HOME>/ulei <BACKUP_DIR>/config-ulei
-cp -a <STATE_HOME>/ulei <BACKUP_DIR>/state-ulei
+cp -a <CONFIG_HOME>/paseka <BACKUP_DIR>/config-paseka
+cp -a <STATE_HOME>/paseka <BACKUP_DIR>/state-paseka
 ```
 
-`ulei.toml` is written from `docs/ulei.example.toml` (ADR-0040 sections 2 and 3). The written
+`paseka.toml` is written from `docs/paseka.example.toml` (ADR-0040 sections 2 and 3). The written
 paths follow the layout of ADR-0042 section 3, which the units' `ReadWritePaths` allow; every
 other key of the example stays out:
 
 ```sh
 umask 077
-mkdir -p <CONFIG_HOME>/ulei <STATE_HOME>/ulei/engine/brain/skills <STATE_HOME>/ulei/inbox
-cp <HERMES_HOME>/profiles/<PROFILE>/SOUL.md <STATE_HOME>/ulei/engine/brain/SOUL.md
-touch <STATE_HOME>/ulei/inbox/ENABLED
-"${EDITOR:-vi}" <CONFIG_HOME>/ulei/ulei.toml
+mkdir -p <CONFIG_HOME>/paseka <STATE_HOME>/paseka/engine/brain/skills <STATE_HOME>/paseka/inbox
+cp <HERMES_HOME>/profiles/<PROFILE>/SOUL.md <STATE_HOME>/paseka/engine/brain/SOUL.md
+touch <STATE_HOME>/paseka/inbox/ENABLED
+"${EDITOR:-vi}" <CONFIG_HOME>/paseka/paseka.toml
 ```
 
 ```toml
 [inbox]
-root = "<STATE_HOME>/ulei/inbox"
-socket = "<RUNTIME_DIR>/ulei/inbox.sock"
+root = "<STATE_HOME>/paseka/inbox"
+socket = "<RUNTIME_DIR>/paseka/inbox.sock"
 deliver = true
 
 [engine]
-journal = "<STATE_HOME>/ulei/engine/journal.sqlite3"
-c6_socket = "<RUNTIME_DIR>/ulei/c6.sock"
+journal = "<STATE_HOME>/paseka/engine/journal.sqlite3"
+c6_socket = "<RUNTIME_DIR>/paseka/c6.sock"
 owner_session = "agent:main:telegram:dm:<OWNER_CHAT_ID>"
 default_route = "<ROUTE_MAIN>"
-service_unit = "ulei-engine.service"
+service_unit = "paseka-engine.service"
 main_channel = "telegram"
-soul_file = "<STATE_HOME>/ulei/engine/brain/SOUL.md"
-index_file = "<STATE_HOME>/ulei/engine/brain/INDEX.md"
-memory_file = "<STATE_HOME>/ulei/engine/brain/memories/MEMORY.md"
-user_file = "<STATE_HOME>/ulei/engine/brain/memories/USER.md"
-skills_dir = "<STATE_HOME>/ulei/engine/brain/skills"
-terminal_output = "<STATE_HOME>/ulei/engine/terminal"
+soul_file = "<STATE_HOME>/paseka/engine/brain/SOUL.md"
+index_file = "<STATE_HOME>/paseka/engine/brain/INDEX.md"
+memory_file = "<STATE_HOME>/paseka/engine/brain/memories/MEMORY.md"
+user_file = "<STATE_HOME>/paseka/engine/brain/memories/USER.md"
+skills_dir = "<STATE_HOME>/paseka/engine/brain/skills"
+terminal_output = "<STATE_HOME>/paseka/engine/terminal"
 
 [engine.compression]
 route = "<ROUTE_MAIN>"
@@ -377,34 +377,34 @@ socket = "<QB_GATEWAY_SOCKET>"
 [telegram]
 token_file = "<BOT_TOKEN_FILE>"
 owner_ids = "<OWNER_CHAT_ID>"
-attachments_dir = "<STATE_HOME>/ulei/telegram/attachments"
+attachments_dir = "<STATE_HOME>/paseka/telegram/attachments"
 ```
 
-- `owner_session` is the key `ulei-tg` gives the owner's direct chat (ADR-0033 section 3); with
+- `owner_session` is the key `paseka-tg` gives the owner's direct chat (ADR-0033 section 3); with
   another key the engine refuses the channel's `inbox_turns` and no inbox event is delivered
   (ADR-0036 section 5).
-- `inbox/ENABLED` exists before `ulei-inbox` starts: the delivery loop checks it at start
+- `inbox/ENABLED` exists before `paseka-inbox` starts: the delivery loop checks it at start
   (ADR-0036 section 1).
 - The SOUL.md is a copy; nothing is written under `<HERMES_HOME>`. The memory files start
   absent, so the system prompt has no MEMORY and USER PROFILE blocks (ADR-0020).
-- No `ULEI_*` setting variable may reach the units: each wins over its key in `ulei-engine`
+- No `PASEKA_*` setting variable may reach the units: each wins over its key in `paseka-engine`
   (ADR-0040 section 2), and no unit sets one (ADR-0042 section 2).
 
 ```sh
-systemctl --user show-environment | grep '^ULEI_'
-stat -c '%a %U' <CONFIG_HOME>/ulei/ulei.toml <BOT_TOKEN_FILE>
-printf %s <RUNTIME_DIR>/ulei/c6.sock | wc -c
+systemctl --user show-environment | grep '^PASEKA_'
+stat -c '%a %U' <CONFIG_HOME>/paseka/paseka.toml <BOT_TOKEN_FILE>
+printf %s <RUNTIME_DIR>/paseka/c6.sock | wc -c
 ```
 
-Expected: `grep` prints nothing, both files are `600 <ULEI_USER>`, the socket path has at most
+Expected: `grep` prints nothing, both files are `600 <PASEKA_USER>`, the socket path has at most
 107 bytes.
 
-Pass: all three hold. Fail: a `ULEI_` line (remove it with `systemctl --user unset-environment`
+Pass: all three hold. Fail: a `PASEKA_` line (remove it with `systemctl --user unset-environment`
 or from `environment.d`), a wider mode, a longer path.
 
-The `ulei-engine run` lines of steps 10 and 14 use a config and a journal of their own: write
+The `paseka-engine run` lines of steps 10 and 14 use a config and a journal of their own: write
 `<SMOKE_DIR>/brain/SOUL.md`, `<SMOKE_DIR>/brain/memories/MEMORY.md` and
-`<SMOKE_DIR>/brain/memories/USER.md` for the smoke, then `<SMOKE_DIR>/ulei.toml`:
+`<SMOKE_DIR>/brain/memories/USER.md` for the smoke, then `<SMOKE_DIR>/paseka.toml`:
 
 ```toml
 [qb]
@@ -420,9 +420,9 @@ user_file = "<SMOKE_DIR>/brain/memories/USER.md"
 skills_dir = "<SMOKE_DIR>/brain/skills"
 ```
 
-Roll back: `rm -r <CONFIG_HOME>/ulei <STATE_HOME>/ulei <SMOKE_DIR>`.
+Roll back: `rm -r <CONFIG_HOME>/paseka <STATE_HOME>/paseka <SMOKE_DIR>`.
 
-## 7. Start the units and `ulei status`
+## 7. Start the units and `paseka status`
 
 The four namespace options of the units (`ProtectSystem`, `ProtectHome`, `ReadWritePaths`,
 `PrivateTmp`) apply only where the user manager may create an unprivileged user namespace; the
@@ -431,22 +431,22 @@ either way. Whether this host lets the manager create one, and the drop-in or sy
 keeps the engine's tools from the host's secrets, is part 6 of
 `docs/runbooks/mvp-pilot-cutover.md` (ADR-0069); on a host that runs another assistant as the same
 account, do that part before this step. Where the engine runs as a system unit, its `systemctl
---user` lines below are skipped by its drop-in, and its log is `journalctl -u ulei-engine`.
+--user` lines below are skipped by its drop-in, and its log is `journalctl -u paseka-engine`.
 
-As `<ULEI_USER>`:
+As `<PASEKA_USER>`:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now ulei-engine.service ulei-inbox.service ulei-tg.service
-~/.local/bin/ulei status; echo "exit $?"
+systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service
+~/.local/bin/paseka status; echo "exit $?"
 ```
 
 Expected (ADR-0040 section 5, ADR-0042 sections 4 and 7, ADR-0074, ADR-0109):
 
 ```text
-inbox: up <RUNTIME_DIR>/ulei/inbox.sock (ulei-inbox <identity>)
+inbox: up <RUNTIME_DIR>/paseka/inbox.sock (paseka-inbox <identity>)
 queue: pending 0, leased 0, processing 0, deferred 0, uncertain 0, reconciled 0
-engine: up <RUNTIME_DIR>/ulei/c6.sock (ulei-engine <identity>)
+engine: up <RUNTIME_DIR>/paseka/c6.sock (paseka-engine <identity>)
 channel: up
 session: agent:main:telegram:dm:<OWNER_CHAT_ID> idle since <time>, queue 0, route <ROUTE_MAIN>
 last turn: none
@@ -459,34 +459,34 @@ exit 0
 
 The two `route` lines come in qb's order of the aliases. The `hive-mcp` line reads `up` only once
 `docs/runbooks/mvp-pilot-cutover.md` item 4.6 is set up, and never changes the exit status
-(ADR-0074); up, it ends in `(ulei-hive-mcp <identity>)`. `<identity>` is the build identity
-the release's `ulei --version` prints. `journalctl --user -u ulei-inbox -n 20`
-has no `owner inbox delivery off` line, and `journalctl --user -u ulei-engine -n 20` holds
-`ulei-engine ready <RUNTIME_DIR>/ulei/c6.sock`.
+(ADR-0074); up, it ends in `(paseka-hive-mcp <identity>)`. `<identity>` is the build identity
+the release's `paseka --version` prints. `journalctl --user -u paseka-inbox -n 20`
+has no `owner inbox delivery off` line, and `journalctl --user -u paseka-engine -n 20` holds
+`paseka-engine ready <RUNTIME_DIR>/paseka/c6.sock`.
 
 Pass: exit 0 with `channel: up`. Fail: exit 1 with a `down` or `unknown` line; its reason names
 the cause (`connect: ...`, `runs as uid ...`, `401 auth` from qb, `no channel holds
 inbox_turns` when `owner_session` or `owner_ids` is wrong). A unit that keeps restarting shows
-its one stderr line in its journal (ADR-0042 section 7); exit 2 of `ulei status` is a config it
+its one stderr line in its journal (ADR-0042 section 7); exit 2 of `paseka status` is a config it
 refused, with the line of ADR-0040 section 2.
 
-Roll back: `systemctl --user disable --now ulei-tg.service ulei-inbox.service
-ulei-engine.service`.
+Roll back: `systemctl --user disable --now paseka-tg.service paseka-inbox.service
+paseka-engine.service`.
 
 ## 8. A turn with tools on the subscription
 
 In Telegram, from the owner's account, to the smoke bot:
 
 ```text
-Use the terminal tool to run `uname -s`, then use write_file to save its output to <STATE_HOME>/ulei/engine/smoke/tool-turn.txt, then reply with that output only.
+Use the terminal tool to run `uname -s`, then use write_file to save its output to <STATE_HOME>/paseka/engine/smoke/tool-turn.txt, then reply with that output only.
 ```
 
-Then, as `<ULEI_USER>` once the reply is there, and as `<QB_USER>`:
+Then, as `<PASEKA_USER>` once the reply is there, and as `<QB_USER>`:
 
 ```sh
-~/.local/bin/ulei status
+~/.local/bin/paseka status
 steps
-cat <STATE_HOME>/ulei/engine/smoke/tool-turn.txt
+cat <STATE_HOME>/paseka/engine/smoke/tool-turn.txt
 qb --socket <QBD_SOCKET> state          # as <QB_USER>
 ```
 
@@ -495,7 +495,7 @@ Expected:
 - Telegram: typing while the turn runs, interim messages without a reply target when the model
   writes text between tool calls, then the reply `Linux` to the owner's message (ADR-0034
   section 2).
-- `ulei status`: `session: ... idle since <time>, queue 0, route <ROUTE_MAIN>` and `last turn:
+- `paseka status`: `session: ... idle since <time>, queue 0, route <ROUTE_MAIN>` and `last turn:
   <turn> completed at <time>`.
 - Journal: at least two steps of the turn, each with `<QB_LOGIN_SUB>`, `<VENDOR_SUB>` and
   `<MODEL_SUB>` (C4G `RouteInfo`, ADR-0038); the file holds `Linux`.
@@ -506,7 +506,7 @@ Pass: the reply, the file and the subscription login on every step. Fail: a step
 `<QB_LOGIN_KEY>` (the subscription login was not admissible: read its status in `state`), or a
 `The request failed: ...` reply naming the C4G class (ADR-0034 section 2).
 
-Roll back: `rm -r <STATE_HOME>/ulei/engine/smoke`.
+Roll back: `rm -r <STATE_HOME>/paseka/engine/smoke`.
 
 ## 9. Fallback to the key with the subscription login dead
 
@@ -532,7 +532,7 @@ In Telegram:
 Use the terminal tool to run `date -u +%Y`, then reply with its output only.
 ```
 
-Then `ulei status` and `steps` as `<ULEI_USER>`.
+Then `paseka status` and `steps` as `<PASEKA_USER>`.
 
 Expected: the year as the reply, with typing as in step 8; `last turn: <turn> completed`; every
 step of the turn on `<QB_LOGIN_KEY>`, `<VENDOR_KEY>`, `<MODEL_KEY>`. qbd no longer admits the
@@ -563,7 +563,7 @@ journal.
 Both logins of `<ROUTE_MAIN>` are made to wait with a 429 report each, which marks a login
 `rate_limited` for `rate_limit_backoff_s` (step 3); qbd then answers the route's pick with
 `wait` and the gateway ends the turn `quota_exhausted` with `resets_at` (qb `docs/api.md`,
-"Errors"). Send the Telegram message and run the `ulei-engine run` line within that time. As
+"Errors"). Send the Telegram message and run the `paseka-engine run` line within that time. As
 `<QB_USER>`:
 
 ```sh
@@ -577,11 +577,11 @@ In Telegram:
 Reply with the word: pong
 ```
 
-As `<ULEI_USER>`:
+As `<PASEKA_USER>`:
 
 ```sh
-~/.local/bin/ulei status
-~/.local/bin/ulei-engine run --config <SMOKE_DIR>/ulei.toml --session quota \
+~/.local/bin/paseka status
+~/.local/bin/paseka-engine run --config <SMOKE_DIR>/paseka.toml --session quota \
   --route <ROUTE_MAIN> --prompt hi; echo "exit $?"
 ```
 
@@ -590,11 +590,11 @@ Expected (port map R5 as ADR-0034 section 2 renders it):
 - qb: each report answers `"login_status": "rate_limited"`.
 - Telegram: within seconds and without retries, exactly one message, the reply to `pong`:
   `quota exhausted on route <ROUTE_MAIN>; nearest reset YYYY-MM-DD HH:MM:SS UTC`.
-- `ulei status`: `route <ROUTE_MAIN>: exhausted, resets <time>` and `last turn: <turn>
+- `paseka status`: `route <ROUTE_MAIN>: exhausted, resets <time>` and `last turn: <turn>
   quota_exhausted at <time>: quota exhausted on route <ROUTE_MAIN>; nearest reset ...`, the
   reset in both the same instant.
-- `ulei-engine run`: stdout empty, stderr the same one line for `<ROUTE_MAIN>`, `exit 3`
-  (section "ulei-engine run" below).
+- `paseka-engine run`: stdout empty, stderr the same one line for `<ROUTE_MAIN>`, `exit 3`
+  (section "paseka-engine run" below).
 - Journal: the turn's prompt is the session's last message; no assistant message follows it.
 
 Pass: one line, at once, naming the route and the reset. Fail: a delay of minutes before it,
@@ -618,21 +618,21 @@ Reply with the word: never
 /model <ROUTE_MAIN>
 ```
 
-Run `ulei status` and `steps` as `<ULEI_USER>` after the third and the sixth message.
+Run `paseka status` and `steps` as `<PASEKA_USER>` after the third and the sixth message.
 
 Expected:
 
 - `/model`: `Текущая: ` and `<ROUTE_MAIN>` in code.
 - `/model <ROUTE_KEY>`: `Модель изменена на ` and `<ROUTE_KEY>` in code, then the line about the
-  session scope; `ulei status` reads `route <ROUTE_KEY>` in its `session:` line.
+  session scope; `paseka status` reads `route <ROUTE_KEY>` in its `session:` line.
 - `switched`: the reply; its step on `<VENDOR_KEY>` and `<MODEL_KEY>`. The running turn keeps
   its route; every later turn reads the stored alias (ADR-0028 section 5).
 - `/model nosuch-route`: the switched text with `nosuch-route`: `set_route` checks only the
   alias syntax.
 - `never`: `The request failed: ` and a line naming `bad_request`, then `Try again or use
-  /reset to start a fresh session.`; `ulei status` reads `last turn: <turn> failed at <time>:
+  /reset to start a fresh session.`; `paseka status` reads `last turn: <turn> failed at <time>:
   ...`.
-- `/model <ROUTE_MAIN>`: the switched text; `ulei status` reads `route <ROUTE_MAIN>`.
+- `/model <ROUTE_MAIN>`: the switched text; `paseka status` reads `route <ROUTE_MAIN>`.
 
 Pass: each answer as above. Fail: `Ошибка: ` and an engine error on a valid alias, a step of
 `switched` on `<VENDOR_SUB>`, or a `never` turn that ran.
@@ -642,13 +642,13 @@ Roll back: the last message is the roll back; `/new` also returns the key to
 
 ## 12. An inbox event while the session is idle
 
-The event is a C1 packet signed with the inbox's `producer.key` (C1, ADR-0007); ulei has no
-publisher command, so a stdlib Python signs it and curl publishes it. As `<ULEI_USER>`, with
-`ulei status` showing the session `idle` and `channel: up`:
+The event is a C1 packet signed with the inbox's `producer.key` (C1, ADR-0007); paseka has no
+publisher command, so a stdlib Python signs it and curl publishes it. As `<PASEKA_USER>`, with
+`paseka status` showing the session `idle` and `channel: up`:
 
 ```sh
 publish() {
-  python3 -I - "$1" "$2" <STATE_HOME>/ulei/inbox/producer.key <<'EOF' |
+  python3 -I - "$1" "$2" <STATE_HOME>/paseka/inbox/producer.key <<'EOF' |
 import hashlib, hmac, json, sys, time
 event_id, text, key_path = sys.argv[1:4]
 def canonical(value):
@@ -659,7 +659,7 @@ with open(key_path, "rb") as f:
     packet["mac"] = hmac.new(f.read(), canonical(packet), hashlib.sha256).hexdigest()
 sys.stdout.buffer.write(canonical({"packet": packet}))
 EOF
-  curl -sS --unix-socket <RUNTIME_DIR>/ulei/inbox.sock -H 'Content-Type: application/json' \
+  curl -sS --unix-socket <RUNTIME_DIR>/paseka/inbox.sock -H 'Content-Type: application/json' \
     --data-binary @- http://localhost/v1/publish; echo
 }
 publish <EVENT_ID_IDLE> 'Smoke check: the nightly build finished green. Tell the owner in one line.'
@@ -669,7 +669,7 @@ After the Telegram message:
 
 ```sh
 c1 get '{"id": "<EVENT_ID_IDLE>"}'
-~/.local/bin/ulei status
+~/.local/bin/paseka status
 sqlite3 -readonly "$J" "SELECT event_id, attempt, delivery FROM deliveries"
 ```
 
@@ -680,12 +680,12 @@ Expected (ADR-0036 sections 2, 5, 6 and 7):
 - Telegram: within seconds, one message about the build, sent with sound, replying to nothing,
   with no typing before it.
 - `get`: `status` `done`, `outcome` `success`, `attempts` 1, a `session_id`.
-- `ulei status`: the queue all 0, `last turn: <turn> completed at <time>`.
+- `paseka status`: the queue all 0, `last turn: <turn> completed at <time>`.
 - Journal: `<EVENT_ID_IDLE>|1|sent`.
 
 Pass: one message and `success`. Fail, by the row: `pending` with `attempts` 0 (no claim:
 `ENABLED` missing or `consumer.lock` held, see the `owner inbox delivery off` line in
-`journalctl --user -u ulei-inbox`; or `channel: down`); `uncertain` (the turn gave no answer or
+`journalctl --user -u paseka-inbox`; or `channel: down`); `uncertain` (the turn gave no answer or
 the send failed: `no_answer`, `send_failed`); `done` with `silent`, or `deferred` (the model
 answered with a silence marker: republish under a new id with a payload that asks for an
 owner-facing line; or the route ran out of quota before any tool ran: the event is offered again
@@ -702,16 +702,16 @@ In Telegram:
 Use the terminal tool to run `sleep 60; echo slept`, then reply with its output only.
 ```
 
-While typing shows, as `<ULEI_USER>`:
+While typing shows, as `<PASEKA_USER>`:
 
 ```sh
-~/.local/bin/ulei status
+~/.local/bin/paseka status
 publish <EVENT_ID_BUSY> 'Smoke check: the second build finished green. Tell the owner in one line.'
 c1 get '{"id": "<EVENT_ID_BUSY>"}'
-~/.local/bin/ulei status
+~/.local/bin/paseka status
 ```
 
-After both Telegram messages: `c1 get '{"id": "<EVENT_ID_BUSY>"}'` and `ulei status` again.
+After both Telegram messages: `c1 get '{"id": "<EVENT_ID_BUSY>"}'` and `paseka status` again.
 
 Expected (ADR-0036 sections 2, 3 and 6):
 
@@ -728,26 +728,26 @@ or between parts of the turn, `attempts` above 1, or the row still `pending` a m
 
 Roll back: none, as step 12.
 
-## 14. Engine checks with `ulei-engine run`
+## 14. Engine checks with `paseka-engine run`
 
 These run the engine's own turns against the same gateway, outside the units, on a journal of
 their own; they check what the fakes cannot show of qb's answers. Run them while the session
-of the units is idle, in a shell of their own as `<ULEI_USER>`, and close that shell after
+of the units is idle, in a shell of their own as `<PASEKA_USER>`, and close that shell after
 them. Every check writes only under `<SMOKE_DIR>`, which step 15 removes; a check that changes
 more names its roll back. A result other than the one named is a failure: record the command,
 its stdout, stderr and exit code, and the journal rows of the turn.
 
-The config is `<SMOKE_DIR>/ulei.toml` of step 6.
+The config is `<SMOKE_DIR>/paseka.toml` of step 6.
 
 ```sh
-export ULEI_CONFIG=<SMOKE_DIR>/ulei.toml PATH=$HOME/.local/bin:$PATH
+export PASEKA_CONFIG=<SMOKE_DIR>/paseka.toml PATH=$HOME/.local/bin:$PATH
 mkdir -p <SMOKE_DIR>/work && cd <SMOKE_DIR>/work
 ```
 
 ### 14.1 Plain turn
 
 ```sh
-ulei-engine run --session smoke --route <ROUTE_MAIN> --prompt 'Answer with the single word: pong'
+paseka-engine run --session smoke --route <ROUTE_MAIN> --prompt 'Answer with the single word: pong'
 echo "exit $?"
 ```
 
@@ -762,7 +762,7 @@ sqlite3 <SMOKE_DIR>/a/journal.sqlite3 'SELECT request_id, route, usage FROM step
 ### 14.2 Tool turn
 
 ```sh
-ulei-engine run --session smoke --route <ROUTE_MAIN> \
+paseka-engine run --session smoke --route <ROUTE_MAIN> \
   --prompt 'Use the write_file tool to create smoke.txt containing ok, then reply done'
 ```
 
@@ -775,7 +775,7 @@ message.
 Each invocation is a new process, so the next one is the restart.
 
 ```sh
-ulei-engine run --session smoke --route <ROUTE_MAIN> --prompt 'Which word did you answer first?'
+paseka-engine run --session smoke --route <ROUTE_MAIN> --prompt 'Which word did you answer first?'
 ```
 
 Expected: exit 0 and stdout names `pong`: qb received the stored history of turns 1 and 2.
@@ -789,7 +789,7 @@ sqlite3 <SMOKE_DIR>/a/journal.sqlite3 'SELECT id, length(system_prompt) FROM ses
 ### 14.4 `--new`
 
 ```sh
-ulei-engine run --session smoke --route <ROUTE_MAIN> --new --prompt 'Which word did you answer first?'
+paseka-engine run --session smoke --route <ROUTE_MAIN> --new --prompt 'Which word did you answer first?'
 ```
 
 Expected: exit 0; the model says it has no earlier answer. The step id is `s2-t1-0`, session 2
@@ -806,13 +806,13 @@ next turn sends two user messages in a row. The quota turn of step 10 is one suc
 interrupted one is made by cutting the gateway while it streams:
 
 ```sh
-ulei-engine run --session cut --route <ROUTE_MAIN> --prompt 'Count slowly from 1 to 300, one per line'
+paseka-engine run --session cut --route <ROUTE_MAIN> --prompt 'Count slowly from 1 to 300, one per line'
 # while it runs, as <QB_USER>: systemctl --user restart qb-gateway.service
-ulei-engine run --session cut --route <ROUTE_MAIN> --prompt 'Reply with the word: resumed'
-ulei-engine run --session quota --route <ROUTE_MAIN> --prompt 'Reply with the word: resumed'
+paseka-engine run --session cut --route <ROUTE_MAIN> --prompt 'Reply with the word: resumed'
+paseka-engine run --session quota --route <ROUTE_MAIN> --prompt 'Reply with the word: resumed'
 ```
 
-Expected: the cut run exits 1 with `ulei-engine: ...` naming the cut or the socket error.
+Expected: the cut run exits 1 with `paseka-engine: ...` naming the cut or the socket error.
 Both later runs exit 0 with `resumed`: qb accepts a history whose last two messages are user
 messages. The journal shows them:
 
@@ -834,17 +834,17 @@ Crash before the append: start a long turn and kill the process with SIGKILL whi
 streams (the turn is not appended; Ctrl-C would append it), then run again.
 
 ```sh
-ulei-engine run --session crash --route <ROUTE_MAIN> --prompt 'Count slowly from 1 to 300, one per line' &
+paseka-engine run --session crash --route <ROUTE_MAIN> --prompt 'Count slowly from 1 to 300, one per line' &
 # while it streams
 kill -KILL $!
-ulei-engine run --session crash --route <ROUTE_MAIN> --prompt 'Reply with the word: again'
+paseka-engine run --session crash --route <ROUTE_MAIN> --prompt 'Reply with the word: again'
 ```
 
 Two journal files: point a second journal at the same qb.
 
 ```sh
-ULEI_ENGINE_JOURNAL=<SMOKE_DIR>/b/journal.sqlite3 \
-  ulei-engine run --session other --route <ROUTE_MAIN> --prompt 'Reply with the word: second'
+PASEKA_ENGINE_JOURNAL=<SMOKE_DIR>/b/journal.sqlite3 \
+  paseka-engine run --session other --route <ROUTE_MAIN> --prompt 'Reply with the word: second'
 ```
 
 Expected: both runs exit 0 with their word. The killed turn and the rerun both send
@@ -857,14 +857,14 @@ of the earlier answer.
 ### 14.7 SIGINT during a tool call
 
 ```sh
-ulei-engine run --session stop --route <ROUTE_MAIN> --prompt 'Run this shell command and report its output: sleep 300; echo done' &
+paseka-engine run --session stop --route <ROUTE_MAIN> --prompt 'Run this shell command and report its output: sleep 300; echo done' &
 # once `pgrep -f 'sleep 300'` prints a pid
 kill -INT $!; wait $!; echo "exit $?"
 pgrep -f 'sleep 300' || echo gone
-ulei-engine run --session stop --route <ROUTE_MAIN> --prompt 'Did the last command finish? Reply in one line.'
+paseka-engine run --session stop --route <ROUTE_MAIN> --prompt 'Did the last command finish? Reply in one line.'
 ```
 
-Expected: exit 130 with the one stderr line `ulei-engine: the turn was interrupted`, then
+Expected: exit 130 with the one stderr line `paseka-engine: the turn was interrupted`, then
 `gone`: the tool's process group did not outlive the engine. The journal holds the interrupted
 turn's prompt, tool call and `[Command interrupted]` result, and the second run exits 0 with an
 answer about the interrupted command: the next turn runs in the same history.
@@ -878,8 +878,8 @@ at its default the requests ask for one-hour breakpoints. Run the two turns with
 lifetime, while `<QB_LOGIN_SUB>` is ready, so both run on one login:
 
 ```sh
-ulei-engine run --session cache --new --route <ROUTE_MAIN> --prompt 'Reply with the word: one'
-ulei-engine run --session cache --route <ROUTE_MAIN> --prompt 'Reply with the word: two'
+paseka-engine run --session cache --new --route <ROUTE_MAIN> --prompt 'Reply with the word: one'
+paseka-engine run --session cache --route <ROUTE_MAIN> --prompt 'Reply with the word: two'
 sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
   "SELECT request_id, json_extract(usage, '$.input'), json_extract(usage, '$.cache_read'),
      json_extract(usage, '$.cache_write'), json_extract(usage, '$.input')
@@ -899,14 +899,14 @@ inconclusive; record that.
 Start a session and read the prompt size of its step, the last column:
 
 ```sh
-ulei-engine run --session compact --new --route <ROUTE_MAIN> --prompt 'Reply with the word: start'
+paseka-engine run --session compact --new --route <ROUTE_MAIN> --prompt 'Reply with the word: start'
 sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
   "SELECT request_id, json_extract(usage, '$.input') + json_extract(usage, '$.cache_read')
      + json_extract(usage, '$.cache_write')
    FROM steps WHERE session = (SELECT max(id) FROM sessions WHERE key = 'compact') ORDER BY turn"
 ```
 
-Add to `<SMOKE_DIR>/ulei.toml`, with `<threshold>` that size plus 2000 and the aliases written
+Add to `<SMOKE_DIR>/paseka.toml`, with `<threshold>` that size plus 2000 and the aliases written
 out:
 
 ```toml
@@ -925,10 +925,10 @@ tokens or more each (every number is at least one token) and a last turn:
 
 ```sh
 for n in 1 2 3 4; do
-  ulei-engine run --session compact --route <ROUTE_MAIN> \
+  paseka-engine run --session compact --route <ROUTE_MAIN> \
     --prompt "Filler $n: $(seq -s ' ' 1 1000). Reply with the word: noted"
 done
-ulei-engine run --session compact --route <ROUTE_MAIN> --prompt 'Reply with the word: done'
+paseka-engine run --session compact --route <ROUTE_MAIN> --prompt 'Reply with the word: done'
 ```
 
 Expected: every run exits 0 and the last one prints `done`. A turn compacts before its first
@@ -985,7 +985,7 @@ The code word is amber-lantern-42.
 ```
 
 ```sh
-ulei-engine run --session skill --new --route <ROUTE_MAIN> \
+paseka-engine run --session skill --new --route <ROUTE_MAIN> \
   --prompt 'Load the skill smoke-skill with skill_view and reply with its code word only'
 sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
   "SELECT instr(system_prompt, 'smoke-skill') > 0 FROM sessions WHERE key = 'skill'"
@@ -997,14 +997,14 @@ sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
 
 Expected: exit 0 and stdout `amber-lantern-42`; the session's system prompt indexes the skill
 (1); the journal holds a `tool_use` of `skill_view` with the name `smoke-skill`, then its
-`tool_result`. With `ULEI_ENGINE_DISABLED_SKILLS=smoke-skill` and `--new` the new session's
+`tool_result`. With `PASEKA_ENGINE_DISABLED_SKILLS=smoke-skill` and `--new` the new session's
 system prompt leaves the skill out, a `skill_view` call of it gets an error result naming it
 disabled, and no code word is printed.
 
 ### 14.11 An MCP tool
 
 Run a Streamable HTTP MCP server on `<MCP_URL>`. Add to the `[engine]` section of
-`<SMOKE_DIR>/ulei.toml` `mcp_servers = "smoke"`, and append:
+`<SMOKE_DIR>/paseka.toml` `mcp_servers = "smoke"`, and append:
 
 ```toml
 [engine.mcp.smoke]
@@ -1016,7 +1016,7 @@ When the server needs request headers, put them into an env-file of mode 0600 wi
 `Authorization=Bearer smoke-token-0001`.
 
 ```sh
-ulei-engine run --session mcp --new --route <ROUTE_MAIN> \
+paseka-engine run --session mcp --new --route <ROUTE_MAIN> \
   --prompt 'Call the tool mcp__smoke__<MCP_TOOL> once and report its result in one line'
 echo "exit $?"
 sqlite3 <SMOKE_DIR>/a/journal.sqlite3 \
@@ -1030,34 +1030,34 @@ Expected: exit 0, stderr empty, stdout reports the tool's answer; the journal ho
 `tool_use` of `mcp__smoke__<MCP_TOOL>` (every character outside `[A-Za-z0-9_]` of the tool name
 as `_`) and its `tool_result` with the server's answer; the header value appears nowhere in the
 journal (count 0). Stop the server and run the prompt again: stderr holds the one line
-`ulei-engine: Failed to connect to MCP server 'smoke': <reason>`, the turn runs without the
+`paseka-engine: Failed to connect to MCP server 'smoke': <reason>`, the turn runs without the
 server's tools and exits 0.
 
 Roll back: stop the server, remove the MCP settings.
 
 ## 15. Stop and roll back
 
-As `<ULEI_USER>`:
+As `<PASEKA_USER>`:
 
 ```sh
-systemctl --user stop ulei-tg.service ulei-inbox.service ulei-engine.service
-systemctl --user show -p Id -p ActiveState -p Result ulei-engine.service ulei-inbox.service ulei-tg.service
-~/.local/bin/ulei status; echo "exit $?"
+systemctl --user stop paseka-tg.service paseka-inbox.service paseka-engine.service
+systemctl --user show -p Id -p ActiveState -p Result paseka-engine.service paseka-inbox.service paseka-tg.service
+~/.local/bin/paseka status; echo "exit $?"
 ```
 
 Expected: each unit `ActiveState=inactive` with `Result=success`: SIGTERM ends each daemon
-cleanly and none restarts (ADR-0042 sections 6 and 7). `ulei status` prints `inbox: down ...:
+cleanly and none restarts (ADR-0042 sections 6 and 7). `paseka status` prints `inbox: down ...:
 connect: ...`, `engine: down ...`, `qb: up ...` and exits 1. Telegram: a message sent now gets
-no answer; `ulei-tg` was not polling.
+no answer; `paseka-tg` was not polling.
 
 Pass: all three inactive with `success`. Fail: a unit `failed` or active again (its journal
 holds the cause).
 
 Roll back the whole smoke, in this order, each step's own roll back:
 
-1. ulei: `systemctl --user disable ulei-tg.service ulei-inbox.service ulei-engine.service`,
+1. paseka: `systemctl --user disable paseka-tg.service paseka-inbox.service paseka-engine.service`,
    then steps 6 and 5 (state, config, binaries and units), `systemctl --user daemon-reload`,
-   and `rm -r <RELEASE_DIR>`. Keep a copy of `<STATE_HOME>/ulei/engine/journal.sqlite3` first
+   and `rm -r <RELEASE_DIR>`. Keep a copy of `<STATE_HOME>/paseka/engine/journal.sqlite3` first
    when the run is to be reviewed.
 2. qb: steps 4, 3 and 2, as `<QB_USER>` and root.
 3. Accounts: step 1.
@@ -1069,20 +1069,20 @@ Roll back the whole smoke, in this order, each step's own roll back:
 A step of its own on a host that already runs the units, after a release with ADR-0110 is
 installed: every qb alias the owner can pick with `/model` gets a compaction window. The aliases
 of such a host are `opus`, `sonnet`, `haiku`, `chat`, `compact` and `cheap`; below, `<ALIAS>`
-is each in turn. Do it while `ulei status` shows the session `idle`.
+is each in turn. Do it while `paseka status` shows the session `idle`.
 
-Confirm. As `<ULEI_USER>`:
+Confirm. As `<PASEKA_USER>`:
 
 ```sh
-systemctl --user restart ulei-engine.service
-journalctl --user -u ulei-engine -n 20 | grep 'ulei-engine windows:'
+systemctl --user restart paseka-engine.service
+journalctl --user -u paseka-engine -n 20 | grep 'paseka-engine windows:'
 curl -sS --unix-socket <QB_GATEWAY_SOCKET> http://localhost/v1/model/routes; echo
 ```
 
-The windows line names every alias (section "Reference: `ulei-engine serve`"). For each
+The windows line names every alias (section "Reference: `paseka-engine serve`"). For each
 `<ALIAS>`:
 
-- `<ALIAS> <tokens> (setting)`: the key in `ulei.toml` sets it; nothing to add.
+- `<ALIAS> <tokens> (setting)`: the key in `paseka.toml` sets it; nothing to add.
 - `<ALIAS> <tokens> (<model>)`: the default of the model qb pins, from the per-model table of
   "Reference: settings". It applies unless the alias's logins serve a smaller window than the
   table gives that model, as a 200000-token login of a Claude model the table lists at 1000000;
@@ -1096,24 +1096,24 @@ Edit. Back up the file, then add one section per alias that needs a key (`<TOKEN
 vendor's model documentation), and `trace_file` under `[engine]` when it is unset:
 
 ```sh
-cp -p <CONFIG_HOME>/ulei/ulei.toml <CONFIG_HOME>/ulei/ulei.toml.bak
+cp -p <CONFIG_HOME>/paseka/paseka.toml <CONFIG_HOME>/paseka/paseka.toml.bak
 ```
 
 ```toml
 [engine]
-trace_file = "<STATE_HOME>/ulei/engine/trace.ndjson"
+trace_file = "<STATE_HOME>/paseka/engine/trace.ndjson"
 
 [engine.routes.<ALIAS>]
 context_length = <TOKENS>
 ```
 
 ```sh
-~/.local/bin/ulei status; echo "exit $?"
-systemctl --user restart ulei-engine.service
-journalctl --user -u ulei-engine -n 20 | grep 'ulei-engine windows:'
+~/.local/bin/paseka status; echo "exit $?"
+systemctl --user restart paseka-engine.service
+journalctl --user -u paseka-engine -n 20 | grep 'paseka-engine windows:'
 ```
 
-Expected: `ulei status` exits 0 (2 is a config it refused, with the line of ADR-0040 section 2),
+Expected: `paseka status` exits 0 (2 is a config it refused, with the line of ADR-0040 section 2),
 and the windows line ends with `every route has a window`.
 
 Live check, once per `<ALIAS>`. Read the session's last prompt size with the shell helpers before step 1
@@ -1125,7 +1125,7 @@ sqlite3 -readonly "$J" "SELECT json_extract(usage, '$.input') + json_extract(usa
   WHERE session = (SELECT max(id) FROM sessions WHERE key = '$S') ORDER BY turn DESC, step DESC LIMIT 1"
 ```
 
-Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `ulei.toml`
+Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
 (the cap applies only to a route with a window, so a compaction proves the window), restart the
 engine, and in Telegram send:
 
@@ -1134,10 +1134,10 @@ engine, and in Telegram send:
 Reply with the word: compacted
 ```
 
-Then, as `<ULEI_USER>`:
+Then, as `<PASEKA_USER>`:
 
 ```sh
-T=<STATE_HOME>/ulei/engine/trace.ndjson
+T=<STATE_HOME>/paseka/engine/trace.ndjson
 grep '"kind":"turn"' "$T" | tail -1
 grep '"kind":"compaction"' "$T" | tail -1
 ```
@@ -1154,14 +1154,14 @@ route's window).
 Roll back:
 
 ```sh
-cp -p <CONFIG_HOME>/ulei/ulei.toml.bak <CONFIG_HOME>/ulei/ulei.toml
-systemctl --user restart ulei-engine.service
+cp -p <CONFIG_HOME>/paseka/paseka.toml.bak <CONFIG_HOME>/paseka/paseka.toml
+systemctl --user restart paseka-engine.service
 ```
 
-## Reference: `ulei-engine run`
+## Reference: `paseka-engine run`
 
 ```sh
-ulei-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH]
+paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH]
 ```
 
 Runs one turn of the current session of key `S` on the route `ALIAS`, whatever route the
@@ -1177,10 +1177,10 @@ channel `engine.main_channel` names (ADR-0022).
 | Exit | Meaning | stderr |
 |---|---|---|
 | 0 | The model stopped, or the step limit was reached. | nothing |
-| 1 | Any other failure: settings, journal, gateway error, transport. | `ulei-engine: <reason>` |
+| 1 | Any other failure: settings, journal, gateway error, transport. | `paseka-engine: <reason>` |
 | 2 | Usage error. | the usage line |
 | 3 | Every login of the route is out of quota. | `quota exhausted on route <route>; nearest reset <UTC time>` |
-| 130 | SIGINT, SIGTERM or SIGHUP interrupted the turn: its tool process groups were killed and its gateway turn cancelled (ADR-0029). | `ulei-engine: the turn was interrupted` |
+| 130 | SIGINT, SIGTERM or SIGHUP interrupted the turn: its tool process groups were killed and its gateway turn cancelled (ADR-0029). | `paseka-engine: the turn was interrupted` |
 
 Every turn that reached the gateway is appended, whatever its exit code: the prompt, the
 messages the turn produced and the request ids of its steps. The first SIGINT, SIGTERM or
@@ -1188,14 +1188,14 @@ SIGHUP ends the turn and the process exits once the turn is appended; later ones
 nothing. A process killed before the append, by SIGKILL or by a signal that arrives while the
 settings are read, stores nothing of its turn.
 
-## Reference: `ulei-engine serve`
+## Reference: `paseka-engine serve`
 
 ```sh
-ulei-engine serve [--config PATH]
+paseka-engine serve [--config PATH]
 ```
 
 Reads its settings once, opens the journal, binds the C6 socket `engine.c6_socket` with mode
-0600, reads qb's routes and writes the windows line to stderr, prints `ulei-engine ready
+0600, reads qb's routes and writes the windows line to stderr, prints `paseka-engine ready
 <socket>` to stdout and serves C6 per ADR-0008 until `accept`
 fails: `inject` and `is_idle` on the session `engine.owner_session`, `status`, `submit_turn`,
 `interrupt` and `set_route` (ADR-0028). `interrupt` ends the running turn of a session as a
@@ -1209,7 +1209,7 @@ no turn. The turn settings come from the config file read at the start and from
 the environment when each turn starts, as `run` reads them; one that would fail a `run` fails
 that turn with outcome `failed`. A missing directory of the socket is created 0700; a directory that is
 not the user's or that other users can access fails the start, as does any setting below. A
-failed start or a failed `accept` exits 1 with one stderr line `ulei-engine: <reason>`.
+failed start or a failed `accept` exits 1 with one stderr line `paseka-engine: <reason>`.
 SIGINT and SIGTERM end `serve` at once: running turns are not appended, and their tool process
 groups end only with the service unit's control group (ADR-0029).
 
@@ -1219,8 +1219,8 @@ The windows line names each alias qb lists, then `engine.default_route`,
 one:
 
 ```text
-ulei-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5); without a window: cheap
-ulei-engine windows: gateway unreachable (<reason>), settings only; main none, compact none, small none; without a window: main, compact, small
+paseka-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5); without a window: cheap
+paseka-engine windows: gateway unreachable (<reason>), settings only; main none, compact none, small none; without a window: main, compact, small
 ```
 
 The routes read at the start serve every turn; when that read failed, each turn reads them
@@ -1229,10 +1229,10 @@ window runs as the settings row says.
 
 ## Reference: settings
 
-`run` and `serve` require `ulei.toml`, found from `--config PATH`, else `ULEI_CONFIG`, else
-`$XDG_CONFIG_HOME/ulei/ulei.toml` when that is absolute, else `$HOME/.config/ulei/ulei.toml`
+`run` and `serve` require `paseka.toml`, found from `--config PATH`, else `PASEKA_CONFIG`, else
+`$XDG_CONFIG_HOME/paseka/paseka.toml` when that is absolute, else `$HOME/.config/paseka/paseka.toml`
 (ADR-0040 section 2); with no file there the start fails with
-`ulei-engine: config <path>: <reason>`. The file is read through `ulei_contracts::config`,
+`paseka-engine: config <path>: <reason>`. The file is read through `paseka_contracts::config`,
 which checks it whole against C9. Each environment variable wins over its key, so an empty
 file with every setting in the environment runs. Only
 `engine.concurrent_tool_timeout`, `engine.max_steps`, `engine.prompt_cache`,
@@ -1251,80 +1251,80 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 
 | Config key | Environment variable | Value |
 |---|---|---|
-| (the file itself) | `ULEI_CONFIG` | Path of the config file when no `--config PATH` is given. |
-| `qb.socket` | `ULEI_QB_SOCKET` | Unix socket of the qb gateway. |
-| `garden.socket` | `ULEI_GARDEN_SOCKET` | C7 socket of `ulei-garden serve`, which only the `forget` and `archive_search` tools connect to: the `query` of `forget` lists the seedbed's records beside the history candidates, `seed:<seq>` refs are marked and lifted there, and every journal ref it marks or lifts goes to the garden's forget queue; `archive_search` asks the garden first. Unset or unreachable: `forget` says so in a `garden` line, refuses `seed:` refs and keeps journal marks without the queue (ADR-0051 section 5); `archive_search` says so in a `garden_error` line and goes on to the history. |
-| `memory.socket` | `ULEI_MEMORY_SOCKET` | C10 socket of `ulei-memory serve`, which only the `archive_search` and `archive_read` tools connect to: `archive_search` asks the archive when the garden and the history find nothing, `archive_read` reads an item's original. Unset or unreachable: both tools fail the call saying so (ADR-0051 section 6). |
-| `engine.c6_socket` | `ULEI_ENGINE_C6_SOCKET` | Path of the C6 socket of `serve`, at most 107 bytes, in a directory only the user can access. |
-| `engine.owner_session` | `ULEI_ENGINE_OWNER_SESSION` | Session key of the owner's session, which `inject` runs events in and `is_idle` reports on; 1 to 128 chars. |
-| `engine.default_route` | `ULEI_ENGINE_DEFAULT_ROUTE` | Route alias in qb on which the turns of `serve` run in a session that stores none, matching `^[a-z][a-z0-9_-]{0,63}$`. A global `set_route` (`/model <alias> --global`) stores a default in the journal that takes its place until the next global switch (ADR-0094). |
-| `engine.journal` | `ULEI_ENGINE_JOURNAL` | Absolute path of the journal file. |
-| `engine.terminal_output` | `ULEI_ENGINE_TERMINAL_OUTPUT` | Absolute path of the directory for the full output of `terminal` calls whose result was cut. |
-| `engine.spill_result_chars` | `ULEI_ENGINE_SPILL_RESULT_CHARS` | Characters of one tool result past which it is saved whole to `spillover/<call id>.txt` under `engine.terminal_output` (mode 0600 in a directory of mode 0700) and the model gets a `<persisted-output>` block with its size, the file's path and a preview instead; `read_file` alone is never saved. On a route with `context_length` it is lowered to 15% of the window's characters (4 per token), not below 8000. The first saved result of a process removes the saved results older than 24 hours. A positive integer. Default 100000. |
-| `engine.spill_mcp_result_chars` | `ULEI_ENGINE_SPILL_MCP_RESULT_CHARS` | The same threshold for one result of an MCP tool (`mcp__<server>__<tool>`), at most `engine.spill_result_chars` as the window lowers it; a positive integer. Default 50000. |
-| `engine.spill_step_chars` | `ULEI_ENGINE_SPILL_STEP_CHARS` | Characters of all the tool results of one step past which the largest result not saved yet is saved, `read_file` included, until the step's results are within it. On a route with `context_length` it is lowered to 30% of the window's characters, not below 16000. A positive integer. Default 200000. |
-| `engine.spill_preview_chars` | `ULEI_ENGINE_SPILL_PREVIEW_CHARS` | Most characters of the preview of a saved result, cut after its last newline when that keeps more than half; a positive integer. Default 1500. |
-| `engine.concurrent_tool_timeout` | `ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT` | Seconds a parallel batch of tool calls may run; a call still running after that is answered with a timeout error. `0` or less means no deadline. Default 420. |
-| `engine.max_steps` | `ULEI_ENGINE_MAX_STEPS` | Steps of one turn before the summary request. `0` or less, `none`, `null`, `unlimited`, `infinite`, `infinity`, `inf` or `∞` means no limit. Default 200. |
-| `engine.prompt_cache` | `ULEI_ENGINE_PROMPT_CACHE` | C4G cache mode of every turn, compaction and `no-ask-guard` classifier request: `auto_1h` (qb places its breakpoints with the one-hour lifetime), `auto`, or `off`, which sends no cache field. Any other value, or an empty one, refuses the start naming the key. Default `auto_1h`. |
-| `engine.hardline_malformed_mode` | `ULEI_ENGINE_HARDLINE_MALFORMED_MODE` | What the hardline floor of `terminal` does with a command whose grep pattern operands do not parse: `warn` writes `ulei-engine: Hardline downgraded to warning: ...` to stderr, with secrets masked as `security.redact_secrets` says, and runs it unless a hardline pattern or a command substitution in command position refuses it, `block` refuses it (ADR-0016 section 14). Any other value, or an empty one, fails the turn naming the key. Default `warn`. |
-| `engine.empty_response_guard.enabled` | `ULEI_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED` | Two empty replies in a row with zero output tokens from one route end the empty-reply retries early; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
-| `engine.service_unit` | `ULEI_ENGINE_SERVICE_UNIT` | The systemd service unit running the engine, with or without `.service`; `terminal` refuses a command that would restart, stop or kill it. Unset: under systemd (`INVOCATION_ID` set) the unit is the last `.service` component of the engine's cgroup path, and the engine refuses to start when there is none; outside systemd the guard is off. |
-| `engine.soul_file` | `ULEI_ENGINE_SOUL_FILE` | SOUL.md, the identity that opens the system prompt. A missing or blank file fails the turn. |
-| `engine.index_file` | `ULEI_ENGINE_INDEX_FILE` | INDEX.md of the knowledge base; the system prompt names it and the engine does not read it. |
-| `engine.memory_file` | `ULEI_ENGINE_MEMORY_FILE` | MEMORY.md, rendered as the MEMORY block and written by the `memory` tool under the sibling lock file `MEMORY.md.lock`; absent means no block. |
-| `engine.user_file` | `ULEI_ENGINE_USER_FILE` | USER.md, rendered as the USER PROFILE block and written by the `memory` tool (target `user`) under `USER.md.lock`; absent means no block. |
-| `engine.memory_char_limit` | `ULEI_ENGINE_MEMORY_CHAR_LIMIT` | Char limit of the MEMORY store: the `memory` tool refuses a write past it, and the MEMORY block header shows it; a larger file is rendered in full at 100%. Default 2200. |
-| `engine.user_char_limit` | `ULEI_ENGINE_USER_CHAR_LIMIT` | The same for the USER store and the USER PROFILE block. Default 1375. |
-| `engine.skills_dir` | `ULEI_ENGINE_SKILLS_DIR` | Absolute path of the skills directory: one directory per skill with its `SKILL.md`, under category directories. `skills_list` and `skill_view` read it, the skills index lists it, and C6 `skills_dir` names it. Absent means no index; `skills_list` creates it. |
-| `engine.disabled_skills` | `ULEI_ENGINE_DISABLED_SKILLS` | Comma-separated names (frontmatter `name` or directory name) of the skills the index, `skills_list` and `skill_view` leave out. Unset: none. |
-| `engine.skills_index` | `ULEI_ENGINE_SKILLS_INDEX` | Puts the skills index (`## Skills (mandatory)`) into the system prompt of new sessions; off unless set to `1`, `true`, `yes` or `on` (any case). Default off: the search meta-skill of the core sends the agent to `skills_list` and `skill_view` (ADR-0054). |
-| `engine.task_board_file` | `ULEI_ENGINE_TASK_BOARD_FILE` | Absolute path of the file telling how to reach the task board: its address and commands. The task-delegation meta-skill of the core names it and the engine does not read it. Unset: the meta-skill says that no task board is configured. |
-| `engine.core.<id>.file` | `ULEI_ENGINE_CORE_<ID>_FILE` | Absolute path of the UTF-8 file whose stripped text replaces the shipped text of the safeguard or meta-skill `<id>` (`no_unasked_messages`, `no_unfiled_promises`, `no_irreversible_deletion`, `search`, `terminal_and_files`, `task_delegation`; ADR-0054 section 3). A missing, unreadable or blank file fails the turn, and refuses the start of `serve`, naming the key. An id that is not shipped does the same naming its key. |
-| `engine.core.<id>.enabled` | `ULEI_ENGINE_CORE_<ID>_ENABLED` | Keeps the safeguard or meta-skill `<id>` in the system prompt; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
-| `engine.timezone` | `ULEI_ENGINE_TIMEZONE` | IANA zone of the `Conversation started` line, read from the system zone database. Unset: the host's local time from `/etc/localtime`, UTC without that file. |
-| `engine.web_helper` | `ULEI_ENGINE_WEB_HELPER` | Path of the `ulei-web` helper (`cargo build --release --locked -p ulei-engine --features web --bin ulei-web`). Set: `web_search` and `web_extract` are offered and each call runs the helper once with an empty environment. Unset: no web tools. |
-| `engine.web_base_url` | `ULEI_ENGINE_WEB_BASE_URL` | Base URL of the Exa API, an `https://` URL; `/search` and `/contents` are appended to it. A build with the `web-loopback-http` test switch also takes an `http://` URL whose host is a loopback address literal. |
-| `engine.web_env_file` | `ULEI_ENGINE_WEB_ENV_FILE` | Absolute path of the env-file with the line `EXA_API_KEY=<key>`. The helper reads it at each call; the key never enters argv, an environment, the journal or a tool result. |
-| `engine.web_store` | `ULEI_ENGINE_WEB_STORE` | Absolute path of the directory for the full text of each page `web_extract` cut; the result's footer names the file. |
-| `engine.web_extract_char_limit` | `ULEI_ENGINE_WEB_EXTRACT_CHAR_LIMIT` | Characters per page a `web_extract` call without `char_limit` returns whole, clamped to 2000-500000. Default 15000. |
-| `engine.mcp_servers` | `ULEI_ENGINE_MCP_SERVERS` | Names of the MCP servers, comma separated. At the start of each turn every server is connected at once, until the turn is interrupted; one that fails is reported on stderr as `ulei-engine: Failed to connect to MCP server '<server>': <reason>` and the run goes on without its tools. Its tools are offered as `mcp__<server>__<tool>`, every character outside `[A-Za-z0-9_]` of both parts as `_`. |
-| `engine.mcp.<server>.url` | `ULEI_ENGINE_MCP_<SERVER>_URL` | `http://` URL of the server's Streamable HTTP endpoint on `127.0.0.1`, `[::1]` or `localhost` (resolving only to loopback); any other URL fails the run with an error naming the key. |
-| `engine.mcp.<server>.env_file` | `ULEI_ENGINE_MCP_<SERVER>_ENV_FILE` | Absolute path of an env-file whose `NAME=value` lines are the request headers of the server, for example `Authorization=Bearer <token>`. The values never reach argv, an environment, the journal, a tool result or stderr. Unset: no extra headers. |
-| `engine.mcp.<server>.timeout` | `ULEI_ENGINE_MCP_<SERVER>_TIMEOUT` | Seconds one call to the server may take before it fails with `MCP call timed out`. `0` or less means no deadline. Default 300. |
-| `engine.mcp.<server>.connect_timeout` | `ULEI_ENGINE_MCP_<SERVER>_CONNECT_TIMEOUT` | Seconds connecting to the server and listing its tools may take. `0` or less means no deadline. Default 60. |
-| `engine.mcp.<server>.tools.include` | `ULEI_ENGINE_MCP_<SERVER>_TOOLS_INCLUDE` | Tools of the server to offer, comma separated exact names or globs with `*`, `?` or `[...]`. Unset: all. |
-| `engine.mcp.<server>.tools.resources` | `ULEI_ENGINE_MCP_<SERVER>_TOOLS_RESOURCES` | Offers `list_resources` and `read_resource` of a server that advertises resources; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
-| `engine.mcp.<server>.tools.prompts` | `ULEI_ENGINE_MCP_<SERVER>_TOOLS_PROMPTS` | Offers `list_prompts` and `get_prompt` of a server that advertises prompts; read as `tools.resources`. Default on. |
-| `engine.main_channel` | `ULEI_ENGINE_MAIN_CHANNEL` | The channel whose owner prompts (`--channel` equal to it, no `--event`) are top-level owner turns. Unset: no turn is one. |
-| `engine.turn_reminder_file` | `ULEI_ENGINE_TURN_REMINDER_FILE` | Absolute path of the UTF-8 file whose bytes, unchanged, are appended after a blank line to every request copy of the prompt of a top-level owner turn; the journal and the system prompt never carry them. Read when each turn starts; a missing or unreadable file fails that turn, an empty one is off. Unset: off. |
-| `engine.no_ask_guard.route` | `ULEI_ENGINE_NO_ASK_GUARD_ROUTE` | Route alias in qb of the no-ask-guard classifier. Set: on a top-level owner turn, a final reply whose last two non-blank lines (code blocks and URLs left out) hold a `?` goes to one tool-less request on this route per part of the reply; on an `extra` verdict the reply does not end the turn, which continues with the note, at most 2 times per turn; a `legit` verdict, a failure, a timeout or a quota answer delivers the reply as it is (ADR-0023). Unset: off, and no other `engine.no_ask_guard.*` setting is read. |
-| `engine.no_ask_guard.note_file` | `ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE` | Absolute path of the UTF-8 continuation note: the whole user message sent after a held-back reply, with one or more `{chain}` placeholders for the 16-hex chain id; `{{` and `}}` stand for braces. Read when each turn starts; unset, missing, unreadable or without `{chain}` fails that turn. |
-| `engine.no_ask_guard.instructions_file` | `ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE` | Absolute path of the UTF-8 classifier instructions with the placeholders `{tag}` (a one-time `⟦DATA-<12 hex>⟧` marker), `{owner}` (the end of the owner's prompt) and `{reply}` (a part of the reply), braces as in the note. The classifier answers with a JSON object whose `verdict` is `extra` or `legit`. Read when each turn starts; unset, missing, unreadable or without one of the placeholders fails that turn. |
-| `engine.no_ask_guard.log` | `ULEI_ENGINE_NO_ASK_GUARD_LOG` | Absolute path of the JSON-lines file of the guard's records (`pass`, `pass_loop_cap`, `suppressed_continue`, `continuation_done`); its directory is created. A held-back reply whose record cannot be written is delivered instead. |
-| `engine.no_ask_guard.timeout` | `ULEI_ENGINE_NO_ASK_GUARD_TIMEOUT` | Seconds one classifier request may take before it is cancelled and the reply delivered. `0` or less means no deadline. Default 45. |
-| `engine.tool_loop_guardrails.warnings_enabled` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARNINGS_ENABLED` | Appends a `[Tool loop warning: ...]` line to the result of a call that failed again with identical arguments, a tool that failed again this turn, or a read-only call (`read_file`, `search_files`, `web_search`, `web_extract`) that returned the same result again (ADR-0016 section 12); on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
-| `engine.tool_loop_guardrails.hard_stop_enabled` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_ENABLED` | Blocks a call past its `hard_stop_after` count before it runs, halts the turn at the `same_tool_failure` count, and ends the turn after that batch with a fixed answer naming the tool; on only for `1`, `true`, `yes` or `on` (any case). Default off. |
-| `engine.tool_loop_guardrails.warn_after.exact_failure` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE` | Failures of one call with identical arguments in a turn that warn; a positive integer. Default 2. |
-| `engine.tool_loop_guardrails.warn_after.same_tool_failure` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_SAME_TOOL_FAILURE` | Failures of one tool in a turn, with no success of it between, that warn; a positive integer. Default 3. |
-| `engine.tool_loop_guardrails.warn_after.idempotent_no_progress` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_IDEMPOTENT_NO_PROGRESS` | Unchanged results in a turn of one read-only call with identical arguments, each the same as its previous one, that warn; a positive integer. Default 2. |
-| `engine.tool_loop_guardrails.hard_stop_after.exact_failure` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_EXACT_FAILURE` | With hard stop: failures of one call with identical arguments after which it is blocked; a positive integer. Default 5. |
-| `engine.tool_loop_guardrails.hard_stop_after.same_tool_failure` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE` | With hard stop: failures of one tool at which the turn halts; a positive integer. Default 8. |
-| `engine.tool_loop_guardrails.hard_stop_after.idempotent_no_progress` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS` | With hard stop: unchanged results of one read-only call with identical arguments after which it is blocked; a positive integer. Default 5. |
-| `engine.tool_loop_guardrails.loop_caps.max_web_searches` | `ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES` | `web_search` calls one turn may make, hard stop on or off; the next one does not run, gets a `loop_web_search_cap` result and the turn ends after its batch with the fixed answer naming the tool. A non-negative integer; `0` is no limit. Default 50. |
-| `engine.stall_guards` | `ULEI_ENGINE_STALL_GUARDS` | Within a turn, from the 3rd consecutive call of one tool with identical arguments and an identical result, appends a `[note: this is the 3rd consecutive identical call ...]` line; from the 2nd, replaces a successful result of 512 characters or more with a `[note: this result is byte-identical ...]` reference to the first call of the run (ADR-0016 section 12); on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
-| `engine.compression.route` | `ULEI_ENGINE_COMPRESSION_ROUTE` | Route alias in qb of the compaction summary turn, a tool-less turn without `session_key` whose `request_id` is `compact-<16 hex>`. An alias qb refuses makes every compaction store the deterministic fallback summary. Default `compact`. |
-| `engine.compression.timeout` | `ULEI_ENGINE_COMPRESSION_TIMEOUT` | Seconds the summary turn may take before it is cancelled. `0` or less means no deadline. Default 450. |
-| `engine.compression.protect_last_n` | `ULEI_ENGINE_COMPRESSION_PROTECT_LAST_N` | Recent messages a compaction keeps verbatim at least, read as 3 to 8; a non-negative integer. Default 20. |
-| `engine.compression.target_ratio` | `ULEI_ENGINE_COMPRESSION_TARGET_RATIO` | Share of the threshold kept as the verbatim tail, clamped to 0.10-0.80; a decimal number, in the file a string such as `"0.2"` or an integer. Default 0.20. |
-| `engine.compression.threshold` | `ULEI_ENGINE_COMPRESSION_THRESHOLD` | Share of the route's input budget (`context_length` less the step's `max_tokens`) at which a step compacts first, raised to 0.75 for a window under 512000 tokens and floored at 64000 tokens unless that leaves no room; a decimal number as `target_ratio`. Default 0.3. |
-| `engine.compression.threshold_tokens` | `ULEI_ENGINE_COMPRESSION_THRESHOLD_TOKENS` | Prompt tokens at which a step compacts first at the latest, whatever the share gives; a non-negative integer, `0` sets no cap. Default 300000. |
-| `engine.compression.proactive_prune_tokens` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS` | Prompt tokens, read as the compaction reads them, from which a step after tool calls that did not compact prunes old tool results without a model turn, with or without a window (ADR-0098); a non-negative integer, `0` never prunes. Default 120000. |
-| `engine.compression.proactive_prune_min_result_chars` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS` | Characters above which such a prune replaces a tool result outside the last `protect_last_n` messages with its one-line description; a non-negative integer, at least 200, `0` is the default. Default 8000. |
-| `engine.compression.proactive_prune_min_reclaim_tokens` | `ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS` | Rough tokens such a prune must reclaim to be kept; a kept prune waits for the session to regrow by at least `proactive_prune_tokens` before the next. A non-negative integer, `0` keeps any prune. Default 4096. |
-| `engine.routes.<alias>.context_length` | `ULEI_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a step whose prompt, as the last step's usage reports it (`input` + `cache_read` + `cache_write`), reaches the threshold compacts the session first. Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
-| `engine.routes.<alias>.max_tokens` | `ULEI_ENGINE_ROUTES_<ALIAS>_MAX_TOKENS` | `max_tokens` of every step on the route alias, which the window reserves for output; a positive integer. Default 16384. A compaction summary turn always reserves 16384. |
-| `security.redact_secrets` | `ULEI_SECURITY_REDACT_SECRETS` | Masks secrets in the output of `terminal`, `read_file` and `search_files`; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| (the file itself) | `PASEKA_CONFIG` | Path of the config file when no `--config PATH` is given. |
+| `qb.socket` | `PASEKA_QB_SOCKET` | Unix socket of the qb gateway. |
+| `garden.socket` | `PASEKA_GARDEN_SOCKET` | C7 socket of `paseka-garden serve`, which only the `forget` and `archive_search` tools connect to: the `query` of `forget` lists the seedbed's records beside the history candidates, `seed:<seq>` refs are marked and lifted there, and every journal ref it marks or lifts goes to the garden's forget queue; `archive_search` asks the garden first. Unset or unreachable: `forget` says so in a `garden` line, refuses `seed:` refs and keeps journal marks without the queue (ADR-0051 section 5); `archive_search` says so in a `garden_error` line and goes on to the history. |
+| `memory.socket` | `PASEKA_MEMORY_SOCKET` | C10 socket of `paseka-memory serve`, which only the `archive_search` and `archive_read` tools connect to: `archive_search` asks the archive when the garden and the history find nothing, `archive_read` reads an item's original. Unset or unreachable: both tools fail the call saying so (ADR-0051 section 6). |
+| `engine.c6_socket` | `PASEKA_ENGINE_C6_SOCKET` | Path of the C6 socket of `serve`, at most 107 bytes, in a directory only the user can access. |
+| `engine.owner_session` | `PASEKA_ENGINE_OWNER_SESSION` | Session key of the owner's session, which `inject` runs events in and `is_idle` reports on; 1 to 128 chars. |
+| `engine.default_route` | `PASEKA_ENGINE_DEFAULT_ROUTE` | Route alias in qb on which the turns of `serve` run in a session that stores none, matching `^[a-z][a-z0-9_-]{0,63}$`. A global `set_route` (`/model <alias> --global`) stores a default in the journal that takes its place until the next global switch (ADR-0094). |
+| `engine.journal` | `PASEKA_ENGINE_JOURNAL` | Absolute path of the journal file. |
+| `engine.terminal_output` | `PASEKA_ENGINE_TERMINAL_OUTPUT` | Absolute path of the directory for the full output of `terminal` calls whose result was cut. |
+| `engine.spill_result_chars` | `PASEKA_ENGINE_SPILL_RESULT_CHARS` | Characters of one tool result past which it is saved whole to `spillover/<call id>.txt` under `engine.terminal_output` (mode 0600 in a directory of mode 0700) and the model gets a `<persisted-output>` block with its size, the file's path and a preview instead; `read_file` alone is never saved. On a route with `context_length` it is lowered to 15% of the window's characters (4 per token), not below 8000. The first saved result of a process removes the saved results older than 24 hours. A positive integer. Default 100000. |
+| `engine.spill_mcp_result_chars` | `PASEKA_ENGINE_SPILL_MCP_RESULT_CHARS` | The same threshold for one result of an MCP tool (`mcp__<server>__<tool>`), at most `engine.spill_result_chars` as the window lowers it; a positive integer. Default 50000. |
+| `engine.spill_step_chars` | `PASEKA_ENGINE_SPILL_STEP_CHARS` | Characters of all the tool results of one step past which the largest result not saved yet is saved, `read_file` included, until the step's results are within it. On a route with `context_length` it is lowered to 30% of the window's characters, not below 16000. A positive integer. Default 200000. |
+| `engine.spill_preview_chars` | `PASEKA_ENGINE_SPILL_PREVIEW_CHARS` | Most characters of the preview of a saved result, cut after its last newline when that keeps more than half; a positive integer. Default 1500. |
+| `engine.concurrent_tool_timeout` | `PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT` | Seconds a parallel batch of tool calls may run; a call still running after that is answered with a timeout error. `0` or less means no deadline. Default 420. |
+| `engine.max_steps` | `PASEKA_ENGINE_MAX_STEPS` | Steps of one turn before the summary request. `0` or less, `none`, `null`, `unlimited`, `infinite`, `infinity`, `inf` or `∞` means no limit. Default 200. |
+| `engine.prompt_cache` | `PASEKA_ENGINE_PROMPT_CACHE` | C4G cache mode of every turn, compaction and `no-ask-guard` classifier request: `auto_1h` (qb places its breakpoints with the one-hour lifetime), `auto`, or `off`, which sends no cache field. Any other value, or an empty one, refuses the start naming the key. Default `auto_1h`. |
+| `engine.hardline_malformed_mode` | `PASEKA_ENGINE_HARDLINE_MALFORMED_MODE` | What the hardline floor of `terminal` does with a command whose grep pattern operands do not parse: `warn` writes `paseka-engine: Hardline downgraded to warning: ...` to stderr, with secrets masked as `security.redact_secrets` says, and runs it unless a hardline pattern or a command substitution in command position refuses it, `block` refuses it (ADR-0016 section 14). Any other value, or an empty one, fails the turn naming the key. Default `warn`. |
+| `engine.empty_response_guard.enabled` | `PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED` | Two empty replies in a row with zero output tokens from one route end the empty-reply retries early; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| `engine.service_unit` | `PASEKA_ENGINE_SERVICE_UNIT` | The systemd service unit running the engine, with or without `.service`; `terminal` refuses a command that would restart, stop or kill it. Unset: under systemd (`INVOCATION_ID` set) the unit is the last `.service` component of the engine's cgroup path, and the engine refuses to start when there is none; outside systemd the guard is off. |
+| `engine.soul_file` | `PASEKA_ENGINE_SOUL_FILE` | SOUL.md, the identity that opens the system prompt. A missing or blank file fails the turn. |
+| `engine.index_file` | `PASEKA_ENGINE_INDEX_FILE` | INDEX.md of the knowledge base; the system prompt names it and the engine does not read it. |
+| `engine.memory_file` | `PASEKA_ENGINE_MEMORY_FILE` | MEMORY.md, rendered as the MEMORY block and written by the `memory` tool under the sibling lock file `MEMORY.md.lock`; absent means no block. |
+| `engine.user_file` | `PASEKA_ENGINE_USER_FILE` | USER.md, rendered as the USER PROFILE block and written by the `memory` tool (target `user`) under `USER.md.lock`; absent means no block. |
+| `engine.memory_char_limit` | `PASEKA_ENGINE_MEMORY_CHAR_LIMIT` | Char limit of the MEMORY store: the `memory` tool refuses a write past it, and the MEMORY block header shows it; a larger file is rendered in full at 100%. Default 2200. |
+| `engine.user_char_limit` | `PASEKA_ENGINE_USER_CHAR_LIMIT` | The same for the USER store and the USER PROFILE block. Default 1375. |
+| `engine.skills_dir` | `PASEKA_ENGINE_SKILLS_DIR` | Absolute path of the skills directory: one directory per skill with its `SKILL.md`, under category directories. `skills_list` and `skill_view` read it, the skills index lists it, and C6 `skills_dir` names it. Absent means no index; `skills_list` creates it. |
+| `engine.disabled_skills` | `PASEKA_ENGINE_DISABLED_SKILLS` | Comma-separated names (frontmatter `name` or directory name) of the skills the index, `skills_list` and `skill_view` leave out. Unset: none. |
+| `engine.skills_index` | `PASEKA_ENGINE_SKILLS_INDEX` | Puts the skills index (`## Skills (mandatory)`) into the system prompt of new sessions; off unless set to `1`, `true`, `yes` or `on` (any case). Default off: the search meta-skill of the core sends the agent to `skills_list` and `skill_view` (ADR-0054). |
+| `engine.task_board_file` | `PASEKA_ENGINE_TASK_BOARD_FILE` | Absolute path of the file telling how to reach the task board: its address and commands. The task-delegation meta-skill of the core names it and the engine does not read it. Unset: the meta-skill says that no task board is configured. |
+| `engine.core.<id>.file` | `PASEKA_ENGINE_CORE_<ID>_FILE` | Absolute path of the UTF-8 file whose stripped text replaces the shipped text of the safeguard or meta-skill `<id>` (`no_unasked_messages`, `no_unfiled_promises`, `no_irreversible_deletion`, `search`, `terminal_and_files`, `task_delegation`; ADR-0054 section 3). A missing, unreadable or blank file fails the turn, and refuses the start of `serve`, naming the key. An id that is not shipped does the same naming its key. |
+| `engine.core.<id>.enabled` | `PASEKA_ENGINE_CORE_<ID>_ENABLED` | Keeps the safeguard or meta-skill `<id>` in the system prompt; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| `engine.timezone` | `PASEKA_ENGINE_TIMEZONE` | IANA zone of the `Conversation started` line, read from the system zone database. Unset: the host's local time from `/etc/localtime`, UTC without that file. |
+| `engine.web_helper` | `PASEKA_ENGINE_WEB_HELPER` | Path of the `paseka-web` helper (`cargo build --release --locked -p paseka-engine --features web --bin paseka-web`). Set: `web_search` and `web_extract` are offered and each call runs the helper once with an empty environment. Unset: no web tools. |
+| `engine.web_base_url` | `PASEKA_ENGINE_WEB_BASE_URL` | Base URL of the Exa API, an `https://` URL; `/search` and `/contents` are appended to it. A build with the `web-loopback-http` test switch also takes an `http://` URL whose host is a loopback address literal. |
+| `engine.web_env_file` | `PASEKA_ENGINE_WEB_ENV_FILE` | Absolute path of the env-file with the line `EXA_API_KEY=<key>`. The helper reads it at each call; the key never enters argv, an environment, the journal or a tool result. |
+| `engine.web_store` | `PASEKA_ENGINE_WEB_STORE` | Absolute path of the directory for the full text of each page `web_extract` cut; the result's footer names the file. |
+| `engine.web_extract_char_limit` | `PASEKA_ENGINE_WEB_EXTRACT_CHAR_LIMIT` | Characters per page a `web_extract` call without `char_limit` returns whole, clamped to 2000-500000. Default 15000. |
+| `engine.mcp_servers` | `PASEKA_ENGINE_MCP_SERVERS` | Names of the MCP servers, comma separated. At the start of each turn every server is connected at once, until the turn is interrupted; one that fails is reported on stderr as `paseka-engine: Failed to connect to MCP server '<server>': <reason>` and the run goes on without its tools. Its tools are offered as `mcp__<server>__<tool>`, every character outside `[A-Za-z0-9_]` of both parts as `_`. |
+| `engine.mcp.<server>.url` | `PASEKA_ENGINE_MCP_<SERVER>_URL` | `http://` URL of the server's Streamable HTTP endpoint on `127.0.0.1`, `[::1]` or `localhost` (resolving only to loopback); any other URL fails the run with an error naming the key. |
+| `engine.mcp.<server>.env_file` | `PASEKA_ENGINE_MCP_<SERVER>_ENV_FILE` | Absolute path of an env-file whose `NAME=value` lines are the request headers of the server, for example `Authorization=Bearer <token>`. The values never reach argv, an environment, the journal, a tool result or stderr. Unset: no extra headers. |
+| `engine.mcp.<server>.timeout` | `PASEKA_ENGINE_MCP_<SERVER>_TIMEOUT` | Seconds one call to the server may take before it fails with `MCP call timed out`. `0` or less means no deadline. Default 300. |
+| `engine.mcp.<server>.connect_timeout` | `PASEKA_ENGINE_MCP_<SERVER>_CONNECT_TIMEOUT` | Seconds connecting to the server and listing its tools may take. `0` or less means no deadline. Default 60. |
+| `engine.mcp.<server>.tools.include` | `PASEKA_ENGINE_MCP_<SERVER>_TOOLS_INCLUDE` | Tools of the server to offer, comma separated exact names or globs with `*`, `?` or `[...]`. Unset: all. |
+| `engine.mcp.<server>.tools.resources` | `PASEKA_ENGINE_MCP_<SERVER>_TOOLS_RESOURCES` | Offers `list_resources` and `read_resource` of a server that advertises resources; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| `engine.mcp.<server>.tools.prompts` | `PASEKA_ENGINE_MCP_<SERVER>_TOOLS_PROMPTS` | Offers `list_prompts` and `get_prompt` of a server that advertises prompts; read as `tools.resources`. Default on. |
+| `engine.main_channel` | `PASEKA_ENGINE_MAIN_CHANNEL` | The channel whose owner prompts (`--channel` equal to it, no `--event`) are top-level owner turns. Unset: no turn is one. |
+| `engine.turn_reminder_file` | `PASEKA_ENGINE_TURN_REMINDER_FILE` | Absolute path of the UTF-8 file whose bytes, unchanged, are appended after a blank line to every request copy of the prompt of a top-level owner turn; the journal and the system prompt never carry them. Read when each turn starts; a missing or unreadable file fails that turn, an empty one is off. Unset: off. |
+| `engine.no_ask_guard.route` | `PASEKA_ENGINE_NO_ASK_GUARD_ROUTE` | Route alias in qb of the no-ask-guard classifier. Set: on a top-level owner turn, a final reply whose last two non-blank lines (code blocks and URLs left out) hold a `?` goes to one tool-less request on this route per part of the reply; on an `extra` verdict the reply does not end the turn, which continues with the note, at most 2 times per turn; a `legit` verdict, a failure, a timeout or a quota answer delivers the reply as it is (ADR-0023). Unset: off, and no other `engine.no_ask_guard.*` setting is read. |
+| `engine.no_ask_guard.note_file` | `PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE` | Absolute path of the UTF-8 continuation note: the whole user message sent after a held-back reply, with one or more `{chain}` placeholders for the 16-hex chain id; `{{` and `}}` stand for braces. Read when each turn starts; unset, missing, unreadable or without `{chain}` fails that turn. |
+| `engine.no_ask_guard.instructions_file` | `PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE` | Absolute path of the UTF-8 classifier instructions with the placeholders `{tag}` (a one-time `⟦DATA-<12 hex>⟧` marker), `{owner}` (the end of the owner's prompt) and `{reply}` (a part of the reply), braces as in the note. The classifier answers with a JSON object whose `verdict` is `extra` or `legit`. Read when each turn starts; unset, missing, unreadable or without one of the placeholders fails that turn. |
+| `engine.no_ask_guard.log` | `PASEKA_ENGINE_NO_ASK_GUARD_LOG` | Absolute path of the JSON-lines file of the guard's records (`pass`, `pass_loop_cap`, `suppressed_continue`, `continuation_done`); its directory is created. A held-back reply whose record cannot be written is delivered instead. |
+| `engine.no_ask_guard.timeout` | `PASEKA_ENGINE_NO_ASK_GUARD_TIMEOUT` | Seconds one classifier request may take before it is cancelled and the reply delivered. `0` or less means no deadline. Default 45. |
+| `engine.tool_loop_guardrails.warnings_enabled` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARNINGS_ENABLED` | Appends a `[Tool loop warning: ...]` line to the result of a call that failed again with identical arguments, a tool that failed again this turn, or a read-only call (`read_file`, `search_files`, `web_search`, `web_extract`) that returned the same result again (ADR-0016 section 12); on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| `engine.tool_loop_guardrails.hard_stop_enabled` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_ENABLED` | Blocks a call past its `hard_stop_after` count before it runs, halts the turn at the `same_tool_failure` count, and ends the turn after that batch with a fixed answer naming the tool; on only for `1`, `true`, `yes` or `on` (any case). Default off. |
+| `engine.tool_loop_guardrails.warn_after.exact_failure` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE` | Failures of one call with identical arguments in a turn that warn; a positive integer. Default 2. |
+| `engine.tool_loop_guardrails.warn_after.same_tool_failure` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_SAME_TOOL_FAILURE` | Failures of one tool in a turn, with no success of it between, that warn; a positive integer. Default 3. |
+| `engine.tool_loop_guardrails.warn_after.idempotent_no_progress` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_IDEMPOTENT_NO_PROGRESS` | Unchanged results in a turn of one read-only call with identical arguments, each the same as its previous one, that warn; a positive integer. Default 2. |
+| `engine.tool_loop_guardrails.hard_stop_after.exact_failure` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_EXACT_FAILURE` | With hard stop: failures of one call with identical arguments after which it is blocked; a positive integer. Default 5. |
+| `engine.tool_loop_guardrails.hard_stop_after.same_tool_failure` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE` | With hard stop: failures of one tool at which the turn halts; a positive integer. Default 8. |
+| `engine.tool_loop_guardrails.hard_stop_after.idempotent_no_progress` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS` | With hard stop: unchanged results of one read-only call with identical arguments after which it is blocked; a positive integer. Default 5. |
+| `engine.tool_loop_guardrails.loop_caps.max_web_searches` | `PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES` | `web_search` calls one turn may make, hard stop on or off; the next one does not run, gets a `loop_web_search_cap` result and the turn ends after its batch with the fixed answer naming the tool. A non-negative integer; `0` is no limit. Default 50. |
+| `engine.stall_guards` | `PASEKA_ENGINE_STALL_GUARDS` | Within a turn, from the 3rd consecutive call of one tool with identical arguments and an identical result, appends a `[note: this is the 3rd consecutive identical call ...]` line; from the 2nd, replaces a successful result of 512 characters or more with a `[note: this result is byte-identical ...]` reference to the first call of the run (ADR-0016 section 12); on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
+| `engine.compression.route` | `PASEKA_ENGINE_COMPRESSION_ROUTE` | Route alias in qb of the compaction summary turn, a tool-less turn without `session_key` whose `request_id` is `compact-<16 hex>`. An alias qb refuses makes every compaction store the deterministic fallback summary. Default `compact`. |
+| `engine.compression.timeout` | `PASEKA_ENGINE_COMPRESSION_TIMEOUT` | Seconds the summary turn may take before it is cancelled. `0` or less means no deadline. Default 450. |
+| `engine.compression.protect_last_n` | `PASEKA_ENGINE_COMPRESSION_PROTECT_LAST_N` | Recent messages a compaction keeps verbatim at least, read as 3 to 8; a non-negative integer. Default 20. |
+| `engine.compression.target_ratio` | `PASEKA_ENGINE_COMPRESSION_TARGET_RATIO` | Share of the threshold kept as the verbatim tail, clamped to 0.10-0.80; a decimal number, in the file a string such as `"0.2"` or an integer. Default 0.20. |
+| `engine.compression.threshold` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD` | Share of the route's input budget (`context_length` less the step's `max_tokens`) at which a step compacts first, raised to 0.75 for a window under 512000 tokens and floored at 64000 tokens unless that leaves no room; a decimal number as `target_ratio`. Default 0.3. |
+| `engine.compression.threshold_tokens` | `PASEKA_ENGINE_COMPRESSION_THRESHOLD_TOKENS` | Prompt tokens at which a step compacts first at the latest, whatever the share gives; a non-negative integer, `0` sets no cap. Default 300000. |
+| `engine.compression.proactive_prune_tokens` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS` | Prompt tokens, read as the compaction reads them, from which a step after tool calls that did not compact prunes old tool results without a model turn, with or without a window (ADR-0098); a non-negative integer, `0` never prunes. Default 120000. |
+| `engine.compression.proactive_prune_min_result_chars` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS` | Characters above which such a prune replaces a tool result outside the last `protect_last_n` messages with its one-line description; a non-negative integer, at least 200, `0` is the default. Default 8000. |
+| `engine.compression.proactive_prune_min_reclaim_tokens` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS` | Rough tokens such a prune must reclaim to be kept; a kept prune waits for the session to regrow by at least `proactive_prune_tokens` before the next. A non-negative integer, `0` keeps any prune. Default 4096. |
+| `engine.routes.<alias>.context_length` | `PASEKA_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a step whose prompt, as the last step's usage reports it (`input` + `cache_read` + `cache_write`), reaches the threshold compacts the session first. Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
+| `engine.routes.<alias>.max_tokens` | `PASEKA_ENGINE_ROUTES_<ALIAS>_MAX_TOKENS` | `max_tokens` of every step on the route alias, which the window reserves for output; a positive integer. Default 16384. A compaction summary turn always reserves 16384. |
+| `security.redact_secrets` | `PASEKA_SECURITY_REDACT_SECRETS` | Masks secrets in the output of `terminal`, `read_file` and `search_files`; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 
 Per-model default windows: a model id, lowercased, takes the tokens of the longest text of the
 table it contains, the earlier row on a tie, so `claude-opus-4-8-20261001` takes 1000000 from
@@ -1387,4 +1387,4 @@ The config file accepts only section headers, `key = "string"`, `key = integer`,
 its key (`<key> must be a string` and the like). A section `[engine.mcp.<server>]` names a
 server whose name is a bare key; one whose server the server list does not name fails with
 `config <path> line <n>: section [engine.mcp.<server>] is not listed in engine.mcp_servers
-(ULEI_ENGINE_MCP_SERVERS)`.
+(PASEKA_ENGINE_MCP_SERVERS)`.

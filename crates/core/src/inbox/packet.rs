@@ -1,10 +1,10 @@
 //! C1 packet rules of ADR-0007 section 5: canonical JSON, digest, MAC and the publish checks.
 
 use hmac::{Hmac, Mac};
+use paseka_contracts::generated::c1::{EventTrust, Kind};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use ulei_contracts::generated::c1::{EventTrust, Kind};
 
 use super::Error;
 

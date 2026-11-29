@@ -1,4 +1,4 @@
-//! Repository tooling for ulei. Run as `cargo xtask <command>`.
+//! Repository tooling for paseka. Run as `cargo xtask <command>`.
 //!
 //! Commands:
 //! - `arch`                     crate-graph boundaries, source bans (ADR-0001) and the Python
@@ -11,6 +11,7 @@
 //!   needs an ADR with a matching `Affects:` line"
 //! - `units`                    every user service of deploy/systemd sets a class `Slice=`
 //! - `personal`                 no path fragment of the owner's host under deploy/
+//! - `names`                    no old name of the core outside its allowlist (ADR-0113)
 //! - `check [--base REV]`       all of the above in check mode
 
 mod adr;
@@ -18,6 +19,7 @@ mod arch;
 mod codegen;
 mod contracts;
 mod map;
+mod names;
 mod personal;
 mod pytree;
 mod units;
@@ -44,15 +46,17 @@ fn main() -> ExitCode {
         "adr" => adr::run(&root, base),
         "units" => units::run(&root),
         "personal" => personal::run(&root),
+        "names" => names::run(&root),
         "check" => arch::run(&root)
             .and_then(|()| map::run(&root, true))
             .and_then(|()| contracts::run(&root, base))
             .and_then(|()| adr::run(&root, base))
             .and_then(|()| units::run(&root))
-            .and_then(|()| personal::run(&root)),
+            .and_then(|()| personal::run(&root))
+            .and_then(|()| names::run(&root)),
         _ => {
             eprintln!(
-                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | personal | check [--base REV]>"
+                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | personal | names | check [--base REV]>"
             );
             return ExitCode::from(2);
         }

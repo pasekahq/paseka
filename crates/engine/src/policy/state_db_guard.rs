@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use paseka_contracts::generated::c4g::ToolCall;
 use serde_json::Value;
-use ulei_contracts::generated::c4g::ToolCall;
 
 use super::{Policy, Verdict};
 use crate::tools::{PATCH, TERMINAL, WRITE_FILE, basename, normalize, resolve};

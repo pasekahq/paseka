@@ -1,5 +1,5 @@
 //! The content digest of the encoder engine's weight file (ADR-0087 E6c) on the tiny checkpoint
-//! of `tiny_bert`, converted at run time: `convert` seals it, `ulei-garden-embed verify` passes
+//! of `tiny_bert`, converted at run time: `convert` seals it, `paseka-garden-embed verify` passes
 //! the file as written and finds every changed, cut or added byte (a blob, the tokenizer section,
 //! the header's `meta`, the preamble) as a corrupted model file with both digests or lengths,
 //! and refuses an older format as such; no model, no network.
@@ -13,14 +13,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use helper_bin::embed;
+use paseka_garden::embed::check::{self, Verdict};
+use paseka_garden::embed::digest::{self, VerifyError};
+use paseka_garden::embed::{ENGINE_FILE, ONNX_FILE};
+use paseka_garden::serve::EmbedderSettings;
+use paseka_infer::weights::file::{DIGEST, WeightFile};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tiny_bert::{blob_at, convert, find, fixture, hex, verify};
-use ulei_garden::embed::check::{self, Verdict};
-use ulei_garden::embed::digest::{self, VerifyError};
-use ulei_garden::embed::{ENGINE_FILE, ONNX_FILE};
-use ulei_garden::serve::EmbedderSettings;
-use ulei_infer::weights::file::{DIGEST, WeightFile};
 
 /// Stdout and stderr of `verify` on `path`, with its exit code.
 fn run(path: &Path) -> (Option<i32>, String, String) {
@@ -98,7 +98,7 @@ fn verify_finds_every_changed_cut_or_added_byte_as_a_corrupted_model_file() {
         assert_eq!(stdout, "");
         assert!(
             stderr.starts_with(&format!(
-                "ulei-garden-embed verify: {}: model file corrupted: ",
+                "paseka-garden-embed verify: {}: model file corrupted: ",
                 path.display()
             )),
             "{stderr}"
@@ -214,7 +214,7 @@ fn verify_refuses_an_older_format_unreadable_paths_and_bad_usage_on_their_own_te
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
-            "ulei-garden-embed verify: usage: ulei-garden-embed verify FILE\n"
+            "paseka-garden-embed verify: usage: paseka-garden-embed verify FILE\n"
         );
     }
 }

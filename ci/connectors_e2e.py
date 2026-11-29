@@ -1,14 +1,14 @@
 """Source connectors end to end with the real archive under the installed runner unit (ADR-0056
 section 9).
 
-``python3 ci/connectors_e2e.py RELEASE ULEI_MEMORY WORKDIR`` needs a running user manager reachable
+``python3 ci/connectors_e2e.py RELEASE PASEKA_MEMORY WORKDIR`` needs a running user manager reachable
 over the user bus with the release ``deploy/install.sh`` put in place, RELEASE the release
-directory and ULEI_MEMORY the ``ulei-memory`` binary. WORKDIR must lie outside ``/tmp`` and
+directory and PASEKA_MEMORY the ``paseka-memory`` binary. WORKDIR must lie outside ``/tmp`` and
 ``/var/tmp``, which PrivateTmp hides from the unit. It installs the released test connector with
 ``deploy/install.sh --connector test --dir WORKDIR/connectors`` and copies it there under the names
-of ``COPIES``, starts ``ulei-memory serve`` on a fresh archive whose C6 pull goes to the fake engine
-of ``ci/memory_run.py``, writes a synthetic ``ulei.toml`` into the manager's config directory and
-starts ``ulei-connectors.service``. It then checks that the scheduled run of ``test`` ends ``ok``
+of ``COPIES``, starts ``paseka-memory serve`` on a fresh archive whose C6 pull goes to the fake engine
+of ``ci/memory_run.py``, writes a synthetic ``paseka.toml`` into the manager's config directory and
+starts ``paseka-connectors.service``. It then checks that the scheduled run of ``test`` ends ``ok``
 with its items found by C10 `search` with `source` ``test``, as many as the run stored; that the
 unit's scheduled `sync` reaches the real daemon; that after ``reset`` a manual ``run test`` stores
 nothing and finds every item a duplicate; that four copies due at start run at once, with the
@@ -47,7 +47,7 @@ SYNC_TIMEOUT = 2 * SYNC_EVERY + 10
 # hits are all its matches.
 SEARCH_LIMIT = 50
 GROUP = 25
-SYNC_FAILURE = "ulei-connectors: sync:"
+SYNC_FAILURE = "paseka-connectors: sync:"
 FOLDS = (
     "connectors end to end: scheduled run and sync",
     "connectors end to end: reset and repeated run",
@@ -276,7 +276,7 @@ def stopped(e2e: EndToEnd) -> str:
     if state != {"ActiveState": "inactive", "Result": "success"}:
         raise Failure(f"{CONNECTORS} after stop: {state}")
     units = systemctl(
-        "list-units", "--plain", "--no-legend", "--state=active", "ulei-connector-*.service",
+        "list-units", "--plain", "--no-legend", "--state=active", "paseka-connector-*.service",
     ).stdout.split()
     run_dir = e2e.bed.run_dir
     left = sorted(p.name for p in run_dir.iterdir()) if run_dir.exists() else []
@@ -285,7 +285,7 @@ def stopped(e2e: EndToEnd) -> str:
         raise Failure(f"active run units {units}; left in run_dir {left}; sync failures {failed}")
     records = run_records(e2e.bed.log)
     return (
-        f"inactive with result success; no ulei-connector-*.service active; run_dir "
+        f"inactive with result success; no paseka-connector-*.service active; run_dir "
         f"{'empty' if run_dir.exists() else 'removed'}; {len(records)} run records, all "
         f"{sorted({r['outcome'] for r in records})}; no sync failure line over the whole run"
     )
@@ -311,7 +311,7 @@ def run_checks(notices: Notices, release: Path, memory: str, work: Path) -> bool
     bed.state = dirs["state"] / "connectors" / "state"
     bed.log = dirs["state"] / "connectors" / "runs.jsonl"
     bed.run_dir = dirs["connectors_run"]
-    bed.config = dirs["config"] / "ulei.toml"
+    bed.config = dirs["config"] / "paseka.toml"
     root = work / "memory"
     root.mkdir(mode=0o700)
     bed.c10 = root / "run" / "memory.sock"
@@ -353,13 +353,13 @@ def run_checks(notices: Notices, release: Path, memory: str, work: Path) -> bool
             stop(daemon)
     finally:
         systemctl("stop", CONNECTORS)
-        systemctl("stop", "ulei-connector-*.service")
+        systemctl("stop", "paseka-connector-*.service")
         engine.close()
 
 
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
-        print("usage: connectors_e2e.py RELEASE ULEI_MEMORY WORKDIR", file=sys.stderr)
+        print("usage: connectors_e2e.py RELEASE PASEKA_MEMORY WORKDIR", file=sys.stderr)
         return 2
     try:
         passed = run(Path(argv[0]).resolve(), argv[1], Path(argv[2]).resolve())

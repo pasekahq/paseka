@@ -1,5 +1,5 @@
 //! The transient unit of a run (ADR-0056 sections 5.1, 5.2 and 5.5): the `systemd-run` argv with
-//! its properties, and the launcher `ulei-connectors exec` inside it with its checks, Landlock and
+//! its properties, and the launcher `paseka-connectors exec` inside it with its checks, Landlock and
 //! environment.
 
 use std::ffi::{OsStr, OsString};
@@ -14,7 +14,7 @@ use super::sandbox;
 /// Exit status of the launcher when it refuses; `systemd-run --wait` passes it through.
 pub const REFUSED_EXIT: u8 = 125;
 /// Start of each line the launcher writes on stderr.
-pub(super) const LAUNCHER_PREFIX: &str = "ulei-connectors: exec ";
+pub(super) const LAUNCHER_PREFIX: &str = "paseka-connectors: exec ";
 /// After [`LAUNCHER_PREFIX`]: a refusal, followed by `<code>: <reason>`.
 pub(super) const REFUSED: &str = "refused ";
 /// After [`LAUNCHER_PREFIX`]: the Landlock the connector runs under, `abi <n>` or `off`, written
@@ -32,7 +32,7 @@ const KEPT: [&str; 3] = ["LISTEN_FDS", "LISTEN_FDNAMES", "LISTEN_PID"];
 
 /// The unit of a run of `name` started at Unix second `at`.
 pub(super) fn unit_name(name: &str, at: u64) -> String {
-    format!("ulei-connector-{name}-{at}.service")
+    format!("paseka-connector-{name}-{at}.service")
 }
 
 /// The `systemd-run` options and properties of a run in `unit` that may last `timeout`
@@ -258,7 +258,7 @@ fn check_status(status: &str) -> Result<(), String> {
 }
 
 /// Checks that the cgroup v2 line of `/proc/self/cgroup` ends in a run unit of `name`,
-/// `ulei-connector-<name>-<unix time>.service`.
+/// `paseka-connector-<name>-<unix time>.service`.
 ///
 /// # Errors
 /// No cgroup v2 line, or its last segment is not such a unit; the text names it.
@@ -269,14 +269,14 @@ fn check_cgroup(cgroup: &str, name: &str) -> Result<(), String> {
         .ok_or("/proc/self/cgroup has no cgroup v2 line")?;
     let last = path.rsplit('/').next().unwrap_or(path);
     let at = last
-        .strip_prefix("ulei-connector-")
+        .strip_prefix("paseka-connector-")
         .and_then(|rest| rest.strip_prefix(name))
         .and_then(|rest| rest.strip_prefix('-'))
         .and_then(|rest| rest.strip_suffix(".service"));
     match at {
         Some(at) if !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()) => Ok(()),
         _ => Err(format!(
-            "cgroup {path} is not a run unit ulei-connector-{name}-<unix time>.service"
+            "cgroup {path} is not a run unit paseka-connector-{name}-<unix time>.service"
         )),
     }
 }
@@ -308,8 +308,8 @@ mod tests {
     #[test]
     fn the_unit_carries_the_manifest_timeout_and_its_name_without_suffix() {
         let unit = unit_name("notes", 1_700_000_000);
-        assert_eq!(unit, "ulei-connector-notes-1700000000.service");
-        let broker = Path::new("/run/c/ulei-connector-notes-1700000000.sock");
+        assert_eq!(unit, "paseka-connector-notes-1700000000.service");
+        let broker = Path::new("/run/c/paseka-connector-notes-1700000000.sock");
         let args = systemd_run(&unit, 7, broker, false);
         assert_eq!(
             args[..5],
@@ -318,7 +318,7 @@ mod tests {
                 "--wait",
                 "--pipe",
                 "--collect",
-                "--unit=ulei-connector-notes-1700000000"
+                "--unit=paseka-connector-notes-1700000000"
             ]
         );
         assert!(args.iter().all(|a| a.starts_with("--")));
@@ -331,7 +331,7 @@ mod tests {
             "NoNewPrivileges=yes",
             "RestrictAddressFamilies=",
             "SystemCallErrorNumber=EPERM",
-            "OpenFile=/run/c/ulei-connector-notes-1700000000.sock:broker",
+            "OpenFile=/run/c/paseka-connector-notes-1700000000.sock:broker",
             "IOSchedulingClass=idle",
             "Nice=10",
         ] {
@@ -377,17 +377,17 @@ mod tests {
         let base = "0::/user.slice/user-1001.slice/user@1001.service/app.slice/";
         assert_eq!(
             check_cgroup(
-                &format!("{base}ulei-connector-test-1700000000.service\n"),
+                &format!("{base}paseka-connector-test-1700000000.service\n"),
                 "test"
             ),
             Ok(())
         );
         for last in [
-            "ulei-connector-other-1700000000.service",
-            "ulei-connector-test-2-1700000000.service",
-            "ulei-connector-test-.service",
-            "ulei-connector-test-1700000000.scope",
-            "ulei-engine.service",
+            "paseka-connector-other-1700000000.service",
+            "paseka-connector-test-2-1700000000.service",
+            "paseka-connector-test-.service",
+            "paseka-connector-test-1700000000.scope",
+            "paseka-engine.service",
         ] {
             let refused = check_cgroup(&format!("{base}{last}\n"), "test").expect_err(last);
             assert!(refused.contains(last), "{refused}");

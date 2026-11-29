@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use paseka_contracts::BUILD_VERSION;
 use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
 
 use crate::config::Settings;
 use crate::hive;
@@ -248,7 +248,7 @@ impl Server {
         let result = json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "ulei-hive-mcp", "version": BUILD_VERSION},
+            "serverInfo": {"name": "paseka-hive-mcp", "version": BUILD_VERSION},
             "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), and claim, send or withdraw a due reminder or watchdog alert (hive_reminder).",
         });
         Response::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
@@ -278,7 +278,7 @@ impl Server {
         let card = card.as_deref().unwrap_or("-");
         let result = match outcome {
             Ok(output) => {
-                eprintln!("ulei-hive-mcp: {name} {card} ok {elapsed} ms");
+                eprintln!("paseka-hive-mcp: {name} {card} ok {elapsed} ms");
                 json!({
                     "content": [{"type": "text", "text": output.to_string()}],
                     "structuredContent": output,
@@ -286,7 +286,7 @@ impl Server {
                 })
             }
             Err(refusal) => {
-                eprintln!("ulei-hive-mcp: {name} {card} error {elapsed} ms");
+                eprintln!("paseka-hive-mcp: {name} {card} error {elapsed} ms");
                 json!({
                     "content": [{"type": "text", "text": refusal.0}],
                     "isError": true,

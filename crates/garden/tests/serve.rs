@@ -1,6 +1,6 @@
-//! `ulei-garden serve` through the built binary and raw HTTP on its socket; the peer check, a
+//! `paseka-garden serve` through the built binary and raw HTTP on its socket; the peer check, a
 //! store failure and the effects of `seedbed_done` on the daemon through
-//! `ulei_garden::serve::Server` on a socketpair. All people, places and texts are fictional.
+//! `paseka_garden::serve::Server` on a socketpair. All people, places and texts are fictional.
 
 #![allow(
     missing_docs,
@@ -26,25 +26,25 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use helper_bin::embed;
-use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
-use ulei_garden::api::ApiConfig;
-use ulei_garden::edge::EdgeConfig;
-use ulei_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
-use ulei_garden::miss::{self, ProducerKey};
-use ulei_garden::model::{
+use paseka_contracts::BUILD_VERSION;
+use paseka_garden::api::ApiConfig;
+use paseka_garden::edge::EdgeConfig;
+use paseka_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
+use paseka_garden::miss::{self, ProducerKey};
+use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
     TtlKind, TtlTable,
 };
-use ulei_garden::profile::Profile;
-use ulei_garden::rerank;
-use ulei_garden::second::Provider;
-use ulei_garden::serve::{MAX_BODY, Server, Settings, TIMEOUT, open};
-use ulei_garden::store::{ForgetQueued, SeedMark, Store, starting_domains};
-use ulei_garden::wire::c7;
-use ulei_garden::worker::{Schedule, SystemClock, Wake};
+use paseka_garden::profile::Profile;
+use paseka_garden::rerank;
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{MAX_BODY, Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{ForgetQueued, SeedMark, Store, starting_domains};
+use paseka_garden::wire::c7;
+use paseka_garden::worker::{Schedule, SystemClock, Wake};
+use serde_json::{Value, json};
 
-const GARDEN: &str = env!("CARGO_BIN_EXE_ulei-garden");
+const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 
 /// A fresh 0700 directory short enough for a socket path, removed on drop.
 struct Scratch(PathBuf);
@@ -59,7 +59,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-garden-it-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-garden-it-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -90,19 +90,19 @@ impl Scratch {
         )
     }
 
-    /// `ulei.toml` holding `text`.
+    /// `paseka.toml` holding `text`.
     fn config(&self, text: &str) -> PathBuf {
-        let path = self.0.join("ulei.toml");
+        let path = self.0.join("paseka.toml");
         fs::write(&path, text).unwrap();
         path
     }
 
-    /// `ulei.toml` naming the store and the socket.
+    /// `paseka.toml` naming the store and the socket.
     fn full_config(&self) -> PathBuf {
         self.config_with("")
     }
 
-    /// `ulei.toml` naming the store, the socket and the producer key on lines 2 to 4, then
+    /// `paseka.toml` naming the store, the socket and the producer key on lines 2 to 4, then
     /// `extra` from line 5, then the inbox socket.
     fn config_with(&self, extra: &str) -> PathBuf {
         self.config(&format!(
@@ -152,7 +152,7 @@ enum Started {
     Exited(Option<i32>, String),
 }
 
-/// `ulei-garden serve --config <config>` until its ready line or its exit.
+/// `paseka-garden serve --config <config>` until its ready line or its exit.
 fn launch(config: &Path) -> Started {
     let mut child = Command::new(GARDEN)
         .args(["serve", "--config"])
@@ -176,7 +176,7 @@ fn launch(config: &Path) -> Started {
             .unwrap();
         return Started::Exited(status.code(), stderr);
     }
-    assert!(line.starts_with("ulei-garden ready /"), "{line}");
+    assert!(line.starts_with("paseka-garden ready /"), "{line}");
     Started::Ready(Daemon(child))
 }
 
@@ -351,7 +351,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     assert_eq!(
         health,
         c7::Health {
-            version: format!("ulei-garden {BUILD_VERSION}"),
+            version: format!("paseka-garden {BUILD_VERSION}"),
             dense: c7::DenseState::Off,
             dense_error: None,
             failed_proposes: 0,
@@ -476,7 +476,7 @@ fn settings(store: &Path) -> Settings {
 fn serve_pair(
     store: &Path,
     uid: u32,
-    setup: impl FnOnce(&ulei_garden::api::Garden),
+    setup: impl FnOnce(&paseka_garden::api::Garden),
     sent: &[u8],
 ) -> (u16, Vec<u8>) {
     let garden = open(&settings(store), None).unwrap();
@@ -504,7 +504,7 @@ fn failing_store_answers_store_failed() {
     let scratch = Scratch::new();
     let own = rustix::process::geteuid().as_raw();
     let body = owner_fact("Cleo Placeholder", "Cleo Placeholder grows tomatoes.").to_string();
-    let read_only = |g: &ulei_garden::api::Garden| {
+    let read_only = |g: &paseka_garden::api::Garden| {
         g.store()
             .conn()
             .execute_batch("PRAGMA query_only = 1")
@@ -621,7 +621,7 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
     assert_eq!(line, "garden: worker: sqlite_constraint\n");
     let health: c7::Health =
         serde_json::from_slice(&ok(&scratch.socket(), "health", &json!({}))).unwrap();
-    assert_eq!(health.version, format!("ulei-garden {BUILD_VERSION}"));
+    assert_eq!(health.version, format!("paseka-garden {BUILD_VERSION}"));
     let found = search(&scratch.socket(), &json!({"q": "ice cream"}));
     assert_eq!(found.facts.len(), 0, "expired, though its pass failed");
 
@@ -1460,7 +1460,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
                     let q = format!("violin teacher number {n}");
                     miss::queue(s, &settings.producer_key, &q, now())?;
                 }
-                Ok::<_, ulei_garden::store::StoreError>(())
+                Ok::<_, paseka_garden::store::StoreError>(())
             })
             .unwrap();
     }
@@ -1525,7 +1525,7 @@ fn embedder_section(scratch: &Scratch, helper: &Path, model_dir: &Path, extra: &
     )
 }
 
-/// The helper `ulei-garden-embed --embedder fake`, behind a script that adds the flag to the
+/// The helper `paseka-garden-embed --embedder fake`, behind a script that adds the flag to the
 /// arguments the daemon passes.
 fn fake_helper(scratch: &Scratch) -> PathBuf {
     script(
@@ -2717,7 +2717,7 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
     store.pin(&FactId("f-choir".into()), now()).unwrap();
     store
         .forget(
-            &[ulei_garden::store::ForgetRef::Journal("c8:41".into())],
+            &[paseka_garden::store::ForgetRef::Journal("c8:41".into())],
             "The owner asked.",
             "s3-t12",
             now(),
@@ -3206,11 +3206,11 @@ fn engine_model(scratch: &Scratch, tag: &str) -> (tiny_bert::Dir, PathBuf, Vec<u
 fn put_engine(model: &Path, bytes: &[u8]) {
     let part = model.join("next.part");
     fs::write(&part, bytes).unwrap();
-    fs::rename(&part, model.join(ulei_garden::embed::ENGINE_FILE)).unwrap();
+    fs::rename(&part, model.join(paseka_garden::embed::ENGINE_FILE)).unwrap();
 }
 
 /// `good` with one byte flipped inside the first query weight blob: the helper's start does not
-/// see it, `ulei-garden-embed verify` does.
+/// see it, `paseka-garden-embed verify` does.
 #[cfg(feature = "native")]
 fn blob_flipped(good: &[u8]) -> Vec<u8> {
     let mut bad = good.to_vec();
@@ -3281,7 +3281,7 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
  {
     let scratch = Scratch::new();
     let (_dir, model, good) = engine_model(&scratch, "serve-blob");
-    let engine = model.join(ulei_garden::embed::ENGINE_FILE);
+    let engine = model.join(paseka_garden::embed::ENGINE_FILE);
     put_engine(&model, &blob_flipped(&good));
     let daemon = launched(&engine_config(&scratch, &model, 1));
     let socket = scratch.socket();
@@ -3317,7 +3317,7 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
         .unwrap();
     assert_eq!(
         model_id,
-        tiny_bert::hex(&good[ulei_infer::weights::file::DIGEST])
+        tiny_bert::hex(&good[paseka_infer::weights::file::DIGEST])
     );
     let since = std::time::Instant::now();
     // No search meanwhile: the worker's passages wait for two quiet seconds after one.
@@ -3391,7 +3391,7 @@ fn a_helper_refusing_a_corrupted_file_starts_the_daemon_lexical_only_and_every_o
  {
     let scratch = Scratch::new();
     let (_dir, model, good) = engine_model(&scratch, "serve-refuse");
-    let engine = model.join(ulei_garden::embed::ENGINE_FILE);
+    let engine = model.join(paseka_garden::embed::ENGINE_FILE);
     let config = engine_config(&scratch, &model, 86_400);
     // Truncated: the helper refuses it at start with the class `corrupted`.
     put_engine(&model, &good[..good.len() - 1]);

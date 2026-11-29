@@ -16,12 +16,12 @@ from inbox_load import Failure
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "ci/release_assets.sh"
-ARCHIVE = "ulei-x86_64-unknown-linux-musl.tar.gz"
+ARCHIVE = "paseka-x86_64-unknown-linux-musl.tar.gz"
 SUM = f"{ARCHIVE}.sha256"
 TIMEOUT = 60.0
-BINARIES = ("ulei", "ulei-inbox", "ulei-engine", "ulei-web", "ulei-tg", "ulei-connectors",
-            "ulei-memory", "ulei-hive-mcp", "ulei-priv", "ulei-garden", "ulei-garden-embed")
-CONNECTOR = ("connectors/test/ulei-connector-test", "connectors/test/connector.json")
+BINARIES = ("paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors",
+            "paseka-memory", "paseka-hive-mcp", "paseka-priv", "paseka-garden", "paseka-garden-embed")
+CONNECTOR = ("connectors/test/paseka-connector-test", "connectors/test/connector.json")
 FOLD = "release assets"
 
 
@@ -112,13 +112,13 @@ def refusals(work: Path) -> str:
 
     changed = work / "changed"
     make_release(changed)
-    (changed / "ulei-engine").write_bytes(b"other bytes\n")
+    (changed / "paseka-engine").write_bytes(b"other bytes\n")
     results.append(refused("a file other than SHA256SUMS", "SHA256SUMS", changed,
                            work / "assets-changed"))
 
     missing = work / "missing"
-    make_release(missing, skip="ulei-garden")
-    results.append(refused("no ulei-garden", "verify", missing, work / "assets-missing"))
+    make_release(missing, skip="paseka-garden")
+    results.append(refused("no paseka-garden", "verify", missing, work / "assets-missing"))
 
     malformed = work / "malformed"
     make_release(malformed)

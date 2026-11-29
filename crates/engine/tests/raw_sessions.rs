@@ -1,4 +1,4 @@
-//! C6 `raw_sessions` of `ulei-engine serve` on synthetic journals: the turn messages in `n`
+//! C6 `raw_sessions` of `paseka-engine serve` on synthetic journals: the turn messages in `n`
 //! order with their stored bytes and index text, compaction rows left out, forgotten and
 //! untimed rows served, the cursor, the page bounds and a message over them skipped by reference.
 
@@ -9,12 +9,12 @@ mod fake_gateway;
 
 use c6_wire::{Engine, config, ok, post, start};
 use fake_gateway::{FakeGateway, Scratch, text_block};
+use paseka_engine::agent::{Compacted, Ended, Outcome, Step};
+use paseka_engine::journal::marks::Target;
+use paseka_engine::journal::{Journal, Turn};
+use paseka_engine::wire::c4g::{Message, Role, StopReason};
+use paseka_engine::wire::c6::{RawSessionsPage, RawSkipped};
 use serde_json::{Value, json};
-use ulei_engine::agent::{Compacted, Ended, Outcome, Step};
-use ulei_engine::journal::marks::Target;
-use ulei_engine::journal::{Journal, Turn};
-use ulei_engine::wire::c4g::{Message, Role, StopReason};
-use ulei_engine::wire::c6::{RawSessionsPage, RawSkipped};
 
 const AT: i64 = 1_700_000_000;
 

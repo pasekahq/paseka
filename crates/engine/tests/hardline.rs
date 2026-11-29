@@ -10,11 +10,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use paseka_engine::policy::{Chain, Hardline, MalformedGrep, Policy, Verdict};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Context, Interrupt, Registry};
+use paseka_engine::wire::c4g::ToolCall;
 use serde_json::{Value, json};
-use ulei_engine::policy::{Chain, Hardline, MalformedGrep, Policy, Verdict};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Context, Interrupt, Registry};
-use ulei_engine::wire::c4g::ToolCall;
 
 // Commands under `/home` are split with `concat!` before the slash after it: the source lint
 // reads that path prefix as a personal path.
@@ -26,7 +26,7 @@ const PARSER_LIMIT: &str = "command parser limit exceeded";
 const MALFORMED: &str = "command parser limit or malformed executable payload";
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ulei-hardline-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("paseka-hardline-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -70,12 +70,12 @@ fn block_with(policy: &mut Hardline, command: &str) -> Option<String> {
 }
 
 fn block(command: &str) -> Option<String> {
-    let dir = std::env::temp_dir().join("ulei-hardline-unused");
+    let dir = std::env::temp_dir().join("paseka-hardline-unused");
     block_with(&mut floor(Some(HOME), &dir), command)
 }
 
 fn block_in_block_mode(command: &str) -> Option<String> {
-    let dir = std::env::temp_dir().join("ulei-hardline-unused");
+    let dir = std::env::temp_dir().join("paseka-hardline-unused");
     let mut policy = Hardline::new(
         Some(HOME.into()),
         dir,

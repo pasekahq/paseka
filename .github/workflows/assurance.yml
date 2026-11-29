@@ -2,7 +2,7 @@ name: Assurance
 
 # ADR-0087 E12a: the heavy checks of the encoder engine and the garden's embedder path, on demand and
 # weekly; never on pull requests and never a required check. Mutation testing (cargo-mutants,
-# sharded) of all of `ulei-infer` and of the garden lines the encoder work changed; coverage-
+# sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
 # corrupted, truncated and replaced weight files, upgrade from an ONNX-backend store, disk full,
@@ -75,8 +75,8 @@ jobs:
           "$RUNNER_TEMP/ref-venv/bin/pip" install --quiet -r ci/requirements-encoder-ref.txt
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          cargo build --release --locked -p ulei-garden-embed --features native
-          python3 ci/encoder_model.py e5 encoder-e5 target/release/ulei-garden-embed "$RUNNER_TEMP/ref-venv/bin/python"
+          cargo build --release --locked -p paseka-garden-embed --features native
+          python3 ci/encoder_model.py e5 encoder-e5 target/release/paseka-garden-embed "$RUNNER_TEMP/ref-venv/bin/python"
           rm -rf encoder-e5/checkpoint encoder-e5/order.u32
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -120,7 +120,7 @@ jobs:
       - name: Shard ${{ matrix.shard }} of 16
         run: |
           rc=0
-          timeout 315m cargo mutants -p ulei-infer --all-features --shard "${{ matrix.shard }}/16" \
+          timeout 315m cargo mutants -p paseka-infer --all-features --shard "${{ matrix.shard }}/16" \
             --jobs 2 --timeout-multiplier 4 --minimum-test-timeout 60 --output mutants-out -- --tests || rc=$?
           echo "cargo mutants exit $rc"
           case "$rc" in 0 | 2 | 3) ;; *) exit "$rc" ;; esac
@@ -161,8 +161,8 @@ jobs:
       - name: Shard ${{ matrix.shard }} of 12
         run: |
           rc=0
-          timeout 315m cargo mutants -p ulei-garden -p ulei-garden-embed --test-package ulei-garden \
-            --test-package ulei-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
+          timeout 315m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
+            --test-package paseka-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
             --shard "${{ matrix.shard }}/12" --jobs 2 --timeout-multiplier 4 --minimum-test-timeout 120 \
             --output mutants-out -- --lib --bins --test worker --test embed_native --test embed_pipe \
             --test embed_verify --test embed_convert --test embed_backends --test serve --test store || rc=$?
@@ -196,7 +196,7 @@ jobs:
       - name: NEON kernel and its dispatch
         run: |
           rc=0
-          timeout 315m cargo mutants -p ulei-infer --all-features -f crates/infer/src/kernels/neon.rs \
+          timeout 315m cargo mutants -p paseka-infer --all-features -f crates/infer/src/kernels/neon.rs \
             -f crates/infer/src/kernels/mod.rs --jobs 2 --timeout-multiplier 4 --minimum-test-timeout 60 \
             --output mutants-out -- --tests || rc=$?
           echo "cargo mutants exit $rc"
@@ -213,7 +213,7 @@ jobs:
           retention-days: 30
 
   # The missed mutants of both, again, with the strong tests: the e5 golden int8 test and the
-  # tokenizer parity cases at opt-level 3 for ulei-infer, the whole garden suite for the garden.
+  # tokenizer parity cases at opt-level 3 for paseka-infer, the whole garden suite for the garden.
   # What survives that is listed for triage (equivalent, or a test gap to close).
   mutants-survivors:
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mutants) }}
@@ -248,20 +248,20 @@ jobs:
       # the fp32 checkpoint, which the model job does not keep (470 MB).
       - name: The fp32 checkpoint for tests/golden.rs
         run: python3 ci/encoder_model.py checkpoint e5 encoder-e5/checkpoint
-      - name: ulei-infer survivors with the strong tests
+      - name: paseka-infer survivors with the strong tests
         env:
-          ULEI_INFER_MODEL_DIR: ${{ github.workspace }}/encoder-e5/checkpoint
+          PASEKA_INFER_MODEL_DIR: ${{ github.workspace }}/encoder-e5/checkpoint
           CARGO_PROFILE_DEV_OPT_LEVEL: "3"
-          ULEI_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-          ULEI_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
-          ULEI_INFER_TOKENIZER_FILE: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-          ULEI_INFER_TOKENIZER_CASES: ${{ github.workspace }}/encoder-e5/ref/parity/e5-cases.jsonl
-          ULEI_INFER_FUZZ_ROUNDS: "2000"
+          PASEKA_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+          PASEKA_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
+          PASEKA_INFER_TOKENIZER_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+          PASEKA_INFER_TOKENIZER_CASES: ${{ github.workspace }}/encoder-e5/ref/parity/e5-cases.jsonl
+          PASEKA_INFER_FUZZ_ROUNDS: "2000"
         run: |
           mapfile -t res < summary/infer/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
-            timeout 160m cargo mutants -p ulei-infer --all-features "${args[@]}" --jobs 2 --timeout-multiplier 4 \
+            timeout 160m cargo mutants -p paseka-infer --all-features "${args[@]}" --jobs 2 --timeout-multiplier 4 \
               --minimum-test-timeout 300 --output again/infer -- -- --include-ignored --skip fuzz_long --skip every_f32 || true
           fi
           python3 ci/mutants_summary.py survivors summary/infer/missed.txt again/infer summary/infer
@@ -272,8 +272,8 @@ jobs:
           mapfile -t res < summary/garden/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
-            timeout 160m cargo mutants -p ulei-garden -p ulei-garden-embed --test-package ulei-garden \
-              --test-package ulei-garden-embed --features native "${args[@]}" --jobs 2 --timeout-multiplier 4 \
+            timeout 160m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
+              --test-package paseka-garden-embed --features native "${args[@]}" --jobs 2 --timeout-multiplier 4 \
               --minimum-test-timeout 180 --output again/garden || true
           fi
           python3 ci/mutants_summary.py survivors summary/garden/missed.txt again/garden summary/garden
@@ -322,9 +322,9 @@ jobs:
           path: encoder-e5
       - name: Seeds
         run: |
-          cargo build --release --locked -p ulei-garden-embed --features native
-          python3 fuzz/make_seeds.py --repo . --e5 encoder-e5/model/model.ulei-infer \
-            --texts encoder-e5/ref/texts/synthetic-664.jsonl --helper target/release/ulei-garden-embed \
+          cargo build --release --locked -p paseka-garden-embed --features native
+          python3 fuzz/make_seeds.py --repo . --e5 encoder-e5/model/model.paseka-infer \
+            --texts encoder-e5/ref/texts/synthetic-664.jsonl --helper target/release/paseka-garden-embed \
             --out "$RUNNER_TEMP/seeds"
           (cd fuzz/replay && cargo build --release --locked)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -334,8 +334,8 @@ jobs:
           restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Fuzz ${{ matrix.target }}
         env:
-          ULEI_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
-          ULEI_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
+          PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
+          PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
           MINUTES: ${{ inputs.fuzz_minutes || 45 }}
         run: |
           mkdir -p corpus artifacts
@@ -374,12 +374,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: asan-infer, sanitizer: address, args: "-p ulei-infer --all-features" }
-          - { name: asan-golden, sanitizer: address, args: "-p ulei-infer --all-features --test golden_int8" }
-          - { name: asan-garden, sanitizer: address, helper: true, args: "-p ulei-garden --features native --lib --bins --test embed_pipe --test embed_native --test embed_verify --test worker" }
+          - { name: asan-infer, sanitizer: address, args: "-p paseka-infer --all-features" }
+          - { name: asan-golden, sanitizer: address, args: "-p paseka-infer --all-features --test golden_int8" }
+          - { name: asan-garden, sanitizer: address, helper: true, args: "-p paseka-garden --features native --lib --bins --test embed_pipe --test embed_native --test embed_verify --test worker" }
           # The nice-per-thread test counts the helper's threads by name; TSan adds one of its own.
-          - { name: tsan-garden, sanitizer: thread, helper: true, args: "-p ulei-garden --features native --lib --bins --test embed_pipe --test embed_native --test embed_verify --test worker -- --skip the_indexing_lane_runs_at_a_lower_priority" }
-          - { name: tsan-infer, sanitizer: thread, args: "-p ulei-infer --all-features" }
+          - { name: tsan-garden, sanitizer: thread, helper: true, args: "-p paseka-garden --features native --lib --bins --test embed_pipe --test embed_native --test embed_verify --test worker -- --skip the_indexing_lane_runs_at_a_lower_priority" }
+          - { name: tsan-infer, sanitizer: thread, args: "-p paseka-infer --all-features" }
     env:
       # rustix's libc backend: its default raw syscalls (inline asm) bypass the sanitizers'
       # interceptors, so an munmap is unseen and the next mmap at the same address shows up as a
@@ -387,8 +387,8 @@ jobs:
       RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} --cfg rustix_use_libc
       RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }} --cfg rustix_use_libc
       CARGO_PROFILE_DEV_OPT_LEVEL: "2"
-      ULEI_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-      ULEI_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
+      PASEKA_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+      PASEKA_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
       # Reports of the helper children land beside the test's own (log_path), so a child's
       # report fails the job even if its parent test passed.
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1:log_path=${{ github.workspace }}/reports/asan
@@ -416,7 +416,7 @@ jobs:
           echo "symbolizer: $ASAN_SYMBOLIZER_PATH"
           # The garden's tests run the helper of its own package, built beside the daemon (ADR-0104).
           if [ "${{ matrix.helper }}" = true ]; then
-            cargo build -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p ulei-garden-embed --features native
+            cargo build -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p paseka-garden-embed --features native
           fi
           cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked ${{ matrix.args }}
       - name: No report from any process
@@ -510,10 +510,10 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - name: Static musl daemon and helper
         run: |
-          cargo build --release --locked -p ulei-garden --bin ulei-garden --target x86_64-unknown-linux-musl
-          cargo build --release --locked -p ulei-garden-embed --features native --target x86_64-unknown-linux-musl
-          mkdir -p out/bin && cp target/x86_64-unknown-linux-musl/release/ulei-garden target/x86_64-unknown-linux-musl/release/ulei-garden-embed out/bin/
-          (cd out/bin && file ulei-garden ulei-garden-embed && sha256sum ulei-garden ulei-garden-embed | tee SHA256SUMS)
+          cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
+          cargo build --release --locked -p paseka-garden-embed --features native --target x86_64-unknown-linux-musl
+          mkdir -p out/bin && cp target/x86_64-unknown-linux-musl/release/paseka-garden target/x86_64-unknown-linux-musl/release/paseka-garden-embed out/bin/
+          (cd out/bin && file paseka-garden paseka-garden-embed && sha256sum paseka-garden paseka-garden-embed | tee SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: garden-musl
@@ -522,9 +522,9 @@ jobs:
           if-no-files-found: error
       - name: The previous release and its ONNX helper
         run: |
-          (cd old && cargo build --release --locked -p ulei-garden --bin ulei-garden --target x86_64-unknown-linux-musl)
-          (cd old && cargo build --release --locked -p ulei-garden --features onnx --bin ulei-garden-embed --target x86_64-unknown-linux-gnu)
-          mkdir -p old-bin && cp old/target/x86_64-unknown-linux-musl/release/ulei-garden old/target/x86_64-unknown-linux-gnu/release/ulei-garden-embed old-bin/
+          (cd old && cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl)
+          (cd old && cargo build --release --locked -p paseka-garden --features onnx --bin paseka-garden-embed --target x86_64-unknown-linux-gnu)
+          mkdir -p old-bin && cp old/target/x86_64-unknown-linux-musl/release/paseka-garden old/target/x86_64-unknown-linux-gnu/release/paseka-garden-embed old-bin/
       - name: ONNX Runtime (pinned, checksum-verified)
         run: |
           curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/ort.nupkg" \
@@ -536,8 +536,8 @@ jobs:
           python3 old/ci/garden_onnx.py model "$RUNNER_TEMP/onnx-tiny"
           python3 ci/garden_e2e.py fixture --old-bin old-bin --onnx-model "$RUNNER_TEMP/onnx-tiny" \
             --ort "$RUNNER_TEMP/ort/libonnxruntime.so" --texts encoder-e5/ref/texts/synthetic-664.jsonl --out out/fixtures
-          python3 ci/garden_encoder.py model "$RUNNER_TEMP/tiny-encoder" "$PWD/out/bin/ulei-garden-embed"
-          mkdir -p out/other && cp "$RUNNER_TEMP/tiny-encoder/model/model.ulei-infer" out/other/
+          python3 ci/garden_encoder.py model "$RUNNER_TEMP/tiny-encoder" "$PWD/out/bin/paseka-garden-embed"
+          mkdir -p out/other && cp "$RUNNER_TEMP/tiny-encoder/model/model.paseka-infer" out/other/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: garden-e2e-inputs
@@ -577,8 +577,8 @@ jobs:
       - name: ${{ matrix.scenario }}
         run: |
           chmod +x bin/*
-          sudo -E python3 ci/garden_e2e.py run --bin bin --e5 encoder-e5/model/model.ulei-infer \
-            --other inputs/other/model.ulei-infer --texts encoder-e5/ref/texts/synthetic-664.jsonl \
+          sudo -E python3 ci/garden_e2e.py run --bin bin --e5 encoder-e5/model/model.paseka-infer \
+            --other inputs/other/model.paseka-infer --texts encoder-e5/ref/texts/synthetic-664.jsonl \
             --fixtures inputs/fixtures --work "$RUNNER_TEMP/work" --out results --runner ci \
             ${{ matrix.scenario }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -608,20 +608,20 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -r ci/requirements-encoder-ref.txt
       - name: Download, convert, check the digest
         run: |
-          cargo build --release --locked -p ulei-garden-embed --features native
+          cargo build --release --locked -p paseka-garden-embed --features native
           df -h . "$RUNNER_TEMP"
-          python3 ci/encoder_model.py bge "$RUNNER_TEMP/bge" target/release/ulei-garden-embed "$RUNNER_TEMP/venv/bin/python"
+          python3 ci/encoder_model.py bge "$RUNNER_TEMP/bge" target/release/paseka-garden-embed "$RUNNER_TEMP/venv/bin/python"
           rm -rf "$RUNNER_TEMP/bge/checkpoint"
       - name: Golden int8, bge-m3 (min >= 0.997, median >= 0.998)
         env:
-          ULEI_INFER_INT8_FILE: ${{ runner.temp }}/bge/model/model.ulei-infer
-          ULEI_INFER_GOLDEN_DIR: ${{ runner.temp }}/bge/ref/golden/bge
-        run: cargo test --locked -p ulei-infer --features bert --test golden_int8 -- --nocapture --test-threads 1
+          PASEKA_INFER_INT8_FILE: ${{ runner.temp }}/bge/model/model.paseka-infer
+          PASEKA_INFER_GOLDEN_DIR: ${{ runner.temp }}/bge/ref/golden/bge
+        run: cargo test --locked -p paseka-infer --features bert --test golden_int8 -- --nocapture --test-threads 1
       - name: Probe vectors, byte for byte
         run: |
-          cargo build --release --locked -p ulei-infer --features bert --example speed_probe
+          cargo build --release --locked -p paseka-infer --features bert --example speed_probe
           for k in portable avx2; do
-            target/release/examples/speed_probe "$RUNNER_TEMP/bge/model/model.ulei-infer" \
+            target/release/examples/speed_probe "$RUNNER_TEMP/bge/model/model.paseka-infer" \
               "$RUNNER_TEMP/bge/ref/inputs/bge-probe.json" "$k" 1 "$RUNNER_TEMP/bge-$k.f32" > /dev/null
             cmp "$RUNNER_TEMP/bge-$k.f32" "$RUNNER_TEMP/bge/ref/ref/bge-76.f32"
           done

@@ -1,6 +1,6 @@
-//! `ulei-memory serve` and `ulei-memory delete` through the built binary and raw HTTP on the
+//! `paseka-memory serve` and `paseka-memory delete` through the built binary and raw HTTP on the
 //! daemon's socket, the dialogue pulled from a fake engine; the peer check and the deadline
-//! through `ulei_memory::serve::Server` on a socketpair. All items are synthetic.
+//! through `paseka_memory::serve::Server` on a socketpair. All items are synthetic.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::needless_pass_by_value)]
 
@@ -17,15 +17,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fake_engine::{FakeEngine, c4g, message, skipped};
+use paseka_contracts::BUILD_VERSION;
+use paseka_memory::archive::{Archive, HIT_TEXT_CHARS};
+use paseka_memory::pull::{Engine, KIND, SOURCE};
+use paseka_memory::serve::{MAX_BODY, Server, TIMEOUT};
+use paseka_memory::wire::c10;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
-use ulei_memory::archive::{Archive, HIT_TEXT_CHARS};
-use ulei_memory::pull::{Engine, KIND, SOURCE};
-use ulei_memory::serve::{MAX_BODY, Server, TIMEOUT};
-use ulei_memory::wire::c10;
 
-const MEMORY: &str = env!("CARGO_BIN_EXE_ulei-memory");
+const MEMORY: &str = env!("CARGO_BIN_EXE_paseka-memory");
 
 /// Standard base64 of the bytes 0 to 255.
 const EVERY_BYTE_B64: &str = concat!(
@@ -51,7 +51,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-memory-it-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-memory-it-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -70,9 +70,9 @@ impl Scratch {
         self.0.join("engine.sock")
     }
 
-    /// `ulei.toml` naming the archive, the socket and the engine.
+    /// `paseka.toml` naming the archive, the socket and the engine.
     fn config(&self) -> PathBuf {
-        let path = self.0.join("ulei.toml");
+        let path = self.0.join("paseka.toml");
         fs::write(
             &path,
             format!(
@@ -108,7 +108,7 @@ enum Started {
     Exited(Option<i32>, String),
 }
 
-/// `ulei-memory serve --config <config>` until its ready line or its exit.
+/// `paseka-memory serve --config <config>` until its ready line or its exit.
 fn launch(config: &Path) -> Started {
     let mut child = Command::new(MEMORY)
         .args(["serve", "--config"])
@@ -132,7 +132,7 @@ fn launch(config: &Path) -> Started {
             .unwrap();
         return Started::Exited(status.code(), stderr);
     }
-    assert!(line.starts_with("ulei-memory ready /"), "{line}");
+    assert!(line.starts_with("paseka-memory ready /"), "{line}");
     Started::Ready(Daemon(child))
 }
 
@@ -248,7 +248,7 @@ fn put_search_read_sync_and_health_answer_per_c10_over_the_socket() {
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
 
     let health: c10::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
-    assert_eq!(health.version, format!("ulei-memory {BUILD_VERSION}"));
+    assert_eq!(health.version, format!("paseka-memory {BUILD_VERSION}"));
     assert_eq!(health.items, 0);
     assert!(
         health.last_sync_at.is_some_and(|at| at >= before),
@@ -671,7 +671,7 @@ fn deleting_an_unknown_id_fails_with_one_line_and_writes_nothing() {
 
     let mut archive = Archive::open(&scratch.archive(), own()).unwrap();
     let kept = archive
-        .put(&ulei_memory::archive::Item {
+        .put(&paseka_memory::archive::Item {
             source: "notes",
             external_id: "note-1",
             who: None,
@@ -911,7 +911,7 @@ fn a_message_the_engine_skips_keeps_its_reference_and_the_pull_goes_on() {
 #[test]
 fn a_refused_config_exits_2_with_one_line_so_the_unit_is_not_restarted() {
     let scratch = Scratch::new();
-    let config = scratch.0.join("ulei.toml");
+    let config = scratch.0.join("paseka.toml");
     fs::write(&config, "[memory]\nsocket = \"/run/example/memory.sock\"\n").unwrap();
     match launch(&config) {
         Started::Exited(code, stderr) => {

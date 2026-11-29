@@ -2,7 +2,7 @@
 //! The end of a turn at the step limit: one request without tools for a final summary, sent
 //! again once when its reply is empty.
 
-use ulei_contracts::generated::c4g::Role;
+use paseka_contracts::generated::c4g::Role;
 
 use super::{Agent, Ended, Kind, Live, Sleeper, Step, text, text_message, think, without_thinking};
 use crate::tools::{Interrupt, py_strip};

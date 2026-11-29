@@ -13,7 +13,8 @@ use serde_json::Value;
 /// section; `notes/battery.md` shares part of the query's trigrams. The glued query words match
 /// no lexical token.
 fn corpus(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("ulei-garden-eval-{name}-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("paseka-garden-eval-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("corpus/notes")).unwrap();
     std::fs::write(

@@ -138,15 +138,15 @@ mod tests {
     #[test]
     fn unit_from_cgroup() {
         assert_eq!(
-            unit_of_cgroup("0::/system.slice/ulei-engine.service\n").as_deref(),
-            Some("ulei-engine.service")
+            unit_of_cgroup("0::/system.slice/paseka-engine.service\n").as_deref(),
+            Some("paseka-engine.service")
         );
         assert_eq!(
             unit_of_cgroup(
-                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ulei-tg.service\n"
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/paseka-tg.service\n"
             )
             .as_deref(),
-            Some("ulei-tg.service")
+            Some("paseka-tg.service")
         );
         assert_eq!(
             unit_of_cgroup("0::/user.slice/user-1000.slice/session-3.scope\n").as_deref(),

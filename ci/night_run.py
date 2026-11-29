@@ -1,9 +1,9 @@
-"""End to end check of the night gardener ``ulei-engine night`` (ADR-0078) and the forest it
+"""End to end check of the night gardener ``paseka-engine night`` (ADR-0078) and the forest it
 writes (ADR-0079) on released binaries.
 
-``python3 ci/night_run.py RELEASE_DIR WORKDIR`` runs ``ulei-garden serve`` and ``ulei-memory
+``python3 ci/night_run.py RELEASE_DIR WORKDIR`` runs ``paseka-garden serve`` and ``paseka-memory
 serve`` of RELEASE_DIR on fresh stores under WORKDIR, a scripted C4G gateway on a Unix socket
-there, and ``ulei-engine night`` of RELEASE_DIR against them, and checks:
+there, and ``paseka-engine night`` of RELEASE_DIR against them, and checks:
 
 - a dry run prints its estimates per stage, calls no model and changes nothing;
 - stage a: seedbed records become facts through the model's candidates, a low-confidence one
@@ -199,7 +199,7 @@ def write_config(root: Path) -> Path:
         os.write(fd, bytes(range(32)))
     finally:
         os.close(fd)
-    config = root / "ulei.toml"
+    config = root / "paseka.toml"
     config.write_text(
         f'[inbox]\nsocket = "{run / "inbox.sock"}"\n\n'
         f'[engine]\nc6_socket = "{run / "c6.sock"}"\n\n'
@@ -215,15 +215,15 @@ def write_config(root: Path) -> Path:
 
 class Bed:
     def __init__(self, release: Path, root: Path) -> None:
-        self.engine = release / "ulei-engine"
+        self.engine = release / "paseka-engine"
         self.root = root
         self.config = write_config(root)
         self.garden_path = str(root / "run" / "garden.sock")
         self.memory_path = str(root / "run" / "memory.sock")
         self.gateway = FakeGateway(root / "run" / "qb.sock")
         self.daemons = []
-        self.daemons.append(spawn(str(release / "ulei-garden"), self.config, self.garden_path)[0])
-        self.daemons.append(spawn(str(release / "ulei-memory"), self.config, self.memory_path)[0])
+        self.daemons.append(spawn(str(release / "paseka-garden"), self.config, self.garden_path)[0])
+        self.daemons.append(spawn(str(release / "paseka-memory"), self.config, self.memory_path)[0])
 
     def close(self) -> None:
         for daemon in self.daemons:
@@ -235,8 +235,8 @@ class Bed:
         self.gateway.close()
 
     def night(self, *args: str, env: dict[str, str] | None = None) -> tuple[str, dict | None]:
-        """Runs `ulei-engine night`; its stdout and the last line of its run report."""
-        environment = {k: v for k, v in os.environ.items() if not k.startswith("ULEI_")}
+        """Runs `paseka-engine night`; its stdout and the last line of its run report."""
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("PASEKA_")}
         environment.update(env or {})
         done = subprocess.run(
             [str(self.engine), "night", "--config", str(self.config), *args],
@@ -400,7 +400,7 @@ def spend(bed: Bed) -> str:
     # 400,000 input tokens cost 0.4 USD at the default price: the second call starts under the
     # limit of 0.5 and reaches it.
     bed.gateway.input = 400_000
-    _, total = bed.night("--stage", "c", env={"ULEI_NIGHT_MAX_USD": "0.5"})
+    _, total = bed.night("--stage", "c", env={"PASEKA_NIGHT_MAX_USD": "0.5"})
     bed.gateway.input = 1_000
     if total["stop"] != "spend_limit" or total["sessions"] != 2:
         raise Failure(f"spend-limited run: {total}")

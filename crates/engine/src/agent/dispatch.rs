@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ulei_contracts::generated::c4g::ToolCall;
+use paseka_contracts::generated::c4g::ToolCall;
 
 use crate::jobs::{OwnerBudget, owner_call};
 use crate::policy::Chain;

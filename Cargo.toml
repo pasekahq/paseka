@@ -27,10 +27,10 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/pasekahq/ulei"
 publish = false
 
-# Only ulei-contracts is listed here on purpose: a module crate may depend on no other
+# Only paseka-contracts is listed here on purpose: a module crate may depend on no other
 # workspace crate (enforced by `cargo xtask arch`, ADR-0001).
 [workspace.dependencies]
-ulei-contracts = { path = "crates/contracts" }
+paseka-contracts = { path = "crates/contracts" }
 serde = { version = "1", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1", default-features = false, features = ["std", "float_roundtrip"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
@@ -67,21 +67,21 @@ panic = "abort"
 strip = true
 
 # Under fat LTO the opt-level of the package that links a binary governs the codegen of the
-# whole binary, so this sets `ulei-engine` and `ulei-web` to "z" (ADR-0027). A package
+# whole binary, so this sets `paseka-engine` and `paseka-web` to "z" (ADR-0027). A package
 # override drops the profile's `strip` unless it repeats it.
-[profile.release.package.ulei-engine]
+[profile.release.package.paseka-engine]
 opt-level = "z"
 strip = true
 
 # The encoder engine's kernels and fp32 operations at opt-level 3 (ADR-0087 section 5.2): in a
-# binary of `ulei-garden` under fat LTO its forward pass runs 1.5 times faster than at "s",
-# for 38 KB more in `ulei-garden-embed`.
-[profile.release.package.ulei-infer]
+# binary of `paseka-garden` under fat LTO its forward pass runs 1.5 times faster than at "s",
+# for 38 KB more in `paseka-garden-embed`.
+[profile.release.package.paseka-infer]
 opt-level = 3
 strip = true
 
 # The helper's package at opt-level 3 (ADR-0104): under fat LTO the engine's auto-vectorised loops
 # are vectorised only at the opt-level of the binary's package (ADR-0087 section 5.2).
-[profile.release.package.ulei-garden-embed]
+[profile.release.package.paseka-garden-embed]
 opt-level = 3
 strip = true

@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Delivery, DeliveryReport, ErrorCode, InboxTurns, InboxTurnsRequest, TurnOutcome,
 };
 
@@ -118,7 +118,7 @@ impl Holder {
                 wait = REFUSED_FIRST;
             }
             eprintln!(
-                "ulei-tg: the engine refused the inbox turns of every owner chat; \
+                "paseka-tg: the engine refused the inbox turns of every owner chat; \
                  holding again in {} s",
                 wait.as_secs()
             );
@@ -141,7 +141,7 @@ impl Holder {
             let turn = match self.client.inbox_turns(&request, &self.cancel) {
                 Ok(InboxTurns { turn: Some(turn) }) => turn,
                 Ok(InboxTurns { turn: None }) => {
-                    eprintln!("ulei-tg: inbox turns of chat {chat_id} taken by a newer hold");
+                    eprintln!("paseka-tg: inbox turns of chat {chat_id} taken by a newer hold");
                     return Held::Refused;
                 }
                 Err(c6::Error::Cancelled) => return Held::Stopped,
@@ -159,7 +159,7 @@ impl Holder {
                     return Held::Stopped;
                 }
                 Err(e) => {
-                    eprintln!("ulei-tg: inbox turns of chat {chat_id} refused: {e}");
+                    eprintln!("paseka-tg: inbox turns of chat {chat_id} refused: {e}");
                     return Held::Refused;
                 }
             };
@@ -221,8 +221,8 @@ impl Holder {
         };
         match self.client.report_delivery(&report) {
             Ok(ack) if ack.ok => {}
-            Ok(_) => eprintln!("ulei-tg: delivery of inbox turn {turn} not stored"),
-            Err(e) => eprintln!("ulei-tg: reporting inbox turn {turn} failed: {e}"),
+            Ok(_) => eprintln!("paseka-tg: delivery of inbox turn {turn} not stored"),
+            Err(e) => eprintln!("paseka-tg: reporting inbox turn {turn} failed: {e}"),
         }
         true
     }

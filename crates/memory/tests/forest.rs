@@ -8,19 +8,19 @@
 use std::fs;
 use std::path::PathBuf;
 
-use rusqlite::Connection;
-use ulei_memory::archive::forest::{MAX_FOREST_LIMIT, MAX_LINKS};
-use ulei_memory::archive::{Archive, Error, Item};
-use ulei_memory::wire::c10::{
+use paseka_memory::archive::forest::{MAX_FOREST_LIMIT, MAX_LINKS};
+use paseka_memory::archive::{Archive, Error, Item};
+use paseka_memory::wire::c10::{
     ForestForgetRequest, ForestLink, ForestPutRequest, ForestSearchRequest, ListRequest, Producer,
     PutStatus,
 };
+use rusqlite::Connection;
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ulei-forest-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("paseka-forest-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -419,7 +419,7 @@ fn a_deleted_archive_item_leaves_the_links_of_a_hit() {
         .delete(
             &gone,
             "owner asked",
-            ulei_memory::archive::Caller { pid: 1, uid: 1 },
+            paseka_memory::archive::Caller { pid: 1, uid: 1 },
         )
         .unwrap();
     let hits = archive.forest_search(&search("shed")).unwrap();

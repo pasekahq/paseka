@@ -220,7 +220,7 @@ fn work(gate: &GuestGate, queue: &Receiver<Job>, back: &dyn Fn(Box<Update>) -> b
         };
         // Category and outcome only: never the text, the URL or the token.
         eprintln!(
-            "ulei-tg: guest gate: update {id} {}: {said}, {then}",
+            "paseka-tg: guest gate: update {id} {}: {said}, {then}",
             protocol.as_str()
         );
         if routed == Route::Usual && !back(job.update) {

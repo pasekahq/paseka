@@ -11,7 +11,7 @@ mod turn_reminder;
 
 use std::path::Path;
 
-use ulei_contracts::generated::c4g::{Message, ToolCall};
+use paseka_contracts::generated::c4g::{Message, ToolCall};
 
 use crate::tools::{Context, Interrupt, Output, Registry};
 

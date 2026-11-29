@@ -1,8 +1,8 @@
 //! The same request stream to the helper's `onnx` and `native` backends on one real e5 model
 //! (ADR-0087 E6). Ignored: it needs the model outside the repository, named by
-//! `ULEI_GARDEN_ENGINE_DIR` (a directory holding `model.ulei-infer`), `ULEI_GARDEN_ONNX_DIR` (one
+//! `PASEKA_GARDEN_ENGINE_DIR` (a directory holding `model.paseka-infer`), `PASEKA_GARDEN_ONNX_DIR` (one
 //! holding `onnx/model_quantized.onnx` and `tokenizer.json` of the same model) and
-//! `ULEI_GARDEN_ORT_LIB` (`libonnxruntime.so`). The answers must agree line for line on the
+//! `PASEKA_GARDEN_ORT_LIB` (`libonnxruntime.so`). The answers must agree line for line on the
 //! protocol (refusals, counts, dimension) and in direction on every vector; the two are different
 //! quantisations, so the vectors are not equal.
 
@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const EMBED: &str = env!("CARGO_BIN_EXE_ulei-garden-embed");
+const EMBED: &str = env!("CARGO_BIN_EXE_paseka-garden-embed");
 
 /// One answer: its header line (or `error`) and its vectors.
 type Answer = (String, Vec<Vec<f32>>);
@@ -71,9 +71,9 @@ fn answers(args: &[&str], lines: &[String]) -> (u64, Vec<Answer>) {
 #[ignore = "needs a real e5 model in both forms and ONNX Runtime, see the module docs"]
 fn the_onnx_and_native_backends_answer_one_stream_alike() {
     let var = |k: &str| PathBuf::from(std::env::var_os(k).unwrap_or_else(|| panic!("{k}")));
-    let engine = var("ULEI_GARDEN_ENGINE_DIR");
-    let onnx = var("ULEI_GARDEN_ONNX_DIR");
-    let ort = var("ULEI_GARDEN_ORT_LIB");
+    let engine = var("PASEKA_GARDEN_ENGINE_DIR");
+    let onnx = var("PASEKA_GARDEN_ONNX_DIR");
+    let ort = var("PASEKA_GARDEN_ORT_LIB");
     let long = "Fogtown expects drizzle. ".repeat(2_000);
     let lines: Vec<String> = [
         "not json".to_owned(),

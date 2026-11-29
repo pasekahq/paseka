@@ -1,7 +1,7 @@
 //! `extract_media` on synthetic replies: which `MEDIA:` tags name files to deliver, with the
 //! directives, and the text left to show.
 
-use ulei_channels::render::{MediaFile, MediaReply, extract_media};
+use paseka_channels::render::{MediaFile, MediaReply, extract_media};
 
 /// A checker under which no path exists.
 fn nothing(_: &str) -> Option<String> {

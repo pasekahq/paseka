@@ -1,5 +1,5 @@
 //! The uncertain alerter against a fake C1 inbox and the fake Bot API: the library with an
-//! injected time, and `ulei-tg uncertain` as the timer starts it.
+//! injected time, and `paseka-tg uncertain` as the timer starts it.
 
 #[allow(
     dead_code,
@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+use paseka_channels::alert::{AlertError, Alerter, REPEAT_SECS, Run};
+use paseka_channels::bot_api::Sender;
+use paseka_channels::notify::NotifyError;
 use serde_json::{Value, json};
 use support::direct_config::{owners, write_config};
 use support::fake_bot_api::{FakeBotApi, Reply, fail};
@@ -27,9 +30,6 @@ use support::fake_c6::{Answer, FakeC6, error, ok};
 use support::process::{stderr, stdout};
 use support::scratch::Scratch;
 use support::sender::{sender, sent};
-use ulei_channels::alert::{AlertError, Alerter, REPEAT_SECS, Run};
-use ulei_channels::bot_api::Sender;
-use ulei_channels::notify::NotifyError;
 
 const OWNER: i64 = 42;
 const T0: u64 = 1_800_000_000;
@@ -130,7 +130,7 @@ fn new_uncertain_events_give_one_notice_naming_each_and_only_c1_uncertain_is_cal
     assert_eq!(
         bed.notices(),
         [format!(
-            "ulei inbox: 2 uncertain events, 2 new. They may not have reached the agent.\n\n\
+            "paseka inbox: 2 uncertain events, 2 new. They may not have reached the agent.\n\n\
              {BLOCKED} | task_blocked | from hive | expired-processing | 2027-01-15 07:00 UTC | new\n\
              {MISS} | garden_miss | from garden | uncertain | 2027-01-15 07:59 UTC | new"
         )]
@@ -165,7 +165,7 @@ fn the_same_events_are_told_again_only_once_24_h_have_passed() {
     let notices = bed.notices();
     assert_eq!(notices.len(), 2, "{notices:?}");
     assert!(
-        notices[1].starts_with("ulei inbox: 2 uncertain events, 0 new."),
+        notices[1].starts_with("paseka inbox: 2 uncertain events, 0 new."),
         "{}",
         notices[1]
     );
@@ -189,7 +189,7 @@ fn no_uncertain_event_gives_no_notice_and_clears_the_repeat() {
     let notices = bed.notices();
     assert_eq!(notices.len(), 2, "{notices:?}");
     assert!(
-        notices[1].starts_with("ulei inbox: 1 uncertain event, 1 new."),
+        notices[1].starts_with("paseka inbox: 1 uncertain event, 1 new."),
         "{}",
         notices[1]
     );
@@ -248,7 +248,7 @@ fn a_failed_send_leaves_the_state_so_the_next_run_tells_again() {
     let notices = bed.notices();
     let last = notices.last().expect("a notice");
     assert!(
-        last.starts_with("ulei inbox: 2 uncertain events, 1 new."),
+        last.starts_with("paseka inbox: 2 uncertain events, 1 new."),
         "{last}"
     );
     assert!(last.contains(&format!("{MISS} | garden_miss")), "{last}");
@@ -291,14 +291,14 @@ fn an_unreadable_inbox_sends_one_notice_repeated_every_24_h() {
         let notices = bed.notices();
         assert_eq!(notices.len(), 4, "{tag}: {notices:?}");
         assert!(
-            notices[3].starts_with("ulei inbox: 1 uncertain event, 0 new."),
+            notices[3].starts_with("paseka inbox: 1 uncertain event, 0 new."),
             "{tag}: the reported events survive the fault: {}",
             notices[3]
         );
         for notice in &notices[1..3] {
             assert!(
                 notice.starts_with(&format!(
-                    "ulei inbox: cannot read the inbox ({error}); uncertain events"
+                    "paseka inbox: cannot read the inbox ({error}); uncertain events"
                 )),
                 "{tag}: {notice}"
             );
@@ -329,16 +329,16 @@ fn an_inbox_without_its_socket_is_a_notice_too() {
     );
 }
 
-/// Runs `ulei-tg uncertain --config CONFIG --state STATE`.
+/// Runs `paseka-tg uncertain --config CONFIG --state STATE`.
 fn alert(config: &Path, state: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+    Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .arg("uncertain")
         .arg("--config")
         .arg(config)
         .arg("--state")
         .arg(state)
         .output()
-        .expect("run ulei-tg uncertain")
+        .expect("run paseka-tg uncertain")
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn the_exit_code_says_whether_the_notice_went_out() {
     assert_eq!(stdout(&failed), "");
     assert!(
         stderr(&failed)
-            .starts_with("ulei-tg uncertain: sent 0 of 1 messages, then telegram Timeout"),
+            .starts_with("paseka-tg uncertain: sent 0 of 1 messages, then telegram Timeout"),
         "{}",
         stderr(&failed)
     );
@@ -407,7 +407,7 @@ fn the_exit_code_says_whether_the_notice_went_out() {
     assert_eq!(unreadable.status.code(), Some(0), "{}", stderr(&unreadable));
     assert_eq!(
         stderr(&unreadable),
-        "ulei-tg uncertain: C1 inbox answered 500 internal\n"
+        "paseka-tg uncertain: C1 inbox answered 500 internal\n"
     );
     assert!(stdout(&unreadable).contains("\"message_ids\":[41]"));
 
@@ -415,14 +415,14 @@ fn the_exit_code_says_whether_the_notice_went_out() {
     let refused = alert(&config, &state);
     assert_eq!(refused.status.code(), Some(3));
     assert!(
-        stderr(&refused).starts_with(&format!("ulei-tg uncertain: {}: ", state.display())),
+        stderr(&refused).starts_with(&format!("paseka-tg uncertain: {}: ", state.display())),
         "{}",
         stderr(&refused)
     );
     assert_eq!(inbox.calls().len(), 2, "the refused run called the inbox");
     assert_eq!(bot.calls("sendMessage").len(), 2);
 
-    let usage = Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+    let usage = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .args(["uncertain", "--config"])
         .arg(&config)
         .output()
@@ -453,7 +453,9 @@ fn a_full_page_of_events_is_told_as_at_least_the_limit() {
     assert!(run.receipt.is_some(), "{run:?}");
     let text = bed.notices().concat();
     assert!(
-        text.starts_with("ulei inbox: at least 100 uncertain events, the oldest listed, 100 new."),
+        text.starts_with(
+            "paseka inbox: at least 100 uncertain events, the oldest listed, 100 new."
+        ),
         "{text}"
     );
     assert!(text.contains("hive:card-0:blocked") && text.contains("hive:card-99:blocked"));

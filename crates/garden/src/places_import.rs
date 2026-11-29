@@ -1,4 +1,4 @@
-//! `ulei-garden places import`: reads a places file in the format of ADR-0080 section 4. Every
+//! `paseka-garden places import`: reads a places file in the format of ADR-0080 section 4. Every
 //! line is checked first, by its syntax and then by rehearsing the writes of the whole file on a
 //! scratch in-memory garden through the same C7 methods; only a file without a refused line is
 //! written, through the daemon's `places_write`, `places_verdict` and `places_profile`.

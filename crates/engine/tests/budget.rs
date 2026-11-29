@@ -1,4 +1,4 @@
-//! The owner call budget of `ulei-engine serve` (ADR-0102) through the built binary, its turns on
+//! The owner call budget of `paseka-engine serve` (ADR-0102) through the built binary, its turns on
 //! the fake gateway with a budget of half a second: offload of a long `terminal` call into a
 //! background job, the job's result handed to a fake owner inbox through C1 `pull` and C6
 //! `job_results` and `jobs_done`, owner input during a long call, the model's terminal timeout,
@@ -27,11 +27,11 @@ use fake_gateway::{
     Answer, FakeGateway, Scratch, call, read_request, request, text_step, tool_step, turns,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
+use paseka_contracts::generated::c4g::BlockType;
+use paseka_contracts::generated::c6::{JobOutcome, JobResults, TurnOutcome};
 use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::BlockType;
-use ulei_contracts::generated::c6::{JobOutcome, JobResults, TurnOutcome};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_ulei-web");
+const HELPER: &str = env!("CARGO_BIN_EXE_paseka-web");
 /// The budget every engine of these tests runs with.
 const BUDGET: Duration = Duration::from_millis(500);
 /// Room past the budget for a turn's start, its second model step and a loaded host.
@@ -384,7 +384,7 @@ fn a_job_running_when_the_engine_stops_ends_lost_after_the_restart() {
     drop(engine);
     assert_eq!(inbox.events(), Vec::<Value>::new());
 
-    let _engine = start(&dir.0, &dir.path("ulei.toml"));
+    let _engine = start(&dir.0, &dir.path("paseka.toml"));
     let events = inbox.wait_events(1);
     assert_eq!(events[0]["job"], job);
     assert_eq!(

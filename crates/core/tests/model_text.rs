@@ -4,9 +4,9 @@
 use std::fs;
 use std::path::Path;
 
+use paseka_core::inbox::{Error, EventRow};
+use paseka_core::prompt::model_text;
 use serde_json::{Value, json};
-use ulei_core::inbox::{Error, EventRow};
-use ulei_core::prompt::model_text;
 
 fn row(id: &str, digest: &str, packet: &[u8]) -> EventRow {
     EventRow {

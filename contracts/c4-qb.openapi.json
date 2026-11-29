@@ -2,10 +2,10 @@
   "openapi": "3.1.0",
   "info": {
     "title": "qb /v1 API",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "description": "C4: API of qb (pasekahq/quota-balancer), a class-1 product. VENDORED: transcribed from crates/qb-proto/src/lib.rs at qb commit a6442c57ea8237028288c33f7b13a5b8a9c54ccc (qb publishes an OpenAPI file only for its model gateway, vendored as C4G). The source of truth is the qb repository; update only together with the pin in ecosystem.lock. Transport: HTTP/1.1 JSON over a unix socket, peer identified by SO_PEERCRED. Timestamps are Unix seconds; fractions are 0.0..=1.0. Requests reject unknown fields; responses may grow optional fields within v1."
   },
-  "x-ulei-vendored": {
+  "x-paseka-vendored": {
     "product": "qb",
     "repo": "https://github.com/pasekahq/quota-balancer",
     "commit": "a6442c57ea8237028288c33f7b13a5b8a9c54ccc",

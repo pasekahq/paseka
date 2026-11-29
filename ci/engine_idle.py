@@ -1,8 +1,8 @@
-"""Idle driver of the `ulei-engine` budgets in ``ci/budgets.sh`` (ADR-0010 section 4).
+"""Idle driver of the `paseka-engine` budgets in ``ci/budgets.sh`` (ADR-0010 section 4).
 
-``python3 ci/engine_idle.py ULEI_ENGINE WORKDIR`` runs ``ULEI_ENGINE run`` against a fake
+``python3 ci/engine_idle.py PASEKA_ENGINE WORKDIR`` runs ``PASEKA_ENGINE run`` against a fake
 gateway that reads the turn request and then stays silent, measures the blocked process and
-kills it; then it starts ``ULEI_ENGINE serve``, holds one ``inbox_turns`` for its owner session
+kills it; then it starts ``PASEKA_ENGINE serve``, holds one ``inbox_turns`` for its owner session
 as the channel does, measures it with every thread waiting and kills it. It prints one
 ``<name> <value>`` line per measurement. The fake gateway's turn stream and the C6 helpers here
 are shared by the other engine drivers.
@@ -29,31 +29,31 @@ POLL_SECONDS = 0.05
 # Each wins over the config file or starts the unit discovery, so an inherited value would
 # point the run elsewhere.
 SETTING_ENVS = (
-    "ULEI_QB_SOCKET",
-    "ULEI_GARDEN_SOCKET",
-    "ULEI_MEMORY_SOCKET",
-    "ULEI_ENGINE_JOURNAL",
-    "ULEI_ENGINE_TERMINAL_OUTPUT",
-    "ULEI_ENGINE_SERVICE_UNIT",
-    "ULEI_ENGINE_SOUL_FILE",
-    "ULEI_ENGINE_INDEX_FILE",
-    "ULEI_ENGINE_MEMORY_FILE",
-    "ULEI_ENGINE_USER_FILE",
-    "ULEI_ENGINE_MEMORY_CHAR_LIMIT",
-    "ULEI_ENGINE_USER_CHAR_LIMIT",
-    "ULEI_ENGINE_TIMEZONE",
-    "ULEI_ENGINE_SKILLS_DIR",
-    "ULEI_ENGINE_DISABLED_SKILLS",
-    "ULEI_ENGINE_SKILLS_INDEX",
-    "ULEI_ENGINE_TASK_BOARD_FILE",
-    "ULEI_ENGINE_WEB_HELPER",
-    "ULEI_ENGINE_WEB_BASE_URL",
-    "ULEI_ENGINE_WEB_ENV_FILE",
-    "ULEI_ENGINE_WEB_STORE",
-    "ULEI_ENGINE_WEB_EXTRACT_CHAR_LIMIT",
-    "ULEI_ENGINE_C6_SOCKET",
-    "ULEI_ENGINE_OWNER_SESSION",
-    "ULEI_ENGINE_DEFAULT_ROUTE",
+    "PASEKA_QB_SOCKET",
+    "PASEKA_GARDEN_SOCKET",
+    "PASEKA_MEMORY_SOCKET",
+    "PASEKA_ENGINE_JOURNAL",
+    "PASEKA_ENGINE_TERMINAL_OUTPUT",
+    "PASEKA_ENGINE_SERVICE_UNIT",
+    "PASEKA_ENGINE_SOUL_FILE",
+    "PASEKA_ENGINE_INDEX_FILE",
+    "PASEKA_ENGINE_MEMORY_FILE",
+    "PASEKA_ENGINE_USER_FILE",
+    "PASEKA_ENGINE_MEMORY_CHAR_LIMIT",
+    "PASEKA_ENGINE_USER_CHAR_LIMIT",
+    "PASEKA_ENGINE_TIMEZONE",
+    "PASEKA_ENGINE_SKILLS_DIR",
+    "PASEKA_ENGINE_DISABLED_SKILLS",
+    "PASEKA_ENGINE_SKILLS_INDEX",
+    "PASEKA_ENGINE_TASK_BOARD_FILE",
+    "PASEKA_ENGINE_WEB_HELPER",
+    "PASEKA_ENGINE_WEB_BASE_URL",
+    "PASEKA_ENGINE_WEB_ENV_FILE",
+    "PASEKA_ENGINE_WEB_STORE",
+    "PASEKA_ENGINE_WEB_EXTRACT_CHAR_LIMIT",
+    "PASEKA_ENGINE_C6_SOCKET",
+    "PASEKA_ENGINE_OWNER_SESSION",
+    "PASEKA_ENGINE_DEFAULT_ROUTE",
     "INVOCATION_ID",
 )
 # Synthetic prompt files of the byte sizes the deployment's SOUL.md, MEMORY.md and USER.md have,
@@ -227,15 +227,15 @@ def skills(work: Path) -> Path:
 
 
 def write_config(work: Path, gateway: Path, skills_dir: Path) -> Path:
-    """Writes ``work/ulei.toml`` and returns it: the gateway socket, the journal and terminal
+    """Writes ``work/paseka.toml`` and returns it: the gateway socket, the journal and terminal
     output under ``work/state``, the synthetic prompt files of ``brain`` and the skills
     directory with its index switched on."""
-    config = work / "ulei.toml"
+    config = work / "paseka.toml"
     files = brain(work)
     text = (
         f'[qb]\nsocket = "{gateway}"\n\n[engine]\njournal = "{work / "state/journal.sqlite3"}"\n'
         f'terminal_output = "{work / "state/terminal-output"}"\n'
-        'service_unit = "ulei-engine.service"\n'
+        'service_unit = "paseka-engine.service"\n'
         f'soul_file = "{files / "SOUL.md"}"\nindex_file = "{files / "INDEX.md"}"\n'
         f'memory_file = "{files / "MEMORY.md"}"\nuser_file = "{files / "USER.md"}"\n'
         f'skills_dir = "{skills_dir}"\n'
@@ -258,7 +258,7 @@ def ready(engine: subprocess.Popen) -> None:
     """Waits for the ready line of ``serve``."""
     readable, _, _ = select.select([engine.stdout], [], [], REQUEST_TIMEOUT)
     line = engine.stdout.readline() if readable else b""
-    if not line.startswith(b"ulei-engine ready "):
+    if not line.startswith(b"paseka-engine ready "):
         if engine.poll() is not None:
             raise exited(engine, "before its ready line")
         raise Failure(f"no ready line of serve within {REQUEST_TIMEOUT} s")
@@ -362,7 +362,7 @@ def measure(engine_bin: str, work: Path) -> dict[str, int | str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: engine_idle.py ULEI_ENGINE WORKDIR", file=sys.stderr)
+        print("usage: engine_idle.py PASEKA_ENGINE WORKDIR", file=sys.stderr)
         return 2
     try:
         with tempfile.TemporaryDirectory(prefix="engine-", dir=argv[1]) as work:

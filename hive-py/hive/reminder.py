@@ -1,6 +1,6 @@
 """Reminders (ADR-0100): a card with reminder text publishes `reminder_due` at not_before and runs no head. The secretary
 claims it, then sends or withdraws it; unclaimed or silent past its timeout, the hive sends the original text itself
-through `ulei-tg notify`. A reminder is delivered only with a Telegram receipt."""
+through `paseka-tg notify`. A reminder is delivered only with a Telegram receipt."""
 import contextlib
 import fcntl
 import json
@@ -19,7 +19,7 @@ FALLBACK_NOTE = ('The hive sent this reminder to the owner directly, word for wo
 
 
 class SendFailed(Exception):
-    """`ulei-tg notify` sent nothing provable: no receipt."""
+    """`paseka-tg notify` sent nothing provable: no receipt."""
 
 
 def config(table):
@@ -101,17 +101,17 @@ def fallback(d, actor='dispatcher', created_by=None):
 
 
 def notify(rc, text):
-    """Run `ulei-tg notify --config` with `text` on stdin: the receipt of exit 0; raises SendFailed on any other end."""
+    """Run `paseka-tg notify --config` with `text` on stdin: the receipt of exit 0; raises SendFailed on any other end."""
     argv = [rc['tg_binary'], 'notify', '--config', rc['tg_config']]
     try:
         p = subprocess.run(argv, input=text.encode(), capture_output=True, timeout=rc['notify_timeout_s'])
     except subprocess.TimeoutExpired as e:
-        raise SendFailed(f"ulei-tg notify: no answer within {rc['notify_timeout_s']} s") from e
+        raise SendFailed(f"paseka-tg notify: no answer within {rc['notify_timeout_s']} s") from e
     except OSError as e:
-        raise SendFailed(f'ulei-tg notify: {e}') from e
+        raise SendFailed(f'paseka-tg notify: {e}') from e
     if p.returncode != 0:
         lines = p.stderr.decode(errors='replace').strip().splitlines()
-        raise SendFailed(f'ulei-tg notify: exit {p.returncode}' + (f': {lines[-1][:300]}' if lines else ''))
+        raise SendFailed(f'paseka-tg notify: exit {p.returncode}' + (f': {lines[-1][:300]}' if lines else ''))
     try:
         receipt = json.loads(p.stdout)
     except ValueError:
@@ -120,7 +120,7 @@ def notify(rc, text):
     if not chats or not isinstance(chats, list) or not all(
             isinstance(ch, dict) and type(ch.get('chat_id')) is int and ch.get('message_ids')
             and isinstance(ch['message_ids'], list) and all(type(m) is int for m in ch['message_ids']) for ch in chats):
-        raise SendFailed('ulei-tg notify: exit 0 without a receipt')
+        raise SendFailed('paseka-tg notify: exit 0 without a receipt')
     return receipt
 
 

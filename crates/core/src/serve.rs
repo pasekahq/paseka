@@ -1,4 +1,4 @@
-//! The `ulei-inbox serve` daemon of ADR-0007 section 6: C1 `x-methods` as synchronous,
+//! The `paseka-inbox serve` daemon of ADR-0007 section 6: C1 `x-methods` as synchronous,
 //! single-threaded HTTP/1.1 JSON over a Unix socket, one request per connection.
 
 use std::fmt;
@@ -13,14 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::de::DeserializeOwned;
-use serde_json::{Map, Value, json};
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::generated::c1::{
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::generated::c1::{
     AckRequest, ClaimRequest, CountsRequest, ErrorCode, GetRequest, HealthRequest, PullRequest,
     PullResponse, ReconcileRequest, RenewRequest, RetryRequest, StartRequest, UncertainList,
     UncertainRequest,
 };
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
 use crate::inbox::{
     self, EventRow, Inbox, LEASE_TTL, Peer, RETRY_DELAY, canonical, fixed_notation,
@@ -291,7 +291,7 @@ impl Server {
             }
             Op::Health => {
                 let HealthRequest {} = input(fields)?;
-                json!({ "ok": true, "version": format!("ulei-inbox {BUILD_VERSION}") })
+                json!({ "ok": true, "version": format!("paseka-inbox {BUILD_VERSION}") })
             }
             Op::Counts => {
                 let CountsRequest {} = input(fields)?;

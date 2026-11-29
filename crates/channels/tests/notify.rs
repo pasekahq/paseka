@@ -1,4 +1,4 @@
-//! `ulei-tg notify` and `notify::notify` against the fake Bot API on loopback.
+//! `paseka-tg notify` and `notify::notify` against the fake Bot API on loopback.
 
 #[allow(
     dead_code,
@@ -20,23 +20,23 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use paseka_channels::bot_api::ErrorKind;
+use paseka_channels::notify::{ChatReceipt, MAX_TEXT_BYTES, NotifyError, Receipt, notify};
+use paseka_channels::render::utf16_len;
 use serde_json::{Value, json};
 use support::direct_config::{owners, write_config};
 use support::fake_bot_api::{FakeBotApi, Reply, fail};
 use support::process::{stderr, stdout};
 use support::scratch::Scratch;
 use support::sender::{sender, sent};
-use ulei_channels::bot_api::ErrorKind;
-use ulei_channels::notify::{ChatReceipt, MAX_TEXT_BYTES, NotifyError, Receipt, notify};
-use ulei_channels::render::utf16_len;
 
 const OWNER: i64 = 42;
 const SECOND_OWNER: i64 = 43;
 const NOTICE: &str = "synthetic notice: 2 uncertain inbox events";
 
-/// Runs `ulei-tg notify --config CONFIG` with `extra` arguments and `stdin` as its input.
+/// Runs `paseka-tg notify --config CONFIG` with `extra` arguments and `stdin` as its input.
 fn run(config: &Path, extra: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .arg("notify")
         .arg("--config")
         .arg(config)
@@ -45,7 +45,7 @@ fn run(config: &Path, extra: &[&str], stdin: &[u8]) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ulei-tg notify");
+        .expect("spawn paseka-tg notify");
     let mut input = child.stdin.take().expect("stdin");
     match input.write_all(stdin) {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
@@ -162,7 +162,7 @@ fn a_send_failure_exits_one_with_one_line_naming_neither_token_nor_text() {
     let line = stderr(&output);
     assert_eq!(line.lines().count(), 1, "{line}");
     assert!(
-        line.starts_with("ulei-tg notify: sent 0 of 1 messages, then telegram Timeout"),
+        line.starts_with("paseka-tg notify: sent 0 of 1 messages, then telegram Timeout"),
         "{line}"
     );
     assert!(!line.contains("SECRET") && !line.contains(NOTICE), "{line}");
@@ -179,7 +179,7 @@ fn an_empty_text_is_refused_before_any_send() {
 
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(stdout(&output), "");
-    assert_eq!(stderr(&output), "ulei-tg notify: the text is empty\n");
+    assert_eq!(stderr(&output), "paseka-tg notify: the text is empty\n");
     assert!(fake.requests().is_empty());
 }
 
@@ -196,7 +196,7 @@ fn a_text_over_the_limit_is_refused_before_any_send() {
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(
         stderr(&output),
-        format!("ulei-tg notify: the text is over {MAX_TEXT_BYTES} bytes\n")
+        format!("paseka-tg notify: the text is over {MAX_TEXT_BYTES} bytes\n")
     );
     assert!(fake.requests().is_empty());
 }
@@ -247,7 +247,11 @@ fn a_config_without_a_token_or_an_owner_is_refused_before_any_send() {
 
         assert_eq!(output.status.code(), Some(3), "{tag}");
         assert_eq!(stdout(&output), "", "{tag}");
-        assert_eq!(stderr(&output), format!("ulei-tg notify: {key}\n"), "{tag}");
+        assert_eq!(
+            stderr(&output),
+            format!("paseka-tg notify: {key}\n"),
+            "{tag}"
+        );
         assert!(fake.requests().is_empty(), "{tag}");
     }
 }

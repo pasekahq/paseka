@@ -1,7 +1,7 @@
 //! Code spans with backticks inside: a span opened by two or more backticks keeps the single
 //! backticks it holds and becomes one `MarkdownV2` code entity (ADR-0019, item 4).
 
-use ulei_channels::render::{split_markdown_v2, strip_markdown_v2, to_markdown_v2};
+use paseka_channels::render::{split_markdown_v2, strip_markdown_v2, to_markdown_v2};
 
 /// The code entities Telegram reads from `MarkdownV2` text: `\` escapes the next character in
 /// and out of code, a lone backtick opens or closes a span.

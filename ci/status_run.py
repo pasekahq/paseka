@@ -1,8 +1,8 @@
-"""Driver of the `ulei status` line of the `ulei-inbox` budgets in ``ci/budgets.sh`` (ADR-0040
+"""Driver of the `paseka status` line of the `paseka-inbox` budgets in ``ci/budgets.sh`` (ADR-0040
 section 6).
 
-``python3 ci/status_run.py ULEI WORKDIR`` serves fake C1, C6 and C4G daemons on Unix sockets
-under WORKDIR, all up, writes a synthetic ``ulei.toml`` naming them and runs ``ULEI status``
+``python3 ci/status_run.py PASEKA WORKDIR`` serves fake C1, C6 and C4G daemons on Unix sockets
+under WORKDIR, all up, writes a synthetic ``paseka.toml`` naming them and runs ``PASEKA status``
 once under ``strace -f -c`` and once under ``/usr/bin/time``. It prints one ``<name> <value>``
 line per measurement. A status that does not exit 0 is a failure.
 """
@@ -23,7 +23,7 @@ class Failure(Exception):
 
 ANSWERS = {
     "inbox": {
-        "POST /v1/health": {"ok": True, "version": "ulei-inbox budget"},
+        "POST /v1/health": {"ok": True, "version": "paseka-inbox budget"},
         "POST /v1/counts": {"pending": 0, "leased": 0, "processing": 0, "deferred": 0,
                             "uncertain": 0},
     },
@@ -101,7 +101,7 @@ def run(command: list[str]) -> subprocess.CompletedProcess:
     return done
 
 
-def measure(ulei: str, work: Path) -> dict[str, int]:
+def measure(paseka: str, work: Path) -> dict[str, int]:
     paths = {name: str(work / f"status-{name}.sock") for name in ANSWERS}
     config = work / "status.toml"
     config.write_text(
@@ -118,7 +118,7 @@ def measure(ulei: str, work: Path) -> dict[str, int]:
             listener.bind(paths[name])
             listener.listen(8)
             threading.Thread(target=serve, args=(listener, answers), daemon=True).start()
-        status = [ulei, "status", "--config", str(config)]
+        status = [paseka, "status", "--config", str(config)]
         trace = work / "status.strace"
         run(["strace", "-f", "-c", "-o", str(trace), *status])
         calls, opens = strace_counts(trace)
@@ -132,7 +132,7 @@ def measure(ulei: str, work: Path) -> dict[str, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: status_run.py ULEI WORKDIR", file=sys.stderr)
+        print("usage: status_run.py PASEKA WORKDIR", file=sys.stderr)
         return 2
     try:
         results = measure(argv[0], Path(argv[1]))

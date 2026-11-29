@@ -1,4 +1,4 @@
-# ulei-garden
+# paseka-garden
 
 The garden: typed facts about the owner's life with two time axes and provenance, the edge in front
 of it that decides what enters, and retrieval over it in three tiers. It speaks C7 to its callers
@@ -6,11 +6,11 @@ and C1 (`garden_miss`) to the owner inbox. Decisions: ADR-0043 to ADR-0051 and A
 [`docs/architecture/adr/`](../../docs/architecture/adr/); rules for coding agents:
 [`AGENTS.md`](AGENTS.md).
 
-The model sees the garden through `ulei-engine` (ADR-0077): the core profile ends the system
+The model sees the garden through `paseka-engine` (ADR-0077): the core profile ends the system
 prompt of every turn, an owner turn carries the garden's pointers, and the tools `garden_search`
 and `garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
 not built yet (ADR-0047 section 9). The daemon serves any local C7 client on its socket. Both
-binaries are in the release and run under the user unit `ulei-garden.service` (ADR-0075; below).
+binaries are in the release and run under the user unit `paseka-garden.service` (ADR-0075; below).
 
 ## What it holds
 
@@ -43,10 +43,10 @@ binaries are in the release and run under the user unit `ulei-garden.service` (A
   in a history, the owner's verdicts and the food profile. Bed rows are not facts: `search`,
   `pointers` and the core profile do not read them; `places_search` (`places_search`) is their
   one reader. Only `places::Bed` writes them, in process and for the C7 methods `places_write`,
-  `places_verdict` and `places_profile`, which the `ulei-garden places` commands call (below).
+  `places_verdict` and `places_profile`, which the `paseka-garden places` commands call (below).
   With a recheck source the worker's recheck pass queues the stale attributes, asks the source
   about the places with an `osm_id`, writes what it observes and sets a place with a past
-  closing date `gone`, backing off a failed call from 1 hour to 7 days; `ulei-garden serve`
+  closing date `gone`, backing off a failed call from 1 hour to 7 days; `paseka-garden serve`
   has the source `none`, so stale values are only marked and demoted at search time
   (ADR-0080 section 6).
 
@@ -68,7 +68,7 @@ A fact or a record whose evidence is a history archive item (`source_ref` starti
 `SearchParams::history_weight`, 0.1 by default, before the reranker and the cut to `k`; the hit's
 `score` is the weighted one (ADR-0081). With `rrf_k = 0` a history hit needs a ten times better
 rank than a hit of other evidence to pass it, and it still ranks first when nothing else
-matches. The weight is a constant of the build, not a key of `ulei.toml`.
+matches. The weight is a constant of the build, not a key of `paseka.toml`.
 
 The seedbed records the night has not processed answer beside the facts (ADR-0055 section 3). A
 record has no vector, so it ranks by the lexical side alone, and it answers a request from its
@@ -82,40 +82,40 @@ only records is no miss.
 ## Running the daemon
 
 ```sh
-ulei-garden serve [--config PATH]
+paseka-garden serve [--config PATH]
 ```
 
-It reads `ulei.toml` in the path order of ADR-0040 section 2, opens the store, binds the
-socket and prints one line `ulei-garden ready <socket>`. A failure to start is one stderr line:
+It reads `paseka.toml` in the path order of ADR-0040 section 2, opens the store, binds the
+socket and prints one line `paseka-garden ready <socket>`. A failure to start is one stderr line:
 exit 2 when the config is refused, which no restart fixes, else exit 1, a
 `garden.producer_key_file` the inbox has not created yet included (ADR-0075 section 4). The keys are the `[garden]` section of
-C9 ([`contracts/c9-ulei-toml.schema.json`](../../contracts/c9-ulei-toml.schema.json)),
+C9 ([`contracts/c9-paseka-toml.schema.json`](../../contracts/c9-paseka-toml.schema.json)),
 explained in ADR-0047 section 4; it also reads `inbox.socket` to publish misses. A minimal
 file, with placeholder paths:
 
 ```toml
 [inbox]
-socket = "<runtime>/ulei/inbox.sock"
+socket = "<runtime>/paseka/inbox.sock"
 
 [garden]
-store = "<state>/ulei/garden/garden.sqlite3"
-socket = "<runtime>/ulei/garden/garden.sock"
+store = "<state>/paseka/garden/garden.sqlite3"
+socket = "<runtime>/paseka/garden/garden.sock"
 producer_key_file = "<inbox-root>/producer.key"
-core_file = "<state>/ulei/garden/core.md"
+core_file = "<state>/paseka/garden/core.md"
 ```
 
 The socket's directory belongs to the daemon's account and no other user can enter it.
 
-The embedding model runs only in the helper `ulei-garden-embed`, the binary of the package
-`ulei-garden-embed` (`crates/garden-embed`, ADR-0104), released as a static musl build with the
+The embedding model runs only in the helper `paseka-garden-embed`, the binary of the package
+`paseka-garden-embed` (`crates/garden-embed`, ADR-0104), released as a static musl build with the
 encoder engine (`native`). With `garden.embedder.enabled = true` the daemon starts it and needs
 `garden.embedder.helper`, `garden.embedder.model_dir` (holding the engine's weight file
-`model.ulei-infer`, which `ulei-garden-embed convert` writes from an fp32 checkpoint) and
+`model.paseka-infer`, which `paseka-garden-embed convert` writes from an fp32 checkpoint) and
 `garden.embedder.ort_library`, which C9 requires and the `native` backend ignores. A helper built
 with `onnx` instead runs `onnx/model_quantized.onnx` and `tokenizer.json` of bge-m3 in the model
 directory through the ONNX Runtime library `ort_library` names. The model stays outside the
 repository and the release; nothing is downloaded at run time (ADR-0045, ADR-0047 sections 1, 2
-and 10, ADR-0087). The `native` helper maps the engine's weight file `model.ulei-infer` in the
+and 10, ADR-0087). The `native` helper maps the engine's weight file `model.paseka-infer` in the
 model directory: replace it only by writing the new file beside it and renaming it into place,
 never by writing over it or truncating it in place (`cp` onto it, an editor saving in place),
 which changes or removes the pages the running helper reads (ADR-0087 section 8).
@@ -123,15 +123,15 @@ which changes or removes the pages the running helper reads (ADR-0087 section 8)
 ## Places commands
 
 ```sh
-ulei-garden places import FILE [--dry-run] [--config PATH]
-ulei-garden places search [FILTER FLAGS] | --request JSON [--config PATH]
-ulei-garden places add-candidate NAME --source SOURCE [--attr KEY=VALUE]... [--checked-at UNIX] [--config PATH]
-ulei-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
+paseka-garden places import FILE [--dry-run] [--config PATH]
+paseka-garden places search [FILTER FLAGS] | --request JSON [--config PATH]
+paseka-garden places add-candidate NAME --source SOURCE [--attr KEY=VALUE]... [--checked-at UNIX] [--config PATH]
+paseka-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
 ```
 
 Clients of the daemon's socket (`garden.socket`), each printing one JSON object on stdout: the
 answer with exit 0, or an error with exit 1 (exit 2 for arguments that form no command; the
-import prints its usage on stderr then). `ulei-garden --help`, or `--help` after a places
+import prints its usage on stderr then). `paseka-garden --help`, or `--help` after a places
 command, prints every flag on stdout.
 
 - `import` checks every line of a places file in the format of ADR-0080 section 4, rehearsing
@@ -154,15 +154,15 @@ rehearse their writes like the import first. The secretary's use of the three co
 
 ## Release and unit
 
-The release holds `ulei-garden` and `ulei-garden-embed` with `native`, both static musl like the
+The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the
 other binaries. On the host the helper needs the model directory with the engine's weight file;
 the release does not ship it, and the daemon needs neither while the embedder is off (ADR-0075,
 ADR-0104).
 
 `deploy/install.sh` puts both binaries into `$HOME/.local/bin` and
-`deploy/systemd/ulei-garden.service` into the user's unit directory. The unit runs `ulei-garden
-serve` with the store and the core profile in `$XDG_STATE_HOME/ulei/garden/` and the socket in
-`$XDG_RUNTIME_DIR/ulei/`, `AF_UNIX` only, and starts the helper as its child within its
+`deploy/systemd/paseka-garden.service` into the user's unit directory. The unit runs `paseka-garden
+serve` with the store and the core profile in `$XDG_STATE_HOME/paseka/garden/` and the socket in
+`$XDG_RUNTIME_DIR/paseka/`, `AF_UNIX` only, and starts the helper as its child within its
 `MemoryMax=3G` and `TasksMax=32`. It is restarted on a failure, not on exit 2. Setup, the
 embedder and the move from a hand-made unit:
 [`docs/runbooks/garden-service.md`](../../docs/runbooks/garden-service.md).
@@ -201,7 +201,7 @@ ADR-0047 section 2.
 starts at the record's `written_at`, every proposal row names the record in `seed`, and a record
 already processed answers its stored outcome and writes nothing (ADR-0055 section 5). A failed
 item answers `500 store_failed` and leaves the items before it processed. The night gardener
-`ulei-engine night` (ADR-0078), run by the user timer `ulei-night.timer`, calls these two
+`paseka-engine night` (ADR-0078), run by the user timer `paseka-night.timer`, calls these two
 methods; until it processes them, `search` and `pointers` find the records as unprocessed.
 
 `forget` takes `seed:<seq>`, `c8:<n>` and `c8:session:<id>` refs and refuses `archive:<id>`
@@ -213,7 +213,7 @@ Every ref puts into `forget_queue` one row per current fact whose `source_ref` i
 for `seed:<seq>`, that an accepted proposal of that record wrote, with the mark's time and
 reason; `undo` removes the rows of its refs the night has not taken. A `c8:` ref marks nothing
 in the garden: the session journal holds its marks. Garden facts are never marked; the night
-gardener `ulei-engine night` (ADR-0078), run by the user timer `ulei-night.timer`, takes
+gardener `paseka-engine night` (ADR-0078), run by the user timer `paseka-night.timer`, takes
 `forget_queue` with `forget_take` and clears it with `forget_done`, and `reconcile_queue` is a
 different queue.
 
@@ -226,7 +226,7 @@ after a `forget_done` that closed a fact, and the resident matrix, whose worker 
 failed row answers `500 store_failed` and leaves the rows before it cleared.
 
 ```sh
-curl -sS --unix-socket <runtime>/ulei/garden/garden.sock -d '{}' http://localhost/v1/health
+curl -sS --unix-socket <runtime>/paseka/garden/garden.sock -d '{}' http://localhost/v1/health
 ```
 
 A `search` miss goes to the miss outbox and is published to the inbox as a C1 `garden_miss`
@@ -240,8 +240,8 @@ record (ADR-0055 section 2).
 
 | Binary | Build | Held to |
 |---|---|---|
-| `ulei-garden` | static musl, without `onnx` | the `ulei-garden` section of `ci/budgets.sh` |
-| `ulei-garden-embed` (package `ulei-garden-embed`) | static musl with `native`, released; glibc with `onnx`, not released | the `ulei-garden-embed` sections of `ci/budgets.sh` |
+| `paseka-garden` | static musl, without `onnx` | the `paseka-garden` section of `ci/budgets.sh` |
+| `paseka-garden-embed` (package `paseka-garden-embed`) | static musl with `native`, released; glibc with `onnx`, not released | the `paseka-garden-embed` sections of `ci/budgets.sh` |
 | `garden-eval` | any target; `onnx` for the real model | the CI job `garden-eval` |
 
 The build commands are in the root [`AGENTS.md`](../../AGENTS.md), "Commands"; the limits and

@@ -6,19 +6,20 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
-use sha2::{Digest, Sha256};
-use ulei_memory::archive::{
+use paseka_memory::archive::{
     Archive, Begun, Caller, DEFAULT_LIST_TEXT_CHARS, Error, Item, MAX_LIST_BODY, MAX_LIST_LIMIT,
     MAX_LIST_TEXT_CHARS, MAX_PART, MAX_RANGE, MAX_UPLOAD_TEXT, Page, Skip, UPLOAD_TTL, Upload,
 };
-use ulei_memory::wire::c10::{ErrorCode, ListRequest, ListResponse, PutStatus, SearchRequest};
+use paseka_memory::wire::c10::{ErrorCode, ListRequest, ListResponse, PutStatus, SearchRequest};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ulei-archive-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("paseka-archive-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Self(dir)

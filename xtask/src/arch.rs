@@ -2,28 +2,28 @@
 //! sources.
 //!
 //! Crate graph:
-//! - every crate lives in `crates/<dir>` and is named `ulei-<dir>` (plus the `xtask` tool);
-//! - `ulei-contracts` depends on no workspace crate;
+//! - every crate lives in `crates/<dir>` and is named `paseka-<dir>` (plus the `xtask` tool);
+//! - `paseka-contracts` depends on no workspace crate;
 //! - a library crate (class `"lib"`, ADR-0072) depends on no workspace crate, uses no contract,
 //!   has no binary or build script, and names the modules that may use it in `users = [...]`;
-//! - a module crate (class 2) may depend on `ulei-contracts` and on the library crates that list
+//! - a module crate (class 2) may depend on `paseka-contracts` and on the library crates that list
 //!   it in their `users`, and on no other workspace crate;
 //! - a binary package (class `"bin"`, ADR-0104) holds binaries of the one module crate it names in
 //!   `module = "..."`, no library or build script and no contract of its own; it may depend on
-//!   that module, `ulei-contracts` and the library crates that list it in their `users`;
+//!   that module, `paseka-contracts` and the library crates that list it in their `users`;
 //! - nothing depends on `xtask`, and `xtask` depends on no workspace crate;
 //! - path dependencies stay inside the workspace;
-//! - `[package.metadata.ulei]` declares `class`, `role` and the contracts the crate uses.
+//! - `[package.metadata.paseka]` declares `class`, `role` and the contracts the crate uses.
 //!
 //! Sources (`crates/**/*.rs`):
 //! - no `#[path = ...]` and no `include!` (the Rust form of `sys.path` tricks);
 //! - no `include_str!`/`include_bytes!` reaching outside the crate (`../`);
-//! - no spawning another module's CLI (`Command::new("ulei...")`);
+//! - no spawning another module's CLI (`Command::new("paseka...")`);
 //! - only `crates/runtime-adapters` may mention Hermes;
 //! - no personal paths (`/home/`, `~/.`); ids and tokens come from config (gitleaks covers secrets);
 //! - no model-vendor hosts or vendor credential paths (ADR-0009): models are reached only
 //!   through the qb gateway.
-//! - a library's `src/` reads no environment or `ulei.toml`, spawns no process and opens no
+//! - a library's `src/` reads no environment or `paseka.toml`, spawns no process and opens no
 //!   socket (ADR-0072): it holds computation, the caller hands it paths and values.
 //!
 //! Python tree `hive-py/` (ADR-0068):
@@ -39,12 +39,12 @@ use serde_json::Value;
 use crate::pytree;
 use crate::util::{self, Errors, Res};
 
-pub const CONTRACTS_CRATE: &str = "ulei-contracts";
-/// `[package.metadata.ulei] class` of a library crate (ADR-0072).
+pub const CONTRACTS_CRATE: &str = "paseka-contracts";
+/// `[package.metadata.paseka] class` of a library crate (ADR-0072).
 pub const LIBRARY_CLASS: &str = "lib";
 /// Cargo target kinds a library crate may have: no `bin`, no `custom-build` (ADR-0072).
 const LIBRARY_TARGET_KINDS: &[&str] = &["lib", "rlib", "test", "example", "bench"];
-/// `[package.metadata.ulei] class` of a module's binary package (ADR-0104).
+/// `[package.metadata.paseka] class` of a module's binary package (ADR-0104).
 pub const BINARY_CLASS: &str = "bin";
 /// Cargo target kinds a binary package may have: no library, no `custom-build` (ADR-0104).
 const BINARY_TARGET_KINDS: &[&str] = &["bin", "test", "bench"];
@@ -62,11 +62,11 @@ const LIBRARY_SOURCE_BANS: &[&str] = &[
     "TcpStream",
     "TcpListener",
     "UdpSocket",
-    "ulei.toml",
+    "paseka.toml",
 ];
 const CONTRACTS_HANDWRITTEN_BUDGET: usize = 1500;
 
-/// Model-vendor endpoints, lowercase; ulei reaches models only through the qb gateway.
+/// Model-vendor endpoints, lowercase; paseka reaches models only through the qb gateway.
 const VENDOR_HOSTS: &[&str] = &[
     "api.anthropic.com",
     "platform.claude.com",
@@ -106,9 +106,9 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
     let names: BTreeSet<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
     let libraries: BTreeMap<&str, Vec<&str>> = packages
         .iter()
-        .filter(|p| p["metadata"]["ulei"]["class"].as_str() == Some(LIBRARY_CLASS))
+        .filter(|p| p["metadata"]["paseka"]["class"].as_str() == Some(LIBRARY_CLASS))
         .filter_map(|p| {
-            let users = p["metadata"]["ulei"]["users"]
+            let users = p["metadata"]["paseka"]["users"]
                 .as_array()
                 .map(|a| a.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
@@ -117,7 +117,7 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
         .collect();
     let modules: BTreeSet<&str> = packages
         .iter()
-        .filter(|p| p["metadata"]["ulei"]["class"].as_i64() == Some(2))
+        .filter(|p| p["metadata"]["paseka"]["class"].as_i64() == Some(2))
         .filter_map(|p| p["name"].as_str())
         .collect();
     let mut dirs_seen = BTreeSet::new();
@@ -159,22 +159,22 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
             continue;
         };
         dirs_seen.insert(dir.to_string());
-        if name != format!("ulei-{dir}") {
+        if name != format!("paseka-{dir}") {
             errors.push(format!(
-                "{rel}: package must be named `ulei-{dir}`, found `{name}`"
+                "{rel}: package must be named `paseka-{dir}`, found `{name}`"
             ));
         }
-        let ulei = &pkg["metadata"]["ulei"];
-        let class = &ulei["class"];
+        let paseka = &pkg["metadata"]["paseka"];
+        let class = &paseka["class"];
         let is_contracts = name == CONTRACTS_CRATE;
         let is_library = libraries.contains_key(name);
         let own_module = (class.as_str() == Some(BINARY_CLASS))
-            .then(|| ulei["module"].as_str())
+            .then(|| paseka["module"].as_str())
             .flatten();
         if is_contracts {
             if class.as_str() != Some("contracts") {
                 errors.push(format!(
-                    "{name}: [package.metadata.ulei] class must be \"contracts\""
+                    "{name}: [package.metadata.paseka] class must be \"contracts\""
                 ));
             }
         } else if is_library {
@@ -183,19 +183,19 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
             check_binary(name, pkg, &modules, errors);
         } else if class.as_i64() != Some(2) {
             errors.push(format!(
-                "{name}: [package.metadata.ulei] class must be 2, \"{LIBRARY_CLASS}\" or \"{BINARY_CLASS}\" (class-1 products live in their own repositories and are pinned in ecosystem.lock; libraries: ADR-0072; binary packages: ADR-0104)"
+                "{name}: [package.metadata.paseka] class must be 2, \"{LIBRARY_CLASS}\" or \"{BINARY_CLASS}\" (class-1 products live in their own repositories and are pinned in ecosystem.lock; libraries: ADR-0072; binary packages: ADR-0104)"
             ));
         }
-        if ulei["role"].as_str().is_none_or(|r| r.trim().is_empty()) {
-            errors.push(format!("{name}: [package.metadata.ulei] role is missing"));
+        if paseka["role"].as_str().is_none_or(|r| r.trim().is_empty()) {
+            errors.push(format!("{name}: [package.metadata.paseka] role is missing"));
         }
-        let used: Vec<&str> = ulei["contracts"]
+        let used: Vec<&str> = paseka["contracts"]
             .as_array()
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        if ulei["contracts"].as_array().is_none() {
+        if paseka["contracts"].as_array().is_none() {
             errors.push(format!(
-                "{name}: [package.metadata.ulei] contracts = [...] is missing"
+                "{name}: [package.metadata.paseka] contracts = [...] is missing"
             ));
         }
         for c in &used {
@@ -217,7 +217,7 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
             } else if let Some(users) = libraries.get(dep) {
                 if !users.contains(&name) {
                     errors.push(format!(
-                        "{name} -> {dep}: the library does not list `{name}` in its [package.metadata.ulei] users; adding a user needs an ADR (ADR-0072)"
+                        "{name} -> {dep}: the library does not list `{name}` in its [package.metadata.paseka] users; adding a user needs an ADR (ADR-0072)"
                     ));
                 }
             } else if own_module == Some(*dep) {
@@ -250,15 +250,18 @@ pub fn check_graph(root: &Path, meta: &Value, known: &BTreeSet<String>, errors: 
 
 /// The rules of a library crate (ADR-0072) besides its workspace dependencies.
 fn check_library(name: &str, pkg: &Value, names: &BTreeSet<&str>, errors: &mut Errors) {
-    let ulei = &pkg["metadata"]["ulei"];
-    if ulei["contracts"].as_array().is_some_and(|a| !a.is_empty()) {
+    let paseka = &pkg["metadata"]["paseka"];
+    if paseka["contracts"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty())
+    {
         errors.push(format!(
             "{name}: a library crate uses no contract; contracts = [] (ADR-0072)"
         ));
     }
-    match ulei["users"].as_array() {
+    match paseka["users"].as_array() {
         None => errors.push(format!(
-            "{name}: [package.metadata.ulei] users = [...] is missing (ADR-0072)"
+            "{name}: [package.metadata.paseka] users = [...] is missing (ADR-0072)"
         )),
         Some(users) => {
             for u in users {
@@ -287,17 +290,20 @@ fn check_library(name: &str, pkg: &Value, names: &BTreeSet<&str>, errors: &mut E
 
 /// The rules of a binary package (ADR-0104) besides its workspace dependencies.
 fn check_binary(name: &str, pkg: &Value, modules: &BTreeSet<&str>, errors: &mut Errors) {
-    let ulei = &pkg["metadata"]["ulei"];
-    match ulei["module"].as_str() {
+    let paseka = &pkg["metadata"]["paseka"];
+    match paseka["module"].as_str() {
         Some(m) if modules.contains(m) => {}
         Some(m) => errors.push(format!(
             "{name}: module names `{m}`, which is not a module crate (ADR-0104)"
         )),
         None => errors.push(format!(
-            "{name}: [package.metadata.ulei] module = \"...\" is missing (ADR-0104)"
+            "{name}: [package.metadata.paseka] module = \"...\" is missing (ADR-0104)"
         )),
     }
-    if ulei["contracts"].as_array().is_some_and(|a| !a.is_empty()) {
+    if paseka["contracts"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty())
+    {
         errors.push(format!(
             "{name}: a binary package uses no contract of its own; contracts = [] (ADR-0104)"
         ));
@@ -323,8 +329,8 @@ fn library_dirs(meta: &Value) -> Vec<String> {
         .as_array()
         .unwrap_or(&empty)
         .iter()
-        .filter(|p| p["metadata"]["ulei"]["class"].as_str() == Some(LIBRARY_CLASS))
-        .filter_map(|p| p["name"].as_str()?.strip_prefix("ulei-"))
+        .filter(|p| p["metadata"]["paseka"]["class"].as_str() == Some(LIBRARY_CLASS))
+        .filter_map(|p| p["name"].as_str()?.strip_prefix("paseka-"))
         .map(|dir| format!("crates/{dir}/"))
         .collect()
 }
@@ -361,9 +367,9 @@ pub fn source_violations(rel: &str, text: &str) -> Vec<String> {
         if (compact.contains("include_str!(") || compact.contains("include_bytes!("))
             && compact.contains("../")
         {
-            out.push(format!("{at}: do not include files from outside the crate; read contracts through ulei-contracts"));
+            out.push(format!("{at}: do not include files from outside the crate; read contracts through paseka-contracts"));
         }
-        if compact.contains("Command::new(\"ulei") {
+        if compact.contains("Command::new(\"paseka") {
             out.push(format!(
                 "{at}: do not spawn another module's CLI; use a contract"
             ));
@@ -485,18 +491,18 @@ mod tests {
     fn pkg(root: &str, dir: &str, class: Value, deps: &[&str]) -> Value {
         let deps: Vec<Value> = deps
             .iter()
-            .map(|d| json!({"name": d, "path": format!("{root}/crates/{}", d.trim_start_matches("ulei-"))}))
+            .map(|d| json!({"name": d, "path": format!("{root}/crates/{}", d.trim_start_matches("paseka-"))}))
             .collect();
         json!({
-            "name": format!("ulei-{dir}"),
+            "name": format!("paseka-{dir}"),
             "manifest_path": format!("{root}/crates/{dir}/Cargo.toml"),
             "dependencies": deps,
-            "metadata": {"ulei": {"class": class, "role": "r", "contracts": ["C1"]}}
+            "metadata": {"paseka": {"class": class, "role": "r", "contracts": ["C1"]}}
         })
     }
 
     fn graph(packages: Vec<Value>) -> Errors {
-        let root = "/nonexistent-ulei-root";
+        let root = "/nonexistent-paseka-root";
         let mut errors = Errors::new();
         let known: BTreeSet<String> = ["C1".to_string()].into();
         check_graph(
@@ -510,35 +516,37 @@ mod tests {
 
     #[test]
     fn clean_graph_passes() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "core", json!(2), &["ulei-contracts"]),
-            pkg(r, "hive", json!(2), &["ulei-contracts"]),
+            pkg(r, "core", json!(2), &["paseka-contracts"]),
+            pkg(r, "hive", json!(2), &["paseka-contracts"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn cross_module_dependency_is_red() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "core", json!(2), &["ulei-contracts"]),
-            pkg(r, "hive", json!(2), &["ulei-contracts", "ulei-core"]),
+            pkg(r, "core", json!(2), &["paseka-contracts"]),
+            pkg(r, "hive", json!(2), &["paseka-contracts", "paseka-core"]),
         ]);
         assert!(
-            errors.iter().any(|e| e.contains("ulei-hive -> ulei-core")),
+            errors
+                .iter()
+                .any(|e| e.contains("paseka-hive -> paseka-core")),
             "{errors:?}"
         );
     }
 
     #[test]
     fn contracts_must_be_a_leaf() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
-            pkg(r, "contracts", json!("contracts"), &["ulei-core"]),
-            pkg(r, "core", json!(2), &["ulei-contracts"]),
+            pkg(r, "contracts", json!("contracts"), &["paseka-core"]),
+            pkg(r, "core", json!(2), &["paseka-contracts"]),
         ]);
         assert!(
             errors
@@ -550,50 +558,50 @@ mod tests {
 
     fn lib(root: &str, dir: &str, deps: &[&str], users: &[&str]) -> Value {
         let mut p = pkg(root, dir, json!(LIBRARY_CLASS), deps);
-        p["metadata"]["ulei"]["contracts"] = json!([]);
-        p["metadata"]["ulei"]["users"] = json!(users);
-        p["targets"] = json!([{"name": format!("ulei_{dir}"), "kind": ["lib"]}, {"name": "golden", "kind": ["test"]}]);
+        p["metadata"]["paseka"]["contracts"] = json!([]);
+        p["metadata"]["paseka"]["users"] = json!(users);
+        p["targets"] = json!([{"name": format!("paseka_{dir}"), "kind": ["lib"]}, {"name": "golden", "kind": ["test"]}]);
         p
     }
 
     #[test]
     fn module_may_depend_on_a_library_that_lists_it() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "garden", json!(2), &["ulei-contracts", "ulei-infer"]),
-            lib(r, "infer", &[], &["ulei-garden"]),
+            pkg(r, "garden", json!(2), &["paseka-contracts", "paseka-infer"]),
+            lib(r, "infer", &[], &["paseka-garden"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn module_not_in_the_users_of_a_library_is_red() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "garden", json!(2), &["ulei-contracts"]),
-            pkg(r, "hive", json!(2), &["ulei-contracts", "ulei-infer"]),
-            lib(r, "infer", &[], &["ulei-garden"]),
+            pkg(r, "garden", json!(2), &["paseka-contracts"]),
+            pkg(r, "hive", json!(2), &["paseka-contracts", "paseka-infer"]),
+            lib(r, "infer", &[], &["paseka-garden"]),
         ]);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].starts_with("ulei-hive -> ulei-infer: the library does not list"));
+        assert!(errors[0].starts_with("paseka-hive -> paseka-infer: the library does not list"));
     }
 
     #[test]
     fn library_depends_on_no_workspace_crate() {
-        let r = "/nonexistent-ulei-root";
-        for dep in ["ulei-contracts", "ulei-garden", "ulei-tokens"] {
+        let r = "/nonexistent-paseka-root";
+        for dep in ["paseka-contracts", "paseka-garden", "paseka-tokens"] {
             let errors = graph(vec![
                 pkg(r, "contracts", json!("contracts"), &[]),
-                pkg(r, "garden", json!(2), &["ulei-contracts"]),
-                lib(r, "infer", &[dep], &["ulei-garden"]),
-                lib(r, "tokens", &[], &["ulei-garden"]),
+                pkg(r, "garden", json!(2), &["paseka-contracts"]),
+                lib(r, "infer", &[dep], &["paseka-garden"]),
+                lib(r, "tokens", &[], &["paseka-garden"]),
             ]);
             assert_eq!(
                 errors,
                 [format!(
-                    "ulei-infer: a library crate must not depend on workspace crate `{dep}` (ADR-0072)"
+                    "paseka-infer: a library crate must not depend on workspace crate `{dep}` (ADR-0072)"
                 )]
             );
         }
@@ -601,11 +609,11 @@ mod tests {
 
     #[test]
     fn library_has_users_no_contracts_and_no_binary() {
-        let r = "/nonexistent-ulei-root";
-        let mut bad = lib(r, "infer", &[], &["ulei-hive", "ulei-contracts"]);
-        bad["metadata"]["ulei"]["contracts"] = json!(["C1"]);
+        let r = "/nonexistent-paseka-root";
+        let mut bad = lib(r, "infer", &[], &["paseka-hive", "paseka-contracts"]);
+        bad["metadata"]["paseka"]["contracts"] = json!(["C1"]);
         bad["targets"] = json!([
-            {"name": "ulei_infer", "kind": ["lib"]},
+            {"name": "paseka_infer", "kind": ["lib"]},
             {"name": "encode", "kind": ["bin"]},
             {"name": "build-script-build", "kind": ["custom-build"]},
             {"name": "demo", "kind": ["example"]},
@@ -613,88 +621,88 @@ mod tests {
         let errors = graph(vec![pkg(r, "contracts", json!("contracts"), &[]), bad]);
         assert_eq!(errors.len(), 5, "{errors:?}");
         let mut none = lib(r, "infer", &[], &[]);
-        none["metadata"]["ulei"]
+        none["metadata"]["paseka"]
             .as_object_mut()
             .unwrap()
             .remove("users");
         let errors = graph(vec![none]);
         assert_eq!(
             errors,
-            ["ulei-infer: [package.metadata.ulei] users = [...] is missing (ADR-0072)"]
+            ["paseka-infer: [package.metadata.paseka] users = [...] is missing (ADR-0072)"]
         );
     }
 
     fn bin(root: &str, dir: &str, module: &str, deps: &[&str]) -> Value {
         let mut p = pkg(root, dir, json!(BINARY_CLASS), deps);
-        p["metadata"]["ulei"]["contracts"] = json!([]);
-        p["metadata"]["ulei"]["module"] = json!(module);
-        p["targets"] = json!([{"name": format!("ulei-{dir}"), "kind": ["bin"]}, {"name": "cli", "kind": ["test"]}]);
+        p["metadata"]["paseka"]["contracts"] = json!([]);
+        p["metadata"]["paseka"]["module"] = json!(module);
+        p["targets"] = json!([{"name": format!("paseka-{dir}"), "kind": ["bin"]}, {"name": "cli", "kind": ["test"]}]);
         p
     }
 
     #[test]
     fn binary_package_may_depend_on_its_module_and_a_library_that_lists_it() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "garden", json!(2), &["ulei-contracts", "ulei-infer"]),
+            pkg(r, "garden", json!(2), &["paseka-contracts", "paseka-infer"]),
             bin(
                 r,
                 "garden-embed",
-                "ulei-garden",
-                &["ulei-garden", "ulei-infer"],
+                "paseka-garden",
+                &["paseka-garden", "paseka-infer"],
             ),
-            lib(r, "infer", &[], &["ulei-garden", "ulei-garden-embed"]),
+            lib(r, "infer", &[], &["paseka-garden", "paseka-garden-embed"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
     fn binary_package_reaches_no_other_module_and_has_only_binaries() {
-        let r = "/nonexistent-ulei-root";
+        let r = "/nonexistent-paseka-root";
         let mut bad = bin(
             r,
             "garden-embed",
-            "ulei-garden",
-            &["ulei-garden", "ulei-hive", "ulei-infer"],
+            "paseka-garden",
+            &["paseka-garden", "paseka-hive", "paseka-infer"],
         );
-        bad["metadata"]["ulei"]["contracts"] = json!(["C1"]);
+        bad["metadata"]["paseka"]["contracts"] = json!(["C1"]);
         bad["targets"] = json!([
-            {"name": "ulei-garden-embed", "kind": ["bin"]},
-            {"name": "ulei_garden_embed", "kind": ["lib"]},
+            {"name": "paseka-garden-embed", "kind": ["bin"]},
+            {"name": "paseka_garden_embed", "kind": ["lib"]},
         ]);
         let errors = graph(vec![
             pkg(r, "contracts", json!("contracts"), &[]),
-            pkg(r, "garden", json!(2), &["ulei-contracts"]),
-            pkg(r, "hive", json!(2), &["ulei-contracts"]),
-            lib(r, "infer", &[], &["ulei-garden"]),
+            pkg(r, "garden", json!(2), &["paseka-contracts"]),
+            pkg(r, "hive", json!(2), &["paseka-contracts"]),
+            lib(r, "infer", &[], &["paseka-garden"]),
             bad,
         ]);
         assert_eq!(
             errors,
             [
-                "ulei-garden-embed: a binary package uses no contract of its own; contracts = [] (ADR-0104)",
-                "ulei-garden-embed: a binary package has no `lib` target `ulei_garden_embed` (ADR-0104)",
-                "ulei-garden-embed -> ulei-hive: modules talk to each other only through `ulei-contracts` and the wire (ADR-0001)",
-                "ulei-garden-embed -> ulei-infer: the library does not list `ulei-garden-embed` in its [package.metadata.ulei] users; adding a user needs an ADR (ADR-0072)",
+                "paseka-garden-embed: a binary package uses no contract of its own; contracts = [] (ADR-0104)",
+                "paseka-garden-embed: a binary package has no `lib` target `paseka_garden_embed` (ADR-0104)",
+                "paseka-garden-embed -> paseka-hive: modules talk to each other only through `paseka-contracts` and the wire (ADR-0001)",
+                "paseka-garden-embed -> paseka-infer: the library does not list `paseka-garden-embed` in its [package.metadata.paseka] users; adding a user needs an ADR (ADR-0072)",
             ]
         );
         for (module, want) in [
             (
-                "ulei-hive",
-                "ulei-garden-embed -> ulei-garden: modules talk to each other only through `ulei-contracts` and the wire (ADR-0001)",
+                "paseka-hive",
+                "paseka-garden-embed -> paseka-garden: modules talk to each other only through `paseka-contracts` and the wire (ADR-0001)",
             ),
             (
-                "ulei-infer",
-                "ulei-garden-embed: module names `ulei-infer`, which is not a module crate (ADR-0104)",
+                "paseka-infer",
+                "paseka-garden-embed: module names `paseka-infer`, which is not a module crate (ADR-0104)",
             ),
         ] {
             let errors = graph(vec![
                 pkg(r, "contracts", json!("contracts"), &[]),
-                pkg(r, "garden", json!(2), &["ulei-contracts"]),
-                pkg(r, "hive", json!(2), &["ulei-contracts"]),
-                lib(r, "infer", &[], &["ulei-garden"]),
-                bin(r, "garden-embed", module, &["ulei-garden"]),
+                pkg(r, "garden", json!(2), &["paseka-contracts"]),
+                pkg(r, "hive", json!(2), &["paseka-contracts"]),
+                lib(r, "infer", &[], &["paseka-garden"]),
+                bin(r, "garden-embed", module, &["paseka-garden"]),
             ]);
             assert!(errors.iter().any(|e| e == want), "{module}: {errors:?}");
         }
@@ -705,7 +713,7 @@ mod tests {
         let bad = "use std::env;
 let p = std::process::Command::new(\"x\");
 let s = UnixStream::connect(p);
-let c = \"ulei.toml\";
+let c = \"paseka.toml\";
 let f = std::fs::File::open(path)?;
 ";
         let v = library_violations("crates/infer/src/weights.rs", bad);
@@ -728,7 +736,7 @@ let f = std::fs::File::open(path)?;
 
     #[test]
     fn source_bans() {
-        let bad = "#[path = \"../../x.rs\"]\nmod x;\nconst P: &str = \"/home/someone\";\nfn f() { Command::new(\"ulei-hive\"); }\n// talks to hermes\n";
+        let bad = "#[path = \"../../x.rs\"]\nmod x;\nconst P: &str = \"/home/someone\";\nfn f() { Command::new(\"paseka-hive\"); }\n// talks to hermes\n";
         let v = source_violations("crates/hive/src/lib.rs", bad);
         assert_eq!(v.len(), 4, "{v:?}");
         assert!(

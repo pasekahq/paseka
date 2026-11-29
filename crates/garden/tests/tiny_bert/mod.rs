@@ -1,5 +1,5 @@
 //! A tiny synthetic BERT checkpoint written at run time and its conversion by
-//! `ulei-garden-embed convert`, shared by the converter's and the native helper's tests.
+//! `paseka-garden-embed convert`, shared by the converter's and the native helper's tests.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -38,7 +38,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn fixture(tag: &str) -> Dir {
     let dir = Dir(std::env::temp_dir().join(format!(
-        "ulei-garden-embed-convert-{}-{tag}",
+        "paseka-garden-embed-convert-{}-{tag}",
         std::process::id()
     )));
     let _ = fs::remove_dir_all(&dir.0);
@@ -126,7 +126,7 @@ pub(crate) fn convert_raw(dir: &Path, out: &str, extra: &[&str]) -> std::process
         .unwrap()
 }
 
-/// `ulei-garden-embed verify` of `args`.
+/// `paseka-garden-embed verify` of `args`.
 pub(crate) fn verify(args: &[&Path]) -> std::process::Output {
     Command::new(embed())
         .arg("verify")

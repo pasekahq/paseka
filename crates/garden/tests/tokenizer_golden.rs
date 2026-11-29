@@ -1,12 +1,12 @@
 //! Token ids of the bge-m3 tokenizer against ids the reference `tokenizers` crate (0.23.2,
 //! truncation at 512) produced for the same strings. Needs the model directory, so it is
-//! ignored by default: `ULEI_GARDEN_MODEL_DIR=<dir with tokenizer.json> cargo test -p
-//! ulei-garden --features onnx --test tokenizer_golden -- --ignored`.
+//! ignored by default: `PASEKA_GARDEN_MODEL_DIR=<dir with tokenizer.json> cargo test -p
+//! paseka-garden --features onnx --test tokenizer_golden -- --ignored`.
 
 #![cfg(feature = "onnx")]
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use ulei_garden::embed::tokenizer::Tokenizer;
+use paseka_garden::embed::tokenizer::Tokenizer;
 
 const GOLDEN: &[(&str, &[u32])] = &[
     (
@@ -34,9 +34,9 @@ const GOLDEN: &[(&str, &[u32])] = &[
 ];
 
 #[test]
-#[ignore = "needs the bge-m3 tokenizer.json in ULEI_GARDEN_MODEL_DIR"]
+#[ignore = "needs the bge-m3 tokenizer.json in PASEKA_GARDEN_MODEL_DIR"]
 fn ids_match_the_reference_tokenizer() {
-    let dir = std::env::var_os("ULEI_GARDEN_MODEL_DIR").expect("ULEI_GARDEN_MODEL_DIR");
+    let dir = std::env::var_os("PASEKA_GARDEN_MODEL_DIR").expect("PASEKA_GARDEN_MODEL_DIR");
     let json = std::fs::read_to_string(std::path::Path::new(&dir).join("tokenizer.json")).unwrap();
     let t = Tokenizer::from_json(&json).unwrap();
     for (text, ids) in GOLDEN {

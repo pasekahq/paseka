@@ -1,5 +1,5 @@
-//! `ulei-inbox serve` and `ulei inbox` through the built binaries and raw bytes on the socket;
-//! the peer check and the read timeout through `ulei_core::serve::Server` on a socketpair.
+//! `paseka-inbox serve` and `paseka inbox` through the built binaries and raw bytes on the socket;
+//! the peer check and the read timeout through `paseka_core::serve::Server` on a socketpair.
 
 mod common;
 
@@ -16,16 +16,16 @@ use common::daemon::{
     status_field,
 };
 use common::{Scratch, golden, hex, sign, unhex};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c1::{
+use paseka_contracts::generated::c1::{
     Applied, ClaimResponse, Counts, Error as WireError, ErrorCode, GetResponse, Health,
     PublishResponse, Row, Status, UncertainEvent, UncertainList, UncertainReason,
 };
-use ulei_core::inbox::{Inbox, canonical, own_uid};
-use ulei_core::serve::{READ_TIMEOUT, Server};
+use paseka_core::inbox::{Inbox, canonical, own_uid};
+use paseka_core::serve::{READ_TIMEOUT, Server};
+use serde_json::{Value, json};
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
-const ULEI: &str = env!("CARGO_BIN_EXE_ulei");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
+const PASEKA: &str = env!("CARGO_BIN_EXE_paseka");
 
 fn start(scratch: &Scratch, root: &Path) -> Daemon {
     match launch(INBOX, &[], root, &scratch.socket(), None, &[]) {
@@ -39,15 +39,15 @@ fn refused(root: &Path, socket: &Path) -> String {
         Started::Ready(_) => panic!("daemon started"),
         Started::Exited(status, stderr) => {
             assert!(!status.success(), "{stderr}");
-            assert!(stderr.starts_with("ulei-inbox: "), "{stderr}");
+            assert!(stderr.starts_with("paseka-inbox: "), "{stderr}");
             stderr
         }
     }
 }
 
-/// `serve` on `<scratch>/ulei.toml` holding `text`: its exit code and stderr.
+/// `serve` on `<scratch>/paseka.toml` holding `text`: its exit code and stderr.
 fn refused_config(scratch: &Scratch, text: &str) -> (Option<i32>, String) {
-    let config = scratch.0.join("ulei.toml");
+    let config = scratch.0.join("paseka.toml");
     fs::write(&config, text).expect("config");
     match launch_config(INBOX, &[], &config, &scratch.socket(), &[]) {
         Started::Ready(_) => panic!("daemon started on {text:?}"),
@@ -121,7 +121,7 @@ fn every_operation_maps_to_the_store_end_to_end() {
     assert!(health.ok);
     assert_eq!(
         health.version.as_deref(),
-        Some(format!("ulei-inbox {}", ulei_contracts::BUILD_VERSION).as_str())
+        Some(format!("paseka-inbox {}", paseka_contracts::BUILD_VERSION).as_str())
     );
 
     let first = vector(&vectors, "int_source_ts");
@@ -625,10 +625,10 @@ fn root_that_is_not_owner_only_is_refused() {
 }
 
 #[test]
-fn ulei_inbox_execs_the_sibling_daemon() {
+fn paseka_inbox_execs_the_sibling_daemon() {
     let scratch = Scratch::new();
     let daemon = match launch(
-        ULEI,
+        PASEKA,
         &["inbox"],
         &scratch.root(),
         &scratch.socket(),
@@ -640,31 +640,31 @@ fn ulei_inbox_execs_the_sibling_daemon() {
     };
     assert_eq!(post_raw(&daemon.socket, "health", b"{}").status, 200);
     let comm = fs::read_to_string(format!("/proc/{}/comm", daemon.child.id())).expect("comm");
-    assert_eq!(comm, "ulei-inbox\n");
+    assert_eq!(comm, "paseka-inbox\n");
 }
 
 #[test]
-fn ulei_inbox_never_runs_ulei_inbox_from_path() {
+fn paseka_inbox_never_runs_paseka_inbox_from_path() {
     let scratch = Scratch::under(Path::new(env!("CARGO_TARGET_TMPDIR")));
     let bin = scratch.0.join("bin");
     let decoys = scratch.0.join("decoys");
     for dir in [&bin, &decoys] {
         fs::DirBuilder::new().mode(0o700).create(dir).expect("dir");
     }
-    fs::copy(ULEI, bin.join("ulei")).expect("copy ulei");
+    fs::copy(PASEKA, bin.join("paseka")).expect("copy paseka");
     let marker = scratch.0.join("decoy-ran");
-    let decoy = decoys.join("ulei-inbox");
+    let decoy = decoys.join("paseka-inbox");
     fs::write(&decoy, format!("#!/bin/sh\n: > '{}'\n", marker.display())).expect("decoy");
     fs::set_permissions(&decoy, fs::Permissions::from_mode(0o700)).expect("chmod");
 
-    let out = Command::new(bin.join("ulei"))
+    let out = Command::new(bin.join("paseka"))
         .args(["inbox", "serve", "--config", "c"])
         .env("PATH", &decoys)
         .output()
-        .expect("run ulei");
+        .expect("run paseka");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
-    let expected = fs::canonicalize(&bin).expect("bin").join("ulei-inbox");
+    let expected = fs::canonicalize(&bin).expect("bin").join("paseka-inbox");
     assert!(stderr.contains(&expected.display().to_string()), "{stderr}");
     assert!(!marker.exists(), "decoy ran");
 }
@@ -695,7 +695,7 @@ fn a_missing_root_or_socket_key_is_refused_before_the_root_is_opened() {
     for (text, line) in cases {
         assert_eq!(
             refused_config(&scratch, &text),
-            (Some(1), format!("ulei-inbox: {line}\n"))
+            (Some(1), format!("paseka-inbox: {line}\n"))
         );
         assert!(!root.exists() && !socket.exists(), "{line}");
     }
@@ -709,13 +709,13 @@ fn an_unknown_key_is_refused_with_its_file_and_line() {
         scratch.root().display(),
         scratch.socket().display()
     );
-    let config = scratch.0.join("ulei.toml");
+    let config = scratch.0.join("paseka.toml");
     assert_eq!(
         refused_config(&scratch, &text),
         (
             Some(1),
             format!(
-                "ulei-inbox: config {} line 4: unknown key inbox.port\n",
+                "paseka-inbox: config {} line 4: unknown key inbox.port\n",
                 config.display()
             )
         )
@@ -734,7 +734,7 @@ fn no_config_file_is_the_decoder_line() {
         .expect("run");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
-    let prefix = format!("ulei-inbox: config {}: ", absent.display());
+    let prefix = format!("paseka-inbox: config {}: ", absent.display());
     assert!(stderr.starts_with(&prefix), "{stderr}");
 
     let out = Command::new(INBOX)
@@ -745,7 +745,7 @@ fn no_config_file_is_the_decoder_line() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.starts_with("ulei-inbox: config: no --config"),
+        stderr.starts_with("paseka-inbox: config: no --config"),
         "{stderr}"
     );
 }

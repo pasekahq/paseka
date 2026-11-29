@@ -1,4 +1,4 @@
-//! The decoder of `ulei.toml` (C9): finds the file, reads it in a strict subset of TOML
+//! The decoder of `paseka.toml` (C9): finds the file, reads it in a strict subset of TOML
 //! (section headers, `key = "string"` without escapes, `key = integer`, `key = true` or `false`,
 //! comments, blank lines) and checks every section and key against [`c9::KEYS`].
 //! An error is one line naming the file and the line, never a value.
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::generated::c9::{self, Kind};
 
 /// Environment variable naming the file when no `--config` flag is given.
-pub const CONFIG_ENV: &str = "ULEI_CONFIG";
+pub const CONFIG_ENV: &str = "PASEKA_CONFIG";
 
 /// A value of the subset.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,8 +125,8 @@ impl Config {
         Self::load(&Self::find(flag, |name| std::env::var_os(name))?)
     }
 
-    /// The path of the file: `flag`, else [`CONFIG_ENV`], else `$XDG_CONFIG_HOME/ulei/ulei.toml`
-    /// when it is absolute, else `$HOME/.config/ulei/ulei.toml`. `env` reads a variable; an
+    /// The path of the file: `flag`, else [`CONFIG_ENV`], else `$XDG_CONFIG_HOME/paseka/paseka.toml`
+    /// when it is absolute, else `$HOME/.config/paseka/paseka.toml`. `env` reads a variable; an
     /// empty one counts as unset.
     ///
     /// # Errors
@@ -143,10 +143,10 @@ impl Config {
             return Ok(path);
         }
         if let Some(dir) = var("XDG_CONFIG_HOME").filter(|d| d.is_absolute()) {
-            return Ok(dir.join("ulei/ulei.toml"));
+            return Ok(dir.join("paseka/paseka.toml"));
         }
         var("HOME")
-            .map(|home| home.join(".config/ulei/ulei.toml"))
+            .map(|home| home.join(".config/paseka/paseka.toml"))
             .ok_or(Error::NoPath)
     }
 

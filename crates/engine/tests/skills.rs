@@ -12,13 +12,13 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use fake_gateway::{Scratch, copy_tree};
-use serde_json::{Map, Value, json};
-use ulei_engine::skills::Skills;
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{
+use paseka_engine::skills::Skills;
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{
     Context, Interrupt, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, Output, Registry,
     VIEW_DEDUP_MESSAGE,
 };
+use serde_json::{Map, Value, json};
 
 const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/skills");
 

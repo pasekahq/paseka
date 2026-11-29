@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rustix::io::Errno;
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     CancelAnswer, CancelRequest, Error as GatewayError, EventType, RoutesAnswer, StreamEvent,
     TurnRequest,
 };
+use rustix::io::Errno;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 /// Most bytes of the status line, header lines and empty line of an answer together.
 pub const MAX_HEAD: usize = 8 * 1024;

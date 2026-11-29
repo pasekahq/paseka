@@ -41,7 +41,7 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # --all-features: the feature-gated `ulei-web` helper and its tests (ADR-0015).
+      # --all-features: the feature-gated `paseka-web` helper and its tests (ADR-0015).
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
@@ -63,10 +63,10 @@ jobs:
       # xtask unit tests (boundary violations, schema compatibility, ADR parsing).
       - run: cargo test --workspace --all-features --locked
       # ADR-0054 section 5: the token figures of the system prompt's core tier as a notice.
-      - run: cargo test --locked --all-features -p ulei-engine --test prompt the_core_tier_fits_its_token_ceiling -- --exact --nocapture
+      - run: cargo test --locked --all-features -p paseka-engine --test prompt the_core_tier_fits_its_token_ceiling -- --exact --nocapture
 
   # ADR-0087 E12a: the workspace on aarch64, natively on the arm64 runner. Clippy compiles the NEON
-  # kernel (`#[cfg(target_arch = "aarch64")]`), which no x86 job builds; `ulei-infer`'s tests run
+  # kernel (`#[cfg(target_arch = "aarch64")]`), which no x86 job builds; `paseka-infer`'s tests run
   # with NEON picked by `Kernel::best()` and every kernel against `portable` in `kernels::fuzz`;
   # the MSRV check covers the aarch64 intrinsics and inline assembly too.
   aarch64:
@@ -84,8 +84,8 @@ jobs:
       - name: CPU features of the runner
         run: grep -m1 -E '^Features' /proc/cpuinfo | tee -a "$GITHUB_STEP_SUMMARY"
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo test --locked -p ulei-infer --all-features
-      - run: cargo +1.89 check --locked -p ulei-infer --all-targets --all-features
+      - run: cargo test --locked -p paseka-infer --all-features
+      - run: cargo +1.89 check --locked -p paseka-infer --all-targets --all-features
 
   msrv:
     runs-on: ubuntu-24.04
@@ -146,6 +146,8 @@ jobs:
         run: cargo xtask adr --base "$BASE_SHA"
       - name: No path fragment of the owner's host under deploy/
         run: cargo xtask personal
+      - name: No old name of the core outside its allowlist
+        run: cargo xtask names
       - name: Shell scripts
         run: shellcheck ci/*.sh deploy/*.sh
       - name: Rollback script on a fake environment
@@ -212,47 +214,47 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # musl-gcc compiles the bundled SQLite of ulei-core and ulei-engine for the musl target
+      # musl-gcc compiles the bundled SQLite of paseka-core and paseka-engine for the musl target
       # (ADR-0007, ADR-0014).
       - run: sudo apt-get install -y --no-install-recommends strace musl-tools
       # Separate builds: one build of both packages unifies their dependency features and
-      # changes the ulei-core binaries under measurement. ulei-core builds ulei, ulei-inbox and
-      # the connector runner ulei-connectors (ADR-0056 section 8).
-      - run: cargo build --release --locked -p ulei-core --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-engine --target x86_64-unknown-linux-musl
+      # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox and
+      # the connector runner paseka-connectors (ADR-0056 section 8).
+      - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2).
-      - run: "! cargo tree --locked -p ulei-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|ring|webpki-roots'"
+      - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|ring|webpki-roots'"
       # The shipped helper, and the helper with the loopback test switch the RSS driver runs.
-      - run: cargo build --release --locked -p ulei-engine --features web --bin ulei-web --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-engine --features web-loopback-http --bin ulei-web --target x86_64-unknown-linux-musl --target-dir target/web-loopback
-      - run: cargo build --release --locked -p ulei-channels --bin ulei-tg --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-engine --features web-loopback-http --bin paseka-web --target x86_64-unknown-linux-musl --target-dir target/web-loopback
+      - run: cargo build --release --locked -p paseka-channels --bin paseka-tg --target x86_64-unknown-linux-musl
       # The garden daemon, without `onnx` (ADR-0047 section 7).
-      - run: cargo build --release --locked -p ulei-garden --bin ulei-garden --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
       # Its embedder helper's glibc build with `onnx`, not released (ADR-0047 section 7, ADR-0104).
-      - run: cargo build --release --locked -p ulei-garden-embed --features onnx --target x86_64-unknown-linux-gnu
+      - run: cargo build --release --locked -p paseka-garden-embed --features onnx --target x86_64-unknown-linux-gnu
       # And the released static musl build with only the encoder engine (ADR-0104).
-      - run: cargo build --release --locked -p ulei-garden-embed --features native --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-garden-embed --features native --target x86_64-unknown-linux-musl
       # The archive daemon (ADR-0051 section 7).
-      - run: cargo build --release --locked -p ulei-memory --bin ulei-memory --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-memory --bin paseka-memory --target x86_64-unknown-linux-musl
       # The hive tools' server (ADR-0071 section 8).
-      - run: cargo build --release --locked -p ulei-hive-mcp --bin ulei-hive-mcp --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-hive-mcp --bin paseka-hive-mcp --target x86_64-unknown-linux-musl
       # The privileged helper (ADR-0073).
-      - run: cargo build --release --locked -p ulei-priv --target x86_64-unknown-linux-musl
-      - name: Budgets of ulei, ulei-inbox, ulei-engine, ulei-web, ulei-tg, ulei-garden, ulei-garden-embed (both builds), ulei-memory, ulei-connectors, ulei-hive-mcp and ulei-priv
+      - run: cargo build --release --locked -p paseka-priv --target x86_64-unknown-linux-musl
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp and paseka-priv
         run: >-
-          ci/budgets.sh target/x86_64-unknown-linux-musl/release/ulei
-          target/x86_64-unknown-linux-musl/release/ulei-inbox
-          target/x86_64-unknown-linux-musl/release/ulei-engine
-          target/x86_64-unknown-linux-musl/release/ulei-web
-          target/web-loopback/x86_64-unknown-linux-musl/release/ulei-web
-          target/x86_64-unknown-linux-musl/release/ulei-tg
-          target/x86_64-unknown-linux-musl/release/ulei-garden
-          target/x86_64-unknown-linux-gnu/release/ulei-garden-embed
-          target/x86_64-unknown-linux-musl/release/ulei-memory
-          target/x86_64-unknown-linux-musl/release/ulei-connectors
-          target/x86_64-unknown-linux-musl/release/ulei-hive-mcp
-          target/x86_64-unknown-linux-musl/release/ulei-priv
-          target/x86_64-unknown-linux-musl/release/ulei-garden-embed
+          ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
+          target/x86_64-unknown-linux-musl/release/paseka-inbox
+          target/x86_64-unknown-linux-musl/release/paseka-engine
+          target/x86_64-unknown-linux-musl/release/paseka-web
+          target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web
+          target/x86_64-unknown-linux-musl/release/paseka-tg
+          target/x86_64-unknown-linux-musl/release/paseka-garden
+          target/x86_64-unknown-linux-gnu/release/paseka-garden-embed
+          target/x86_64-unknown-linux-musl/release/paseka-memory
+          target/x86_64-unknown-linux-musl/release/paseka-connectors
+          target/x86_64-unknown-linux-musl/release/paseka-hive-mcp
+          target/x86_64-unknown-linux-musl/release/paseka-priv
+          target/x86_64-unknown-linux-musl/release/paseka-garden-embed
 
   # Retrieval recall@3 and warm p50 of the release `garden-eval` (ADR-0045 section 5) on the
   # synthetic gold set and corpus, lexical-only and with the fake embedder; no model, no network.
@@ -271,7 +273,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p ulei-garden --bin garden-eval
+      - run: cargo build --release --locked -p paseka-garden --bin garden-eval
       - name: Recall and latency thresholds on the synthetic set
         run: |
           fixtures=crates/garden/tests/fixtures
@@ -327,19 +329,19 @@ jobs:
         run: python3 ci/garden_onnx.py model "$RUNNER_TEMP/tiny-model"
       - name: Embedder tests with onnx on the tiny model
         env:
-          ULEI_GARDEN_TINY_MODEL_DIR: ${{ runner.temp }}/tiny-model
-          ULEI_GARDEN_ORT_LIB: ${{ runner.temp }}/ort/libonnxruntime.so
+          PASEKA_GARDEN_TINY_MODEL_DIR: ${{ runner.temp }}/tiny-model
+          PASEKA_GARDEN_ORT_LIB: ${{ runner.temp }}/ort/libonnxruntime.so
         run: |
           # The tests run the helper of its own package, built beside the daemon (ADR-0104).
-          cargo build --locked -p ulei-garden-embed --features onnx
-          cargo test --locked -p ulei-garden --features onnx --test onnx_tiny -- --ignored
-      - run: cargo build --release --locked -p ulei-garden --bin ulei-garden --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-garden-embed --features onnx --target x86_64-unknown-linux-gnu
+          cargo build --locked -p paseka-garden-embed --features onnx
+          cargo test --locked -p paseka-garden --features onnx --test onnx_tiny -- --ignored
+      - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-garden-embed --features onnx --target x86_64-unknown-linux-gnu
       - name: The daemon with the real helper on the tiny model
         timeout-minutes: 5
         run: >-
-          python3 ci/garden_onnx.py serve target/x86_64-unknown-linux-musl/release/ulei-garden
-          "$PWD/target/x86_64-unknown-linux-gnu/release/ulei-garden-embed"
+          python3 ci/garden_onnx.py serve target/x86_64-unknown-linux-musl/release/paseka-garden
+          "$PWD/target/x86_64-unknown-linux-gnu/release/paseka-garden-embed"
           "$RUNNER_TEMP/tiny-model" "$RUNNER_TEMP/ort/libonnxruntime.so" "$(mktemp -d)"
 
   # ADR-0087 E6: the encoder engine's path on a tiny checkpoint `ci/garden_encoder.py` writes and
@@ -357,17 +359,17 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get install -y --no-install-recommends musl-tools
-      - run: cargo build --release --locked -p ulei-garden --bin ulei-garden --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-garden-embed --features native --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-garden-embed --features native --target x86_64-unknown-linux-musl
       - name: Tiny checkpoint converted by the helper
         run: >-
           python3 ci/garden_encoder.py model "$RUNNER_TEMP/tiny-encoder"
-          "$PWD/target/x86_64-unknown-linux-musl/release/ulei-garden-embed"
+          "$PWD/target/x86_64-unknown-linux-musl/release/paseka-garden-embed"
       - name: The daemon with the static helper on the tiny model
         timeout-minutes: 5
         run: >-
-          python3 ci/garden_encoder.py serve target/x86_64-unknown-linux-musl/release/ulei-garden
-          "$PWD/target/x86_64-unknown-linux-musl/release/ulei-garden-embed"
+          python3 ci/garden_encoder.py serve target/x86_64-unknown-linux-musl/release/paseka-garden
+          "$PWD/target/x86_64-unknown-linux-musl/release/paseka-garden-embed"
           "$RUNNER_TEMP/tiny-encoder/model" "$(mktemp -d)"
 
   # ADR-0042 section 10, ADR-0056 section 6: the static musl release with the test connector's
@@ -394,7 +396,7 @@ jobs:
         run: ci/release.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/rebuild"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ulei-x86_64-unknown-linux-musl
+          name: paseka-x86_64-unknown-linux-musl
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
       # ADR-0112: the tag workflow's assets of this release, unpacked and checked as the runbook does.
@@ -476,8 +478,8 @@ jobs:
         run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       - name: Contract test against the pinned qb
         env:
-          ULEI_QB_BIN: ${{ runner.temp }}/qb-bin/qb
-        run: cargo test --locked -p ulei-engine --test qb_contract -- --ignored --test-threads=1
+          PASEKA_QB_BIN: ${{ runner.temp }}/qb-bin/qb
+        run: cargo test --locked -p paseka-engine --test qb_contract -- --ignored --test-threads=1
 
   # ADR-0042 section 9: the user units of deploy/systemd: exposure, verify, and the four units
   # started under the runner user's manager from the release deploy/install.sh put in place.
@@ -506,10 +508,10 @@ jobs:
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Build the connector runner, the test connector, the MCP example and the fake hive CLI
         run: |
-          cargo build --locked -p ulei-core -p ulei-connector-test -p ulei-connector-mcp-example \
-            -p ulei-hive-mcp --bin ulei-hive-mcp-fake-hive \
-            --bin ulei-connectors --bin ulei-connector-test \
-            --bin ulei-connector-mcp-example --bin ulei-connector-mcp-synthetic
+          cargo build --locked -p paseka-core -p paseka-connector-test -p paseka-connector-mcp-example \
+            -p paseka-hive-mcp --bin paseka-hive-mcp-fake-hive \
+            --bin paseka-connectors --bin paseka-connector-test \
+            --bin paseka-connector-mcp-example --bin paseka-connector-mcp-synthetic
       - name: Install the release where the units run it
         run: deploy/install.sh "$RUNNER_TEMP/release"
       - name: Start the runner user's manager
@@ -542,10 +544,10 @@ jobs:
             name="${unit##*/}"
             case "$name" in
               # Tenths: measured 5.8 on ubuntu-24.04, systemd 255.4.
-              ulei-inbox.service | ulei-engine.service | ulei-tg.service | ulei-connectors.service | ulei-uncertain.service | ulei-hive-watchdog.service) threshold=58 ;;
+              paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service) threshold=58 ;;
               # AF_UNIX only.
-              ulei-memory.service | ulei-garden.service | ulei-night.service) threshold=55 ;;
-              ulei-hive-mcp.service) threshold=58 ;;
+              paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
+              paseka-hive-mcp.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
             limit="$((threshold / 10)).$((threshold % 10))"
@@ -596,7 +598,7 @@ jobs:
         timeout-minutes: 5
         run: |
           python3 ci/units_run.py default \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-units.XXXXXX)" target/debug
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
       # One step per group. Each folds its checks into two to four notices: GitHub keeps at most
       # 10 notices per step and 50 annotations per job.
       - name: Connector runs, sandbox
@@ -604,26 +606,26 @@ jobs:
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py sandbox target/debug \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-connectors.XXXXXX)"
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       - name: Connector runs, outcomes
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py outcomes target/debug \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-connectors.XXXXXX)"
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       - name: Connector runs, broker and direct network
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
           python3 ci/connectors_run.py broker target/debug \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-connectors.XXXXXX)"
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       # About two and a half minutes: two schedule periods of 60 s and a restart.
       - name: Connector runs, schedule
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: |
           python3 ci/connectors_run.py schedule target/debug \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-connectors.XXXXXX)"
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-connectors.XXXXXX)"
       # ADR-0056 section 8: VmHWM after 100 runs and wchar per run of serve on the musl release
       # binary. The work directory shares the runner disk with target/debug, so each of the 100
       # connectors holds the test connector as a hard link.
@@ -632,8 +634,8 @@ jobs:
         timeout-minutes: 6
         run: |
           python3 ci/connectors_budget.py runs \
-            target/x86_64-unknown-linux-musl/release/ulei-connectors target/debug/ulei-connector-test \
-            "$(mktemp -d -p "$RUNNER_TEMP" ulei-cb.XXXXXX)"
+            target/x86_64-unknown-linux-musl/release/paseka-connectors target/debug/paseka-connector-test \
+            "$(mktemp -d -p "$RUNNER_TEMP" paseka-cb.XXXXXX)"
       # On this runner only: lets the user manager create the unprivileged user namespace that
       # ProtectSystem, ProtectHome, ReadWritePaths and PrivateTmp need in a user unit.
       - name: Start test with unprivileged user namespaces allowed
@@ -645,15 +647,15 @@ jobs:
             exit 1
           fi
           python3 ci/units_run.py sandbox \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-units.XXXXXX)" target/debug
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
       # ADR-0056 section 9: the released test connector under the installed runner unit putting
-      # into the real ulei-memory, its sync, a reset and repeated run, four runs at once and a stop.
+      # into the real paseka-memory, its sync, a reset and repeated run, four runs at once and a stop.
       - name: Connectors end to end with the archive
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: |
-          python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/ulei-memory" \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-e2e.XXXXXX)"
+          python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/paseka-memory" \
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-e2e.XXXXXX)"
       # ADR-0069 section 2, ADR-0111: the engine's system unit with its qb gateway proxy and its
       # drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
       # systemd-analyze verify and the manager's lists with the drop-ins, then the unit without
@@ -664,7 +666,7 @@ jobs:
         timeout-minutes: 5
         run: |
           python3 ci/units_run.py system \
-            "$(mktemp -d -p "$XDG_RUNTIME_DIR" ulei-units.XXXXXX)" target/debug
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
       # ADR-0103: the IO classes measured on this runner. Last, because it restarts the user
       # manager with the io controller delegated. It reports the probe reads of the urgent and
       # background classes under load and the disk's scheduler, and fails only when the capped
@@ -675,7 +677,7 @@ jobs:
         run: |
           sudo mkdir -p /etc/systemd/system/user@.service.d
           printf '[Service]\nDelegate=cpu cpuset io memory pids\n' \
-            | sudo tee /etc/systemd/system/user@.service.d/90-ulei-io.conf
+            | sudo tee /etc/systemd/system/user@.service.d/90-paseka-io.conf
           sudo systemctl daemon-reload
           sudo systemctl restart "user@$(id -u).service"
           for _ in $(seq 60); do
@@ -684,14 +686,14 @@ jobs:
           done
           systemctl --user is-system-running --wait || true
           cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
-          python3 ci/io_classes_run.py "$RUNNER_TEMP/release" "$(mktemp -d -p "$RUNNER_TEMP" ulei-io.XXXXXX)"
+          python3 ci/io_classes_run.py "$RUNNER_TEMP/release" "$(mktemp -d -p "$RUNNER_TEMP" paseka-io.XXXXXX)"
       - name: Unit status and logs
         if: failure()
         run: |
-          systemctl --user status --no-pager --full ulei-inbox.service ulei-engine.service ulei-tg.service ulei-connectors.service ulei-memory.service ulei-garden.service || true
+          systemctl --user status --no-pager --full paseka-inbox.service paseka-engine.service paseka-tg.service paseka-connectors.service paseka-memory.service paseka-garden.service || true
           sudo journalctl --no-pager -o short-precise \
-            _SYSTEMD_USER_UNIT=ulei-inbox.service _SYSTEMD_USER_UNIT=ulei-engine.service _SYSTEMD_USER_UNIT=ulei-tg.service _SYSTEMD_USER_UNIT=ulei-connectors.service _SYSTEMD_USER_UNIT=ulei-memory.service _SYSTEMD_USER_UNIT=ulei-garden.service + \
-            USER_UNIT=ulei-inbox.service USER_UNIT=ulei-engine.service USER_UNIT=ulei-tg.service USER_UNIT=ulei-connectors.service USER_UNIT=ulei-memory.service USER_UNIT=ulei-garden.service | tail -n 400 || true
+            _SYSTEMD_USER_UNIT=paseka-inbox.service _SYSTEMD_USER_UNIT=paseka-engine.service _SYSTEMD_USER_UNIT=paseka-tg.service _SYSTEMD_USER_UNIT=paseka-connectors.service _SYSTEMD_USER_UNIT=paseka-memory.service _SYSTEMD_USER_UNIT=paseka-garden.service + \
+            USER_UNIT=paseka-inbox.service USER_UNIT=paseka-engine.service USER_UNIT=paseka-tg.service USER_UNIT=paseka-connectors.service USER_UNIT=paseka-memory.service USER_UNIT=paseka-garden.service | tail -n 400 || true
 
   # ADR-0037 section 6: the reduced delivery kill test, next to `budgets` on the same release
   # builds of both binaries.
@@ -705,14 +707,14 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get install -y --no-install-recommends musl-tools
-      - run: cargo build --release --locked -p ulei-core --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-engine --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       - name: Delivery kill test, reduced
         timeout-minutes: 5
         run: >-
-          python3 ci/deliver_kill.py target/x86_64-unknown-linux-musl/release/ulei-inbox
-          target/x86_64-unknown-linux-musl/release/ulei-engine
-          "$(mktemp -d -p /var/tmp ulei-kill.XXXXXX)"
+          python3 ci/deliver_kill.py target/x86_64-unknown-linux-musl/release/paseka-inbox
+          target/x86_64-unknown-linux-musl/release/paseka-engine
+          "$(mktemp -d -p /var/tmp paseka-kill.XXXXXX)"
           --events 300 --kills 30 --seed "$GITHUB_RUN_ID"
 
   # Whether the pull request's diff against its base touches the kill test harness.
@@ -748,11 +750,11 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get install -y --no-install-recommends musl-tools
-      - run: cargo build --release --locked -p ulei-core --target x86_64-unknown-linux-musl
-      - run: cargo build --release --locked -p ulei-engine --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       - name: Delivery kill test, full
         run: >-
-          python3 ci/deliver_kill.py target/x86_64-unknown-linux-musl/release/ulei-inbox
-          target/x86_64-unknown-linux-musl/release/ulei-engine
-          "$(mktemp -d -p /var/tmp ulei-kill.XXXXXX)"
+          python3 ci/deliver_kill.py target/x86_64-unknown-linux-musl/release/paseka-inbox
+          target/x86_64-unknown-linux-musl/release/paseka-engine
+          "$(mktemp -d -p /var/tmp paseka-kill.XXXXXX)"
           --events 10000 --kills 300 --seed "$GITHUB_RUN_ID"

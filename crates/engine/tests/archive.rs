@@ -2,7 +2,7 @@
 //! garden and a fake C10 archive with its forest: the tier order garden, forest, history, archive
 //! (ADR-0079), the forget filter of dialogue hits and forest records, the lift of
 //! archive hits into the seedbed, text and binary originals, and an archive that is unset or
-//! unreachable. One test lifts into the workspace-built `ulei-garden serve`.
+//! unreachable. One test lifts into the workspace-built `paseka-garden serve`.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -16,14 +16,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fake_gateway::{FakeGateway, Scratch, json_bytes, text_block};
+use paseka_engine::agent::{Ended, Outcome};
+use paseka_engine::journal::marks::Target;
+use paseka_engine::journal::{Journal, Turn};
+use paseka_engine::tools::{ArchiveRead, ArchiveSearch, Context, Interrupt, Output, Registry};
+use paseka_engine::wire::c4g::{Message, Role, StopReason};
+use paseka_engine::wire::{c7, c10};
+use paseka_engine::{archive, garden};
 use serde_json::{Value, json};
-use ulei_engine::agent::{Ended, Outcome};
-use ulei_engine::journal::marks::Target;
-use ulei_engine::journal::{Journal, Turn};
-use ulei_engine::tools::{ArchiveRead, ArchiveSearch, Context, Interrupt, Output, Registry};
-use ulei_engine::wire::c4g::{Message, Role, StopReason};
-use ulei_engine::wire::{c7, c10};
-use ulei_engine::{archive, garden};
 
 const AT: i64 = 1_700_000_000;
 const TEXT_ID: &str = "11aa";
@@ -693,21 +693,21 @@ fn an_unreachable_or_unset_garden_still_returns_the_archive_hits_and_says_the_li
     }
 }
 
-/// The `ulei-garden` binary of this build: in the target directory that holds this test.
+/// The `paseka-garden` binary of this build: in the target directory that holds this test.
 fn garden_binary() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
-        .map(|dir| dir.join("ulei-garden"))
+        .map(|dir| dir.join("paseka-garden"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-garden above {}; build the workspace (cargo test --workspace)",
+                "no paseka-garden above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
 }
 
-/// `ulei-garden serve` on a fresh store in `dir`, killed on drop.
+/// `paseka-garden serve` on a fresh store in `dir`, killed on drop.
 struct Garden(Child);
 
 impl Garden {
@@ -745,7 +745,7 @@ impl Garden {
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        assert!(line.starts_with("ulei-garden ready /"), "{line:?}");
+        assert!(line.starts_with("paseka-garden ready /"), "{line:?}");
         Self(child)
     }
 }

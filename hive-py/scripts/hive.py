@@ -30,7 +30,7 @@
                  OWNER is config owner_actor
   hive.py stop CARD [--by ACTOR]   a recurring card creates no further instances; existing ones run on
   hive.py reminder claim CARD [--by ACTOR]   take a due reminder; stops its unclaimed fallback
-  hive.py reminder send CARD [--text TEXT] [--by ACTOR]   send a claimed reminder through ulei-tg notify, the original
+  hive.py reminder send CARD [--text TEXT] [--by ACTOR]   send a claimed reminder through paseka-tg notify, the original
                  text without --text; prints the Telegram receipt
   hive.py reminder withdraw CARD --reason TEXT [--by ACTOR]   withdraw a claimed reminder; nothing is sent
   hive.py watchdog          one run of the stall watchdog (its timer's oneshot): sends the overdue alerts, makes an
@@ -367,7 +367,7 @@ def main(argv=None):
     rm = sub.add_parser('reminder', help='the secretary claims a due reminder, then sends or withdraws it')
     verbs = rm.add_subparsers(dest='verb', required=True)
     for verb, text in (('claim', 'take a due reminder; stops its unclaimed fallback'),
-                       ('send', 'send a claimed reminder through ulei-tg notify'),
+                       ('send', 'send a claimed reminder through paseka-tg notify'),
                        ('withdraw', 'withdraw a claimed reminder; nothing is sent')):
         v = verbs.add_parser(verb, help=text)
         v.add_argument('card')

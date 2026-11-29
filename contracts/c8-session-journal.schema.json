@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c8-session-journal.schema.json",
+  "$id": "https://paseka.invalid/contracts/c8-session-journal.schema.json",
   "title": "Session journal",
   "description": "C8 (draft): records of the engine's session journal (ADR-0014). A session key names its newest session; a session holds its system prompt, its route alias, its messages in order, live and archived by compaction, and the steps of its turns; an `InboxDelivery` per inbox event C6 `inject` accepted is kept beside the sessions and never removed (ADR-0037 section 3); a `Mark` forgets one message and is never removed (ADR-0051 section 5). A `PruneRearm` per session holds the wait of its last proactive prune (ADR-0098). A `Job` is kept per offloaded tool call until the owner inbox confirmed its result (ADR-0102). C4G shapes are free-form objects in their canonical C4G serialization, not restated here.",
   "$defs": {

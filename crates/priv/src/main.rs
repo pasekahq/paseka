@@ -1,23 +1,23 @@
-//! `ulei-priv`: run one of the root commands the host's policy allows (ADR-0073).
+//! `paseka-priv`: run one of the root commands the host's policy allows (ADR-0073).
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ulei_priv::{DEFAULT_AUDIT, DEFAULT_POLICY, DEFAULT_SOCKET, client, serve};
+use paseka_priv::{DEFAULT_AUDIT, DEFAULT_POLICY, DEFAULT_SOCKET, client, serve};
 
 const HELP: &str = "\
-ulei-priv: run a root command from the host's fixed list, without sudo.
+paseka-priv: run a root command from the host's fixed list, without sudo.
 
-  ulei-priv list               the commands you may run, one per line
-  ulei-priv run <id> [<arg>]   run one; its output and exit code are the command's
-  ulei-priv serve              the root daemon (systemd unit ulei-priv.service)
+  paseka-priv list               the commands you may run, one per line
+  paseka-priv run <id> [<arg>]   run one; its output and exit code are the command's
+  paseka-priv serve              the root daemon (systemd unit paseka-priv.service)
 
 Only the listed ids and arguments run; anything else is refused with
-`ulei-priv: refused: <reason>` and exit 77; exit 69: the daemon is not reachable.
-Every call is audited. Options: --socket PATH (default /run/ulei-priv/priv.sock);
-serve also --policy PATH (/etc/ulei/priv.toml), --audit PATH
-(/var/log/ulei-priv/audit.jsonl).
+`paseka-priv: refused: <reason>` and exit 77; exit 69: the daemon is not reachable.
+Every call is audited. Options: --socket PATH (default /run/paseka-priv/priv.sock);
+serve also --policy PATH (/etc/paseka/priv.toml), --audit PATH
+(/var/log/paseka-priv/audit.jsonl).
 ";
 
 fn usage() -> ExitCode {
@@ -43,8 +43,8 @@ fn main() -> ExitCode {
             "-V" | "--version" if words.is_empty() => {
                 let _ = writeln!(
                     std::io::stdout(),
-                    "ulei-priv {}",
-                    ulei_contracts::BUILD_VERSION
+                    "paseka-priv {}",
+                    paseka_contracts::BUILD_VERSION
                 );
                 return ExitCode::SUCCESS;
             }
@@ -69,7 +69,7 @@ fn main() -> ExitCode {
             match serve::serve(&opts) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(why) => {
-                    eprintln!("ulei-priv: {why}");
+                    eprintln!("paseka-priv: {why}");
                     ExitCode::from(2)
                 }
             }

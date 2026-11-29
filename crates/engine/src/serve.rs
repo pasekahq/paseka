@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! The C6 server of `ulei-engine serve` (ADR-0008, ADR-0028): HTTP/1.1 JSON over a Unix
+//! The C6 server of `paseka-engine serve` (ADR-0008, ADR-0028): HTTP/1.1 JSON over a Unix
 //! socket, one request per connection, answered on the accepting thread except a held
 //! `turn_events` or `inbox_turns`, which waits on a thread of its own (ADR-0031, ADR-0036). A
 //! session runs one turn at a time on a thread of its own and queues the turns submitted
@@ -25,9 +25,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::generated::c6::{
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::generated::c6::{
     Ack, Delivery, DeliveryReport, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
     InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
     JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
@@ -35,7 +34,8 @@ use ulei_contracts::generated::c6::{
     SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId,
     TurnOutcome, TurnReport, TurnState,
 };
-use ulei_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use serde_json::Value;
 
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
 use crate::jobs::Jobs;
@@ -64,7 +64,7 @@ pub const MAX_JOB_RESULTS: u64 = 64;
 
 /// Runs the turns the server starts.
 pub trait Runner: Send + Sync {
-    /// Runs and journals `input` as `ulei-engine run` does, ending it early when `interrupt`
+    /// Runs and journals `input` as `paseka-engine run` does, ending it early when `interrupt`
     /// fires and handing `interim` the text of each interim assistant message, and says how
     /// it ended.
     fn run(&self, input: &Input, interrupt: &Interrupt, interim: &mut dyn FnMut(&str)) -> Ending;
@@ -852,7 +852,7 @@ impl Server {
                 idle: false,
                 since: None,
                 channel,
-                version: Some(format!("ulei-engine {BUILD_VERSION}")),
+                version: Some(format!("paseka-engine {BUILD_VERSION}")),
             });
         }
         let lane = lanes.sessions.get(&self.owner);
@@ -860,7 +860,7 @@ impl Server {
             idle: true,
             since: Some(lane.and_then(last_end).unwrap_or(lanes.started)),
             channel,
-            version: Some(format!("ulei-engine {BUILD_VERSION}")),
+            version: Some(format!("paseka-engine {BUILD_VERSION}")),
         })
     }
 
@@ -1408,7 +1408,7 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("no message");
-    let line = format!("ulei-engine: turn runner panicked: {message}").replace('\n', " ");
+    let line = format!("paseka-engine: turn runner panicked: {message}").replace('\n', " ");
     eprintln!("{line}");
     Ending {
         outcome: TurnOutcome::Failed,

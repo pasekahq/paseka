@@ -1,4 +1,4 @@
-//! The `ulei-garden places` commands through the built binary against a daemon on a scratch
+//! The `paseka-garden places` commands through the built binary against a daemon on a scratch
 //! store, read back with plain SQL. Every place, point, source and date is invented.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use paseka_garden::store::Store;
 use serde_json::{Value, json};
-use ulei_garden::store::Store;
 
-const GARDEN: &str = env!("CARGO_BIN_EXE_ulei-garden");
+const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/places-fennwick.md"
@@ -32,7 +32,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-garden-pi-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-garden-pi-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -42,7 +42,7 @@ impl Scratch {
         self.0.join("garden.sqlite3")
     }
 
-    /// `ulei.toml` of a daemon on the scratch store, with a synthetic producer key.
+    /// `paseka.toml` of a daemon on the scratch store, with a synthetic producer key.
     fn config(&self) -> PathBuf {
         let key = self.0.join("producer.key");
         fs::OpenOptions::new()
@@ -53,7 +53,7 @@ impl Scratch {
             .unwrap()
             .write_all(&[0x5a; 32])
             .unwrap();
-        let path = self.0.join("ulei.toml");
+        let path = self.0.join("paseka.toml");
         fs::write(
             &path,
             format!(
@@ -105,7 +105,7 @@ fn start(config: &Path) -> Daemon {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert!(line.starts_with("ulei-garden ready /"), "{line:?}");
+    assert!(line.starts_with("paseka-garden ready /"), "{line:?}");
     Daemon(child)
 }
 
@@ -680,7 +680,7 @@ fn help_of_each_places_command_prints_the_usage_and_exits_zero() {
         assert_eq!(out.status.code(), Some(0), "{sub}: {stdout}");
         assert!(stdout.starts_with("usage: "), "{sub}: {stdout}");
         assert!(
-            stdout.contains(&format!("ulei-garden places {sub} ")),
+            stdout.contains(&format!("paseka-garden places {sub} ")),
             "{sub}: {stdout}"
         );
     }

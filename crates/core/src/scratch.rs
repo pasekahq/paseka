@@ -16,7 +16,7 @@ impl Scratch {
         } else {
             PathBuf::from("/tmp")
         };
-        let dir = base.join(format!("ulei-core-unit-{}-{name}", std::process::id()));
+        let dir = base.join(format!("paseka-core-unit-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new()
             .mode(0o700)

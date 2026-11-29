@@ -1,7 +1,7 @@
-"""Driver of the `ulei-hive-mcp` budgets (ADR-0071 section 8) on the static musl release binary.
+"""Driver of the `paseka-hive-mcp` budgets (ADR-0071 section 8) on the static musl release binary.
 
-``python3 ci/hive_mcp_budget.py ULEI_HIVE_MCP WORKDIR`` is the `ulei-hive-mcp` section of
-``ci/budgets.sh``. It writes a synthetic ``ulei.toml`` whose ``[hive_mcp]`` runs a stdlib fake of
+``python3 ci/hive_mcp_budget.py PASEKA_HIVE_MCP WORKDIR`` is the `paseka-hive-mcp` section of
+``ci/budgets.sh``. It writes a synthetic ``paseka.toml`` whose ``[hive_mcp]`` runs a stdlib fake of
 the hive's CLI, written under WORKDIR, then measures the median from spawn to the ready line
 over ``READY_RESTARTS`` starts, the voluntary context switches of all threads of ``serve`` in
 ``IDLE_SECONDS`` idle, and its VmHWM after ``CALLS`` sessions of the five tools (a
@@ -25,7 +25,7 @@ from inbox_load import Failure, proc_field, stop, thread_switches
 
 IDLE_SECONDS = 10
 SETTLE_SECONDS = 1.0
-READY = b"ulei-hive-mcp: ready: "
+READY = b"paseka-hive-mcp: ready: "
 READY_TIMEOUT = 10.0
 CALLS = 40
 REPORT_BYTES = 256 * 1024
@@ -57,7 +57,7 @@ def bed(work: Path) -> Path:
     token = work / "hive-mcp.token"
     token.touch(mode=0o600)
     token.write_text(TOKEN + "\n", encoding="ascii")
-    config = work / "ulei.toml"
+    config = work / "paseka.toml"
     config.write_text(
         "[hive_mcp]\n"
         'listen = "127.0.0.1:0"\n'
@@ -175,7 +175,7 @@ def run(server: Path, work: Path) -> dict[str, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: hive_mcp_budget.py ULEI_HIVE_MCP WORKDIR", file=sys.stderr)
+        print("usage: hive_mcp_budget.py PASEKA_HIVE_MCP WORKDIR", file=sys.stderr)
         return 2
     try:
         results = run(Path(argv[0]).resolve(), Path(argv[1]).resolve())

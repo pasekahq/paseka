@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use ulei_contracts::generated::c7::{PointersRequest, PointersResponse};
+use paseka_contracts::generated::c7::{PointersRequest, PointersResponse};
 
 use super::Error;
 use super::memory::{FRAME, entries, render_framed};
