@@ -1059,15 +1059,16 @@ qb_system_step() {
   fi
 }
 
-# As $user: the qb config and credential directories (0700), the qbd bearer (0600) once,
+# As $user: the qb config and credential directories (0700), the qbd bearer made once and kept 0600,
 # gateway.toml when there is none, and qb's gateway unit with its drop-in unless a unit this script
 # did not install is there. Sets $bearer_sha, $gateway_changed, $qb_unit_ours and
 # $qb_units_changed.
 qb_account_step() {
   reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
   # shellcheck disable=SC2016 # expanded by the account's shell
-  made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exit 0
-    head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" && mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
+  made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exec chmod 0600 "$1"
+    : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
+    mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
     fail qb "cannot write $bearer as $user: $made"
   if [ "$made" = made ]; then echo "wrote the qbd bearer $bearer (mode 0600)"; fi
   said=$(as_account sha256sum "$bearer" 2>&1) || fail qb "sha256sum $bearer as $user: $said"

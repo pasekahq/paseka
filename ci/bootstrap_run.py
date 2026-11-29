@@ -773,9 +773,10 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         modes = {paths["conf"]: "700", paths["creds"]: "700", paths["bearer"]: "600",
                  paths["gateway"]: "600", paths["cred"]: "600", paths["unit"]: "644",
                  paths["dropin"]: "644"}
-        wrong = sorted(p for p, m in modes.items() if listed.get(p, "- -").split()[:2] != [str(uid), m])
+        wrong = {p: listed.get(p, "missing") for p, m in modes.items()
+                 if listed.get(p, "- -").split()[:2] != [str(uid), m]}
         if wrong:
-            raise Failure(f"missing, not {ACCOUNT}'s or of another mode: {wrong}")
+            raise Failure(f"want uid {uid} and the modes {modes}, found (uid mode type size mtime) {wrong}")
         system = entries(str(QB_ETC))
         if system.get(f"{QB_ETC}/qbd.toml", "- -").split()[:2] != ["0", "644"] or \
                 mode(QB_BIN) != 0o755 or not all((SYSTEM_DIR / u).is_file() for u in QBD_UNITS):
