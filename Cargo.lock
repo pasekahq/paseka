@@ -775,6 +775,7 @@ dependencies = [
  "hmac",
  "landlock",
  "paseka-contracts",
+ "paseka-toml-subset",
  "rusqlite",
  "rustix",
  "serde",

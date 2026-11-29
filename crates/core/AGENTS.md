@@ -10,7 +10,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
   forwards `paseka inbox ...`, `paseka status ...` and `paseka doctor ...` to its sibling (ADR-0007,
   ADR-0040 section 6). `doctor` (`doctor.rs`) reuses the gateway probes of `status.rs` (`health`, and
-  `GET /v1/model/routes` for the routes the config's turns run on), asks the user manager and the
+  `GET /v1/model/routes` for the routes the config's turns run on), then, on ready routes, reads the
+  account's qb gateway config `$HOME/.config/qb/gateway.toml` (the layout `deploy/bootstrap.sh` writes)
+  through `paseka-toml-subset` and only stats the credential file of each login that can serve a turn
+  route, never opening it (ADR-0121); asks the user manager and the
   system manager (the system units whose engine names this config, and root units), connects to
   each socket and sends nothing, and checks the
   bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
@@ -31,7 +34,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`Inbox::publish_own`) and confirms them with C6 `jobs_done`. Without a `pull` the loop never calls those methods,
   so an idle inbox calls no engine.
 - Config comes from a file; no personal ids or paths in code. `paseka-inbox serve` and `status` read
-  `paseka.toml` only through `paseka_contracts::config`; this crate holds no TOML reader.
+  `paseka.toml` only through `paseka_contracts::config`; this crate holds no TOML reader (the qb gateway
+  config of `doctor` goes through the library `paseka-toml-subset`, ADR-0121).
 - `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
   `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into

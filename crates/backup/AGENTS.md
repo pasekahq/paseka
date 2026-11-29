@@ -1,6 +1,6 @@
 # AGENTS.md: `paseka-backup`
 
-The backup of paseka's modules over restic (ADR-0118, ADR-0121): `src/config.rs` decodes
+The backup of paseka's modules over restic (ADR-0118, ADR-0122): `src/config.rs` decodes
 `$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d/*.toml` and builds the
 core's manifest; `src/plan.rs` is `paseka-backup plan`; `src/pattern.rs` matches restic's exclude
 patterns. The other commands of ADR-0118 section 2 are not built yet; the release still installs
@@ -18,5 +18,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - No path of the owner's host in code, tests or fixtures: tests use their scratch account under
   cargo's target tmp directory and `/srv/example`, `backup.example.org`, `final-2026`.
 - Dependencies are `paseka-contracts` for the build identity (ADR-0109) and `paseka-toml-subset`
-  (ADR-0121); a new one needs an ADR. Budgets are ADR-0118 section 13.
+  (ADR-0122); a new one needs an ADR. Budgets are ADR-0118 section 13.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -22,6 +22,7 @@ path = "src/bin/paseka_connectors.rs"
 
 [dependencies]
 paseka-contracts.workspace = true
+paseka-toml-subset = { path = "../toml-subset" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
