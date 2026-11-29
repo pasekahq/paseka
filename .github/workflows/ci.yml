@@ -513,8 +513,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ hashFiles('ci/release.sh') }}
-      # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs.
-      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session
+      # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs; restic
+      # and sqlite3 are what paseka-backup.service runs (ADR-0115).
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
       - name: Release build
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Build the connector runner, the test connector, the MCP example and the fake hive CLI
@@ -557,7 +558,7 @@ jobs:
               # Tenths: measured 5.8 on ubuntu-24.04, systemd 255.4.
               paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service) threshold=58 ;;
               # AF_UNIX only.
-              paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
+              paseka-memory.service | paseka-garden.service | paseka-night.service | paseka-backup.service) threshold=55 ;;
               paseka-hive-mcp.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
@@ -667,6 +668,14 @@ jobs:
         run: |
           python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/paseka-memory" \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-e2e.XXXXXX)"
+      # ADR-0115: the installed paseka-backup.service backs up synthetic paseka and qb directories
+      # while a WAL database is written, paseka-backup restore brings them back intact, a second
+      # run keeps the retention's count, and the failures are one line naming their step.
+      - name: Local backup round trip
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          python3 ci/backup_run.py "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
       # ADR-0069 section 2, ADR-0111: the engine's system unit with its qb gateway proxy and its
       # drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
       # systemd-analyze verify and the manager's lists with the drop-ins, then the unit without
