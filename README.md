@@ -303,6 +303,8 @@ not `paseka-priv`, whose sum it checks: the privileged helper is installed by th
 part 5.2, ADR-0073). It
 never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
+A host whose install still runs under the core's old names (ADR-0113) moves to these names by
+[docs/runbooks/host-migration-to-paseka.md](docs/runbooks/host-migration-to-paseka.md).
 
 `<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
 same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,

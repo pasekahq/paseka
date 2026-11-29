@@ -93,7 +93,7 @@ fn auto_picks_the_engine_by_its_file_and_answers_the_engines_own_vectors_with_th
     assert_ne!(sha, hex(&Sha256::digest(&bytes)));
     let helper = start(&model, None).unwrap();
     let id = helper.identity();
-    assert_eq!(id.name, "paseka-infer-bert-int8-mean-6");
+    assert_eq!(id.name, "ulei-infer-bert-int8-mean-6");
     assert_eq!(id.model_sha256, sha);
     assert_eq!(
         id.tokenizer_sha256, sha,
@@ -102,7 +102,7 @@ fn auto_picks_the_engine_by_its_file_and_answers_the_engines_own_vectors_with_th
     assert_eq!(id.dim, H);
     assert_eq!(
         helper.model_id(),
-        format!("paseka-infer-bert-int8-mean-6/{sha}/{sha}")
+        format!("ulei-infer-bert-int8-mean-6/{sha}/{sha}")
     );
 
     let file = WeightFile::read(bytes.as_slice()).unwrap();
@@ -499,8 +499,8 @@ fn a_weight_file_of_an_older_format_or_another_kind_is_refused_with_its_reason()
     // An older format: convert the model again, not "corrupted". The BERT format `/3` in a file
     // of this version, and a file of the version before the digest.
     let mut old = good.clone();
-    let at = find(&old, b"paseka-infer/bert-int8/4").unwrap();
-    old[at + "paseka-infer/bert-int8/".len()] = b'3';
+    let at = find(&old, b"ulei-infer/bert-int8/4").unwrap();
+    old[at + "ulei-infer/bert-int8/".len()] = b'3';
     fs::write(&engine, &old).unwrap();
     check(&refusal(&model, None), "convert the model again");
     let mut old = good.clone();
@@ -523,7 +523,7 @@ fn a_weight_file_of_an_older_format_or_another_kind_is_refused_with_its_reason()
     fs::write(&engine, &other).unwrap();
     check(
         &refusal(&model, None),
-        "\"paseka-infer/conformer/4\" is not a BERT int8 weight file",
+        "\"ulei-infer/conformer/4\" is not a BERT int8 weight file",
     );
 
     // Both model files: auto refuses to guess; neither file alone was asked for.

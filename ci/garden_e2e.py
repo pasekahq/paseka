@@ -842,8 +842,8 @@ def start_states(ctx: Ctx) -> C.Result:
     # (b) missing, (c) old model format (meta format /3, resealed), (d) container version 2.
     for name, prep, needle in (
         ("missing", lambda p: p.unlink(), "embedder"),
-        ("old_format", lambda p: (p.write_bytes(p.read_bytes().replace(b"paseka-infer/bert-int8/4",
-                                                                        b"paseka-infer/bert-int8/3", 1)), reseal(p)),
+        ("old_format", lambda p: (p.write_bytes(p.read_bytes().replace(b"ulei-infer/bert-int8/4",
+                                                                        b"ulei-infer/bert-int8/3", 1)), reseal(p)),
          "convert the model again"),
         ("old_container", lambda p: (p.write_bytes(p.read_bytes()[:8] + struct.pack("<I", 2) + p.read_bytes()[12:]),
                                      reseal(p)), "convert the model again"),

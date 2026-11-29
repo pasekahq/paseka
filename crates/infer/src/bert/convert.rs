@@ -38,7 +38,7 @@ use crate::{Error, Result};
 /// The value of `meta.format` in a file this module writes. `/2` (ADR-0087 E2) added the
 /// tokenizer section, `/3` (E6) the input prefixes, `/4` (E6c) the file's length and content
 /// digest in the preamble (weight file version 3, [`file::VERSION`]); older files are refused.
-pub const FORMAT: &str = "paseka-infer/bert-int8/4";
+pub const FORMAT: &str = "ulei-infer/bert-int8/4";
 /// Key of the format name in `meta`.
 pub const META_FORMAT: &str = "format";
 /// Key of the checkpoint's `config.json` (an object) in `meta`.

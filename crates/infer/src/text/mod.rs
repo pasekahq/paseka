@@ -63,7 +63,7 @@ use unigram::Pieces;
 /// Key of the tokenizer's object in the weight file's `meta`.
 pub const META_TOKENIZER: &str = "tokenizer";
 /// The value of `meta.tokenizer.format` this module reads.
-pub const FORMAT: &str = "paseka-infer/unigram/1";
+pub const FORMAT: &str = "ulei-infer/unigram/1";
 /// The character map's double-array trie (`u32` darts-clone units).
 pub const CHARSMAP_TRIE: &str = "tokenizer.charsmap.trie";
 /// The character map's normalised strings, each ended by NUL (`u8`).

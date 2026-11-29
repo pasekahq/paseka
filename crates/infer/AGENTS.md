@@ -117,7 +117,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `bert::Encoder::from_file` binds the tokenizer and the prefixes with the weights;
   `Encoder::embed_text` takes the text as the model gets it, prefix included: the caller puts
   `Encoder::prefixes` of its input's kind before it (e5's `query: ` / `passage: `). A file of an
-  older format (`paseka-infer/bert-int8/1` without the tokenizer section, `/2` without the
+  older format (`ulei-infer/bert-int8/1` without the tokenizer section, `/2` without the
   prefixes, `/3` without the content digest) is refused with "convert the model again"; a weight file of another model family
   with its own reason.
 - Every numeric change is checked against the golden dumps of ADR-0087 E0: `tests/golden.rs`,
