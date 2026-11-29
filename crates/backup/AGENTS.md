@@ -5,10 +5,13 @@ decodes `$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d
 the core's manifest; `src/plan.rs` is `paseka-backup plan` and the plan of a run, with its
 databases and excludes; `src/pattern.rs` matches restic's exclude patterns; `src/spool.rs` is the
 spool with its lock; `src/copy.rs` decides by fingerprint which databases to copy, checks the
-spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step.
-`paseka-backup backup` runs the spool, the plan and the copies and calls no restic; the other
-commands of ADR-0118 section 2 are not built yet, and the release still installs ADR-0115's
-`deploy/backup.sh` as `paseka-backup`.
+spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step;
+`src/restic.rs` finds restic, checks its version and runs it with the children's environment;
+`src/run.rs` is `paseka-backup backup`: the spool, restic and the password file, the plan, the
+copies, `manifest.json` and the stale spool files, the two lists, then per repository its init
+when it is a new local one and one direct `restic backup`. `copy_from`, the sftp options,
+retention, check and the other commands of ADR-0118 section 2 are not built yet, and the release
+still installs ADR-0115's `deploy/backup.sh` as `paseka-backup`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -26,4 +29,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   an ADR. Budgets are ADR-0118 section 13.
 - A copy never replaces the previous one until it is checked: a failure removes the temporary
   file, keeps the previous copy and its fingerprint entry, and fails the run.
+- The password file's contents are never read; restic gets its path as `RESTIC_PASSWORD_FILE`
+  and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
+  `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that
+  records its argv and environment; the real restic runs only in CI job `systemd-units`.
 - Check: `python3 -m ci.broad_check` from the repository root.
