@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::Ended;
 use crate::gateway::Error;
+use crate::tools::realpath;
 use crate::trace;
 
 /// Version of the journal's line format.
@@ -314,9 +315,16 @@ pub struct Exported {
 /// be read or `out` cannot be written.
 pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
     let journal = [trace::rotated(events), events.to_path_buf()];
-    let target = resolved(out);
-    if journal.iter().any(|path| resolved(path) == target) {
-        return Err(ExportError::OutIsJournal(out.to_path_buf()));
+    let real = |path: &Path| {
+        std::path::absolute(path)
+            .map(|path| realpath(&path))
+            .map_err(|e| ExportError::Io(path.to_path_buf(), e))
+    };
+    let target = real(out)?;
+    for path in &journal {
+        if real(path)? == target {
+            return Err(ExportError::OutIsJournal(out.to_path_buf()));
+        }
     }
     let mut inputs = Vec::new();
     for path in journal {
@@ -375,22 +383,6 @@ pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
     }
     writer.flush().map_err(failed)?;
     Ok(exported)
-}
-
-/// `path` with symlinks and `.`/`..` resolved: the file's canonical path when it exists, else its
-/// parent's joined with its name, else `path` itself.
-fn resolved(path: &Path) -> PathBuf {
-    if let Ok(path) = fs::canonicalize(path) {
-        return path;
-    }
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    match (fs::canonicalize(parent), path.file_name()) {
-        (Ok(parent), Some(name)) => parent.join(name),
-        _ => path.to_path_buf(),
-    }
 }
 
 #[cfg(test)]
