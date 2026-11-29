@@ -413,6 +413,10 @@ jobs:
       - name: Install script on the artifact files
         timeout-minutes: 5
         run: python3 ci/install_run.py "$RUNNER_TEMP/release" "$(mktemp -d)"
+      # ADR-0114: the one-command owner installer on this release, a fake GitHub and systemctl.
+      - name: Bootstrap installer on the artifact files
+        timeout-minutes: 5
+        run: python3 ci/bootstrap_run.py "$RUNNER_TEMP/release" "$(mktemp -d)"
       # ADR-0078: the night gardener on the released engine, garden and archive, scripted gateway.
       - name: Night gardener end to end on the artifact files
         timeout-minutes: 5
