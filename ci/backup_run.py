@@ -37,6 +37,7 @@ from pathlib import Path
 
 from annotations import Notices, annotate
 from inbox_load import Failure
+from install_run import path_without
 from units_run import journal_cause, show, systemctl
 
 UNIT = "paseka-backup.service"
@@ -337,15 +338,7 @@ def next_run(seen: dict, which: str) -> str:
 
 def without_restic(work: Path) -> str:
     """The script with every tool of PATH but restic fails with one restic line."""
-    fake = work / "path-without-restic"
-    fake.mkdir()
-    for directory in os.environ["PATH"].split(os.pathsep):
-        if not os.path.isdir(directory):
-            continue
-        for entry in os.scandir(directory):
-            link = fake / entry.name
-            if entry.name != "restic" and not link.exists() and not link.is_symlink():
-                link.symlink_to(entry.path)
+    fake = path_without(work / "path-without-restic", ("restic",), os.environ["PATH"])
     done = script("backup", env={**os.environ, "PATH": str(fake)})
     return one_line(done, "restic")
 

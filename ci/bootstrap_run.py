@@ -5,16 +5,18 @@ assets with ``ci/release_assets.sh`` and serves them, a source archive of this c
 ``deploy/`` and ``ecosystem.lock`` and the releases listing from a loopback HTTP server that stands
 for GitHub and its API.
 
-Mode ``account`` runs the script as the current account with a recording ``systemctl`` on PATH, a
-scratch HOME and no terminal. It checks ``--user`` and ``--profile system`` refused without root,
-a fresh install from the newest release with the script read from a pipe, a piped run from a
-directory holding a decoy ``install.sh``, ``paseka.toml.in`` and ``systemd/`` still taking the
-tag's source archive, an idempotent second run from ``--release-dir``, a changed bot name rewriting
-only ``paseka.toml`` beside its backup, the full profile enabling the rest of the units, reruns
-keeping the sections, keys and values the owner added to ``paseka.toml``, a corrupted archive
-refused before any write, a repository without a release refused with one line naming
-``--release-dir``, an uninstall removing the binaries, the backup script and the units and keeping
-the configuration, the token file, the state and a slice
+Mode ``account`` runs the script as the current account with a recording ``systemctl`` on a PATH
+without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. It checks ``--user``
+and ``--profile system`` refused without root, a fresh install from the newest release with the
+script read from a pipe, a piped run from a directory holding a decoy ``install.sh``,
+``paseka.toml.in`` and ``systemd/`` still taking the tag's source archive, an idempotent second run
+from ``--release-dir``, a changed bot name rewriting only ``paseka.toml`` beside its backup, the
+full profile enabling the rest of the units but ``paseka-backup.timer`` with one line naming
+``restic`` and its ``apt-get install``, an uninstall of such an install in another HOME, a rerun
+with a fake ``restic`` enabling the timer, reruns keeping the sections, keys and values the owner
+added to ``paseka.toml``, a corrupted archive refused before any write, a repository without a
+release refused with one line naming ``--release-dir``, an uninstall removing the binaries, the
+backup script and the units and keeping the configuration, the token file, the state and a slice
 that was there before, and a second uninstall doing nothing.
 
 Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, runs the script with
@@ -22,8 +24,11 @@ Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, 
 and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serves at the paths of
 ``ecosystem.lock``; a fake OAuth token endpoint on loopback port 443 is the login's token_url and
 a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
-qb download refused before any write; then on a throwaway account the test creates with a
-``paseka.toml`` naming the fake Bot API, a symbolic link and a root-owned ``paseka.toml`` refused
+qb download refused before any write; profile ``full`` on a PATH without ``restic`` asking a
+recording ``apt-get`` for exactly ``restic`` and refused with one line when it fails, and with both
+tools calling no ``apt-get`` before the missing token file is refused, neither writing anything;
+then on a throwaway account the test creates with a ``paseka.toml`` naming the fake Bot API, a
+symbolic link and a root-owned ``paseka.toml`` refused
 before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
@@ -61,7 +66,7 @@ from typing import Callable
 
 from annotations import Notices, annotate
 from inbox_load import Failure
-from install_run import BACKUP, BINS, UNIT_DIR, snapshot
+from install_run import BACKUP, BINS, UNIT_DIR, path_without, snapshot
 from tg_idle import TOKEN as BOT_TOKEN
 from tg_idle import FakeBotApi
 
@@ -103,6 +108,9 @@ QB_ACCESS = "at:synthetic-access-of-the-sign-in"
 QB_REFRESH = "rt:synthetic-refresh-of-the-sign-in"
 POLL_HOLD_SECONDS = 1.0
 RU_NAME = "Ботик"
+# The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
+BACKUP_TOOLS = ("restic", "sqlite3")
+BACKUP_TIMER = "paseka-backup.timer"
 # What no output of a run may hold, by kind.
 SECRETS = {"bot token": TOKEN.split(":")[1]}
 
@@ -149,8 +157,9 @@ def assets(release: Path, work: Path) -> tuple[bytes, bytes]:
 
 
 class Run:
-    """``deploy/bootstrap.sh`` runs under a scratch HOME with a recording ``systemctl``, a temporary
-    directory outside HOME and no controlling terminal."""
+    """``deploy/bootstrap.sh`` runs under a scratch HOME with a recording ``systemctl``, a PATH
+    without ``restic`` and with a fake ``sqlite3``, a temporary directory outside HOME and no
+    controlling terminal."""
 
     def __init__(self, work: Path, base: str) -> None:
         self.work = work
@@ -161,12 +170,20 @@ class Run:
         systemctl = self.tools / "systemctl"
         systemctl.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n', encoding="utf-8")
         systemctl.chmod(0o755)
+        self.path = path_without(work / "path", BACKUP_TOOLS, os.environ["PATH"])
+        self.provide("sqlite3")
         self.tmp = work / "tmp"
         self.tmp.mkdir()
         self.runtime = work / "runtime"
         self.runtime.mkdir(mode=0o700)
         self.token_file = work / "token"
         self.token_file.write_text(TOKEN + "\n", encoding="utf-8")
+
+    def provide(self, name: str) -> None:
+        """Puts a command ``name`` that does nothing on the runs' PATH."""
+        tool = self.tools / name
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(0o755)
 
     def calls(self) -> list[str]:
         if not self.log.exists():
@@ -177,7 +194,7 @@ class Run:
                  env: dict[str, str] | None = None,
                  cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         environ = {
-            "HOME": str(home), "PATH": f"{self.tools}:{os.environ['PATH']}", "LANG": "C.UTF-8",
+            "HOME": str(home), "PATH": f"{self.tools}:{self.path}", "LANG": "C.UTF-8",
             "TMPDIR": str(self.tmp), "XDG_RUNTIME_DIR": str(self.runtime),
             "PASEKA_GITHUB": self.base, "PASEKA_GITHUB_API": self.base,
             "SYSTEMCTL_LOG": str(self.log),
@@ -234,6 +251,18 @@ def refused(done: subprocess.CompletedProcess[str], *words: str) -> str:
     if done.returncode != 1 or len(lines) != 1 or not all(w in lines[0] for w in words):
         raise Failure(f"want exit 1 with one stderr line naming {words}, got exit "
                       f"{done.returncode}: {done.stderr!r}")
+    return lines[0]
+
+
+def skipped(done: subprocess.CompletedProcess[str], *commands: str) -> str:
+    """The one stdout line naming the backup timer, the missing ``commands`` and their apt-get
+    install."""
+    lines = [line for line in done.stdout.splitlines() if BACKUP_TIMER in line and "apt-get" in line]
+    install = "apt-get install " + " ".join(commands)
+    others = [c for c in BACKUP_TOOLS if c not in commands]
+    if (len(lines) != 1 or install not in lines[0] or not all(c in lines[0] for c in commands)
+            or any(c in lines[0] for c in others)):
+        raise Failure(f"want one line naming {BACKUP_TIMER}, {commands} and {install!r}, got {lines}")
     return lines[0]
 
 
@@ -424,6 +453,10 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return f"--tag {TAG}, bot Ботик: only paseka.toml rewritten, the previous kept as {rel}; {want}"
 
+    def recorded(at: Path) -> list[str]:
+        lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
+        return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
+
     def full() -> str:
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), "--profile", "full"))
@@ -431,10 +464,38 @@ def run(release: Path, work: Path) -> bool:
         lines = config_lines()
         if not {"[memory]", "[garden]", 'bot_name = "Ботик"', f'owner_ids = "{OWNER}"'} <= lines:
             raise Failure("paseka.toml of the full profile lacks [memory], [garden] or the answers")
-        want = ["--user enable --now " + " ".join(FULL_EXTRA), "--user restart " + " ".join(MINIMAL)]
+        line = skipped(done, "restic")
+        want = ["--user enable --now " + " ".join(FULL_EXTRA[:-1]), "--user restart " + " ".join(MINIMAL)]
+        if new_calls(calls) != want or BACKUP_TIMER in recorded(home):
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; recorded {recorded(home)}")
+        return (f"--profile full without answers keeps them and adds [memory] and [garden]; without "
+                f"restic {want} and {line!r}")
+
+    def full_uninstall() -> str:
+        other = work / "home-no-restic"
+        other.mkdir()
+        ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+        calls = len(bootstrap.calls())
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        want = ["--user disable --now " + " ".join((*MINIMAL, *FULL_EXTRA[:-1])), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
-        return f"--profile full without answers keeps them and adds [memory] and [garden]; {want}"
+        if (other / ".config/paseka/bootstrap.record").exists() or (other / ".local/bin" / BACKUP).exists():
+            raise Failure("the uninstall left bootstrap.record or the backup script")
+        return f"profile full without restic, then --uninstall: {want}"
+
+    def backup_tools() -> str:
+        bootstrap.provide("restic")
+        calls = len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)))
+        ok(done)
+        want = [f"--user enable --now {BACKUP_TIMER}"]
+        lines = [x for x in done.stdout.splitlines() if "apt-get" in x]
+        if new_calls(calls) != want or lines or recorded(home) != [*MINIMAL, *FULL_EXTRA]:
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; lines {lines}; "
+                          f"recorded {recorded(home)}")
+        return f"a rerun with restic and sqlite3 on PATH: {want}, recorded"
 
     def sandboxed() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
@@ -527,6 +588,8 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
             check("bootstrap full profile", full),
+            check("bootstrap full profile without restic uninstalled", full_uninstall),
+            check("bootstrap backup timer once its tools are there", backup_tools),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap corrupted asset", corrupted),
@@ -755,6 +818,47 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if left:
             raise Failure(f"the refused run wrote {left}")
         return f"a corrupted qb download: {message!r}; no account, qb file, group or record made"
+
+    def backup_packages() -> str:
+        """Profile full as root asks apt-get for exactly the missing one of the backup tools, and
+        with both on PATH calls no apt-get; the runs stop at the step after, writing nothing."""
+        farm = path_without(work / "root-path", BACKUP_TOOLS,
+                            f"{os.environ['PATH']}:/usr/local/sbin:/usr/sbin:/sbin")
+        log = work / "apt-get.log"
+        log.touch()
+        absent = ("--lang", "en", "--token-file", str(work / "no-token"), "--owner-id", OWNER)
+
+        def full(*provided: str) -> subprocess.CompletedProcess[str]:
+            tools = work / f"apt-{'-'.join(provided)}"
+            tools.mkdir()
+            (tools / "apt-get").write_text(
+                f'#!/bin/sh\nprintf \'%s %s\\n\' "${{DEBIAN_FRONTEND:-}}" "$*" >> {log}\n'
+                'case "$1" in install) exit 100 ;; esac\n', encoding="utf-8")
+            for name in provided:
+                (tools / name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for tool in tools.iterdir():
+                tool.chmod(0o755)
+            return sudo("env", f"PATH={tools}:{farm}", "sh", str(SCRIPT), "--user", ACCOUNT,
+                        "--profile", "full", "--release-dir", str(release), *github, *absent)
+
+        message = refused(full("sqlite3"), "packages", "apt-get install", "restic")
+        want = ["noninteractive update", "noninteractive install -y --no-install-recommends restic"]
+        if log.read_text(encoding="utf-8").splitlines() != want or "sqlite3" in message:
+            raise Failure(f"apt-get calls {log.read_text(encoding='utf-8').splitlines()}, want {want}")
+        both = refused(full("sqlite3", "restic"), "answers", "token file")
+        if log.read_text(encoding="utf-8").splitlines() != want:
+            raise Failure("a run with restic and sqlite3 on PATH called apt-get")
+        try:
+            pwd.getpwnam(ACCOUNT)
+        except KeyError:
+            pass
+        else:
+            raise Failure("a refused run created the account")
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"a refused run wrote {left}")
+        return (f"profile full without restic: apt-get {want}, its failure {message!r}; with both "
+                f"no apt-get call, then {both!r}; nothing written")
 
     def account_files() -> str:
         made = sudo("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", ACCOUNT)
@@ -994,6 +1098,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     try:
         results = [notices.check(qb_fold, "root without --user", no_user),
                    notices.check(qb_fold, "corrupted qb download", corrupted_qb),
+                   notices.check(qb_fold, "backup packages", backup_packages),
                    notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)]
         if results[-1] and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
             results += [
