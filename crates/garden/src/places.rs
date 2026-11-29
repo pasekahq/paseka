@@ -73,7 +73,7 @@ pub enum Form {
     Range,
     /// Terms separated by commas.
     List,
-    /// Opening hours; any text is stored, [`hours`] reads the subset of section 2.
+    /// Opening hours; any text is stored, `hours` reads the subset of section 2.
     Hours,
     /// `open`, `temporarily_closed` or `permanently_closed`.
     Status,
