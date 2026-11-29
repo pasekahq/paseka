@@ -21,8 +21,9 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-hive-mcp` | `crates/hive-mcp` | 2 | Hive tools: the five C2 hive tools over MCP on loopback for the engine, each run as the hive's CLI (ADR-0071). | C2, C9 | `paseka-contracts` | serde_json |
 | `paseka-infer` | `crates/infer` | lib (users: `paseka-garden`, `paseka-garden-embed`) | Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087). | — | — | rustix, serde_json |
 | `paseka-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`. | C6, C10 | `paseka-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
-| `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts` | rustix, serde_json |
+| `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts`, `paseka-toml-subset` | rustix, serde_json |
 | `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
+| `paseka-toml-subset` | `crates/toml-subset` | lib (users: `paseka-priv`) | Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119). | — | — | — |
 
 ## Dependency graph
 
@@ -43,6 +44,7 @@ graph LR
   paseka_memory["paseka-memory"]
   paseka_priv["paseka-priv"]
   paseka_runtime_adapters["paseka-runtime-adapters"]
+  paseka_toml_subset["paseka-toml-subset"]
   paseka_channels --> paseka_contracts
   paseka_connector_mcp_example --> paseka_contracts
   paseka_connector_test --> paseka_contracts
@@ -58,6 +60,7 @@ graph LR
   paseka_hive_mcp --> paseka_contracts
   paseka_memory --> paseka_contracts
   paseka_priv --> paseka_contracts
+  paseka_priv --> paseka_toml_subset
   paseka_runtime_adapters --> paseka_contracts
 ```
 

@@ -863,6 +863,7 @@ name = "paseka-priv"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "paseka-toml-subset",
  "rustix",
  "serde_json",
 ]
@@ -875,6 +876,10 @@ dependencies = [
  "rustix",
  "serde_json",
 ]
+
+[[package]]
+name = "paseka-toml-subset"
+version = "0.0.1"
 
 [[package]]
 name = "percent-encoding"
