@@ -2,7 +2,9 @@
 //! the `paseka-priv` client and by raw requests (ADR-0073).
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, IoSlice, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -103,9 +105,15 @@ impl Daemon {
     }
 
     fn start(allowed: u32) -> Self {
+        Self::start_with(allowed, |_| String::new())
+    }
+
+    /// Starts on the base policy followed by `extra`'s commands for the daemon's directory.
+    fn start_with(allowed: u32, extra: impl Fn(&Path) -> String) -> Self {
         let dir = Dir::new();
         let policy = dir.0.join("priv.toml");
-        fs::write(&policy, policy_text(&dir.0, allowed)).expect("policy");
+        let text = policy_text(&dir.0, allowed) + &extra(&dir.0);
+        fs::write(&policy, text).expect("policy");
         fs::set_permissions(&policy, fs::Permissions::from_mode(0o644)).expect("chmod");
         let mut child = serve(&dir.0, &policy).spawn().expect("spawn serve");
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -136,6 +144,16 @@ impl Daemon {
             .expect("client")
     }
 
+    fn client_to(&self, args: &[&str], stdout: impl Into<Stdio>) -> Output {
+        Command::new(BIN)
+            .arg("--socket")
+            .arg(self.socket())
+            .args(args)
+            .stdout(stdout)
+            .output()
+            .expect("client")
+    }
+
     fn audit_lines(&self) -> Vec<Value> {
         fs::read_to_string(self.audit())
             .expect("audit file")
@@ -156,6 +174,28 @@ impl Daemon {
         BufReader::new(s).read_line(&mut reply).expect("reply");
         serde_json::from_str(&reply).expect("reply JSON")
     }
+}
+
+/// Sends `bytes` with `fd` as one `SCM_RIGHTS` descriptor; the reply header and what follows it.
+fn raw_with(socket: &Path, bytes: &[u8], fd: &impl AsFd) -> (Value, Vec<u8>) {
+    let mut s = UnixStream::connect(socket).expect("connect");
+    let fds = [fd.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = rustix::net::SendAncillaryBuffer::new(&mut space);
+    assert!(control.push(rustix::net::SendAncillaryMessage::ScmRights(&fds)));
+    let sent = rustix::net::sendmsg(
+        &s,
+        &[IoSlice::new(bytes)],
+        &mut control,
+        rustix::net::SendFlags::empty(),
+    )
+    .expect("sendmsg");
+    assert_eq!(sent, bytes.len());
+    let mut reply = Vec::new();
+    s.read_to_end(&mut reply).expect("reply");
+    let end = reply.iter().position(|&b| b == b'\n').expect("header line") + 1;
+    let rest = reply.split_off(end);
+    (serde_json::from_slice(&reply).expect("reply JSON"), rest)
 }
 
 impl Drop for Daemon {
@@ -510,5 +550,193 @@ fn shipped_example_parses_once_filled() {
     assert_eq!(
         argv[1..3],
         ["_UID=1000", "_SYSTEMD_USER_UNIT=paseka-tg.service"]
+    );
+}
+
+/// Commands whose stdout is the caller's, under the daemon's directory `dir`.
+fn caller_commands(dir: &Path) -> String {
+    format!(
+        r#"
+[[command]]
+id = "big"
+argv = ["/bin/cat", "{big}"]
+stdout = "caller"
+max_output_bytes = 10
+
+[[command]]
+id = "caller-echo"
+argv = ["/bin/echo", "hello"]
+stdout = "caller"
+
+[[command]]
+id = "caller-fail"
+argv = ["/bin/ls", "/nonexistent-paseka-priv"]
+stdout = "caller"
+max_output_bytes = 10
+
+[[command]]
+id = "caller-touch"
+argv = ["/usr/bin/touch", "{touched}"]
+stdout = "caller"
+
+[[command]]
+id = "caller-yes"
+argv = ["/usr/bin/yes"]
+stdout = "caller"
+timeout_s = 20
+"#,
+        big = dir.join("big").display(),
+        touched = dir.join("caller-touched").display(),
+    )
+}
+
+/// `len` bytes of a fixed xorshift sequence.
+fn synthetic(len: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn streams_a_caller_command_into_the_clients_stdout() {
+    let d = Daemon::start_with(uid(), caller_commands);
+    let data = synthetic(64 << 20);
+    fs::write(d.dir.0.join("big"), &data).expect("big");
+    let out = d.client(&["run", "big"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        out.stdout == data,
+        "{} of {} bytes",
+        out.stdout.len(),
+        data.len()
+    );
+    assert_eq!(stderr(&out), "", "max_output_bytes does not cut stdout");
+    let a = d.last_audit();
+    assert_eq!(a["decision"], "ok");
+    assert_eq!(a["stdout"], "caller");
+    assert!(a.get("stdout_bytes").is_none(), "{a}");
+    assert_eq!(
+        (a["exit"].as_i64(), a["truncated"].as_bool()),
+        (Some(0), Some(false))
+    );
+
+    // A regular file open for writing, and the reply header without stdout bytes.
+    let path = d.dir.0.join("out");
+    let file = fs::File::create(&path).expect("out");
+    let (header, rest) = raw_with(
+        &d.socket(),
+        b"{\"op\":\"run\",\"id\":\"caller-echo\"}\n",
+        &file,
+    );
+    drop(file);
+    assert_eq!(header["decision"], "ok", "{header}");
+    assert_eq!(
+        (
+            header["stdout_bytes"].as_u64(),
+            header["stderr_bytes"].as_u64()
+        ),
+        (Some(0), Some(0))
+    );
+    assert_eq!(rest, b"");
+    assert_eq!(fs::read(&path).expect("out"), b"hello\n");
+
+    // max_output_bytes caps stderr.
+    let out = d.client(&["run", "caller-fail"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"");
+    let err = stderr(&out);
+    assert!(err.ends_with("paseka-priv: output truncated\n"), "{err}");
+    assert_eq!(
+        err.len(),
+        10 + "paseka-priv: output truncated\n".len(),
+        "{err}"
+    );
+    let a = d.last_audit();
+    assert_eq!(
+        (a["stderr_bytes"].as_u64(), a["truncated"].as_bool()),
+        (Some(10), Some(true))
+    );
+}
+
+#[test]
+fn refuses_a_caller_command_without_a_writable_descriptor() {
+    let d = Daemon::start_with(uid(), caller_commands);
+    let touched = d.dir.0.join("caller-touched");
+    assert_eq!(
+        d.raw(b"{\"op\":\"run\",\"id\":\"caller-touch\"}\n")["reason"],
+        "bad_stdout"
+    );
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(writer);
+    assert_refused(&d.client_to(&["run", "caller-touch"], reader), "bad_stdout");
+    let read_only = d.dir.0.join("read-only");
+    fs::write(&read_only, b"").expect("file");
+    let file = fs::File::open(&read_only).expect("open");
+    assert_refused(&d.client_to(&["run", "caller-touch"], file), "bad_stdout");
+    let null = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("null");
+    assert_refused(&d.client_to(&["run", "caller-touch"], null), "bad_stdout");
+    let (socket, _peer) = UnixStream::pair().expect("pair");
+    assert_refused(
+        &d.client_to(&["run", "caller-touch"], std::os::fd::OwnedFd::from(socket)),
+        "bad_stdout",
+    );
+    assert!(!touched.exists(), "the command did not run");
+    let lines = d.audit_lines();
+    assert_eq!(lines.len(), 5);
+    assert!(
+        lines.iter().all(|a| a["decision"] == "refused:bad_stdout"),
+        "{lines:?}"
+    );
+
+    let writable = fs::File::create(d.dir.0.join("out")).expect("out");
+    let out = d.client_to(&["run", "caller-touch"], writable);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(touched.exists());
+}
+
+#[test]
+fn a_reader_that_hangs_up_ends_a_caller_command() {
+    let d = Daemon::start_with(uid(), caller_commands);
+    let started = Instant::now();
+    let mut client = Command::new(BIN)
+        .arg("--socket")
+        .arg(d.socket())
+        .args(["run", "caller-yes"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("client");
+    let mut head = vec![0u8; 64 * 1024];
+    client
+        .stdout
+        .take()
+        .expect("stdout")
+        .read_exact(&mut head)
+        .expect("the command's output");
+    assert!(head.starts_with(b"y\ny\n"));
+    let out = client.wait_with_output().expect("client");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "within the timeout"
+    );
+    assert_eq!(out.status.code(), Some(128 + 13), "{}", stderr(&out));
+    let a = d.last_audit();
+    assert_eq!(
+        (
+            a["signal"].as_i64(),
+            a["timed_out"].as_bool(),
+            a["stdout"].as_str()
+        ),
+        (Some(13), Some(false), Some("caller"))
     );
 }
