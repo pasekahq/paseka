@@ -22,7 +22,32 @@ env:
   BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
+  # Issue 344: a pull request whose old and new paths are all documentation (the allowlist of
+  # ci/ci_selection.py) runs only `changes`, `gitleaks` and `architecture` here (and `review`,
+  # `dco` in their workflows); every other job is skipped by its `if`, which reports success to
+  # the required checks. A push, a manual run, an empty diff, an unknown path or any error of
+  # the selector (the `!cancelled()` of the gates) runs everything.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.select.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: select
+        name: Docs-only or full run
+        run: python3 -I ci/ci_selection.py "$RUNNER_TEMP/ci-selection.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-selection
+          path: ${{ runner.temp }}/ci-selection.json
+          if-no-files-found: warn
+
   fmt:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,6 +58,8 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +72,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +101,8 @@ jobs:
   # with NEON picked by `Kernel::best()` and every kernel against `portable` in `kernels::fuzz`;
   # the MSRV check covers the aarch64 intrinsics and inline assembly too.
   aarch64:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,6 +121,8 @@ jobs:
       - run: cargo +1.89 check --locked -p paseka-infer --all-targets --all-features
 
   msrv:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -100,6 +133,8 @@ jobs:
       - run: cargo check --workspace --exclude xtask --all-targets --all-features --locked
 
   deny:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,6 +187,9 @@ jobs:
         run: cargo xtask names
       - name: Shell scripts
         run: shellcheck ci/*.sh deploy/*.sh
+      - name: Unit tests of the docs-only CI selection
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_ci_selection
       # README runs the scripts of deploy/ it names from a checkout (`deploy/bootstrap.sh
       # --release-dir ...`): each must be mode 100755 in git, else Permission denied.
       - name: README's deploy scripts are executable in git
@@ -182,6 +220,8 @@ jobs:
   # The Python task hive (ADR-0068 section 3): the image's CPython 3.12, both locks installed
   # by hash, the suite in a loopback-only network namespace as the runner's user.
   hive-py:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,6 +248,8 @@ jobs:
   # Metaschema, fixtures (valid accepted, invalid rejected), CHANGELOG entries, generated Rust
   # types without diff, and compatibility against the base revision.
   contracts:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,6 +263,8 @@ jobs:
       - run: cargo xtask contracts --base "$BASE_SHA"
 
   budgets:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -283,6 +327,8 @@ jobs:
   # synthetic gold set and corpus, lexical-only and with the fake embedder; no model, no network.
   # The fake run reports both the hybrid and the lexical mode.
   garden-eval:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     env:
       # Not below the floors of crates/garden/tests/eval_synthetic.rs (recall@3 0.85, debug p50
@@ -325,6 +371,8 @@ jobs:
   # embedder tests with `onnx`, then the musl daemon with its real glibc helper. No weights in
   # the repository, no model download.
   garden-onnx:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -372,6 +420,8 @@ jobs:
   # the weight file; no ONNX Runtime, no weights in the repository, no model download. It runs
   # beside `garden-onnx` while the ONNX path stays selectable (until E7).
   garden-encoder:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -399,6 +449,8 @@ jobs:
   # tree and SHA256SUMS as the artifact, a second build from a clean target directory elsewhere
   # with the same SHA256SUMS, and the install script on the artifact files under fake homes.
   release:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -441,6 +493,8 @@ jobs:
   # ADR-0038 section 6: the engine's gateway client against `qb` built at the pin of
   # ecosystem.lock, on fake vendors. The binary is cached per pin.
   qb-contract:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -514,6 +568,8 @@ jobs:
   # per-run budgets of its section 8, and section 9's end to end run with the real archive.
   # ADR-0103: the IO classes measured with the io controller delegated.
   systemd-units:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -778,6 +834,8 @@ jobs:
   # ADR-0037 section 6: the reduced delivery kill test, next to `budgets` on the same release
   # builds of both binaries.
   kill-reduced:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -799,7 +857,8 @@ jobs:
 
   # Whether the pull request's diff against its base touches the kill test harness.
   kill-scope:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       touched: ${{ steps.diff.outputs.touched }}
