@@ -5,6 +5,7 @@ Date: 2026-11-29
 Affects: deploy/backup.sh, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/install_run.py, ci/bootstrap_run.py, ci/backup_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md
 Relates to: ADR-0057 (encrypted external backups)
 Amends: ADR-0114 (`bootstrap.record` keeps the backup script beside the unit files)
+Amended by: ADR-0118 (`paseka-backup` is a Rust release binary over restic with `backup.toml`, module manifests, several repositories and reused SQLite snapshots; `backup.env` is refused)
 
 ## Context
 
