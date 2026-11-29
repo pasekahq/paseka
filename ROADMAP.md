@@ -1,19 +1,21 @@
 # paseka roadmap: alpha → beta
 
 This is the public roadmap for outside contributors. It shows the stages from today's
-pre-alpha to a beta and the open issues that move each stage forward. The detailed sprint
+alpha to a beta and the open issues that move each stage forward. The detailed sprint
 plan of the maintainers (sprints U1–U5, pilot and cutover) is in [docs/roadmap.md](docs/roadmap.md).
 
 All issues below have the `help wanted` label unless marked *needs decision*. Each issue says
 where to start, how to check your change locally and when it is done. To take one, see
 [Contribute](README.md#contribute).
 
-## Where we are: pre-alpha
+## Where we are: alpha pre-releases
 
-The MVP slice is being built and piloted: the agent loop (`paseka-engine`) against qb's model
+The MVP slice is built and piloted: the agent loop (`paseka-engine`) against qb's model
 gateway, the Telegram channel (`paseka-channels`) and the owner inbox delivery (`paseka-core`).
-There is no release yet. The maintainers do this stage in their own sprints; it is not open for
-outside issues.
+Alpha pre-releases are published from CI on the
+[releases page](https://github.com/pasekahq/paseka/releases), for testers who can follow a
+runbook, not for general use; [Release and install](README.md#release-and-install) says how to
+install one. Stage 1 below is not done until all of its criteria are met.
 
 ## Stage 1: alpha (first pre-release, `v0.1.0-alpha`)
 
@@ -23,7 +25,7 @@ change paseka without asking anyone.
 Done when:
 
 - the MVP pilot and cutover are finished (maintainers);
-- the first musl pre-release is published from CI;
+- the first musl pre-release is published from CI (done: `v0.1.0-alpha`);
 - CI on `main` is green without reruns for two weeks, and a full run takes about 8 minutes;
 - the contract tooling (`xtask contracts`, `xtask arch`) catches the known gaps;
 - the README and ADRs agree with the code.

@@ -49,7 +49,11 @@ def serve(listener: socket.socket, answers: dict[str, dict]) -> None:
         except OSError:
             return
         with conn:
-            target = read_target(conn)
+            try:
+                target = read_target(conn)
+            except (Failure, OSError):
+                # A connect without a request: the probe of paseka doctor's sockets check.
+                continue
             body = json.dumps(answers[target]).encode()
             conn.sendall(
                 f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"

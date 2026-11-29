@@ -352,9 +352,7 @@ fn qb(settings: &Settings) -> Part {
         }
     };
     let mut text = format!("qb: up {socket}{}\n", version(Some(&health.version)));
-    match call(&settings.qb, "GET /v1/model/routes", None, None)
-        .and_then(|answer| decode::<RoutesAnswer, GatewayError>(answer, |e| e.class.as_str()))
-    {
+    match gateway_routes(&settings.qb) {
         Ok(answer) => answer
             .routes
             .iter()
@@ -373,6 +371,15 @@ fn qb(settings: &Settings) -> Part {
 pub fn gateway_health(socket: &Path) -> Result<GatewayHealth, String> {
     call(socket, "GET /v1/health", None, None)
         .and_then(|answer| decode::<GatewayHealth, GatewayError>(answer, |e| e.class.as_str()))
+}
+
+/// C4G `GET /v1/model/routes` of the gateway at `socket`; the failure is its reason.
+///
+/// # Errors
+/// The call failed or the answer is not a C4G routes answer.
+pub fn gateway_routes(socket: &Path) -> Result<RoutesAnswer, String> {
+    call(socket, "GET /v1/model/routes", None, None)
+        .and_then(|answer| decode::<RoutesAnswer, GatewayError>(answer, |e| e.class.as_str()))
 }
 
 /// The `hive-mcp` line: an unauthenticated `GET` of the endpoint answered `401` proves the
