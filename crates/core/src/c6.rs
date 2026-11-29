@@ -18,6 +18,7 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::http_head;
 use crate::inbox::{canonical, own_uid};
 
 /// Most bytes of the status line, header lines and empty line together, in either direction.
@@ -490,7 +491,7 @@ pub(crate) fn status_of(code: ErrorCode) -> u16 {
 fn read_response(stream: &mut UnixStream, deadline: Instant) -> Result<(u16, Value), Error> {
     let mut buf = Vec::with_capacity(CHUNK);
     let head_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(pos) = http_head::head_end(&buf) {
             break pos;
         }
         if buf.len() >= MAX_HEAD {
@@ -505,7 +506,7 @@ fn read_response(stream: &mut UnixStream, deadline: Instant) -> Result<(u16, Val
         std::str::from_utf8(&buf[..head_end]).map_err(|_| Error::Malformed("head is not UTF-8"))?;
     let mut lines = head.split("\r\n");
     let status = status_line(lines.next().unwrap_or_default())?;
-    let length = content_length(lines)?;
+    let length = http_head::content_length(lines).map_err(Error::Malformed)?;
     if length > MAX_BODY {
         return Err(Error::Malformed("body over 512 KiB"));
     }
@@ -588,29 +589,4 @@ fn status_line(line: &str) -> Result<u16, Error> {
         }
         _ => Err(Error::Malformed("malformed status line")),
     }
-}
-
-/// The `Content-Length` of the header lines; `Transfer-Encoding` is refused.
-fn content_length<'a>(lines: impl Iterator<Item = &'a str>) -> Result<usize, Error> {
-    let mut length = None;
-    for line in lines {
-        let (name, value) = line
-            .split_once(':')
-            .ok_or(Error::Malformed("malformed header"))?;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Error::Malformed("malformed header"));
-        }
-        let value = value.trim_matches([' ', '\t']);
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(Error::Malformed("Transfer-Encoding is refused"));
-        }
-        if name.eq_ignore_ascii_case("content-length") {
-            if length.is_some() || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(Error::Malformed("malformed Content-Length"));
-            }
-            // All digits, so a parse failure is an overflow: far over the body limit.
-            length = Some(value.parse::<usize>().unwrap_or(usize::MAX));
-        }
-    }
-    length.ok_or(Error::Malformed("Content-Length is required"))
 }

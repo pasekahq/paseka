@@ -6,6 +6,7 @@ use std::fmt;
 
 use super::localtime::Zone;
 use super::prepare::Turn;
+use super::text::command_name;
 
 /// A parsed owner command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +31,9 @@ impl Command {
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim_start();
         let (head, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        let name = head.strip_prefix('/')?.to_lowercase();
-        let name = name.split('@').next().unwrap_or_default();
+        let name = command_name(head.strip_prefix('/')?).to_lowercase();
         let args = args.trim();
-        match name {
+        match name.as_str() {
             "new" | "reset" => Some(Self::New),
             "stop" => Some(Self::Stop),
             "status" => Some(Self::Status),

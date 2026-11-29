@@ -3,18 +3,17 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
-use std::cell::Cell;
+mod support;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -31,6 +30,7 @@ use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, SystemClock, Wake, Worker};
 use serde_json::{Value, json};
 use sha2::Sha256;
+use support::{Fake, Scratch};
 
 const NOW: i64 = 1_800_000_000;
 /// The worker's start, after every row a search writes at the server's real clock.
@@ -46,45 +46,7 @@ const SCHEDULE: Schedule = Schedule {
     verify_interval: 86_400,
 };
 
-/// A clock the test sets.
-#[derive(Clone)]
-struct Fake(Rc<Cell<i64>>);
-
-impl Fake {
-    fn at(t: i64) -> Self {
-        Self(Rc::new(Cell::new(t)))
-    }
-}
-
-impl Clock for Fake {
-    fn now(&self) -> i64 {
-        self.0.get()
-    }
-}
-
-/// A fresh directory short enough for socket paths, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= 48 {
-            temp
-        } else {
-            PathBuf::from("/tmp")
-        };
-        let dir = base.join(format!("paseka-garden-miss-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     fn inbox_socket(&self) -> PathBuf {
         self.0.join("inbox.sock")
     }
@@ -138,12 +100,6 @@ impl Scratch {
         )
         .unwrap();
         (server, wake, worker)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

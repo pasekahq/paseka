@@ -11,6 +11,7 @@ pub mod config;
 pub mod connectors;
 pub mod deliver;
 pub mod doctor;
+mod http_head;
 pub mod inbox;
 pub mod prompt;
 pub mod reconcile;

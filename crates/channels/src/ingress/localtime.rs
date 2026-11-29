@@ -153,10 +153,10 @@ impl Zone {
         if header.version == 0 {
             return Self::from_block(&header, bytes.get(44..)?, 4, None);
         }
-        let v2 = bytes.get(44 + header.block_len(4)..)?;
+        let v2 = bytes.get(44usize.checked_add(header.block_len(4)?)?..)?;
         let header2 = Header::parse(v2)?;
         let data = v2.get(44..)?;
-        let footer = data.get(header2.block_len(8)..)?;
+        let footer = data.get(header2.block_len(8)?..)?;
         let rule = std::str::from_utf8(footer).ok().and_then(|f| {
             let tz = f.strip_prefix('\n')?.split('\n').next()?;
             Rule::parse(tz)
@@ -165,6 +165,9 @@ impl Zone {
     }
 
     fn from_block(h: &Header, data: &[u8], width: usize, rule: Option<Rule>) -> Option<Self> {
+        // Every offset below is a partial sum of the block length, so none of them overflows
+        // once the whole block is known to fit.
+        data.get(..h.block_len(width)?)?;
         let times = data.get(..h.timecnt * width)?;
         let idx = data.get(h.timecnt * width..h.timecnt * (width + 1))?;
         let types = data.get(h.timecnt * (width + 1)..h.timecnt * (width + 1) + h.typecnt * 6)?;
@@ -257,13 +260,16 @@ impl Header {
         })
     }
 
-    fn block_len(&self, width: usize) -> usize {
-        self.timecnt * (width + 1)
-            + self.typecnt * 6
-            + self.charcnt
-            + self.leapcnt * (width + 4)
-            + self.isstdcnt
-            + self.isutcnt
+    /// Bytes of the data block for `width`-byte times; `None` (zone file refused) when the
+    /// header's counts overflow `usize`.
+    fn block_len(&self, width: usize) -> Option<usize> {
+        self.timecnt
+            .checked_mul(width.checked_add(1)?)?
+            .checked_add(self.typecnt.checked_mul(6)?)?
+            .checked_add(self.charcnt)?
+            .checked_add(self.leapcnt.checked_mul(width.checked_add(4)?)?)?
+            .checked_add(self.isstdcnt)?
+            .checked_add(self.isutcnt)
     }
 }
 
@@ -507,6 +513,26 @@ mod tests {
         let end = days_from_civil(2026, 10, 25) * 86_400 + 3600;
         assert_eq!(rule.offset_at(end - 1), 10_800);
         assert_eq!(rule.offset_at(end), 7200);
+    }
+
+    #[test]
+    fn block_len_refuses_overflowing_counts() {
+        let header = |count: usize| Header {
+            version: 2,
+            isutcnt: 1,
+            isstdcnt: 1,
+            leapcnt: 0,
+            timecnt: count,
+            typecnt: 1,
+            charcnt: 4,
+        };
+        assert_eq!(header(2).block_len(8), Some(2 * 9 + 6 + 4 + 1 + 1));
+        assert_eq!(header(usize::MAX / 9 + 1).block_len(8), None);
+        assert_eq!(header(usize::MAX).block_len(4), None);
+        let mut sums = header(0);
+        sums.charcnt = usize::MAX - 7;
+        assert_eq!(sums.block_len(8), None);
+        assert!(Zone::from_block(&header(usize::MAX), &[0; 64], 8, None).is_none());
     }
 
     #[test]
