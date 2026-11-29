@@ -96,6 +96,10 @@
           "type": "string",
           "description": "SOUL.md of the system prompt."
         },
+        "bot_name": {
+          "type": "string",
+          "description": "The assistant's name, which the system prompt states after SOUL.md; unset, it states none."
+        },
         "index_file": {
           "type": "string",
           "description": "INDEX.md of the knowledge base."
