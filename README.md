@@ -514,7 +514,7 @@ Outside contributions are welcome. The project is built by AI agents with human 
 - Every issue says where to start, how to check locally and when it is done; sizes are `size/S`, `size/M`, `size/L`.
 - Claim an issue by commenting on it or asking to be assigned (label `claimed`); a claim is released after 14 days without a PR. One issue — one PR.
 - Sign off every commit (DCO, `git commit -s`); there is no CLA. The license is AGPL-3.0-only. See [CONTRIBUTING.md](CONTRIBUTING.md).
-- Plans are in the [roadmap](docs/roadmap.md). Tests need no servers of ours: see [Checks in CONTRIBUTING.md](CONTRIBUTING.md#checks).
+- Plans: the public [ROADMAP](ROADMAP.md) (alpha → beta, with the open issues of each stage); the maintainers' sprint plan is in [docs/roadmap.md](docs/roadmap.md). Tests need no servers of ours: see [Checks in CONTRIBUTING.md](CONTRIBUTING.md#checks).
 
 ## License
 
