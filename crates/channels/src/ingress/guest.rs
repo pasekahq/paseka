@@ -8,6 +8,8 @@
 
 use serde_json::{Map, Value, json};
 
+use super::text::command_name;
+
 /// `callback_data` prefixes of the gate's buttons: approve, block, postpone, request.
 pub const CALLBACK_PREFIXES: [&str; 4] = ["ap:", "bi:", "po:", "rq:"];
 /// The command that lists the gate's pending requests.
@@ -143,7 +145,7 @@ fn kept(message: &Value) -> Value {
 /// [`ANSWER_WORDS`] as the whole text, in any case. Leading and trailing whitespace is ignored
 /// but for `/requests`, as in the reference.
 pub fn is_command(text: &str) -> bool {
-    if text.split('@').next() == Some(REQUESTS_COMMAND) {
+    if command_name(text) == REQUESTS_COMMAND {
         return true;
     }
     let text = text.trim_matches(is_space);
