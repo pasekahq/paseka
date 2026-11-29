@@ -292,7 +292,8 @@ same answers changes nothing and says so. A rerun keeps every section, key and v
 current `paseka.toml`, rewrites only the keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
-`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway.
+`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
+which root mode below sets up; without its socket the account install says so in one line.
 
 As root on a clean host, the same command sets up the owner's account first:
 
@@ -302,16 +303,31 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap
 
 It creates the account with its home (or takes an existing one), turns its linger on, starts
 `user@<uid>.service`, asks the questions itself and runs the account install above as that
-account in its own user manager, the token handed over in a file only the account reads. On a
+account in its own user manager, the token handed over in a file only the account reads. It
+refuses, before writing anything, a symbolic link or a file of another owner among the account's
+`~/.config`, `~/.config/paseka`, `paseka.toml` and token file. It also sets qb up in qb's own
+formats at the pin of `ecosystem.lock` (ADR-0114 section 2): `/usr/local/bin/qb` from the pinned
+release artifact after its sha256 check (a qb of that version or higher is kept and named; a
+mismatched download is refused before any write), the group `qb-clients` with the account in it,
+qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
+`/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role of route `main`, the
+gateway as a client by `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with
+the route `main` that `paseka.toml` names, the qbd bearer and the credential directory (0600 and
+0700) and qb's user unit `qb-gateway.service`, enabled. With a terminal it then runs `qb login`
+as the account: open the printed URL on any device, sign in with the Claude account of the
+subscription and paste the `code#state` the page shows (not echoed). When the credential exists
+it skips the login and says so; without a terminal it prints the command for the account to run.
+A `/etc/qb/qbd.toml` it did not write is refused: it sets qbd up only where there is none. On a
 host where the user manager cannot create namespaces (`docs/runbooks/mvp-pilot-cutover.md` part
 6.1 case (b), for example Ubuntu 24.04), `--profile system` also installs the engine's system
 unit, its qb proxy and its drop-ins through `deploy/install.sh --system` (`--deny <path>` for
 drop-in 10, `--owner-full-access` for 40), leaves the engine's user unit out with the user
 drop-ins of part 6.3, and enables the system engine. Without root, `--user` and `--profile
-system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units it
-installed, runs the account's uninstall and turns linger off when it turned it on; it keeps the
-account, its home, `paseka.toml`, the token and the state. The record is
-`/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
+system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
+binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
+turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
+the state, the qb credentials and a qb or qbd that was there before, and names them. The record
+is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
 `<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):

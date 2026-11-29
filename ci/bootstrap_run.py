@@ -1,8 +1,9 @@
 """Test of ``deploy/bootstrap.sh`` on a release directory and a fake GitHub (ADR-0114).
 
-``python3 ci/bootstrap_run.py account|root RELEASE_DIR WORKDIR`` packs RELEASE_DIR into the release
+``python3 ci/bootstrap_run.py account RELEASE_DIR WORKDIR`` packs RELEASE_DIR into the release
 assets with ``ci/release_assets.sh`` and serves them, a source archive of this checkout's
-``deploy/`` and the releases listing from a loopback HTTP server that stands for GitHub and its API.
+``deploy/`` and ``ecosystem.lock`` and the releases listing from a loopback HTTP server that stands
+for GitHub and its API.
 
 Mode ``account`` runs the script as the current account with a recording ``systemctl`` on PATH, a
 scratch HOME and no terminal. It checks ``--user`` and ``--profile system`` refused without root,
@@ -15,35 +16,52 @@ refused before any write, a repository without a release refused with one line n
 ``--release-dir``, an uninstall keeping the configuration, the token file, the state and a slice
 that was there before, and a second uninstall doing nothing.
 
-Mode ``root`` runs the script with ``sudo`` and the real system and user managers, on a throwaway
-account it creates: root without ``--user`` refused, then from a pipe with ``--profile system``
-the account with its linger on and its manager up, every file of its home its own with the
-installer's modes, its user units without the engine's, and the engine's system units with the
-drop-in of ``--deny`` and without 40 accepted by ``systemd-analyze verify``; an idempotent rerun;
-an uninstall removing the system units, the account install and the linger it turned on while
-keeping the account, its home, ``paseka.toml``, the token and the state; a second uninstall doing
-nothing.
+Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, runs the script with
+``sudo`` and the real system and user managers. QB_DIR holds the pinned qb release binary ``qb``
+and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serves at the paths of
+``ecosystem.lock``; a fake OAuth token endpoint on loopback port 443 is the login's token_url and
+a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
+qb download refused before any write; then on a throwaway account the test creates with a
+``paseka.toml`` naming the fake Bot API, a symbolic link and a root-owned ``paseka.toml`` refused
+before any write; profile ``minimal`` on a pseudo-terminal installing qb, qbd and the gateway, its
+``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
+``paseka doctor`` printing ``ok qb``; an idempotent rerun skipping the login; an uninstall removing
+qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
+``--profile system`` the account's linger on and its manager up, every file of its home its own
+with the installer's modes, its user units without the engine's and the gateway with the kept
+credential, and the engine's system units with the drop-in of ``--deny`` and without 40 accepted
+by ``systemd-analyze verify``; an idempotent rerun; an uninstall removing the system units, qb, the
+account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
+the token, the state and the qb credentials; a second uninstall doing nothing.
 
-Every check also requires that no output holds the bot token. Each check's result is one GitHub
-annotation; any failed check makes the exit status 1.
+Every check also requires that no output holds the bot token, nor in mode ``root`` the sign-in
+code, a qb token or the qbd bearer. In mode ``account`` each check's result is one GitHub annotation;
+mode ``root`` folds its passed checks into two notices. Any failed check makes the exit status 1.
 """
 
 from __future__ import annotations
 
 import http.server
 import io
+import json
 import os
 import pwd
+import re
+import select
 import subprocess
 import sys
 import tarfile
 import threading
+import time
+import tomllib
 from pathlib import Path
 from typing import Callable
 
-from annotations import annotate
+from annotations import Notices, annotate
 from inbox_load import Failure
 from install_run import BINS, UNIT_DIR, snapshot
+from tg_idle import TOKEN as BOT_TOKEN
+from tg_idle import FakeBotApi
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/bootstrap.sh"
@@ -72,6 +90,18 @@ CLIENT_DROPINS = tuple(
     for unit in ("paseka-inbox", "paseka-tg", "paseka-memory", "paseka-garden", "paseka-night",
                  "paseka-uncertain")
 )
+QB_BIN = Path("/usr/local/bin/qb")
+QB_ETC = Path("/etc/qb")
+QB_GROUP = "qb-clients"
+QB_LOGIN = "anthropic-1"
+QBD_UNITS = ("qbd.socket", "qbd.service")
+VENDOR = ("127.0.0.1", 443)
+QB_CODE = "SyntheticSignInCode"
+QB_ACCESS = "at:synthetic-access-of-the-sign-in"
+QB_REFRESH = "rt:synthetic-refresh-of-the-sign-in"
+POLL_HOLD_SECONDS = 1.0
+# What no output of a run may hold, by kind.
+SECRETS = {"bot token": TOKEN.split(":")[1]}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
@@ -96,11 +126,12 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
 
 def source_archive() -> bytes:
-    """The source archive GitHub serves for a tag: this checkout's ``deploy/`` under one
-    top-level directory."""
+    """The source archive GitHub serves for a tag: this checkout's ``deploy/`` and
+    ``ecosystem.lock`` under one top-level directory."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         archive.add(ROOT / "deploy", arcname="paseka-0.1.0/deploy")
+        archive.add(ROOT / "ecosystem.lock", arcname="paseka-0.1.0/ecosystem.lock")
     return buffer.getvalue()
 
 
@@ -169,12 +200,13 @@ class Run:
 
 
 def decoded(done: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[str]:
-    """``done`` with its output as text; a Failure when the output holds the bot token."""
+    """``done`` with its output as text; a Failure when the output holds one of ``SECRETS``."""
     result = subprocess.CompletedProcess(done.args, done.returncode,
                                          done.stdout.decode("utf-8", "replace"),
                                          done.stderr.decode("utf-8", "replace"))
-    if TOKEN.split(":")[1] in result.stdout + result.stderr:
-        raise Failure("the output holds the bot token")
+    for kind, secret in SECRETS.items():
+        if secret in result.stdout + result.stderr:
+            raise Failure(f"the output holds the {kind}")
     return result
 
 
@@ -474,10 +506,60 @@ def run(release: Path, work: Path) -> bool:
 
 def sudo(*command: str, stdin: bytes | None = None,
          cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    """``command`` as root, without a terminal; a Failure when its output holds the bot token."""
+    """``command`` as root, without a terminal; a Failure when its output holds a secret."""
     return decoded(subprocess.run(["sudo", "-n", *command], input=stdin, cwd=cwd,
                                   capture_output=True, check=False, timeout=300,
                                   start_new_session=True))
+
+
+def sudo_tty(*command: str, answer: Callable[[str], bytes | None],
+             cwd: Path) -> subprocess.CompletedProcess[str]:
+    """``command`` as root with a new pseudo-terminal as its controlling terminal and its only
+    input and output. ``answer`` gets the output so far until it returns the bytes to type, once.
+    A Failure when the output holds a secret."""
+    master, slave = os.openpty()
+    proc = subprocess.Popen(["setsid", "--ctty", "--wait", "sudo", "-n", *command], stdin=slave,
+                            stdout=slave, stderr=slave, cwd=cwd)
+    os.close(slave)
+    output = bytearray()
+    typed = False
+    deadline = time.monotonic() + 300
+    try:
+        while True:
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise Failure(f"no end within 300 s: {bytes(output[-1500:])!r}")
+            ready, _, _ = select.select([master], [], [], 1.0)
+            if not ready:
+                if proc.poll() is not None:
+                    break
+                continue
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:  # EIO: every end of the terminal is closed
+                break
+            if not chunk:
+                break
+            output += chunk
+            if not typed:
+                typing = answer(output.decode("utf-8", "replace"))
+                if typing is not None:
+                    os.write(master, typing)
+                    typed = True
+        proc.wait(timeout=60)
+    finally:
+        os.close(master)
+    return decoded(subprocess.CompletedProcess(proc.args, proc.returncode,
+                                               bytes(output).replace(b"\r\n", b"\n"), b""))
+
+
+def root_read(path: str) -> str:
+    """The text of ``path`` read as root, kept out of every output check."""
+    done = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, text=True,
+                          check=False, timeout=30)
+    if done.returncode != 0:
+        raise Failure(f"sudo cat {path}: exit {done.returncode} {done.stderr.strip()}")
+    return done.stdout
 
 
 def entries(*paths: str) -> dict[str, str]:
@@ -488,7 +570,51 @@ def entries(*paths: str) -> dict[str, str]:
     return dict(line.split(" ", 1) for line in done.stdout.splitlines())
 
 
-def run_root(release: Path, work: Path) -> bool:
+class Vendor(http.server.BaseHTTPRequestHandler):
+    """The OAuth token endpoint of a sign-in: answers every POST with the synthetic tokens and
+    records the ``grant_type`` and ``code`` of its JSON body."""
+
+    protocol_version = "HTTP/1.1"
+    grants: list[tuple[str, str]] = []
+
+    def do_POST(self) -> None:  # noqa: N802 - the handler's name is fixed by http.server
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        try:
+            sent = json.loads(body)
+        except ValueError:
+            sent = {}
+        self.grants.append((str(sent.get("grant_type")), str(sent.get("code"))))
+        answer = json.dumps({"access_token": QB_ACCESS, "refresh_token": QB_REFRESH,
+                             "expires_in": 31536000}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(answer)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *_: object) -> None:
+        return
+
+
+def qb_pin(qb: Path) -> tuple[str, str, dict[str, bytes]]:
+    """The pinned qb version, the fake GitHub's path of its artifact, and its routes of that
+    artifact and of qb's source archive at the pin, both downloaded into ``qb``."""
+    with (ROOT / "ecosystem.lock").open("rb") as f:
+        pin = tomllib.load(f)["products"]["qb"]
+    artifact = pin["artifact"].removeprefix("https://github.com")
+    source = pin["repo"].removeprefix("https://github.com") + f"/archive/{pin['commit']}.tar.gz"
+    routes = {artifact: (qb / "qb").read_bytes(), source: (qb / "source.tar.gz").read_bytes()}
+    return pin["version"], artifact, routes
+
+
+def paste(seen: str) -> bytes | None:
+    """The sign-in's paste once the authorize URL with its state is printed whole."""
+    found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
+    return f"{QB_CODE}#{found.group(1)}\n".encode() if found else None
+
+
+def run_root(release: Path, work: Path, qb: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
     try:
         pwd.getpwnam(ACCOUNT)
@@ -496,35 +622,75 @@ def run_root(release: Path, work: Path) -> bool:
         pass
     else:
         raise Failure(f"the account {ACCOUNT} exists before the test")
+    version, artifact, qb_routes = qb_pin(qb)
+    try:
+        vendor = http.server.ThreadingHTTPServer(VENDOR, Vendor)
+    except OSError as e:
+        raise Failure(f"bind {VENDOR}: {e}; set net.ipv4.ip_unprivileged_port_start to 443") from e
     server, base = serve(release, work)
+    Fake.routes.update(qb_routes)
+    threading.Thread(target=vendor.serve_forever, daemon=True).start()
+    api = FakeBotApi(POLL_HOLD_SECONDS)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    SECRETS.update({"root bot token": BOT_TOKEN.split(":")[1], "sign-in code": QB_CODE,
+                    "access token": QB_ACCESS, "refresh token": QB_REFRESH})
     token_file = work / "token"
-    token_file.write_text(TOKEN + "\n", encoding="utf-8")
+    token_file.write_text(BOT_TOKEN + "\n", encoding="utf-8")
+    seed = work / "paseka.toml"
+    seed.write_text(f'[telegram]\nbase_url = "http://127.0.0.1:{api.server_port}/bot"\n',
+                    encoding="utf-8")
     cwd = work / "cwd"
     cwd.mkdir()
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
     github = ("--github", base, "--github-api", base)
+    answers = ("--lang", "en", "--token-file", str(token_file), "--owner-id", OWNER,
+               "--bot-name", "Buzz")
+    token_url = f"http://{VENDOR[0]}:{VENDOR[1]}/v1/oauth/token"
     found: dict[str, str] = {}
+    notices = Notices()
+    qb_fold, system_fold = "bootstrap as root, qb and profile minimal", "bootstrap as root, profile system"
 
     def account() -> tuple[int, Path]:
         entry = pwd.getpwnam(ACCOUNT)
         return entry.pw_uid, Path(entry.pw_dir)
 
+    def qb_paths(home: Path) -> dict[str, str]:
+        creds = f"{home}/.config/qb/credentials"
+        units = f"{home}/.config/systemd/user"
+        return {"conf": f"{home}/.config/qb", "creds": creds, "gateway": f"{home}/.config/qb/gateway.toml",
+                "bearer": f"{creds}/qbd-bearer", "cred": f"{creds}/{QB_LOGIN}.json",
+                "unit": f"{units}/qb-gateway.service",
+                "dropin": f"{units}/qb-gateway.service.d/10-paseka-qb.conf"}
+
+    def as_account(*command: str) -> subprocess.CompletedProcess[str]:
+        uid, home = account()
+        return sudo("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}",
+                    f"XDG_RUNTIME_DIR=/run/user/{uid}", "PATH=/usr/bin:/bin", *command)
+
+    def qb_absent() -> list[str]:
+        """The qb files, units and group that are there."""
+        left = [str(p) for p in (QB_BIN, QB_ETC, *(SYSTEM_DIR / u for u in QBD_UNITS)) if p.exists()]
+        if subprocess.run(["getent", "group", QB_GROUP], capture_output=True, check=False,
+                          timeout=30).returncode == 0:
+            left.append(f"group {QB_GROUP}")
+        return left
+
     def installed_files() -> dict[str, str]:
         """The installer's files and links, without directories, whose mtime install.sh's
         temporary files change."""
         _, home = account()
-        system = [str(SYSTEM_DIR / u) for u in SYSTEM_UNITS if (SYSTEM_DIR / u).exists()]
+        system = [str(p) for p in (*(SYSTEM_DIR / u for u in (*SYSTEM_UNITS, *QBD_UNITS)), QB_BIN)
+                  if p.exists()]
         listed = entries(f"{home}/.local/bin", f"{home}/.config", "/var/lib/paseka",
-                         *([str(DROPIN_DIR)] if DROPIN_DIR.exists() else []))
+                         *(str(p) for p in (DROPIN_DIR, QB_ETC) if p.exists()))
         listed = {k: v for k, v in listed.items() if v.split()[2] != "d"}
         listed.update({path: str((Path(path).stat().st_mtime_ns, Path(path).stat().st_size))
                        for path in system})
         return listed
 
     def no_user() -> str:
-        done = sudo("sh", str(SCRIPT), "--tag", TAG, *github, "--lang", "en", "--token-file",
-                    str(token_file), "--owner-id", OWNER)
+        done = sudo("sh", str(SCRIPT), "--tag", TAG, *github, *answers)
         message = refused(done, "account", "--user")
         try:
             pwd.getpwnam(ACCOUNT)
@@ -532,12 +698,153 @@ def run_root(release: Path, work: Path) -> bool:
             return f"root without --user: {message!r}"
         raise Failure("the refused run created the account")
 
-    def system() -> str:
-        done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--deny", DENY,
-                    *github, "--lang", "en", "--token-file", str(token_file), "--owner-id", OWNER,
-                    stdin=SCRIPT.read_bytes(), cwd=cwd)
+    def corrupted_qb() -> str:
+        good = Fake.routes[artifact]
+        bad = bytearray(good)
+        bad[len(bad) // 2] ^= 0xFF
+        Fake.routes[artifact] = bytes(bad)
+        try:
+            done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--tag", TAG, *github, *answers)
+        finally:
+            Fake.routes[artifact] = good
+        message = refused(done, "qb", "sha256")
+        try:
+            pwd.getpwnam(ACCOUNT)
+        except KeyError:
+            pass
+        else:
+            raise Failure("the refused run created the account")
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"the refused run wrote {left}")
+        return f"a corrupted qb download: {message!r}; no account, qb file, group or record made"
+
+    def account_files() -> str:
+        made = sudo("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", ACCOUNT)
+        if made.returncode != 0:
+            raise Failure(f"useradd {ACCOUNT}: {made.stderr.strip()}")
+        _, home = account()
+        confdir = f"{home}/.config/paseka"
+        toml, token = f"{confdir}/paseka.toml", f"{confdir}/telegram.token"
+        owned = ("-o", ACCOUNT, "-g", ACCOUNT)
+        for step in (("install", "-d", *owned, "-m", "0700", f"{home}/.config", confdir),
+                     ("install", *owned, "-m", "0600", str(seed), toml),
+                     ("ln", "-s", "/etc/hostname", token)):
+            if sudo(*step).returncode != 0:
+                raise Failure(f"sudo {step} failed")
+        messages = [refused(sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--tag", TAG, *github, *answers),
+                            "account", token, "symbolic link")]
+        for step in (("rm", token), ("install", "-m", "0600", str(seed), toml)):
+            if sudo(*step).returncode != 0:
+                raise Failure(f"sudo {step} failed")
+        messages.append(refused(sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--tag", TAG, *github,
+                                     *answers), "account", toml, "uid 0"))
+        if sudo("install", *owned, "-m", "0600", str(seed), toml).returncode != 0:
+            raise Failure(f"sudo install {toml} failed")
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"a refused run wrote {left}")
+        return (f"{ACCOUNT} made by the test with a paseka.toml naming the fake Bot API: "
+                f"{messages}; nothing written")
+
+    def qb_minimal() -> str:
+        grants = len(Vendor.grants)
+        done = sudo_tty("sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "minimal", "--tag", TAG,
+                        *github, "--qb-token-url", token_url, *answers, answer=paste, cwd=cwd)
         ok(done)
         uid, home = account()
+        paths = qb_paths(home)
+        for line in (f"checked qb {version} against the sha256 of ecosystem.lock",
+                     f"installed qb {version} at {QB_BIN}", f"created the group {QB_GROUP}",
+                     f"took the account {ACCOUNT}"):
+            if line not in done.stdout:
+                raise Failure(f"the output lacks {line!r}: {done.stdout[-1500:]}")
+        if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
+            raise Failure(f"the fake vendor got {Vendor.grants[grants:]}")
+        bearer = root_read(paths["bearer"])
+        if len(bearer) != 64 or bearer in done.stdout:
+            raise Failure("the bearer is not 64 hex digits or the output holds it")
+        SECRETS["qbd bearer"] = bearer
+        credential = json.loads(root_read(paths["cred"]))
+        if credential.get("type") != "oauth_anthropic" or credential.get("access_token") != QB_ACCESS:
+            raise Failure(f"the credential holds the fields {sorted(credential)} of another sign-in")
+        listed = entries(str(home))
+        modes = {paths["conf"]: "700", paths["creds"]: "700", paths["bearer"]: "600",
+                 paths["gateway"]: "600", paths["cred"]: "600", paths["unit"]: "644",
+                 paths["dropin"]: "644"}
+        wrong = sorted(p for p, m in modes.items() if listed.get(p, "- -").split()[:2] != [str(uid), m])
+        if wrong:
+            raise Failure(f"missing, not {ACCOUNT}'s or of another mode: {wrong}")
+        system = entries(str(QB_ETC))
+        if system.get(f"{QB_ETC}/qbd.toml", "- -").split()[:2] != ["0", "644"] or \
+                mode(QB_BIN) != 0o755 or not all((SYSTEM_DIR / u).is_file() for u in QBD_UNITS):
+            raise Failure(f"qbd.toml {system}, qb mode {mode(QB_BIN):o} or qbd's units not in place")
+        state = subprocess.run(["systemctl", "is-enabled", "qbd.socket"], capture_output=True,
+                               text=True, check=False, timeout=30).stdout.strip()
+        group = subprocess.run(["getent", "group", QB_GROUP], capture_output=True, text=True,
+                               check=False, timeout=30).stdout.strip()
+        gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
+        if state != "enabled" or ACCOUNT not in group.rsplit(":", 1)[-1].split(",") or gateway != "active":
+            raise Failure(f"qbd.socket {state}, group {group!r}, qb-gateway.service {gateway}")
+        return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
+                f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
+                "and qb-gateway.service active; qb login on a pseudo-terminal sent the pasted code to "
+                "the fake vendor and wrote the credential 0600; no output holds the code, a token or "
+                "the bearer")
+
+    def doctor() -> str:
+        uid, home = account()
+        socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
+        lines: list[str] = []
+        for _ in range(20):
+            lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
+            if any(x.startswith("ok qb: health ") and socket in x for x in lines):
+                return f"paseka doctor as {ACCOUNT}: " + "; ".join(lines)
+            time.sleep(0.5)
+        raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket}: {lines}")
+
+    def qb_again() -> str:
+        _, home = account()
+        before = installed_files()
+        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+        ok(done)
+        for line in (f"kept qb {version} at {QB_BIN}",
+                     f"kept the qb credential {qb_paths(home)['cred']}; qb login skipped",
+                     "nothing changed: ", "systemctl as root: no call"):
+            if line not in done.stdout:
+                raise Failure(f"the rerun does not say {line!r}: {done.stdout[-1500:]}")
+        after = installed_files()
+        diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        if diff:
+            raise Failure(f"the rerun changed {diff[:5]}")
+        return "a rerun without a terminal: qb kept, the login skipped, no file written, no systemctl call"
+
+    def qb_uninstall() -> str:
+        _, home = account()
+        paths = qb_paths(home)
+        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
+        ok(done)
+        listed = entries(str(home))
+        left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"])
+                              if p in listed]
+        if left:
+            raise Failure(f"the uninstall left {left}")
+        for path in (paths["bearer"], paths["cred"]):
+            if f"kept the qb credential {path}" not in done.stdout or path not in listed:
+                raise Failure(f"{path} is not kept and named")
+        if account()[1] != home or linger.exists():
+            raise Failure("the uninstall changed the account or kept the linger it turned on")
+        return (f"{QB_BIN}, qbd's units and config, the group, gateway.toml and the gateway's unit "
+                f"removed; the bearer, the credential and {ACCOUNT} kept and named")
+
+    def system() -> str:
+        done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--deny", DENY,
+                    *github, *answers, stdin=SCRIPT.read_bytes(), cwd=cwd)
+        ok(done)
+        uid, home = account()
+        paths = qb_paths(home)
+        if f"kept the qb credential {paths['cred']}; qb login skipped" not in done.stdout:
+            raise Failure(f"the output does not say the login was skipped: {done.stdout[-1500:]}")
         if not home.is_dir() or not linger.exists():
             raise Failure(f"no home {home} or linger off")
         active = subprocess.run(["systemctl", "is-active", f"user@{uid}.service"],
@@ -554,16 +861,17 @@ def run_root(release: Path, work: Path) -> bool:
         modes[f"{home}/.config/systemd/user/paseka-engine.service.d/90-system-unit.conf"] = "644"
         modes[f"{home}/.config/paseka/paseka.toml"] = "600"
         modes[f"{home}/.config/paseka/telegram.token"] = "600"
+        modes.update({paths[k]: "600" for k in ("gateway", "bearer", "cred")})
+        modes.update({paths[k]: "644" for k in ("unit", "dropin")})
         wrong = sorted(p for p, m in modes.items() if listed.get(p, "- -").split()[1] != m)
         if wrong:
             raise Failure(f"missing or of another mode than the installer's: {wrong[:5]}")
-        units = subprocess.run(
-            ["sudo", "-n", "runuser", "-u", ACCOUNT, "--", "env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-             "systemctl", "--user", "is-enabled", *MINIMAL],
-            capture_output=True, text=True, check=False, timeout=30,
-        ).stdout.split()
+        units = as_account("systemctl", "--user", "is-enabled", *MINIMAL).stdout.split()
         if units != ["disabled", "enabled", "enabled"]:
             raise Failure(f"systemctl --user is-enabled {MINIMAL}: {units}")
+        gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
+        if gateway != "active":
+            raise Failure(f"qb-gateway.service is {gateway}")
         dropins = sorted(p.name for p in DROPIN_DIR.iterdir())
         if not all((SYSTEM_DIR / u).is_file() for u in SYSTEM_UNITS) or \
                 dropins != ["10-host.conf", "20-home-allowlist.conf"]:
@@ -578,11 +886,12 @@ def run_root(release: Path, work: Path) -> bool:
         if enabled.stdout.strip() != "enabled":
             raise Failure(f"the system paseka-engine.service is {enabled.stdout.strip()}")
         found.update(installed_files())
-        return (f"from a pipe, --profile system: {ACCOUNT} uid {uid} with home {home}, linger on, "
+        return (f"from a pipe, --profile system on {ACCOUNT} (uid {uid}): linger on, "
                 f"user@{uid}.service active, {len(listed)} entries of the home its own, binaries "
-                "0755, units and drop-ins 0644, paseka.toml and the token 0600; user units "
-                f"{dict(zip(MINIMAL, units))}; system units with drop-ins {dropins} accepted by "
-                "systemd-analyze verify, paseka-engine.service enabled")
+                "0755, units and drop-ins 0644, paseka.toml, the token and the qb files 0600; user "
+                f"units {dict(zip(MINIMAL, units))}, qb-gateway.service active with the kept "
+                f"credential; system units with drop-ins {dropins} accepted by systemd-analyze "
+                "verify, paseka-engine.service enabled")
 
     def again() -> str:
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
@@ -599,13 +908,16 @@ def run_root(release: Path, work: Path) -> bool:
 
     def uninstall() -> str:
         uid, home = account()
+        paths = qb_paths(home)
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         ok(done)
         left = [str(SYSTEM_DIR / u) for u in SYSTEM_UNITS if (SYSTEM_DIR / u).exists()]
         left += [str(p) for p in (DROPIN_DIR, linger, rrecord) if p.exists()]
+        left += qb_absent()
         listed = entries(str(home))
+        units = (f"{home}/.config/systemd/user/paseka", f"{home}/.config/systemd/user/qb-gateway")
         left += sorted(p for p in listed if p.startswith(f"{home}/.local/bin/paseka") or (
-            p.startswith(f"{home}/.config/systemd/user/paseka") and listed[p].split()[2] == "f"))
+            p.startswith(units) and listed[p].split()[2] == "f"))
         if left:
             raise Failure(f"the uninstall left {left[:5]}")
         keep = (f"{home}/.config/paseka/paseka.toml", f"{home}/.config/paseka/telegram.token",
@@ -613,14 +925,17 @@ def run_root(release: Path, work: Path) -> bool:
         for path in keep:
             if path not in listed or f"kept {path}" not in done.stdout:
                 raise Failure(f"{path} is not kept and named")
+        for path in (paths["bearer"], paths["cred"]):
+            if path not in listed or f"kept the qb credential {path}" not in done.stdout:
+                raise Failure(f"{path} is not kept and named")
         named = f"kept the account {ACCOUNT} and its home {home}"
         if named not in done.stdout or "turned linger off" not in done.stdout:
             raise Failure(f"the output lacks {named!r} or the linger: {done.stdout[-1500:]}")
         if account() != (uid, home) or not home.is_dir():
             raise Failure("the uninstall changed the account or its home")
-        return ("system units, drop-ins, the account install, the root record and the linger it "
-                "turned on removed; the account, its home, paseka.toml, the token and the state "
-                "kept and named")
+        return ("system units, drop-ins, qb and qbd, the account install, the root record and the "
+                "linger it turned on removed; the account, its home, paseka.toml, the token, the "
+                "state and the qb credentials kept and named")
 
     def uninstall_again() -> str:
         _, home = account()
@@ -632,12 +947,22 @@ def run_root(release: Path, work: Path) -> bool:
         return "a second uninstall says there is nothing to uninstall and changes nothing"
 
     try:
-        results = [check("bootstrap as root without --user", no_user)]
-        if check("bootstrap as root, profile system", system):
+        results = [notices.check(qb_fold, "root without --user", no_user),
+                   notices.check(qb_fold, "corrupted qb download", corrupted_qb),
+                   notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)]
+        if results[-1] and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
             results += [
-                check("bootstrap as root, idempotent", again),
-                check("bootstrap as root, uninstall", uninstall),
-                check("bootstrap as root, uninstall again", uninstall_again),
+                notices.check(qb_fold, "paseka doctor", doctor),
+                notices.check(qb_fold, "idempotent", qb_again),
+                notices.check(qb_fold, "uninstall", qb_uninstall),
+            ]
+        else:
+            results.append(False)
+        if results[-1] and notices.check(system_fold, "profile system", system):
+            results += [
+                notices.check(system_fold, "idempotent", again),
+                notices.check(system_fold, "uninstall", uninstall),
+                notices.check(system_fold, "uninstall again", uninstall_again),
             ]
         else:
             results.append(False)
@@ -645,19 +970,26 @@ def run_root(release: Path, work: Path) -> bool:
         if rrecord.exists():
             sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         server.shutdown()
+        vendor.shutdown()
+        api.shutdown()
+        notices.write()
     return all(results)
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3 or argv[0] not in MODES:
-        print("usage: bootstrap_run.py account|root RELEASE_DIR WORKDIR", file=sys.stderr)
+    if not ((len(argv) == 3 and argv[0] == "account") or (len(argv) == 4 and argv[0] == "root")):
+        print("usage: bootstrap_run.py account RELEASE_DIR WORKDIR | root RELEASE_DIR WORKDIR QB_DIR",
+              file=sys.stderr)
         return 2
-    test = run if argv[0] == "account" else run_root
     try:
-        return 0 if test(Path(argv[1]).resolve(), Path(argv[2]).resolve()) else 1
+        if argv[0] == "account":
+            passed = run(Path(argv[1]).resolve(), Path(argv[2]).resolve())
+        else:
+            passed = run_root(Path(argv[1]).resolve(), Path(argv[2]).resolve(), Path(argv[3]).resolve())
     except Failure as e:
         annotate("error", f"bootstrap {argv[0]} setup", str(e))
         return 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

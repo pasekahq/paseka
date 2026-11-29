@@ -7,7 +7,7 @@
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
 #   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--deny PATH]...
-#     [--owner-full-access] [the account flags above but --system-engine]
+#     [--owner-full-access] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
 # The release is the GitHub release TAG of pasekahq/ulei, by default the newest one the API lists,
 # prereleases included: its archive must match its .sha256 line before it is unpacked into a
@@ -32,21 +32,34 @@
 # drop-ins it installed new in bootstrap.record beside paseka.toml. --system-engine, once root
 # installed the engine's system unit, leaves the engine's user unit out and installs the user
 # drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3. A run that changes nothing calls no
-# systemctl and says so. It never prints the token.
+# systemctl and says so. It never prints the token. Without a qb gateway socket it says that root
+# mode sets qb up.
 # As root, --user NAME creates the account with its home or takes an existing one, turns its linger
 # on, starts user@<uid>.service and runs this account install as NAME in that manager, its answers
-# as flags and the token in a file only NAME reads. --profile system first installs the engine's
+# as flags and the token in a file only NAME reads. Before any write it refuses a symbolic link or
+# a file of another owner among NAME's ~/.config, ~/.config/paseka, paseka.toml and token file.
+# Root mode also sets qb up: the qb of the pin in ecosystem.lock beside deploy/ at
+# /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there; the
+# group qb-clients with NAME in it; qbd.socket and qbd.service from qb's source archive at the pin
+# and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
+# ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
+# the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
+# drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
+# read from /dev/tty without echo, unless the login's credential exists; without one it prints
+# that command. --profile system first installs the engine's
 # system unit, its qb proxy and its drop-ins through install.sh --system NAME with a parameter
 # file of --deny (PASEKA_HOST_DENY) and --owner-full-access, runs the account install with
 # --system-engine, then enables the system engine, or restarts it on a change. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
-# system files it installed new; the copy bootstrap.NAME.sh beside it runs the account uninstall.
+# system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
+# the account uninstall.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files and
 # drop-ins, the binaries the install record names and that record, and keeps paseka.toml, the
 # token file and the state directory, naming them. As root it first disables and removes the
-# system units of the root record, then runs that as NAME, turns linger off only when it turned
-# it on, and keeps the account and its home. A failure exits 1 (2 for usage) with one line naming
-# the step.
+# system units of the root record and NAME's qb gateway files it recorded, runs that as NAME, then
+# removes the recorded qbd files, group or membership and qb binary, turns linger off only when it
+# turned it on, and keeps the account, its home and the qb credentials, naming them. A failure
+# exits 1 (2 for usage) with one line naming the step.
 set -eu
 
 repo=pasekahq/ulei
@@ -61,6 +74,10 @@ client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night pa
 asked="engine.bot_name engine.owner_session telegram.owner_ids telegram.token_file"
 system_unit=/etc/systemd/system/paseka-engine.service
 rootdir=/var/lib/paseka
+qb_bin=/usr/local/bin/qb
+qb_etc=/etc/qb
+qb_group=qb-clients
+qb_login=anthropic-1
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -72,7 +89,7 @@ usage() {
   echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--deny PATH]... [--owner-full-access]" >&2
-  echo "         [the account flags but --system-engine]" >&2
+  echo "         [--qb-token-url URL] [the account flags but --system-engine]" >&2
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
   exit 2
 }
@@ -133,10 +150,15 @@ put() {
   wrote=1
 }
 
-# paseka.toml.in with its placeholders filled and the lines of the full profile kept or dropped.
-render() {
-  STATE=$statedir RUNTIME=$runtime/paseka RUNTIME_DIR=$runtime OWNER_ID=$owner BOT_NAME=$name \
-    TOKEN_FILE=$tokenfile PROFILE=$profile awk '
+# The template $1 with each @KEY@ of the KEY=VALUE arguments after $2 filled, a line starting
+# #<tag> without a space kept without that prefix when $2 names the tag and dropped otherwise.
+fill() {
+  template=$1 keep=$2
+  shift 2
+  keys=""
+  for pair in "$@"; do keys="$keys ${pair%%=*}"; done
+  # shellcheck disable=SC2016 # an awk program
+  env KEYS="$keys" KEEP=" $keep " "$@" awk '
     function fill(line, key, value,   at, out) {
       out = ""
       while ((at = index(line, key)) > 0) {
@@ -145,16 +167,22 @@ render() {
       }
       return out line
     }
-    /^#full/ {
-      if (ENVIRON["PROFILE"] != "full") next
-      sub(/^#full ?/, "")
+    /^#[a-z_]+( |$)/ {
+      if (!index(ENVIRON["KEEP"], " " substr($1, 2) " ")) next
+      sub(/^#[a-z_]+ ?/, "")
     }
     {
-      n = split("STATE RUNTIME_DIR RUNTIME OWNER_ID TOKEN_FILE BOT_NAME", keys, " ")
+      n = split(ENVIRON["KEYS"], keys, " ")
       for (i = 1; i <= n; i++) $0 = fill($0, "@" keys[i] "@", ENVIRON[keys[i]])
       print
     }
-  ' "$deploy/paseka.toml.in"
+  ' "$template"
+}
+
+# paseka.toml.in with its placeholders filled and the lines of the full profile kept or dropped.
+render() {
+  fill "$deploy/paseka.toml.in" "$profile" STATE="$statedir" RUNTIME="$runtime/paseka" \
+    RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" TOKEN_FILE="$tokenfile"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
@@ -581,7 +609,7 @@ dropin() {
     echo "replaced $2"
   else
     echo "installed $2"
-    if ! printf '%s' "$files" | grep -Fqx -e "$2"; then files="$files$2$nl"; fi
+    if ! listed "$2" "$files"; then files="$files$2$nl"; fi
   fi
 }
 
@@ -704,7 +732,7 @@ account_main() {
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
   sed -n "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
   while IFS= read -r file; do
-    if ! printf '%s' "$files" | grep -Fqx -e "$file"; then files="$files$file$nl"; fi
+    if ! listed "$file" "$files"; then files="$files$file$nl"; fi
   done < "$work/new-files"
   dropins_changed=0
   if [ "$engine" = system ]; then
@@ -778,20 +806,61 @@ account_main() {
   if [ "$engine" = system ]; then
     echo "the engine runs from the system unit $system_unit, which root starts and restarts"
   fi
-  echo "the engine reaches models through the qb gateway at $runtime/qb-gateway/gateway.sock and route main, which the root-side setup provides; check with $bindir/paseka status or paseka doctor"
+  if [ -S "$runtime/qb-gateway/gateway.sock" ]; then
+    echo "the engine reaches models through the qb gateway at $runtime/qb-gateway/gateway.sock and route main; check with $bindir/paseka doctor"
+  else
+    echo "no qb gateway at $runtime/qb-gateway/gateway.sock: root mode (bootstrap.sh --user $(id -un) as root) installs qb, qbd and the gateway with route main"
+  fi
 }
 
 # Runs $@ as $user in its user manager's environment, from /, with no terminal input.
 as_account() {
+  on_account "$@" < /dev/null
+}
+
+# Runs $@ as $user in its user manager's environment, from /, with the caller's input.
+on_account() {
   (
     cd / && exec runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" SHELL=/bin/sh \
-      PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="/run/user/$uid" "$@" < /dev/null
+      PATH="$PATH" LANG="${LANG:-C.UTF-8}" XDG_RUNTIME_DIR="/run/user/$uid" "$@"
   )
 }
 
-# Reads the root record into $rprofile, $rlinger, $rdir and $rfiles (one per line).
+# Run by aput as $user: puts the file $1 at $2 with mode $3 by a rename unless $2 has its bytes,
+# printing wrote or unchanged.
+# shellcheck disable=SC2016 # expanded by the account's shell
+account_put='if [ -f "$2" ] && cmp -s "$1" "$2"; then echo unchanged; exit 0; fi
+cp "$1" "$2.new.$$" && chmod "$3" "$2.new.$$" && mv -f "$2.new.$$" "$2" && echo wrote'
+
+# Puts the file $1 at $2 with mode $3 as $user; sets $wrote to 1 when it wrote.
+aput() {
+  said=$(as_account sh -c "$account_put" sh "$1" "$2" "$3" 2>&1) || fail qb "cannot write $2 as $user: $said"
+  wrote=0
+  if [ "$said" = wrote ]; then wrote=1; fi
+}
+
+# Whether the list $2, one entry per line, holds the line $1.
+listed() {
+  printf '%s' "$2" | grep -Fqx -e "$1"
+}
+
+# Sets the paths of $user's qb gateway files under $home.
+qb_paths() {
+  qbconf=$home/.config/qb
+  qbcreds=$qbconf/credentials
+  gw=$qbconf/gateway.toml
+  bearer=$qbcreds/qbd-bearer
+  cred=$qbcreds/$qb_login.json
+  aunits=$home/.config/systemd/user
+  gwunit=$aunits/qb-gateway.service
+  gwdrop=$aunits/qb-gateway.service.d/10-paseka-qb.conf
+}
+
+# Reads the root record into $rprofile, $rlinger, $rdir, $rfiles (the engine's system files), $rqb,
+# $rgroup, $rmember, $retc, $qfiles (qbd's files) and $afiles (the account's qb gateway files), each
+# list one entry per line.
 read_root_record() {
-  rprofile="" rlinger=0 rdir=0 rfiles=""
+  rprofile="" rlinger=0 rdir=0 rfiles="" rqb=0 rgroup=0 rmember=0 retc=0 qfiles="" afiles=""
   [ -e "$rrecord" ] || return 0
   { [ -f "$rrecord" ] && [ -r "$rrecord" ]; } || fail record "cannot read $rrecord"
   while IFS= read -r line || [ -n "$line" ]; do
@@ -807,6 +876,13 @@ read_root_record() {
           */* | *[!A-Za-z0-9._-]*) fail record "$rrecord has a malformed line: $line" ;;
         esac
         rfiles="$rfiles${line#file }$nl" ;;
+      "qb $qb_bin") rqb=1 ;;
+      "group $qb_group") rgroup=1 ;;
+      "member $qb_group") rmember=1 ;;
+      "dir $qb_etc") retc=1 ;;
+      "file $qb_etc/qbd.toml" | "file /etc/systemd/system/qbd.socket" | "file /etc/systemd/system/qbd.service")
+        qfiles="$qfiles${line#file }$nl" ;;
+      "file $gw" | "file $gwunit" | "file $gwdrop") afiles="$afiles${line#file }$nl" ;;
       *) fail record "$rrecord has a malformed line: $line" ;;
     esac
   done < "$rrecord"
@@ -817,7 +893,11 @@ save_root_record() {
     echo "profile $profile"
     if [ "$rlinger" -eq 1 ]; then echo "linger on"; fi
     if [ "$rdir" -eq 1 ]; then echo "dir $dropdir"; fi
-    printf '%s' "$rfiles" | while IFS= read -r file; do
+    if [ "$rqb" -eq 1 ]; then echo "qb $qb_bin"; fi
+    if [ "$rgroup" -eq 1 ]; then echo "group $qb_group"; fi
+    if [ "$rmember" -eq 1 ]; then echo "member $qb_group"; fi
+    if [ "$retc" -eq 1 ]; then echo "dir $qb_etc"; fi
+    printf '%s' "$rfiles$qfiles$afiles" | while IFS= read -r file; do
       [ -z "$file" ] || echo "file $file"
     done
   } > "$work/root.record" || fail record "cannot write $work/root.record"
@@ -829,6 +909,401 @@ manager() {
   reason=$(systemctl start "user@$uid.service" 2>&1 < /dev/null) ||
     fail manager "systemctl start user@$uid.service: $reason"
   [ -d "/run/user/$uid" ] || fail manager "user@$uid.service runs without /run/user/$uid"
+}
+
+# Refuses, before any write, a symbolic link or an entry of another owner than $user among the
+# account's files root reads.
+account_files_step() {
+  for path in "$home/.config" "$home/.config/paseka" "$toml" "$tokenfile"; do
+    if [ -L "$path" ]; then
+      fail account "$path is a symbolic link; root reads no link in the home of $user, nothing was written"
+    fi
+    if [ -e "$path" ]; then
+      owner_uid=$(stat -c %u "$path" 2>&1) || fail account "stat $path: $owner_uid"
+      [ "$owner_uid" = "$uid" ] ||
+        fail account "$path is owned by uid $owner_uid, not by $user; root reads only the account's own files, nothing was written"
+    fi
+  done
+}
+
+# The value of the key $1 of [products.qb] in $lock.
+pin() {
+  awk -v key="$1" '
+    /^\[/ { qb = $0 == "[products.qb]"; next }
+    qb && $1 == key && $2 == "=" { v = $3; gsub(/"/, "", v); print v; exit }
+  ' "$lock"
+}
+
+# The URL $1 with a https://github.com/ prefix moved to the base URL $github.
+on_github() {
+  case "$1" in
+    https://github.com/*) printf '%s/%s\n' "$github" "${1#https://github.com/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Whether the dotted version $1 is at least the dotted version $2.
+at_least() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, x, ".")
+    m = split(b, y, ".")
+    if (m > n) n = m
+    for (i = 1; i <= n; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
+    exit 0
+  }'
+}
+
+# Fails unless $2 is a dotted version; $1 names its source.
+version_of() {
+  case "$2" in
+    "" | .* | *. | *..* | *[!0-9.]*) fail qb "$1 names no version: $2" ;;
+  esac
+}
+
+# Checks, writing only into $work, what the qb part of root mode needs: the pin of ecosystem.lock
+# beside $deploy; $qb_have, the version of /usr/local/bin/qb; $qb_new, the pin's binary checked
+# against its sha256 when no qb of the pin's version or higher is there; $qb_units, the units of
+# qb's source archive at the pin; no qbd.toml but this script's; and --qb-token-url.
+qb_check_step() {
+  need curl curl
+  lock=$deploy/../ecosystem.lock
+  [ -f "$lock" ] || fail qb "no ecosystem.lock beside $deploy, which pins qb"
+  qb_version=$(pin version)
+  qb_commit=$(pin commit)
+  qb_repo=$(pin repo)
+  qb_artifact=$(pin artifact)
+  qb_sha=$(pin sha256)
+  version_of "$lock" "$qb_version"
+  case "$qb_commit$qb_sha" in
+    *[!0-9a-f]*) fail qb "$lock pins no qb commit and sha256" ;;
+  esac
+  { [ "${#qb_commit}" -eq 40 ] && [ "${#qb_sha}" -eq 64 ]; } || fail qb "$lock pins no qb commit and sha256"
+  for url in "$qb_repo" "$qb_artifact"; do
+    case "$url" in
+      https://*) ;;
+      *) fail qb "$lock pins no https repository and artifact of qb" ;;
+    esac
+  done
+  case "$qb_token_url" in
+    *'"'* | *\\* | *[[:space:]]*) fail qb "--qb-token-url holds a quote, a backslash or a space" ;;
+    "" | https://?* | http://127.0.0.1:443/* | http://localhost:443/* | "http://[::1]:443/"*) ;;
+    *) fail qb "--qb-token-url must be https:// or http:// on a loopback host and port 443, got $qb_token_url" ;;
+  esac
+  if [ -e "$qb_etc/qbd.toml" ] && ! listed "$qb_etc/qbd.toml" "$qfiles"; then
+    fail qb "$qb_etc/qbd.toml exists and this script did not write it; it sets up qbd only where there is none, nothing was written"
+  fi
+
+  qb_have="" qb_new=""
+  if [ -e "$qb_bin" ]; then
+    said=$("$qb_bin" --version 2>&1 < /dev/null) || fail qb "$qb_bin --version: $said"
+    qb_have=$(printf '%s\n' "$said" | awk 'NR == 1 && $1 == "qb" { print $2 }')
+    version_of "$qb_bin --version" "$qb_have"
+  fi
+  if [ -z "$qb_have" ] || ! at_least "$qb_have" "$qb_version"; then
+    url=$(on_github "$qb_artifact")
+    fetch "$url" "$work/qb" qb
+    got=$(sha256sum < "$work/qb" 2>&1) || fail qb "$got"
+    [ "${got%% *}" = "$qb_sha" ] ||
+      fail qb "$url does not match the sha256 of qb $qb_version in ecosystem.lock; nothing was written"
+    echo "checked qb $qb_version against the sha256 of ecosystem.lock"
+    qb_new=$work/qb
+  fi
+  mkdir "$work/qb-source"
+  url=$(on_github "$qb_repo")/archive/$qb_commit.tar.gz
+  fetch "$url" "$work/qb-source.tar.gz" qb
+  reason=$(tar -xzf "$work/qb-source.tar.gz" -C "$work/qb-source" 2>&1) ||
+    fail qb "cannot unpack the source archive of qb at $qb_commit: $reason"
+  set -- "$work/qb-source"/*
+  qb_units=$1/deploy/systemd
+  { [ "$#" -eq 1 ] && [ -f "$qb_units/qbd.socket" ] && [ -f "$qb_units/qbd.service" ] &&
+    [ -f "$qb_units/qb-gateway.service" ]; } ||
+    fail qb "the source archive of qb at $qb_commit holds no deploy/systemd/qbd.socket, qbd.service and qb-gateway.service"
+}
+
+# Installs the checked qb binary, the group qb-clients and $user's membership, recording what it
+# made new; sets $qb_changed, and $qb_regroup when $user's running manager lacks the group.
+qb_system_step() {
+  qb_changed=0 qb_regroup=0
+  if [ -n "$qb_new" ]; then
+    [ -d "${qb_bin%/*}" ] || fail qb "${qb_bin%/*} is not a directory"
+    reason=$( { cp "$qb_new" "$qb_bin.new.$$" && chmod 0755 "$qb_bin.new.$$" && mv -f "$qb_bin.new.$$" "$qb_bin"; } 2>&1 ) || {
+      rm -f "$qb_bin.new.$$"
+      fail qb "$reason"
+    }
+    qb_changed=1
+    if [ -n "$qb_have" ]; then
+      echo "replaced qb $qb_have at $qb_bin with $qb_version of the pin"
+    else
+      rqb=1
+      save_root_record
+      echo "installed qb $qb_version at $qb_bin"
+    fi
+  else
+    echo "kept qb $qb_have at $qb_bin; the pin is $qb_version"
+  fi
+  if ! getent group "$qb_group" > /dev/null; then
+    reason=$(groupadd --system "$qb_group" 2>&1 < /dev/null) || fail qb "groupadd $qb_group: $reason"
+    rgroup=1
+    save_root_record
+    echo "created the group $qb_group"
+  fi
+  if ! id -Gn "$user" | tr ' ' '\n' | grep -Fqx -e "$qb_group"; then
+    reason=$(usermod -aG "$qb_group" "$user" 2>&1 < /dev/null) || fail qb "usermod -aG $qb_group $user: $reason"
+    rmember=1
+    save_root_record
+    echo "added $user to the group $qb_group"
+    if systemctl is-active --quiet "user@$uid.service" < /dev/null; then qb_regroup=1; fi
+  fi
+}
+
+# As $user: the qb config and credential directories (0700), the qbd bearer (0600) once,
+# gateway.toml when there is none, and qb's gateway unit with its drop-in unless a unit this script
+# did not install is there. Sets $bearer_sha, $gateway_changed, $qb_unit_ours and
+# $qb_units_changed.
+qb_account_step() {
+  reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
+  # shellcheck disable=SC2016 # expanded by the account's shell
+  made=$(as_account sh -c 'umask 077; [ -e "$1" ] && exit 0
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" && mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
+    fail qb "cannot write $bearer as $user: $made"
+  if [ "$made" = made ]; then echo "wrote the qbd bearer $bearer (mode 0600)"; fi
+  said=$(as_account sha256sum "$bearer" 2>&1) || fail qb "sha256sum $bearer as $user: $said"
+  bearer_sha=${said%% *}
+  case "$bearer_sha" in
+    *[!0-9a-f]*) fail qb "sha256sum $bearer printed no sum" ;;
+  esac
+  [ "${#bearer_sha}" -eq 64 ] || fail qb "sha256sum $bearer printed no sum"
+
+  mkdir "$acct/qb" || fail work "cannot make $acct/qb"
+  keep=""
+  if [ -n "$qb_token_url" ]; then keep=token_url; fi
+  fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
+    LOGIN="$qb_login" TOKEN_URL="$qb_token_url" > "$acct/qb/gateway.toml" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+  reason=$( { cp "$qb_units/qb-gateway.service" "$acct/qb/" && cp "$deploy/qb/qb-gateway.conf" "$acct/qb/${gwdrop##*/}" &&
+    chown -R "$user:" "$acct/qb"; } 2>&1 ) || fail work "$reason"
+
+  gateway_changed=0
+  if as_account test -e "$gw"; then
+    echo "kept $gw"
+  else
+    aput "$acct/qb/gateway.toml" "$gw" 0600
+    if ! listed "$gw" "$afiles"; then afiles="$afiles$gw$nl"; fi
+    save_root_record
+    gateway_changed=1
+    echo "wrote $gw"
+  fi
+
+  qb_unit_ours=1 qb_units_changed=0
+  if as_account test -e "$gwunit" && ! listed "$gwunit" "$afiles"; then
+    qb_unit_ours=0
+    echo "kept $gwunit, which this script did not install"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # expanded by the account's shell
+  reason=$(as_account sh -c 'umask 022; mkdir -p "$1"' sh "${gwdrop%/*}" 2>&1) || fail qb "cannot make ${gwdrop%/*} as $user: $reason"
+  for file in "$gwunit" "$gwdrop"; do
+    existed=0
+    if as_account test -e "$file"; then existed=1; fi
+    aput "$acct/qb/${file##*/}" "$file" 0644
+    if [ "$wrote" -eq 0 ]; then
+      echo "unchanged $file"
+      continue
+    fi
+    qb_units_changed=1
+    if [ "$existed" -eq 1 ]; then
+      echo "replaced $file"
+    else
+      if ! listed "$file" "$afiles"; then afiles="$afiles$file$nl"; fi
+      save_root_record
+      echo "installed $file"
+    fi
+  done
+}
+
+# /etc/qb/qbd.toml admitting $bearer_sha and qb's qbd units of the pin, then qbd.socket enabled, or
+# qbd restarted on a change; adds the systemctl calls to $calls.
+qbd_step() {
+  qbd_changed=$qb_changed
+  if [ ! -d "$qb_etc" ]; then
+    reason=$(mkdir -m 0755 "$qb_etc" 2>&1) || fail qbd "$reason"
+    retc=1
+    save_root_record
+  fi
+  fill "$deploy/qb/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
+    fail qbd "cannot fill $deploy/qb/qbd.toml.in"
+  conf=$qb_etc/qbd.toml
+  if [ ! -e "$conf" ]; then
+    put "$work/qbd.toml" "$conf" 0644
+    if ! listed "$conf" "$qfiles"; then qfiles="$qfiles$conf$nl"; fi
+    save_root_record
+    qbd_changed=1
+    echo "wrote $conf"
+  elif grep -Fqx -e "bearer_sha256 = \"$bearer_sha\"" "$conf"; then
+    echo "kept $conf"
+  else
+    put "$work/qbd.toml" "$conf" 0644
+    qbd_changed=1
+    echo "replaced $conf: it did not admit the gateway's bearer $bearer"
+  fi
+  reload=0
+  for name in qbd.socket qbd.service; do
+    dest=/etc/systemd/system/$name
+    if [ -e "$dest" ] && ! listed "$dest" "$qfiles"; then
+      echo "kept $dest, which this script did not install"
+      continue
+    fi
+    existed=0
+    if [ -e "$dest" ]; then existed=1; fi
+    put "$qb_units/$name" "$dest" 0644
+    if [ "$wrote" -eq 0 ]; then
+      echo "unchanged $dest"
+      continue
+    fi
+    reload=1
+    qbd_changed=1
+    if [ "$existed" -eq 1 ]; then
+      echo "replaced $dest"
+    else
+      if ! listed "$dest" "$qfiles"; then qfiles="$qfiles$dest$nl"; fi
+      save_root_record
+      echo "installed $dest"
+    fi
+  done
+  if [ "$reload" -eq 1 ]; then
+    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+    calls="$calls${calls:+; }daemon-reload"
+  fi
+  if ! systemctl is-enabled --quiet qbd.socket < /dev/null; then
+    reason=$(systemctl enable --now qbd.socket 2>&1 < /dev/null) || fail qbd "systemctl enable --now qbd.socket: $reason"
+    calls="$calls${calls:+; }enabled and started qbd.socket"
+  elif [ "$qbd_changed" -eq 1 ]; then
+    reason=$(systemctl try-restart qbd.service 2>&1 < /dev/null) || fail qbd "systemctl try-restart qbd.service: $reason"
+    calls="$calls${calls:+; }restarted qbd.service"
+  fi
+}
+
+# Enables and starts qb's gateway unit as $user, or restarts it on a change; adds the calls to
+# $calls.
+qb_gateway_step() {
+  [ "$qb_unit_ours" -eq 1 ] || return 0
+  if [ "$qb_units_changed" -eq 1 ]; then
+    reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
+  fi
+  if ! as_account systemctl --user is-enabled --quiet qb-gateway.service; then
+    reason=$(as_account systemctl --user enable --now qb-gateway.service 2>&1) ||
+      fail qb "systemctl --user enable --now qb-gateway.service as $user: $reason"
+    calls="$calls${calls:+; }enabled and started qb-gateway.service of $user"
+  elif [ "$gateway_changed$qb_units_changed$qb_changed" != 000 ]; then
+    reason=$(as_account systemctl --user restart qb-gateway.service 2>&1) ||
+      fail qb "systemctl --user restart qb-gateway.service as $user: $reason"
+    calls="$calls${calls:+; }restarted qb-gateway.service of $user"
+  fi
+}
+
+# Signs the gateway's login in with qb login as $user, the paste read from the terminal without
+# echo, unless the login's credential exists; without a terminal prints the command.
+qb_login_step() {
+  run="$qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service"
+  if as_account test -e "$cred"; then
+    echo "kept the qb credential $cred; qb login skipped"
+    return 0
+  fi
+  if [ "$tty" -eq 0 ]; then
+    echo "no terminal for qb login: as $user, run $run to sign the gateway in with the owner's Claude subscription; the engine's turns fail until then"
+    return 0
+  fi
+  echo "qb login $qb_login: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed)"
+  echo_off=1
+  stty -echo < /dev/tty
+  status=0
+  on_account "$qb_bin" login --config "$gw" "$qb_login" < /dev/tty > /dev/tty 2>&1 || status=$?
+  stty echo < /dev/tty
+  echo_off=""
+  echo > /dev/tty
+  [ "$status" -eq 0 ] || fail login "qb login exited $status and wrote no credential; as $user, run $run"
+  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
+    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
+}
+
+# Stops and removes, as $user, the qb gateway files of the root record, and names the qb
+# credentials it keeps.
+qb_account_uninstall() {
+  if [ -n "$afiles" ]; then
+    if listed "$gwunit" "$afiles" && as_account test -e "$gwunit"; then
+      reason=$(as_account systemctl --user disable --now qb-gateway.service 2>&1) ||
+        fail qb "systemctl --user disable --now qb-gateway.service as $user: $reason"
+      echo "stopped and disabled qb-gateway.service of $user"
+    fi
+    printf '%s' "$afiles" > "$work/account-files"
+    while IFS= read -r file; do
+      if as_account test -e "$file" || as_account test -L "$file"; then
+        reason=$(as_account rm -f "$file" 2>&1) || fail qb "cannot remove $file as $user: $reason"
+        echo "removed $file"
+      fi
+    done < "$work/account-files"
+    dir=${gwdrop%/*}
+    if as_account test -d "$dir" && [ -z "$(as_account ls -A "$dir")" ]; then
+      reason=$(as_account rmdir "$dir" 2>&1) || fail qb "cannot remove $dir as $user: $reason"
+      echo "removed $dir"
+    fi
+    reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
+  fi
+  for file in "$bearer" "$cred"; do
+    if as_account test -e "$file"; then echo "kept the qb credential $file"; fi
+  done
+}
+
+# Stops and removes qbd's recorded units and config, the group or the membership and the qb binary
+# the root record names, and names a qb binary that was there before.
+qb_system_uninstall() {
+  stop=""
+  for name in qbd.socket qbd.service; do
+    if listed "/etc/systemd/system/$name" "$qfiles" && [ -e "/etc/systemd/system/$name" ]; then
+      stop="$stop${stop:+ }$name"
+    fi
+  done
+  if [ -n "$stop" ]; then
+    # shellcheck disable=SC2086 # unit names hold no space
+    reason=$(systemctl stop $stop 2>&1 < /dev/null) || fail qbd "systemctl stop $stop: $reason"
+    if has qbd.socket "$stop"; then
+      reason=$(systemctl disable qbd.socket 2>&1 < /dev/null) || fail qbd "systemctl disable qbd.socket: $reason"
+    fi
+    echo "stopped and disabled $stop"
+  fi
+  removed=0
+  printf '%s' "$qfiles" > "$work/qbd-files"
+  while IFS= read -r file; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      rm -f "$file" || fail qbd "cannot remove $file"
+      echo "removed $file"
+      removed=1
+    fi
+  done < "$work/qbd-files"
+  if [ "$retc" -eq 1 ] && [ -d "$qb_etc" ]; then
+    if [ -z "$(ls -A "$qb_etc")" ]; then
+      rmdir "$qb_etc" || fail qbd "cannot remove $qb_etc"
+      echo "removed $qb_etc"
+    else
+      echo "kept $qb_etc: it holds files this script did not install"
+    fi
+  fi
+  if [ "$removed" -eq 1 ]; then
+    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+  fi
+  if [ "$rgroup" -eq 1 ] && getent group "$qb_group" > /dev/null; then
+    reason=$(groupdel "$qb_group" 2>&1 < /dev/null) || fail qb "groupdel $qb_group: $reason"
+    echo "removed the group $qb_group"
+  elif [ "$rmember" -eq 1 ] && id -Gn "$user" | tr ' ' '\n' | grep -Fqx -e "$qb_group"; then
+    reason=$(gpasswd -d "$user" "$qb_group" 2>&1 < /dev/null) || fail qb "gpasswd -d $user $qb_group: $reason"
+    echo "removed $user from the group $qb_group"
+  fi
+  if [ "$rqb" -eq 1 ] && [ -e "$qb_bin" ]; then
+    rm -f "$qb_bin" || fail qb "cannot remove $qb_bin"
+    echo "removed $qb_bin"
+  elif [ -e "$qb_bin" ]; then
+    echo "kept $qb_bin, which was there before"
+  fi
 }
 
 root_uninstall() {
@@ -843,6 +1318,8 @@ root_uninstall() {
   need systemctl systemd
   need runuser util-linux
   need loginctl systemd
+  need groupdel passwd
+  need gpasswd passwd
   units=""
   printf '%s' "$rfiles" > "$work/root-files"
   while IFS= read -r file; do
@@ -876,12 +1353,14 @@ root_uninstall() {
     reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
   fi
   manager
+  qb_account_uninstall
   if ! as_account sh "$kept_script" --uninstall > "$work/account.out" 2> "$work/account.err"; then
     cat "$work/account.out"
     cat "$work/account.err" >&2
     exit 1
   fi
   cat "$work/account.out"
+  qb_system_uninstall
   if [ "$rlinger" -eq 1 ]; then
     reason=$(loginctl disable-linger "$user" 2>&1 < /dev/null) || fail linger "loginctl disable-linger $user: $reason"
     echo "turned linger off for $user"
@@ -915,6 +1394,7 @@ root_main() {
       *) fail account "the home $home of $user is not an absolute path" ;;
     esac
   fi
+  qb_paths
 
   echo_off="" acct=""
   work=$(mktemp -d) || fail work "mktemp -d failed"
@@ -939,16 +1419,21 @@ root_main() {
   need runuser util-linux
   need loginctl systemd
   need useradd passwd
+  need groupadd passwd
+  need usermod passwd
+  need cmp diffutils
 
   if [ "$profile" = system ] && [ -n "$home" ] && ! getent group "$user" > /dev/null; then
     fail account "profile system runs the engine with Group=$user, and $user has no group of that name"
   fi
   release_step
   deploy_step
+  qb_check_step
   toml="" tokenfile=""
   if [ -n "$home" ]; then
     toml=$home/.config/paseka/paseka.toml
     tokenfile=$home/.config/paseka/telegram.token
+    account_files_step
   fi
   answers_step
 
@@ -958,12 +1443,16 @@ root_main() {
     entry=$(getent passwd "$user") || fail account "no account $user after useradd"
     uid=$(printf '%s\n' "$entry" | cut -d: -f3)
     home=$(printf '%s\n' "$entry" | cut -d: -f6)
+    qb_paths
     echo "created the account $user (uid $uid) with its home $home"
   else
     echo "took the account $user (uid $uid, home $home)"
   fi
   [ -d "$home" ] || fail account "the home $home of $user is not a directory"
   reason=$(mkdir -p "$rootdir" 2>&1 && chmod 0755 "$rootdir" 2>&1) || fail record "$reason"
+  save_root_record
+  calls="" system_changed=0
+  qb_system_step
   if [ -e "/var/lib/systemd/linger/$user" ]; then
     echo "linger of $user was on"
   else
@@ -972,23 +1461,31 @@ root_main() {
     echo "turned linger on for $user"
   fi
   save_root_record
-  manager
-  echo "user@$uid.service runs"
-  put "$deploy/bootstrap.sh" "$kept_script" 0644
 
-  # The account's copy of the release, the deploy files and the token: root never runs what the
-  # account may change, and the account reads none of root's files.
+  # The account's copy of the release, the deploy files, the token and the qb gateway's files:
+  # root runs nothing the account may change, and the account reads none of root's files.
   acct=$(mktemp -d) || fail work "mktemp -d failed"
   reason=$( {
     cp -R "$deploy" "$acct/deploy" && cp -R "$release" "$acct/release" &&
       printf '%s\n' "$token" > "$acct/token" && chown -R "$user:" "$acct"
   } 2>&1 ) || fail work "$reason"
+  qb_account_step
+  qbd_step
+  if [ "$qb_regroup" -eq 1 ]; then
+    reason=$(systemctl restart "user@$uid.service" 2>&1 < /dev/null) ||
+      fail manager "systemctl restart user@$uid.service: $reason"
+    calls="$calls${calls:+; }restarted user@$uid.service for the group $qb_group"
+  fi
+  manager
+  echo "user@$uid.service runs"
+  qb_gateway_step
+  put "$deploy/bootstrap.sh" "$kept_script" 0644
+
   if ! verified=$(as_account sh "$acct/deploy/install.sh" --verify "$acct/release" 2>&1); then
     printf '%s\n' "$verified" >&2
     fail verify "deploy/install.sh --verify refused $release as $user"
   fi
 
-  calls="" system_changed=0
   if [ "$profile" = system ]; then
     newdir=0
     if [ ! -e "$dropdir" ]; then newdir=1; fi
@@ -1008,13 +1505,13 @@ root_main() {
     if [ "$newdir" -eq 1 ] && [ -d "$dropdir" ]; then rdir=1; fi
     sed -n 's|^installed \(/etc/systemd/system/.*\)$|\1|p' "$work/system.out" > "$work/new-system"
     while IFS= read -r file; do
-      if ! printf '%s' "$rfiles" | grep -Fqx -e "$file"; then rfiles="$rfiles$file$nl"; fi
+      if ! listed "$file" "$rfiles"; then rfiles="$rfiles$file$nl"; fi
     done < "$work/new-system"
     save_root_record
     if grep -q -e '^installed ' -e '^replaced ' "$work/system.out"; then
       system_changed=1
       reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
-      calls="daemon-reload"
+      calls="$calls${calls:+; }daemon-reload"
     fi
     set -- --profile minimal --system-engine
   else
@@ -1042,14 +1539,15 @@ root_main() {
       calls="$calls${calls:+; }restarted paseka-qb-proxy.socket paseka-engine.service"
     fi
   fi
-  echo "installed for the account $user, profile $profile; systemctl as root: ${calls:-no call}"
+  qb_login_step
+  echo "installed for the account $user, profile $profile, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
 }
 
 # The whole run is one function, so a shell reading this script from a pipe runs nothing of a
 # truncated download.
 main() {
   tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0
-  user="" deny="" full_access=0 system_engine=0
+  user="" deny="" full_access=0 system_engine=0 qb_token_url=""
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
@@ -1066,13 +1564,14 @@ main() {
       --user) [ "$#" -ge 2 ] || usage; user=$2; shift 2 ;;
       --deny) [ "$#" -ge 2 ] || usage; deny="$deny${deny:+ }$2"; shift 2 ;;
       --owner-full-access) full_access=1; shift ;;
+      --qb-token-url) [ "$#" -ge 2 ] || usage; qb_token_url=$2; shift 2 ;;
       --system-engine) system_engine=1; shift ;;
       --uninstall) uninstall_mode=1; shift ;;
       *) usage ;;
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$system_engine" != 00 ]; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
@@ -1088,8 +1587,8 @@ main() {
   if [ -n "$user" ]; then
     fail account "--user $user needs root: run it as root (sudo), or run this script as the account itself without --user"
   fi
-  if [ "$profile" = system ] || [ -n "$deny" ] || [ "$full_access" -eq 1 ]; then
-    fail account "--profile system, --deny and --owner-full-access need root: run as root with --user NAME"
+  if [ "$profile" = system ] || [ -n "$deny$qb_token_url" ] || [ "$full_access" -eq 1 ]; then
+    fail account "--profile system, --deny, --owner-full-access and --qb-token-url need root: run as root with --user NAME"
   fi
   account_main
 }
