@@ -329,6 +329,16 @@ commands to run next. On a failure it exits 1 with one line `install.sh: <step>:
 A host whose install still runs under the core's old names (ADR-0113) moves to these names by
 [docs/runbooks/host-migration-to-paseka.md](docs/runbooks/host-migration-to-paseka.md).
 
+After the install and `systemctl --user enable --now` of the units (see
+[systemd user units](#systemd-user-units)), `paseka doctor [--config PATH]` checks the host in one
+run and prints one line per check, `ok <check>: <observed>` or `FAIL <check>: <observed>, <what to
+do>`: the kernel is at least 6.2 (`uname -r`), systemd at least 253 (`systemctl --version`), every
+enabled paseka user unit is active (`systemctl --user`, naming the others), every socket
+`paseka.toml` names exists and is a socket, the qb gateway answers C4G `health`, and the bot token
+answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
+else 1.
+
 `<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
 same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
@@ -371,6 +381,7 @@ puts the binaries into `$HOME/.local/bin` and the units into `$XDG_CONFIG_HOME/s
 systemctl --user daemon-reload
 systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service
 ~/.local/bin/paseka status
+~/.local/bin/paseka doctor
 ```
 
 A written path outside the table needs its directory in a drop-in

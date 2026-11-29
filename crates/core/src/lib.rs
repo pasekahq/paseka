@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod connectors;
 pub mod deliver;
+pub mod doctor;
 pub mod inbox;
 pub mod prompt;
 pub mod reconcile;

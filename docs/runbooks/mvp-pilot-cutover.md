@@ -352,6 +352,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service \
   paseka-uncertain.timer
 ~/.local/bin/paseka status; echo "exit $?"
+~/.local/bin/paseka doctor; echo "exit $?"
 systemctl --user is-active <OLD_UNIT>
 lslocks -o COMMAND,PID,TYPE,PATH | grep -F consumer.lock
 ```

@@ -342,9 +342,7 @@ fn last_turn(report: &TurnReport) -> Option<String> {
 /// C4G `GET /v1/health`, then `GET /v1/model/routes`.
 fn qb(settings: &Settings) -> Part {
     let socket = settings.qb.display();
-    let health = call(&settings.qb, "GET /v1/health", None, None)
-        .and_then(|answer| decode::<GatewayHealth, GatewayError>(answer, |e| e.class.as_str()));
-    let health = match health {
+    let health = match gateway_health(&settings.qb) {
         Ok(health) => health,
         Err(reason) => {
             return Part {
@@ -366,6 +364,15 @@ fn qb(settings: &Settings) -> Part {
         }
     }
     Part { text, up: true }
+}
+
+/// C4G `GET /v1/health` of the gateway at `socket`; the failure is its reason.
+///
+/// # Errors
+/// The call failed or the answer is not a C4G health.
+pub fn gateway_health(socket: &Path) -> Result<GatewayHealth, String> {
+    call(socket, "GET /v1/health", None, None)
+        .and_then(|answer| decode::<GatewayHealth, GatewayError>(answer, |e| e.class.as_str()))
 }
 
 /// The `hive-mcp` line: an unauthenticated `GET` of the endpoint answered `401` proves the
@@ -524,7 +531,7 @@ fn c6_reason(e: &c6::Error) -> String {
 }
 
 /// The text of `error` without its ` (os error N)` suffix.
-fn io_text(error: &io::Error) -> String {
+pub(crate) fn io_text(error: &io::Error) -> String {
     let text = error.to_string();
     match text.rsplit_once(" (os error ") {
         Some((head, _)) => head.to_owned(),
