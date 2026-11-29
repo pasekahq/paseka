@@ -1,9 +1,9 @@
 //! Steps 6 and 7 of a run for the databases (ADR-0118 sections 7.2 to 7.4): which need a new
 //! copy by fingerprint, the spool's free space, then the copies.
 
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::config::Check;
 use crate::plan::Database;
 use crate::shown;
-use crate::spool::{Spool, replace};
+use crate::spool::{Spool, write_atomic};
 use crate::sqlite::{self, CopyError};
 
 /// The fingerprint store, outside every module directory of the spool.
@@ -27,6 +27,9 @@ pub struct Copies {
     pub lines: Vec<String>,
     /// One stderr line per failure; the run exits 1 when there is any.
     pub failures: Vec<String>,
+    /// The spool names of the found and optional databases skipped as gone; no state of the run
+    /// names their old copies.
+    pub dropped: Vec<PathBuf>,
 }
 
 /// Inode, size and modification time in nanoseconds of one file.
@@ -136,7 +139,7 @@ fn fingerprint(db: &Database) -> std::io::Result<Option<Fingerprint>> {
 }
 
 /// The store's entries by spool name, and a line when the file exists but cannot be read.
-fn load(file: &Path) -> (Map<String, Value>, Option<String>) {
+pub(crate) fn load(file: &Path) -> (Map<String, Value>, Option<String>) {
     let unreadable = |reason: String| {
         Some(format!(
             "fingerprints {} cannot be read: {reason}; every database is copied",
@@ -155,22 +158,11 @@ fn load(file: &Path) -> (Map<String, Value>, Option<String>) {
 }
 
 /// Writes the store through a temporary file, mode 0600.
-fn save(file: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let result = File::options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(&serde_json::to_vec(map).map_err(std::io::Error::other)?))
-        .and_then(|()| replace(&tmp, file));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+pub(crate) fn save(file: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
+    write_atomic(
+        file,
+        &serde_json::to_vec(map).map_err(std::io::Error::other)?,
+    )
 }
 
 /// Copies the databases of a run into `spool`: an unchanged one with an intact copy is reused,
@@ -307,6 +299,7 @@ impl Copies {
         } else {
             self.lines
                 .push(format!("skipped {}: it no longer exists", shown(&db.path)));
+            self.dropped.push(db.spool_name.clone());
         }
     }
 }

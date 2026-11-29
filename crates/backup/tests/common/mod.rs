@@ -1,8 +1,10 @@
 //! A scratch account for the tests: a home, XDG directories apart from it, a module tree `srv`
-//! and a `bin` directory first on `PATH`, all under cargo's target tmp directory.
+//! and a `bin` directory first on `PATH` holding a fake `restic`, all under cargo's target tmp
+//! directory.
 #![allow(dead_code)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,6 +20,8 @@ pub(crate) struct Root {
     pub(crate) srv: PathBuf,
     /// First on `PATH` of [`Root::run`].
     pub(crate) bin: PathBuf,
+    /// Where the fake restic records each call `n` as `argv-<n>` and `env-<n>`.
+    pub(crate) calls: PathBuf,
 }
 
 impl Root {
@@ -41,12 +45,40 @@ impl Root {
         let root = Self {
             srv: path.join("srv"),
             bin: path.join("bin"),
+            calls: path.join("restic-calls"),
             path,
             dirs,
         };
         fs::create_dir_all(&root.srv).expect("mkdir srv");
-        fs::create_dir_all(&root.bin).expect("mkdir bin");
+        fs::create_dir_all(&root.calls).expect("mkdir calls");
+        root.fake_restic(&root.bin, "0.16.4");
         root
+    }
+
+    /// Writes the fake restic of `version` into `dir`.
+    pub(crate) fn fake_restic(&self, dir: &Path, version: &str) {
+        let script = FAKE_RESTIC
+            .replace("@CALLS@", &s(&self.calls))
+            .replace("@VERSION@", version);
+        let path = dir.join("restic");
+        write(&path, script);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// The argv of each call of the fake restic, in order.
+    pub(crate) fn restic_calls(&self) -> Vec<Vec<String>> {
+        let mut calls = Vec::new();
+        while let Ok(argv) =
+            fs::read_to_string(self.calls.join(format!("argv-{}", calls.len() + 1)))
+        {
+            calls.push(argv.lines().map(str::to_owned).collect());
+        }
+        calls
+    }
+
+    /// A file the fake restic recorded for its call `n`, from 1.
+    pub(crate) fn recorded(&self, name: &str, n: usize) -> String {
+        fs::read_to_string(self.calls.join(format!("{name}-{n}"))).expect("recorded")
     }
 
     pub(crate) fn backup_toml(&self, text: &str) -> PathBuf {
@@ -63,6 +95,11 @@ impl Root {
 
     /// `paseka-backup ARGS` in this account's environment and nothing else.
     pub(crate) fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    /// [`Root::run`] with the variables `env` added or replaced.
+    pub(crate) fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         Command::new(BIN)
             .args(args)
             .env_clear()
@@ -71,6 +108,7 @@ impl Root {
             .env("XDG_STATE_HOME", &self.dirs.state)
             .env("XDG_CACHE_HOME", &self.dirs.cache)
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .envs(env.iter().copied())
             .output()
             .expect("run paseka-backup")
     }
@@ -105,3 +143,46 @@ pub(crate) fn write(path: &Path, text: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(path, text).expect("write");
 }
+
+/// A restic that records its argv and environment and answers `version`, `init` and `backup`
+/// as restic 0.16 does in JSON mode. `backup` keeps copies of its two lists and needs a readable
+/// password file and the repository's `config`; `FAKE_RESTIC_EXIT` is its exit code.
+const FAKE_RESTIC: &str = r#"#!/bin/sh
+calls='@CALLS@'
+n=1
+while [ -e "$calls/argv-$n" ]; do n=$((n + 1)); done
+for arg in "$@"; do printf '%s\n' "$arg"; done > "$calls/argv-$n"
+env > "$calls/env-$n"
+repo=
+if [ "$1" = --repo ]; then repo=$2; shift 2; fi
+cmd=$1
+shift
+case $cmd in
+version)
+  echo "restic @VERSION@ compiled with go1.22.2 on linux/amd64" ;;
+init)
+  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
+  mkdir -p "$repo" && : > "$repo/config" || exit 1
+  echo "created restic repository 0123abcd at $repo" ;;
+backup)
+  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
+  [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; }
+  while [ $# -gt 0 ]; do
+    case $1 in
+    --files-from-verbatim) cp "$2" "$calls/files-from-$n"; shift ;;
+    --exclude-file) cp "$2" "$calls/excludes-$n"; shift ;;
+    esac
+    shift
+  done
+  echo '{"message_type":"status","percent_done":0.5}'
+  echo 'using parent snapshot 89abcdef'
+  if [ "${FAKE_RESTIC_EXIT:-0}" = 3 ]; then
+    echo '{"message_type":"error","error":{"message":"permission denied"},"during":"archival","item":"/srv/example/locked"}' >&2
+  fi
+  echo '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":2,"dirs_new":4,"dirs_changed":0,"data_added":1234,"data_added_packed":567,"total_files_processed":6,"total_bytes_processed":4321,"total_duration":0.5,"snapshot_id":"0123456789abcdef0123456789abcdef"}'
+  exit "${FAKE_RESTIC_EXIT:-0}" ;;
+*)
+  echo "fake restic: unknown command $cmd" >&2
+  exit 2 ;;
+esac
+"#;
