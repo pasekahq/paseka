@@ -95,6 +95,9 @@ A pushed tag `v*` on `main` runs workflow `release.yml`, which publishes the Git
 (ADR-0112) with its build provenance (ADR-0120); nothing else triggers it.
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
 Gitleaks scans the history of the commit under check, not the other branches.
+A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
+zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of
+verified false positives in `.github/actionlint.yaml`); path-filtered, so not a required check.
 A pull request that changes only documentation (the allowlist of `ci/ci_selection.py`) runs
 only `changes`, `gitleaks`, `architecture`, `review` and `dco`; the skipped jobs report success.
 Release builds use fat LTO: one cargo build at a time on shared hosts, under `nice`.

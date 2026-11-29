@@ -1,0 +1,19 @@
+# actionlint configuration, read by the org's reusable workflow-lint.
+paths:
+  .github/workflows/scorecard.yml:
+    ignore:
+      # False positive: GitHub added the workflow key `cache-mode` in September 2026, after
+      # actionlint 1.7.12; the upstream Scorecard example sets it on purpose.
+      - 'unexpected key "cache-mode" for "workflow" section'
+  .github/workflows/assurance.yml:
+    ignore:
+      # Fuzz minimisation: `[ -f "$a" ] && tmin || true` is meant to ignore both a missing file and a failed tmin.
+      - 'SC2015:info:'
+      # The newest versioned llvm-symbolizer by `ls | sort -V`: fixed /usr/bin names, no odd characters.
+      - 'SC2012:info:'
+      # `$found` is a list of report files and is split into words on purpose.
+      - 'SC2086:info:'
+  .github/workflows/ci.yml:
+    ignore:
+      # The README's deploy/*.sh paths match [A-Za-z0-9_.-] only, so word splitting is safe.
+      - 'SC2013:info:'
