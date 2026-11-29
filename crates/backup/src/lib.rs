@@ -1,7 +1,7 @@
 //! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118). This crate holds the
 //! decoder of `backup.toml` and of the module manifests, the core's built-in manifest, `plan`, the
-//! spool, the database copies, the run of `backup` with restic, its retention and check, and
-//! `init`.
+//! spool, the database copies, the run of `backup` with restic, its retention and check, `init`,
+//! and `snapshots`, `restore` and `restore-test`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ pub mod init;
 pub mod pattern;
 pub mod plan;
 pub mod restic;
+pub mod restore;
 pub mod run;
 pub mod spool;
 pub mod sqlite;
