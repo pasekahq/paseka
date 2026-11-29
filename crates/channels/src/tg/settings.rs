@@ -111,6 +111,17 @@ impl Transport {
     }
 }
 
+/// Decodes the config file as [`Settings::load`] does and reads only the `telegram` keys of the
+/// Bot API client; it creates nothing.
+///
+/// # Errors
+/// No file is found, it is unreadable or refused by the decoder, the token file is missing or
+/// invalid, or a client key is invalid.
+pub fn load_bot(flag: Option<&Path>) -> Result<Config, SettingsError> {
+    let file = File::read(flag).map_err(|e| fail(e.to_string()))?;
+    Reader(&file).bot()
+}
+
 impl AlertSettings {
     /// Decodes the config file as [`Transport::load`] does and reads `inbox.socket` besides.
     ///
