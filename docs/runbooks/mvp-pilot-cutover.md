@@ -1026,8 +1026,12 @@ Fail: `Ошибка: ` and an engine error on a valid alias, or `switched` on an
 
 ## Part 5. Root commands on the pilot host
 
-The engine has no sudo: `paseka-engine.service` sets `NoNewPrivileges=yes` (ADR-0042 section 8,
-ADR-0069), which every process of its tools inherits, so `sudo` stops with `The "no new
+This part is for an engine with a sandbox: the user unit or the system unit of part 6.3 installed
+with `--sandbox`. Without `--sandbox`, the default since ADR-0117, either unit runs the engine as a
+plain process of `<PASEKA_USER>`: its tools use `sudo` as the account's sudoers allows, and the
+helper below is not needed. With a sandbox the engine has no sudo: its drop-in `05-sandbox.conf`
+sets `NoNewPrivileges=yes` (ADR-0042 section 8, ADR-0069), which every process of its tools
+inherits, so `sudo` stops with `The "no new
 privileges" flag is set` whatever sudoers says, and no sudoers rule helps (ADR-0016,
 issue:6c58239734285dfd6357). The few root commands the skills need run through the privileged
 helper `paseka-priv` (ADR-0073): a root daemon that runs only the commands of its policy
@@ -1154,7 +1158,10 @@ The engine runs tools for the model as `<PASEKA_USER>`, the account that also ow
 `<LIVE_BOT_TOKEN_FILE>` and `<HERMES_HOME>`. It must not read them (ADR-0069). The units'
 `ProtectSystem`, `ProtectHome`, `ReadWritePaths`, `PrivateTmp` and `InaccessiblePaths` apply only
 where the user manager may create an unprivileged user namespace; the other hardening always
-applies (ADR-0042 section 8). Do this part before 1.6 starts the units for the pilot. In case
+applies (ADR-0042 section 8). All of it is the engine's sandbox, which since ADR-0117 is an
+install option: without `--sandbox` the engine's tools read and write what `<PASEKA_USER>` can, by
+design, and use `sudo` where the account has it; skip 6.2 and 6.4 then, and in case (b) install
+the system unit of 6.3 without `--sandbox`. Do this part before 1.6 starts the units for the pilot. In case
 (gate) the same holds for `<LIVE_BOT_CREDENTIAL_FILE>`: add it beside `<LIVE_BOT_TOKEN_FILE>` in
 6.2, 6.3 and the probe of 6.4.
 
@@ -1171,6 +1178,9 @@ done
 cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null
 ```
 
+The engine installed without `--sandbox` has no namespace options and always prints the shell's
+`mnt:[...]`; read the case from `paseka-inbox` and `paseka-tg`.
+
 - (a) each unit's `mnt:[...]` differs from the shell's: the options apply. Go to 6.2.
 - (b) each unit's `mnt:[...]` is the shell's (for example Ubuntu 24.04, where the last line prints
   `1`): the options are configured, as `systemctl --user show` prints, but do not apply, and the
@@ -1182,39 +1192,62 @@ would change every user unit of every account on the host. The owner alone decid
 change, restart the user manager as root (`systemctl restart user@<PASEKA_UID>.service`, which
 restarts every user unit of the account, `<OLD_UNIT>` included) and repeat 6.1.
 
-### 6.2 Case (a): the drop-in of the user unit
+### 6.2 Case (a): the drop-ins of the user unit
 
-As `<PASEKA_USER>`, from `<PASEKA_CHECKOUT>`:
+As `<PASEKA_USER>`, from `<PASEKA_CHECKOUT>`, the sandbox `05-sandbox.conf` through the installer
+(it names the file it installs) and the deny list beside it:
 
 ```sh
+deploy/install.sh --sandbox <RELEASE_DIR>
 d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-engine.service.d
-install -d -m 0755 "$d"
 install -m 0644 deploy/systemd/paseka-engine.service.d/10-deny-secrets.conf "$d/"
 printf 'InaccessiblePaths=-%s\n' '<LIVE_BOT_TOKEN_FILE>' >> "$d/10-deny-secrets.conf"
 systemctl --user daemon-reload && systemctl --user restart paseka-engine.service
 ```
 
 Add every other secret path of the host to that last line the same way (an owner data directory,
-other tokens). Then check as in 6.4.
+other tokens). Then check as in 6.4. Every later `deploy/install.sh` without `--sandbox` keeps both
+files and names them with a `kept` line; to run the engine without the sandbox, remove both,
+`systemctl --user daemon-reload && systemctl --user restart paseka-engine.service`: `systemctl
+--user show -p DropInPaths paseka-engine.service` then names neither. `10-deny-secrets.conf` alone
+still puts the engine into a user namespace, where `sudo` fails.
 
 ### 6.3 Case (b): the engine as a system unit
 
 The engine runs from `deploy/systemd/system/paseka-engine.service` with the gateway proxy
-`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` and the drop-ins of
-`deploy/systemd/system/paseka-engine.service.d/` (ADR-0069, ADR-0111). `deploy/install.sh --system`
-fills their placeholders for the account and for the host parameters of a file outside the
-checkout, and puts them into `/etc/systemd/system` and `/etc/systemd/system/paseka-engine.service.d/`.
+`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111) and, only when the owner
+chooses the sandbox, the drop-ins of `deploy/systemd/system/paseka-engine.service.d/` (ADR-0117).
+`deploy/install.sh --system` fills their placeholders for the account and, with `--sandbox`, for
+the host parameters of a file outside the checkout, and puts them into `/etc/systemd/system` and
+`/etc/systemd/system/paseka-engine.service.d/`.
 
-systemd reads the unit and then its drop-ins in name order, 10 < 20 < 30 < 40. A list option
+Without `--sandbox` (the default) the unit has no sandbox: the engine is a plain process of
+`<PASEKA_USER>` with its own restart and its `MemoryMax=`/`TasksMax=`, it reads and writes what the
+account can, and its tools run `sudo` as the account's sudoers allows (`NoNewPrivileges` is off).
+The installer then writes no drop-in, names each shipped one with `skipped <name>: only with
+--sandbox`, and names with a `kept` line each drop-in of the sandbox still installed, which it does
+not remove. `--params` and `--owner-full-access` need `--sandbox`. On a host installed before
+ADR-0117, which has drop-ins 10 to 40 but no 05, a run without `--sandbox` stops before any write
+and names them: they build on 05 (40's tmpfs over the runtime directory hides the paseka sockets
+that 05 binds back). Choose then: run it again with `--sandbox` and the parameter file (and
+`--owner-full-access` if 40 is there), which adds 05 and keeps the sandbox as it was, or remove
+them as below to run without it.
+
+With `--sandbox`, 05 holds the sandbox that the unit itself held before ADR-0117
+(`NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`, the runtime directory's
+tmpfs with the proxy's bind, the deny list, the system call filter, an empty capability set), and
+10 to 40 narrow or widen it. systemd reads the unit and then its drop-ins in name order,
+05 < 10 < 20 < 30 < 40. A list option
 (`TemporaryFileSystem=`, `InaccessiblePaths=`, `BindPaths=`, `BindReadOnlyPaths=`) of a later file
 adds to the earlier ones; an empty assignment resets the list it names, and only 40 has one.
 
 | Drop-in | Parameters | Installed | What it does |
 |---|---|---|---|
-| `10-host.conf` | `PASEKA_HOST_DENY` | when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
-| `20-home-allowlist.conf` | the account's home | always | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments (read, if present). |
-| `30-secretary-health.conf` | `PASEKA_SECRETARY_CHECKOUT`, `PASEKA_SECRETARY_BRAIN`, `PASEKA_HEALTH_LOG`, `PASEKA_HEALTH_DATA` | when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
-| `40-owner-full-access.conf` | none | only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of the unit and of 10 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
+| `05-sandbox.conf` | none | with `--sandbox` | the sandbox: `NoNewPrivileges=yes` (no `sudo`, part 5), the file system read-only but the engine's state directory, the home's secret paths denied, the runtime directory's tmpfs with the paseka sockets and the proxy's directory bound, the system call filter, address families, an empty capability set, `UMask=0077`. |
+| `10-host.conf` | `PASEKA_HOST_DENY` | with `--sandbox`, when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
+| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments (read, if present). |
+| `30-secretary-health.conf` | `PASEKA_SECRETARY_CHECKOUT`, `PASEKA_SECRETARY_BRAIN`, `PASEKA_HEALTH_LOG`, `PASEKA_HEALTH_DATA` | with `--sandbox`, when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
+| `40-owner-full-access.conf` | none | with `--sandbox`, only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of 05 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
 
 Parameters are `KEY=VALUE` lines; `#` starts a comment line. `PASEKA_HOST_DENY` takes absolute
 paths separated by spaces, each with a leading `-` to skip a path the host lacks; the others take
@@ -1224,7 +1257,14 @@ the file does not give is skipped with one line naming it. Since 20 hides the ho
 `engine.skills_dir`) needs 30 or a drop-in of the host's own, such as `50-local.conf`; the
 installer never removes or rewrites a file it does not ship.
 
-As root, from `<PASEKA_CHECKOUT>`, with the paths of the host:
+As root, from `<PASEKA_CHECKOUT>`, without the sandbox:
+
+```sh
+deploy/install.sh --system <PASEKA_USER>
+systemd-analyze verify /etc/systemd/system/paseka-engine.service /etc/systemd/system/paseka-qb-proxy.service
+```
+
+or with the sandbox and the paths of the host:
 
 ```sh
 install -d -m 0755 /etc/paseka
@@ -1235,7 +1275,7 @@ PASEKA_SECRETARY_BRAIN=<SECRETARY_BRAIN>
 PASEKA_HEALTH_LOG=<HEALTH_LOG_DIR>
 PASEKA_HEALTH_DATA=<HEALTH_DATA_DIR>
 EOF
-deploy/install.sh --system <PASEKA_USER> --params /etc/paseka/engine-dropins.conf
+deploy/install.sh --system <PASEKA_USER> --sandbox --params /etc/paseka/engine-dropins.conf
 systemd-analyze verify /etc/systemd/system/paseka-engine.service /etc/systemd/system/paseka-qb-proxy.service
 ```
 
@@ -1274,7 +1314,18 @@ After a change of the units or drop-ins in `<PASEKA_CHECKOUT>` or of the paramet
 same `deploy/install.sh --system` again as root. It names each file it replaces, and with nothing
 to change it prints `nothing changed in /etc/systemd/system`. After a replacement: `systemctl
 daemon-reload && systemctl stop paseka-qb-proxy.service && systemctl restart paseka-qb-proxy.socket
-paseka-engine.service`. A run without `--owner-full-access` keeps an installed 40 and says so.
+paseka-engine.service`. A run without `--owner-full-access` keeps an installed 40 and says so; a
+run without `--sandbox` keeps every installed drop-in and names it.
+
+Turn the sandbox off on a host that has it: as root move the shipped drop-ins `05-sandbox.conf`
+to `40-owner-full-access.conf` out of `/etc/systemd/system/paseka-engine.service.d/` (keep a host
+drop-in that is not the sandbox's, such as one with `Environment=PATH=...`; one of the host's own
+that sets `NoNewPrivileges=`, `CapabilityBoundingSet=`, `SystemCallFilter=` or another option of
+05 keeps `sudo` off), run `deploy/install.sh --system <PASEKA_USER>` (no `--sandbox`), then
+`systemctl daemon-reload && systemctl restart paseka-engine.service`. `systemctl show -p
+NoNewPrivileges -p CapabilityBoundingSet paseka-engine.service` reads `NoNewPrivileges=no` and the
+full capability list, and a tool's `sudo -n true` succeeds where sudoers allows it. Turn it on again
+with `--sandbox` and the same restart.
 
 Roll back one drop-in: as root `rm /etc/systemd/system/paseka-engine.service.d/<NN-name>.conf`,
 `systemctl daemon-reload && systemctl restart paseka-engine.service`. The next run of the installer
@@ -1288,7 +1339,8 @@ paseka-engine.service && systemctl --user restart paseka-inbox.service paseka-tg
 
 ### 6.4 Check from inside the engine's unit
 
-Run the probe in the engine's own namespace and cgroup, as the engine's terminal would. Case (a),
+This check is for a sandboxed engine; without the sandbox every path the account can read is
+readable by design (ADR-0117). Run the probe in the engine's own namespace and cgroup, as the engine's terminal would. Case (a),
 as `<PASEKA_USER>`: `pid=$(systemctl --user show -p MainPID --value paseka-engine.service)`; case (b):
 `pid=$(systemctl show -p MainPID --value paseka-engine.service)`. Then as root:
 
