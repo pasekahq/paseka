@@ -6,23 +6,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
-use common::{Root, s, write};
+use common::{Root, s, stderr, stdout, write};
 use paseka_backup::pattern::escape;
 
 const DB_HEADER: &[u8] = b"SQLite format 3\0";
-
-fn stdout(out: &Output) -> Vec<String> {
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
 
 /// The four exclude lines of a live database.
 fn live(db: &Path, indent: &str) -> Vec<String> {
@@ -314,7 +302,12 @@ fn version_usage_and_unknown_commands() {
             vec![format!("paseka-backup {}", paseka_contracts::BUILD_VERSION)]
         )
     );
-    for args in [&[][..], &["backup"], &["plan", "extra"], &["--bogus"]] {
+    for args in [
+        &[][..],
+        &["backup", "extra"],
+        &["plan", "extra"],
+        &["--bogus"],
+    ] {
         let out = root.run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty() && stderr(&out).contains("paseka-backup plan"));
