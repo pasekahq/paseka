@@ -5,17 +5,18 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
+mod support;
+
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -29,8 +30,9 @@ use paseka_garden::second::{Provider, Source, SourceError};
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
 use paseka_garden::store::{Store, starting_domains};
 use paseka_garden::wire::c7;
-use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
+use paseka_garden::worker::{Schedule, Wake, Worker};
 use serde_json::{Value, json};
+use support::{Fake, Scratch};
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -43,16 +45,6 @@ const SCHEDULE: Schedule = Schedule {
 const QUESTION: &str = "opening hours of Cafe Lumen";
 const URL: &str = "https://cafe-lumen.example.org/hours";
 const OBSERVED: i64 = NOW - 100;
-
-/// A clock the test sets, shared by the request path and the worker.
-#[derive(Clone)]
-struct Fake(Rc<Cell<i64>>);
-
-impl Clock for Fake {
-    fn now(&self) -> i64 {
-        self.0.get()
-    }
-}
 
 /// What the fake source answers to one lookup.
 enum Answer {
@@ -106,29 +98,7 @@ fn hours() -> c7::ProposeRequest {
     .unwrap()
 }
 
-/// A fresh directory short enough for socket paths, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let temp = std::env::temp_dir();
-        let base = if temp.as_os_str().len() <= 48 {
-            temp
-        } else {
-            PathBuf::from("/tmp")
-        };
-        let dir = base.join(format!("paseka-garden-second-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     fn inbox_socket(&self) -> PathBuf {
         self.0.join("inbox.sock")
     }
@@ -196,12 +166,6 @@ impl Scratch {
         )
         .unwrap();
         (server, worker)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

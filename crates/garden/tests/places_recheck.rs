@@ -5,14 +5,10 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod bed;
+mod support;
 
-use std::cell::Cell;
-use std::fs;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use paseka_garden::api::{ApiConfig, Garden, Hybrid};
@@ -32,6 +28,7 @@ use serde_json::{Value, json};
 
 use bed::Wire;
 use paseka_garden::worker::{Clock, Schedule, Worker};
+use support::{Fake, Scratch};
 
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3_600;
@@ -46,16 +43,6 @@ const SCHEDULE: Schedule = Schedule {
     verify_interval: DAY,
 };
 const CHILD: &str = "PASEKA_GARDEN_RECHECK_CHILD";
-
-/// A clock the test sets.
-#[derive(Clone, Default)]
-struct Fake(Rc<Cell<i64>>);
-
-impl Clock for Fake {
-    fn now(&self) -> i64 {
-        self.0.get()
-    }
-}
 
 type Script = dyn Fn(&[Asked], i64) -> Result<Vec<Answer>, SourceError> + Send;
 
@@ -72,24 +59,7 @@ impl Recheck for Source {
     }
 }
 
-/// A fresh directory holding a store, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("paseka-garden-recheck-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     fn key() -> ProducerKey {
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap()
     }
@@ -123,12 +93,6 @@ impl Scratch {
             Some(s) => worker.with_recheck(Box::new(s)),
             None => worker,
         }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
