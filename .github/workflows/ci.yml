@@ -255,6 +255,13 @@ jobs:
           target/x86_64-unknown-linux-musl/release/paseka-hive-mcp
           target/x86_64-unknown-linux-musl/release/paseka-priv
           target/x86_64-unknown-linux-musl/release/paseka-garden-embed
+      # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
+      # all ok, then the gateway stopped and the token refused.
+      - name: paseka doctor
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 ci/doctor_run.py target/x86_64-unknown-linux-musl/release/paseka
+          "$(mktemp -d -p "$RUNNER_TEMP" paseka-doctor.XXXXXX)"
 
   # Retrieval recall@3 and warm p50 of the release `garden-eval` (ADR-0045 section 5) on the
   # synthetic gold set and corpus, lexical-only and with the fake embedder; no model, no network.
