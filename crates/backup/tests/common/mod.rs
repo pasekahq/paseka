@@ -3,6 +3,7 @@
 //! directory.
 #![allow(dead_code)]
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,15 @@ impl Root {
         self.recorded(name, n).lines().map(str::to_owned).collect()
     }
 
+    /// The paths the last `restic backup` call got in its list.
+    pub(crate) fn last_files_from(&self) -> Vec<String> {
+        let n = (1..=self.restic_calls().len())
+            .rev()
+            .find(|n| self.calls.join(format!("files-from-{n}")).exists())
+            .expect("a backup call");
+        self.recorded_lines("files-from", n)
+    }
+
     /// The default spool.
     pub(crate) fn spool(&self) -> PathBuf {
         self.dirs.cache.join("paseka-backup/spool")
@@ -150,15 +160,33 @@ impl Root {
     /// `paseka-backup ARGS` in this account's environment and nothing else, not yet run.
     pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BIN);
+        command.args(args).env_clear().envs(self.env());
         command
-            .args(args)
-            .env_clear()
-            .env("HOME", &self.dirs.home)
-            .env("XDG_CONFIG_HOME", &self.dirs.config)
-            .env("XDG_STATE_HOME", &self.dirs.state)
-            .env("XDG_CACHE_HOME", &self.dirs.cache)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
-        command
+    }
+
+    /// This account's environment: `HOME`, the XDG directories and `PATH` with `bin` first.
+    pub(crate) fn env(&self) -> Vec<(OsString, OsString)> {
+        let mut path = self.bin.clone().into_os_string();
+        path.push(":/usr/bin:/bin");
+        [
+            ("HOME", self.dirs.home.clone().into_os_string()),
+            ("XDG_CONFIG_HOME", self.dirs.config.clone().into_os_string()),
+            ("XDG_STATE_HOME", self.dirs.state.clone().into_os_string()),
+            ("XDG_CACHE_HOME", self.dirs.cache.clone().into_os_string()),
+            ("PATH", path),
+        ]
+        .map(|(name, value)| (OsString::from(name), value))
+        .to_vec()
+    }
+
+    /// [`Root::restic_calls`] as on a day that is not the prune day: without `--prune` and the
+    /// sampled data check, which only the prune day adds.
+    pub(crate) fn restic_calls_any_day(&self) -> Vec<Vec<String>> {
+        self.restic_calls()
+            .into_iter()
+            .filter(|call| !call.iter().any(|a| a.starts_with("--read-data-subset=")))
+            .map(|call| call.into_iter().filter(|a| a != "--prune").collect())
+            .collect()
     }
 }
 
@@ -191,6 +219,45 @@ pub(crate) fn backup_args(root: &Root, host: &str) -> Vec<String> {
     ]
     .map(str::to_owned)
     .to_vec()
+}
+
+/// A restic call on the default repository with `args`.
+pub(crate) fn on_repo(root: &Root, args: &[String]) -> Vec<String> {
+    let mut call = vec!["--repo".to_owned(), s(&root.repo())];
+    call.extend_from_slice(args);
+    call
+}
+
+/// The arguments of `forget` with the default retention of `host` and `keep_tags`, without the
+/// prune day's `--prune`.
+pub(crate) fn forget_args(host: &str, keep_tags: &[&str]) -> Vec<String> {
+    let mut args = [
+        "forget",
+        "--tag",
+        "nightly",
+        "--host",
+        host,
+        "--group-by",
+        "host,tags",
+        "--keep-daily",
+        "7",
+        "--keep-weekly",
+        "4",
+        "--keep-monthly",
+        "6",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for tag in keep_tags {
+        args.extend(["--keep-tag".to_owned(), (*tag).to_owned()]);
+    }
+    args.extend(["--retry-lock".to_owned(), "10m".to_owned()]);
+    args
+}
+
+/// The arguments of the plain `check`.
+pub(crate) fn check_args() -> Vec<String> {
+    ["check", "--retry-lock", "10m"].map(str::to_owned).to_vec()
 }
 
 /// `path` as the binary prints it.
@@ -255,11 +322,15 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
     conn.execute_batch("COMMIT").expect("commit");
 }
 
-/// A restic that records its argv and environment and answers `version`, `init`, `backup` and
-/// `copy` as restic 0.16 does in JSON mode. `backup` keeps copies of its two lists and needs a
-/// readable password file and a local repository's `config`; `FAKE_RESTIC_EXIT` is its exit code,
-/// and it fails without a summary for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`.
-/// `copy` fails when `FAKE_RESTIC_FAIL_COPY` is set.
+/// A restic that records its argv and environment and answers `version`, `cat config`, `init`,
+/// `backup`, `copy`, `forget` and `check` as restic 0.16 does. Every call but `version` needs a
+/// readable password file. `cat config` exits 0 for a remote url and a local one holding a
+/// `config`; `init` makes a local one's `config` and fails with `--copy-chunker-params` when
+/// `FAKE_RESTIC_FAIL_CHUNKER` is set. `backup` keeps copies of its two lists and needs a local
+/// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
+/// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
+/// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_FORGET_EXIT` and `FAKE_RESTIC_CHECK_EXIT` are the
+/// exit codes of `forget` and `check`.
 const FAKE_RESTIC: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -276,19 +347,31 @@ while :; do
 done
 cmd=$1
 shift
+if [ "$cmd" != version ]; then
+  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
+fi
+case $cmd in cat|init|backup)
+  case " ${FAKE_RESTIC_FAIL_REPOS:-} " in
+  *" $repo "*) echo "Fatal: unable to open repository at $repo" >&2; exit 1 ;;
+  esac ;;
+esac
 case $cmd in
 version)
   echo "restic @VERSION@ compiled with go1.22.2 on linux/amd64" ;;
+cat)
+  case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file: no such file or directory" >&2; exit 1; } ;; esac
+  echo '{"version":2,"id":"0123abcd","chunker_polynomial":"3dea92648f6e83"}' ;;
 init)
-  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
-  mkdir -p "$repo" && : > "$repo/config" || exit 1
+  case " $* " in *" --copy-chunker-params "*)
+    if [ -n "${FAKE_RESTIC_FAIL_CHUNKER:-}" ]; then
+      echo "Fatal: unable to open source repository" >&2
+      exit 1
+    fi ;;
+  esac
+  case $repo in /*) mkdir -p "$repo" && : > "$repo/config" || exit 1 ;; esac
   echo "created restic repository 0123abcd at $repo" ;;
 backup)
-  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
   case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; } ;; esac
-  case " ${FAKE_RESTIC_FAIL_REPOS:-} " in
-  *" $repo "*) echo "Fatal: unable to open repository at $repo" >&2; exit 1 ;;
-  esac
   while [ $# -gt 0 ]; do
     case $1 in
     --files-from-verbatim) cp "$2" "$calls/files-from-$n"; shift ;;
@@ -304,7 +387,6 @@ backup)
   echo '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":2,"dirs_new":4,"dirs_changed":0,"data_added":1234,"data_added_packed":567,"total_files_processed":6,"total_bytes_processed":4321,"total_duration":0.5,"snapshot_id":"0123456789abcdef0123456789abcdef"}'
   exit "${FAKE_RESTIC_EXIT:-0}" ;;
 copy)
-  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
   if [ -n "${FAKE_RESTIC_FAIL_COPY:-}" ]; then
     echo "Fatal: unable to open source repository" >&2
     exit 1
@@ -312,6 +394,13 @@ copy)
   echo "snapshot 01234567 of [/srv/example] at 2026-01-01 00:00:00 +0000 UTC)"
   echo "  copy started, this may take a while..."
   echo "snapshot fedcba98 saved" ;;
+forget)
+  echo "Applying Policy: keep daily, weekly and monthly snapshots"
+  echo "keep 1 snapshots:"
+  exit "${FAKE_RESTIC_FORGET_EXIT:-0}" ;;
+check)
+  echo "no errors were found"
+  exit "${FAKE_RESTIC_CHECK_EXIT:-0}" ;;
 *)
   echo "fake restic: unknown command $cmd" >&2
   exit 2 ;;
