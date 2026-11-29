@@ -8,6 +8,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
+| `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-toml-subset` | — |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
@@ -23,12 +24,13 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`. | C6, C10 | `paseka-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
 | `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts`, `paseka-toml-subset` | rustix, serde_json |
 | `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
-| `paseka-toml-subset` | `crates/toml-subset` | lib (users: `paseka-priv`) | Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119). | — | — | — |
+| `paseka-toml-subset` | `crates/toml-subset` | lib (users: `paseka-priv`, `paseka-backup`) | Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119). | — | — | — |
 
 ## Dependency graph
 
 ```mermaid
 graph LR
+  paseka_backup["paseka-backup"]
   paseka_channels["paseka-channels"]
   paseka_connector_mcp_example["paseka-connector-mcp-example"]
   paseka_connector_test["paseka-connector-test"]
@@ -45,6 +47,8 @@ graph LR
   paseka_priv["paseka-priv"]
   paseka_runtime_adapters["paseka-runtime-adapters"]
   paseka_toml_subset["paseka-toml-subset"]
+  paseka_backup --> paseka_contracts
+  paseka_backup --> paseka_toml_subset
   paseka_channels --> paseka_contracts
   paseka_connector_mcp_example --> paseka_contracts
   paseka_connector_test --> paseka_contracts
