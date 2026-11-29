@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c3-card-head.schema.json",
+  "$id": "https://paseka.invalid/contracts/c3-card-head.schema.json",
   "title": "CardHead",
   "description": "C3: card -> head -> REPORT.md + mechanical acceptance. Derived from the current Hive (secretary-agent hive/store.py, hive/heads.py). A head gets a workspace with generated CLAUDE.md/AGENTS.md and a prompt; it writes REPORT.md whose first line is `RESULT: done|partial|needs-owner ...`; acceptance is a bash command (exit 0 = pass) or judge criteria.",
   "$defs": {

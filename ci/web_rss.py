@@ -1,7 +1,7 @@
-"""RSS driver of the `ulei-web` budget in ``ci/budgets.sh`` (ADR-0015 section 2).
+"""RSS driver of the `paseka-web` budget in ``ci/budgets.sh`` (ADR-0015 section 2).
 
-``python3 ci/web_rss.py ULEI_WEB WORKDIR`` runs one ``web_extract`` of five URLs through
-``ULEI_WEB``, a build with the ``web-loopback-http`` test switch, against a fake Exa on loopback
+``python3 ci/web_rss.py PASEKA_WEB WORKDIR`` runs one ``web_extract`` of five URLs through
+``PASEKA_WEB``, a build with the ``web-loopback-http`` test switch, against a fake Exa on loopback
 plain http whose ``/contents`` reply sits just under the helper's 16 MiB cap, and prints one
 ``<name> <value>`` line per measurement.
 """
@@ -98,7 +98,7 @@ def main(helper: str, work: Path) -> None:
     finally:
         server.shutdown()
     if run.returncode != 0:
-        raise Failure(f"ulei-web exited with {run.returncode}: {run.stdout[:300]!r}")
+        raise Failure(f"paseka-web exited with {run.returncode}: {run.stdout[:300]!r}")
     peak_kb = (work / "web-rss-kb").read_text(encoding="utf-8").split()[-1]
     pages = json.loads(run.stdout)["results"]
     cut = [p for p in pages if not p["error"] and "[TRUNCATED]" in p["content"]]

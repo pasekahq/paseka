@@ -1,8 +1,8 @@
 //! The content digest of the encoder engine's weight file (ADR-0087 E6c): the SHA-256 of the
-//! whole file with the digest's own 32 bytes read as zeros (`ulei_infer::weights::file`'s
-//! module docs). `ulei-garden-embed convert` hashes the bytes as it writes them and seals the
+//! whole file with the digest's own 32 bytes read as zeros (`paseka_infer::weights::file`'s
+//! module docs). `paseka-garden-embed convert` hashes the bytes as it writes them and seals the
 //! digest into the preamble ([`Hashing`], [`seal`]); the helper takes the sealed digest as the
-//! model's identity at start without reading the blobs; `ulei-garden-embed verify` hashes the
+//! model's identity at start without reading the blobs; `paseka-garden-embed verify` hashes the
 //! whole file again and compares ([`verify`]).
 
 use std::fmt;
@@ -10,13 +10,13 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
+use paseka_infer::weights::file::{self, WeightFile};
 use sha2::{Digest, Sha256};
-use ulei_infer::weights::file::{self, WeightFile};
 
 use crate::miss::lower_hex;
 
 /// A writer that hashes every byte it passes on: over the output of
-/// `ulei_infer::weights::file::write`, whose digest bytes are zero, its hash is the content
+/// `paseka_infer::weights::file::write`, whose digest bytes are zero, its hash is the content
 /// digest.
 pub struct Hashing<W> {
     inner: W,
@@ -124,8 +124,8 @@ impl fmt::Display for VerifyError {
 pub fn open_sealed(path: &Path) -> Result<(File, WeightFile, [u8; 32]), VerifyError> {
     let file = File::open(path).map_err(|e| VerifyError::Io(e.to_string()))?;
     let weights = WeightFile::from_file(&file).map_err(|e| match e {
-        ulei_infer::Error::Corrupt(m) => VerifyError::Corrupt(m),
-        ulei_infer::Error::Io(e) => VerifyError::Io(e.to_string()),
+        paseka_infer::Error::Corrupt(m) => VerifyError::Corrupt(m),
+        paseka_infer::Error::Io(e) => VerifyError::Io(e.to_string()),
         other => VerifyError::Format(other.to_string()),
     })?;
     let digest = *weights.digest().ok_or_else(|| {

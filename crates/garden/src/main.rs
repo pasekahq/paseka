@@ -1,15 +1,15 @@
-//! `ulei-garden --version` prints the build identity.
+//! `paseka-garden --version` prints the build identity.
 //!
-//! `ulei-garden serve [--config PATH]`: the garden daemon, the one process that opens the live
+//! `paseka-garden serve [--config PATH]`: the garden daemon, the one process that opens the live
 //! store (ADR-0047 section 2). Every failure to start is one stderr line: exit 2 when the config
 //! is refused (no restart fixes it, ADR-0075), else exit 1, a producer key file that does not
 //! exist yet included.
 //!
-//! `ulei-garden places import FILE [--dry-run] [--config PATH]`: a client of the daemon's socket
+//! `paseka-garden places import FILE [--dry-run] [--config PATH]`: a client of the daemon's socket
 //! that writes a places file into the bed (ADR-0080 section 4). It prints one JSON object on
 //! stdout: the report, exit 0; or an error, every refused line included, exit 1.
 //!
-//! `ulei-garden places search|add-candidate|verdict ...`: clients of the daemon's socket over the
+//! `paseka-garden places search|add-candidate|verdict ...`: clients of the daemon's socket over the
 //! bed (ADR-0080 section 7). Each prints one JSON object on stdout: the answer, exit 0; or an
 //! error, exit 1, or exit 2 for arguments that form no command.
 
@@ -21,34 +21,34 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use paseka_garden::embed::pipe::StartError;
+use paseka_garden::embed::supervisor::Supervisor;
+use paseka_garden::miss::Inbox;
+use paseka_garden::places_cli;
+use paseka_garden::places_import::{self, ImportError};
+use paseka_garden::places_wire::Socket;
+use paseka_garden::profile::Profile;
+use paseka_garden::serve::{Server, Settings, TIMEOUT, bind, open};
+use paseka_garden::store::{Store, StoreError};
+use paseka_garden::worker::{self, Clock, SystemClock, Wake, Worker};
 use serde_json::Value;
-use ulei_garden::embed::pipe::StartError;
-use ulei_garden::embed::supervisor::Supervisor;
-use ulei_garden::miss::Inbox;
-use ulei_garden::places_cli;
-use ulei_garden::places_import::{self, ImportError};
-use ulei_garden::places_wire::Socket;
-use ulei_garden::profile::Profile;
-use ulei_garden::serve::{Server, Settings, TIMEOUT, bind, open};
-use ulei_garden::store::{Store, StoreError};
-use ulei_garden::worker::{self, Clock, SystemClock, Wake, Worker};
 
 const USAGE: &str = "\
-usage: ulei-garden serve [--config PATH]
-       ulei-garden --version
-       ulei-garden places import FILE [--dry-run] [--config PATH]
-       ulei-garden places search [--cuisine TERM]... [--near 'LAT, LON'] [--max-distance-m M]
+usage: paseka-garden serve [--config PATH]
+       paseka-garden --version
+       paseka-garden places import FILE [--dry-run] [--config PATH]
+       paseka-garden places search [--cuisine TERM]... [--near 'LAT, LON'] [--max-distance-m M]
            [--min-rating X] [--max-price-for-two X] [--status STATUS]... [--vibe WORDS]
            [--open-now --local-time YYYY-MM-DDTHH:MM] [--limit N] [--config PATH]
-       ulei-garden places search --request JSON [--config PATH]
-       ulei-garden places add-candidate NAME --source SOURCE [--attr KEY=VALUE]...
+       paseka-garden places search --request JSON [--config PATH]
+       paseka-garden places add-candidate NAME --source SOURCE [--attr KEY=VALUE]...
            [--checked-at UNIX] [--config PATH]
-       ulei-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF
+       paseka-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF
            [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
-example: ulei-garden places search --cuisine noodles --near '0.5041, -25.0032' --limit 3
-example: ulei-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \\
+example: paseka-garden places search --cuisine noodles --near '0.5041, -25.0032' --limit 3
+example: paseka-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \\
            --attr 'address=Harbour Row 9' --attr cuisine=seafood
-example: ulei-garden places verdict --name 'Tidepool Kitchen' --verdict +1 \\
+example: paseka-garden places verdict --name 'Tidepool Kitchen' --verdict +1 \\
            --source-ref chat:msg-9003 --note 'good chowder'
 ";
 
@@ -82,8 +82,8 @@ fn main() -> ExitCode {
         [flag] if flag == "--version" => {
             return match writeln!(
                 std::io::stdout(),
-                "ulei-garden {}",
-                ulei_contracts::BUILD_VERSION
+                "paseka-garden {}",
+                paseka_contracts::BUILD_VERSION
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::from(1),
@@ -161,7 +161,7 @@ fn import(file: &Path, dry_run: bool, flag: Option<&Path>) -> Result<(bool, Valu
     if dry_run {
         return Ok((true, plan.counts()));
     }
-    let socket = ulei_garden::serve::socket(flag).map_err(failed)?;
+    let socket = paseka_garden::serve::socket(flag).map_err(failed)?;
     let written = places_import::write(&plan, &mut Socket(socket))?;
     Ok((written.refused.is_empty(), written.to_json()))
 }
@@ -283,8 +283,8 @@ fn serve(settings: &Settings) -> String {
         return format!("worker: {e}");
     }
     let mut out = std::io::stdout().lock();
-    if let Err(e) =
-        writeln!(out, "ulei-garden ready {}", settings.socket.display()).and_then(|()| out.flush())
+    if let Err(e) = writeln!(out, "paseka-garden ready {}", settings.socket.display())
+        .and_then(|()| out.flush())
     {
         return format!("stdout: {e}");
     }

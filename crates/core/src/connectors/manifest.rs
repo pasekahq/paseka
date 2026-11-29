@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ulei_contracts::CONTRACTS;
-use ulei_contracts::generated::c11::Manifest;
+use paseka_contracts::CONTRACTS;
+use paseka_contracts::generated::c11::Manifest;
 
 use crate::c6::is_route_alias;
 

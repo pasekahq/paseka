@@ -1,13 +1,13 @@
 #!/bin/sh
-# Returns the owner inbox and the owner bot from ulei to the old consumer, without root
+# Returns the owner inbox and the owner bot from paseka to the old consumer, without root
 # (docs/runbooks/mvp-pilot-cutover.md, part 3).
 #   deploy/rollback.sh OLD_UNIT
 # OLD_UNIT is the user unit of the old runtime that the cutover stopped and disabled. Before it
-# changes anything the script checks ${XDG_CONFIG_HOME:-$HOME/.config}/ulei/ulei.toml, its
+# changes anything the script checks ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/paseka.toml, its
 # [inbox] root with events.sqlite3, that it can write both, that OLD_UNIT loads, and whether
-# ulei-hive-mcp.service is installed, so a refused run leaves the host as it was. Then, in order:
-# it stops and disables the three ulei units, which releases consumer.lock, and
-# ulei-hive-mcp.service, so nothing of ulei serves the hive tools (a host without that unit, its
+# paseka-hive-mcp.service is installed, so a refused run leaves the host as it was. Then, in order:
+# it stops and disables the three paseka units, which releases consumer.lock, and
+# paseka-hive-mcp.service, so nothing of paseka serves the hive tools (a host without that unit, its
 # LoadState not-found, gets a note and only the three); sets inbox.deliver = false; makes sure
 # <root>/ENABLED exists; enables and starts OLD_UNIT, whose consumer takes the lock at its start.
 # It deletes nothing, and a second run changes nothing more. A failure exits 1 (2 for usage)
@@ -39,12 +39,12 @@ if [ "$#" -ne 1 ]; then
 fi
 old=$1
 case "$old" in
-  ulei-*|-*|*/*|'')
-    echo "usage: deploy/rollback.sh OLD_UNIT (the old runtime's unit, not a ulei unit)" >&2
+  paseka-*|-*|*/*|'')
+    echo "usage: deploy/rollback.sh OLD_UNIT (the old runtime's unit, not a paseka unit)" >&2
     exit 2 ;;
 esac
-set -- ulei-tg.service ulei-inbox.service ulei-engine.service
-hive=ulei-hive-mcp.service
+set -- paseka-tg.service paseka-inbox.service paseka-engine.service
+hive=paseka-hive-mcp.service
 umask 077
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
@@ -53,8 +53,8 @@ case "${HOME:-}" in
   *) fail account "HOME is not an absolute path" ;;
 esac
 case "${XDG_CONFIG_HOME:-}" in
-  /*) config=$XDG_CONFIG_HOME/ulei/ulei.toml ;;
-  *) config=$HOME/.config/ulei/ulei.toml ;;
+  /*) config=$XDG_CONFIG_HOME/paseka/paseka.toml ;;
+  *) config=$HOME/.config/paseka/paseka.toml ;;
 esac
 
 [ -f "$config" ] || fail check "no config $config"

@@ -4,13 +4,13 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
-use ulei_garden::api::{ApiConfig, ApiError, Garden, Hybrid};
-use ulei_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
-use ulei_garden::miss::ProducerKey;
-use ulei_garden::model::FactId;
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
+use paseka_garden::api::{ApiConfig, ApiError, Garden, Hybrid};
+use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
+use paseka_garden::miss::ProducerKey;
+use paseka_garden::model::FactId;
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
@@ -121,12 +121,12 @@ fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
 }
 
 trait IntoId {
-    fn into_id(self) -> ulei_garden::model::EntityId;
+    fn into_id(self) -> paseka_garden::model::EntityId;
 }
 
 impl IntoId for &str {
-    fn into_id(self) -> ulei_garden::model::EntityId {
-        ulei_garden::model::EntityId(self.into())
+    fn into_id(self) -> paseka_garden::model::EntityId {
+        paseka_garden::model::EntityId(self.into())
     }
 }
 
@@ -196,7 +196,9 @@ fn take_lists_the_hinted_facts_with_their_hints_in_queue_order() {
     let seq = item.seq;
     assert_eq!(take(&mut g, Some(seq)), []);
     assert_eq!(
-        ulei_garden::judge::stats(g.store()).unwrap().without_hints,
+        paseka_garden::judge::stats(g.store())
+            .unwrap()
+            .without_hints,
         1,
         "the take hinted the earlier fact lexically: alone in its entity, it left"
     );
@@ -739,7 +741,7 @@ fn the_counters_count_hints_verdicts_undos_the_judge_and_the_wait() {
         T0 + DAY + 2 * 3_600,
     )
     .unwrap();
-    let s = ulei_garden::judge::stats(g.store()).unwrap();
+    let s = paseka_garden::judge::stats(g.store()).unwrap();
     assert_eq!(
         (s.waiting, s.hinted),
         (1, 0),

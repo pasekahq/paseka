@@ -5,7 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ulei_contracts::generated::c1::{
+use paseka_contracts::generated::c1::{
     Error as WireError, ErrorCode, UncertainEvent, UncertainList, UncertainRequest,
 };
 

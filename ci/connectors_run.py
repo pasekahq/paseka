@@ -1,8 +1,8 @@
 """Runs of the source connectors in their transient units (ADR-0056 sections 5 and 5.7).
 
 ``python3 ci/connectors_run.py GROUP BINDIR WORKDIR`` needs a running user manager reachable over
-the user bus, which ``systemd-run --wait`` uses, and ``ulei-connectors``, ``ulei-connector-test``,
-``ulei-connector-mcp-example`` and ``ulei-connector-mcp-synthetic`` in BINDIR. Each GROUP runs in
+the user bus, which ``systemd-run --wait`` uses, and ``paseka-connectors``, ``paseka-connector-test``,
+``paseka-connector-mcp-example`` and ``paseka-connector-mcp-synthetic`` in BINDIR. Each GROUP runs in
 its own CI step: ``sandbox`` (items land in a fake C10, a scripted MCP connector pages into it, the
 MCP example wrapping the synthetic server puts the test connector's records into it, a scripted
 MCP server lingering after its last page is stopped after 3 s with the run ``ok``, the socket
@@ -13,7 +13,7 @@ probes, the Landlock file probes and grants, the injected ``ENOSYS`` and ``EOPNO
 under an owner ``allow`` reached with its first line, an unlisted entry and a loopback name without
 ``allow`` refused ``not_allowed``, the 33rd connection ``limit``, and ``network = "direct"``: its
 own ``AF_INET`` socket, ``AF_UNIX`` still refused, connect ports limited from Landlock ABI 4) and
-``schedule`` (``ulei-connectors serve`` for about two periods of 60 s: each connector once per
+``schedule`` (``paseka-connectors serve`` for about two periods of 60 s: each connector once per
 period and an overdue one once at start, ``rate_limited`` putting a run off across a restart,
 ``sync`` called, no voluntary context switch between due times, a manual ``run`` during a
 scheduled one ``busy``, and SIGTERM stopping the running unit with its record written).
@@ -200,20 +200,20 @@ def kernel() -> tuple[int | None, str]:
 
 
 class Bed:
-    """The synthetic ``ulei.toml``, connectors, state and log under WORKDIR."""
+    """The synthetic ``paseka.toml``, connectors, state and log under WORKDIR."""
 
     def __init__(self, bindir: Path, work: Path) -> None:
-        self.runner = bindir / "ulei-connectors"
-        self.test = bindir / "ulei-connector-test"
-        self.example = bindir / "ulei-connector-mcp-example"
-        self.synthetic = bindir / "ulei-connector-mcp-synthetic"
+        self.runner = bindir / "paseka-connectors"
+        self.test = bindir / "paseka-connector-test"
+        self.example = bindir / "paseka-connector-mcp-example"
+        self.synthetic = bindir / "paseka-connector-mcp-synthetic"
         self.work = work
         self.dir = work / "connectors"
         self.state = work / "state"
         self.log = work / "connectors.log"
         self.run_dir = work / "run"
         self.c10 = work / "c10.sock"
-        self.config = work / "ulei.toml"
+        self.config = work / "paseka.toml"
 
     def connector(
         self, name: str, command: list[str], timeout: int | None = None, key: str | None = None,
@@ -236,7 +236,7 @@ class Bed:
     def write(
         self, enabled: list[str], owner: dict[str, dict[str, str]], sync_every: int | None = None,
     ) -> None:
-        """``ulei.toml`` with ``enabled``, ``sync_every`` when given and the
+        """``paseka.toml`` with ``enabled``, ``sync_every`` when given and the
         ``[connectors.<name>]`` records of ``owner``."""
         text = (
             f'[memory]\nsocket = "{self.c10}"\n\n[connectors]\ndir = "{self.dir}"\n'
@@ -254,7 +254,7 @@ class Bed:
     def run(
         self, name: str, env: dict[str, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess, dict]:
-        """``ulei-connectors run NAME`` under ``env`` and its run record."""
+        """``paseka-connectors run NAME`` under ``env`` and its run record."""
         done = subprocess.run(
             [str(self.runner), "run", name, "--config", str(self.config)],
             capture_output=True, text=True, check=False, timeout=RUN_TIMEOUT,
@@ -295,7 +295,7 @@ def lands(bed: Bed, archive: FakeArchive) -> str:
     if ids != [f"item-{n}" for n in range(1, 101)]:
         raise Failure(f"the fake C10 got {len(ids)} puts: {ids[:3]}...")
     unit = record.get("unit", "")
-    if not unit.startswith("ulei-connector-test-"):
+    if not unit.startswith("paseka-connector-test-"):
         raise Failure(f"run record unit {unit!r}")
     abi = record.get("landlock_abi")
     if not isinstance(abi, int) or abi < MIN_ABI:
@@ -355,7 +355,7 @@ def mcp_run(bed: Bed, archive: FakeArchive) -> str:
     if wrong:
         raise Failure("; ".join(wrong))
     return (
-        f"transport mcp, two ulei_pull pages: outcome ok, puts {ids}, cursor c2, unit "
+        f"transport mcp, two paseka_pull pages: outcome ok, puts {ids}, cursor c2, unit "
         f"{record.get('unit')}, landlock_abi {abi}, exited at stdin's end; {done.stderr.strip()}"
     )
 
@@ -472,7 +472,7 @@ class Files:
         ]
 
     def command(self, config: Path) -> list[str]:
-        args = ["bin/ulei-connector-test"]
+        args = ["bin/paseka-connector-test"]
         for call, path in self.allowed() + self.refused(config):
             args += [f"--probe-{call}", str(path)]
         return args
@@ -535,7 +535,7 @@ def shimmed(bed: Bed, errno_name: str) -> dict[str, str]:
 def injected(bed: Bed, errno_name: str) -> str:
     done, record = bed.run("test", shimmed(bed, errno_name))
     want = (
-        f"ulei-connectors: exec refused landlock: landlock unavailable ({errno_name}); "
+        f"paseka-connectors: exec refused landlock: landlock unavailable ({errno_name}); "
         "Linux 6.2 or later with landlock in the LSM list is required, or set "
         'connectors.test.landlock = "off"'
     )
@@ -624,7 +624,7 @@ def outside(bed: Bed) -> str:
         capture_output=True, text=True, check=False, timeout=30,
     )
     line = done.stderr.strip()
-    if done.returncode != 125 or not line.startswith("ulei-connectors: exec refused "):
+    if done.returncode != 125 or not line.startswith("paseka-connectors: exec refused "):
         raise Failure(f"exit {done.returncode}: {line}")
     if marker.exists() or data.exists():
         raise Failure(f"exit 125 but {marker} or {data} exists: {line}")
@@ -784,29 +784,29 @@ FOLDS = {
 
 
 def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
-    """The connectors of every group and their ``ulei.toml``."""
+    """The connectors of every group and their ``paseka.toml``."""
     bed = Bed(bindir, work)
     paths = Files(bed, "files")
     paths.make()
     listed = f"localhost:{sources.listed.port}"
     direct_entry = f"127.0.0.1:{sources.listed.port}"
     for name, command, key, addresses in (
-        ("test", ["bin/ulei-connector-test"], None, None),
-        ("unconfined", ["bin/ulei-connector-test"], None, None),
-        ("probe", ["bin/ulei-connector-test", "--probe-inet", "--probe-unix", str(bed.c10)],
+        ("test", ["bin/paseka-connector-test"], None, None),
+        ("unconfined", ["bin/paseka-connector-test"], None, None),
+        ("probe", ["bin/paseka-connector-test", "--probe-inet", "--probe-unix", str(bed.c10)],
          "probe", None),
         (paths.name, paths.command(bed.config), "files", None),
-        ("broker", ["bin/ulei-connector-test", "--connect", listed, "--connect",
+        ("broker", ["bin/paseka-connector-test", "--connect", listed, "--connect",
                     f"127.0.0.1:{sources.other.port}"], None, [listed]),
-        ("loopback", ["bin/ulei-connector-test", "--connect", listed], None, [listed]),
-        ("limit", ["bin/ulei-connector-test", "--probe-limit", listed], None, [listed]),
-        ("direct", ["bin/ulei-connector-test", "--probe-inet", "--probe-unix", str(bed.c10),
+        ("loopback", ["bin/paseka-connector-test", "--connect", listed], None, [listed]),
+        ("limit", ["bin/paseka-connector-test", "--probe-limit", listed], None, [listed]),
+        ("direct", ["bin/paseka-connector-test", "--probe-inet", "--probe-unix", str(bed.c10),
                     "--probe-direct", direct_entry,
                     "--probe-direct", f"127.0.0.1:{sources.other.port}",
                     "--connect", direct_entry], None, [direct_entry]),
     ):
         directory = bed.connector(name, command, key=key, addresses=addresses)
-        shutil.copy2(bed.test, directory / "bin" / "ulei-connector-test")
+        shutil.copy2(bed.test, directory / "bin" / "paseka-connector-test")
     mcp = bed.connector("mcp", ["bin/run.sh"], transport="mcp")
     (mcp / "bin" / "run.sh").write_text(
         "#!/bin/sh\n" + mcp_server([
@@ -814,15 +814,15 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
         ]) + "\n", encoding="utf-8",
     )
     (mcp / "bin" / "run.sh").chmod(0o755)
-    synthetic = bed.dir / "example" / "bin" / "ulei-connector-mcp-synthetic"
+    synthetic = bed.dir / "example" / "bin" / "paseka-connector-mcp-synthetic"
     wrapper = bed.connector(
         "example",
-        ["bin/ulei-connector-mcp-example", "--tool", "list_records", "--entries", "records",
+        ["bin/paseka-connector-mcp-example", "--tool", "list_records", "--entries", "records",
          "--id", "id", "--text", "body", "--cursor", "seq", "--after", "after",
          "--limit", "limit", "--", str(synthetic), "--count", str(SYNTHETIC_RECORDS)],
         transport="mcp",
     )
-    shutil.copy2(bed.example, wrapper / "bin" / "ulei-connector-mcp-example")
+    shutil.copy2(bed.example, wrapper / "bin" / "paseka-connector-mcp-example")
     shutil.copy2(bed.synthetic, synthetic)
     linger = bed.connector("linger", ["bin/run.sh"], transport="mcp")
     (linger / "bin" / "run.sh").write_text(
@@ -833,11 +833,11 @@ def setup(bindir: Path, work: Path, sources: Sources) -> tuple[Bed, Files]:
     bed.connector("missing", ["bin/missing"])
     elsewhere = work / "elsewhere"
     elsewhere.mkdir()
-    shutil.copy2(bed.test, elsewhere / "ulei-connector-test")
+    shutil.copy2(bed.test, elsewhere / "paseka-connector-test")
     # The manifest takes only paths inside the connector's directory or under /usr; a link
     # there to a program elsewhere reaches execve, where Landlock resolves it.
     outsider = bed.connector("outsider", ["bin/linked"])
-    (outsider / "bin" / "linked").symlink_to(elsewhere / "ulei-connector-test")
+    (outsider / "bin" / "linked").symlink_to(elsewhere / "paseka-connector-test")
     failing = bed.connector("failing", ["bin/run.sh"])
     (failing / "bin" / "run.sh").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
     (failing / "bin" / "run.sh").chmod(0o755)
@@ -1079,7 +1079,7 @@ def synced(served: Served) -> str:
     late = abs(base - first[0]["at"]) if first else None
     if len(times) < 4 or late is None or late > SLACK or not every_period(times[:3], base, 3):
         raise Failure(f"sync calls at {offsets(times, base)} s; first {late} s from the first run")
-    failed = [line for line in served.stderr.splitlines() if "ulei-connectors: sync:" in line]
+    failed = [line for line in served.stderr.splitlines() if "paseka-connectors: sync:" in line]
     if failed:
         raise Failure(f"sync failure lines: {failed}")
     return (
@@ -1141,8 +1141,8 @@ def stopped(served: Served) -> str:
 def schedule(notices: Notices, bindir: Path, work: Path) -> tuple[Bed, bool]:
     bed = Bed(bindir, work)
     for name in ("periodic", "overdue"):
-        directory = bed.connector(name, ["bin/ulei-connector-test"])
-        shutil.copy2(bed.test, directory / "bin" / "ulei-connector-test")
+        directory = bed.connector(name, ["bin/paseka-connector-test"])
+        shutil.copy2(bed.test, directory / "bin" / "paseka-connector-test")
     limited = json.dumps({
         "type": "error", "code": "rate_limited", "message": "synthetic",
         "retry_after": RETRY_AFTER,

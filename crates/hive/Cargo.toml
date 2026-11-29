@@ -1,5 +1,5 @@
 [package]
-name = "ulei-hive"
+name = "paseka-hive"
 description = "Hive: card queue, heads, acceptance and delivery of results (C3)."
 version.workspace = true
 edition.workspace = true
@@ -9,13 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ulei-contracts.workspace = true
+paseka-contracts.workspace = true
 
 [lints]
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = 2
 role = "Hive: cards, heads, acceptance, delivery (C3)."
 contracts = ["C1", "C3"]

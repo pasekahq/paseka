@@ -1,4 +1,4 @@
-//! `ulei-connector-test`, a C11 stdio connector over a synthetic source. It reads one `Request`
+//! `paseka-connector-test`, a C11 stdio connector over a synthetic source. It reads one `Request`
 //! line on stdin and writes `limit` items numbered after its cursor, each followed by a
 //! checkpoint, then `done`. With a key file, each item's text carries the file's SHA-256.
 //! The probe arguments put one item per probe first, whose text is the answer of the call:
@@ -20,11 +20,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use listenfd::ListenFd;
+use paseka_contracts::generated::c11::{BrokerRequest, ErrorCode, Line, LineType, Request};
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketAddrUnix, SocketType,
 };
-use ulei_contracts::generated::c11::{BrokerRequest, ErrorCode, Line, LineType, Request};
 
 /// Broker requests of `--probe-limit`: one past the run's connections.
 const LIMIT_REQUESTS: usize = 33;
@@ -112,7 +112,7 @@ fn main() -> ExitCode {
     match written.and_then(|code| out.flush().map(|()| code)) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("ulei-connector-test: stdout: {e}");
+            eprintln!("paseka-connector-test: stdout: {e}");
             ExitCode::FAILURE
         }
     }

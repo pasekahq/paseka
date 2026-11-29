@@ -85,7 +85,7 @@ fn refused<T: DeserializeOwned>(rel: &str) {
 
 #[test]
 fn c1_fixtures_match_the_types() {
-    use ulei_contracts::generated::c1 as c;
+    use paseka_contracts::generated::c1 as c;
     roundtrip::<c::AckRequest>("c1/valid/AckRequest.silent.json");
     roundtrip::<c::Applied>("c1/valid/Applied.false.json");
     roundtrip::<c::ClaimRequest>("c1/valid/ClaimRequest.default.json");
@@ -138,7 +138,7 @@ fn c1_fixtures_match_the_types() {
 
 #[test]
 fn c2_fixtures_match_the_types() {
-    use ulei_contracts::generated::c2 as c;
+    use paseka_contracts::generated::c2 as c;
     roundtrip::<c::CardStatus>("c2/valid/CardStatus.reported.json");
     roundtrip::<c::GardenSearchOutput>("c2/valid/GardenSearchOutput.one.json");
     roundtrip::<c::HiveCancelInput>("c2/valid/HiveCancelInput.reason.json");
@@ -173,7 +173,7 @@ fn c2_fixtures_match_the_types() {
 
 #[test]
 fn c3_fixtures_match_the_types() {
-    use ulei_contracts::generated::c3 as c;
+    use paseka_contracts::generated::c3 as c;
     roundtrip::<c::Card>("c3/valid/Card.basic.json");
     roundtrip::<c::HeadJob>("c3/valid/HeadJob.worker.json");
     roundtrip::<c::HeadResult>("c3/valid/HeadResult.done.json");
@@ -181,7 +181,7 @@ fn c3_fixtures_match_the_types() {
 
 #[test]
 fn c4_fixtures_match_the_types() {
-    use ulei_contracts::generated::c4 as c;
+    use paseka_contracts::generated::c4 as c;
     roundtrip::<c::AdminLoginsReset>("c4/valid/AdminLoginsReset.all.json");
     roundtrip::<c::AdminLoginsReset>("c4/valid/AdminLoginsReset.logins.json");
     roundtrip::<c::AdminLoginsResetAnswer>("c4/valid/AdminLoginsResetAnswer.basic.json");
@@ -205,7 +205,7 @@ fn c4_fixtures_match_the_types() {
 
 #[test]
 fn c5_fixtures_match_the_types() {
-    use ulei_contracts::generated::c5 as c;
+    use paseka_contracts::generated::c5 as c;
     roundtrip::<c::ConsentDecision>("c5/valid/ConsentDecision.yes.json");
     roundtrip::<c::OwnerEvent>("c5/valid/OwnerEvent.preview.json");
     roundtrip::<c::RequestResult>("c5/valid/RequestResult.answered.json");
@@ -213,7 +213,7 @@ fn c5_fixtures_match_the_types() {
 
 #[test]
 fn c6_fixtures_match_the_types() {
-    use ulei_contracts::generated::c6 as c;
+    use paseka_contracts::generated::c6 as c;
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
@@ -299,7 +299,7 @@ fn c6_fixtures_match_the_types() {
 
 #[test]
 fn c7_fixtures_match_the_types() {
-    use ulei_contracts::generated::c7 as c;
+    use paseka_contracts::generated::c7 as c;
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.ambiguous_entity.json");
     roundtrip::<c::DigestItem>("c7/valid/DigestItem.judged.json");
     roundtrip::<c::DigestRequest>("c7/valid/DigestRequest.empty.json");
@@ -385,7 +385,7 @@ fn c7_fixtures_match_the_types() {
 
 #[test]
 fn c8_fixtures_match_the_types() {
-    use ulei_contracts::generated::c8 as c;
+    use paseka_contracts::generated::c8 as c;
     roundtrip::<c::DefaultRoute>("c8/valid/DefaultRoute.deep.json");
     roundtrip::<c::InboxDelivery>("c8/valid/InboxDelivery.accepted.json");
     roundtrip::<c::InboxDelivery>("c8/valid/InboxDelivery.silent.json");
@@ -413,7 +413,7 @@ fn c8_fixtures_match_the_types() {
 
 #[test]
 fn c10_fixtures_match_the_types() {
-    use ulei_contracts::generated::c10 as c;
+    use paseka_contracts::generated::c10 as c;
     roundtrip::<c::DeleteRequest>("c10/valid/DeleteRequest.basic.json");
     roundtrip::<c::Deletion>("c10/valid/Deletion.basic.json");
     roundtrip::<c::Entry>("c10/valid/Entry.minimal.json");
@@ -474,7 +474,7 @@ fn c10_fixtures_match_the_types() {
 
 #[test]
 fn c11_fixtures_match_the_types() {
-    use ulei_contracts::generated::c11 as c;
+    use paseka_contracts::generated::c11 as c;
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok_ipv6.json");
@@ -512,7 +512,7 @@ fn c11_fixtures_match_the_types() {
 
 #[test]
 fn c4g_fixtures_match_the_types() {
-    use ulei_contracts::generated::c4g as c;
+    use paseka_contracts::generated::c4g as c;
     roundtrip::<c::CancelAnswer>("c4g/valid/CancelAnswer.cancelled.json");
     roundtrip_extra::<c::CancelAnswer>("c4g/valid/CancelAnswer.extra_field.json");
     roundtrip::<c::CancelRequest>("c4g/valid/CancelRequest.basic.json");

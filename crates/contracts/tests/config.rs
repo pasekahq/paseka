@@ -1,4 +1,4 @@
-//! `ulei_contracts::config` on synthetic files and variables.
+//! `paseka_contracts::config` on synthetic files and variables.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ulei_contracts::config::{CONFIG_ENV, Config, Entry, Error, Fault, Value};
-use ulei_contracts::generated::c9::{KEYS, Kind};
+use paseka_contracts::config::{CONFIG_ENV, Config, Entry, Error, Fault, Value};
+use paseka_contracts::generated::c9::{KEYS, Kind};
 
 /// A directory removed on drop.
 struct Scratch(PathBuf);
@@ -19,7 +19,7 @@ impl Scratch {
     fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "ulei-config-test-{}-{}",
+            "paseka-config-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -28,7 +28,7 @@ impl Scratch {
     }
 
     fn file(&self, text: &str) -> PathBuf {
-        let path = self.0.join("ulei.toml");
+        let path = self.0.join("paseka.toml");
         fs::write(&path, text).unwrap();
         path
     }
@@ -88,7 +88,7 @@ fn the_flag_wins_over_every_variable() {
 }
 
 #[test]
-fn ulei_config_comes_next() {
+fn paseka_config_comes_next() {
     let all = [
         (CONFIG_ENV, "/synthetic/env.toml"),
         ("XDG_CONFIG_HOME", "/synthetic/xdg"),
@@ -106,7 +106,7 @@ fn an_absolute_xdg_config_home_comes_next() {
     ];
     assert_eq!(
         found(None, &vars),
-        Ok(PathBuf::from("/synthetic/xdg/ulei/ulei.toml"))
+        Ok(PathBuf::from("/synthetic/xdg/paseka/paseka.toml"))
     );
 }
 
@@ -116,7 +116,7 @@ fn home_comes_last_and_a_relative_or_empty_xdg_config_home_is_skipped() {
         let vars = [("XDG_CONFIG_HOME", xdg), ("HOME", "/synthetic/user")];
         assert_eq!(
             found(None, &vars),
-            Ok(PathBuf::from("/synthetic/user/.config/ulei/ulei.toml")),
+            Ok(PathBuf::from("/synthetic/user/.config/paseka/paseka.toml")),
             "{xdg:?}"
         );
     }
@@ -127,7 +127,7 @@ fn no_step_is_an_error() {
     let err = found(None, &[("HOME", ""), ("XDG_CONFIG_HOME", "relative")]).unwrap_err();
     assert_eq!(
         err,
-        "config: no --config and none of ULEI_CONFIG, XDG_CONFIG_HOME or HOME is set"
+        "config: no --config and none of PASEKA_CONFIG, XDG_CONFIG_HOME or HOME is set"
     );
 }
 

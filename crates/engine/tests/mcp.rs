@@ -18,14 +18,14 @@ use std::time::{Duration, Instant};
 
 use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns, unframed};
 use fake_mcp::{FakeMcp, Reply, SESSION_ID, Spec, session_id};
+use paseka_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template, text_message};
+use paseka_engine::config::Config;
+use paseka_engine::gateway::Client;
+use paseka_engine::mcp::{self, Clock, Server, SystemClock};
+use paseka_engine::policy::{Chain, Origin, Policy, Verdict};
+use paseka_engine::tools::{Context, Interrupt, Output, Registry};
+use paseka_engine::wire::c4g::{BlockType, Role, ToolCall};
 use serde_json::{Map, Value, json};
-use ulei_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template, text_message};
-use ulei_engine::config::Config;
-use ulei_engine::gateway::Client;
-use ulei_engine::mcp::{self, Clock, Server, SystemClock};
-use ulei_engine::policy::{Chain, Origin, Policy, Verdict};
-use ulei_engine::tools::{Context, Interrupt, Output, Registry};
-use ulei_engine::wire::c4g::{BlockType, Role, ToolCall};
 
 fn no_env(_: &str) -> Option<OsString> {
     None
@@ -33,7 +33,7 @@ fn no_env(_: &str) -> Option<OsString> {
 
 /// The servers a config file of `text` names.
 fn servers(dir: &Scratch, text: &str) -> Vec<Server> {
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).unwrap();
     Server::from_settings(&Config::read(Some(&path), &no_env).unwrap(), &no_env).unwrap()
 }
@@ -243,10 +243,11 @@ fn settings_default_to_the_reference_timeouts_and_take_overrides_from_file_and_e
         "env_file = \"/run/alpha.env\"\ntimeout = 12\nconnect_timeout = \"2.5\"\n\
          [engine.mcp.alpha.tools]\ninclude = \"a, b_*\"\nresources = false",
     );
-    fs::write(dir.path("ulei.toml"), &text).unwrap();
-    let config = Config::read(Some(&dir.path("ulei.toml")), &|_| None).unwrap();
-    let env =
-        |name: &str| (name == "ULEI_ENGINE_MCP_ALPHA_TOOLS_PROMPTS").then(|| OsString::from("off"));
+    fs::write(dir.path("paseka.toml"), &text).unwrap();
+    let config = Config::read(Some(&dir.path("paseka.toml")), &|_| None).unwrap();
+    let env = |name: &str| {
+        (name == "PASEKA_ENGINE_MCP_ALPHA_TOOLS_PROMPTS").then(|| OsString::from("off"))
+    };
     let alpha = &Server::from_settings(&config, &env).unwrap()[0];
     assert_eq!(alpha.env_file.as_deref(), Some(Path::new("/run/alpha.env")));
     assert_eq!(alpha.timeout, Some(Duration::from_secs(12)));
@@ -265,25 +266,29 @@ fn a_url_off_loopback_or_without_http_is_a_settings_error_naming_the_server() {
         "http://127.0.0.2/mcp",
         "http://127.0.0.1:0/mcp",
     ] {
-        fs::write(dir.path("ulei.toml"), one("remote", url, "")).unwrap();
-        let config = Config::read(Some(&dir.path("ulei.toml")), &|_| None).unwrap();
+        fs::write(dir.path("paseka.toml"), one("remote", url, "")).unwrap();
+        let config = Config::read(Some(&dir.path("paseka.toml")), &|_| None).unwrap();
         let error = Server::from_settings(&config, &no_env)
             .unwrap_err()
             .to_string();
         assert_eq!(
             error,
-            "engine.mcp.remote.url (ULEI_ENGINE_MCP_REMOTE_URL) must be an http:// URL whose \
+            "engine.mcp.remote.url (PASEKA_ENGINE_MCP_REMOTE_URL) must be an http:// URL whose \
              host is 127.0.0.1, [::1] or localhost resolving only to loopback",
             "{url}"
         );
     }
-    fs::write(dir.path("ulei.toml"), "[engine]\nmcp_servers = \"gone\"\n").unwrap();
-    let config = Config::read(Some(&dir.path("ulei.toml")), &|_| None).unwrap();
+    fs::write(
+        dir.path("paseka.toml"),
+        "[engine]\nmcp_servers = \"gone\"\n",
+    )
+    .unwrap();
+    let config = Config::read(Some(&dir.path("paseka.toml")), &|_| None).unwrap();
     assert_eq!(
         Server::from_settings(&config, &no_env)
             .unwrap_err()
             .to_string(),
-        "missing engine.mcp.gone.url: set it in the config file or in ULEI_ENGINE_MCP_GONE_URL"
+        "missing engine.mcp.gone.url: set it in the config file or in PASEKA_ENGINE_MCP_GONE_URL"
     );
 }
 
@@ -386,14 +391,14 @@ fn tools_register_as_sanitized_prefixed_names_across_pages_and_the_include_filte
     ];
     let fake = FakeMcp::start(Spec::new(tools.clone()));
     // A dotted name is no bare key, so the file cannot hold its section; its variables can.
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, "").unwrap();
     let url = fake.url();
     let from_env = |include: Option<&'static str>| {
         let env = |name: &str| match name {
-            "ULEI_ENGINE_MCP_SERVERS" => Some(OsString::from("fake-srv.1")),
-            "ULEI_ENGINE_MCP_FAKE_SRV_1_URL" => Some(OsString::from(&url)),
-            "ULEI_ENGINE_MCP_FAKE_SRV_1_TOOLS_INCLUDE" => include.map(OsString::from),
+            "PASEKA_ENGINE_MCP_SERVERS" => Some(OsString::from("fake-srv.1")),
+            "PASEKA_ENGINE_MCP_FAKE_SRV_1_URL" => Some(OsString::from(&url)),
+            "PASEKA_ENGINE_MCP_FAKE_SRV_1_TOOLS_INCLUDE" => include.map(OsString::from),
             _ => None,
         };
         Server::from_settings(&Config::read(Some(&path), &env).unwrap(), &env).unwrap()
@@ -1265,21 +1270,21 @@ fn an_audio_block_is_known_by_its_media_type_in_any_case_and_with_parameters() {
 fn two_server_names_that_read_the_same_environment_variable_are_a_settings_error() {
     let dir = Scratch::new();
     for (first, second, env) in [
-        ("a-b", "a_b", "ULEI_ENGINE_MCP_A_B_URL"),
-        ("a", "a_connect", "ULEI_ENGINE_MCP_A_CONNECT_TIMEOUT"),
+        ("a-b", "a_b", "PASEKA_ENGINE_MCP_A_B_URL"),
+        ("a", "a_connect", "PASEKA_ENGINE_MCP_A_CONNECT_TIMEOUT"),
     ] {
         let text = format!(
             "[engine]\nmcp_servers = \"{first}, {second}\"\n[engine.mcp.{first}]\nurl = \
              \"http://127.0.0.1:9/mcp\"\n[engine.mcp.{second}]\nurl = \"http://127.0.0.1:9/mcp\"\n"
         );
-        fs::write(dir.path("ulei.toml"), text).unwrap();
-        let config = Config::read(Some(&dir.path("ulei.toml")), &|_| None).unwrap();
+        fs::write(dir.path("paseka.toml"), text).unwrap();
+        let config = Config::read(Some(&dir.path("paseka.toml")), &|_| None).unwrap();
         assert_eq!(
             Server::from_settings(&config, &no_env)
                 .unwrap_err()
                 .to_string(),
             format!(
-                "engine.mcp_servers (ULEI_ENGINE_MCP_SERVERS) names '{first}' and '{second}', \
+                "engine.mcp_servers (PASEKA_ENGINE_MCP_SERVERS) names '{first}' and '{second}', \
                  which both read {env}"
             )
         );

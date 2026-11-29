@@ -6,7 +6,7 @@
 
 #![allow(missing_docs)]
 
-use ulei_engine::tools::redact::{Flags, Redactor};
+use paseka_engine::tools::redact::{Flags, Redactor};
 
 /// A 24-character body of low entropy.
 fn fake() -> String {

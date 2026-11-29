@@ -1,7 +1,7 @@
-"""Load client of the `ulei-inbox` budgets in ``ci/budgets.sh`` (ADR-0007 section 4).
+"""Load client of the `paseka-inbox` budgets in ``ci/budgets.sh`` (ADR-0007 section 4).
 
-``python3 ci/inbox_load.py ULEI_INBOX WORKDIR`` spawns ``ULEI_INBOX serve`` on a synthetic
-``ulei.toml`` with a root and socket under WORKDIR, drives it over its Unix socket and stops it;
+``python3 ci/inbox_load.py PASEKA_INBOX WORKDIR`` spawns ``PASEKA_INBOX serve`` on a synthetic
+``paseka.toml`` with a root and socket under WORKDIR, drives it over its Unix socket and stops it;
 then it spawns ``serve`` with ``inbox.deliver`` on an enabled root with nothing queued against a
 fake engine socket and measures its idle (ADR-0036 section 9). It prints one ``<name> <value>`` line per measurement.
 Any non-200 answer or wrong body is a failure.
@@ -276,7 +276,7 @@ def idle_deliver(inbox: str, work: Path, path: str) -> tuple[int, int, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: inbox_load.py ULEI_INBOX WORKDIR", file=sys.stderr)
+        print("usage: inbox_load.py PASEKA_INBOX WORKDIR", file=sys.stderr)
         return 2
     try:
         check_signing()

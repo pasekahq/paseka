@@ -2,7 +2,7 @@
 //! `reconcile_take`, the verdicts `reconcile_done` applies silently and records, the changes
 //! `reconcile_review` lists and `reconcile_undo` reverses, the open judged contradictions a
 //! `search` marks, and the anonymous counters of `health`. The garden calls no model: the judge
-//! runs in `ulei-engine night`.
+//! runs in `paseka-engine night`.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

@@ -1,4 +1,4 @@
-//! `ulei-hive-mcp` on the real hive CLI of `hive-py/` with `hive-py/config.example.toml`, its
+//! `paseka-hive-mcp` on the real hive CLI of `hive-py/` with `hive-py/config.example.toml`, its
 //! paths moved into a scratch directory, on a fresh store and with no dispatcher: create, list,
 //! show, steer and cancel, an idempotent create, a card the hive itself refuses, and the reminder
 //! verbs on a reminder and on an alert of the real `hive.py watchdog`. Needs
@@ -626,17 +626,19 @@ fn reminders_and_watchdog_alerts_are_claimed_sent_and_withdrawn_on_the_real_hive
         .filter(|l| !l.starts_with("escalations_command") && !l.starts_with("bridge_unit"))
         .collect();
     fs::write(&hive, kept.join("\n") + "\n").unwrap();
-    // `ulei-tg notify` of the example's [reminders]: the hive tests' fake, recording each call.
+    // `paseka-tg notify` of the example's [reminders]: the hive tests' fake, recording each call.
     let tg = dir.0.join("tg");
     fs::create_dir_all(&tg).unwrap();
     fs::create_dir_all(dir.0.join("srv/bin")).unwrap();
-    let fake = dir.0.join("srv/bin/ulei-tg");
+    let fake = dir.0.join("srv/bin/paseka-tg");
     fs::write(
         &fake,
         format!(
             "#!/bin/sh\nexec {} {} {} \"$@\"\n",
             python().display(),
-            repo().join("hive-py/tests/hive/fake_ulei_tg.py").display(),
+            repo()
+                .join("hive-py/tests/hive/fake_paseka_tg.py")
+                .display(),
             tg.display()
         ),
     )
@@ -742,7 +744,7 @@ fn reminders_and_watchdog_alerts_are_claimed_sent_and_withdrawn_on_the_real_hive
         json!([
             "notify",
             "--config",
-            dir.0.join("srv/ulei.toml").display().to_string()
+            dir.0.join("srv/paseka.toml").display().to_string()
         ])
     );
     let card = show(&id);
@@ -789,7 +791,7 @@ fn reminders_and_watchdog_alerts_are_claimed_sent_and_withdrawn_on_the_real_hive
     fs::write(tg.join("exits.json"), "[1]").unwrap();
     assert_eq!(
         refusal(json!({"card_id": alert, "action": "send"})),
-        "reminder send failed: ulei-tg notify: exit 1: ulei-tg notify: sent 0 of 1 messages, then telegram network: synthetic failure 2"
+        "reminder send failed: paseka-tg notify: exit 1: paseka-tg notify: sent 0 of 1 messages, then telegram network: synthetic failure 2"
     );
     assert_eq!(show(&alert)["reminder_state"]["state"], "claimed");
     assert_eq!(

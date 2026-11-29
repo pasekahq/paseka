@@ -3,12 +3,12 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+use paseka_garden::api::{Garden, Hybrid};
+use paseka_garden::miss::ProducerKey;
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
 use serde_json::{Value, json};
-use ulei_garden::api::{Garden, Hybrid};
-use ulei_garden::miss::ProducerKey;
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
 
 const NOW: i64 = 1_931_731_200;
 const BASE: &str = "0.5000, -25.0000";
@@ -23,7 +23,7 @@ fn garden() -> Garden {
     Garden::new(
         Store::open_in_memory().unwrap(),
         Hybrid::new(None, Box::new(NoReranker)),
-        ulei_garden::api::ApiConfig::default(),
+        paseka_garden::api::ApiConfig::default(),
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
 }

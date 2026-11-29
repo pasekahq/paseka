@@ -1,4 +1,4 @@
-//! `ulei-inbox serve` with `inbox.deliver` against the workspace-built `ulei-engine serve` on a
+//! `paseka-inbox serve` with `inbox.deliver` against the workspace-built `paseka-engine serve` on a
 //! fake C4G gateway. The test plays the channel over raw C6: it holds `inbox_turns` for the
 //! owner session and reports each handed-over turn's delivery. `cargo test --workspace` builds
 //! the engine.
@@ -17,32 +17,32 @@ use std::time::{Duration, Instant};
 use common::daemon::{Daemon, Started, call, launch};
 use common::http::{json_answer, read_request};
 use common::{Scratch, sign, write_mode};
-use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::generated::c1::PublishResponse;
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::generated::c1::PublishResponse;
+use paseka_contracts::generated::c4g::{
     Error as GatewayError, ErrorClass, EventType, RouteInfo, RoutesAnswer, StopReason, StreamEvent,
     Usage,
 };
-use ulei_core::deliver::ENABLED;
-use ulei_core::inbox::{EventRow, Inbox};
-use ulei_core::prompt::model_text;
+use paseka_core::deliver::ENABLED;
+use paseka_core::inbox::{EventRow, Inbox};
+use paseka_core::prompt::model_text;
+use serde_json::{Value, json};
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const KEY: [u8; 32] = [9; 32];
 const OWNER_SESSION: &str = "agent:main:telegram:dm:42";
 /// Bounds every wait of the test.
 const WAIT: Duration = Duration::from_secs(15);
 
-/// The `ulei-engine` binary of this build: in the target directory that holds this test.
+/// The `paseka-engine` binary of this build: in the target directory that holds this test.
 fn engine_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
     exe.ancestors()
-        .map(|dir| dir.join("ulei-engine"))
+        .map(|dir| dir.join("paseka-engine"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-engine above {}; build the workspace (cargo test --workspace)",
+                "no paseka-engine above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
@@ -175,7 +175,7 @@ fn bad_request(message: &str) -> GatewayError {
     }
 }
 
-/// `ulei-engine serve` on the gateway at `gateway` with C6 at `c6`, killed on drop.
+/// `paseka-engine serve` on the gateway at `gateway` with C6 at `c6`, killed on drop.
 struct Engine(Child);
 
 impl Engine {
@@ -183,7 +183,7 @@ impl Engine {
         let brain = dir.join("brain");
         fs::create_dir(&brain).expect("brain");
         fs::write(brain.join("SOUL.md"), "You are the test assistant.\n").expect("soul");
-        let config = dir.join("ulei.toml");
+        let config = dir.join("paseka.toml");
         let text = format!(
             "[qb]\nsocket = \"{gateway}\"\n\n\
              [engine]\njournal = \"{journal}\"\nterminal_output = \"{terminal}\"\n\
@@ -216,7 +216,7 @@ impl Engine {
             .read_line(&mut line)
             .expect("ready line");
         assert!(
-            line.starts_with("ulei-engine ready "),
+            line.starts_with("paseka-engine ready "),
             "no ready line: {line:?}, {}",
             fs::read_to_string(dir.join("engine.log")).unwrap_or_default()
         );
@@ -483,7 +483,7 @@ fn no_event_is_claimed_while_the_holder_of_inbox_turns_is_gone() {
     for answer in proxy.answers("is_idle") {
         assert_eq!(
             answer,
-            json!({"idle": false, "channel": false, "version": format!("ulei-engine {BUILD_VERSION}")})
+            json!({"idle": false, "channel": false, "version": format!("paseka-engine {BUILD_VERSION}")})
         );
     }
     assert_eq!(proxy.answers("inject"), Vec::<Value>::new());

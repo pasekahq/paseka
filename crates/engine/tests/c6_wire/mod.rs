@@ -1,4 +1,4 @@
-//! `ulei-engine serve` started from the built binary in a scratch directory, and the C6 calls
+//! `paseka-engine serve` started from the built binary in a scratch directory, and the C6 calls
 //! on its socket as raw HTTP/1.1 bytes. A test crate uses it with
 //! `mod fake_gateway; mod c6_wire;`.
 
@@ -11,18 +11,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Ack, IdleStatus, InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus,
     SubmitTurnResponse, TurnEventsPage, TurnReport, TurnState,
 };
+use serde_json::{Value, json};
 
 use crate::fake_gateway::{Answer, FakeGateway, Scratch};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ulei-engine");
+const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 pub(crate) const OWNER: &str = "owner";
 
-/// A running `ulei-engine serve`, killed on drop.
+/// A running `paseka-engine serve`, killed on drop.
 pub(crate) struct Engine {
     child: Child,
     pub(crate) socket: PathBuf,
@@ -63,12 +63,12 @@ pub(crate) fn config(dir: &Path, gateway: &Path, socket: &Path) -> PathBuf {
         brain.join("skills").display(),
         socket.display(),
     );
-    let path = dir.join("ulei.toml");
+    let path = dir.join("paseka.toml");
     fs::write(&path, text).unwrap();
     path
 }
 
-/// `ulei-engine <args>` in `dir` with an environment of `PATH` and `HOME` only.
+/// `paseka-engine <args>` in `dir` with an environment of `PATH` and `HOME` only.
 pub(crate) fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(BIN);
     command
@@ -101,7 +101,7 @@ pub(crate) fn start(dir: &Path, config: &Path) -> Engine {
             .unwrap();
     }
     let socket = line
-        .strip_prefix("ulei-engine ready ")
+        .strip_prefix("paseka-engine ready ")
         .unwrap_or_else(|| panic!("no ready line: {stderr}"))
         .trim_end()
         .into();

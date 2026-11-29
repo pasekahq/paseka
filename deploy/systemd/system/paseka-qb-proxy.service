@@ -1,0 +1,44 @@
+# Relays each connection of paseka-qb-proxy.socket to the qb gateway's socket as <PASEKA_USER>
+# (ADR-0069 section 2). It connects by path per connection, so a gateway whose directory and
+# socket were deleted and made again is reached at its next connection. The path is the engine's
+# qb.socket.
+#
+# deploy/install.sh --system fills its placeholders and installs it as
+# /etc/systemd/system/paseka-qb-proxy.service (root, 0644); paseka-qb-proxy.socket starts it.
+[Unit]
+Description=qb gateway proxy of the paseka engine (system unit of <PASEKA_USER>)
+Requires=paseka-qb-proxy.socket
+After=paseka-qb-proxy.socket
+
+[Service]
+User=<PASEKA_USER>
+Group=<PASEKA_USER>
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/user/<PASEKA_UID>/qb-gateway/gateway.sock
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Read-only, not hidden: the gateway's socket lies under /run/user, which "yes" would empty.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=64M
+TasksMax=16

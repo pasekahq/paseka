@@ -1,4 +1,4 @@
-//! The example over its MCP seam, wrapping `ulei-connector-mcp-synthetic`: C11 `ulei_pull` calls
+//! The example over its MCP seam, wrapping `paseka-connector-mcp-synthetic`: C11 `paseka_pull` calls
 //! in, `Page`s or `Error`s out.
 
 use std::io::{BufRead, BufReader, Write};
@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Value, json};
 
-const EXAMPLE: &str = env!("CARGO_BIN_EXE_ulei-connector-mcp-example");
-const SYNTHETIC: &str = env!("CARGO_BIN_EXE_ulei-connector-mcp-synthetic");
+const EXAMPLE: &str = env!("CARGO_BIN_EXE_paseka-connector-mcp-example");
+const SYNTHETIC: &str = env!("CARGO_BIN_EXE_paseka-connector-mcp-synthetic");
 
 /// The argv wrapping the synthetic server's `list_records`, the server started with `server`.
 fn numbered(server: &[&str]) -> Vec<String> {
@@ -122,11 +122,11 @@ impl Session {
         answer
     }
 
-    /// The `structuredContent` of `ulei_pull` with `request`, and whether it is an error.
+    /// The `structuredContent` of `paseka_pull` with `request`, and whether it is an error.
     fn pull(&mut self, request: &Value) -> (Value, bool) {
         let answer = self.call(
             "tools/call",
-            &json!({"name": "ulei_pull", "arguments": request}),
+            &json!({"name": "paseka_pull", "arguments": request}),
         );
         let result = &answer["result"];
         (
@@ -174,7 +174,7 @@ impl Drop for Scratch {
 /// `value` in the file `name`.
 fn file(name: &str, value: &Value) -> Scratch {
     let dir = std::env::temp_dir().join(format!(
-        "ulei-connector-mcp-example-{}-{name}",
+        "paseka-connector-mcp-example-{}-{name}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -191,7 +191,7 @@ fn path(file: &Scratch) -> &str {
 fn pages_carry_the_test_connectors_items_and_continue_from_the_last_entrys_cursor() {
     let mut session = Session::start(&numbered(&["--count", "5"]));
     let tools = session.call("tools/list", &json!({}));
-    assert_eq!(tools["result"]["tools"][0]["name"], "ulei_pull");
+    assert_eq!(tools["result"]["tools"][0]["name"], "paseka_pull");
     assert_eq!(
         session.call("resources/list", &json!({}))["error"]["code"],
         -32601

@@ -2,7 +2,7 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.7.0",
+    "version": "1.7.1",
     "status": "stable",
     "title": "Event (owner inbox)",
     "source": "secretary-agent brain/event_inbox/inbox.py + Hermes patch 0014 (packet version 1), ADR-0102"
@@ -10,7 +10,7 @@
   "C2": {
     "file": "c2-mcp-tools.json",
     "kind": "json-schema",
-    "version": "0.7.0",
+    "version": "0.7.1",
     "status": "draft",
     "title": "MCP facade of the core",
     "source": "product shape §2.3, ADR-0071, ADR-0082, ADR-0086, ADR-0095, ADR-0101, ADR-0103"
@@ -18,7 +18,7 @@
   "C3": {
     "file": "c3-card-head.schema.json",
     "kind": "json-schema",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "status": "draft",
     "title": "Card -> head -> report",
     "source": "secretary-agent hive/store.py, hive/heads.py"
@@ -26,7 +26,7 @@
   "C4": {
     "file": "c4-qb.openapi.json",
     "kind": "openapi",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "status": "vendored",
     "title": "qb /v1 API",
     "source": "pasekahq/quota-balancer@a6442c5 (qb 0.2.0, pinned in ecosystem.lock)"
@@ -42,7 +42,7 @@
   "C5": {
     "file": "c5-gate.openapi.json",
     "kind": "openapi",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "status": "draft",
     "title": "A2A gate owner side",
     "source": "vladmesh/agent-peer-protocol@52e261d docs/WIRE-V04.md"
@@ -50,7 +50,7 @@
   "C6": {
     "file": "c6-runtime-adapter.schema.json",
     "kind": "json-schema",
-    "version": "0.15.0",
+    "version": "0.15.1",
     "status": "draft",
     "title": "Runtime adapter",
     "source": "product shape §2.3, ADR-0102, ADR-0109"
@@ -58,7 +58,7 @@
   "C7": {
     "file": "c7-garden.schema.json",
     "kind": "json-schema",
-    "version": "0.14.0",
+    "version": "0.14.1",
     "status": "draft",
     "title": "Garden",
     "source": "product shape §2.3, ADR-0046, ADR-0047, ADR-0051, ADR-0055, ADR-0078, ADR-0080, ADR-0087, ADR-0096"
@@ -66,25 +66,25 @@
   "C8": {
     "file": "c8-session-journal.schema.json",
     "kind": "json-schema",
-    "version": "0.11.0",
+    "version": "0.11.1",
     "status": "draft",
     "title": "Session journal",
     "source": "ADR-0014, ADR-0102"
   },
   "C9": {
-    "file": "c9-ulei-toml.schema.json",
+    "file": "c9-paseka-toml.schema.json",
     "kind": "json-schema",
-    "version": "0.18.0",
+    "version": "0.19.0",
     "status": "draft",
-    "title": "ulei.toml",
+    "title": "paseka.toml",
     "source": "ADR-0040, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107",
     "generate": "keys",
-    "example": "docs/ulei.example.toml"
+    "example": "docs/paseka.example.toml"
   },
   "C10": {
     "file": "c10-archive.schema.json",
     "kind": "json-schema",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "status": "draft",
     "title": "Archive",
     "source": "ADR-0051, ADR-0076, ADR-0078, ADR-0079"
@@ -92,7 +92,7 @@
   "C11": {
     "file": "c11-connector.schema.json",
     "kind": "json-schema",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "status": "draft",
     "title": "Source connector",
     "source": "ADR-0056"

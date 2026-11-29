@@ -1,69 +1,69 @@
 # Runbook: the garden as a user unit
 
 A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
-host, as the account that runs the ulei units. It sets up `ulei-garden serve` under its user unit
+host, as the account that runs the paseka units. It sets up `paseka-garden serve` under its user unit
 (ADR-0075), checks it over C7, adds the embedder, moves a garden that runs under a hand-made unit
 to the shipped one, restarts the engine so it sees the garden's socket, and checks that a turn
 sees the garden. Every step names its command, what it must show, and how to roll it back. A step that fails stops the run: record the
-command, its output and exit code and `journalctl --user -u ulei-garden -n 50`, then roll back
+command, its output and exit code and `journalctl --user -u paseka-garden -n 50`, then roll back
 from that step upwards.
 
 Placeholders. Fill them on the host only; never write a value into this repository.
 
 | Placeholder | Meaning |
 |---|---|
-| `<ULEI_USER>` | The account that runs the ulei units. |
-| `<ULEI_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
-| `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>`, `<DATA_HOME>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`), `$XDG_RUNTIME_DIR` (`/run/user/<uid>`) and `$XDG_DATA_HOME` (default `$HOME/.local/share`) of `<ULEI_USER>`. |
-| `<INBOX_ROOT>` | `inbox.root` of `ulei.toml`; the inbox creates `producer.key` there at its first start. |
+| `<PASEKA_USER>` | The account that runs the paseka units. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>`, `<DATA_HOME>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`), `$XDG_RUNTIME_DIR` (`/run/user/<uid>`) and `$XDG_DATA_HOME` (default `$HOME/.local/share`) of `<PASEKA_USER>`. |
+| `<INBOX_ROOT>` | `inbox.root` of `paseka.toml`; the inbox creates `producer.key` there at its first start. |
 | `<OLD_GARDEN_UNIT>` | The hand-made unit that runs the garden now, if any (`systemctl --user list-units 'run-*' 'garden*'` names it). |
 | `<OLD_STORE>`, `<OLD_SOCKET>` | `garden.store` and `garden.socket` of the config that unit runs. |
-| `<MODEL_DIR>` | The directory of the encoder engine's weight file `model.ulei-infer` (step 5), for example `<DATA_HOME>/ulei/garden/e5-small`; it holds no ONNX model. |
+| `<MODEL_DIR>` | The directory of the encoder engine's weight file `model.paseka-infer` (step 5), for example `<DATA_HOME>/paseka/garden/e5-small`; it holds no ONNX model. |
 
-The unit writes only `<STATE_HOME>/ulei/garden/` and `<RUNTIME_DIR>/ulei/`, and reads every other
+The unit writes only `<STATE_HOME>/paseka/garden/` and `<RUNTIME_DIR>/paseka/`, and reads every other
 path. The engine's system unit (case (b) of `mvp-pilot-cutover.md` 6.1) sees of `<RUNTIME_DIR>`
-only `ulei/`, so the socket lies there.
+only `paseka/`, so the socket lies there.
 
 ## 1. Install
 
-The release holds `ulei-garden` and its embedder helper `ulei-garden-embed`, both static, and
-`deploy/install.sh` puts both and `ulei-garden.service` in place with the other binaries and units
+The release holds `paseka-garden` and its embedder helper `paseka-garden-embed`, both static, and
+`deploy/install.sh` puts both and `paseka-garden.service` in place with the other binaries and units
 (README, "Release and install"):
 
 ```sh
-<ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
-ls -l ~/.local/bin/ulei-garden ~/.local/bin/ulei-garden-embed \
-  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-garden.service"
+<PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
+ls -l ~/.local/bin/paseka-garden ~/.local/bin/paseka-garden-embed \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-garden.service"
 ```
 
 Expected: the script's `installed` or `unchanged` line for all three, and the three files listed.
 
 Roll back: nothing to undo; the files stay unused until the unit is enabled.
 
-## 2. `[garden]` in `ulei.toml`
+## 2. `[garden]` in `paseka.toml`
 
-Add the section of `docs/ulei.example.toml` with the paths of the unit's layout, the embedder left
+Add the section of `docs/paseka.example.toml` with the paths of the unit's layout, the embedder left
 out (step 5 adds it):
 
 ```toml
 [garden]
-store = "<STATE_HOME>/ulei/garden/garden.sqlite3"
-socket = "<RUNTIME_DIR>/ulei/garden.sock"
+store = "<STATE_HOME>/paseka/garden/garden.sqlite3"
+socket = "<RUNTIME_DIR>/paseka/garden.sock"
 producer_key_file = "<INBOX_ROOT>/producer.key"
-core_file = "<STATE_HOME>/ulei/garden/core.md"
+core_file = "<STATE_HOME>/paseka/garden/core.md"
 ```
 
 `inbox.socket` must already be set: the garden publishes its misses there. A `core_file` outside
-`<STATE_HOME>/ulei/garden/` needs its directory in a drop-in (`systemctl --user edit
-ulei-garden.service`, `[Service]` and `ReadWritePaths=<dir>`).
+`<STATE_HOME>/paseka/garden/` needs its directory in a drop-in (`systemctl --user edit
+paseka-garden.service`, `[Service]` and `ReadWritePaths=<dir>`).
 
 ```sh
-~/.local/bin/ulei status; echo "exit $?"
+~/.local/bin/paseka status; echo "exit $?"
 ls -l <INBOX_ROOT>/producer.key
 ```
 
 Expected: `exit 0` and the lines it printed before, so the file still decodes; the key file with
-mode `-rw-------` and `<ULEI_USER>` as its owner.
+mode `-rw-------` and `<PASEKA_USER>` as its owner.
 
 Roll back: remove the section.
 
@@ -84,11 +84,11 @@ Move it with its `-wal` and `-shm` files into the unit's state directory, which 
 otherwise create empty:
 
 ```sh
-install -d -m 0700 <STATE_HOME>/ulei/garden
+install -d -m 0700 <STATE_HOME>/paseka/garden
 for f in <OLD_STORE> <OLD_STORE>-wal <OLD_STORE>-shm; do
-  [ -e "$f" ] && mv "$f" <STATE_HOME>/ulei/garden/garden.sqlite3"${f#<OLD_STORE>}"
+  [ -e "$f" ] && mv "$f" <STATE_HOME>/paseka/garden/garden.sqlite3"${f#<OLD_STORE>}"
 done
-ls -l <STATE_HOME>/ulei/garden/
+ls -l <STATE_HOME>/paseka/garden/
 rm -f <OLD_SOCKET>
 ```
 
@@ -108,28 +108,28 @@ give the garden the clients' drop-in, as for the inbox, the channel and the arch
 the garden could not reach `inbox.socket` and publishes no miss:
 
 ```sh
-d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-garden.service.d
+d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-garden.service.d
 install -d -m 0755 "$d"
-install -m 0644 <ULEI_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$d/90-system-engine.conf"
+install -m 0644 <PASEKA_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$d/90-system-engine.conf"
 ```
 
 Then, on every host:
 
 ```sh
 systemctl --user daemon-reload
-systemctl --user enable --now ulei-garden.service
-systemctl --user is-active ulei-garden.service
-journalctl --user -u ulei-garden -n 5 --no-pager
+systemctl --user enable --now paseka-garden.service
+systemctl --user is-active paseka-garden.service
+journalctl --user -u paseka-garden -n 5 --no-pager
 c7() {
-  curl -sS --unix-socket <RUNTIME_DIR>/ulei/garden.sock -X POST \
+  curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -X POST \
     -H 'Content-Type: application/json' -d "$2" "http://localhost/v1/$1"; echo
 }
 c7 health '{}'
 c7 search '{"q":"<a word of a stored fact>","no_miss":true}'
 ```
 
-Expected: `active`; the journal line `ulei-garden ready <RUNTIME_DIR>/ulei/garden.sock`; `health`
-answers `{"version":"ulei-garden ...","dense":"off","failed_proposes":0,"unpublished_misses":N}`;
+Expected: `active`; the journal line `paseka-garden ready <RUNTIME_DIR>/paseka/garden.sock`; `health`
+answers `{"version":"paseka-garden ...","dense":"off","failed_proposes":0,"unpublished_misses":N}`;
 `search` answers `facts`, the stored fact among them after step 3, without `lexical_only`: the
 dense side is off, not down, so every answer is lexical by the config. A fact with an
 `archive:` `source_ref` (lifted by the night from the history) ranks below a fact of other
@@ -142,14 +142,14 @@ config (exit 2, the unit stays stopped: fix step 2); a `garden.producer_key_file
 exist yet (exit 1, restarted until the inbox has created it); a store or socket directory open to
 other users, a socket path in use (step 3: the old unit still runs).
 
-Roll back: `systemctl --user disable --now ulei-garden.service`; the store stays.
+Roll back: `systemctl --user disable --now paseka-garden.service`; the store stays.
 
 ## 5. Add the embedder
 
-The model runs only in the helper `ulei-garden-embed`, which the daemon starts as its child inside
+The model runs only in the helper `paseka-garden-embed`, which the daemon starts as its child inside
 the unit. The release's helper is a static binary with the encoder engine (ADR-0104): it reads the
-engine's weight file `model.ulei-infer` in `<MODEL_DIR>`, which the release does not ship. Put it
-under `<DATA_HOME>/ulei/garden/`, which the unit reads. A host whose garden already runs the
+engine's weight file `model.paseka-infer` in `<MODEL_DIR>`, which the release does not ship. Put it
+under `<DATA_HOME>/paseka/garden/`, which the unit reads. A host whose garden already runs the
 earlier ONNX helper takes the same steps, in this order: the weight file first, with the helper
 from `<RELEASE_DIR>`, then the helper and the config.
 
@@ -159,21 +159,21 @@ Download the pinned e5-small checkpoint (every file checked by SHA-256), convert
 release's helper exactly as CI does, and verify the result:
 
 ```sh
-g=<DATA_HOME>/ulei/garden
+g=<DATA_HOME>/paseka/garden
 install -d -m 0700 "$g" <MODEL_DIR>
-python3 <ULEI_CHECKOUT>/ci/encoder_model.py checkpoint e5 "$g/e5-checkpoint"
-gzip -dc <ULEI_CHECKOUT>/ci/encoder-ref/miracl-ru-en-docs3.u32.gz > "$g/e5-order.u32"
-<RELEASE_DIR>/ulei-garden-embed convert --checkpoint "$g/e5-checkpoint" \
+python3 <PASEKA_CHECKOUT>/ci/encoder_model.py checkpoint e5 "$g/e5-checkpoint"
+gzip -dc <PASEKA_CHECKOUT>/ci/encoder-ref/miracl-ru-en-docs3.u32.gz > "$g/e5-order.u32"
+<RELEASE_DIR>/paseka-garden-embed convert --checkpoint "$g/e5-checkpoint" \
   --token-order "$g/e5-order.u32" --pooling mean --query-prefix 'query: ' \
   --passage-prefix 'passage: ' --act-block 32 --tokenizer-pipeline whitespace-split \
-  --out <MODEL_DIR>/model.ulei-infer
-<RELEASE_DIR>/ulei-garden-embed verify <MODEL_DIR>/model.ulei-infer; echo "exit $?"
+  --out <MODEL_DIR>/model.paseka-infer
+<RELEASE_DIR>/paseka-garden-embed verify <MODEL_DIR>/model.paseka-infer; echo "exit $?"
 ls <MODEL_DIR>
 ```
 
 Expected: `convert` prints one JSON line whose `content_sha256` is the `digest` of `E5` in
-`ci/encoder_model.py`; `verify` prints `OK <MODEL_DIR>/model.ulei-infer: content sha256 <the same
-digest>, <bytes> bytes, ...` and `exit 0`; `<MODEL_DIR>` holds only `model.ulei-infer` (a directory
+`ci/encoder_model.py`; `verify` prints `OK <MODEL_DIR>/model.paseka-infer: content sha256 <the same
+digest>, <bytes> bytes, ...` and `exit 0`; `<MODEL_DIR>` holds only `model.paseka-infer` (a directory
 that also holds `onnx/model_quantized.onnx` is refused). Then remove the checkpoint and the order
 file: `rm -r "$g/e5-checkpoint" "$g/e5-order.u32"`.
 
@@ -184,11 +184,11 @@ Roll back: `rm -r <MODEL_DIR>`; nothing reads it yet.
 
 ### 5.2 The helper and the config
 
-On a host whose `ulei.toml` already has `[garden.embedder]`, keep both for the roll back first:
+On a host whose `paseka.toml` already has `[garden.embedder]`, keep both for the roll back first:
 
 ```sh
-cp -p ~/.local/bin/ulei-garden-embed <DATA_HOME>/ulei/garden/ulei-garden-embed.before
-cp -p <CONFIG_HOME>/ulei/ulei.toml <DATA_HOME>/ulei/garden/ulei.toml.before
+cp -p ~/.local/bin/paseka-garden-embed <DATA_HOME>/paseka/garden/paseka-garden-embed.before
+cp -p <CONFIG_HOME>/paseka/paseka.toml <DATA_HOME>/paseka/garden/paseka.toml.before
 ```
 
 Step 1 installs the release's helper; on a host past step 1, run it again: it checks every file
@@ -196,40 +196,40 @@ against `SHA256SUMS` before it copies, and renames the helper into place, so a r
 its file until the daemon restarts it. Then check that the installed helper is the release's:
 
 ```sh
-<ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
-<ULEI_CHECKOUT>/deploy/install.sh --verify <RELEASE_DIR>
-cmp ~/.local/bin/ulei-garden-embed <RELEASE_DIR>/ulei-garden-embed && echo same
-file ~/.local/bin/ulei-garden-embed
+<PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
+<PASEKA_CHECKOUT>/deploy/install.sh --verify <RELEASE_DIR>
+cmp ~/.local/bin/paseka-garden-embed <RELEASE_DIR>/paseka-garden-embed && echo same
+file ~/.local/bin/paseka-garden-embed
 ```
 
-Expected: an `installed` or `unchanged` line for `~/.local/bin/ulei-garden-embed`, the `verified`
+Expected: an `installed` or `unchanged` line for `~/.local/bin/paseka-garden-embed`, the `verified`
 line, `same`, and `static-pie linked`.
 
-Then set `[garden.embedder]` in `ulei.toml`:
+Then set `[garden.embedder]` in `paseka.toml`:
 
 ```toml
 [garden.embedder]
 enabled = true
-helper = "<HOME>/.local/bin/ulei-garden-embed"
+helper = "<HOME>/.local/bin/paseka-garden-embed"
 model_dir = "<MODEL_DIR>"
-ort_library = "<DATA_HOME>/ulei/garden/onnxruntime/libonnxruntime.so"
+ort_library = "<DATA_HOME>/paseka/garden/onnxruntime/libonnxruntime.so"
 ```
 
-with `<HOME>` the home of `<ULEI_USER>`. `model_dir` is the key that changes: it names the
+with `<HOME>` the home of `<PASEKA_USER>`. `model_dir` is the key that changes: it names the
 directory of the weight file, not an ONNX model directory. `ort_library` stays because C9 requires
 it with the embedder enabled; the release's helper ignores it and the file need not exist, as it
 ignores `threads` (ADR-0087 open question 13). The helper's model identity changes with the weight
 file, so the worker embeds every stored fact again in the background. Restart and check:
 
 ```sh
-systemctl --user restart ulei-garden.service
-systemctl --user is-active ulei-garden.service
+systemctl --user restart paseka-garden.service
+systemctl --user is-active paseka-garden.service
 c7 health '{}'
-systemctl --user show -p MemoryCurrent -p MemoryPeak -p TasksCurrent ulei-garden.service
+systemctl --user show -p MemoryCurrent -p MemoryPeak -p TasksCurrent paseka-garden.service
 ```
 
 Expected: `active`; `health` answers
-`"dense":"ready"` (`ulei status` has no garden line; `health` is the check). The first
+`"dense":"ready"` (`paseka status` has no garden line; `health` is the check). The first
 `model_check` in `health` passes once the worker has verified the file after the start. From then
 on a `search` without `lexical_only` comes from both sides; one with `"lexical_only":true` means the
 helper is down, which `health` shows as `"dense":"down"` with the reason in `dense_error` until the
@@ -242,15 +242,15 @@ Fail: the unit restarts every few seconds and the journal holds `garden: embedde
 section 2), so the garden is down, not lexical, until the cause is fixed or the embedder is
 turned off; a weight file the helper finds corrupted instead starts the daemon lexical-only with
 `"dense":"down"` (ADR-0087 section 8). A `MemoryMax` kill shows as `oom-kill` in `systemctl --user
-status ulei-garden`.
+status paseka-garden`.
 
 Roll back: with the files kept above, put both back and restart; without them, set `enabled =
 false` (or remove `[garden.embedder]`) and restart:
 
 ```sh
-cp -p <DATA_HOME>/ulei/garden/ulei-garden-embed.before ~/.local/bin/ulei-garden-embed
-cp -p <DATA_HOME>/ulei/garden/ulei.toml.before <CONFIG_HOME>/ulei/ulei.toml
-systemctl --user restart ulei-garden.service
+cp -p <DATA_HOME>/paseka/garden/paseka-garden-embed.before ~/.local/bin/paseka-garden-embed
+cp -p <DATA_HOME>/paseka/garden/paseka.toml.before <CONFIG_HOME>/paseka/paseka.toml
+systemctl --user restart paseka-garden.service
 c7 health '{}'
 ```
 
@@ -265,31 +265,31 @@ The engine reads `garden.socket`, `garden.core_file`, `garden.core_char_limit` a
 engine's user unit:
 
 ```sh
-systemctl --user restart ulei-engine.service
+systemctl --user restart paseka-engine.service
 ```
 
-with its system unit (case (b)), as root: `systemctl restart ulei-engine.service`. Then, as
-`<ULEI_USER>`:
+with its system unit (case (b)), as root: `systemctl restart paseka-engine.service`. Then, as
+`<PASEKA_USER>`:
 
 ```sh
-~/.local/bin/ulei status; echo "exit $?"
+~/.local/bin/paseka status; echo "exit $?"
 ```
 
 Expected: `exit 0` with the session `idle`. In case (b), with `pid` the engine's main pid as in
-`mvp-pilot-cutover.md` 6.4, as root `nsenter -t "$pid" -m -- ls -l <RUNTIME_DIR>/ulei/garden.sock
-<STATE_HOME>/ulei/garden/core.md` lists both: the engine's unit sees the socket and the core
+`mvp-pilot-cutover.md` 6.4, as root `nsenter -t "$pid" -m -- ls -l <RUNTIME_DIR>/paseka/garden.sock
+<STATE_HOME>/paseka/garden/core.md` lists both: the engine's unit sees the socket and the core
 profile.
 
 Roll back: nothing beyond step 4's roll back and a restart of the engine.
 
 ## 7. Check that a turn sees the garden
 
-`<ENGINE_JOURNAL>` is `engine.journal` of `ulei.toml`; `<ENTITY>` is the name of an entity of a
+`<ENGINE_JOURNAL>` is `engine.journal` of `paseka.toml`; `<ENTITY>` is the name of an entity of a
 stored fact, `<PINNED>` the text of a pinned one (none pinned: the core profile is empty and has
 no block). The checks read; the two owner messages are ordinary turns of the owner's session.
 
 ```sh
-cat <STATE_HOME>/ulei/garden/core.md
+cat <STATE_HOME>/paseka/garden/core.md
 c7 pointers '{"q":"What do you know about <ENTITY>?","private":true}'
 ```
 
@@ -308,7 +308,7 @@ Then:
 ```sh
 sqlite3 <ENGINE_JOURNAL> "SELECT substr(system_prompt, instr(system_prompt, 'GARDEN CORE PROFILE')) FROM sessions ORDER BY id DESC LIMIT 1"
 sqlite3 <ENGINE_JOURNAL> "SELECT message FROM messages WHERE message LIKE '%garden_search%' ORDER BY rowid DESC LIMIT 2"
-journalctl --user -u ulei-engine --since '-10 min' --no-pager | grep -c 'ulei-engine: garden'
+journalctl --user -u paseka-engine --since '-10 min' --no-pager | grep -c 'paseka-engine: garden'
 ```
 
 Expected: the reply to the first message quotes `- there is a fact about <ENTITY> (...)` (the
@@ -316,14 +316,14 @@ pointers are sent with the turn and never journaled, so only the reply shows the
 query prints the block `GARDEN CORE PROFILE (pinned facts about the owner, read-only) [...]`
 with `<PINNED>`; the second shows the model's `garden_search` call and its result with `facts`,
 each with its `ref`, `source_ref` and `valid_from`; the count is `0`. In case (b) use `journalctl
--u ulei-engine` as root.
+-u paseka-engine` as root.
 
-Fail: a line `ulei-engine: garden pointers: garden timed out; the turn runs without them` on
+Fail: a line `paseka-engine: garden pointers: garden timed out; the turn runs without them` on
 every owner turn: the garden answers `pointers` slower than `garden.pointers_deadline_ms`, by
-default 400 ms (compare the `pointers` p50 of the `ulei-garden` budgets; the time grows with the
+default 400 ms (compare the `pointers` p50 of the `paseka-garden` budgets; the time grows with the
 length of the message, and with the embedder on, the helper's first query after a start is
 slower). On a slow host raise `garden.pointers_deadline_ms` (at most 5000) and restart the
-engine. `garden socket: ...`: the engine does not reach the socket (step 6). `ulei-engine: garden
+engine. `garden socket: ...`: the engine does not reach the socket (step 6). `paseka-engine: garden
 core profile: ...`: the engine cannot read `garden.core_file`. No `garden_search` in the tool
 calls: `garden.socket` is unset for the engine.
 

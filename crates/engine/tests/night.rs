@@ -21,13 +21,13 @@ use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
 };
+use paseka_engine::gateway::Client;
+use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::spend::Prices;
+use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Settings, Stage, Stop};
+use paseka_engine::wire::c4g::StopReason;
+use paseka_engine::wire::{c7, c10};
 use serde_json::{Value, json};
-use ulei_engine::gateway::Client;
-use ulei_engine::night::extract::Gateway;
-use ulei_engine::night::spend::Prices;
-use ulei_engine::night::{self, GIVE_UP_AFTER, Options, Settings, Stage, Stop};
-use ulei_engine::wire::c4g::StopReason;
-use ulei_engine::wire::{c7, c10};
 
 /// One seedbed record of the fake garden.
 #[derive(Clone)]
@@ -973,7 +973,7 @@ fn a_failed_session_does_not_stop_the_walk_and_is_retried_until_given_up() {
         (&json!("done_with_failures"), &json!(1))
     );
     let line = totals.line(&stop, 1.0);
-    assert!(line.starts_with("ulei-engine night: done_with_failures "));
+    assert!(line.starts_with("paseka-engine night: done_with_failures "));
     assert!(line.contains(" malformed 1 ") && line.contains(" waiting 1 "));
 
     // The dry run counts the waiting session as one to send again.

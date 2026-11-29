@@ -1,4 +1,4 @@
-# The keys `ulei-connectors serve` requires besides `memory.socket`.
+# The keys `paseka-connectors serve` requires besides `memory.socket`.
 [connectors]
 dir = "/srv/example/connectors"
 state = "/srv/example/connectors-state"

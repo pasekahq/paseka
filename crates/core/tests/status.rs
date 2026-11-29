@@ -1,5 +1,5 @@
-//! `ulei-inbox status` and its `ulei status` forward against fake C1, C6 and C4G daemons on Unix
-//! sockets that answer with the generated types, and a fake `ulei-hive-mcp` on loopback TCP.
+//! `paseka-inbox status` and its `paseka status` forward against fake C1, C6 and C4G daemons on Unix
+//! sockets that answer with the generated types, and a fake `paseka-hive-mcp` on loopback TCP.
 
 mod common;
 
@@ -15,20 +15,20 @@ use std::time::{Duration, Instant};
 
 use common::Scratch;
 use common::http::{json_answer, read_request};
-use ulei_contracts::generated::c1::{
+use paseka_contracts::generated::c1::{
     Counts, Error as InboxError, ErrorCode as InboxCode, Health as InboxHealth,
 };
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     Error as GatewayError, ErrorClass, Health as GatewayHealth, HealthStatus, RouteState,
     RouteStatus, RoutesAnswer,
 };
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Error as EngineError, ErrorCode as EngineCode, IdleStatus, SessionStatus, TurnOutcome,
     TurnReport, TurnState,
 };
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
-const ULEI: &str = env!("CARGO_BIN_EXE_ulei");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
+const PASEKA: &str = env!("CARGO_BIN_EXE_paseka");
 const SESSION: &str = "owner-session-1";
 /// 2023-11-14T22:13:20Z.
 const T0: u64 = 1_700_000_000;
@@ -112,7 +112,7 @@ fn inbox_health() -> Vec<u8> {
         200,
         &InboxHealth {
             ok: true,
-            version: Some("ulei-inbox 9.9.9".to_owned()),
+            version: Some("paseka-inbox 9.9.9".to_owned()),
         },
     )
 }
@@ -142,7 +142,7 @@ fn inbox_error(status: u16, code: InboxCode) -> Vec<u8> {
 }
 
 fn idle(channel: Option<bool>) -> Vec<u8> {
-    idle_of(channel, Some("ulei-engine 9.9.9"))
+    idle_of(channel, Some("paseka-engine 9.9.9"))
 }
 
 fn idle_of(channel: Option<bool>, version: Option<&str>) -> Vec<u8> {
@@ -299,7 +299,7 @@ impl Stand {
     }
 
     fn config(&self) -> PathBuf {
-        self.scratch.0.join("ulei.toml")
+        self.scratch.0.join("paseka.toml")
     }
 
     /// Writes the config with every key but those in `without`.
@@ -338,12 +338,12 @@ impl Stand {
     fn up_lines(&self) -> [String; 3] {
         [
             format!(
-                "inbox: up {} (ulei-inbox 9.9.9)\n\
+                "inbox: up {} (paseka-inbox 9.9.9)\n\
                  queue: pending 3, leased 1, processing 1, deferred 2, uncertain 0\n",
                 self.inbox.socket.display()
             ),
             format!(
-                "engine: up {} (ulei-engine 9.9.9)\nchannel: up\n\
+                "engine: up {} (paseka-engine 9.9.9)\nchannel: up\n\
                  session: {SESSION} idle since 2023-11-14T22:13:20Z, queue 0, route main\n\
                  last turn: turn-7 completed at 2023-11-14T22:14:20Z\n",
                 self.engine.socket.display()
@@ -385,9 +385,9 @@ fn every_line_up_exits_0() {
 }
 
 #[test]
-fn ulei_status_execs_the_sibling_with_its_arguments() {
+fn paseka_status_execs_the_sibling_with_its_arguments() {
     let stand = Stand::new(inbox_up(), engine_up(), qb_up());
-    let out = run(ULEI, &stand.config());
+    let out = run(PASEKA, &stand.config());
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out), stand.up_lines().concat() + HIVE_NONE);
 }
@@ -530,8 +530,8 @@ fn a_failed_second_call_is_an_unknown_line_and_keeps_exit_0() {
     let stand = Stand::new(inbox, engine, qb);
     let out = stand.run();
     let want = format!(
-        "inbox: up {} (ulei-inbox 9.9.9)\nqueue: unknown: 500 internal\n\
-         engine: up {} (ulei-engine 9.9.9)\nchannel: up\n\
+        "inbox: up {} (paseka-inbox 9.9.9)\nqueue: unknown: 500 internal\n\
+         engine: up {} (paseka-engine 9.9.9)\nchannel: up\n\
          session: unknown: malformed answer\nlast turn: unknown: malformed answer\n\
          qb: up {} (qb 1.2.3)\nroutes: unknown: 503 unavailable\n{HIVE_NONE}",
         stand.inbox.socket.display(),
@@ -645,14 +645,14 @@ fn a_config_without_a_key_exits_2_with_nothing_probed() {
     ] {
         stand.write_config(&[key]);
         let out = stand.run();
-        assert_eq!(stderr(&out), format!("ulei-inbox: missing {key}\n"));
+        assert_eq!(stderr(&out), format!("paseka-inbox: missing {key}\n"));
         assert!(out.stdout.is_empty(), "{key}");
         assert_eq!(out.status.code(), Some(2), "{key}");
     }
     let absent = stand.scratch.0.join("absent.toml");
     let out = run(INBOX, &absent);
     assert!(
-        stderr(&out).starts_with(&format!("ulei-inbox: config {}: ", absent.display())),
+        stderr(&out).starts_with(&format!("paseka-inbox: config {}: ", absent.display())),
         "{}",
         stderr(&out)
     );
@@ -669,7 +669,7 @@ fn a_status_argument_other_than_config_is_a_usage_error() {
         .output()
         .expect("run status");
     assert!(
-        stderr(&out).starts_with("usage: ulei-inbox"),
+        stderr(&out).starts_with("usage: paseka-inbox"),
         "{}",
         stderr(&out)
     );
@@ -677,18 +677,18 @@ fn a_status_argument_other_than_config_is_a_usage_error() {
 }
 
 #[test]
-fn ulei_status_without_the_sibling_names_the_expected_path() {
+fn paseka_status_without_the_sibling_names_the_expected_path() {
     let scratch = Scratch::under(Path::new(env!("CARGO_TARGET_TMPDIR")));
     let bin = scratch.0.join("bin");
     fs::create_dir(&bin).expect("bin");
     // A copy is written through a descriptor a concurrent test's fork may inherit until its exec,
     // which makes running the copy fail with ETXTBSY; a link opens nothing for writing.
-    fs::hard_link(ULEI, bin.join("ulei")).expect("link ulei");
+    fs::hard_link(PASEKA, bin.join("paseka")).expect("link paseka");
     let out = run(
-        bin.join("ulei").to_str().expect("UTF-8 path"),
+        bin.join("paseka").to_str().expect("UTF-8 path"),
         Path::new("c"),
     );
-    let expected = fs::canonicalize(&bin).expect("bin").join("ulei-inbox");
+    let expected = fs::canonicalize(&bin).expect("bin").join("paseka-inbox");
     assert!(
         stderr(&out).contains(&format!("cannot run {}", expected.display())),
         "{}",
@@ -697,7 +697,7 @@ fn ulei_status_without_the_sibling_names_the_expected_path() {
     assert_eq!(out.status.code(), Some(1));
 }
 
-/// A fake `ulei-hive-mcp` on a loopback TCP port that answers every request with `answer`; it
+/// A fake `paseka-hive-mcp` on a loopback TCP port that answers every request with `answer`; it
 /// keeps the head of each request it read.
 struct HiveFake {
     addr: String,
@@ -736,7 +736,7 @@ impl HiveFake {
 }
 
 const UNAUTHORIZED: &[u8] =
-    b"HTTP/1.1 401 Unauthorized\r\nServer: ulei-hive-mcp 9.9.9\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    b"HTTP/1.1 401 Unauthorized\r\nServer: paseka-hive-mcp 9.9.9\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// A free loopback port nobody listens on.
 fn closed_port() -> String {
@@ -751,7 +751,7 @@ fn hive_mcp_answering_401_without_a_token_is_up_and_keeps_exit_0() {
     stand.write_config_with(&[], &format!("[hive_mcp]\nlisten = \"{}\"\n", hive.addr));
     let out = stand.run();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let want = format!("hive-mcp: up {} (ulei-hive-mcp 9.9.9)\n", hive.addr);
+    let want = format!("hive-mcp: up {} (paseka-hive-mcp 9.9.9)\n", hive.addr);
     assert_eq!(stdout(&out), stand.up_lines().concat() + &want);
     let seen = hive.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -779,7 +779,7 @@ fn a_daemon_that_names_no_version_is_up_without_one() {
     let out = stand.run();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let [inbox, engine, qb] = stand.up_lines();
-    let engine = engine.replace(" (ulei-engine 9.9.9)", "");
+    let engine = engine.replace(" (paseka-engine 9.9.9)", "");
     let hive = format!("hive-mcp: up {}\n", hive.addr);
     assert_eq!(stdout(&out), format!("{inbox}{engine}{qb}{hive}"));
 }
@@ -853,7 +853,7 @@ fn without_hive_mcp_listen_the_engine_url_of_the_hive_server_is_probed() {
         );
         let out = stand.run();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        let want = format!("hive-mcp: up {host} (engine.mcp.hive.url) (ulei-hive-mcp 9.9.9)\n");
+        let want = format!("hive-mcp: up {host} (engine.mcp.hive.url) (paseka-hive-mcp 9.9.9)\n");
         assert_eq!(stdout(&out), stand.up_lines().concat() + &want, "{url}");
         let last = hive.seen().pop().expect("a request");
         assert!(

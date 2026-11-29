@@ -1,6 +1,6 @@
 [package]
-name = "ulei-garden-embed"
-description = "The garden's embedder helper `ulei-garden-embed`, a binary package of `ulei-garden` (ADR-0104)."
+name = "paseka-garden-embed"
+description = "The garden's embedder helper `paseka-garden-embed`, a binary package of `paseka-garden` (ADR-0104)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,24 +9,24 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ulei-garden = { path = "../garden" }
-ulei-contracts.workspace = true
-ulei-infer = { path = "../infer", features = ["bert"] }
+paseka-garden = { path = "../garden" }
+paseka-contracts.workspace = true
+paseka-infer = { path = "../infer", features = ["bert"] }
 serde_json.workspace = true
 sha2.workspace = true
 
 [features]
 # The garden's backends of the helper (ADR-0087 E6, ADR-0045); the release builds `native` alone,
 # a static musl binary.
-native = ["ulei-garden/native"]
-onnx = ["ulei-garden/onnx"]
+native = ["paseka-garden/native"]
+onnx = ["paseka-garden/onnx"]
 
 [lints]
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0104).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = "bin"
-module = "ulei-garden"
+module = "paseka-garden"
 role = "The garden's embedder helper: the model behind `embed::pipe`, `convert` and `verify` (ADR-0087, ADR-0104)."
 contracts = []

@@ -9,8 +9,8 @@ use std::sync::Mutex;
 
 use ort::session::Session;
 use ort::value::Tensor;
+use paseka_infer::bert::{Pooling, Prefixes};
 use sha2::{Digest, Sha256};
-use ulei_infer::bert::{Pooling, Prefixes};
 
 use super::tokenizer::Tokenizer;
 use super::{EmbedError, Embedder, ONNX_FILE, TOKENIZER_FILE, l2_normalize};
@@ -68,7 +68,7 @@ impl OnnxEmbedder {
         let load = |e: &dyn std::fmt::Display| EmbedError::Load(e.to_string());
         ort::init_from(ort_lib)
             .map_err(|e| load(&e))?
-            .with_name("ulei-garden")
+            .with_name("paseka-garden")
             .commit();
         let json = std::fs::read_to_string(model_dir.join(TOKENIZER_FILE))
             .map_err(|e| load(&format!("{TOKENIZER_FILE}: {e}")))?;

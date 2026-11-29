@@ -27,9 +27,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ulei_contracts::config::{Config, Value};
-use ulei_contracts::generated::c10::PutRequest;
-use ulei_contracts::generated::c11::{
+use paseka_contracts::config::{Config, Value};
+use paseka_contracts::generated::c10::PutRequest;
+use paseka_contracts::generated::c11::{
     ErrorCode, Grants, GrantsLandlock, GrantsNetwork, Item, Request, RunOutcome, RunRecord,
     Transport,
 };

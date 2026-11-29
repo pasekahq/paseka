@@ -1,5 +1,5 @@
 {
-  "name": "ulei-core",
+  "name": "paseka-core",
   "transport": "uds",
-  "socket": "/run/ulei/core.sock"
+  "socket": "/run/paseka/core.sock"
 }

@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ulei_channels::render::{
+use paseka_channels::render::{
     MAX_MESSAGE_LEN, SendOptions, plan_reply, split_message, strip_markdown_v2, to_markdown_v2,
     utf16_len,
 };

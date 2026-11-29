@@ -7,7 +7,7 @@
 //!
 //! The deterministic fake embedder and the lexical ranking run in every test run and must not
 //! fall below their measured recall. The real e5-small file runs in the `encoder.yml` job only
-//! (`ULEI_GARDEN_EVAL_MODEL`, ignored otherwise) and must stay within [`E5_TOLERANCE`] of the
+//! (`PASEKA_GARDEN_EVAL_MODEL`, ignored otherwise) and must stay within [`E5_TOLERANCE`] of the
 //! 0.886 E15 measured.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -15,14 +15,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use serde_json::Value;
-use ulei_garden::edge::HINTS;
-use ulei_garden::embed::{Embedder, HashEmbedder};
-use ulei_garden::model::{
+use paseka_garden::edge::HINTS;
+use paseka_garden::embed::{Embedder, HashEmbedder};
+use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
-use ulei_garden::search::{Basis, nearest};
-use ulei_garden::store::Store;
+use paseka_garden::search::{Basis, nearest};
+use paseka_garden::store::Store;
+use serde_json::Value;
 
 /// Recall at 5 of the fake embedder (`HashEmbedder` of 256 buckets, character trigrams) on the
 /// set: 0.599 (179 of 299) when measured, rounded down; a change of the selection that loses
@@ -166,14 +166,14 @@ fn hint_recall_of_the_fake_embedder_and_the_lexical_ranking_does_not_fall() {
     assert!(lexical >= LEXICAL_FLOOR, "lexical recall {lexical:.3}");
 }
 
-/// The real e5-small weight file of `ULEI_GARDEN_EVAL_MODEL` (the `encoder.yml` job).
+/// The real e5-small weight file of `PASEKA_GARDEN_EVAL_MODEL` (the `encoder.yml` job).
 #[cfg(feature = "native")]
 #[test]
-#[ignore = "needs the e5-small weight file in ULEI_GARDEN_EVAL_MODEL"]
+#[ignore = "needs the e5-small weight file in PASEKA_GARDEN_EVAL_MODEL"]
 fn hint_recall_of_e5_small_stays_near_the_measured_one() {
-    let path = std::env::var_os("ULEI_GARDEN_EVAL_MODEL").expect("ULEI_GARDEN_EVAL_MODEL");
+    let path = std::env::var_os("PASEKA_GARDEN_EVAL_MODEL").expect("PASEKA_GARDEN_EVAL_MODEL");
     let model =
-        ulei_garden::embed::native::NativeEmbedder::load(std::path::Path::new(&path)).unwrap();
+        paseka_garden::embed::native::NativeEmbedder::load(std::path::Path::new(&path)).unwrap();
     let (mut store, cases) = garden();
     embed(&mut store, &model);
     let dense = recall(&store, &cases, Some(model.model_id()));

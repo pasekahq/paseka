@@ -1,4 +1,4 @@
-//! A scripted embedder helper: a POSIX sh script that speaks `ulei_garden::embed::pipe` with
+//! A scripted embedder helper: a POSIX sh script that speaks `paseka_garden::embed::pipe` with
 //! vectors of length 1, for one text per call. It writes its pid to `<name>.pid`, its ready line
 //! from the file `identity` and every request line to `<name>.log`, all in its directory.
 
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use ulei_garden::embed::pipe::{Helper, StartError};
+use paseka_garden::embed::pipe::{Helper, StartError};
 
 /// Answers the call with the one vector `[1.0]`.
 pub(crate) const ANSWER: &str = r#"printf '{"count":1,"dim":1}\n\000\000\200\077'"#;

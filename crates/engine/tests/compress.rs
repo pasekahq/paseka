@@ -15,24 +15,24 @@ use fake_gateway::{
     Answer, FakeGateway, InterruptMidWait, Recorder, Scratch, error_event, gateway_error, line,
     request, route, stop, text_block, text_step, turns, untagged, untagged_bodies,
 };
-use serde_json::json;
-use ulei_engine::agent::{
+use paseka_engine::agent::{
     Agent, COMPRESSION_RETRY_WAIT, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Sleeper, Step,
     Template,
 };
-use ulei_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
-use ulei_engine::compress::{
+use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
+use paseka_engine::compress::{
     Compaction, Compression, Compressor, Error, Prune, Settings, Skip, Summary, Window,
 };
-use ulei_engine::gateway::Client;
-use ulei_engine::journal::Journal;
-use ulei_engine::policy::{Chain, Origin};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Interrupt, Registry};
-use ulei_engine::wire::c4g::{
+use paseka_engine::gateway::Client;
+use paseka_engine::journal::Journal;
+use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Interrupt, Registry};
+use paseka_engine::wire::c4g::{
     Block, BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
 };
-use ulei_engine::zone::Zone;
+use paseka_engine::zone::Zone;
+use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
 const KEY: &str = "main";
@@ -168,7 +168,7 @@ fn prompt(body: &[u8]) -> String {
 }
 
 fn text_of(message: &Message) -> String {
-    ulei_engine::agent::text(message)
+    paseka_engine::agent::text(message)
 }
 
 /// The line that replaces the result of call `cN`, a `terminal` call of `make stepN`.
@@ -811,7 +811,7 @@ fn append_usage_turn(journal: &mut Journal, session: u64, input: u64) {
         .unwrap();
 }
 
-/// One turn of `prompt` on the key's session as `ulei-engine run` runs it: the compressor bound
+/// One turn of `prompt` on the key's session as `paseka-engine run` runs it: the compressor bound
 /// to the session and given its last step usage, compaction on `window`, then journaled.
 fn compacting_turn(
     journal: &mut Journal,

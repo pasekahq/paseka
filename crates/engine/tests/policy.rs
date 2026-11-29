@@ -9,11 +9,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use paseka_engine::policy::{Chain, Origin, Policy, Sender, StateDbGuard, StopDecision, Verdict};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Context, Interrupt, Output, Registry};
+use paseka_engine::wire::c4g::{Message, Role, ToolCall};
 use serde_json::{Value, json};
-use ulei_engine::policy::{Chain, Origin, Policy, Sender, StateDbGuard, StopDecision, Verdict};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Context, Interrupt, Output, Registry};
-use ulei_engine::wire::c4g::{Message, Role, ToolCall};
 
 const DB: &str = "/srv/agent/state/session.db";
 
@@ -76,7 +76,7 @@ impl Policy for Scripted {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ulei-policy-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("paseka-policy-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

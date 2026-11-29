@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use ulei_channels::render::{
+use paseka_channels::render::{
     TYPING_COOLDOWN, TYPING_INTERVAL, TYPING_SEND_TIMEOUT, TypingFailure, TypingRefresh,
 };
 

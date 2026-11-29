@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c10-archive.schema.json",
+  "$id": "https://paseka.invalid/contracts/c10-archive.schema.json",
   "title": "Archive",
-  "description": "C10 (draft): the archive: raw items of every source as they came, immutable and stored without loss, indexed by FTS5 over the text the putter gives and by metadata (who, when, source); no embeddings. An item is the original bytes of one record of one source, identified by the lowercase hex SHA-256 of those bytes; an entry names the item under a `(source, external_id)` pair. `put` adds an item or an entry and never changes one, and `put_begin`, `put_part` and `put_end` do the same for an original whose body would not fit one request, in parts (ADR-0076); `search` finds items by text and metadata; `read` returns the original bytes, whole or by range; `delete` is the owner's command and the only way anything leaves the archive, leaving an audit row; `sync` pulls the engine's raw dialogue through C6 `raw_sessions` as items of source `dialogue`. The forest beside it (ADR-0079) holds the compressed records the night stage makes from the archive's sessions: `forest_put` stores one, replacing the record of the same session that compresses any of the same entries, `forest_search` finds the current records by text, time and source, and `forest_forget` marks a record as not current or lifts its mark. The daemon `ulei-memory serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0051).",
+  "description": "C10 (draft): the archive: raw items of every source as they came, immutable and stored without loss, indexed by FTS5 over the text the putter gives and by metadata (who, when, source); no embeddings. An item is the original bytes of one record of one source, identified by the lowercase hex SHA-256 of those bytes; an entry names the item under a `(source, external_id)` pair. `put` adds an item or an entry and never changes one, and `put_begin`, `put_part` and `put_end` do the same for an original whose body would not fit one request, in parts (ADR-0076); `search` finds items by text and metadata; `read` returns the original bytes, whole or by range; `delete` is the owner's command and the only way anything leaves the archive, leaving an audit row; `sync` pulls the engine's raw dialogue through C6 `raw_sessions` as items of source `dialogue`. The forest beside it (ADR-0079) holds the compressed records the night stage makes from the archive's sessions: `forest_put` stores one, replacing the record of the same session that compresses any of the same entries, `forest_search` finds the current records by text, time and source, and `forest_forget` marks a record as not current or lifts its mark. The daemon `paseka-memory serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0051).",
   "x-methods": [
     {
       "name": "put",
@@ -114,7 +114,7 @@
         },
         "kind": {
           "type": "string",
-          "description": "Media type of the original bytes (`application/vnd.ulei.c4g-message+json` for the dialogue).",
+          "description": "Media type of the original bytes (`application/vnd.paseka.c4g-message+json` for the dialogue).",
           "minLength": 1
         },
         "text": {
@@ -1063,11 +1063,11 @@
     },
     "Health": {
       "type": "object",
-      "description": "The daemon's state for the operator, `ulei status` and the ready probe of the budgets.",
+      "description": "The daemon's state for the operator, `paseka status` and the ready probe of the budgets.",
       "properties": {
         "version": {
           "type": "string",
-          "description": "Server name and version, e.g. `ulei-memory 0.0.1`.",
+          "description": "Server name and version, e.g. `paseka-memory 0.0.1`.",
           "minLength": 1
         },
         "items": {

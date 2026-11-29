@@ -1,4 +1,4 @@
-//! Helpers shared by the `ulei-core` integration tests: owner-only scratch roots, hex and
+//! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
 //! packet signing, the golden fixture paths and the `serve` daemon.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
+use paseka_core::inbox::{EventRow, canonical};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use ulei_core::inbox::{EventRow, canonical};
 
 /// Test key of `contracts/fixtures/README.md`, the key of the golden databases.
 pub(crate) const GOLDEN_KEY_HEX: &str =
@@ -52,7 +52,7 @@ impl Scratch {
                 .as_nanos()
         });
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-it-{}-{started}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-it-{}-{started}-{n}", std::process::id()));
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)

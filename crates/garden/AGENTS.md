@@ -1,17 +1,17 @@
-# AGENTS.md — `ulei-garden`
+# AGENTS.md — `paseka-garden`
 
 The garden: typed facts about the owner's life with two time axes and provenance, the edge
 (intake queue) in front of it, and hybrid retrieval over it (C7). ADR-0043; as a live module,
 ADR-0047. What it is and how to run it: `README.md`.
 
-The model sees the garden through `ulei-engine` (ADR-0077): the core profile file in the
+The model sees the garden through `paseka-engine` (ADR-0077): the core profile file in the
 prompt, C7 `pointers` on owner turns, and C7 `search` and `propose` behind the tools
 `garden_search` and `garden_propose`. The second-level providers over the wire are not built
 (ADR-0047 section 9): `garden.second_level` accepts only `none`. The daemon and its embedder
-helper, the binary of the package `ulei-garden-embed` (`crates/garden-embed`, ADR-0104), are
-released, installed and run by `deploy/systemd/ulei-garden.service` (ADR-0075). Of the other modules,
-only the engine calls the daemon today: its turns, and the night gardener `ulei-engine night`
-(ADR-0078), run by the user timer `ulei-night.timer`, which calls `seedbed_take`,
+helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, ADR-0104), are
+released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
+only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
+(ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
 `seedbed_done`, `forget_take`, `forget_done`, `reconcile_take` and `reconcile_done`; until it
 processes them, seedbed records do not become facts and the digest receives nothing new from
 them. The engine's tool `garden_review` reads `reconcile_review`.
@@ -102,7 +102,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the bounding box, the rating and price thresholds and the latest verdict, and Rust applies the
   haversine distance, cuisine and bans and the order of ADR-0080 section 5.
 - The bed's grooming is `places::Bed::groom`, run by the worker inside its recheck pass only
-  with a `places::Recheck` source (`Worker::with_recheck`); `ulei-garden serve` has the source
+  with a `places::Recheck` source (`Worker::with_recheck`); `paseka-garden serve` has the source
   `none`, so it writes no `bed_recheck` row and adds no deadline (ADR-0080 section 6). A pass
   queues every attribute of a place not `gone` with `due_at` before now and drops every other
   row, hands the places with an `osm_id` of the oldest due rows, at most `recheck_batch`, to the
@@ -115,49 +115,49 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   after the earliest `due_at` not queued and the earliest `next_attempt` of a place with an
   `osm_id`, never before the next recheck pass. Grooming never writes `bed_verdict` or
   `bed_profile`; tests use an in-process fake source only.
-- `ulei-garden places import` (`places_import`) is a client of the daemon's socket, never a
+- `paseka-garden places import` (`places_import`) is a client of the daemon's socket, never a
   second opener of the live store: it checks a file by the syntax of ADR-0080 section 4 and by
   rehearsing its C7 writes on a `Store::open_in_memory` garden, and writes only a file without a
   refused line, through `places_write`, `places_verdict` and `places_profile` (`client::post`).
-  `ulei-garden places search|add-candidate|verdict` (`places_cli`) are clients of the socket
+  `paseka-garden places search|add-candidate|verdict` (`places_cli`) are clients of the socket
   too; the importer and they share `places_wire`, its `Socket` and its `Rehearsal`. A write of
   `add-candidate`, and the place and verdict of `verdict --name`, run on a `Rehearsal` first and
   only a write without a refusal is sent, so a refused command writes nothing; `verdict --name`
   looks up `--better-than` with a candidate `places_write` by id before it writes the place.
-- The integration tests that run the helper take it from beside `ulei-garden` in the target
+- The integration tests that run the helper take it from beside `paseka-garden` in the target
   directory (`tests/helper_bin`), where a workspace test run builds it; a run of this crate's
-  tests alone builds it first with `cargo build -p ulei-garden-embed` and the same profile,
+  tests alone builds it first with `cargo build -p paseka-garden-embed` and the same profile,
   target and features.
 - Embedding models sit behind a trait and are optional at run time; tests use a deterministic
-  fake embedder, in process or as `ulei-garden-embed --embedder fake` over synthetic artifact
+  fake embedder, in process or as `paseka-garden-embed --embedder fake` over synthetic artifact
   files, or the `native` backend on a tiny checkpoint converted at run time
   (`tests/tiny_bert`), and never download models. No model weights in the repository. The ONNX path runs in
   the CI job `garden-onnx` on the tiny model `ci/garden_onnx.py` writes at run time, with the
   ONNX Runtime library of the package pinned there by version and SHA-256 (ADR-0047 section
-  10): the ignored tests of `tests/onnx_tiny.rs` with `ULEI_GARDEN_TINY_MODEL_DIR` and
-  `ULEI_GARDEN_ORT_LIB` set, then the musl daemon with the real helper.
+  10): the ignored tests of `tests/onnx_tiny.rs` with `PASEKA_GARDEN_TINY_MODEL_DIR` and
+  `PASEKA_GARDEN_ORT_LIB` set, then the musl daemon with the real helper.
   `tests/tokenizer_golden.rs` needs the real bge-m3 `tokenizer.json` and stays ignored. The
   real model on the owner's corpus and gold set runs only outside the repository, by
   `docs/runbooks/garden-gold.md` against the targets of ADR-0050.
-- The daemon `ulei-garden serve` is the only process that opens the live store; other modules
+- The daemon `paseka-garden serve` is the only process that opens the live store; other modules
   reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). Its settings come from
-  the `[garden]` keys of `ulei.toml` through `ulei_contracts::config`; a new key is a C9 change.
+  the `[garden]` keys of `paseka.toml` through `paseka_contracts::config`; a new key is a C9 change.
 - The daemon is a static musl binary and links no ONNX Runtime, built without `onnx` at the
-  release profile's `"s"` by `cargo build --release --locked -p ulei-garden --bin ulei-garden
-  --target x86_64-unknown-linux-musl` and held to the `ulei-garden` section of `ci/budgets.sh`;
-  the model runs only in the helper `ulei-garden-embed`, whose `main.rs` is in its own package
+  release profile's `"s"` by `cargo build --release --locked -p paseka-garden --bin paseka-garden
+  --target x86_64-unknown-linux-musl` and held to the `paseka-garden` section of `ci/budgets.sh`;
+  the model runs only in the helper `paseka-garden-embed`, whose `main.rs` is in its own package
   `crates/garden-embed` (ADR-0104) and whose backends are this crate's `embed` modules. Its
   backend `onnx` (feature `onnx`) is a glibc build, `cargo build --release --locked -p
-  ulei-garden-embed --features onnx --target x86_64-unknown-linux-gnu`, not released, held to
-  `ULEI_GARDEN_EMBED_MAX_BINARY_BYTES` and to `ldd` listing only libc, libm, ld-linux and
-  libgcc_s. Its backend `native` (feature `native`, ADR-0087 E6) runs the encoder engine of the library crate `ulei-infer` (feature `bert`), the
+  paseka-garden-embed --features onnx --target x86_64-unknown-linux-gnu`, not released, held to
+  `PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES` and to `ldd` listing only libc, libm, ld-linux and
+  libgcc_s. Its backend `native` (feature `native`, ADR-0087 E6) runs the encoder engine of the library crate `paseka-infer` (feature `bert`), the
   one library this crate links (ADR-0072), on the weight file `embed::ENGINE_FILE` in the
   model directory, with the tokenizer, pooling and query and passage prefixes of its header,
   with one engine activation workspace (`bert::Workspace`) for passages and one for queries over
   the one mapped encoder, each kept from call to call and released after a call that left it
   above `embed::native::KEEP_BYTES` (passages) or `embed::native::QUERY_KEEP_BYTES` (queries),
   the idle row of ADR-0087 section 6; built with `native` alone it is a static musl binary, `cargo build --release --locked -p
-  ulei-garden-embed --features native --target x86_64-unknown-linux-musl`, the released helper,
+  paseka-garden-embed --features native --target x86_64-unknown-linux-musl`, the released helper,
   held to the same size row and checked to be static. The helper picks its backend by the model
   file in the model directory (`--embedder auto`, the default; a directory with both files is
   refused), so the daemon's command line is the same for both. `embed::pipe` is the one
@@ -179,7 +179,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the start, except one that refuses a corrupted weight file (refusal class `corrupted`,
   `pipe::StartError::Corrupt`) or a store whose last content check failed: then the daemon
   starts lexical-only with `dense: down` (ADR-0087 section 8). With the `native` backend the
-  worker runs `ulei-garden-embed verify` (`embed::check`, exit 3 = corrupted) at its first tick
+  worker runs `paseka-garden-embed verify` (`embed::check`, exit 3 = corrupted) at its first tick
   and every `garden.schedule.verify_interval`, deciding at every run from the model directory as
   it is then (no check while it holds the ONNX model and no engine file, which also ends a hold
   of an earlier verdict); a corrupted verdict holds the helper down
@@ -248,7 +248,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   threshold of any model. `garden.edge.reconcile_min_cosine` is read and ignored with one
   stderr line. The selection eval `tests/reconcile_eval.rs` runs the frozen synthetic set of
   `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and `--check`s it).
-- The night's judge (ADR-0096) runs in `ulei-engine night`, never here: `judge` is the
+- The night's judge (ADR-0096) runs in `paseka-engine night`, never here: `judge` is the
   garden's side. `reconcile_take` gives the due lexical hints, then reads the `hinted` facts
   with their current hints.
   `reconcile_done` checks every item before it applies any (`judge::check`: a fact that neither
@@ -313,8 +313,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The garden reaches the forest, the internet and language models only over the wire: no TLS
   stack and no client of a model gateway or vendor in this crate; the embedder is the only
   model it runs, in its helper.
-- Talk to other modules only through `ulei-contracts` and the wire; a new dependency needs an ADR.
+- Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
   The current ones: `rusqlite` and `serde_json` (ADR-0044), `rustix` (ADR-0048), `hmac` and
   `sha2` (ADR-0049), `ort` and `spm_precompiled` behind `onnx` (ADR-0045), the library crate
-  `ulei-infer` (ADR-0087, ADR-0072).
+  `paseka-infer` (ADR-0087, ADR-0072).
 - Check: `python3 -m ci.broad_check` from the repository root.

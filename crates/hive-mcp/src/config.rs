@@ -1,4 +1,4 @@
-//! The settings of `[hive_mcp]` in `ulei.toml` (C9), read through `ulei_contracts::config`, and
+//! The settings of `[hive_mcp]` in `paseka.toml` (C9), read through `paseka_contracts::config`, and
 //! the bearer token of the file `token_file` names.
 
 use std::fs;
@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ulei_contracts::config::{Config, Value};
+use paseka_contracts::config::{Config, Value};
 
 /// The actor of every call when `hive_mcp.actor` is unset.
 pub const DEFAULT_ACTOR: &str = "secretary";

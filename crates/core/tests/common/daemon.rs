@@ -1,4 +1,4 @@
-//! The `ulei-inbox serve` daemon as a child process and raw C1 requests on its socket.
+//! The `paseka-inbox serve` daemon as a child process and raw C1 requests on its socket.
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -6,9 +6,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use paseka_core::inbox::canonical;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use ulei_core::inbox::canonical;
 
 /// A running daemon, killed on drop.
 pub(crate) struct Daemon {
@@ -106,7 +106,7 @@ pub(crate) fn launch_config(
             .expect("stderr");
         return Started::Exited(status, stderr);
     }
-    assert_eq!(line, format!("ulei-inbox ready {}\n", socket.display()));
+    assert_eq!(line, format!("paseka-inbox ready {}\n", socket.display()));
     Started::Ready(Daemon {
         child,
         socket: socket.to_owned(),

@@ -266,7 +266,7 @@ fn with_transcripts(
                     quoted
                 }
                 Err(e) => {
-                    eprintln!("ulei-tg: voice transcription failed for {path}: {e}");
+                    eprintln!("paseka-tg: voice transcription failed for {path}: {e}");
                     format!(
                         "[voice message could not be transcribed automatically; the audio is available at: {path}]"
                     )

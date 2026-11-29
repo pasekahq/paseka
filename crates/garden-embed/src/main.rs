@@ -1,21 +1,21 @@
-//! `ulei-garden-embed`: the embedder helper of `ulei-garden serve` (ADR-0047 sections 1 and 2).
+//! `paseka-garden-embed`: the embedder helper of `paseka-garden serve` (ADR-0047 sections 1 and 2).
 //!
 //! ```text
-//! ulei-garden-embed [--embedder auto|native|onnx|fake] --model-dir DIR [--ort-lib LIB]
+//! paseka-garden-embed [--embedder auto|native|onnx|fake] --model-dir DIR [--ort-lib LIB]
 //!                   [--threads N] [--onnx-pooling cls|mean]
 //!                   [--onnx-query-prefix TEXT] [--onnx-passage-prefix TEXT]
-//! ulei-garden-embed convert --checkpoint DIR --token-order FILE --pooling mean|cls
+//! paseka-garden-embed convert --checkpoint DIR --token-order FILE --pooling mean|cls
 //!                           --query-prefix TEXT --passage-prefix TEXT
 //!                           [--act-block N] [--tokenizer FILE]
 //!                           [--tokenizer-pipeline whitespace-split|collapse-spaces]
 //!                           [--max-tokens N] --out FILE
-//! ulei-garden-embed verify FILE
-//! ulei-garden-embed --version
+//! paseka-garden-embed verify FILE
+//! paseka-garden-embed --version
 //! ```
 //! The backend is picked by `--embedder`, by default `auto`: by the model file in `--model-dir`
-//! (ADR-0087 E6). A directory with the encoder engine's weight file `model.ulei-infer` runs
+//! (ADR-0087 E6). A directory with the encoder engine's weight file `model.paseka-infer` runs
 //! `native`, one with `onnx/model_quantized.onnx` runs `onnx`, one with both is refused.
-//! `native` runs the encoder engine of `ulei-infer` on that weight file, one text at a time per
+//! `native` runs the encoder engine of `paseka-infer` on that weight file, one text at a time per
 //! lane, with the pooling, tokenizer and query and passage prefixes of its header,
 //! and exists only in a build with the `native` feature; it ignores `--ort-lib` and `--threads`.
 //! Its identity is the content digest sealed in the weight file's preamble (ADR-0087 E6c: the
@@ -27,7 +27,7 @@
 //! `--onnx-*` flags (default CLS pooling, no prefixes) run an e5 export instead, to compare
 //! it with `native`; the daemon passes none of them. `fake` is the crate's deterministic
 //! `HashEmbedder` and ignores the rest. `onnx` and `fake` take the SHA-256 of the two
-//! artifacts in `--model-dir` into the model's identity. Speaks `ulei_garden::embed::pipe` on
+//! artifacts in `--model-dir` into the model's identity. Speaks `paseka_garden::embed::pipe` on
 //! stdin and stdout until stdin ends: `native` and `fake` with its two lanes (ADR-0087 section
 //! 9), queries on the main thread and passages on a thread of their own at a lower priority
 //! (nice value `pipe::INDEX_NICE` above the helper's), `onnx` one call at a time; a failure to start is the pipe's
@@ -36,7 +36,7 @@
 //! `corrupted` (`pipe::CORRUPTED`) and exit 3 (ADR-0087 open question 15). A request line
 //! longer than `pipe::MAX_REQUEST` (8 MiB) is never read whole: `onnx` answers it with the
 //! pipe's error answer, and with lanes, where that answer would need the line's id, the helper
-//! prints `ulei-garden-embed: pipe: a request line longer than ... bytes` and exits 1.
+//! prints `paseka-garden-embed: pipe: a request line longer than ... bytes` and exits 1.
 //!
 //! `convert` writes the encoder engine's int8 weight file (ADR-0087 section 2) from the fp32
 //! checkpoint in `--checkpoint` (`config.json`, `model.safetensors`): `--token-order` is the
@@ -72,15 +72,15 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use paseka_infer::bert::convert::{self, Options};
+use paseka_infer::bert::{Pooling, Prefixes};
+use paseka_infer::text::Pipeline;
+use paseka_infer::weights::Checkpoint;
 use sha2::{Digest, Sha256};
-use ulei_infer::bert::convert::{self, Options};
-use ulei_infer::bert::{Pooling, Prefixes};
-use ulei_infer::text::Pipeline;
-use ulei_infer::weights::Checkpoint;
 
-use ulei_garden::embed::digest::{self, Hashing};
-use ulei_garden::embed::pipe::{self, Identity};
-use ulei_garden::embed::{ENGINE_FILE, Embedder, HashEmbedder, ONNX_FILE};
+use paseka_garden::embed::digest::{self, Hashing};
+use paseka_garden::embed::pipe::{self, Identity};
+use paseka_garden::embed::{ENGINE_FILE, Embedder, HashEmbedder, ONNX_FILE};
 
 /// Buckets of the fake.
 const FAKE_DIM: usize = 256;
@@ -213,9 +213,9 @@ fn load(args: &Args) -> Result<(Loaded, Identity), Refusal> {
 #[cfg(feature = "native")]
 fn native(args: &Args) -> Result<(Loaded, Identity), Refusal> {
     let embedder =
-        ulei_garden::embed::native::NativeEmbedder::load(&args.model_dir.join(ENGINE_FILE))
+        paseka_garden::embed::native::NativeEmbedder::load(&args.model_dir.join(ENGINE_FILE))
             .map_err(|e| Refusal {
-                corrupted: matches!(e, ulei_garden::embed::EmbedError::Corrupt(_)),
+                corrupted: matches!(e, paseka_garden::embed::EmbedError::Corrupt(_)),
                 reason: e.to_string(),
             })?;
     let identity = Identity {
@@ -235,7 +235,7 @@ fn native(_: &Args) -> Result<(Loaded, Identity), Refusal> {
 #[cfg(feature = "onnx")]
 fn onnx(args: &Args) -> Result<Box<dyn Embedder>, String> {
     let lib = args.ort_lib.as_deref().ok_or("--ort-lib is required")?;
-    ulei_garden::embed::onnx::OnnxEmbedder::load_with(
+    paseka_garden::embed::onnx::OnnxEmbedder::load_with(
         &args.model_dir,
         lib,
         args.threads,
@@ -275,7 +275,7 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// `ulei-garden-embed convert ...`: see the crate docs above.
+/// `paseka-garden-embed convert ...`: see the crate docs above.
 fn convert(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let (mut checkpoint, mut order, mut pooling, mut out) = (None, None, None, None);
     let mut block = convert::DEFAULT_BLOCK;
@@ -376,7 +376,7 @@ fn convert(args: impl Iterator<Item = OsString>) -> Result<String, String> {
 /// file there; returns the bytes written and the digest.
 fn write_sealed(
     out: &Path,
-    write: impl FnOnce(&mut Hashing<BufWriter<File>>) -> ulei_infer::Result<u64>,
+    write: impl FnOnce(&mut Hashing<BufWriter<File>>) -> paseka_infer::Result<u64>,
 ) -> Result<(u64, [u8; 32]), String> {
     let mut part = out.to_path_buf().into_os_string();
     part.push(".part");
@@ -396,12 +396,12 @@ fn write_sealed(
     })
 }
 
-/// `ulei-garden-embed verify FILE`: see the crate docs above. `Err` holds the exit code and the
+/// `paseka-garden-embed verify FILE`: see the crate docs above. `Err` holds the exit code and the
 /// line for stderr.
 fn verify(args: impl Iterator<Item = OsString>) -> Result<String, (u8, String)> {
     let args: Vec<OsString> = args.collect();
     let [path] = args.as_slice() else {
-        return Err((2, "usage: ulei-garden-embed verify FILE".into()));
+        return Err((2, "usage: paseka-garden-embed verify FILE".into()));
     };
     let path = Path::new(path);
     match digest::verify(path) {
@@ -427,8 +427,8 @@ fn main() -> ExitCode {
     if args.len() == 1 && args.peek().is_some_and(|a| a == "--version") {
         return match writeln!(
             io::stdout(),
-            "ulei-garden-embed {}",
-            ulei_contracts::BUILD_VERSION
+            "paseka-garden-embed {}",
+            paseka_contracts::BUILD_VERSION
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),
@@ -442,7 +442,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err((code, e)) => {
-                let _ = writeln!(io::stderr(), "ulei-garden-embed verify: {e}");
+                let _ = writeln!(io::stderr(), "paseka-garden-embed verify: {e}");
                 ExitCode::from(code)
             }
         };
@@ -455,7 +455,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                let _ = writeln!(io::stderr(), "ulei-garden-embed convert: {e}");
+                let _ = writeln!(io::stderr(), "paseka-garden-embed convert: {e}");
                 ExitCode::from(1)
             }
         };
@@ -480,7 +480,7 @@ fn main() -> ExitCode {
                 if let Err(e) = pipe::lower_this_thread() {
                     let _ = writeln!(
                         io::stderr(),
-                        "ulei-garden-embed: indexing lane keeps its priority: {e}"
+                        "paseka-garden-embed: indexing lane keeps its priority: {e}"
                     );
                 }
             },
@@ -495,7 +495,7 @@ fn main() -> ExitCode {
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            let _ = writeln!(io::stderr(), "ulei-garden-embed: pipe: {e}");
+            let _ = writeln!(io::stderr(), "paseka-garden-embed: pipe: {e}");
             ExitCode::from(1)
         }
     }

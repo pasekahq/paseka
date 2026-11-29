@@ -1,4 +1,4 @@
-//! The miss outbox through a search on `ulei_garden::serve::Server`, the worker on an injected
+//! The miss outbox through a search on `paseka_garden::serve::Server`, the worker on an injected
 //! clock and a fake C1 inbox on a Unix socket in the test. Keys and queries are synthetic.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
@@ -19,18 +19,18 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
+use paseka_garden::api::ApiConfig;
+use paseka_garden::edge::EdgeConfig;
+use paseka_garden::miss::{self, Inbox, ProducerKey};
+use paseka_garden::model::TtlTable;
+use paseka_garden::rerank;
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::wire::c7;
+use paseka_garden::worker::{Clock, Schedule, SystemClock, Wake, Worker};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use ulei_garden::api::ApiConfig;
-use ulei_garden::edge::EdgeConfig;
-use ulei_garden::miss::{self, Inbox, ProducerKey};
-use ulei_garden::model::TtlTable;
-use ulei_garden::rerank;
-use ulei_garden::second::Provider;
-use ulei_garden::serve::{Server, Settings, TIMEOUT, open};
-use ulei_garden::store::{Store, starting_domains};
-use ulei_garden::wire::c7;
-use ulei_garden::worker::{Clock, Schedule, SystemClock, Wake, Worker};
 
 const NOW: i64 = 1_800_000_000;
 /// The worker's start, after every row a search writes at the server's real clock.
@@ -75,7 +75,7 @@ impl Scratch {
         } else {
             PathBuf::from("/tmp")
         };
-        let dir = base.join(format!("ulei-garden-miss-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-garden-miss-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -612,7 +612,7 @@ fn a_pin_query_leaves_no_unkeyed_digest_in_the_row_or_the_published_id() {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         })
     };
-    let normalised = ulei_garden::edge::normalise(query);
+    let normalised = paseka_garden::edge::normalise(query);
     let mut unkeyed = Vec::new();
     for text in [query, normalised.as_str()] {
         unkeyed.push(format!("{:016x}", fnv1a(text.as_bytes())));

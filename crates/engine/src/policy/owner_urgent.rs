@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
+use paseka_contracts::generated::c4g::{Message, ToolCall};
 use serde_json::Value;
-use ulei_contracts::generated::c4g::{Message, ToolCall};
 
 use super::{Origin, Policy, Verdict};
 
@@ -49,8 +49,8 @@ impl Policy for OwnerUrgent {
 
 #[cfg(test)]
 mod tests {
+    use paseka_contracts::generated::c4g::Role;
     use serde_json::{Map, json};
-    use ulei_contracts::generated::c4g::Role;
 
     use super::super::Chain;
     use super::*;

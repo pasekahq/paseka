@@ -5,5 +5,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    ulei_fuzz::exercise_weight_file(data);
+    paseka_fuzz::exercise_weight_file(data);
 });

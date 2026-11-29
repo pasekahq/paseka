@@ -1,4 +1,4 @@
-//! `ulei-memory import` through the built binary against a running `ulei-memory serve`: stored
+//! `paseka-memory import` through the built binary against a running `paseka-memory serve`: stored
 //! and duplicate lines, refusals by the daemon and before it, `--skip`, and a daemon that is not
 //! there. All items are synthetic.
 
@@ -14,12 +14,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use paseka_memory::serve::MAX_BODY;
+use paseka_memory::wire::c10;
 use rusqlite::Connection;
 use serde_json::json;
-use ulei_memory::serve::MAX_BODY;
-use ulei_memory::wire::c10;
 
-const MEMORY: &str = env!("CARGO_BIN_EXE_ulei-memory");
+const MEMORY: &str = env!("CARGO_BIN_EXE_paseka-memory");
 
 /// A fresh 0700 directory short enough for a socket path, removed on drop.
 struct Scratch(PathBuf);
@@ -34,7 +34,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-memory-imp-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-memory-imp-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -48,9 +48,9 @@ impl Scratch {
         self.0.join("run/memory.sock")
     }
 
-    /// `ulei.toml` naming the archive, the socket and an engine nothing listens on.
+    /// `paseka.toml` naming the archive, the socket and an engine nothing listens on.
     fn config(&self) -> PathBuf {
-        let path = self.0.join("ulei.toml");
+        let path = self.0.join("paseka.toml");
         fs::write(
             &path,
             format!(
@@ -93,11 +93,11 @@ fn start(scratch: &Scratch) -> Daemon {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert!(line.starts_with("ulei-memory ready /"), "{line:?}");
+    assert!(line.starts_with("paseka-memory ready /"), "{line:?}");
     Daemon(child)
 }
 
-/// `ulei-memory import` with `args` and the scratch config, `input` on stdin.
+/// `paseka-memory import` with `args` and the scratch config, `input` on stdin.
 fn import(scratch: &Scratch, args: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(MEMORY)
         .arg("import")
@@ -306,7 +306,7 @@ fn a_wrong_flag_is_a_usage_error() {
         let out = import(&scratch, args, b"");
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(
-            stderr(&out).starts_with("usage: ulei-memory serve"),
+            stderr(&out).starts_with("usage: paseka-memory serve"),
             "{args:?}"
         );
     }

@@ -1,7 +1,7 @@
-"""Driver of the `ulei-priv` budgets (ADR-0073) on the static musl release binary.
+"""Driver of the `paseka-priv` budgets (ADR-0073) on the static musl release binary.
 
-``python3 ci/priv_run.py ULEI_PRIV WORKDIR`` is the `ulei-priv` section of ``ci/budgets.sh``: it
-starts ``ulei-priv serve`` as the runner's user on a policy of WORKDIR that allows its uid
+``python3 ci/priv_run.py PASEKA_PRIV WORKDIR`` is the `paseka-priv` section of ``ci/budgets.sh``: it
+starts ``paseka-priv serve`` as the runner's user on a policy of WORKDIR that allows its uid
 ``/bin/echo``, sends ``CALLS`` requests alternating ``run`` and ``list`` over the socket, checks
 one audit line per call, then reads the voluntary context switches of all threads of ``serve``
 over ``IDLE_SECONDS`` and its VmHWM. It prints one ``<name> <value>`` line per measurement.
@@ -23,7 +23,7 @@ from inbox_load import Failure, proc_field, stop, thread_switches
 CALLS = 200
 IDLE_SECONDS = 10
 SETTLE_SECONDS = 1.0
-READY = b"ulei-priv: ready: "
+READY = b"paseka-priv: ready: "
 READY_TIMEOUT = 10.0
 
 
@@ -98,13 +98,13 @@ def measure(priv: str, work: Path) -> dict[str, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
-        print("usage: ci/priv_run.py ULEI_PRIV WORKDIR", file=sys.stderr)
+        print("usage: ci/priv_run.py PASEKA_PRIV WORKDIR", file=sys.stderr)
         return 2
     try:
         for name, value in measure(argv[1], Path(argv[2])).items():
             print(name, value)
     except Failure as e:
-        print(f"ulei-priv run: {e}", file=sys.stderr)
+        print(f"paseka-priv run: {e}", file=sys.stderr)
         return 1
     return 0
 

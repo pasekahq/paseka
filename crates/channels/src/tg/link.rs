@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! The [`Dispatch`] of `ulei-tg` (ADR-0032 section 2, ADR-0033, ADR-0034, ADR-0035): notices go
+//! The [`Dispatch`] of `paseka-tg` (ADR-0032 section 2, ADR-0033, ADR-0034, ADR-0035): notices go
 //! straight to the owner; turns and commands go to the engine on a thread of their own, which
 //! echoes a turn's voice transcripts to the owner before submitting it, whose replies and
 //! failures reach the owner through the [`Outbox`], and every accepted turn is read to its end
@@ -102,7 +102,7 @@ impl Link {
 
     fn queue(&self, chat_id: i64, job: Job) {
         if self.jobs.send(job).is_err() {
-            eprintln!("ulei-tg: engine thread gone, work for chat {chat_id} dropped");
+            eprintln!("paseka-tg: engine thread gone, work for chat {chat_id} dropped");
         }
     }
 }
@@ -185,7 +185,7 @@ impl Worker {
                     .outbox
                     .echo(turn.chat_id, format!("🎙️ \"{transcript}\""))
                 {
-                    eprintln!("ulei-tg: echo to chat {} dropped: {e}", turn.chat_id);
+                    eprintln!("paseka-tg: echo to chat {} dropped: {e}", turn.chat_id);
                 }
             }
         }
@@ -201,7 +201,10 @@ impl Worker {
             }
         };
         if let Err(e) = followed {
-            eprintln!("ulei-tg: reader of chat {} not started: {e}", turn.chat_id);
+            eprintln!(
+                "paseka-tg: reader of chat {} not started: {e}",
+                turn.chat_id
+            );
             deliver(&self.outbox, turn.chat_id, turn.message_id, ENGINE_FAILED);
         }
     }
@@ -246,7 +249,7 @@ pub fn spawn_vital(name: &str, body: impl FnOnce() + Send + 'static) -> io::Resu
             .unwrap_or("no message");
         let _ = writeln!(
             io::stderr().lock(),
-            "ulei-tg: {label} thread panicked: {}",
+            "paseka-tg: {label} thread panicked: {}",
             message.replace('\n', " ")
         );
         process::exit(1);
@@ -255,13 +258,13 @@ pub fn spawn_vital(name: &str, body: impl FnOnce() + Send + 'static) -> io::Resu
 
 fn failed(chat_id: i64, message: &str, failure: Option<&c6::Error>) {
     match failure {
-        Some(e) => eprintln!("ulei-tg: engine call for chat {chat_id} failed: {e}"),
-        None => eprintln!("ulei-tg: engine call for chat {chat_id} failed: {message}"),
+        Some(e) => eprintln!("paseka-tg: engine call for chat {chat_id} failed: {e}"),
+        None => eprintln!("paseka-tg: engine call for chat {chat_id} failed: {message}"),
     }
 }
 
 fn deliver(outbox: &Outbox, chat_id: i64, reply_to: Option<i64>, text: impl Into<String>) {
     if let Err(e) = outbox.deliver(chat_id, reply_to, text, true) {
-        eprintln!("ulei-tg: reply to chat {chat_id} dropped: {e}");
+        eprintln!("paseka-tg: reply to chat {chat_id} dropped: {e}");
     }
 }

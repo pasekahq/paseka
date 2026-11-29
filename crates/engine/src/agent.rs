@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     Block, BlockType, CacheMode, Effort, Error as GatewayError, ErrorClass, Message, Role,
     RouteInfo, StopReason, StreamEvent, Tool, ToolCall, TurnRequest, Usage,
 };

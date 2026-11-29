@@ -1,0 +1,53 @@
+# paseka engine (user unit, ADR-0042): serves C6 on engine.c6_socket and runs turns on the qb
+# gateway. Its tools and their child processes share the unit's sandbox: they write only the
+# engine state directory, the socket directory and a private /tmp, and start in the writable
+# work directory. Paths they must not read: the drop-in of paseka-engine.service.d/ (ADR-0069);
+# on a host whose user manager cannot create namespaces: system/paseka-engine.service.
+[Unit]
+Description=paseka engine
+StartLimitIntervalSec=0
+
+[Service]
+# On the owner turn's path, outside any IO-capped slice (ADR-0042 section 11).
+Slice=paseka.slice
+Type=exec
+Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
+ExecStart=%h/.local/bin/paseka-engine serve
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=60s
+# A refused config exits 2: no restart fixes it.
+RestartPreventExitStatus=2
+# A tool's child the kernel kills at MemoryMax (a heavy build, pip) ends alone; the engine keeps
+# running. An OOM kill of the engine itself is a failure and restarts the unit.
+OOMPolicy=continue
+StateDirectory=paseka/engine paseka/engine/work
+StateDirectoryMode=0700
+# Shared with paseka-inbox.service, so a stop of one unit keeps the other's socket.
+RuntimeDirectory=paseka
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/engine %t/paseka
+# The home is read-only: a relative path of write_file or terminal lands here, not in $HOME.
+WorkingDirectory=%S/paseka/engine/work
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# No MemoryDenyWriteExecute: MCP servers and terminal commands may run a JIT.
+UMask=0077
+MemoryMax=512M
+TasksMax=256
+
+[Install]
+WantedBy=default.target

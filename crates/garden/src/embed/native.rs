@@ -1,5 +1,5 @@
-//! The encoder engine of `ulei-infer` (ADR-0087 E6) behind [`Embedder`]: the int8 weight file
-//! [`super::ENGINE_FILE`] written by `ulei-garden-embed convert`, mapped read-only, with the
+//! The encoder engine of `paseka-infer` (ADR-0087 E6) behind [`Embedder`]: the int8 weight file
+//! [`super::ENGINE_FILE`] written by `paseka-garden-embed convert`, mapped read-only, with the
 //! tokenizer, pooling and the query and passage prefixes of its header. One text at a time on
 //! the calling thread; no thread, timer or file is touched between calls. Queries and passages
 //! have an activation workspace ([`Workspace`]) each, so the helper's query lane and indexing
@@ -12,8 +12,8 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use ulei_infer::bert::{Encoder, Prefixes, Workspace};
-use ulei_infer::weights::file::WeightFile;
+use paseka_infer::bert::{Encoder, Prefixes, Workspace};
+use paseka_infer::weights::file::WeightFile;
 
 use super::digest::{VerifyError, open_sealed};
 use super::{EmbedError, Embedder, lock};
@@ -47,7 +47,7 @@ impl NativeEmbedder {
     /// digest the converter sealed into the file's preamble (ADR-0087 E6c), taken as it is: the
     /// start checks only what reads no blob (the preamble, the file's length against the one it
     /// records, the header and the tensor table), so a changed blob byte is found by
-    /// `ulei-garden-embed verify`, not here. The mapping is of the file opened here, so a new
+    /// `paseka-garden-embed verify`, not here. The mapping is of the file opened here, so a new
     /// file renamed over `path` meanwhile (the supported way to replace it; writing the file in
     /// place while it is mapped is not) takes effect at the next start. The mapping lives until
     /// the process ends.
@@ -71,10 +71,10 @@ impl NativeEmbedder {
         let encoder = Encoder::from_file(weights).map_err(|e| named(&e))?;
         let max_tokens = encoder
             .tokenizer()
-            .map_or(0, ulei_infer::text::Tokenizer::max_tokens);
+            .map_or(0, paseka_infer::text::Tokenizer::max_tokens);
         let config = encoder.config();
         let name = format!(
-            "ulei-infer-bert-int8-{}-{max_tokens}",
+            "paseka-infer-bert-int8-{}-{max_tokens}",
             config.pooling.name()
         );
         let dim = config.hidden_size;
@@ -112,7 +112,7 @@ impl NativeEmbedder {
         prefix: &str,
         texts: &[&str],
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
-        let run = |e: ulei_infer::Error| EmbedError::Run(e.to_string());
+        let run = |e: paseka_infer::Error| EmbedError::Run(e.to_string());
         let mut ws = lock(workspace);
         let vectors = texts
             .iter()

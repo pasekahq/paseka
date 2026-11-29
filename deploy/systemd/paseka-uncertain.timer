@@ -1,0 +1,12 @@
+# paseka uncertain alerter's timer (user unit, ADR-0097 section 5): starts paseka-uncertain.service
+# every 10 minutes while the user manager runs.
+[Unit]
+Description=paseka uncertain alerter, every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=30s
+Unit=paseka-uncertain.service
+
+[Install]
+WantedBy=timers.target

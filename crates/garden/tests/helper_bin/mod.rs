@@ -1,14 +1,15 @@
-//! The embedder helper `ulei-garden-embed`, a binary of its own package (ADR-0104), which a test
-//! run of the workspace builds beside this package's `ulei-garden`.
+//! The embedder helper `paseka-garden-embed`, a binary of its own package (ADR-0104), which a test
+//! run of the workspace builds beside this package's `paseka-garden`.
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
 static EMBED: LazyLock<String> = LazyLock::new(|| {
-    let path = PathBuf::from(env!("CARGO_BIN_EXE_ulei-garden")).with_file_name("ulei-garden-embed");
+    let path =
+        PathBuf::from(env!("CARGO_BIN_EXE_paseka-garden")).with_file_name("paseka-garden-embed");
     assert!(
         path.is_file(),
-        "{} is not built: run the workspace's tests, or first `cargo build -p ulei-garden-embed` \
+        "{} is not built: run the workspace's tests, or first `cargo build -p paseka-garden-embed` \
          with this run's profile, target and features",
         path.display()
     );

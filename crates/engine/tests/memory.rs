@@ -13,12 +13,12 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fake_gateway::Scratch;
+use paseka_engine::prompt::Brain;
+use paseka_engine::prompt::core::Core;
+use paseka_engine::skills::Skills;
+use paseka_engine::tools::{Context, Interrupt, Memory, Output, Registry};
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
-use ulei_engine::prompt::Brain;
-use ulei_engine::prompt::core::Core;
-use ulei_engine::skills::Skills;
-use ulei_engine::tools::{Context, Interrupt, Memory, Output, Registry};
 
 const ALPHA_BETA: &str = "Synthetic alpha fact.\n§\nSynthetic beta fact.";
 const NOTE: &str = "\"note\": \"Write saved. This update is complete — do not repeat it.\"}";

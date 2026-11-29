@@ -1,9 +1,9 @@
 """Test of ``deploy/rollback.sh`` on fake homes (docs/runbooks/mvp-pilot-cutover.md, part 3).
 
 ``python3 ci/rollback_run.py WORKDIR`` runs the rollback script with HOME under WORKDIR, a
-synthetic ``ulei.toml`` and inbox root, and a ``systemctl`` on PATH that records its calls. It
+synthetic ``paseka.toml`` and inbox root, and a ``systemctl`` on PATH that records its calls. It
 checks the calls in order, the config change, that nothing is deleted, that a second run changes
-nothing, that ``ulei-hive-mcp.service`` is stopped and disabled with the three other units when it
+nothing, that ``paseka-hive-mcp.service`` is stopped and disabled with the three other units when it
 is installed and skipped with a note when its LoadState is ``not-found``, that a run with an
 expected file or unit missing is refused before any change, and that a failed step is one stderr
 line naming it. Each check's result is one GitHub annotation; any
@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/rollback.sh"
 OLD_UNIT = "old-gateway.service"
 TIMEOUT = 30.0
-HIVE_UNIT = "ulei-hive-mcp.service"
-STOP_THREE = "--user disable --now ulei-tg.service ulei-inbox.service ulei-engine.service"
+HIVE_UNIT = "paseka-hive-mcp.service"
+STOP_THREE = "--user disable --now paseka-tg.service paseka-inbox.service paseka-engine.service"
 STOP = f"{STOP_THREE} {HIVE_UNIT}"
 SHOW = f"--user show -p LoadState --value -- {OLD_UNIT}"
 SHOW_HIVE = f"--user show -p LoadState --value -- {HIVE_UNIT}"
@@ -39,7 +39,7 @@ socket = "/run/example/inbox.sock"
 deliver = true
 
 [engine]
-journal = "{home}/.local/state/ulei/engine/journal.sqlite3"
+journal = "{home}/.local/state/paseka/engine/journal.sqlite3"
 c6_socket = "/run/example/c6.sock"
 
 [telegram]
@@ -54,7 +54,7 @@ case "$*" in
   *"${{FAKE_FAIL:-//}}"*) echo "Failed to $1 $2: synthetic failure" >&2; exit 1 ;;
 esac
 case "$*" in
-  "--user show -p LoadState --value -- ulei-hive-mcp.service")
+  "--user show -p LoadState --value -- paseka-hive-mcp.service")
     echo "${{FAKE_HIVE_LOADSTATE:-loaded}}" ;;
   "--user show -p LoadState --value -- "*) echo "${{FAKE_LOADSTATE:-loaded}}" ;;
 esac
@@ -87,13 +87,13 @@ def fake_home(work: Path, name: str) -> Path:
     (root / "producer.key").write_bytes(bytes(range(32)))
     (root / "consumer.lock").write_bytes(b"")
     (root / "MARKER").write_text("synthetic marker\n")
-    journal = home / ".local/state/ulei/engine/journal.sqlite3"
+    journal = home / ".local/state/paseka/engine/journal.sqlite3"
     journal.parent.mkdir(parents=True)
     journal.write_bytes(b"synthetic journal\n")
     secret = home / "secrets/bot.token"
     secret.parent.mkdir()
     secret.write_text("synthetic-token-0001\n")
-    config = home / ".config/ulei/ulei.toml"
+    config = home / ".config/paseka/paseka.toml"
     config.parent.mkdir(parents=True)
     config.write_text(CONFIG.format(home=home))
     for path in (root / "producer.key", secret, config):
@@ -162,7 +162,7 @@ def run(work: Path) -> bool:
     rollback = Rollback(work)
     home = fake_home(work, "home")
     root = home / "live/owner-inbox"
-    config = home / ".config/ulei/ulei.toml"
+    config = home / ".config/paseka/paseka.toml"
 
     def first() -> str:
         before = snapshot(home)
@@ -213,7 +213,7 @@ def run(work: Path) -> bool:
 
     def without_hive() -> str:
         bare = fake_home(work, "home-no-hive-mcp")
-        bare_config = bare / ".config/ulei/ulei.toml"
+        bare_config = bare / ".config/paseka/paseka.toml"
         want_calls = [SHOW, SHOW_HIVE, STOP_THREE, START]
         done, calls = rollback.run(bare, OLD_UNIT, FAKE_HIVE_LOADSTATE="not-found")
         if done.returncode != 0 or done.stderr:
@@ -240,7 +240,7 @@ def run(work: Path) -> bool:
 
     def refused() -> str:
         no_config = fake_home(work, "home-no-config")
-        (no_config / ".config/ulei/ulei.toml").unlink()
+        (no_config / ".config/paseka/paseka.toml").unlink()
         no_events = fake_home(work, "home-no-events")
         (no_events / "live/owner-inbox/events.sqlite3").unlink()
         no_unit = fake_home(work, "home-no-unit")
@@ -253,13 +253,13 @@ def run(work: Path) -> bool:
             expect_refused(rollback, no_show, "check", "synthetic failure", OLD_UNIT,
                            FAKE_FAIL=f"-- {HIVE_UNIT}"),
         ]
-        for args in ((), ("ulei-inbox.service",)):
+        for args in ((), ("paseka-inbox.service",)):
             done, calls = rollback.run(no_unit, *args)
             if done.returncode != 2 or calls:
                 raise Failure(
                     f"arguments {args}: exit {done.returncode}, calls {calls}, not a usage error"
                 )
-        return "; ".join(results) + "; no argument or a ulei unit: exit 2 with no call"
+        return "; ".join(results) + "; no argument or a paseka unit: exit 2 with no call"
 
     def failed_step() -> str:
         fresh = fake_home(work, "home-fail")

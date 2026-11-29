@@ -15,9 +15,9 @@
 use std::io::Write;
 use std::time::Instant;
 
+use paseka_infer::kernels::{self, Kernel, Quant, Scratch, Softmax};
+use paseka_infer::ops;
 use serde_json::json;
-use ulei_infer::kernels::{self, Kernel, Quant, Scratch, Softmax};
-use ulei_infer::ops;
 
 /// xorshift64*, deterministic.
 struct Rng(u64);

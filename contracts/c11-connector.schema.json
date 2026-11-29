@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c11-connector.schema.json",
+  "$id": "https://paseka.invalid/contracts/c11-connector.schema.json",
   "title": "Source connector",
-  "description": "C11 (draft): a source connector, a program the runner `ulei-connectors` starts on a schedule to pull new raw records of one source. Its directory in `connectors.dir` holds the `Manifest` as `connector.json`. Once per run the runner hands it a `Request`; the connector answers `Item`s with cursors over the transport its manifest names (`x-stdio`, `x-mcp`) or an `Error`. The runner puts each item into the archive as a C10 `put` with `source` set to the manifest's `name`; the connector never reaches the archive. Inside a run the connector reaches the network only through the broker (`BrokerRequest`, `BrokerReply`) unless the owner's `connectors.<name>.network` says otherwise. The runner appends one `RunRecord` per run to `connectors.log` (ADR-0056).",
+  "description": "C11 (draft): a source connector, a program the runner `paseka-connectors` starts on a schedule to pull new raw records of one source. Its directory in `connectors.dir` holds the `Manifest` as `connector.json`. Once per run the runner hands it a `Request`; the connector answers `Item`s with cursors over the transport its manifest names (`x-stdio`, `x-mcp`) or an `Error`. The runner puts each item into the archive as a C10 `put` with `source` set to the manifest's `name`; the connector never reaches the archive. Inside a run the connector reaches the network only through the broker (`BrokerRequest`, `BrokerReply`) unless the owner's `connectors.<name>.network` says otherwise. The runner appends one `RunRecord` per run to `connectors.log` (ADR-0056).",
   "x-stdio": {
     "request": "the runner writes the `Request` as one JSON line on stdin and closes it",
     "lines": "the connector writes one `Line` per line on stdout, UTF-8 JSON ended by a newline; the run's last line is `done` or `error`",
@@ -12,7 +12,7 @@
   },
   "x-mcp": {
     "server": "the connector is an MCP server over stdio, newline-delimited JSON-RPC, initialized with the protocol version and client info of the engine's MCP client (ADR-0026)",
-    "tool": "ulei_pull",
+    "tool": "paseka_pull",
     "arguments": "#/$defs/Request",
     "result": "#/$defs/Page",
     "error": "#/$defs/Error",
@@ -22,7 +22,7 @@
   "$defs": {
     "Name": {
       "type": "string",
-      "description": "A connector's name: its directory in `connectors.dir`, its item section in `ulei.toml` and the C10 `source` of its items. `dialogue` is the archive's own source and is no connector's name.",
+      "description": "A connector's name: its directory in `connectors.dir`, its item section in `paseka.toml` and the C10 `source` of its items. `dialogue` is the archive's own source and is no connector's name.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "not": {
         "const": "dialogue"
@@ -57,7 +57,7 @@
     },
     "Transport": {
       "type": "string",
-      "description": "`stdio`: the line protocol of `x-stdio`; `mcp`: an MCP server serving `ulei_pull` (`x-mcp`).",
+      "description": "`stdio`: the line protocol of `x-stdio`; `mcp`: an MCP server serving `paseka_pull` (`x-mcp`).",
       "enum": [
         "stdio",
         "mcp"
@@ -99,7 +99,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "`connector.json` in the connector's directory. It names no access beyond its source's addresses and its key: every widening is the owner's record in `ulei.toml`.",
+      "description": "`connector.json` in the connector's directory. It names no access beyond its source's addresses and its key: every widening is the owner's record in `paseka.toml`.",
       "properties": {
         "name": {
           "$ref": "#/$defs/Name"
@@ -160,7 +160,7 @@
     },
     "Request": {
       "type": "object",
-      "description": "What the runner hands the connector once per run (stdio) or as the `ulei_pull` arguments of each page (MCP).",
+      "description": "What the runner hands the connector once per run (stdio) or as the `paseka_pull` arguments of each page (MCP).",
       "properties": {
         "contract": {
           "$ref": "#/$defs/Semver"
@@ -404,7 +404,7 @@
     },
     "Page": {
       "type": "object",
-      "description": "The `structuredContent` of an MCP connector's `ulei_pull` result.",
+      "description": "The `structuredContent` of an MCP connector's `paseka_pull` result.",
       "properties": {
         "items": {
           "type": "array",
@@ -523,7 +523,7 @@
     },
     "Grants": {
       "type": "object",
-      "description": "The owner's records of `connectors.<name>` in effect for a run, each as `ulei.toml` gives it, lists split at commas; absent keys grant nothing.",
+      "description": "The owner's records of `connectors.<name>` in effect for a run, each as `paseka.toml` gives it, lists split at commas; absent keys grant nothing.",
       "properties": {
         "allow": {
           "type": "array",

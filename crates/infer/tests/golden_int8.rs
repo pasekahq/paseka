@@ -2,34 +2,34 @@
 //! file against the `PyTorch` fp32 dumps of E0 and against the Python simulation of the same
 //! quantisation scheme.
 //!
-//! Needs `ULEI_INFER_INT8_FILE` (the weight file `ulei-garden-embed convert` wrote) and
-//! `ULEI_INFER_GOLDEN_DIR` (the fp32 dump directory holding `manifest.json`); skips when either
+//! Needs `PASEKA_INFER_INT8_FILE` (the weight file `paseka-garden-embed convert` wrote) and
+//! `PASEKA_INFER_GOLDEN_DIR` (the fp32 dump directory holding `manifest.json`); skips when either
 //! is unset. Acceptance against fp32 (ADR-0087 section 4, E3, and open question 7): pooled
 //! cosine >= 0.999 on every case for a model of fewer than 24 layers (e5-small); for one of 24
-//! layers or more (bge-m3) >= 0.997 on every case and a median >= 0.998 over the cases. With `ULEI_INFER_SIM_DIR` (dumps of the simulated scheme in the same format) it also
+//! layers or more (bge-m3) >= 0.997 on every case and a median >= 0.998 over the cases. With `PASEKA_INFER_SIM_DIR` (dumps of the simulated scheme in the same format) it also
 //! compares every tensor with the simulation: max abs diff and pooled cosine. With
-//! `ULEI_INFER_MODEL_DIR` (the fp32 checkpoint) it also times the fp32 forward pass of each case
-//! (informational). `ULEI_INFER_GOLDEN_CASES` (comma-separated ids) limits the cases.
+//! `PASEKA_INFER_MODEL_DIR` (the fp32 checkpoint) it also times the fp32 forward pass of each case
+//! (informational). `PASEKA_INFER_GOLDEN_CASES` (comma-separated ids) limits the cases.
 //!
 //! Text in (ADR-0087 E2): the file's tokenizer must give each case's `input_ids` from its
 //! `prefixed_text` exactly, and `Encoder::embed_text` the same bytes as the forward pass on the
 //! dumped ids.
 //!
 //! Two narrower checks against the simulation isolate the arithmetic from the propagation of
-//! rare int8 rounding flips: `ULEI_INFER_SIM_LINEAR_DIR` (inputs and outputs of every linear
+//! rare int8 rounding flips: `PASEKA_INFER_SIM_LINEAR_DIR` (inputs and outputs of every linear
 //! layer of the simulation, `linears.json`) runs each linear layer of the file on the
-//! simulation's own input; with `ULEI_INFER_SIM_DIR`, every layer also runs on the
+//! simulation's own input; with `PASEKA_INFER_SIM_DIR`, every layer also runs on the
 //! simulation's output of the layer before it.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use paseka_infer::bert::{Config, Encoder, Pooling, Workspace};
+use paseka_infer::kernels;
+use paseka_infer::weights::Checkpoint;
+use paseka_infer::weights::file::WeightFile;
 use serde_json::Value;
-use ulei_infer::bert::{Config, Encoder, Pooling, Workspace};
-use ulei_infer::kernels;
-use ulei_infer::weights::Checkpoint;
-use ulei_infer::weights::file::WeightFile;
 
 /// The bounds against fp32 by depth (owner's decision on ADR-0087 open question 7): the
 /// minimum over the cases and the median, for models of fewer than [`DEEP_LAYERS`] layers and
@@ -124,15 +124,15 @@ fn tensor(dir: &Path, case: &Value, name: &str) -> Vec<f32> {
 #[allow(clippy::too_many_lines)]
 fn int8_forward_against_fp32_and_simulation() {
     let (Some(file), Some(golden)) = (
-        std::env::var_os("ULEI_INFER_INT8_FILE").map(PathBuf::from),
-        std::env::var_os("ULEI_INFER_GOLDEN_DIR").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_INT8_FILE").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_GOLDEN_DIR").map(PathBuf::from),
     ) else {
-        eprintln!("skipped: set ULEI_INFER_INT8_FILE and ULEI_INFER_GOLDEN_DIR");
+        eprintln!("skipped: set PASEKA_INFER_INT8_FILE and PASEKA_INFER_GOLDEN_DIR");
         return;
     };
-    let sim = std::env::var_os("ULEI_INFER_SIM_DIR").map(PathBuf::from);
-    let model = std::env::var_os("ULEI_INFER_MODEL_DIR").map(PathBuf::from);
-    let only: Option<Vec<String>> = std::env::var("ULEI_INFER_GOLDEN_CASES")
+    let sim = std::env::var_os("PASEKA_INFER_SIM_DIR").map(PathBuf::from);
+    let model = std::env::var_os("PASEKA_INFER_MODEL_DIR").map(PathBuf::from);
+    let only: Option<Vec<String>> = std::env::var("PASEKA_INFER_GOLDEN_CASES")
         .ok()
         .map(|s| s.split(',').map(str::to_string).collect());
 
@@ -293,10 +293,10 @@ fn int8_forward_against_fp32_and_simulation() {
 #[allow(clippy::many_single_char_names)]
 fn int8_linear_layers_against_simulation() {
     let (Some(file), Some(dir)) = (
-        std::env::var_os("ULEI_INFER_INT8_FILE").map(PathBuf::from),
-        std::env::var_os("ULEI_INFER_SIM_LINEAR_DIR").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_INT8_FILE").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_SIM_LINEAR_DIR").map(PathBuf::from),
     ) else {
-        eprintln!("skipped: set ULEI_INFER_INT8_FILE and ULEI_INFER_SIM_LINEAR_DIR");
+        eprintln!("skipped: set PASEKA_INFER_INT8_FILE and PASEKA_INFER_SIM_LINEAR_DIR");
         return;
     };
     let weights = WeightFile::open(&file).unwrap();
@@ -346,10 +346,10 @@ fn int8_linear_layers_against_simulation() {
 #[test]
 fn int8_layers_teacher_forced_against_simulation() {
     let (Some(file), Some(dir)) = (
-        std::env::var_os("ULEI_INFER_INT8_FILE").map(PathBuf::from),
-        std::env::var_os("ULEI_INFER_SIM_DIR").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_INT8_FILE").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_SIM_DIR").map(PathBuf::from),
     ) else {
-        eprintln!("skipped: set ULEI_INFER_INT8_FILE and ULEI_INFER_SIM_DIR");
+        eprintln!("skipped: set PASEKA_INFER_INT8_FILE and PASEKA_INFER_SIM_DIR");
         return;
     };
     let weights = WeightFile::open(&file).unwrap();
@@ -396,10 +396,10 @@ fn int8_layers_teacher_forced_against_simulation() {
 #[test]
 fn every_kernel_gives_bit_identical_vectors() {
     let (Some(file), Some(golden)) = (
-        std::env::var_os("ULEI_INFER_INT8_FILE").map(PathBuf::from),
-        std::env::var_os("ULEI_INFER_GOLDEN_DIR").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_INT8_FILE").map(PathBuf::from),
+        std::env::var_os("PASEKA_INFER_GOLDEN_DIR").map(PathBuf::from),
     ) else {
-        eprintln!("skipped: set ULEI_INFER_INT8_FILE and ULEI_INFER_GOLDEN_DIR");
+        eprintln!("skipped: set PASEKA_INFER_INT8_FILE and PASEKA_INFER_GOLDEN_DIR");
         return;
     };
     let weights = WeightFile::open(&file).unwrap();

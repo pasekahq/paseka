@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use paseka_memory::wire::c6::{RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped};
 use serde_json::{Value, json};
-use ulei_memory::wire::c6::{RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped};
 
 /// One journal row: a served message or a message the engine skips.
 #[derive(Clone, Debug)]

@@ -1,6 +1,6 @@
 # Render golden fixtures
 
-Inputs and expected outputs of the reply renderer (`ulei_channels::render`). The expected
+Inputs and expected outputs of the reply renderer (`paseka_channels::render`). The expected
 outputs were produced by running the reference agent's own functions (`ref-agent` in
 `THIRD_PARTY_NOTICES.md`: the Telegram adapter's `format_message`, `_strip_mdv2`,
 `_separate_chunk_indicator_from_fence` and the chunk post-processing of `send`, the base

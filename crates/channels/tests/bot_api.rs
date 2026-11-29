@@ -17,14 +17,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use paseka_channels::bot_api::{
+    Client, Config, DELIVERY_FAILED_NOTICE, ErrorKind, FileInfo, FloodLimiter, MediaKind, Poller,
+    Sender, Stop, SystemClock, TextMessage, Upload,
+};
 use serde_json::{Value, json};
 use support::fake_bot_api::{FakeBotApi, Reply, fail, ok};
 use support::fake_clock::FakeClock;
 use support::sender::{sender, sent};
-use ulei_channels::bot_api::{
-    Client, Config, DELIVERY_FAILED_NOTICE, ErrorKind, FileInfo, FloodLimiter, MediaKind, Poller,
-    Sender, Stop, SystemClock, TextMessage, Upload,
-};
 
 const TOKEN: &str = "123456:TEST";
 const CHAT: i64 = 1001;
@@ -53,7 +53,7 @@ fn update(id: i64) -> Value {
 fn temp_path(tag: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("ulei-bot-api-{}-{n}-{tag}", std::process::id()))
+    std::env::temp_dir().join(format!("paseka-bot-api-{}-{n}-{tag}", std::process::id()))
 }
 
 fn secs(s: u64) -> Duration {

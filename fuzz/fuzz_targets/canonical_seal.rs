@@ -5,14 +5,14 @@
 use std::io::Cursor;
 
 use libfuzzer_sys::fuzz_target;
-use ulei_infer::weights::file;
+use paseka_infer::weights::file;
 
 fuzz_target!(|data: &[u8]| {
     let [k, rest @ ..] = data else { return };
     let (sizes, body) = rest.split_at(usize::from(*k).min(rest.len()));
     let mut got = Vec::new();
     let n = file::canonical(
-        ulei_fuzz::Chunky { data: body, sizes, at: 0, turn: 0 },
+        paseka_fuzz::Chunky { data: body, sizes, at: 0, turn: 0 },
         |c| got.extend_from_slice(c),
     )
     .expect("in-memory read");

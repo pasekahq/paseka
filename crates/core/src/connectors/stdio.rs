@@ -3,7 +3,7 @@
 
 use std::io::{self, BufRead};
 
-use ulei_contracts::generated::c11::{ErrorCode, Item, Line, LineType};
+use paseka_contracts::generated::c11::{ErrorCode, Item, Line, LineType};
 
 use super::manifest::json_fault;
 

@@ -9,7 +9,7 @@ for byte. ``PYTHON`` is the interpreter of a venv with ``ci/requirements-encoder
 runs ``ci/encoder_golden.py`` for the PyTorch fp32 golden dumps and the tokenizer parity cases.
 Layout::
 
-    OUT/model/model.ulei-infer               the converted weight file (a model directory)
+    OUT/model/model.paseka-infer               the converted weight file (a model directory)
     OUT/ref/golden/e5/                       fp32 dumps of the 16 golden cases (E0), manifest.json
     OUT/ref/parity/e5-cases.jsonl            {"text", "ids"} of transformers' tokenizer (E2 variant B)
     OUT/ref/inputs/e5-probe.json             token ids of the 116 probe inputs
@@ -110,7 +110,7 @@ def fetch(url: str, dest: Path, want: str) -> None:
     tmp = dest.with_name(dest.name + ".part")
     for attempt in range(5):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "ulei-ci"})
+            req = urllib.request.Request(url, headers={"User-Agent": "paseka-ci"})
             with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             break
@@ -141,7 +141,7 @@ def model(m: dict, out: Path, helper: str, python: str) -> str:
     order.write_bytes(gzip.decompress((REF / m["order"][0]).read_bytes()))
     if sha256(order) != m["order"][1]:
         raise Failure(f"{m['order'][0]}: not the pinned token order")
-    wf = out / "model" / "model.ulei-infer"
+    wf = out / "model" / "model.paseka-infer"
     wf.parent.mkdir(parents=True, exist_ok=True)
     run = subprocess.run([helper, "convert", "--checkpoint", str(ck), "--token-order", str(order), *m["convert"],
                           "--tokenizer", str(ck / "tokenizer.json"), "--out", str(wf)],

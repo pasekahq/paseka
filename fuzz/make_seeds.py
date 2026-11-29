@@ -1,7 +1,7 @@
 """Seed corpora of the fuzz targets (ADR-0087 E12a; the `assurance` workflow runs it before cargo fuzz).
 
 usage: make_seeds.py --repo ROOT --e5 E5_FILE [--bge BGE_FILE] --texts SYNTHETIC_JSONL
-                     --helper ULEI_GARDEN_EMBED --out DIR
+                     --helper PASEKA_GARDEN_EMBED --out DIR
 
 - the tiny BERT checkpoint of the garden-encoder CI job (ci/garden_encoder.py), converted by the
   real helper: a whole, sealed, valid weight file of a few hundred KB;
@@ -72,7 +72,7 @@ def tokenizer_only(e5: Path) -> bytes:
                 count *= d
             f.seek(data_start + t["offset"])
             tensors.append((t["name"], t["dtype"], t["shape"], f.read(count * size[t["dtype"]])))
-    meta = {"tokenizer": header["meta"]["tokenizer"], "format": "ulei-fuzz/tokenizer-only"}
+    meta = {"tokenizer": header["meta"]["tokenizer"], "format": "paseka-fuzz/tokenizer-only"}
     return pack(meta, tensors)
 
 
@@ -103,7 +103,7 @@ def main() -> int:
     tiny_dir = out / "tiny"
     subprocess.run([sys.executable, str(a.repo / "ci" / "garden_encoder.py"), "model",
                     str(tiny_dir), a.helper], check=True, cwd=a.repo / "ci")
-    tiny = (tiny_dir / "model" / "model.ulei-infer").read_bytes()
+    tiny = (tiny_dir / "model" / "model.paseka-infer").read_bytes()
     (out / "weight_file_raw" / "tiny").write_bytes(tiny)
     n = struct.unpack("<Q", tiny[16:24])[0]
     t_header = tiny[64:64 + n]

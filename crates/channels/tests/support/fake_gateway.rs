@@ -9,12 +9,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
-use serde_json::Value;
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, RouteInfo,
     RoutesAnswer, StopReason, StreamEvent, ToolCall, Usage,
 };
+use serde::Serialize;
+use serde_json::Value;
 
 /// Bounds every wait of the fake and of the tests on it.
 const WAIT: Duration = Duration::from_secs(5);

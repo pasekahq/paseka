@@ -1,0 +1,45 @@
+# paseka owner inbox (user unit, ADR-0042): serves C1 on inbox.socket and, with inbox.deliver,
+# hands events to the engine. Writes only inbox.root and the socket directory.
+[Unit]
+Description=paseka owner inbox
+After=paseka-engine.service
+StartLimitIntervalSec=0
+
+[Service]
+# On the owner turn's path, outside any IO-capped slice (ADR-0042 section 11).
+Slice=paseka.slice
+Type=exec
+Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
+ExecStart=%h/.local/bin/paseka-inbox serve
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=60s
+RestartPreventExitStatus=2
+StateDirectory=paseka/inbox
+StateDirectoryMode=0700
+# Shared with paseka-engine.service, so a stop of one unit keeps the other's socket.
+RuntimeDirectory=paseka
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/inbox %t/paseka
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+MemoryMax=16M
+TasksMax=4
+
+[Install]
+WantedBy=default.target

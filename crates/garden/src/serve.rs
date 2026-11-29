@@ -1,4 +1,4 @@
-//! The daemon `ulei-garden serve` (ADR-0047 section 2): its settings from `ulei.toml`, the
+//! The daemon `paseka-garden serve` (ADR-0047 section 2): its settings from `paseka.toml`, the
 //! private socket, and the C7 `x-methods` over `x-transport`, synchronous HTTP/1.1 JSON on a
 //! Unix socket, one request per connection, served one connection at a time.
 
@@ -13,9 +13,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::config::{self, Config, Entry};
 use serde_json::Value;
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::config::{self, Config, Entry};
 
 use crate::api::{ApiConfig, ApiError, Garden, Hybrid, MAX_SEARCH_K};
 use crate::edge::EdgeError;
@@ -44,7 +44,7 @@ pub const MAX_HEAD: usize = 8 * 1024;
 
 const CHUNK: usize = 8 * 1024;
 
-/// What `serve` reads from `ulei.toml`.
+/// What `serve` reads from `paseka.toml`.
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// `garden.store`.
@@ -85,7 +85,7 @@ pub struct CoreSettings {
 /// The `garden.embedder` keys of an enabled embedder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmbedderSettings {
-    /// `garden.embedder.helper`, the `ulei-garden-embed` binary.
+    /// `garden.embedder.helper`, the `paseka-garden-embed` binary.
     pub helper: PathBuf,
     /// `garden.embedder.model_dir`.
     pub model_dir: PathBuf,
@@ -137,7 +137,7 @@ impl EmbedderSettings {
     /// from the model directory as it is then (review E13r, finding 9):
     /// [`Verdict::NotApplicable`] while it holds the ONNX model and no weight file of the
     /// encoder engine (the `onnx` backend, whose start hashes its files), else `<helper> verify
-    /// <model_dir>/model.ulei-infer`, which finds a missing file unusable.
+    /// <model_dir>/model.paseka-infer`, which finds a missing file unusable.
     pub fn check(&self) -> impl Fn() -> Verdict + Send + 'static {
         let engine = self.model_dir.join(ENGINE_FILE);
         let onnx = self.model_dir.join(ONNX_FILE);
@@ -956,7 +956,7 @@ impl<C: Clock> Server<C> {
             .dense_coverage(g.store())
             .map_err(|e| failure(&e.into()))?;
         Ok(c7::Health {
-            version: format!("ulei-garden {BUILD_VERSION}"),
+            version: format!("paseka-garden {BUILD_VERSION}"),
             dense,
             dense_error,
             failed_proposes: self.failed_proposes,

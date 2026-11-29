@@ -1,4 +1,4 @@
-//! `ulei-inbox shadow` over synthetic live roots built from the golden Python databases, with
+//! `paseka-inbox shadow` over synthetic live roots built from the golden Python databases, with
 //! the README test key as `producer.key` and the clock as a parameter.
 
 mod common;
@@ -13,13 +13,13 @@ use std::time::SystemTime;
 use common::{
     GOLDEN_KEY_HEX, Scratch, api_values, golden, golden_rows, golden_values, hex, sign, unhex,
 };
+use paseka_core::inbox::shadow::{self, Failure, Pass};
+use paseka_core::inbox::{Error, Guarded, canonical};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ulei_core::inbox::shadow::{self, Failure, Pass};
-use ulei_core::inbox::{Error, Guarded, canonical};
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const NOW: f64 = 1_763_400_000.5;
 const BEFORE: &str = "events.before.sqlite3";
 const AFTER: &str = "events.after.sqlite3";
@@ -248,7 +248,7 @@ fn locked_live_database_exits_retry_later_and_keeps_the_state() {
             .arg("--out")
             .arg(&live.out)
             .output()
-            .expect("run ulei-inbox")
+            .expect("run paseka-inbox")
     };
 
     let locked = cli();
@@ -264,7 +264,7 @@ fn locked_live_database_exits_retry_later_and_keeps_the_state() {
     assert_eq!(free.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(free.stdout).expect("utf-8"),
-        "ulei-inbox shadow: 11 rows, 0 divergences\n"
+        "paseka-inbox shadow: 11 rows, 0 divergences\n"
     );
     assert_eq!(live.shadow_rows(), values_of("rows.after.json"));
 }

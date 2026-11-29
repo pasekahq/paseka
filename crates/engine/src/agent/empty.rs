@@ -7,7 +7,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
-use ulei_contracts::generated::c4g::{BlockType, Message, StopReason, ToolCall};
+use paseka_contracts::generated::c4g::{BlockType, Message, StopReason, ToolCall};
 
 use super::{Step, think};
 use crate::tools::py_strip;

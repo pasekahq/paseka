@@ -3,12 +3,12 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use ulei_garden::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs};
-use ulei_garden::places::{
+use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs};
+use paseka_garden::places::{
     Bed, BedError, Form, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal,
     Said, Status, VerdictWrite,
 };
-use ulei_garden::store::Store;
+use paseka_garden::store::Store;
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_900_000_000;

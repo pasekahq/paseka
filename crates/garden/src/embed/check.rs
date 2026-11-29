@@ -1,7 +1,7 @@
 //! The daemon's periodic content check of the encoder engine's weight file (ADR-0087 open
 //! question 15). The helper's start reads only the preamble and the header of the file
 //! (ADR-0087 E6c), so a changed byte in a blob is seen only by hashing the whole file again. The
-//! daemon does not hash it itself: it runs `ulei-garden-embed verify FILE` as a child process,
+//! daemon does not hash it itself: it runs `paseka-garden-embed verify FILE` as a child process,
 //! which keeps the weight format out of the daemon and the read buffers out of its memory, and
 //! tells a corrupted file from every other failure by the child's exit code
 //! [`EXIT_CORRUPTED`] alone.
@@ -13,11 +13,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-/// The exit code of `ulei-garden-embed verify` for a corrupted weight file, and of the helper
+/// The exit code of `paseka-garden-embed verify` for a corrupted weight file, and of the helper
 /// that refuses to start on one.
 pub const EXIT_CORRUPTED: i32 = 3;
 
-/// The exit code of `ulei-garden-embed verify` for a file it cannot open or read or of an older
+/// The exit code of `paseka-garden-embed verify` for a file it cannot open or read or of an older
 /// format ("convert the model again").
 pub const EXIT_UNUSABLE: i32 = 1;
 
@@ -143,7 +143,7 @@ fn verdict(code: Option<i32>, out: &str, err: &str) -> Verdict {
         .lines()
         .next()
         .unwrap_or_default()
-        .trim_start_matches("ulei-garden-embed verify: ");
+        .trim_start_matches("paseka-garden-embed verify: ");
     match code {
         Some(0) => match digest_of(out) {
             Some(digest) => Verdict::Good(digest),
@@ -186,14 +186,14 @@ mod tests {
 
     #[test]
     fn exit_codes_decide_the_verdict() {
-        let ok = format!("OK /m/model.ulei-infer: content sha256 {HEX}, 10 bytes, f/4\n");
+        let ok = format!("OK /m/model.paseka-infer: content sha256 {HEX}, 10 bytes, f/4\n");
         assert_eq!(verdict(Some(0), &ok, ""), Verdict::Good(HEX.into()));
         assert!(matches!(verdict(Some(0), "OK\n", ""), Verdict::Failed(_)));
         assert_eq!(
             verdict(
                 Some(3),
                 "",
-                "ulei-garden-embed verify: /m/f: model file corrupted: content SHA-256 is a\n"
+                "paseka-garden-embed verify: /m/f: model file corrupted: content SHA-256 is a\n"
             ),
             Verdict::Corrupted("model file corrupted: /m/f: content SHA-256 is a".into())
         );
@@ -201,7 +201,7 @@ mod tests {
             verdict(
                 Some(1),
                 "",
-                "ulei-garden-embed verify: /m/f: model file corrupted: x\n"
+                "paseka-garden-embed verify: /m/f: model file corrupted: x\n"
             ),
             Verdict::Unusable("model file unusable: /m/f: model file corrupted: x".into()),
             "only the exit code says corrupted; 1 is an unusable file"
@@ -212,7 +212,7 @@ mod tests {
             verdict(
                 Some(3),
                 "",
-                "ulei-garden-embed verify: model file corrupted: never sealed\n"
+                "paseka-garden-embed verify: model file corrupted: never sealed\n"
             ),
             Verdict::Corrupted("model file corrupted: never sealed".into())
         );
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn a_missing_helper_fails_the_check_without_a_verdict() {
         let v = verify(
-            Path::new("/nonexistent/ulei-garden-embed"),
+            Path::new("/nonexistent/paseka-garden-embed"),
             Path::new("/nonexistent/model"),
             Duration::from_secs(1),
         );

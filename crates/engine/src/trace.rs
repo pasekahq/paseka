@@ -21,9 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::generated::c4g::Tool;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
-use ulei_contracts::generated::c4g::Tool;
 
 use crate::tools::hex;
 
@@ -170,7 +170,7 @@ fn warn(error: &dyn std::fmt::Display) {
     if !WARNED.swap(true, Ordering::Relaxed) {
         let _ = writeln!(
             io::stderr().lock(),
-            "ulei-engine: trace: {error}; later trace failures are not reported"
+            "paseka-engine: trace: {error}; later trace failures are not reported"
         );
     }
 }
@@ -190,7 +190,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ulei-trace-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("paseka-trace-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.join("trace.ndjson")

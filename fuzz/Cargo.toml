@@ -3,7 +3,7 @@
 # not a member, not under crates/). A finding becomes a stable regression test in the crate it
 # concerns (a plain #[test] over the minimised input); nothing in the workspace depends on this.
 [package]
-name = "ulei-fuzz"
+name = "paseka-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -19,8 +19,8 @@ libfuzzer-sys = "=0.4.13"
 libc = "0.2"
 serde_json = "1"
 sha2 = "0.11"
-ulei-infer = { path = "../crates/infer", features = ["bert"] }
-ulei-garden = { path = "../crates/garden", features = ["native"] }
+paseka-infer = { path = "../crates/infer", features = ["bert"] }
+paseka-garden = { path = "../crates/garden", features = ["native"] }
 
 [profile.release]
 debug = 1

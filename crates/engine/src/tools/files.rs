@@ -8,8 +8,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::read::DEDUP_STATUS_MESSAGE;
 use super::repr::repr;

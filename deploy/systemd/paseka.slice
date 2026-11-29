@@ -1,0 +1,7 @@
+# Interactive class (user unit, ADR-0042 section 11, ADR-0103): the units on the path of an owner
+# turn, paseka-engine, paseka-inbox, paseka-tg, paseka-memory, paseka-hive-mcp and paseka-garden, and the
+# owner's alerts, paseka-uncertain and paseka-hive-watchdog. It sets no IO, CPU or memory limit: each
+# unit keeps its own MemoryMax and TasksMax, and the IOPS caps of the other classes leave the rest
+# of the disk to it.
+[Unit]
+Description=paseka units on the path of an owner turn

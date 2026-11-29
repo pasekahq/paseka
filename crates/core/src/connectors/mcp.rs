@@ -1,5 +1,5 @@
 //! C11 `x-mcp`: the connector as an MCP server over stdio, newline-delimited JSON-RPC 2.0. The
-//! runner initializes it, calls `ulei_pull` page by page and hands each page to the run's sink as
+//! runner initializes it, calls `paseka_pull` page by page and hands each page to the run's sink as
 //! its items, one at a time while they are parsed, then a checkpoint with its cursor.
 
 use std::cell::Cell;
@@ -10,10 +10,10 @@ use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+use paseka_contracts::generated::c11::{ErrorCode, Item, Request};
 use serde::Deserialize;
 use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
-use ulei_contracts::generated::c11::{ErrorCode, Item, Request};
 
 use super::manifest::json_fault;
 use super::stderr::Seen;
@@ -25,7 +25,7 @@ const PROTOCOL: &str = "2025-11-25";
 const CLIENT: (&str, &str) = ("mcp", "0.1.0");
 /// The versions an `initialize` answer may name: ADR-0026's handshake versions.
 const VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-const TOOL: &str = "ulei_pull";
+const TOOL: &str = "paseka_pull";
 /// JSON-RPC "method not found", the answer to every request of the server.
 const METHOD_NOT_FOUND: i64 = -32601;
 /// How long the server may run after its last answer and the end of its stdin before the runner
@@ -91,7 +91,7 @@ struct Session {
 #[derive(Clone, Copy)]
 enum Pending {
     Initialize,
-    /// `tools/call` of `ulei_pull` for page `n`.
+    /// `tools/call` of `paseka_pull` for page `n`.
     Page(u64),
 }
 
@@ -99,7 +99,7 @@ impl fmt::Display for Pending {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Initialize => f.write_str("initialize"),
-            Self::Page(n) => write!(f, "ulei_pull page {n}"),
+            Self::Page(n) => write!(f, "paseka_pull page {n}"),
         }
     }
 }
@@ -357,7 +357,7 @@ impl Parsed {
     }
 }
 
-/// What a `ulei_pull` result held besides its items, which went to the sink while it was read.
+/// What a `paseka_pull` result held besides its items, which went to the sink while it was read.
 #[derive(Default)]
 struct Pulled {
     is_error: Option<bool>,
@@ -380,7 +380,7 @@ struct Structured {
     other: bool,
 }
 
-/// A checked `ulei_pull` result.
+/// A checked `paseka_pull` result.
 enum Checked {
     /// A page's cursor and `more`.
     Page(Option<String>, bool),
@@ -393,7 +393,7 @@ impl Pulled {
     fn check(self) -> Result<Checked, String> {
         let s = self
             .structured
-            .ok_or("the ulei_pull result has no structuredContent")?;
+            .ok_or("the paseka_pull result has no structuredContent")?;
         if self.is_error == Some(true) {
             let not_error = s.other || s.items.is_some() || s.has_cursor || s.more.is_some();
             let (Some(code), Some(message), false) = (s.code, s.message, not_error) else {
@@ -600,7 +600,7 @@ impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Message => Ok(()),
-            Self::Result => f.write_str(" in the ulei_pull result"),
+            Self::Result => f.write_str(" in the paseka_pull result"),
             Self::Structured => f.write_str(" in its structuredContent"),
             Self::Item(k) => write!(f, " at item {k} of its structuredContent"),
         }
@@ -704,7 +704,7 @@ impl Visitor<'_> for IdVisitor {
     }
 }
 
-/// The `result` of a `ulei_pull` call for `page`.
+/// The `result` of a `paseka_pull` call for `page`.
 struct Called<'a, 'p, 's> {
     page: u64,
     pull: &'a mut Pull<'p, 's>,
@@ -748,7 +748,7 @@ impl<'de> Visitor<'de> for Called<'_, '_, '_> {
     }
 }
 
-/// The `structuredContent` of a `ulei_pull` result for `page`.
+/// The `structuredContent` of a `paseka_pull` result for `page`.
 struct Content<'a, 'p, 's> {
     page: u64,
     pull: &'a mut Pull<'p, 's>,

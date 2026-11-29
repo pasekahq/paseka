@@ -1,5 +1,5 @@
-//! The pinned core profile through `ulei_garden::serve::Server` on a socketpair, the worker and
-//! `ulei_garden::profile::Profile`, on an injected clock. All people, places and texts are
+//! The pinned core profile through `paseka_garden::serve::Server` on a socketpair, the worker and
+//! `paseka_garden::profile::Profile`, on an injected clock. All people, places and texts are
 //! fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -16,18 +16,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
+use paseka_garden::api::ApiConfig;
+use paseka_garden::edge::{Edge, EdgeConfig};
+use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::model::TtlTable;
+use paseka_garden::profile::{DELIMITER, Profile};
+use paseka_garden::rerank;
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::wire::c7;
+use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
-use ulei_garden::api::ApiConfig;
-use ulei_garden::edge::{Edge, EdgeConfig};
-use ulei_garden::miss::{Inbox, ProducerKey};
-use ulei_garden::model::TtlTable;
-use ulei_garden::profile::{DELIMITER, Profile};
-use ulei_garden::rerank;
-use ulei_garden::second::Provider;
-use ulei_garden::serve::{Server, Settings, TIMEOUT, open};
-use ulei_garden::store::{Store, starting_domains};
-use ulei_garden::wire::c7;
-use ulei_garden::worker::{Clock, Schedule, Wake, Worker};
 
 const NOW: i64 = 1_800_000_000;
 
@@ -57,7 +57,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("ulei-garden-profile-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("paseka-garden-profile-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -411,7 +411,7 @@ fn a_reader_sees_the_old_or_the_new_file_whole_and_the_file_stays_owner_only() {
         let c: c7::ProposeRequest = serde_json::from_value(c.clone()).unwrap();
         assert!(matches!(
             edge.propose(&c, NOW - 100).unwrap(),
-            ulei_garden::edge::Outcome::Accepted { .. }
+            paseka_garden::edge::Outcome::Accepted { .. }
         ));
     }
     fs::create_dir_all(scratch.core().parent().unwrap()).unwrap();

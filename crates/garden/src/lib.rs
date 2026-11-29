@@ -38,7 +38,7 @@ pub mod store;
 pub mod translit;
 pub mod worker;
 
-/// Wire types of the contracts this module speaks (`[package.metadata.ulei] contracts`).
+/// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
 pub mod wire {
-    pub use ulei_contracts::generated::{c1, c7};
+    pub use paseka_contracts::generated::{c1, c7};
 }

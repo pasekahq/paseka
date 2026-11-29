@@ -1,5 +1,5 @@
 //! `replay_helper FILE`: copies FILE to stdout and closes it, then reads stdin to its end; stands
-//! in for `ulei-garden-embed` so the daemon's pipe code reads exactly the bytes the fuzzer
+//! in for `paseka-garden-embed` so the daemon's pipe code reads exactly the bytes the fuzzer
 //! chose. Keeping stdin open until the daemon closes it means the daemon's writes never meet a
 //! closed pipe (a libFuzzer process does not ignore SIGPIPE as a Rust `main` does), and closing
 //! stdout at once makes every read after the given bytes end without waiting for a deadline.

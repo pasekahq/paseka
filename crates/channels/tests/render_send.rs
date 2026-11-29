@@ -1,7 +1,7 @@
 //! Send plans of agent replies: chunking, reply threading, link previews, notifications and
 //! the plain-text fallback decisions.
 
-use ulei_channels::render::{
+use paseka_channels::render::{
     MAX_MESSAGE_LEN, Notifications, ParseMode, ReplyToMode, SendOptions, SendPlan,
     is_markup_rejection, is_reply_target_missing, plan_reply, utf16_len,
 };

@@ -1,56 +1,57 @@
 """Start test of the systemd user units of ``deploy/systemd`` (ADR-0042 section 9).
 
 ``python3 ci/units_run.py MODE WORKDIR BINDIR`` needs a running user manager reachable over the
-user bus with the seven units and their release binaries installed, and ``ulei-connector-test`` and
-``ulei-hive-mcp-fake-hive`` in BINDIR. It clears the units' state directory, writes a synthetic ``ulei.toml`` into the manager's
+user bus with the seven units and their release binaries installed, and ``paseka-connector-test`` and
+``paseka-hive-mcp-fake-hive`` in BINDIR. It clears the units' state directory, writes a synthetic ``paseka.toml`` into the manager's
 config directory with every written path in the layout of ADR-0042 section 3, serves a fake qb
 gateway at the gateway's own path ``qb-gateway/gateway.sock`` of the runtime directory and a
-loopback fake Bot API, and starts ``ulei-memory.service`` alone, which must run and answer C10
+loopback fake Bot API, and starts ``paseka-memory.service`` alone, which must run and answer C10
 `health` naming its failed pull while no engine runs (ADR-0070), and must take a 40 MiB original
-through ``ulei-memory import`` in parts within its MemoryMax and give it back by ranges
+through ``paseka-memory import`` in parts within its MemoryMax and give it back by ranges
 (ADR-0076), then the units. WORKDIR must lie outside ``/tmp`` and ``/var/tmp``, which PrivateTmp
 hides from the units.
-It then checks that ``ulei status`` exits 0, that each unit's ReadWritePaths hold exactly the
-paths ``ulei.toml`` names for it and that the daemon wrote them, that each process runs with
+It then checks that ``paseka status`` exits 0, that each unit's ReadWritePaths hold exactly the
+paths ``paseka.toml`` names for it and that the daemon wrote them, that each process runs with
 NoNewPrivs, a seccomp filter and its cgroup limits, and that a stop is clean.
-``ulei-connectors.service`` must run the enabled test connector to ``ok`` into the archive of
-``ulei-memory.service``, and a stop of it during the run of the enabled ``slow`` connector must
+``paseka-connectors.service`` must run the enabled test connector to ``ok`` into the archive of
+``paseka-memory.service``, and a stop of it during the run of the enabled ``slow`` connector must
 stop that run's unit and leave its record (ADR-0056 section 4).
-``ulei-hive-mcp.service`` must answer ``initialize`` and a ``hive_list`` call over its loopback
+``paseka-hive-mcp.service`` must answer ``initialize`` and a ``hive_list`` call over its loopback
 address, running the fake hive CLI inside the unit, which writes its log in the hive's root
-(ADR-0071 section 8), and ``ulei status`` must show it up (ADR-0074) with the version the
-installed ``ulei-hive-mcp --version`` prints (ADR-0109). ``ulei-garden.service``
+(ADR-0071 section 8), and ``paseka status`` must show it up (ADR-0074) with the version the
+installed ``paseka-hive-mcp --version`` prints (ADR-0109). ``paseka-garden.service``
 runs without the embedder, its model or ONNX Runtime and must answer C7 `health` with
 `dense: off` and a lexical `search` (ADR-0075).
-``ulei-night.service``, the night gardener's oneshot, started once by hand on that garden must
+``paseka-night.service``, the night gardener's oneshot, started once by hand on that garden must
 end with ``Result=success`` and a run report without a model call (ADR-0078).
-``ulei-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
+``paseka-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
-``ulei-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
+``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
-store with ``Result=success`` and one ``watchdog_alert`` card due, without calling ``ulei-tg``
+store with ``Result=success`` and one ``watchdog_alert`` card due, without calling ``paseka-tg``
 (ADR-0101).
 
 MODE ``default`` runs on the runner's own user namespace setting: a unit the manager starts
-without its mount namespace is a notice quoting the journal, and a fatal exit of ``ulei-tg``
+without its mount namespace is a notice quoting the journal, and a fatal exit of ``paseka-tg``
 (exit 1 on a revoked token) must be restarted. MODE ``sandbox`` needs
 ``kernel.apparmor_restrict_unprivileged_userns=0``: each unit must run in its own mount namespace
 with ``/`` and the home read-only, its ReadWritePaths writable and a private ``/tmp``; then
-a turn of ``ulei-engine`` must end ``completed``, and after the fake qb is stopped, its directory
+a turn of ``paseka-engine`` must end ``completed``, and after the fake qb is stopped, its directory
 and socket deleted and made again and the fake qb started, the next turn too, with the same main
 pid and no restart; then SIGABRT, what a panic raises under ``panic = "abort"``, must get
-``ulei-engine`` restarted with the owner session's turn in flight and the session idle in
-``ulei status``, and ``ulei-tg`` restarted.
+``paseka-engine`` restarted with the owner session's turn in flight and the session idle in
+``paseka status``, and ``paseka-tg`` restarted.
 
 MODE ``system`` installs with ``sudo`` the system units of ``deploy/systemd/system`` with their
 placeholders filled for the runner's account (ADR-0069 section 4) and starts the engine there
 with the fake qb at the gateway's path, twice: first the units of the base revision ``BASE_SHA``
 (the engine's and, where the base has them, the gateway proxy's; the commit fetched when the
 checkout lacks it), whose turn after the re-created gateway directory is recorded whatever its
-outcome; then this checkout's engine unit and gateway proxy, installed by ``deploy/install.sh
---system`` without its drop-ins, which must pass the same turns as the user unit. A base that
-cannot be set up fails the mode; the units are removed after each run. Before that it installs
+outcome, as is a base without the engine's unit of this name; then this checkout's engine unit
+and gateway proxy, installed by ``deploy/install.sh --system`` without its drop-ins, which must
+pass the same turns as the user unit. A base with the engine's unit that cannot be set up fails
+the mode; the units are removed after each run. Before that it installs
 this checkout's units with every drop-in through ``deploy/install.sh --system`` with synthetic
 parameters and ``--owner-full-access``: ``systemd-analyze verify`` must accept the engine's unit
 and the proxy's with them, and the manager must load the four in order, 40 resetting the home's
@@ -89,46 +90,46 @@ from inbox_load import Failure, call, proc_field
 from status_run import ANSWERS, read_target
 from tg_idle import OWNER_ID, OWNER_SESSION, TOKEN, FakeBotApi
 
-CONNECTORS = "ulei-connectors.service"
-MEMORY = "ulei-memory.service"
-HIVE_MCP = "ulei-hive-mcp.service"
-GARDEN = "ulei-garden.service"
-NIGHT = "ulei-night.service"
-UNCERTAIN = "ulei-uncertain.service"
-WATCHDOG = "ulei-hive-watchdog.service"
+CONNECTORS = "paseka-connectors.service"
+MEMORY = "paseka-memory.service"
+HIVE_MCP = "paseka-hive-mcp.service"
+GARDEN = "paseka-garden.service"
+NIGHT = "paseka-night.service"
+UNCERTAIN = "paseka-uncertain.service"
+WATCHDOG = "paseka-hive-watchdog.service"
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = (
-    "ulei-engine.service", "ulei-inbox.service", "ulei-tg.service", CONNECTORS, MEMORY, HIVE_MCP,
+    "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", CONNECTORS, MEMORY, HIVE_MCP,
     GARDEN,
 )
-# The units on the path of an owner turn, in `ulei.slice` without IO limits (ADR-0042 section 11);
+# The units on the path of an owner turn, in `paseka.slice` without IO limits (ADR-0042 section 11);
 # the connector runner in the background class (ADR-0103).
 INTERACTIVE = (
-    "ulei-engine.service", "ulei-inbox.service", "ulei-tg.service", MEMORY, HIVE_MCP, GARDEN,
+    "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", MEMORY, HIVE_MCP, GARDEN,
 )
-SLICE = "ulei.slice"
+SLICE = "paseka.slice"
 BACKGROUND = "background.slice"
 # The keys whose paths each daemon writes (ADR-0042 section 3).
 WRITES = {
-    "ulei-inbox.service": ("inbox.root", "inbox.socket"),
-    "ulei-engine.service": (
+    "paseka-inbox.service": ("inbox.root", "inbox.socket"),
+    "paseka-engine.service": (
         "engine.journal", "engine.terminal_output", "engine.web_store", "engine.no_ask_guard.log",
         "engine.memory_file", "engine.user_file", "engine.skills_dir", "engine.c6_socket",
     ),
-    "ulei-tg.service": ("telegram.attachments_dir",),
+    "paseka-tg.service": ("telegram.attachments_dir",),
     CONNECTORS: ("connectors.state", "connectors.log", "connectors.run_dir"),
     MEMORY: ("memory.archive", "memory.socket"),
     # The fake hive CLI writes `<hive_config>.log` beside the config, in the hive's root.
     HIVE_MCP: ("hive_mcp.hive_config",),
     GARDEN: ("garden.store", "garden.socket", "garden.core_file"),
 }
-# The bearer token of `ulei-hive-mcp` in the synthetic config.
+# The bearer token of `paseka-hive-mcp` in the synthetic config.
 HIVE_TOKEN = "synthetic-units-hive-token-0123456789abcdef"
 MODES = ("default", "sandbox", "system")
 # The engine's system unit and the gateway proxy it requires (ADR-0069 section 2).
-SYSTEM_UNITS = ("ulei-engine.service", "ulei-qb-proxy.socket", "ulei-qb-proxy.service")
+SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
 SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
-DROPIN_DIR = SYSTEM_UNIT_DIR / "ulei-engine.service.d"
+DROPIN_DIR = SYSTEM_UNIT_DIR / "paseka-engine.service.d"
 DROPINS = (
     "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf",
     "40-owner-full-access.conf",
@@ -266,10 +267,10 @@ def layout() -> dict[str, Path]:
 
     return {
         "home": home,
-        "config": xdg("XDG_CONFIG_HOME", home / ".config") / "ulei",
-        "state": xdg("XDG_STATE_HOME", home / ".local/state") / "ulei",
-        "runtime": Path(runtime) / "ulei",
-        "connectors_run": Path(runtime) / "ulei-connectors",
+        "config": xdg("XDG_CONFIG_HOME", home / ".config") / "paseka",
+        "state": xdg("XDG_STATE_HOME", home / ".local/state") / "paseka",
+        "runtime": Path(runtime) / "paseka",
+        "connectors_run": Path(runtime) / "paseka-connectors",
         "qb": Path(runtime) / "qb-gateway" / "gateway.sock",
         "bin": home / ".local/bin",
     }
@@ -285,7 +286,7 @@ def free_port() -> int:
 def settings(
     dirs: dict[str, Path], port: int, qb: Path, bed: Bed, bindir: Path,
 ) -> dict[str, str | int | bool]:
-    """The synthetic `ulei.toml` by dotted key."""
+    """The synthetic `paseka.toml` by dotted key."""
     state, engine, run = dirs["state"], dirs["state"] / "engine", dirs["runtime"]
     return {
         "inbox.root": str(state / "inbox"),
@@ -295,7 +296,7 @@ def settings(
         "engine.c6_socket": str(run / "c6.sock"),
         "engine.owner_session": OWNER_SESSION,
         "engine.default_route": "main",
-        "engine.service_unit": "ulei-engine.service",
+        "engine.service_unit": "paseka-engine.service",
         "engine.terminal_output": str(engine / "terminal"),
         "engine.web_store": str(engine / "web"),
         "engine.soul_file": str(dirs["config"] / "SOUL.md"),
@@ -319,7 +320,7 @@ def settings(
         "connectors.sync_every": EVERY,
         "hive_mcp.listen": f"127.0.0.1:{free_port()}",
         "hive_mcp.token_file": str(dirs["config"] / "hive-mcp.token"),
-        "hive_mcp.hive_command": str(bindir / "ulei-hive-mcp-fake-hive"),
+        "hive_mcp.hive_command": str(bindir / "paseka-hive-mcp-fake-hive"),
         "hive_mcp.hive_config": str(state / "hive/config.toml"),
         # The inbox creates its producer key at its first start; until then the garden exits 1
         # and is restarted.
@@ -327,13 +328,13 @@ def settings(
         "garden.socket": str(run / "garden.sock"),
         "garden.producer_key_file": str(state / "inbox/producer.key"),
         "garden.core_file": str(state / "garden/core.md"),
-        # The unit's ULEI_NIGHT_STATE names the same directory.
+        # The unit's PASEKA_NIGHT_STATE names the same directory.
         "night.state": str(state / "night"),
     }
 
 
 def write_config(dirs: dict[str, Path], values: dict[str, str | int | bool]) -> Path:
-    """Writes `ulei.toml`, the token file, the engine's soul file and the inbox's `ENABLED`;
+    """Writes `paseka.toml`, the token file, the engine's soul file and the inbox's `ENABLED`;
     returns the config path."""
     dirs["config"].mkdir(parents=True, exist_ok=True)
     Path(str(values["engine.soul_file"])).write_text(
@@ -355,7 +356,7 @@ def write_config(dirs: dict[str, Path], values: dict[str, str | int | bool]) -> 
         else:
             text = f'"{value}"'
         sections.setdefault(section, []).append(f"{name} = {text}\n")
-    path = dirs["config"] / "ulei.toml"
+    path = dirs["config"] / "paseka.toml"
     path.write_text(
         "".join(f"[{section}]\n" + "".join(lines) + "\n" for section, lines in sections.items()),
         encoding="utf-8",
@@ -401,19 +402,19 @@ def running(unit: str, timeout: float, system: bool = False) -> str:
         time.sleep(POLL_SECONDS)
 
 
-def status_up(ulei: Path, config: Path) -> str:
-    """The output of the first `ulei status` that exits 0 within STATUS_TIMEOUT."""
+def status_up(paseka: Path, config: Path) -> str:
+    """The output of the first `paseka status` that exits 0 within STATUS_TIMEOUT."""
     deadline = time.monotonic() + STATUS_TIMEOUT
     while True:
         done = subprocess.run(
-            [str(ulei), "status", "--config", str(config)],
+            [str(paseka), "status", "--config", str(config)],
             capture_output=True, text=True, check=False, timeout=15,
         )
         if done.returncode == 0:
             return done.stdout
         if time.monotonic() > deadline:
             raise Failure(
-                f"ulei status exited {done.returncode} for {STATUS_TIMEOUT} s:\n"
+                f"paseka status exited {done.returncode} for {STATUS_TIMEOUT} s:\n"
                 f"{done.stdout}{done.stderr}"
             )
         time.sleep(0.5)
@@ -430,7 +431,7 @@ def within(path: Path, directory: Path) -> bool:
 
 
 def check_writes(unit: str, values: dict[str, str | int | bool], dirs: list[Path]) -> None:
-    """Every path `ulei.toml` names for ``unit`` lies in one of ``dirs``, and every one of
+    """Every path `paseka.toml` names for ``unit`` lies in one of ``dirs``, and every one of
     ``dirs`` holds such a path."""
     written = [Path(str(values[key])) for key in WRITES[unit]]
     for key, path in zip(WRITES[unit], written):
@@ -438,7 +439,7 @@ def check_writes(unit: str, values: dict[str, str | int | bool], dirs: list[Path
             raise Failure(f"{unit}: {key} {path} is outside ReadWritePaths {dirs}")
     for d in dirs:
         if not any(within(path, d) for path in written):
-            raise Failure(f"{unit}: ReadWritePaths entry {d} holds no path ulei.toml names for it")
+            raise Failure(f"{unit}: ReadWritePaths entry {d} holds no path paseka.toml names for it")
 
 
 def mounts(pid: str) -> list[tuple[Path, str, bool]]:
@@ -488,7 +489,7 @@ def check_process(unit: str, pid: str) -> str:
 
 
 def check_slice(unit: str, cgroup: str) -> str:
-    """An interactive ``unit``'s process, in cgroup ``cgroup``, runs in `ulei.slice`, whose io.max
+    """An interactive ``unit``'s process, in cgroup ``cgroup``, runs in `paseka.slice`, whose io.max
     holds no limit (ADR-0042 section 11); the connector runner's in `background.slice`
     (ADR-0103)."""
     parent = Path(cgroup).parent
@@ -526,10 +527,10 @@ def check_mounts(unit: str, pid: str, home: Path, dirs: list[Path]) -> str:
 
 def written(unit: str, values: dict[str, str | int | bool]) -> list[Path]:
     """The paths the daemon of ``unit`` creates at start."""
-    if unit == "ulei-inbox.service":
+    if unit == "paseka-inbox.service":
         root = Path(str(values["inbox.root"]))
         return [root / "events.sqlite3", Path(str(values["inbox.socket"]))]
-    if unit == "ulei-engine.service":
+    if unit == "paseka-engine.service":
         return [Path(str(values["engine.journal"])), Path(str(values["engine.c6_socket"]))]
     if unit == MEMORY:
         return [Path(str(values["memory.archive"])), Path(str(values["memory.socket"]))]
@@ -566,8 +567,8 @@ def restarted(unit: str, before: dict[str, str]) -> tuple[dict[str, str], dict[s
 
 
 def fatal_restart(api: FakeBotApi) -> str:
-    """Revokes the token once, so `ulei-tg` exits 1, and waits for systemd to restart it."""
-    unit = "ulei-tg.service"
+    """Revokes the token once, so `paseka-tg` exits 1, and waits for systemd to restart it."""
+    unit = "paseka-tg.service"
     before = show(unit, "MainPID", "NRestarts")
     api.revoke.set()
     ended, state = restarted(unit, before)
@@ -595,10 +596,10 @@ def aborted(unit: str) -> str:
 
 
 def engine_abort(
-    qb: FakeQb, values: dict[str, str | int | bool], ulei: Path, config: Path
+    qb: FakeQb, values: dict[str, str | int | bool], paseka: Path, config: Path
 ) -> str:
-    """Starts a turn of the owner session that the fake qb holds, aborts `ulei-engine` and checks
-    that `ulei status` exits 0 with the session idle after the restart."""
+    """Starts a turn of the owner session that the fake qb holds, aborts `paseka-engine` and checks
+    that `paseka status` exits 0 with the session idle after the restart."""
     socket_path = str(values["engine.c6_socket"])
     session = str(values["engine.owner_session"])
     submitted, _ = call(socket_path, "submit_turn", {"session": session, "prompt": "abort probe"})
@@ -613,14 +614,14 @@ def engine_abort(
     before, _ = call(socket_path, "status", {"session": session})
     if not before["running"]:
         raise Failure(f"the session does not run turn {turn}: {before}")
-    restart_line = aborted("ulei-engine.service")
-    lines = status_up(ulei, config).splitlines()
+    restart_line = aborted("paseka-engine.service")
+    lines = status_up(paseka, config).splitlines()
     session_line = next((line for line in lines if line.startswith("session: ")), "")
     if not session_line.startswith(f"session: {session} idle "):
-        raise Failure(f"{restart_line}; ulei status shows {session_line!r}")
+        raise Failure(f"{restart_line}; paseka status shows {session_line!r}")
     last = next((line for line in lines if line.startswith("last turn: ")), "")
     return (
-        f"turn {turn} reached the fake qb and runs; {restart_line}; ulei status exit 0, "
+        f"turn {turn} reached the fake qb and runs; {restart_line}; paseka status exit 0, "
         f"{session_line}; {last}"
     )
 
@@ -720,9 +721,8 @@ def git(*args: str) -> subprocess.CompletedProcess:
 
 
 def base_units() -> tuple[str, dict[str, str]]:
-    """The base revision ``BASE_SHA`` and its shipped system units by name: the engine's, which
-    it must have, and those of the gateway proxy it has. The commit is fetched when the shallow
-    checkout lacks it."""
+    """The base revision ``BASE_SHA`` and the system units of ``SYSTEM_UNITS`` it ships, by name.
+    The commit is fetched when the shallow checkout lacks it."""
     base = os.environ.get("BASE_SHA", "")
     if not base.strip("0"):
         raise Failure(f"BASE_SHA is {base!r}: no base revision to run the system unit of")
@@ -735,8 +735,6 @@ def base_units() -> tuple[str, dict[str, str]]:
         shown = git("show", f"{base}:deploy/systemd/system/{name}")
         if shown.returncode == 0:
             units[name] = shown.stdout
-        elif name == "ulei-engine.service":
-            raise Failure(f"git show {base}:deploy/systemd/system/{name}: {shown.stderr.strip()}")
     return base, units
 
 
@@ -754,11 +752,11 @@ def install_system(home: Path, units: dict[str, str]) -> None:
     """Installs ``units``, unit texts by name, filled for the runner's account by plain
     replacement of their placeholders."""
     account = own_group()
-    fills = {"<ULEI_USER>": account, "<ULEI_UID>": str(os.getuid()), "<ULEI_HOME>": str(home)}
+    fills = {"<PASEKA_USER>": account, "<PASEKA_UID>": str(os.getuid()), "<PASEKA_HOME>": str(home)}
     for name, text in units.items():
         for placeholder, value in fills.items():
             text = text.replace(placeholder, value)
-        if "<ULEI_" in text:
+        if "<PASEKA_" in text:
             raise Failure(f"{name}: a placeholder is left after filling {sorted(fills)}")
         root(["tee", str(SYSTEM_UNIT_DIR / name)], text)
     root(["systemctl", "daemon-reload"])
@@ -778,7 +776,7 @@ def install_script(*args: str) -> str:
 
 def lists() -> dict[str, str]:
     return show(
-        "ulei-engine.service", "DropInPaths", "TemporaryFileSystem", "InaccessiblePaths",
+        "paseka-engine.service", "DropInPaths", "TemporaryFileSystem", "InaccessiblePaths",
         "BindPaths", system=True,
     )
 
@@ -789,26 +787,26 @@ def dropins_loaded(home: Path, work: Path) -> str:
     with 40 and then without it."""
     synthetic = work / "dropins"
     paths = {
-        "ULEI_SECRETARY_CHECKOUT": synthetic / "agent",
-        "ULEI_SECRETARY_BRAIN": synthetic / "brain",
-        "ULEI_HEALTH_LOG": synthetic / "health-log",
-        "ULEI_HEALTH_DATA": synthetic / "health",
+        "PASEKA_SECRETARY_CHECKOUT": synthetic / "agent",
+        "PASEKA_SECRETARY_BRAIN": synthetic / "brain",
+        "PASEKA_HEALTH_LOG": synthetic / "health-log",
+        "PASEKA_HEALTH_DATA": synthetic / "health",
     }
-    for path in (*paths.values(), paths["ULEI_SECRETARY_CHECKOUT"] / "brain"):
+    for path in (*paths.values(), paths["PASEKA_SECRETARY_CHECKOUT"] / "brain"):
         path.mkdir(parents=True, exist_ok=True)
     deny = synthetic / "token"
     params = work / "dropins.params"
     params.write_text(
-        f"ULEI_HOST_DENY=-{deny}\n" + "".join(f"{k}={v}\n" for k, v in paths.items()),
+        f"PASEKA_HOST_DENY=-{deny}\n" + "".join(f"{k}={v}\n" for k, v in paths.items()),
         encoding="utf-8",
     )
     install_script("--params", str(params), "--owner-full-access")
     verified = subprocess.run(
-        ["sudo", "-n", "systemd-analyze", "verify", str(SYSTEM_UNIT_DIR / "ulei-engine.service"),
-         str(SYSTEM_UNIT_DIR / "ulei-qb-proxy.service")],
+        ["sudo", "-n", "systemd-analyze", "verify", str(SYSTEM_UNIT_DIR / "paseka-engine.service"),
+         str(SYSTEM_UNIT_DIR / "paseka-qb-proxy.service")],
         capture_output=True, text=True, check=False, timeout=60,
     )
-    named = [line for line in (verified.stdout + verified.stderr).splitlines() if "ulei-" in line]
+    named = [line for line in (verified.stdout + verified.stderr).splitlines() if "paseka-" in line]
     if verified.returncode != 0 or named:
         raise Failure(f"systemd-analyze verify: exit {verified.returncode}: {named}")
     full = lists()
@@ -821,14 +819,14 @@ def dropins_loaded(home: Path, work: Path) -> str:
         raise Failure(f"with 40, TemporaryFileSystem={full['TemporaryFileSystem']}")
     if str(deny) in full["InaccessiblePaths"] or "/run/docker.sock" not in full["InaccessiblePaths"]:
         raise Failure(f"with 40, InaccessiblePaths={full['InaccessiblePaths']}")
-    if str(paths["ULEI_SECRETARY_BRAIN"]) not in full["BindPaths"]:
+    if str(paths["PASEKA_SECRETARY_BRAIN"]) not in full["BindPaths"]:
         raise Failure(f"with 40, BindPaths={full['BindPaths']} lost drop-in 30's")
     root(["rm", "-f", str(DROPIN_DIR / DROPINS[-1])])
     root(["systemctl", "daemon-reload"])
     tight = lists()
     if f"{home}:ro" not in tight["TemporaryFileSystem"]:
         raise Failure(f"without 40, TemporaryFileSystem={tight['TemporaryFileSystem']}")
-    for path in (deny, home / ".ssh", paths["ULEI_SECRETARY_CHECKOUT"] / "secrets"):
+    for path in (deny, home / ".ssh", paths["PASEKA_SECRETARY_CHECKOUT"] / "secrets"):
         if str(path) not in tight["InaccessiblePaths"]:
             raise Failure(f"without 40, InaccessiblePaths={tight['InaccessiblePaths']} lacks {path}")
     return (f"verify accepts {', '.join(DROPINS)}; with 40 TemporaryFileSystem="
@@ -856,7 +854,7 @@ def root(command: list[str], stdin: str | None = None) -> None:
 
 def system_engine(check: Callable[[], str], values: dict[str, str | int | bool]) -> str:
     """Starts the engine's system unit, waits for C6 on its socket and runs ``check``."""
-    unit = "ulei-engine.service"
+    unit = "paseka-engine.service"
     done = system_ctl("start", unit)
     if done.returncode != 0:
         raise Failure(
@@ -888,24 +886,27 @@ def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Pa
     under this checkout's from ``deploy/install.sh --system`` without drop-ins, whose second turn
     must complete. Drop-in 20 hides the home, where the synthetic config keeps the soul file."""
     base, units = base_units()
-    install_system(home, units)
-    try:
-        lost = system_engine(lambda: gateway_lost(qb, values), values)
-    finally:
-        remove_system()
+    if "paseka-engine.service" in units:
+        install_system(home, units)
+        try:
+            lost = system_engine(lambda: gateway_lost(qb, values), values)
+        finally:
+            remove_system()
+    else:
+        lost = "no paseka-engine.service to run"
     install_script()
     root(["rm", "-rf", str(DROPIN_DIR)])
     root(["systemctl", "daemon-reload"])
     kept = system_engine(
-        lambda: gateway_recreated(qb, values, "ulei-engine.service", system=True), values
+        lambda: gateway_recreated(qb, values, "paseka-engine.service", system=True), values
     )
     return f"base {base[:12]} ({', '.join(units)}), {lost}; candidate, {kept}"
 
 
-def tg_abort(ulei: Path, config: Path) -> str:
-    restart_line = aborted("ulei-tg.service")
-    status_up(ulei, config)
-    return f"{restart_line}; ulei status exit 0 again"
+def tg_abort(paseka: Path, config: Path) -> str:
+    restart_line = aborted("paseka-tg.service")
+    status_up(paseka, config)
+    return f"{restart_line}; paseka status exit 0 again"
 
 
 def stop_clean(api: FakeBotApi) -> str:
@@ -956,12 +957,12 @@ def health(values: dict[str, str | int | bool]) -> dict:
 
 
 def memory_alone(values: dict[str, str | int | bool], settings_line: str) -> str:
-    """`ulei-memory.service` started while no engine runs: it runs, binds `memory.socket` and
+    """`paseka-memory.service` started while no engine runs: it runs, binds `memory.socket` and
     answers `health` with an empty archive and its failed pull."""
     line = start(MEMORY, settings_line)
-    engine = show("ulei-engine.service", "ActiveState")["ActiveState"]
+    engine = show("paseka-engine.service", "ActiveState")["ActiveState"]
     if engine == "active":
-        raise Failure(f"ulei-engine.service is active before the start of {MEMORY}")
+        raise Failure(f"paseka-engine.service is active before the start of {MEMORY}")
 
     def answered() -> list[dict]:
         try:
@@ -976,7 +977,7 @@ def memory_alone(values: dict[str, str | int | bool], settings_line: str) -> str
     if answer["items"] != 0 or not answer.get("sync_error"):
         raise Failure(f"health without the engine: {answer}")
     return (
-        f"ulei-engine.service {engine}; {MEMORY} {line}; health: version {answer['version']}, "
+        f"paseka-engine.service {engine}; {MEMORY} {line}; health: version {answer['version']}, "
         f"items 0, sync_error {answer['sync_error']!r}"
     )
 
@@ -986,9 +987,9 @@ RANGE = 512 * 1024
 IMPORT_TIMEOUT = 600
 
 
-def memory_big(values: dict[str, str | int | bool], ulei_memory: Path, config: Path,
+def memory_big(values: dict[str, str | int | bool], paseka_memory: Path, config: Path,
                work: Path) -> str:
-    """A 40 MiB original through `ulei-memory import` with `bytes_path` goes in parts into the
+    """A 40 MiB original through `paseka-memory import` with `bytes_path` goes in parts into the
     archive of the unit, which stays within its MemoryMax without a restart; `read` by ranges
     gives back its SHA-256, and the owner's delete removes it again."""
     original = os.urandom(BIG_ITEM)
@@ -1003,7 +1004,7 @@ def memory_big(values: dict[str, str | int | bool], ulei_memory: Path, config: P
     })
     started = time.monotonic()
     done = subprocess.run(
-        [str(ulei_memory), "import", "--config", str(config)], input=line + "\n",
+        [str(paseka_memory), "import", "--config", str(config)], input=line + "\n",
         capture_output=True, text=True, check=False, timeout=IMPORT_TIMEOUT,
     )
     took = time.monotonic() - started
@@ -1042,13 +1043,13 @@ def memory_big(values: dict[str, str | int | bool], ulei_memory: Path, config: P
     if hwm * 1024 * 2 > int(state["MemoryMax"]):
         raise Failure(f"VmHWM {hwm} kB is over half of MemoryMax {state['MemoryMax']} B")
     removed = subprocess.run(
-        [str(ulei_memory), "delete", item_id, "--reason", "ci", "--config", str(config)],
+        [str(paseka_memory), "delete", item_id, "--reason", "ci", "--config", str(config)],
         capture_output=True, text=True, check=False, timeout=60,
     )
     if removed.returncode != 0 or health(values)["items"] != 0:
         raise Failure(f"delete exit {removed.returncode}: {removed.stderr.strip()}")
     return (
-        f"40 MiB in {took:.1f} s through ulei-memory import in parts, read back by ranges with "
+        f"40 MiB in {took:.1f} s through paseka-memory import in parts, read back by ranges with "
         f"its SHA-256; pid {pid} VmHWM {hwm} kB, memory.peak {peak} B of MemoryMax "
         f"{state['MemoryMax']} B, oom_kill 0, no restart; deleted again"
     )
@@ -1056,7 +1057,7 @@ def memory_big(values: dict[str, str | int | bool], ulei_memory: Path, config: P
 
 def connector_ok(values: dict[str, str | int | bool]) -> str:
     """The unit's `serve` runs the enabled test connector, never run before, to `ok`, and the
-    archive of `ulei-memory.service` holds its items."""
+    archive of `paseka-memory.service` holds its items."""
     try:
         ran = poll("run record of test", RUN_TIMEOUT, lambda: [
             r for r in records(values) if r["connector"] == "test"
@@ -1081,7 +1082,7 @@ def connector_stop(values: dict[str, str | int | bool]) -> str:
     """`systemctl --user stop` of the runner's unit while the slow connector runs stops that
     run's unit, and `serve` writes its record and exits 0."""
     found = poll("running unit of slow", RUN_TIMEOUT, lambda: systemctl(
-        "list-units", "--plain", "--no-legend", "--state=active", "ulei-connector-slow-*.service",
+        "list-units", "--plain", "--no-legend", "--state=active", "paseka-connector-slow-*.service",
     ).stdout.split()[:1])
     unit = found[0]
     pid = show(CONNECTORS, "MainPID")["MainPID"]
@@ -1105,7 +1106,7 @@ def connector_stop(values: dict[str, str | int | bool]) -> str:
     # serve writes this line only on the way to exit 0 after its handler stopped the runs.
     stopped = poll(
         "journal line of serve's exit", JOURNAL_TIMEOUT,
-        lambda: journal(since, "ulei-connectors: stopped"),
+        lambda: journal(since, "paseka-connectors: stopped"),
     )[-1]
     return (
         f"{unit} ran; {CONNECTORS} pid {pid} after the stop: inactive with result success, "
@@ -1122,8 +1123,8 @@ def start(unit: str, settings_line: str) -> str:
     return f"active, pid {pid}; {settings_line}"
 
 
-def status(ulei: Path, config: Path) -> str:
-    return "exit 0\n" + status_up(ulei, config)
+def status(paseka: Path, config: Path) -> str:
+    return "exit 0\n" + status_up(paseka, config)
 
 
 def sandbox(unit: str, values: dict[str, str | int | bool], home: Path, mode: str) -> str:
@@ -1150,7 +1151,7 @@ def sandbox(unit: str, values: dict[str, str | int | bool], home: Path, mode: st
 
 
 def mcp_post(port: int, message: dict, session: str | None) -> tuple[int, dict[str, str], dict]:
-    """One MCP POST to `ulei-hive-mcp` on ``port`` with the bearer token."""
+    """One MCP POST to `paseka-hive-mcp` on ``port`` with the bearer token."""
     headers = {
         "Host": f"127.0.0.1:{port}", "Authorization": f"Bearer {HIVE_TOKEN}",
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
@@ -1169,9 +1170,9 @@ def mcp_post(port: int, message: dict, session: str | None) -> tuple[int, dict[s
         conn.close()
 
 
-def hive_call(values: dict[str, str | int | bool], ulei: Path, config: Path) -> str:
+def hive_call(values: dict[str, str | int | bool], paseka: Path, config: Path) -> str:
     """`initialize` and a `hive_list` call through the unit's server: the fake hive CLI runs
-    inside the unit and writes its log in the hive's root; then `ulei status` shows it up with
+    inside the unit and writes its log in the hive's root; then `paseka status` shows it up with
     the version the installed binary prints."""
     port = int(str(values["hive_mcp.listen"]).rpartition(":")[2])
     deadline = time.monotonic() + START_TIMEOUT
@@ -1184,7 +1185,7 @@ def hive_call(values: dict[str, str | int | bool], ulei: Path, config: Path) -> 
             break
         except OSError:
             if time.monotonic() > deadline:
-                raise Failure(f"ulei-hive-mcp did not accept on port {port}") from None
+                raise Failure(f"paseka-hive-mcp did not accept on port {port}") from None
             time.sleep(POLL_SECONDS)
     session = headers.get("mcp-session-id")
     if status != 200 or not session:
@@ -1198,19 +1199,19 @@ def hive_call(values: dict[str, str | int | bool], ulei: Path, config: Path) -> 
         raise Failure(f"hive_list answered {status}: {answer}")
     cards = len(result["structuredContent"]["cards"])
     version = subprocess.run(
-        [str(ulei.with_name("ulei-hive-mcp")), "--version"],
+        [str(paseka.with_name("paseka-hive-mcp")), "--version"],
         capture_output=True, text=True, check=True, timeout=15,
     ).stdout.strip()
     want = f"hive-mcp: up {values['hive_mcp.listen']} ({version})"
-    lines = status_up(ulei, config).splitlines()
+    lines = status_up(paseka, config).splitlines()
     if want not in lines:
-        raise Failure(f"ulei status has no line {want!r}: {lines}")
+        raise Failure(f"paseka status has no line {want!r}: {lines}")
     return (f"initialize and hive_list on port {port}: {cards} cards from the fake hive CLI; "
-            f"ulei status: {want!r}")
+            f"paseka status: {want!r}")
 
 
 def garden_lexical(values: dict[str, str | int | bool]) -> str:
-    """C7 `health` and `search` of `ulei-garden.service` without the embedder: the dense side
+    """C7 `health` and `search` of `paseka-garden.service` without the embedder: the dense side
     off, so the search is lexical and, the dense side not being down, carries no `lexical_only`."""
     socket_path = str(values["garden.socket"])
 
@@ -1236,7 +1237,7 @@ def garden_lexical(values: dict[str, str | int | bool]) -> str:
 
 
 def night_once(values: dict[str, str | int | bool]) -> str:
-    """`ulei-night.service` started once by hand on the running garden: the oneshot ends with
+    """`paseka-night.service` started once by hand on the running garden: the oneshot ends with
     `Result=success` and exit 0, and its run report in the state directory ends with a `total`
     line that stopped `done`; with no seedbed record and no history source it calls no model."""
     done = systemctl("start", NIGHT)
@@ -1260,7 +1261,7 @@ def night_once(values: dict[str, str | int | bool]) -> str:
 
 
 def uncertain_once(api: FakeBotApi) -> str:
-    """`ulei-uncertain.service` started once by hand on the running inbox, which holds no
+    """`paseka-uncertain.service` started once by hand on the running inbox, which holds no
     uncertain event: the oneshot ends with `Result=success` and exit 0 and the fake Bot API gets
     no `sendMessage`, which it would answer 404 and record."""
     done = systemctl("start", UNCERTAIN)
@@ -1277,8 +1278,8 @@ def uncertain_once(api: FakeBotApi) -> str:
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
-    """A synthetic hive in the watchdog unit's default root, `%S/ulei/hive`: the example config with
-    its paths moved there, the hive tests' inbox library, a `ulei-tg` that records any call and
+    """A synthetic hive in the watchdog unit's default root, `%S/paseka/hive`: the example config with
+    its paths moved there, the hive tests' inbox library, a `paseka-tg` that records any call and
     fails, and no outside source; the unit's env-file names this repository's `hive.py`. Returns
     the hive's root."""
     hive = ROOT / "hive-py"
@@ -1286,7 +1287,7 @@ def watchdog_hive(dirs: dict[str, Path]) -> Path:
     (root / "data").mkdir(parents=True)
     (root / "bin").mkdir()
     shutil.copytree(hive / "texts", root / "texts")
-    tg = root / "bin" / "ulei-tg"
+    tg = root / "bin" / "paseka-tg"
     tg.write_text(f'#!/bin/sh\necho "$*" >> "{root}/tg-calls"\nexit 1\n', encoding="utf-8")
     tg.chmod(0o755)
     lines = (hive / "config.example.toml").read_text(encoding="utf-8").replace("/srv/hive", str(root))
@@ -1305,7 +1306,7 @@ def watchdog_hive(dirs: dict[str, Path]) -> Path:
 
 
 def watchdog_start(root: Path) -> list[tuple[str, str, str]]:
-    """One start of `ulei-hive-watchdog.service`, which must end `Result=success` and exit 0;
+    """One start of `paseka-hive-watchdog.service`, which must end `Result=success` and exit 0;
     the watchdog's cards in the store as (id, state, wait_reason)."""
     done = systemctl("start", WATCHDOG)
     state = show(WATCHDOG, "Result", "ExecMainStatus")
@@ -1321,9 +1322,9 @@ def watchdog_start(root: Path) -> list[tuple[str, str, str]]:
 
 
 def watchdog_twice(dirs: dict[str, Path]) -> str:
-    """`ulei-hive-watchdog.service` started on the healthy synthetic hive makes no alert; after a
+    """`paseka-hive-watchdog.service` started on the healthy synthetic hive makes no alert; after a
     vendor cooldown is put into its store, the next start makes one, due as a reminder; neither
-    calls `ulei-tg`."""
+    calls `paseka-tg`."""
     root = watchdog_hive(dirs)
     healthy = watchdog_start(root)
     if healthy:
@@ -1337,14 +1338,14 @@ def watchdog_twice(dirs: dict[str, Path]) -> str:
     if len(alerts) != 1 or alerts[0][1:] != ("blocked", "reminder"):
         raise Failure(f"{WATCHDOG} after a vendor cooldown made {alerts}, not one due alert")
     if (root / "tg-calls").exists():
-        raise Failure(f"{WATCHDOG} called ulei-tg: {(root / 'tg-calls').read_text().strip()}")
+        raise Failure(f"{WATCHDOG} called paseka-tg: {(root / 'tg-calls').read_text().strip()}")
     return f"oneshot Result=success twice: no alert on the healthy hive, then alert {alerts[0][0]} due"
 
 
-def restart(api: FakeBotApi, ulei: Path, config: Path) -> str:
+def restart(api: FakeBotApi, paseka: Path, config: Path) -> str:
     restarted = fatal_restart(api)
-    status_up(ulei, config)
-    return f"{restarted}; ulei status exit 0 again"
+    status_up(paseka, config)
+    return f"{restarted}; paseka status exit 0 again"
 
 
 def run(mode: str, work: Path, bindir: Path) -> bool:
@@ -1371,8 +1372,8 @@ def system_checks(notices: Notices, work: Path, bindir: Path) -> bool:
         made.mkdir(mode=0o700, parents=True, exist_ok=True)
     fake_qb = FakeQb(dirs["qb"])
     fake_qb.start()
-    title = "system ulei-engine.service: qb gateway re-created"
-    loaded = "system ulei-engine.service: drop-ins"
+    title = "system paseka-engine.service: qb gateway re-created"
+    loaded = "system paseka-engine.service: drop-ins"
     try:
         values = settings(dirs, free_port(), dirs["qb"], Bed(bindir, work), bindir)
         write_config(dirs, values)
@@ -1396,22 +1397,22 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
     if dirs["state"].exists():
         shutil.rmtree(dirs["state"])
     bed = Bed(bindir, work)
-    test = bed.connector("test", ["bin/ulei-connector-test"], every=EVERY)
-    shutil.copy2(bed.test, test / "bin" / "ulei-connector-test")
+    test = bed.connector("test", ["bin/paseka-connector-test"], every=EVERY)
+    shutil.copy2(bed.test, test / "bin" / "paseka-connector-test")
     script(bed, "slow", "exec sleep 3600", timeout=3600, every=EVERY)
     fake_qb = FakeQb(dirs["qb"])
     fake_qb.start()
     api = FakeBotApi(POLL_HOLD_SECONDS)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     starts, sandboxes, ends = (
-        f"{mode} units: start and ulei status", f"{mode} units: sandbox",
+        f"{mode} units: start and paseka status", f"{mode} units: sandbox",
         f"{mode} units: restarts and stop",
     )
     runs = f"{mode} {CONNECTORS}: a run and a stop during a run"
     try:
         values = settings(dirs, api.server_port, dirs["qb"], bed, bindir)
         config = write_config(dirs, values)
-        ulei = dirs["bin"] / "ulei"
+        paseka = dirs["bin"] / "paseka"
         settings_line = host()
         done = systemctl("start", MEMORY)
         print(f"systemctl --user start {MEMORY}: exit {done.returncode} {done.stderr.strip()}")
@@ -1422,7 +1423,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         if alone:
             alone = notices.check(
                 starts, f"{mode} {MEMORY} takes a 40 MiB item in parts",
-                lambda: memory_big(values, dirs["bin"] / "ulei-memory", config, work),
+                lambda: memory_big(values, dirs["bin"] / "paseka-memory", config, work),
             )
         done = systemctl("start", *UNITS)
         print(f"systemctl --user start: exit {done.returncode} {done.stderr.strip()}", flush=True)
@@ -1430,10 +1431,10 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             starts, f"{mode} start {u}", lambda u=u: start(u, settings_line)
         )]
         passed = alone and len(started) == len(UNITS)
-        passed &= notices.check(starts, f"{mode} ulei status", lambda: status(ulei, config))
+        passed &= notices.check(starts, f"{mode} paseka status", lambda: status(paseka, config))
         if HIVE_MCP in started:
             passed &= notices.check(
-                starts, f"{mode} {HIVE_MCP} call", lambda: hive_call(values, ulei, config),
+                starts, f"{mode} {HIVE_MCP} call", lambda: hive_call(values, paseka, config),
             )
         if GARDEN in started:
             passed &= notices.check(
@@ -1442,7 +1443,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             passed &= notices.check(
                 starts, f"{mode} {NIGHT} once", lambda: night_once(values),
             )
-        if "ulei-inbox.service" in started:
+        if "paseka-inbox.service" in started:
             passed &= notices.check(
                 starts, f"{mode} {UNCERTAIN} once", lambda: uncertain_once(api),
             )
@@ -1456,21 +1457,21 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                 sandboxes, f"{mode} sandbox {unit}",
                 lambda u=unit: sandbox(u, values, dirs["home"], mode),
             )
-        if mode == "default" and "ulei-tg.service" in started:
+        if mode == "default" and "paseka-tg.service" in started:
             passed &= notices.check(
-                ends, "fatal exit of ulei-tg.service", lambda: restart(api, ulei, config),
+                ends, "fatal exit of paseka-tg.service", lambda: restart(api, paseka, config),
             )
         if mode == "sandbox" and len(started) == len(UNITS):
             passed &= notices.check(
-                ends, "sandbox ulei-engine.service: qb gateway re-created",
-                lambda: gateway_recreated(fake_qb, values, "ulei-engine.service"),
+                ends, "sandbox paseka-engine.service: qb gateway re-created",
+                lambda: gateway_recreated(fake_qb, values, "paseka-engine.service"),
             )
             passed &= notices.check(
-                ends, "SIGABRT of ulei-engine.service",
-                lambda: engine_abort(fake_qb, values, ulei, config),
+                ends, "SIGABRT of paseka-engine.service",
+                lambda: engine_abort(fake_qb, values, paseka, config),
             )
             passed &= notices.check(
-                ends, "SIGABRT of ulei-tg.service", lambda: tg_abort(ulei, config),
+                ends, "SIGABRT of paseka-tg.service", lambda: tg_abort(paseka, config),
             )
         if CONNECTORS in started:
             passed &= notices.check(
@@ -1480,7 +1481,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         return passed
     finally:
         systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG)
-        systemctl("stop", "ulei-connector-*.service")
+        systemctl("stop", "paseka-connector-*.service")
         api.release.set()
         api.shutdown()
         api.server_close()

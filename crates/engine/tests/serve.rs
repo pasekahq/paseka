@@ -1,6 +1,6 @@
-//! `ulei-engine serve` through the built binary and raw bytes on its C6 socket, its turns on
+//! `paseka-engine serve` through the built binary and raw bytes on its C6 socket, its turns on
 //! the fake gateway; the peer check, the request deadline, the kept reports and a late
-//! interrupt through `ulei_engine::serve::Server` on a socketpair.
+//! interrupt through `paseka_engine::serve::Server` on a socketpair.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -27,23 +27,23 @@ use fake_gateway::{
     pid_file, route, routes, stop, text, text_step, thinking, tool_step, turns, untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
-use serde_json::{Value, json};
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::generated::c4g::{
     ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
     InterruptResponse, RouteSet, SessionStatus, SubmitTurnResponse, TurnEventType, TurnEventsPage,
     TurnOutcome, TurnReport, TurnState,
 };
-use ulei_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
-use ulei_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
-use ulei_engine::journal::{Journal, Writer};
-use ulei_engine::serve::{
+use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use paseka_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
+use paseka_engine::journal::{Journal, Writer};
+use paseka_engine::serve::{
     Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner, Server,
 };
-use ulei_engine::tools::{Interrupt, Reaction};
+use paseka_engine::tools::{Interrupt, Reaction};
+use serde_json::{Value, json};
 
 /// Waits at most 10 s until the fake has recorded a cancel request.
 fn cancel_arrived(fake: &FakeGateway) {
@@ -744,7 +744,7 @@ fn is_idle_reports_the_owner_session() {
             idle: false,
             since: None,
             channel: Some(true),
-            version: Some(format!("ulei-engine {BUILD_VERSION}")),
+            version: Some(format!("paseka-engine {BUILD_VERSION}")),
         }
     );
     let queued = prompt(s, OWNER, "more");
@@ -777,7 +777,7 @@ fn the_socket_is_0600_and_a_directory_open_to_others_is_refused() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "ulei-engine: {}: socket directory {} must belong to this user with mode 0700 or stricter\n",
+            "paseka-engine: {}: socket directory {} must belong to this user with mode 0700 or stricter\n",
             socket.display(),
             open.display()
         )
@@ -795,12 +795,12 @@ fn a_missing_or_invalid_serve_setting_names_its_key_and_variable_and_exits_2() {
         (
             "owner_session = \"owner\"\n",
             "",
-            "ulei-engine: missing engine.owner_session: set it in the config file or in ULEI_ENGINE_OWNER_SESSION\n",
+            "paseka-engine: missing engine.owner_session: set it in the config file or in PASEKA_ENGINE_OWNER_SESSION\n",
         ),
         (
             "default_route = \"main\"\n",
             "default_route = \"Main\"\n",
-            "ulei-engine: engine.default_route (ULEI_ENGINE_DEFAULT_ROUTE) must be a qb route alias\n",
+            "paseka-engine: engine.default_route (PASEKA_ENGINE_DEFAULT_ROUTE) must be a qb route alias\n",
         ),
     ] {
         fs::write(&config, base.replace(from, to)).unwrap();
@@ -811,14 +811,14 @@ fn a_missing_or_invalid_serve_setting_names_its_key_and_variable_and_exits_2() {
         assert_eq!(String::from_utf8(out.stderr).unwrap(), line);
     }
     let out = command(&dir.0, &["serve", "--config", config.to_str().unwrap()])
-        .env("ULEI_ENGINE_DEFAULT_ROUTE", "main")
-        .env("ULEI_ENGINE_C6_SOCKET", "")
+        .env("PASEKA_ENGINE_DEFAULT_ROUTE", "main")
+        .env("PASEKA_ENGINE_C6_SOCKET", "")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "ulei-engine: engine.c6_socket (ULEI_ENGINE_C6_SOCKET) is empty\n"
+        "paseka-engine: engine.c6_socket (PASEKA_ENGINE_C6_SOCKET) is empty\n"
     );
 }
 
@@ -1284,7 +1284,7 @@ fn not_free(s: &std::path::Path, fake: &FakeGateway, channel: bool) {
             idle: false,
             since: None,
             channel: Some(channel),
-            version: Some(format!("ulei-engine {BUILD_VERSION}")),
+            version: Some(format!("paseka-engine {BUILD_VERSION}")),
         }
     );
     let sent = turns(fake).len();
@@ -1867,7 +1867,7 @@ fn a_runner_that_panics_ends_its_turn_failed_and_frees_the_session() {
     waiting(&held);
 
     release.send(()).unwrap();
-    let line = "ulei-engine: turn runner panicked: synthetic runner fault";
+    let line = "paseka-engine: turn runner panicked: synthetic runner fault";
     assert_eq!(
         events(&read_page(held)),
         json!([{"seq": 2, "type": "end", "outcome": "failed", "line": line}])
@@ -2141,7 +2141,7 @@ fn a_route_without_a_candidate_fails_the_turn_with_its_class_named() {
         assert_eq!(report.outcome, Some(TurnOutcome::Failed), "{session}");
         assert_eq!(
             report.line.as_deref(),
-            Some("ulei-engine: gateway error no_route: no message"),
+            Some("paseka-engine: gateway error no_route: no message"),
             "{session}"
         );
     }
@@ -2756,7 +2756,7 @@ fn the_start_names_the_window_of_every_route_and_those_without_one() {
     let mut engine = start(&dir.0, &path);
     assert_eq!(
         engine.stderr_line(),
-        "ulei-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5), \
+        "paseka-engine windows: cheap none, chat 100000 (setting), main 200000 (claude-haiku-4-5), \
          opus 1000000 (claude-opus-4-8), compact none, small none; \
          without a window: cheap, compact, small\n"
     );
@@ -2774,7 +2774,7 @@ fn the_start_names_the_window_of_every_route_and_those_without_one() {
     let mut engine = start(&dir.0, &path);
     let line = engine.stderr_line();
     assert!(
-        line.starts_with("ulei-engine windows: gateway unreachable (")
+        line.starts_with("paseka-engine windows: gateway unreachable (")
             && line.ends_with(
                 "), settings only; main none, compact none, small none; \
                  without a window: main, compact, small\n"

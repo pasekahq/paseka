@@ -1,5 +1,5 @@
 [package]
-name = "ulei-infer"
+name = "paseka-infer"
 description = "Inference stack: shared kernels, weights and ops, models as feature-gated modules (ADR-0087)."
 version.workspace = true
 edition.workspace = true
@@ -52,9 +52,9 @@ required-features = ["bert"]
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0072).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = "lib"
 role = "Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087)."
 contracts = []
 # Modules that may link this library; a new user needs an ADR (ADR-0072).
-users = ["ulei-garden", "ulei-garden-embed"]
+users = ["paseka-garden", "paseka-garden-embed"]
