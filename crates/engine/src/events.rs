@@ -276,6 +276,8 @@ pub fn turn_end_fields(ended: &Ended) -> Vec<(&'static str, Value)> {
 pub enum ExportError {
     /// Neither the journal nor its rotated file exists.
     NoJournal(PathBuf),
+    /// The output path is the journal or its rotated file.
+    OutIsJournal(PathBuf),
     /// Reading the journal or writing the export failed.
     Io(PathBuf, io::Error),
 }
@@ -284,6 +286,11 @@ impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoJournal(path) => write!(f, "no event journal at {}", path.display()),
+            Self::OutIsJournal(path) => write!(
+                f,
+                "--out {} is the event journal or its rotated file",
+                path.display()
+            ),
             Self::Io(path, e) => write!(f, "{}: {e}", path.display()),
         }
     }
@@ -302,13 +309,17 @@ pub struct Exported {
 /// of the journal `events` as [`project`] keeps it, its rotated file `<events>.1` first.
 ///
 /// # Errors
-/// [`ExportError::NoJournal`] when neither file exists; [`ExportError::Io`] when one cannot be
-/// read or `out` cannot be written.
+/// [`ExportError::NoJournal`] when neither file exists; [`ExportError::OutIsJournal`] when `out`
+/// resolves to either, before anything is opened for writing; [`ExportError::Io`] when one cannot
+/// be read or `out` cannot be written.
 pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
-    let mut rotated = events.as_os_str().to_owned();
-    rotated.push(".1");
+    let journal = [trace::rotated(events), events.to_path_buf()];
+    let target = resolved(out);
+    if journal.iter().any(|path| resolved(path) == target) {
+        return Err(ExportError::OutIsJournal(out.to_path_buf()));
+    }
     let mut inputs = Vec::new();
-    for path in [PathBuf::from(rotated), events.to_path_buf()] {
+    for path in journal {
         match File::open(&path) {
             Ok(file) => inputs.push((path, file)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -364,6 +375,22 @@ pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
     }
     writer.flush().map_err(failed)?;
     Ok(exported)
+}
+
+/// `path` with symlinks and `.`/`..` resolved: the file's canonical path when it exists, else its
+/// parent's joined with its name, else `path` itself.
+fn resolved(path: &Path) -> PathBuf {
+    if let Ok(path) = fs::canonicalize(path) {
+        return path;
+    }
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    match (fs::canonicalize(parent), path.file_name()) {
+        (Ok(parent), Some(name)) => parent.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[cfg(test)]

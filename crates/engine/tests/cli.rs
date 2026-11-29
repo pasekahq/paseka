@@ -3189,3 +3189,39 @@ fn report_export_without_a_journal_fails_with_one_line_naming_the_key() {
         assert!(!report.exists());
     }
 }
+
+#[test]
+fn report_export_refuses_an_out_that_is_the_journal_and_leaves_it_unchanged() {
+    let dir = Scratch::new();
+    let events = dir.0.join("events.ndjson");
+    let rotated = dir.0.join("events.ndjson.1");
+    let line = format!(
+        "{}\n",
+        json!({"v": 1, "at": 1.5, "kind": "tools", "count": 3})
+    );
+    fs::write(&events, &line).unwrap();
+    fs::write(&rotated, &line).unwrap();
+    let config = write_config(
+        &dir.0,
+        &format!("[engine]\nevents_file = \"{}\"\n", events.display()),
+    );
+    let same_rotated = dir.0.join(".").join("events.ndjson.1");
+    for out in [&events, &same_rotated] {
+        let out_run = engine(&dir.0)
+            .args(["report", "export", "--out"])
+            .arg(out)
+            .env("PASEKA_CONFIG", &config)
+            .output()
+            .unwrap();
+        assert_eq!(out_run.status.code(), Some(1), "{}", out.display());
+        assert_eq!(
+            stderr(&out_run),
+            format!(
+                "paseka-engine report export: --out {} is the event journal or its rotated file\n",
+                out.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(&events).unwrap(), line);
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), line);
+    }
+}

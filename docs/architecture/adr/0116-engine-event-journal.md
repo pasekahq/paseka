@@ -23,7 +23,9 @@ Like the trace, this is an owner-designed addition, not a port: the model never 
    `@STATE@/engine/events.ndjson`, so an owner install has it on.
 2. The journal is a projection of the trace's lines, built at the same emission points from the
    same line (`crates/engine/src/trace.rs`), and written whether or not `engine.trace_file` is
-   set. There is no second set of hooks in the agent loop.
+   set. There is no second set of hooks in the agent loop. Fields the engine sets for the journal
+   alone (an error class, how a turn ended) are merged into the line before the projection, so
+   every written byte passes it.
 3. One allowlist, `crates/engine/src/events.rs`, is the only place that decides what leaves the
    conversation. Per kind it lists fields, each kept only when its value has the listed shape: a
    number, a boolean, a value of a fixed set, or a token of at most 128 ASCII letters, digits and
@@ -57,7 +59,9 @@ Like the trace, this is an owner-designed addition, not a port: the model never 
    hand-edited or older file cannot carry another field), and writes one header line (`v`,
    `kind` `export`, `paseka`, `at`) and the kept lines, in order, with mode 0600 to `--out` or
    `paseka-report-<unix seconds>.ndjson` in the working directory, and prints the path. Without
-   the key or without both files it exits 1 with one line naming `engine.events_file`.
+   the key or without both files it exits 1 with one line naming `engine.events_file`; an `--out`
+   that resolves to the journal or its rotated file is refused with one line before anything is
+   opened for writing.
 7. Nothing is uploaded: neither the engine nor the export opens a network socket for it. The
    owner sends the file by hand.
 
