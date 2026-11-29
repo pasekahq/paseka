@@ -1,24 +1,27 @@
-"""Round trip of the local backup (ADR-0115) under the runner's user manager.
+"""Round trip of the backup ``paseka-backup`` (ADR-0118) under the runner's user manager.
 
 ``python3 ci/backup_run.py WORKDIR`` needs a user manager with ``paseka-backup.service`` and the
-script ``~/.local/bin/paseka-backup`` that ``deploy/install.sh`` installs, restic and sqlite3 on
-PATH, and no default repository directory, ``backup.env`` or drop-in of the unit yet. Under
-WORKDIR it fills a synthetic paseka state, config and model directory and a qb config directory
-whose ``gateway.toml`` names files in a qb data directory beside it, names them in ``backup.env``
-and the state directory in a drop-in's ``ReadWritePaths=``. While a thread commits rows to a
-WAL-mode database of the state directory, the installed service must end ``Result=success`` with
-one snapshot of exactly those directories and the staging directory in the default repository,
-its key of mode 0600. The directories are then deleted, ``paseka-backup restore`` puts them into a
-fresh directory and they are moved back: every plain file has its bytes and mode, no ``-wal``,
-``-shm`` or staging file comes back, both databases pass ``integrity_check``, and the WAL database
-holds every row committed before the start and no row past the last commit before the end. A
-second and a third start each add a snapshot, and the default retention leaves exactly the
-snapshots restic's policy keeps: the newest of each day and week and the oldest while its buckets
-have counts left, so the third run removes the second's on one day. A run without restic
-on PATH, a restore into a non-empty directory and a start with an unknown env-file key each fail
-with one stderr line naming their step. The passed checks fold into one notice, a failed check is
-an error of its own; the env-file, the drop-in, the repository and the cache are removed at the
-end.
+binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh`` installs, restic on PATH, and no
+default repository directory, spool, ``backup.toml``, ``backup.d``, ``backup.env`` or drop-in of
+the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
+config and data directory, names them as ``dir`` states with ``scan_sqlite`` in a module manifest
+under ``backup.d`` beside a ``backup.toml`` that leaves the core's manifest out, and the state
+directory in a drop-in's ``ReadWritePaths=``. While a thread commits rows to a WAL-mode database
+of the state directory, the installed service must end ``Result=success`` with one snapshot of
+exactly those directories, the spool copies of both databases and the spool's ``manifest.json``
+in the default repository, its key of mode 0600. The directories are then deleted,
+``paseka-backup restore local TARGET`` puts them into a fresh directory, moving each database copy
+to its source path there, and they are moved back: every plain file has its bytes and mode, no
+``-wal`` or ``-shm`` file comes back, the restored spool holds only ``manifest.json``, both
+databases pass ``integrity_check``, and the WAL database holds every row committed before the
+start and no row past the last commit before the end. A second and a third start each add a
+snapshot, and the default retention leaves exactly the snapshots restic's policy keeps: the newest
+of each day, week and month and the oldest while its buckets have counts left, so the third run
+removes the second's on one day. A run without restic on PATH and a restore into a non-empty
+directory each fail with one stderr line naming their step, and a start with a ``backup.env``
+fails with the one config line refusing it. The passed checks fold into one notice, a failed check
+is an error of its own; the config files, the drop-in, the repository and the cache are removed at
+the end.
 """
 
 from __future__ import annotations
@@ -42,16 +45,21 @@ from units_run import journal_cause, show, systemctl
 
 UNIT = "paseka-backup.service"
 HOME = Path.home()
-SCRIPT = HOME / ".local/bin/paseka-backup"
+BINARY = HOME / ".local/bin/paseka-backup"
 BACKUP_DIR = HOME / ".local/share/paseka-backup"
 REPOSITORY = BACKUP_DIR / "repo"
 KEY = BACKUP_DIR / "password"
 CONFIG = HOME / ".config"
+BACKUP_TOML = CONFIG / "paseka/backup.toml"
+MANIFEST_DIR = CONFIG / "paseka/backup.d"
 ENV_FILE = CONFIG / "paseka/backup.env"
 DROPIN_DIR = CONFIG / "systemd/user" / f"{UNIT}.d"
 CACHE = HOME / ".cache/paseka-backup"
-STAGING = CACHE / "staging"
-MARKER = ".paseka-backup-staging"
+SPOOL = CACHE / "spool"
+SPOOL_MANIFEST = SPOOL / "manifest.json"
+# The directories the unit gives the binary, so that a run by hand reads the same files.
+UNIT_ENV = {"XDG_CONFIG_HOME": str(CONFIG), "XDG_STATE_HOME": str(HOME / ".local/state"),
+            "XDG_CACHE_HOME": str(HOME / ".cache")}
 ROWS_BEFORE = 1000
 INBOX_ROWS = 100
 TIMEOUT = 300.0
@@ -144,6 +152,27 @@ def synthetic(work: Path) -> tuple[dict[str, Path], dict[Path, tuple[bytes, int]
     return dirs, files, dbs
 
 
+def configure(dirs: dict[str, Path]) -> None:
+    """``backup.toml`` without the core's manifest and one module manifest naming ``dirs``."""
+    BACKUP_TOML.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    BACKUP_TOML.write_text(
+        "# Synthetic config of the backup round trip: its manifest under backup.d names the core's\n"
+        "# states.\n"
+        "[backup]\ncore = false\n", encoding="utf-8")
+    MANIFEST_DIR.mkdir(mode=0o700)
+    states = "".join(
+        f'[[state]]\nmodule = "{"qb" if name.startswith("qb") else "paseka"}"\n'
+        f'path = "{path}"\nkind = "dir"\nscan_sqlite = true\n\n'
+        for name, path in dirs.items())
+    (MANIFEST_DIR / "round-trip.toml").write_text(
+        "# Synthetic module manifest of the backup round trip.\n" + states, encoding="utf-8")
+
+
+def spool_copy(db: Path) -> Path:
+    """The spool path of the copy of ``db``, a database found under a ``paseka`` dir state."""
+    return SPOOL / "paseka/.found" / db.relative_to("/")
+
+
 def snapshots() -> list[dict]:
     """The repository's snapshots, oldest first."""
     done = subprocess.run(
@@ -180,29 +209,33 @@ def one_line(done: subprocess.CompletedProcess, step: str) -> str:
     return lines[0]
 
 
-def script(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def binary(*args: str, path: str | None = None) -> subprocess.CompletedProcess:
+    """The installed binary run by hand with the unit's directories and ``path`` as PATH."""
+    env = {**os.environ, **UNIT_ENV, "PATH": path or os.environ["PATH"]}
     return subprocess.run(
-        [str(SCRIPT), *args], capture_output=True, text=True, check=False, timeout=TIMEOUT,
+        [str(BINARY), *args], capture_output=True, text=True, check=False, timeout=TIMEOUT,
         env=env,
     )
 
 
 def preconditions() -> str:
-    for path in (BACKUP_DIR, ENV_FILE, DROPIN_DIR, CACHE):
+    for path in (BACKUP_DIR, BACKUP_TOML, MANIFEST_DIR, ENV_FILE, DROPIN_DIR, CACHE):
         if path.exists():
             raise Failure(f"{path} exists; the round trip needs an account without a backup")
-    if not os.access(SCRIPT, os.X_OK):
-        raise Failure(f"{SCRIPT} is not installed")
+    if not os.access(BINARY, os.X_OK):
+        raise Failure(f"{BINARY} is not installed")
     versions = []
-    for tool in (["restic", "version"], ["sqlite3", "-version"]):
+    for tool in ([str(BINARY), "--version"], ["restic", "version"]):
         done = subprocess.run(tool, capture_output=True, text=True, check=False, timeout=30)
         if done.returncode != 0:
             raise Failure(f"{' '.join(tool)}: exit {done.returncode}: {done.stderr.strip()}")
         versions.append(done.stdout.strip())
+    if not versions[0].startswith("paseka-backup "):
+        raise Failure(f"{BINARY} --version answers {versions[0]!r}")
     return "; ".join(versions)
 
 
-def first_run(writer: Writer, dirs: dict[str, Path], seen: dict) -> str:
+def first_run(writer: Writer, dirs: dict[str, Path], dbs: dict[str, Path], seen: dict) -> str:
     """The service's first run under the writer: success, one snapshot of the expected paths."""
     deadline = time.monotonic() + 10
     while writer.committed < ROWS_BEFORE + 10:
@@ -219,7 +252,8 @@ def first_run(writer: Writer, dirs: dict[str, Path], seen: dict) -> str:
     found = snapshots()
     if len(found) != 1:
         raise Failure(f"{len(found)} snapshots after the first run, not 1")
-    want = sorted([str(d) for d in dirs.values()] + [str(STAGING)])
+    want = sorted([str(d) for d in dirs.values()] + [str(spool_copy(db)) for db in dbs.values()]
+                  + [str(SPOOL_MANIFEST)])
     if sorted(found[0]["paths"]) != want:
         raise Failure(f"the snapshot holds {sorted(found[0]['paths'])}, not {want}")
     mode = KEY.stat().st_mode & 0o7777
@@ -227,8 +261,8 @@ def first_run(writer: Writer, dirs: dict[str, Path], seen: dict) -> str:
         raise Failure(f"the repository key {KEY} has mode {mode:o}, not 600")
     seen.update(first=found[0], config=(REPOSITORY / "config").read_bytes())
     return (f"{result} while rows {before + 1} to {after} were committed; one snapshot "
-            f"{found[0]['short_id']} of {len(want)} paths, the qb data directory found through "
-            f"gateway.toml; key mode 0600")
+            f"{found[0]['short_id']} of {len(want)} paths: {len(dirs)} directories, "
+            f"{len(dbs)} database copies and manifest.json of the spool; key mode 0600")
 
 
 def restored(
@@ -240,16 +274,19 @@ def restored(
     for path in dirs.values():
         shutil.rmtree(path)
     target = work / "restored"
-    done = script("restore", str(target))
+    done = binary("restore", "local", str(target))
     if done.returncode != 0:
         raise Failure(f"paseka-backup restore: exit {done.returncode}: {done.stderr.strip()}")
-    checked = [line for line in done.stdout.splitlines()
-               if line.startswith("restored the database ")]
-    if len(checked) != len(dbs):
-        raise Failure(f"restore checked {len(checked)} databases, not {len(dbs)}: {done.stdout!r}")
-    left = [str(p) for p in target.rglob(MARKER)]
-    if left or (target / STAGING.relative_to("/")).exists():
-        raise Failure(f"the staging directory came back under {target}: {left}")
+    moved = {line for line in done.stdout.splitlines() if line.startswith("moved ")}
+    want_moved = {
+        f"moved {target / spool_copy(db).relative_to('/')} -> {target / db.relative_to('/')}: "
+        "integrity_check ok" for db in dbs.values()}
+    if moved != want_moved:
+        raise Failure(f"restore moved {sorted(moved)}, not {sorted(want_moved)}: {done.stdout!r}")
+    spool = target / SPOOL.relative_to("/")
+    left = sorted(str(p.relative_to(spool)) for p in spool.rglob("*") if not p.is_dir())
+    if left != [SPOOL_MANIFEST.name]:
+        raise Failure(f"the restored spool holds {left}, not only {SPOOL_MANIFEST.name}")
     for path in dirs.values():
         (target / path.relative_to("/")).rename(path)
     want = set(files) | set(dbs.values())
@@ -282,23 +319,27 @@ def restored(
                       f"{seen['before']} to {seen['after']}")
     if counts["inbox"] != INBOX_ROWS:
         raise Failure(f"the rollback-mode database holds {counts['inbox']} rows, not {INBOX_ROWS}")
-    return (f"{len(files)} plain files with their bytes and modes, no -wal, -shm or staging file; "
+    return (f"{len(files)} plain files with their bytes and modes, no -wal or -shm file, the "
+            f"{len(dbs)} database copies moved out of the restored spool; "
             f"integrity_check ok; the WAL database holds rows 1 to {counts['garden']}, every row "
             f"committed before the start ({seen['before']}) and none past the end "
             f"({seen['after']}); the rollback-mode one its {INBOX_ROWS}")
 
 
 def kept_by_default(found: list[dict]) -> set[str]:
-    """The ids that restic 0.16's ``forget --keep-daily 7 --keep-weekly 4`` keeps of ``found``
-    (oldest first): per bucket the newest snapshot of each day or ISO week while the bucket has
-    counts left, and the oldest snapshot too while it has."""
+    """The ids that restic 0.16's ``forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6`` keeps
+    of ``found`` (oldest first): per bucket the newest snapshot of each day, ISO week or month while
+    the bucket has counts left, and the oldest snapshot too while it has."""
     def day(snap: dict) -> str:
         return snap["time"][:10]
 
     def week(snap: dict) -> tuple[int, int]:
         return date.fromisoformat(day(snap)).isocalendar()[:2]
 
-    buckets = [[7, None, day], [4, None, week]]
+    def month(snap: dict) -> str:
+        return snap["time"][:7]
+
+    buckets = [[7, None, day], [4, None, week], [6, None, month]]
     newest_first = list(reversed(found))
     kept = set()
     for nr, snap in enumerate(newest_first):
@@ -332,30 +373,29 @@ def next_run(seen: dict, which: str) -> str:
         raise Failure(f"the {which} run initialised the repository again")
     removed = [snap["short_id"] for snap in made if snap["id"] not in want]
     return (f"{result}; snapshot {last['short_id']} added, {len(found)} of {len(made)} left by "
-            f"--keep-daily 7 --keep-weekly 4 (removed: {', '.join(removed) or 'none'}); the "
+            f"--keep-daily 7 --keep-weekly 4 --keep-monthly 6 (removed: {', '.join(removed) or 'none'}); the "
             "repository config unchanged")
 
 
 def without_restic(work: Path) -> str:
-    """The script with every tool of PATH but restic fails with one restic line."""
+    """The binary with every tool of PATH but restic fails with one restic line."""
     fake = path_without(work / "path-without-restic", ("restic",), os.environ["PATH"])
-    done = script("backup", env={**os.environ, "PATH": str(fake)})
-    return one_line(done, "restic")
+    return one_line(binary("backup", path=str(fake)), "restic")
 
 
 def restore_refused(work: Path) -> str:
-    return one_line(script("restore", str(work)), "restore")
+    return one_line(binary("restore", "local", str(work)), "restore")
 
 
-def unknown_key() -> str:
-    """A start with an unknown key in the env-file fails, its journal holding one env line."""
-    kept = ENV_FILE.read_text(encoding="utf-8")
-    ENV_FILE.write_text(kept + "PASEKA_BACKUP_SYNTHETIC=1\n", encoding="utf-8")
+def refused_env() -> str:
+    """A start while ``backup.env`` exists fails, its journal holding the one config line that
+    refuses it."""
+    ENV_FILE.write_text("# Synthetic env-file of the backup round trip.\n", encoding="utf-8")
     try:
         done = systemctl("start", UNIT)
         state = show(UNIT, "Result")
     finally:
-        ENV_FILE.write_text(kept, encoding="utf-8")
+        ENV_FILE.unlink()
         systemctl("reset-failed", UNIT)
     if done.returncode == 0 or state["Result"] != "exit-code":
         raise Failure(f"start exit {done.returncode}, {state}, not a failed start")
@@ -366,20 +406,24 @@ def unknown_key() -> str:
              f"_SYSTEMD_USER_UNIT={UNIT}"],
             capture_output=True, text=True, check=False, timeout=30,
         ).stdout.splitlines()
-        lines = [line for line in journal if line.startswith("paseka-backup: env: ")]
+        lines = [line for line in journal if line.startswith("paseka-backup: config: ")]
         if lines or time.monotonic() > deadline:
             break
         time.sleep(0.5)
-    if not lines or "PASEKA_BACKUP_SYNTHETIC" not in lines[-1]:
-        raise Failure(f"no journal line paseka-backup: env: naming the key: {journal[-5:]}")
+    want = (f"paseka-backup: config: {ENV_FILE} is the format of ADR-0115; write its values into "
+            "backup.toml (ADR-0118) and remove it")
+    if not lines or lines[-1] != want:
+        raise Failure(f"no journal line {want!r}: {journal[-5:]}")
     return f"Result=exit-code; {lines[-1]}"
 
 
 def cleanup() -> None:
-    for path in (ENV_FILE, DROPIN_DIR / "50-backup-run.conf"):
+    for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
+                 DROPIN_DIR / "50-backup-run.conf"):
         path.unlink(missing_ok=True)
-    if DROPIN_DIR.exists():
-        DROPIN_DIR.rmdir()
+    for path in (MANIFEST_DIR, DROPIN_DIR):
+        if path.exists():
+            path.rmdir()
     systemctl("daemon-reload")
     for path in (BACKUP_DIR, CACHE):
         shutil.rmtree(path, ignore_errors=True)
@@ -387,13 +431,7 @@ def cleanup() -> None:
 
 def round_trip(notices: Notices, work: Path) -> bool:
     dirs, files, dbs = synthetic(work)
-    ENV_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    ENV_FILE.write_text(
-        "# Synthetic paths of the backup round trip.\n"
-        f"PASEKA_BACKUP_PATHS={dirs['state']} {dirs['config']} {dirs['models']}\n"
-        f"PASEKA_BACKUP_QB_DIR={dirs['qb']}\n",
-        encoding="utf-8",
-    )
+    configure(dirs)
     DROPIN_DIR.mkdir(parents=True)
     (DROPIN_DIR / "50-backup-run.conf").write_text(
         f"[Service]\nReadWritePaths={dirs['state']}\n", encoding="utf-8"
@@ -405,7 +443,7 @@ def round_trip(notices: Notices, work: Path) -> bool:
     writer = Writer(dbs["garden"])
     writer.start()
     try:
-        ok = notices.check(FOLD, "first run", lambda: first_run(writer, dirs, seen))
+        ok = notices.check(FOLD, "first run", lambda: first_run(writer, dirs, dbs, seen))
     finally:
         writer.halt()
     ok = ok and notices.check(FOLD, "restore", lambda: restored(work, dirs, files, dbs, seen))
@@ -413,7 +451,7 @@ def round_trip(notices: Notices, work: Path) -> bool:
     ok = ok and notices.check(FOLD, "third run", lambda: next_run(seen, "third"))
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
-    return notices.check(FOLD, "unknown key", unknown_key) and ok
+    return notices.check(FOLD, "backup.env refused", refused_env) and ok
 
 
 def run(work: Path) -> bool:

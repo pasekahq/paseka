@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs a paseka release for the current account, without root (ADR-0042 section 10, ADR-0056
 # section 6, ADR-0070, ADR-0071 section 8, ADR-0075, ADR-0078,
-# ADR-0097, ADR-0101, ADR-0103, ADR-0115), or as root the engine's system unit (ADR-0069, ADR-0111,
+# ADR-0097, ADR-0101, ADR-0103, ADR-0115, ADR-0118), or as root the engine's system unit (ADR-0069, ADR-0111,
 # ADR-0117).
 #   deploy/install.sh [--sandbox] RELEASE_DIR
 #   deploy/install.sh --connector NAME --dir DIR RELEASE_DIR
@@ -11,8 +11,7 @@
 # that it lists every paseka binary and otherwise only the root helper paseka-priv and connector files
 # connectors/<name>/<file>; the third stops there and writes nothing. The first puts the binaries into $HOME/.local/bin (mode 0755) and the
 # user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
-# no connector and not paseka-priv, which the owner installs as root (ADR-0073), and the backup
-# script backup.sh beside this script as $HOME/.local/bin/paseka-backup (mode 0755). The engine's
+# no connector and not paseka-priv, which the owner installs as root (ADR-0073). The engine's
 # user unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also puts
 # the sandbox drop-in systemd/paseka-engine.service.d/05-sandbox.conf into the unit's drop-in
 # directory, and without it it names 05-sandbox.conf and 10-deny-secrets.conf still there, which
@@ -434,7 +433,7 @@ case "$1" in
 esac
 release=$1
 set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
-  paseka-garden paseka-garden-embed
+  paseka-backup paseka-garden paseka-garden-embed
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
@@ -539,7 +538,6 @@ unitdir=$config/systemd/user
 for unit in $units $slices; do
   [ -f "$here/systemd/$unit" ] || fail verify "$unit is missing in $here/systemd"
 done
-[ -f "$here/backup.sh" ] || fail verify "backup.sh is missing in $here"
 sandbox_dropin=$here/systemd/paseka-engine.service.d/05-sandbox.conf
 [ -f "$sandbox_dropin" ] || fail verify "paseka-engine.service.d/05-sandbox.conf is missing in $here/systemd"
 host_io "$config/paseka/paseka.toml"
@@ -577,8 +575,6 @@ if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
   fi
   echo "recorded $identity in $record"
 fi
-
-place "$here/backup.sh" "$bindir/paseka-backup" 0755 || fail backup "$reason"
 
 reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
 for unit in $units; do
@@ -659,7 +655,7 @@ the night gardener, once paseka.toml has [night] and the garden runs; a dry run 
 (docs/runbooks/night-gardener.md):
   PASEKA_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/paseka/night $bindir/paseka-engine night --dry-run
   systemctl --user enable --now paseka-night.timer
-the nightly local backup into ~/.local/share/paseka-backup, once the packages restic and sqlite3
-are installed (docs/runbooks/backup-restore.md):
+the nightly local backup into ~/.local/share/paseka-backup, once the package restic is installed
+(docs/runbooks/backup-restore.md):
   systemctl --user enable --now paseka-backup.timer
 EOF

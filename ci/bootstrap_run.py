@@ -6,18 +6,20 @@ assets with ``ci/release_assets.sh`` and serves them, a source archive of this c
 for GitHub and its API.
 
 Mode ``account`` runs the script as the current account with a recording ``systemctl`` on a PATH
-without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. It checks ``--user``
-and ``--profile system`` refused without root, a fresh install from the newest release with the
-script read from a pipe, a piped run from a directory holding a decoy ``install.sh``,
-``paseka.toml.in`` and ``systemd/`` still taking the tag's source archive, an idempotent second run
-from ``--release-dir``, a changed bot name rewriting only ``paseka.toml`` beside its backup, the
-full profile enabling the rest of the units but ``paseka-backup.timer`` with one line naming
-``restic`` and its ``apt-get install``, an uninstall of such an install in another HOME, a rerun
-with a fake ``restic`` enabling the timer, reruns keeping the sections, keys and values the owner
-added to ``paseka.toml``, a corrupted archive refused before any write, a repository without a
-release refused with one line naming ``--release-dir``, an uninstall removing the binaries, the
-backup script and the units and keeping the configuration, the token file, the state and a slice
-that was there before, and a second uninstall doing nothing.
+without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. It checks
+``--user`` and ``--profile system`` refused without root, a fresh install from the newest release
+with the script read from a pipe, its ``bootstrap.record`` naming exactly the unit files it
+installed new, a piped run from a directory holding a decoy ``install.sh``, ``paseka.toml.in`` and
+``systemd/`` still taking the tag's source archive, an idempotent second run from
+``--release-dir``, a changed bot name rewriting only ``paseka.toml`` beside its backup, the full
+profile enabling the rest of the units but ``paseka-backup.timer`` with one line naming ``restic``
+and its ``apt-get install``, an uninstall of such an install in another HOME, a rerun with a fake
+``restic`` enabling the timer, reruns keeping the sections, keys and values the owner added to
+``paseka.toml``, a corrupted archive refused before any write, a repository without a release
+refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
+``paseka-backup`` among them, through the install record, and the units and keeping the
+configuration, the token file, the state and a slice that was there before, and a second uninstall
+doing nothing.
 
 Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, runs the script with
 ``sudo`` and the real system and user managers. QB_DIR holds the pinned qb release binary ``qb``
@@ -73,7 +75,7 @@ from typing import Callable
 
 from annotations import Notices, annotate
 from inbox_load import Failure
-from install_run import BACKUP, BINS, UNIT_DIR, path_without, snapshot
+from install_run import BINS, UNIT_DIR, path_without, snapshot
 from tg_idle import TOKEN as BOT_TOKEN
 from tg_idle import FakeBotApi
 
@@ -327,7 +329,7 @@ def run(release: Path, work: Path) -> bool:
         (unitdir / PRESENT_SLICE).write_bytes((UNIT_DIR / PRESENT_SLICE).read_bytes())
         done = bootstrap(home, answers, piped=True)
         ok(done)
-        for bin_name in (*BINS, BACKUP):
+        for bin_name in BINS:
             if mode(bindir / bin_name) != 0o755:
                 raise Failure(f"{bin_name} has mode {mode(bindir / bin_name):o}")
         for unit in UNIT_FILES:
@@ -335,6 +337,13 @@ def run(release: Path, work: Path) -> bool:
                 raise Failure(f"{unit} is missing or has another mode than 0644")
         if not (bindir / "paseka-install.record").is_file():
             raise Failure("no install record")
+        files = {line.removeprefix("file ") for line in
+                 (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
+                 if line.startswith("file ")}
+        new_units = {str(unitdir / u) for u in UNIT_FILES if u != PRESENT_SLICE}
+        if files != new_units:
+            raise Failure(f"bootstrap.record names the files {sorted(files ^ new_units)} beside "
+                          "or without the units it installed new")
         if sandbox_dir.exists():
             raise Failure(f"{sandbox_dir} exists without --sandbox (ADR-0117)")
         for path in (toml, token):
@@ -362,8 +371,9 @@ def run(release: Path, work: Path) -> bool:
         if f"checked {ASSET} of {TAG} against its .sha256" not in done.stdout:
             raise Failure("the output does not say the archive was checked")
         return (f"from a pipe, newest release {TAG} and deploy/ from its source archive: "
-                f"{len(BINS)} binaries and {BACKUP} 0755, {len(UNIT_FILES)} units 0644, paseka.toml and the "
-                f"token file 0600 with bot Buzz and owner {OWNER}; systemctl: {want_calls}")
+                f"{len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, bootstrap.record naming "
+                f"the {len(new_units)} it installed new, paseka.toml and the token file 0600 with bot "
+                f"Buzz and owner {OWNER}; systemctl: {want_calls}")
 
     def without_root() -> str:
         empty = work / "home-refused"
@@ -488,8 +498,10 @@ def run(release: Path, work: Path) -> bool:
         want = ["--user disable --now " + " ".join((*MINIMAL, *FULL_EXTRA[:-1])), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
-        if (other / ".config/paseka/bootstrap.record").exists() or (other / ".local/bin" / BACKUP).exists():
-            raise Failure("the uninstall left bootstrap.record or the backup script")
+        left = [str(p) for p in (other / ".config/paseka/bootstrap.record",
+                                 *(other / ".local/bin" / b for b in BINS)) if p.exists()]
+        if left:
+            raise Failure(f"the uninstall left {left}")
         return f"profile full without restic, then --uninstall: {want}"
 
     def backup_tools() -> str:
@@ -560,7 +572,7 @@ def run(release: Path, work: Path) -> bool:
         want = ["--user disable --now " + " ".join((*MINIMAL, *FULL_EXTRA)), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
-        left = [b for b in (*BINS, BACKUP) if (bindir / b).exists()]
+        left = [b for b in BINS if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
             left.append(str(sandbox_dir))
@@ -1082,7 +1094,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         foreign = sorted(p for p, v in listed.items() if v.split()[0] != str(uid))
         if foreign:
             raise Failure(f"not owned by {ACCOUNT}: {foreign[:5]}")
-        modes = {f"{home}/.local/bin/{b}": "755" for b in (*BINS, BACKUP)}
+        modes = {f"{home}/.local/bin/{b}": "755" for b in BINS}
         modes.update({f"{home}/.config/systemd/user/{u}": "644" for u in UNIT_FILES})
         modes.update({f"{home}/.config/systemd/user/{d}": "644" for d in CLIENT_DROPINS})
         modes[f"{home}/.config/systemd/user/paseka-engine.service.d/90-system-unit.conf"] = "644"
