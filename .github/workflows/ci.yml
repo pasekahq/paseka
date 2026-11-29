@@ -689,12 +689,35 @@ jobs:
         run: |
           python3 ci/units_run.py system \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
-      # ADR-0114: the installer's root mode with sudo on the fake GitHub: a throwaway account it
-      # creates with --profile system, an idempotent rerun, an uninstall keeping the account.
-      - name: Bootstrap installer as root, profile system
+      # ADR-0114 section 2: qb's release binary at the pin, checked as job qb-contract checks it,
+      # and qb's source archive at the pin for its units, which the installer's fake GitHub serves;
+      # the fake vendor of its qb login listens on loopback port 443.
+      - name: The pinned qb for the installer's root mode
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)"
+        run: |
+          python3 - > "$RUNNER_TEMP/qb-pin.env" <<'EOF'
+          import tomllib
+          with open("ecosystem.lock", "rb") as f:
+              qb = tomllib.load(f)["products"]["qb"]
+          print(f"QB_REPO={qb['repo']}")
+          print(f"QB_COMMIT={qb['commit']}")
+          print(f"QB_ARTIFACT={qb['artifact']}")
+          print(f"QB_SHA256={qb['sha256']}")
+          EOF
+          . "$RUNNER_TEMP/qb-pin.env"
+          mkdir -p "$RUNNER_TEMP/qb-pin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qb-pin/qb" "$QB_ARTIFACT"
+          echo "$QB_SHA256  $RUNNER_TEMP/qb-pin/qb" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qb-pin/source.tar.gz" "$QB_REPO/archive/$QB_COMMIT.tar.gz"
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      # ADR-0114: the installer's root mode with sudo on the fake GitHub: a corrupted qb refused,
+      # then on a throwaway account the test creates profile minimal with qb, qbd, the gateway and
+      # qb login on a pseudo-terminal, paseka doctor, a rerun and an uninstall keeping the
+      # credentials; then --profile system, an idempotent rerun, an uninstall keeping the account.
+      - name: Bootstrap installer as root, qb and profiles minimal and system
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)" "$RUNNER_TEMP/qb-pin"
       # ADR-0103: the IO classes measured on this runner. Last, because it restarts the user
       # manager with the io controller delegated. It reports the probe reads of the urgent and
       # background classes under load and the disk's scheduler, and fails only when the capped
