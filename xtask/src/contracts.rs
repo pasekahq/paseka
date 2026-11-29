@@ -175,8 +175,17 @@ pub fn load_with(read: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Contract>,
             doc,
         });
     }
-    out.sort_by_key(|c| c.id[1..].parse::<u32>().unwrap_or(u32::MAX));
+    out.sort_by(|a, b| id_order(&a.id).cmp(&id_order(&b.id)));
     Ok(out)
+}
+
+/// The order of contract ids: the number after the letter, then the suffix, so `C4G` comes
+/// right after `C4` and before `C5`, and `C10` after `C9`.
+fn id_order(id: &str) -> (u32, &str) {
+    let rest = id.get(1..).unwrap_or("");
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let number = rest[..digits].parse().unwrap_or(u32::MAX);
+    (number, &rest[digits..])
 }
 
 pub fn load(root: &Path) -> Result<Vec<Contract>, String> {
@@ -509,6 +518,13 @@ fn compare(old: &Contract, new: &Contract, adr_covers: &dyn Fn() -> bool, errors
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_sort_by_number_then_suffix() {
+        let mut ids = ["C11", "C4G", "C10", "C2", "C4", "C1", "C9", "C5"];
+        ids.sort_by_key(|&id| id_order(id));
+        assert_eq!(ids, ["C1", "C2", "C4", "C4G", "C5", "C9", "C10", "C11"]);
+    }
 
     #[test]
     fn detects_breaking_changes() {

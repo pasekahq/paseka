@@ -204,6 +204,44 @@ fn c4_fixtures_match_the_types() {
 }
 
 #[test]
+fn c4g_fixtures_match_the_types() {
+    use paseka_contracts::generated::c4g as c;
+    roundtrip::<c::CancelAnswer>("c4g/valid/CancelAnswer.cancelled.json");
+    roundtrip_extra::<c::CancelAnswer>("c4g/valid/CancelAnswer.extra_field.json");
+    roundtrip::<c::CancelRequest>("c4g/valid/CancelRequest.basic.json");
+    roundtrip_extra::<c::Error>("c4g/valid/Error.extra_field.json");
+    roundtrip::<c::Error>("c4g/valid/Error.no_route.json");
+    roundtrip::<c::Error>("c4g/valid/Error.rejected.json");
+    roundtrip::<c::LoginKeyAnswer>("c4g/valid/LoginKeyAnswer.first_key.json");
+    roundtrip_extra::<c::RouteInfo>("c4g/valid/RouteInfo.extra_field.json");
+    roundtrip::<c::RoutesAnswer>("c4g/valid/RoutesAnswer.basic.json");
+    roundtrip_extra::<c::RoutesAnswer>("c4g/valid/RoutesAnswer.extra_field.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_auth.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_bad_request.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_cancelled.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_context_too_long.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_no_route.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_overloaded.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_quota_exhausted.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_unavailable.json");
+    roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_route_field.json");
+    roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_usage_field.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.route.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.text_delta.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.thinking.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.tool_call.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.usage.json");
+    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.all_blocks.json");
+    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.cache_auto_1h.json");
+    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.minimal.json");
+    roundtrip_extra::<c::Usage>("c4g/valid/Usage.extra_field.json");
+    refused::<c::CancelRequest>("c4g/invalid/CancelRequest.extra_field.json");
+    refused::<c::StreamEvent>("c4g/invalid/StreamEvent.extra_field.json");
+    refused::<c::TurnRequest>("c4g/invalid/TurnRequest.extra_field.json");
+}
+
+#[test]
 fn c5_fixtures_match_the_types() {
     use paseka_contracts::generated::c5 as c;
     roundtrip::<c::ConsentDecision>("c5/valid/ConsentDecision.yes.json");
@@ -508,42 +546,4 @@ fn c11_fixtures_match_the_types() {
     refused::<c::Manifest>("c11/invalid/Manifest.extra_network.json");
     refused::<c::Request>("c11/invalid/Request.extra_key.json");
     refused::<c::RunRecord>("c11/invalid/RunRecord.extra_key_value.json");
-}
-
-#[test]
-fn c4g_fixtures_match_the_types() {
-    use paseka_contracts::generated::c4g as c;
-    roundtrip::<c::CancelAnswer>("c4g/valid/CancelAnswer.cancelled.json");
-    roundtrip_extra::<c::CancelAnswer>("c4g/valid/CancelAnswer.extra_field.json");
-    roundtrip::<c::CancelRequest>("c4g/valid/CancelRequest.basic.json");
-    roundtrip_extra::<c::Error>("c4g/valid/Error.extra_field.json");
-    roundtrip::<c::Error>("c4g/valid/Error.no_route.json");
-    roundtrip::<c::Error>("c4g/valid/Error.rejected.json");
-    roundtrip::<c::LoginKeyAnswer>("c4g/valid/LoginKeyAnswer.first_key.json");
-    roundtrip_extra::<c::RouteInfo>("c4g/valid/RouteInfo.extra_field.json");
-    roundtrip::<c::RoutesAnswer>("c4g/valid/RoutesAnswer.basic.json");
-    roundtrip_extra::<c::RoutesAnswer>("c4g/valid/RoutesAnswer.extra_field.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_auth.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_bad_request.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_cancelled.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_context_too_long.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_no_route.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_overloaded.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_quota_exhausted.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.error_unavailable.json");
-    roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_route_field.json");
-    roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_usage_field.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.route.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.text_delta.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.thinking.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.tool_call.json");
-    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.usage.json");
-    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.all_blocks.json");
-    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.cache_auto_1h.json");
-    roundtrip::<c::TurnRequest>("c4g/valid/TurnRequest.minimal.json");
-    roundtrip_extra::<c::Usage>("c4g/valid/Usage.extra_field.json");
-    refused::<c::CancelRequest>("c4g/invalid/CancelRequest.extra_field.json");
-    refused::<c::StreamEvent>("c4g/invalid/StreamEvent.extra_field.json");
-    refused::<c::TurnRequest>("c4g/invalid/TurnRequest.extra_field.json");
 }
