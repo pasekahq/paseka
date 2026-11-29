@@ -9,6 +9,7 @@ pub mod agent;
 pub mod archive;
 pub mod compress;
 pub mod config;
+pub mod events;
 pub mod garden;
 pub mod gateway;
 pub mod images;

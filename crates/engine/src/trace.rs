@@ -1,16 +1,18 @@
-//! The debug trace of the engine's turns (ADR-0092).
+//! The debug trace of the engine's turns (ADR-0092) and the event journal built from it
+//! (ADR-0116).
 //!
 //! With `engine.trace_file` set, the engine appends one JSON object per line for each turn, its
 //! turn context, each model request, each tool call and each compaction: what the journal does
 //! not keep (the text appended to the sent copy of the input, the garden's `pointers` call, the
 //! tool definitions, times) and nothing it keeps (no message, tool argument or result text).
-//! The model never sees the file. Unset, nothing is written; tool calls are timed either way
-//! (two clock reads each). A write that fails is one stderr line per process and never fails or
-//! delays the turn beyond the write itself.
+//! With `engine.events_file` set, each such line goes through [`events::project`] into that file
+//! with the build version. The model never sees either file. Unset, nothing is written; tool
+//! calls are timed either way (two clock reads each). A write that fails is one stderr line per
+//! file and process and never fails or delays the turn beyond the write itself.
 //!
-//! Every line carries `v` ([`VERSION`]), `at` (Unix seconds with milliseconds), `kind`,
+//! Every trace line carries `v` ([`VERSION`]), `at` (Unix seconds with milliseconds), `kind`,
 //! `session` and `turn`; the other fields per kind are listed in ADR-0092. Past
-//! [`MAX_BYTES`] the file is renamed to `<file>.1`, replacing an older one, before the next
+//! [`MAX_BYTES`] a file is renamed to `<file>.1`, replacing an older one, before the next
 //! line.
 
 use std::fs::{self, OpenOptions};
@@ -25,11 +27,13 @@ use paseka_contracts::generated::c4g::Tool;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
+use crate::agent::Ended;
+use crate::events;
 use crate::tools::hex;
 
 /// Version of the line format; a reader skips the lines of another version.
 pub const VERSION: u64 = 1;
-/// Size at which the file is renamed to `<file>.1` before the next line.
+/// Size at which a file is renamed to `<file>.1` before the next line.
 pub const MAX_BYTES: u64 = 64 << 20;
 /// Longest text of a `turn_end` line's `ended`.
 const ENDED_CHARS: usize = 300;
@@ -38,45 +42,55 @@ const ENDED_CHARS: usize = 300;
 static FILE: Mutex<()> = Mutex::new(());
 /// Hashes of the tool sets this process has already written.
 static TOOL_SETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Set once a failure has been reported.
-static WARNED: AtomicBool = AtomicBool::new(false);
+/// Set once a failure of the trace file has been reported.
+static TRACE_WARNED: AtomicBool = AtomicBool::new(false);
+/// Set once a failure of the journal file has been reported.
+static EVENTS_WARNED: AtomicBool = AtomicBool::new(false);
 
-/// The trace of one turn: the file and the turn's numbers every line carries.
+/// The lines of one turn: the files they go to and the turn's numbers every line carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trace {
-    path: PathBuf,
+    debug_file: Option<PathBuf>,
+    events_file: Option<PathBuf>,
     max_bytes: u64,
     session: u64,
     turn: u64,
 }
 
 impl Trace {
-    /// The trace of turn `turn` of session `session` in the file `path`.
+    /// The lines of turn `turn` of session `session` to the debug trace `trace` and the event
+    /// journal `events`; `None` when neither file is given.
     #[must_use]
-    pub fn new(path: PathBuf, session: u64, turn: u64) -> Self {
-        Self {
-            path,
+    pub fn new(
+        trace: Option<PathBuf>,
+        events: Option<PathBuf>,
+        session: u64,
+        turn: u64,
+    ) -> Option<Self> {
+        (trace.is_some() || events.is_some()).then_some(Self {
+            debug_file: trace,
+            events_file: events,
             max_bytes: MAX_BYTES,
             session,
             turn,
-        }
+        })
     }
 
-    /// The same trace rotating at `max_bytes` instead of [`MAX_BYTES`].
+    /// The same lines rotating at `max_bytes` instead of [`MAX_BYTES`].
     #[must_use]
     pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = max_bytes;
         self
     }
 
-    /// The file the lines go to.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Appends one line of `kind` with the fields of the object `fields`.
     pub fn record(&self, kind: &str, fields: Value) {
+        self.record_with(kind, fields, &[]);
+    }
+
+    /// [`Trace::record`] whose journal line also sets each field of `journal`, or drops it when
+    /// its value is null; the trace line does not carry them.
+    pub fn record_with(&self, kind: &str, fields: Value, journal: &[(&str, Value)]) {
         let mut line = Map::new();
         line.insert("v".to_owned(), json!(VERSION));
         line.insert("at".to_owned(), json!(now()));
@@ -88,13 +102,22 @@ impl Trace {
                 line.insert(key, value);
             }
         }
-        let mut bytes = match serde_json::to_vec(&Value::Object(line)) {
-            Ok(bytes) => bytes,
-            Err(e) => return warn(&e),
-        };
-        bytes.push(b'\n');
-        if let Err(e) = self.append(&bytes) {
-            warn(&format_args!("{}: {e}", self.path.display()));
+        if let Some(path) = &self.events_file
+            && let Some(mut kept) = events::project(&line)
+        {
+            kept.insert("v".to_owned(), json!(events::VERSION));
+            kept.insert("paseka".to_owned(), json!(paseka_contracts::BUILD_VERSION));
+            for (key, value) in journal {
+                if value.is_null() {
+                    kept.remove(*key);
+                } else {
+                    kept.insert((*key).to_owned(), value.clone());
+                }
+            }
+            self.write(path, &Value::Object(kept), &EVENTS_WARNED, "events");
+        }
+        if let Some(path) = &self.debug_file {
+            self.write(path, &Value::Object(line), &TRACE_WARNED, "trace");
         }
     }
 
@@ -121,24 +144,39 @@ impl Trace {
     }
 
     /// The `turn_end` line: how many steps sent a request and how the loop ended, its debug
-    /// text cut to [`ENDED_CHARS`] characters.
-    pub fn turn_end(&self, steps: usize, ended: &dyn std::fmt::Debug) {
-        let ended: String = format!("{ended:?}").chars().take(ENDED_CHARS).collect();
-        self.record("turn_end", json!({"steps": steps, "ended": ended}));
+    /// text cut to [`ENDED_CHARS`] characters; the journal gets the end's class instead.
+    pub fn turn_end(&self, steps: usize, ended: &Ended) {
+        let text: String = format!("{ended:?}").chars().take(ENDED_CHARS).collect();
+        self.record_with(
+            "turn_end",
+            json!({"steps": steps, "ended": text}),
+            &events::turn_end_fields(ended),
+        );
     }
 
-    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+    fn write(&self, path: &Path, line: &Value, warned: &AtomicBool, name: &str) {
+        let mut bytes = match serde_json::to_vec(line) {
+            Ok(bytes) => bytes,
+            Err(e) => return warn(warned, name, &e),
+        };
+        bytes.push(b'\n');
+        if let Err(e) = self.append(path, &bytes) {
+            warn(warned, name, &format_args!("{}: {e}", path.display()));
+        }
+    }
+
+    fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _file = FILE.lock().unwrap_or_else(PoisonError::into_inner);
-        if fs::metadata(&self.path).is_ok_and(|m| m.len() >= self.max_bytes) {
-            let mut rotated = self.path.clone().into_os_string();
+        if fs::metadata(path).is_ok_and(|m| m.len() >= self.max_bytes) {
+            let mut rotated = path.as_os_str().to_owned();
             rotated.push(".1");
-            fs::rename(&self.path, rotated)?;
+            fs::rename(path, rotated)?;
         }
         OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
-            .open(&self.path)?
+            .open(path)?
             .write_all(bytes)
     }
 }
@@ -166,11 +204,11 @@ pub fn millis(start: f64, end: f64) -> f64 {
     ((end - start) * 1000.0).max(0.0).round()
 }
 
-fn warn(error: &dyn std::fmt::Display) {
-    if !WARNED.swap(true, Ordering::Relaxed) {
+fn warn(warned: &AtomicBool, name: &str, error: &dyn std::fmt::Display) {
+    if !warned.swap(true, Ordering::Relaxed) {
         let _ = writeln!(
             io::stderr().lock(),
-            "paseka-engine: trace: {error}; later trace failures are not reported"
+            "paseka-engine: {name}: {error}; later {name} failures are not reported"
         );
     }
 }
@@ -199,7 +237,9 @@ mod tests {
     #[test]
     fn a_line_carries_the_common_fields_and_its_own() {
         let path = temp("fields");
-        Trace::new(path.clone(), 2, 7).record("tool", json!({"name": "terminal", "ms": 12.0}));
+        Trace::new(Some(path.clone()), None, 2, 7)
+            .unwrap()
+            .record("tool", json!({"name": "terminal", "ms": 12.0}));
         let got = lines(&path);
         assert_eq!(got.len(), 1);
         let line = &got[0];
@@ -220,7 +260,7 @@ mod tests {
     #[test]
     fn a_tool_set_is_written_once_per_process() {
         let path = temp("tools");
-        let trace = Trace::new(path.clone(), 1, 1);
+        let trace = Trace::new(Some(path.clone()), None, 1, 1).unwrap();
         let tools = vec![Tool {
             name: "trace_test_tool".to_owned(),
             description: "d".to_owned(),
@@ -240,7 +280,9 @@ mod tests {
     #[test]
     fn the_file_rotates_past_its_size() {
         let path = temp("rotate");
-        let trace = Trace::new(path.clone(), 1, 1).with_max_bytes(200);
+        let trace = Trace::new(Some(path.clone()), None, 1, 1)
+            .unwrap()
+            .with_max_bytes(200);
         for i in 0..10 {
             trace.record("request", json!({"i": i}));
         }
@@ -255,9 +297,47 @@ mod tests {
 
     #[test]
     fn a_failed_write_does_not_panic() {
-        let trace = Trace::new(PathBuf::from("/nonexistent-dir/trace.ndjson"), 1, 1);
+        let missing = PathBuf::from("/nonexistent-dir/trace.ndjson");
+        let trace = Trace::new(Some(missing.clone()), Some(missing), 1, 1).unwrap();
         trace.record("turn", json!({}));
-        trace.turn_end(0, &"Interrupted");
+        trace.turn_end(0, &Ended::Interrupted);
+    }
+
+    #[test]
+    fn neither_file_is_no_trace() {
+        assert_eq!(Trace::new(None, None, 1, 1), None);
+    }
+
+    #[test]
+    fn the_journal_gets_the_projected_line_with_the_build_version() {
+        let path = temp("events");
+        let trace = Trace::new(None, Some(path.clone()), 4, 5).unwrap();
+        trace.record_with(
+            "tool",
+            json!({"name": "made up", "id": "c1", "ms": 3.0, "is_error": true}),
+            &[("name", Value::Null)],
+        );
+        trace.turn_end(1, &Ended::Interrupted);
+        trace.record("not_listed", json!({"ms": 1.0}));
+        let got = lines(&path);
+        assert_eq!(got.len(), 2, "{got:?}");
+        let at = got[0]["at"].clone();
+        assert_eq!(
+            got[0],
+            json!({"v": events::VERSION, "at": at, "kind": "tool", "session": 4, "turn": 5,
+                "paseka": paseka_contracts::BUILD_VERSION, "ms": 3.0, "is_error": true})
+        );
+        let at = got[1]["at"].clone();
+        assert_eq!(
+            got[1],
+            json!({"v": events::VERSION, "at": at, "kind": "turn_end", "session": 4, "turn": 5,
+                "paseka": paseka_contracts::BUILD_VERSION, "steps": 1, "end": "error",
+                "error": "interrupted"})
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

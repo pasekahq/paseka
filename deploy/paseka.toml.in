@@ -23,6 +23,7 @@ memory_file = "@STATE@/engine/brain/memories/MEMORY.md"
 user_file = "@STATE@/engine/brain/memories/USER.md"
 skills_dir = "@STATE@/engine/brain/skills"
 terminal_output = "@STATE@/engine/terminal"
+events_file = "@STATE@/engine/events.ndjson"
 
 [engine.compression]
 route = "main"

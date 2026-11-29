@@ -351,6 +351,12 @@ pub const TRACE_FILE: Setting = Setting {
     env: "PASEKA_ENGINE_TRACE_FILE",
 };
 
+/// The event journal of the engine's turns (ADR-0116); unset, nothing is written.
+pub const EVENTS_FILE: Setting = Setting {
+    key: "engine.events_file",
+    env: "PASEKA_ENGINE_EVENTS_FILE",
+};
+
 /// Route alias of the `no-ask-guard` classifier; set, the policy is on and needs the note,
 /// instructions and log settings.
 pub const NO_ASK_GUARD_ROUTE: Setting = Setting {
