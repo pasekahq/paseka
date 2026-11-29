@@ -22,6 +22,7 @@ use paseka_contracts::generated::c1::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use crate::http_head;
 use crate::inbox::{
     self, EventRow, Inbox, LEASE_TTL, Peer, RETRY_DELAY, canonical, fixed_notation,
     lower_hex_of_len, valid_id,
@@ -363,7 +364,7 @@ enum Refused {
 fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<(Op, Vec<u8>), Refused> {
     let mut buf = Vec::with_capacity(CHUNK);
     let head_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        if let Some(pos) = http_head::head_end(&buf) {
             break pos;
         }
         if buf.len() >= MAX_HEAD {
@@ -377,7 +378,7 @@ fn read_request(stream: &mut UnixStream, deadline: Instant) -> Result<(Op, Vec<u
     let head = std::str::from_utf8(&buf[..head_end]).map_err(|_| bad("headers are not UTF-8"))?;
     let mut lines = head.split("\r\n");
     let op = route(lines.next().unwrap_or_default())?;
-    let length = content_length(lines)?;
+    let length = http_head::content_length(lines).map_err(bad)?;
     let mut body = buf.split_off(head_end + 4);
     if length > MAX_BODY {
         return Err(Refused::TooLarge(length - body.len()));
@@ -450,34 +451,6 @@ fn route(line: &str) -> Result<Op, Refused> {
             ErrorCode::NotFound,
             "no such method or path",
         ))
-}
-
-/// The `Content-Length` of the header lines; `Transfer-Encoding` is refused.
-fn content_length<'a>(lines: impl Iterator<Item = &'a str>) -> Result<usize, Refused> {
-    let mut length = None;
-    for line in lines {
-        let (name, value) = line
-            .split_once(':')
-            .ok_or_else(|| bad("malformed header"))?;
-        if name.is_empty()
-            || !name.bytes().all(|b| b.is_ascii_graphic())
-            || value.contains(['\r', '\n'])
-        {
-            return Err(bad("malformed header"));
-        }
-        let value = value.trim_matches([' ', '\t']);
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(bad("Transfer-Encoding is refused"));
-        }
-        if name.eq_ignore_ascii_case("content-length") {
-            if length.is_some() || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(bad("malformed Content-Length"));
-            }
-            // All digits, so a parse failure is an overflow: far over the body limit.
-            length = Some(value.parse::<usize>().unwrap_or(usize::MAX));
-        }
-    }
-    length.ok_or_else(|| bad("Content-Length is required"))
 }
 
 fn bad(message: &'static str) -> Refused {
