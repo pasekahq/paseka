@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-28
-Affects: dep:ulei-contracts, dep:ulei-garden, dep:ulei-infer, dep:paseka-contracts, dep:paseka-garden, dep:paseka-infer, contract:C1, contract:C2, contract:C3, contract:C4, contract:C5, contract:C6, contract:C7, contract:C8, contract:C9, contract:C10, contract:C11, xtask/src/names.rs, .github/workflows/ci.yml, ci/units_run.py
+Affects: dep:ulei-contracts, dep:ulei-garden, dep:ulei-infer, dep:paseka-contracts, dep:paseka-garden, dep:paseka-infer, contract:C1, contract:C2, contract:C3, contract:C4, contract:C5, contract:C6, contract:C7, contract:C8, contract:C9, contract:C10, contract:C11, xtask/src/names.rs, .github/workflows/ci.yml, ci/units_run.py, docs/runbooks/host-migration-to-paseka.md
 
 ## Context
 
@@ -42,11 +42,28 @@ entry. Links to the GitHub repository `pasekahq/ulei` stay until the repository 
 `cargo xtask names`, run by `cargo xtask check` and by CI job `architecture`, fails on any
 case-insensitive `ulei` in the path or contents of a file git tracks or would add, naming the
 file and line. Its allowlist is kept in one place, `xtask/src/names.rs`: ADR files 0001 to 0112,
-this ADR, the changelog sections at or below each contract's version before the rename, the text
-`pasekahq/ulei`, the weight file's magic `ULEIINFW` (8 bytes of its format, covered by its content
-digest; changing it is a format change, not a rename), and the guard's own file.
+this ADR, the host migration runbook `docs/runbooks/host-migration-to-paseka.md`, which names
+the old install, the changelog sections at or below each contract's version before the rename, the
+text `pasekahq/ulei`, the kept identifiers of section 5 and the guard's own file.
 
-### 5. Old to new
+### 5. Kept stored identifiers
+
+A literal that a reader compares by equality with bytes a live install already holds in a file or
+database keeps its old value, so that no stored file or row needs rewriting:
+
+| Identifier | Where it is stored | Reader |
+|---|---|---|
+| `ULEIINFW` | the magic, bytes 0 to 8 of the engine's weight file | `WeightFile::open` |
+| `ulei-infer/bert-int8/4` (and the refused `/1` to `/3`) | `format` of the weight file header, covered by its content digest | `Encoder::from_file` |
+| `ulei-infer/unigram/1` | `format` of the tokenizer section of the weight file header, covered by its content digest | `Tokenizer::from_file` |
+| `ulei-infer-bert-int8-<pooling>-<max tokens>` | the native embedder's model id, stored with every garden vector | the garden's search and indexing, which compare it to find a model's vectors |
+
+Changing them is a format change of the weight file or of the garden store, not a rename: the
+content digest pinned by the encoder measurements of ADR-0087 would change and every converted file
+or stored vector would be refused or orphaned. A value that is only written, such as the archive's
+media type, is renamed.
+
+### 6. Old to new
 
 | What | Old | New |
 |---|---|---|
@@ -69,7 +86,7 @@ digest; changing it is a format change, not a rename), and the guard's own file.
 | Connector run units | `ulei-connector-<name>-<time>` | `paseka-connector-<name>-<time>` |
 | Install record | `~/.local/bin/ulei-install.record` | `~/.local/bin/paseka-install.record` |
 | Release artifact and asset | `ulei-x86_64-unknown-linux-musl`, `ulei-x86_64-unknown-linux-musl.tar.gz` and its `.sha256` | `paseka-x86_64-unknown-linux-musl`, `paseka-x86_64-unknown-linux-musl.tar.gz` and its `.sha256` |
-| Engine weight file | `model.ulei-infer` | `model.paseka-infer` |
+| Engine weight file name (contents unchanged, section 5) | `model.ulei-infer` | `model.paseka-infer` |
 | MCP tool of a connector (C11) | `ulei_pull` | `paseka_pull` |
 | Media type of dialogue items (C10, written) | `application/vnd.ulei.c4g-message+json` | `application/vnd.paseka.c4g-message+json` |
 | Vendoring marker (C4, C5) | `x-ulei-vendored` | `x-paseka-vendored` |
@@ -80,7 +97,7 @@ digest; changing it is a format change, not a rename), and the guard's own file.
 
 - An installation under the old names keeps running its old binaries until its host is migrated;
   the new binaries read none of its config, state or units.
-- The weight file's magic keeps the old name inside its 8 bytes; a later format version may
-  change it.
+- The weight file's magic and format identifiers and the garden's native model id keep the old
+  name; a later format version may change them together with the pinned digests.
 - Every contract except C4G gets a new version for its ids and descriptions. C9, C10 and C11 move
   a minor version for the renamed file, media type and tool name; the others a patch version.

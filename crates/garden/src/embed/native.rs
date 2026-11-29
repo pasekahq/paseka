@@ -74,7 +74,7 @@ impl NativeEmbedder {
             .map_or(0, paseka_infer::text::Tokenizer::max_tokens);
         let config = encoder.config();
         let name = format!(
-            "paseka-infer-bert-int8-{}-{max_tokens}",
+            "ulei-infer-bert-int8-{}-{max_tokens}",
             config.pooling.name()
         );
         let dim = config.hidden_size;

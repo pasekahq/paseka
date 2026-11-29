@@ -12,6 +12,8 @@ const LAST_HISTORY_ADR: u32 = 112;
 const RENAME_ADR: &str = "docs/architecture/adr/0113-rename-ulei-to-paseka.md";
 /// This file, which holds the allowlist and its test cases.
 const GUARD: &str = "xtask/src/names.rs";
+/// The migration runbook names the old install.
+const RUNBOOK: &str = "docs/runbooks/host-migration-to-paseka.md";
 
 /// Text that may hold the old name in any file, with why.
 const ALLOWED_TEXT: &[(&str, &str)] = &[
@@ -22,6 +24,14 @@ const ALLOWED_TEXT: &[(&str, &str)] = &[
     (
         "ULEIINFW",
         "the 8-byte magic of the engine's weight file, part of its format and content digest",
+    ),
+    (
+        "ulei-infer/",
+        "the format identifiers stored in the weight file header, covered by its content digest",
+    ),
+    (
+        "ulei-infer-bert-int8-",
+        "the native embedder's model id, stored with every garden vector and compared to it",
     ),
 ];
 
@@ -79,7 +89,7 @@ pub fn run(root: &Path) -> Res {
 }
 
 fn allowed_file(rel: &str) -> bool {
-    if rel == RENAME_ADR || rel == GUARD {
+    if rel == RENAME_ADR || rel == GUARD || rel == RUNBOOK {
         return true;
     }
     rel.strip_prefix("docs/architecture/adr/")

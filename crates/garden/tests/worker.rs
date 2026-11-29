@@ -884,7 +884,7 @@ fn moving_to_the_engines_weight_file_changes_the_model_id_and_the_worker_embeds_
     let engine = Arc::new(Supervisor::start(start, Arc::new(Wake::default())).unwrap());
     let new = engine.helper().unwrap();
     assert!(
-        new.model_id().starts_with("paseka-infer-bert-int8-mean-6/"),
+        new.model_id().starts_with("ulei-infer-bert-int8-mean-6/"),
         "{}",
         new.model_id()
     );

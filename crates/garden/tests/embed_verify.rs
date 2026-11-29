@@ -64,14 +64,14 @@ fn convert_seals_the_content_digest_and_verify_passes_the_file_as_written() {
     );
     let file = WeightFile::read(bytes.as_slice()).unwrap();
     assert_eq!(file.digest().map(|d| hex(d)), Some(sealed.clone()));
-    assert_eq!(file.meta()["format"], "paseka-infer/bert-int8/4");
+    assert_eq!(file.meta()["format"], "ulei-infer/bert-int8/4");
 
     let (code, stdout, stderr) = run(&path);
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(
         stdout,
         format!(
-            "OK {}: content sha256 {sealed}, {} bytes, paseka-infer/bert-int8/4\n",
+            "OK {}: content sha256 {sealed}, {} bytes, ulei-infer/bert-int8/4\n",
             path.display(),
             bytes.len()
         )
