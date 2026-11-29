@@ -18,7 +18,8 @@ use crate::sqlite::{self, CopyError};
 /// The fingerprint store, outside every module directory of the spool.
 pub const FINGERPRINTS: &str = ".fingerprints.json";
 
-const MIB: u64 = 1 << 20;
+/// One MiB in bytes.
+pub const MIB: u64 = 1 << 20;
 
 /// The outcome of the copies.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -167,14 +168,16 @@ pub(crate) fn save(file: &Path, map: &Map<String, Value>) -> std::io::Result<()>
 
 /// Copies the databases of a run into `spool`: an unchanged one with an intact copy is reused,
 /// one gone is skipped (a required one is missing), and the copies of the others are made.
+/// `reserve` is the bytes the run's command outputs may take in the spool besides the copies;
 /// `quick_above` is [`sqlite::QUICK_ABOVE`] outside tests.
 ///
 /// # Errors
 /// The one line that stops the run before any copy: the spool's free space is below what the
-/// copies need, or cannot be read.
+/// copies and `reserve` need, or cannot be read.
 pub fn copy_databases(
     spool: &Spool,
     databases: &[Database],
+    reserve: u64,
     quick_above: u64,
 ) -> Result<Copies, String> {
     let mut out = Copies::default();
@@ -182,7 +185,7 @@ pub fn copy_databases(
     let (mut store, unreadable) = load(&file);
     out.lines.extend(unreadable);
     let mut todo = Vec::new();
-    let mut need: u64 = 0;
+    let mut need = reserve;
     for db in databases {
         let copy = spool.dir().join(&db.spool_name);
         let source = match fingerprint(db) {
@@ -217,7 +220,7 @@ pub fn copy_databases(
             .saturating_add(source.wal.map_or(0, |w| w.size));
         todo.push((db, copy, source));
     }
-    if !todo.is_empty() {
+    if need > 0 {
         room(spool, need)?;
     }
     let mut changed = false;

@@ -23,7 +23,8 @@ pub struct Plan {
     pub lines: Vec<String>,
     /// One failure line per required state that is missing; the run would exit 1.
     pub missing: Vec<String>,
-    /// One line per optional state that is skipped, also in `lines`.
+    /// One line per optional state that is skipped and per command skipped by its `requires`,
+    /// also in `lines`.
     pub skipped: Vec<String>,
     /// One line per file or directory the scan of a tree could not read, also in `lines`.
     pub unreadable: Vec<String>,
@@ -31,9 +32,24 @@ pub struct Plan {
     pub paths: Vec<PathBuf>,
     /// The databases a run copies, each once, in the order of the plan.
     pub databases: Vec<Database>,
+    /// The command states due this run, in the order of the plan.
+    pub commands: Vec<CommandState>,
     /// restic's exclude patterns: each present `dir` state's under its tree and each database's
     /// live files.
     pub excludes: Vec<String>,
+}
+
+/// A command state a run writes into the spool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandState {
+    /// Run without a shell.
+    pub argv: Vec<String>,
+    /// `<module>/<name>`.
+    pub spool_name: PathBuf,
+    /// A longer output fails the state.
+    pub max_mb: u64,
+    /// Seconds before it is killed.
+    pub timeout_s: u64,
 }
 
 /// A database a run copies into the spool.
@@ -231,17 +247,24 @@ impl Planner<'_> {
                 requires,
                 timeout_s,
             } => {
-                let line = match requires {
-                    Some(r) if r.symlink_metadata().is_err() => {
-                        format!("skipped {what}: {} does not exist", shown(r))
-                    }
-                    _ => format!(
-                        "{what} -> {} (at most {max_mb} MiB, timeout {timeout_s} s): {}",
-                        shown(&self.config.spool.join(&state.module).join(name)),
-                        shown_argv(argv)
-                    ),
-                };
-                self.plan.lines.push(line);
+                if let Some(r) = requires.as_ref().filter(|r| r.symlink_metadata().is_err()) {
+                    let line = format!("skipped {what}: {} does not exist", shown(r));
+                    self.plan.lines.push(line.clone());
+                    self.plan.skipped.push(line);
+                    return;
+                }
+                let spool_name = Path::new(&state.module).join(name);
+                self.plan.lines.push(format!(
+                    "{what} -> {} (at most {max_mb} MiB, timeout {timeout_s} s): {}",
+                    shown(&self.config.spool.join(&spool_name)),
+                    shown_argv(argv)
+                ));
+                self.plan.commands.push(CommandState {
+                    argv: argv.clone(),
+                    spool_name,
+                    max_mb: *max_mb,
+                    timeout_s: *timeout_s,
+                });
             }
         }
     }
@@ -348,7 +371,8 @@ impl Planner<'_> {
     }
 }
 
-fn shown_argv(argv: &[String]) -> String {
+/// `argv` as text for one output line.
+pub(crate) fn shown_argv(argv: &[String]) -> String {
     argv.iter()
         .map(|a| escape_controls(a))
         .collect::<Vec<_>>()

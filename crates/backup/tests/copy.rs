@@ -126,7 +126,7 @@ fn spool_and_plan(root: &Root) -> (Spool, Plan) {
 fn copies(root: &Root, quick_above: u64) -> Copies {
     let (spool, plan) = spool_and_plan(root);
     assert_eq!(plan.missing, Vec::<String>::new());
-    copy_databases(&spool, &plan.databases, quick_above).expect("copies")
+    copy_databases(&spool, &plan.databases, 0, quick_above).expect("copies")
 }
 
 /// The stdout lines of a run about the database copies.
@@ -170,7 +170,7 @@ fn a_copy_during_wal_commits_holds_every_earlier_row_in_one_file_of_mode_0600() 
 
     let (spool, plan) = spool_and_plan(&root);
     let before = committed.load(Ordering::SeqCst);
-    let out = copy_databases(&spool, &plan.databases, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
     while committed.load(Ordering::SeqCst) < before + 50 {
         thread::yield_now();
     }
@@ -469,7 +469,7 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     for db in [&found, &optional] {
         fs::remove_file(db).expect("rm");
     }
-    let out = copy_databases(&spool, &plan.databases, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
     assert_eq!(
         out.failures,
         Vec::<String>::new(),
@@ -504,7 +504,7 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     );
     let (spool, plan) = spool_and_plan(&root);
     fs::remove_file(&required).expect("rm");
-    let out = copy_databases(&spool, &plan.databases, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
     assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
     assert!(out.failures.contains(&format!(
         "paseka-backup: copy: missing sqlite example {}: it no longer exists",
