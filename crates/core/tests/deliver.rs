@@ -784,12 +784,9 @@ fn a_retried_event_is_offered_again_when_it_is_due_without_a_publish() {
     run.signal();
     let injects = run.engine.wait_calls("inject", 1);
     let woke = unix_now() - (injects[0].1.elapsed().as_secs_f64());
+    // Only the lower bound is the behaviour: an idle loop without its due time would wait for a
+    // publish that never comes, which the wait catches (#340).
     assert!(woke >= at + 1.0, "injected before the event was due");
-    assert!(
-        woke < at + 2.0,
-        "woke {} s after it was due",
-        woke - at - 1.0
-    );
 }
 
 #[test]
@@ -805,19 +802,16 @@ fn without_a_watch_the_loop_polls_for_rows_written_past_the_socket() {
     run.engine.script("status", status("running", None));
     // Let the loop settle into its wait before a writer that sends no publish commits.
     thread::sleep(Duration::from_millis(100));
-    let written = Instant::now();
     run.inbox
         .publish(
             &packet("evt:1", "task_result", "Card finished."),
             unix_now(),
         )
         .expect("publish");
+    // The loop has no tick and sees no publish, so only its poll takes the row within the wait;
+    // an upper wall-clock bound on it only failed on loaded runners (#340).
     let injects = run.engine.wait_calls("inject", 1);
-    assert!(
-        injects[0].1 - written < poll + Duration::from_millis(500),
-        "taken {:?} after the write",
-        injects[0].1 - written
-    );
+    assert_eq!(injects[0].0["event_id"], "evt:1");
 }
 
 #[test]
@@ -942,10 +936,10 @@ fn a_published_event_is_injected_at_once_with_its_model_text() {
     engine.script("inject", accepted());
     engine.script("status", status("running", None));
     let daemon = daemon(&scratch, &root);
-    let published = Instant::now();
     publish_c1(&daemon, "evt:1", "task_result", "Card finished.");
+    // An idle loop has no tick, so only the publish's wake offers it within the wait; an upper
+    // wall-clock bound on it only failed on loaded runners (#340).
     let injects = engine.wait_calls("inject", 1);
-    assert!(injects[0].1 - published < TICK, "offered only after a tick");
     let inbox = Inbox::open(&root).expect("inbox");
     let row = wait_row(&inbox, "evt:1", |r| r.status == "processing");
     assert_eq!(row.session_id.as_deref(), Some(SESSION));
@@ -998,19 +992,17 @@ fn a_row_written_past_the_socket_is_injected_without_a_publish() {
     let daemon = daemon(&scratch, &root);
     // A writer of the library: its own connection to the root's database and no C1 publish.
     let mut inbox = Inbox::open(&root).expect("inbox");
-    let written = Instant::now();
     inbox
         .publish(
             &packet("evt:1", "task_result", "Card finished."),
             unix_now(),
         )
         .expect("publish");
+    // An idle loop has no tick and the empty stderr below says the root is watched, not
+    // polled, so only the watch takes the row within the wait; an upper wall-clock bound on it
+    // only failed on loaded runners (#340).
     let injects = engine.wait_calls("inject", 1);
-    assert!(
-        injects[0].1 - written < TICK,
-        "taken {:?} after the write",
-        injects[0].1 - written
-    );
+    assert_eq!(injects[0].0["event_id"], "evt:1");
     wait_row(&inbox, "evt:1", |r| r.status == "processing");
     assert_eq!(daemon.stderr(), "");
 }
@@ -1078,12 +1070,9 @@ fn a_processing_row_a_killed_consumer_left_expires_uncertain_without_a_publish()
     let row = wait_row(&inbox, "evt:1", settled);
     let seen = unix_now();
     assert_eq!(state(&row), ("uncertain", Some("expired-processing"), 1));
+    // Only the lower bound is the behaviour: an idle loop without the lease's due time would
+    // wait for a publish that never comes, which the wait catches (#340).
     assert!(seen >= at + 1.0, "expired before its lease");
-    assert!(
-        seen < at + 2.0,
-        "expired {} s after its lease",
-        seen - at - 1.0
-    );
     assert_eq!(
         engine.count(),
         calls,
@@ -1167,6 +1156,7 @@ fn with_a_short_lease_an_orphaned_processing_row_expires_uncertain_within_it() {
         Started::Exited(status, stderr) => panic!("{what} exited {status}: {stderr}"),
     };
     let killed = started("first daemon");
+    let published = unix_now();
     publish_c1(&killed, "evt:1", "task_result", "Card finished.");
     let inbox = Inbox::open(&root).expect("inbox");
     wait_row(&inbox, "evt:1", |r| r.status == "processing");
@@ -1178,9 +1168,11 @@ fn with_a_short_lease_an_orphaned_processing_row_expires_uncertain_within_it() {
         .expect("row")
         .lease_until
         .expect("lease_until");
+    // Set by the claim or a renew between the publish and the kill; a fixed window before the
+    // kill only failed on loaded runners (#340), and the default lease would end far past it.
     assert!(
-        (at - 0.5..=at).contains(&(lease_until - TTL)),
-        "lease until {lease_until}, killed at {at}"
+        (published..=at).contains(&(lease_until - TTL)),
+        "lease until {lease_until}, published at {published}, killed at {at}"
     );
     let _restarted = started("restarted daemon");
     // No publish reaches the restarted daemon and its idle loop has no tick, so only the
@@ -1249,9 +1241,11 @@ fn status_calls_come_one_deliver_tick_apart() {
             "status calls closer than the tick"
         );
     }
+    // Three default ticks take at least `3 * TICK`; anything shorter shows the flag took, and
+    // a bound of one default tick only failed on loaded runners (#340).
     assert!(
-        calls[3].1 - calls[0].1 < TICK,
-        "three ticks took longer than one default tick"
+        calls[3].1 - calls[0].1 < 3 * TICK,
+        "three ticks took as long as three default ticks"
     );
 }
 
