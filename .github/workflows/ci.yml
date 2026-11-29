@@ -324,7 +324,9 @@ jobs:
       - run: cargo build --release --locked -p paseka-hive-mcp --bin paseka-hive-mcp --target x86_64-unknown-linux-musl
       # The privileged helper (ADR-0073).
       - run: cargo build --release --locked -p paseka-priv --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp and paseka-priv
+      # The backup (ADR-0118 section 13).
+      - run: cargo build --release --locked -p paseka-backup --target x86_64-unknown-linux-musl
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv and paseka-backup
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox
@@ -339,6 +341,7 @@ jobs:
           target/x86_64-unknown-linux-musl/release/paseka-hive-mcp
           target/x86_64-unknown-linux-musl/release/paseka-priv
           target/x86_64-unknown-linux-musl/release/paseka-garden-embed
+          target/x86_64-unknown-linux-musl/release/paseka-backup
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
       # the gateway stopped (its socket file left) and the token refused.
@@ -621,8 +624,8 @@ jobs:
         with:
           key: ${{ hashFiles('ci/release.sh') }}
       # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs; restic
-      # and sqlite3 are what paseka-backup.service runs (ADR-0115).
-      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
+      # is what paseka-backup.service runs (ADR-0118 section 14).
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic
       - name: Release build
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Build the connector runner, the test connector, the MCP example and the fake hive CLI
@@ -788,9 +791,10 @@ jobs:
         run: |
           python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/paseka-memory" \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-e2e.XXXXXX)"
-      # ADR-0115: the installed paseka-backup.service backs up synthetic paseka and qb directories
-      # while a WAL database is written, paseka-backup restore brings them back intact, a second
-      # run keeps the retention's count, and the failures are one line naming their step.
+      # ADR-0118: the installed paseka-backup.service backs up the directories of a synthetic
+      # module manifest while a WAL database is written, paseka-backup restore brings them back
+      # intact, further runs keep the retention's count, and the failures are one line naming
+      # their step.
       - name: Local backup round trip
         if: ${{ !cancelled() }}
         timeout-minutes: 5
