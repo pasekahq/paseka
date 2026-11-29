@@ -464,3 +464,140 @@ fn the_turn_routes_are_the_default_route_and_the_ones_the_config_sets() {
     let missing = doctor::turn_routes(&config(&dir.0, "[engine]\nbot_name = \"Buzz\"\n"));
     assert_eq!(missing, Err("missing engine.default_route".to_owned()));
 }
+
+/// A gateway config in `dir` as `deploy/qb/gateway.toml.in` fills it: login `anthropic-1` with
+/// its credential under `dir/credentials`, route `main` open to every login.
+fn gateway(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let path = dir.join("gateway.toml");
+    let credential = dir.join("credentials/anthropic-1.json");
+    fs::write(
+        &path,
+        format!(
+            "socket = \"{0}/gateway.sock\"\nqbd_socket = \"/run/qb/qb.sock\"\n\
+             qbd_bearer_file = \"{0}/credentials/qbd-bearer\"\n\n[[logins]]\n\
+             name = \"anthropic-1\"\nkind = \"oauth_anthropic\"\ncredentials = \"{1}\"\n\n\
+             [[routes]]\nalias = \"main\"\nrole = \"paseka\"\ndifficulty = 1\n",
+            dir.display(),
+            credential.display()
+        ),
+    )
+    .expect("gateway.toml");
+    (path, credential)
+}
+
+fn ready_main() -> Line {
+    doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &["main".to_owned()],
+        &routes(r#"{"routes":[{"alias":"main","state":"ready"}]}"#),
+    )
+}
+
+#[test]
+fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
+    let dir = Scratch::new();
+    let (path, credential) = gateway(&dir.0);
+    let main = ["main".to_owned()];
+    let routes = ready_main();
+    assert!(routes.ok, "{}", routes.text);
+    let line = doctor::qb_signed_in(routes, &path, &main);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+             ready, but the model is not connected: login anthropic-1 has no credential at {} \
+             (qb login not done), sign the gateway in: {}",
+            credential.display(),
+            doctor::QB_LOGIN
+        ))
+    );
+    assert!(
+        line.text
+            .contains("qb login --config $HOME/.config/qb/gateway.toml")
+    );
+
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    fs::write(&credential, "{}").expect("credential");
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &main),
+        ok(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+            ready, credential of login anthropic-1 present"
+        )
+    );
+}
+
+#[test]
+fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
+    let dir = Scratch::new();
+    let path = dir.0.join("absent/gateway.toml");
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &["main".to_owned()]),
+        ok(&format!(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+             ready; credential not checked: no gateway config at {}",
+            path.display()
+        ))
+    );
+    let down = doctor::qb_routes(
+        "/run/user/1000/qb-gateway/gateway.sock",
+        &health(),
+        &["main".to_owned()],
+        &routes(r#"{"routes":[{"alias":"main","state":"unavailable"}]}"#),
+    );
+    assert_eq!(
+        doctor::qb_signed_in(down.clone(), &path, &["main".to_owned()]),
+        down
+    );
+}
+
+#[test]
+fn only_the_logins_a_turn_route_lists_count_and_a_bad_gateway_config_fails() {
+    let dir = Scratch::new();
+    let path = dir.0.join("gateway.toml");
+    let signed = dir.0.join("b.json");
+    fs::write(&signed, "{}").expect("credential");
+    let main = ["main".to_owned()];
+    fs::write(
+        &path,
+        "socket = \"/run/q.sock\"\n\n[[logins]]\nname = \"a\"\ncredentials = \"a.json\"\n\n\
+         [[logins]]\nname = \"b\"\ncredentials = \"b.json\"\n\n[[routes]]\nalias = \"main\"\n\
+         logins = [\"a\"]\n\n[[routes]]\nalias = \"other\"\nlogins = [\"b\"]\n",
+    )
+    .expect("gateway.toml");
+    let line = doctor::qb_signed_in(ready_main(), &path, &main);
+    assert!(!line.ok, "{}", line.text);
+    assert!(
+        line.text.contains(&format!(
+            "login a has no credential at {} (qb login not done)",
+            dir.0.join("a.json").display()
+        )) && !line.text.contains("login b "),
+        "{}",
+        line.text
+    );
+    assert_eq!(
+        doctor::gateway_credentials(&path, &["other".to_owned()]),
+        doctor::Credentials::Present(vec!["b".to_owned()])
+    );
+
+    for (text, reason) in [
+        ("socket = \"/run/q.sock\"\n", "it names no [[logins]]"),
+        (
+            "[[logins]]\nname = \"a\"\n",
+            "login a (line 1) has no credentials path",
+        ),
+        ("socket_mode = 0o660\n", "line 1: "),
+    ] {
+        fs::write(&path, text).expect("gateway.toml");
+        let line = doctor::qb_signed_in(ready_main(), &path, &main);
+        assert!(
+            !line.ok
+                && line
+                    .text
+                    .contains(&format!("but gateway config {}: {reason}", path.display())),
+            "{text:?}: {}",
+            line.text
+        );
+    }
+}
