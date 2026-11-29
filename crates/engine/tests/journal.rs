@@ -1927,52 +1927,22 @@ fn queries_with_fts5_syntax_find_as_the_reference_sanitizes_them_and_never_fail(
     }
 }
 
-#[test]
-fn the_query_sanitizer_gives_the_reference_output() {
-    for (query, sanitized) in [
-        ("hello -world", "hello -world"),
-        ("chat-send", "\"chat-send\""),
-        ("\"lone", "lone"),
-        ("a \"b c\" d", "a \"b c\" d"),
-        ("***x", "x"),
-        ("NEAR(a b)", "NEAR a b"),
-        ("a AND", "a"),
-        ("OR b", "b"),
-        ("and alpha", "alpha"),
-        ("alpha or", "alpha"),
-        ("it's", "it s"),
-        ("50%", "50"),
-        ("P2.2", "\"P2.2\""),
-        ("файл-имя", "\"файл-имя\""),
-        ("x\"a\".b", "x\"a\".b"),
-        ("a.b.c-d", "\"a.b.c-d\""),
-        ("\"a\"*", "\"a\"*"),
-        ("AND-x", "-x"),
-        ("hello *", "hello"),
-        ("alpha* *beta", "alpha* beta"),
-        ("q**", "q*"),
-        ("a:b", "a b"),
-        ("\"", ""),
-        ("x\" y", "x  y"),
-        ("x'y-z", "x \"y-z\""),
-        ("_x-y", "\"_x-y\""),
-        ("ALPHA-", "ALPHA-"),
-    ] {
-        assert_eq!(fts5_query(query), sanitized, "{query}");
-    }
-    let long = "a ".repeat(MAX_QUERY_CHARS);
-    assert_eq!(fts5_query(&long).chars().count(), MAX_QUERY_CHARS - 1);
-}
+/// The sanitizer pairs `crates/memory` also runs against its port.
+const FTS5_QUERY_FIXTURE: &str = "tests/fixtures/fts5-query.json";
 
 #[test]
-fn the_query_sanitizer_takes_the_four_ascii_separators_for_whitespace_as_the_reference() {
-    for (query, sanitized) in [
-        ("\u{1c}*deploy", "deploy"),
-        ("deploy AND\u{1f}", "deploy"),
-        ("\u{1d}OR deploy", "deploy"),
-        ("\u{1e}deploy\u{1e}", "deploy"),
-        ("a\u{1f}*b", "a\u{1f}b"),
-    ] {
+fn the_query_sanitizer_gives_the_reference_output() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FTS5_QUERY_FIXTURE);
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for pair in fixture["pairs"].as_array().unwrap() {
+        let (query, sanitized) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
         assert_eq!(fts5_query(query), sanitized, "{query:?}");
     }
+    let long = &fixture["long"];
+    let times = usize::try_from(long["times"].as_u64().unwrap()).unwrap();
+    assert_eq!(times, MAX_QUERY_CHARS);
+    let query = long["unit"].as_str().unwrap().repeat(times);
+    let chars = usize::try_from(long["sanitized_chars"].as_u64().unwrap()).unwrap();
+    assert_eq!(fts5_query(&query).chars().count(), chars);
 }

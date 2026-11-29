@@ -154,3 +154,31 @@ fn is_py_space(c: char) -> bool {
 fn py_strip(text: &str) -> &str {
     text.trim_matches(is_py_space)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{MAX_QUERY_CHARS, fts5_query};
+
+    /// The sanitizer pairs of the engine's port of the same reference code, so a fix to one port
+    /// that the other lacks fails here or there.
+    const FIXTURE: &str = "../engine/tests/fixtures/fts5-query.json";
+
+    #[test]
+    fn the_query_sanitizer_gives_the_output_of_the_shared_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for pair in fixture["pairs"].as_array().unwrap() {
+            let (query, sanitized) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+            assert_eq!(fts5_query(query), sanitized, "{query:?}");
+        }
+        let long = &fixture["long"];
+        let times = usize::try_from(long["times"].as_u64().unwrap()).unwrap();
+        assert_eq!(times, MAX_QUERY_CHARS);
+        let query = long["unit"].as_str().unwrap().repeat(times);
+        let chars = usize::try_from(long["sanitized_chars"].as_u64().unwrap()).unwrap();
+        assert_eq!(fts5_query(&query).chars().count(), chars);
+    }
+}
