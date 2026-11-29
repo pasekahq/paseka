@@ -10,8 +10,11 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_backup::Dirs;
+use rusqlite::Connection;
 
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_paseka-backup");
+/// The synthetic key of [`Root::initialised`].
+pub(crate) const KEY: &str = "synthetic-key-value-7f3a";
 
 pub(crate) struct Root {
     pub(crate) path: PathBuf,
@@ -79,6 +82,39 @@ impl Root {
     /// A file the fake restic recorded for its call `n`, from 1.
     pub(crate) fn recorded(&self, name: &str, n: usize) -> String {
         fs::read_to_string(self.calls.join(format!("{name}-{n}"))).expect("recorded")
+    }
+
+    /// The lines of a file the fake restic recorded for its call `n`, from 1.
+    pub(crate) fn recorded_lines(&self, name: &str, n: usize) -> Vec<String> {
+        self.recorded(name, n).lines().map(str::to_owned).collect()
+    }
+
+    /// The default spool.
+    pub(crate) fn spool(&self) -> PathBuf {
+        self.dirs.cache.join("paseka-backup/spool")
+    }
+
+    /// The default repository.
+    pub(crate) fn repo(&self) -> PathBuf {
+        self.dirs.data().join("repo")
+    }
+
+    /// The default password file.
+    pub(crate) fn password(&self) -> PathBuf {
+        self.dirs.data().join("password")
+    }
+
+    /// An existing repository and its key, so that a run is not the first use.
+    pub(crate) fn initialised(&self) {
+        write(&self.repo().join("config"), "");
+        write(&self.password(), KEY);
+    }
+
+    /// `backup.toml` without the core's manifest, `backup` added to its `[backup]`, and the one
+    /// manifest `m.toml` holding `states`.
+    pub(crate) fn without_core(&self, backup: &str, states: &str) {
+        self.backup_toml(&format!("[backup]\ncore = false\n{backup}"));
+        self.manifest("m.toml", states);
     }
 
     pub(crate) fn backup_toml(&self, text: &str) -> PathBuf {
@@ -150,6 +186,44 @@ pub(crate) fn stderr(out: &Output) -> String {
 pub(crate) fn write(path: &Path, text: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(path, text).expect("write");
+}
+
+/// A `[[state]]` of module `example` at `path` of `kind`, then the keys `extra`.
+pub(crate) fn state(path: &Path, kind: &str, extra: &str) -> String {
+    format!(
+        "[[state]]\nmodule = \"example\"\npath = \"{}\"\nkind = \"{kind}\"\n{extra}",
+        s(path)
+    )
+}
+
+/// A database of `journal` mode with a table `items`, an index on `body` and `rows` rows.
+pub(crate) fn make_db(path: &Path, journal: &str, rows: i64) {
+    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    let conn = Connection::open(path).expect("open");
+    conn.query_row(&format!("PRAGMA journal_mode = {journal}"), [], |_| Ok(()))
+        .expect("journal mode");
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS items_body ON items (body);",
+    )
+    .expect("schema");
+    add_rows(&conn, rows);
+}
+
+/// Adds `rows` rows to `items` in one transaction.
+pub(crate) fn add_rows(conn: &Connection, rows: i64) {
+    let start: i64 = conn
+        .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+        .expect("count");
+    conn.execute_batch("BEGIN").expect("begin");
+    for i in start + 1..=start + rows {
+        conn.execute(
+            "INSERT INTO items (id, body) VALUES (?1, ?2)",
+            (i, format!("body-{i:04}")),
+        )
+        .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
 }
 
 /// A restic that records its argv and environment and answers `version`, `init` and `backup`

@@ -5,65 +5,19 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::{Root, s, stderr, stdout, write};
+use common::{KEY, Root, make_db, s, state, stderr, stdout, write};
 use paseka_backup::spool::Spool;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const SNAPSHOT: &str = "0123456789abcdef0123456789abcdef";
 const SUMMARY: &str = "files_new=3 files_changed=1 files_unmodified=2 dirs_new=4 dirs_changed=0 data_added=1234 data_added_packed=567 total_files_processed=6 total_bytes_processed=4321 total_duration=0.5 snapshot_id=0123456789abcdef0123456789abcdef";
-const KEY: &str = "synthetic-key-value-7f3a";
-
-fn make_db(path: &Path) {
-    fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    let conn = Connection::open(path).expect("open");
-    conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS t (x);")
-        .expect("schema");
-}
-
-fn spool(root: &Root) -> PathBuf {
-    root.dirs.cache.join("paseka-backup/spool")
-}
-
-fn repo(root: &Root) -> PathBuf {
-    root.dirs.data().join("repo")
-}
-
-fn password(root: &Root) -> PathBuf {
-    root.dirs.data().join("password")
-}
-
-/// An existing repository and its key, so that a run is not the first use.
-fn initialised(root: &Root) {
-    write(&repo(root).join("config"), "");
-    write(&password(root), KEY);
-}
-
-/// `backup.toml` without the core's manifest and one manifest of module `example`.
-fn manifest(root: &Root, backup: &str, states: &str) {
-    root.backup_toml(&format!("[backup]\ncore = false\n{backup}"));
-    root.manifest("m.toml", states);
-}
-
-fn state(path: &Path, kind: &str, extra: &str) -> String {
-    format!(
-        "[[state]]\nmodule = \"example\"\npath = \"{}\"\nkind = \"{kind}\"\n{extra}",
-        s(path)
-    )
-}
-
-/// The lines of a recorded file of call `n`.
-fn lines(root: &Root, name: &str, n: usize) -> Vec<String> {
-    root.recorded(name, n).lines().map(str::to_owned).collect()
-}
-
 fn backup_argv(root: &Root, host: &str) -> Vec<String> {
-    let spool = spool(root);
+    let spool = root.spool();
     [
         "--repo",
-        &s(&repo(root)),
+        &s(&root.repo()),
         "backup",
         "--json",
         "--files-from-verbatim",
@@ -95,7 +49,7 @@ fn live(db: &Path) -> Vec<String> {
 #[test]
 fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_final_line() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let notes = root.srv.join("notes");
     write(&notes.join("a.txt"), "a");
     let dollar = root.srv.join("cost$HOME");
@@ -103,10 +57,9 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
     let settings = root.srv.join("settings.json");
     write(&settings, "{}");
     let db = root.srv.join("app.db");
-    make_db(&db);
+    make_db(&db, "WAL", 1);
     let absent = root.srv.join("absent.json");
-    manifest(
-        &root,
+    root.without_core(
         "host = \"example-host\"\n",
         &[
             state(&notes, "dir", "exclude = [\"*.lock\"]\n"),
@@ -125,7 +78,7 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         "{:?}",
         stdout(&out)
     );
-    let spool = spool(&root);
+    let spool = root.spool();
     assert_eq!(
         root.restic_calls(),
         [
@@ -134,7 +87,7 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         ]
     );
     assert_eq!(
-        lines(&root, "files-from", 2),
+        root.recorded_lines("files-from", 2),
         [
             s(&notes),
             s(&dollar),
@@ -148,7 +101,7 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
         format!("{}/cost$$HOME/tmp", s(&root.srv)),
     ];
     excludes.extend(live(&db));
-    assert_eq!(lines(&root, "excludes", 2), excludes);
+    assert_eq!(root.recorded_lines("excludes", 2), excludes);
     assert!(!spool.join(".files-from").exists());
     assert!(!spool.join(".excludes").exists());
 
@@ -175,10 +128,10 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
 #[test]
 fn restic_gets_the_password_only_as_a_file_and_none_of_the_parents_restic_variables() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let notes = root.srv.join("notes");
     write(&notes.join("a.txt"), "a");
-    manifest(&root, "", &state(&notes, "dir", ""));
+    root.without_core("", &state(&notes, "dir", ""));
     let parent = [
         ("RESTIC_PASSWORD", "synthetic-parent-password"),
         ("RESTIC_PASSWORD_COMMAND", "echo synthetic-parent-command"),
@@ -191,8 +144,8 @@ fn restic_gets_the_password_only_as_a_file_and_none_of_the_parents_restic_variab
     let calls = root.restic_calls();
     assert_eq!(calls.len(), 2);
     for n in 1..=calls.len() {
-        let env = lines(&root, "env", n);
-        assert!(env.contains(&format!("RESTIC_PASSWORD_FILE={}", s(&password(&root)))));
+        let env = root.recorded_lines("env", n);
+        assert!(env.contains(&format!("RESTIC_PASSWORD_FILE={}", s(&root.password()))));
         assert!(env.contains(&format!(
             "RESTIC_CACHE_DIR={}",
             s(&root.dirs.cache.join("paseka-backup/restic"))
@@ -220,36 +173,36 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
     let root = Root::new();
     let notes = root.srv.join("notes");
     write(&notes.join("a.txt"), "a");
-    manifest(&root, "", &state(&notes, "dir", ""));
+    root.without_core("", &state(&notes, "dir", ""));
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let key = fs::read_to_string(password(&root)).expect("key");
+    let key = fs::read_to_string(root.password()).expect("key");
     assert_eq!(key.len(), 64);
     assert!(
         key.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
     assert_eq!(
-        fs::metadata(password(&root)).expect("key").mode() & 0o777,
+        fs::metadata(root.password()).expect("key").mode() & 0o777,
         0o600
     );
     assert_eq!(
         root.restic_calls(),
         [
             vec!["version".to_owned()],
-            vec!["--repo".to_owned(), s(&repo(&root)), "init".to_owned()],
+            vec!["--repo".to_owned(), s(&root.repo()), "init".to_owned()],
             backup_argv(&root, "paseka"),
         ]
     );
     let lines = stdout(&out);
     assert!(lines.contains(&format!(
         "password {}: written for the first use",
-        s(&password(&root))
+        s(&root.password())
     )));
     assert!(
         lines
             .iter()
-            .any(|l| l.starts_with(&format!("init local: {} (", s(&repo(&root))))),
+            .any(|l| l.starts_with(&format!("init local: {} (", s(&root.repo())))),
         "{lines:?}"
     );
     for n in 1..=3 {
@@ -260,7 +213,7 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
 
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(fs::read_to_string(password(&root)).expect("key"), key);
+    assert_eq!(fs::read_to_string(root.password()).expect("key"), key);
     let calls = root.restic_calls();
     assert_eq!(
         calls[3..],
@@ -271,8 +224,8 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
 #[test]
 fn a_missing_password_outside_first_use_restic_missing_or_older_fail_before_a_repository_call() {
     let root = Root::new();
-    manifest(&root, "", "");
-    write(&repo(&root).join("config"), "");
+    root.without_core("", "");
+    write(&root.repo().join("config"), "");
     let out = root.run(&["backup"]);
     assert_eq!(
         (out.status.code(), stdout(&out), stderr(&out)),
@@ -281,14 +234,14 @@ fn a_missing_password_outside_first_use_restic_missing_or_older_fail_before_a_re
             Vec::new(),
             format!(
                 "paseka-backup: password: {} does not exist, and a repository is not a new local one\n",
-                s(&password(&root))
+                s(&root.password())
             )
         )
     );
     assert_eq!(root.restic_calls(), [vec!["version".to_owned()]]);
-    assert!(!password(&root).exists());
+    assert!(!root.password().exists());
 
-    write(&password(&root), KEY);
+    write(&root.password(), KEY);
     root.fake_restic(&root.bin, "0.15.2");
     let out = root.run(&["backup"]);
     assert_eq!(
@@ -331,9 +284,9 @@ fn a_missing_password_outside_first_use_restic_missing_or_older_fail_before_a_re
 #[test]
 fn a_held_lock_refuses_the_run_with_one_line_before_restic() {
     let root = Root::new();
-    initialised(&root);
-    manifest(&root, "", "");
-    let held = Spool::open(&spool(&root)).expect("first run");
+    root.initialised();
+    root.without_core("", "");
+    let held = Spool::open(&root.spool()).expect("first run");
     let out = root.run(&["backup"]);
     assert_eq!(
         (out.status.code(), stdout(&out), stderr(&out)),
@@ -342,7 +295,7 @@ fn a_held_lock_refuses_the_run_with_one_line_before_restic() {
             Vec::new(),
             format!(
                 "paseka-backup: spool: {} is locked by another run\n",
-                s(&spool(&root))
+                s(&root.spool())
             )
         )
     );
@@ -353,12 +306,11 @@ fn a_held_lock_refuses_the_run_with_one_line_before_restic() {
 #[test]
 fn a_missing_required_state_fails_the_run_and_the_rest_is_still_backed_up() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let notes = root.srv.join("notes");
     write(&notes.join("a.txt"), "a");
     let gone = root.srv.join("single.json");
-    manifest(
-        &root,
+    root.without_core(
         "",
         &[state(&notes, "dir", ""), state(&gone, "file", "")].join("\n"),
     );
@@ -375,8 +327,8 @@ fn a_missing_required_state_fails_the_run_and_the_rest_is_still_backed_up() {
     );
     assert_eq!(root.restic_calls()[1], backup_argv(&root, "paseka"));
     assert_eq!(
-        lines(&root, "files-from", 2),
-        [s(&notes), s(&spool(&root).join("manifest.json"))]
+        root.recorded_lines("files-from", 2),
+        [s(&notes), s(&root.spool().join("manifest.json"))]
     );
     let lines = stdout(&out);
     assert!(lines.contains(&format!("backup local: {SUMMARY}")));
@@ -389,10 +341,10 @@ fn a_missing_required_state_fails_the_run_and_the_rest_is_still_backed_up() {
 #[test]
 fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let notes = root.srv.join("notes");
     write(&notes.join("a.txt"), "a");
-    manifest(&root, "", &state(&notes, "dir", ""));
+    root.without_core("", &state(&notes, "dir", ""));
     let out = root.run_with(&["backup"], &[("FAKE_RESTIC_EXIT", "3")]);
     assert_eq!(
         (out.status.code(), stderr(&out)),
@@ -409,7 +361,7 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
             .to_owned()
     ), "{lines:?}");
     assert!(lines.contains(&format!("backup local: {SUMMARY}")));
-    assert!(!spool(&root).join(".files-from").exists());
+    assert!(!root.spool().join(".files-from").exists());
 
     let out = root.run_with(&["backup"], &[("FAKE_RESTIC_EXIT", "1")]);
     assert_eq!(
@@ -419,11 +371,11 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
             "paseka-backup: backup: local: restic exited 1\n".to_owned()
         )
     );
-    assert!(!spool(&root).join(".excludes").exists());
+    assert!(!root.spool().join(".excludes").exists());
 }
 
 fn manifest_json(root: &Root) -> Value {
-    serde_json::from_slice(&fs::read(spool(root).join("manifest.json")).expect("manifest"))
+    serde_json::from_slice(&fs::read(root.spool().join("manifest.json")).expect("manifest"))
         .expect("json")
 }
 
@@ -434,18 +386,18 @@ fn entry(spool_name: &str, source: &Path) -> Value {
 #[test]
 fn manifest_json_is_rewritten_only_on_change_and_stale_spool_files_are_deleted() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let a = root.srv.join("a.db");
     let b = root.srv.join("b.db");
-    make_db(&a);
-    make_db(&b);
+    make_db(&a, "WAL", 1);
+    make_db(&b, "WAL", 1);
     let both = [
         state(&a, "sqlite", ""),
         state(&b, "sqlite", "optional = true\n"),
     ]
     .join("\n");
-    manifest(&root, "", &both);
-    let spool = spool(&root);
+    root.without_core("", &both);
+    let spool = root.spool();
     let file = spool.join("manifest.json");
 
     let out = root.run(&["backup"]);
@@ -494,7 +446,7 @@ fn manifest_json_is_rewritten_only_on_change_and_stale_spool_files_are_deleted()
     assert_eq!(keys, ["example/a.db"]);
     let n = root.restic_calls().len();
     assert_eq!(
-        lines(&root, "files-from", n),
+        root.recorded_lines("files-from", n),
         [s(&spool.join("example/a.db")), s(&file)]
     );
 }
@@ -502,15 +454,14 @@ fn manifest_json_is_rewritten_only_on_change_and_stale_spool_files_are_deleted()
 #[test]
 fn a_declared_database_reached_through_a_linked_directory_is_copied_once() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let real = root.srv.join("real");
     let db = real.join("app.db");
-    make_db(&db);
+    make_db(&db, "WAL", 1);
     let link = root.srv.join("link");
     symlink(&real, &link).expect("symlink");
     let declared = link.join("app.db");
-    manifest(
-        &root,
+    root.without_core(
         "",
         &[
             state(&real, "dir", "scan_sqlite = true\n"),
@@ -526,8 +477,8 @@ fn a_declared_database_reached_through_a_linked_directory_is_copied_once() {
         .collect();
     assert_eq!(copied.len(), 1, "{copied:?}");
     assert!(copied[0].starts_with(&format!("copied {} -> ", s(&declared))));
-    assert!(!spool(&root).join("example/.found").exists());
-    let excludes = lines(&root, "excludes", 2);
+    assert!(!root.spool().join("example/.found").exists());
+    let excludes = root.recorded_lines("excludes", 2);
     for pattern in live(&declared).iter().chain(&live(&db)) {
         assert!(excludes.contains(pattern), "{pattern} not in {excludes:?}");
     }
@@ -536,14 +487,14 @@ fn a_declared_database_reached_through_a_linked_directory_is_copied_once() {
 #[test]
 fn a_blank_at_the_end_of_an_excluded_path_stays_in_the_exclude_file() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let scan = root.srv.join("scan");
     let db = scan.join("trail.db ");
-    make_db(&db);
-    manifest(&root, "", &state(&scan, "dir", "scan_sqlite = true\n"));
+    make_db(&db, "WAL", 1);
+    root.without_core("", &state(&scan, "dir", "scan_sqlite = true\n"));
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let excludes = lines(&root, "excludes", 2);
+    let excludes = root.recorded_lines("excludes", 2);
     assert_eq!(excludes[0], format!("{}/trail.db[ ]", s(&scan)));
     assert_eq!(excludes[1], format!("{}/trail.db -wal", s(&scan)));
 }
@@ -551,7 +502,7 @@ fn a_blank_at_the_end_of_an_excluded_path_stays_in_the_exclude_file() {
 #[test]
 fn the_walks_unreadable_lines_appear_in_the_runs_output() {
     let root = Root::new();
-    initialised(&root);
+    root.initialised();
     let scan = root.srv.join("scan");
     let closed = scan.join("closed");
     write(&closed.join("x.db"), "");
@@ -561,7 +512,7 @@ fn the_walks_unreadable_lines_appear_in_the_runs_output() {
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("chmod");
         return;
     }
-    manifest(&root, "", &state(&scan, "dir", "scan_sqlite = true\n"));
+    root.without_core("", &state(&scan, "dir", "scan_sqlite = true\n"));
     let out = root.run(&["backup"]);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
