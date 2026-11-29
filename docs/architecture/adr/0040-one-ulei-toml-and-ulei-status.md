@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-20
 Amended by: ADR-0074 (a `hive-mcp` line, last, which never decides the exit status); ADR-0099 (`, reconciled <n>` on the `queue` line).
-Affects: crates/contracts, crates/core, crates/engine, crates/channels, contract:C1, contract:C6, contract:C9
+Affects: crates/contracts, crates/core, crates/engine, crates/channels, contract:C1, contract:C4G, contract:C6, contract:C9
 
 ## Context
 
@@ -174,13 +174,14 @@ Output is text on stdout, one line per item in this order, times in UTC as
 | `engine: up <engine.c6_socket>` | C6 `is_idle` | `engine: down <engine.c6_socket>: <reason>` |
 | `channel: up` | C6 `IdleStatus.channel` (C6 0.7.0) true | `channel: down: no channel holds inbox_turns`; `channel: unknown: the runtime does not report it` when the field is absent; `channel: unknown: engine down` |
 | `session: <owner_session> idle since <time>, queue <n>, route <alias>`, `running since` while a turn runs | C6 `status` of `engine.owner_session`: `running`, `since`, `queue_depth`, `route` | `session: unknown: <reason>` |
-| `last turn: <turn> <outcome> at <ended>`, then `: <line>` when the report has one; `last turn: <turn> ended, outcome not kept` after an engine restart; `last turn: none` | `SessionStatus.last_turn` of the same answer | `last turn: unknown: <reason>` |
+| `last turn: <turn> <outcome> at <ended>`, then `: <line>` when the report has one; `last turn: <turn> ended, outcome not kept` after an engine restart; `last turn: <turn> dropped at <ended>` for a turn dropped before it ran; `last turn: none` | `SessionStatus.last_turn` of the same answer | `last turn: unknown: <reason>` |
 | `qb: up <qb.socket> (<version>)` | C4G `GET /v1/health` | `qb: down <qb.socket>: <reason>` |
 | `route <alias>: <state>`, then ` <vendor>/<model>` when given and `, resets <resets_at>` when given, one line per alias in qb's order | C4G `GET /v1/model/routes` (`RouteStatus`: `ready`, `degraded`, `exhausted`, `unavailable`) | `routes: unknown: <reason>` |
 
-A reason is the failure of the call: the connect error (`connect: Connection refused`), `no
-answer within 5 s`, the peer uid when the engine runs as another user, the status and error code
-of a non-2xx answer, or `malformed answer`. A down daemon is a line, never a crash.
+A reason is the failure of the call: the connect error (`connect: Connection refused`), the
+error of a write or read after the connect (`socket: <error>`), `no answer within 5 s`, the
+peer uid when the engine runs as another user, the status and error code of a non-2xx answer,
+or `malformed answer`. A down daemon is a line, never a crash.
 
 Exit status: 0 when `inbox`, `engine`, `channel` and `qb` read `up`, whatever the queue, the
 session, the last turn and the routes show; 1 when one of them reads `down` or `unknown`; 2 for

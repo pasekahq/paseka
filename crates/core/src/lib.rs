@@ -19,7 +19,8 @@ mod scratch;
 pub mod serve;
 pub mod status;
 
-/// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
+/// Generated wire types of C1, C2 and C6, three of the contracts this module speaks
+/// (`[package.metadata.paseka] contracts`); its code reaches the others from `paseka_contracts`.
 pub mod wire {
     pub use paseka_contracts::generated::{c1, c2, c6};
 }
