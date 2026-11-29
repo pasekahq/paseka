@@ -125,8 +125,9 @@
 #                                     threads in 10 s idle                 (default 0)
 # The `paseka-priv` section follows ADR-0073; ci/priv_run.py starts `serve` as the runner's user on
 # a policy allowing it `/bin/echo`, sends 200 calls alternating `run` and `list` on the same runner
-# disk, checks one audit line per call and holds it idle (measured 581 KiB, 640 kB and 0 on the
-# first build):
+# disk, then streams a 64 MiB output of a `stdout = "caller"` command into the client's pipe
+# (ADR-0118 section 12.1), checks one audit line per call and holds it idle (measured 581 KiB,
+# 640 kB and 0 on the first build):
 #   PASEKA_PRIV_MAX_BINARY_BYTES   static release binary size                (default 768 KiB)
 #   PASEKA_PRIV_MAX_RSS_KB         VmHWM of serve after the calls            (default 1024 kB)
 #   PASEKA_PRIV_MAX_IDLE_WAKEUPS   voluntary context switches of all threads
@@ -560,16 +561,17 @@ if ! run=$(python3 "$(dirname "$0")/priv_run.py" "$priv" "$work"); then
   exit 1
 fi
 calls=$(measured calls)
+caller_bytes=$(measured caller_bytes)
 idle_seconds=$(measured idle_seconds)
 
 hwm=$(measured vmhwm_kb)
-echo "paseka-priv peak RSS (VmHWM) after ${calls} calls: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
+echo "paseka-priv peak RSS (VmHWM) after ${calls} calls and a ${caller_bytes} B caller output: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
 if [ "$hwm" -gt "$priv_max_rss_kb" ]; then echo "::error::paseka-priv peak RSS ${hwm} kB > ${priv_max_rss_kb} kB"; fail=1; fi
 
 wakeups=$(measured idle_wakeups)
 echo "paseka-priv voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${priv_max_idle_wakeups})"
 if [ "$wakeups" -gt "$priv_max_idle_wakeups" ]; then echo "::error::paseka-priv woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
+notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls and a $caller_bytes B caller output $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
 embed_native="${13:-target/x86_64-unknown-linux-musl/release/paseka-garden-embed}"
 
 size=$(stat -c %s "$embed_native")

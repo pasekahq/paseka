@@ -66,6 +66,11 @@ impl Record {
         self.fields.insert(key.into(), value.into());
     }
 
+    /// Leaves `key` out of the line.
+    pub fn remove(&mut self, key: &str) {
+        self.fields.remove(key);
+    }
+
     /// The JSON line, without its newline.
     pub fn line(&self) -> String {
         Value::Object(self.fields.clone()).to_string()
