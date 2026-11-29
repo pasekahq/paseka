@@ -5,12 +5,11 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
 
-use common::{Root, s, write};
+use common::{Root, s, stderr, stdout, write};
 use paseka_backup::config::{self, Check};
 use paseka_backup::copy::{Copies, copy_databases};
 use paseka_backup::pattern::escape;
@@ -18,17 +17,6 @@ use paseka_backup::plan::{self, Plan};
 use paseka_backup::spool::Spool;
 use paseka_backup::sqlite::{self, CopyError, QUICK_ABOVE};
 use rusqlite::Connection;
-
-fn stdout(out: &Output) -> Vec<String> {
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
 
 /// A table `items` with an index on `body`, `rows` rows added in one transaction.
 fn make_db(path: &Path, journal: &str, rows: i64) {
