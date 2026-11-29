@@ -1,12 +1,12 @@
-//! `ulei-memory serve [--config PATH]`: the archive daemon (ADR-0051 sections 2 and 3), which pulls
+//! `paseka-memory serve [--config PATH]`: the archive daemon (ADR-0051 sections 2 and 3), which pulls
 //! the engine's dialogue once before it reports ready; a refused config exits 2, any other failure
 //! to start 1.
-//! `ulei-memory delete <id> --reason <text> [--config PATH]`: the owner's command that removes an
+//! `paseka-memory delete <id> --reason <text> [--config PATH]`: the owner's command that removes an
 //! item and leaves its audit row. Every outcome of `delete` and every failure to start `serve` is
 //! one stderr line.
-//! `ulei-memory import [--skip N] [--config PATH]`: puts each line of stdin, a C10 `PutRequest`,
+//! `paseka-memory import [--skip N] [--config PATH]`: puts each line of stdin, a C10 `PutRequest`,
 //! through the daemon's socket; its counts are the last stderr line.
-//! `ulei-memory --version` prints the build identity.
+//! `paseka-memory --version` prints the build identity.
 
 #![forbid(unsafe_code)]
 
@@ -16,15 +16,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ulei_memory::archive::{Archive, Caller};
-use ulei_memory::import::{self, Client};
-use ulei_memory::pull::Engine;
-use ulei_memory::serve::{self as daemon, Server, Settings, TIMEOUT, bind};
+use paseka_memory::archive::{Archive, Caller};
+use paseka_memory::import::{self, Client};
+use paseka_memory::pull::Engine;
+use paseka_memory::serve::{self as daemon, Server, Settings, TIMEOUT, bind};
 
-const USAGE: &str = "usage: ulei-memory serve [--config PATH]\n       \
-                     ulei-memory --version\n       \
-                     ulei-memory delete <id> --reason <text> [--config PATH]\n       \
-                     ulei-memory import [--skip N] [--config PATH] < items.jsonl\n";
+const USAGE: &str = "usage: paseka-memory serve [--config PATH]\n       \
+                     paseka-memory --version\n       \
+                     paseka-memory delete <id> --reason <text> [--config PATH]\n       \
+                     paseka-memory import [--skip N] [--config PATH] < items.jsonl\n";
 
 enum Command {
     Serve(Option<PathBuf>),
@@ -61,8 +61,8 @@ fn main() -> ExitCode {
         None if matches!(args.as_slice(), [v] if v == "--version") => {
             return match writeln!(
                 std::io::stdout(),
-                "ulei-memory {}",
-                ulei_contracts::BUILD_VERSION
+                "paseka-memory {}",
+                paseka_contracts::BUILD_VERSION
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::from(1),
@@ -167,8 +167,8 @@ fn serve(settings: &Settings) -> String {
     let mut server = Server::new(archive, engine, uid, TIMEOUT);
     server.pull();
     let mut out = std::io::stdout().lock();
-    if let Err(e) =
-        writeln!(out, "ulei-memory ready {}", settings.socket.display()).and_then(|()| out.flush())
+    if let Err(e) = writeln!(out, "paseka-memory ready {}", settings.socket.display())
+        .and_then(|()| out.flush())
     {
         return format!("stdout: {e}");
     }

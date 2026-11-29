@@ -1,8 +1,8 @@
-# Contributing to ulei
+# Contributing to paseka
 
 Thanks for helping. The organization-wide guide is
 [pasekahq/.github CONTRIBUTING](https://github.com/pasekahq/.github/blob/main/CONTRIBUTING.md);
-this file adds what is specific to `ulei`. Coding agents (and humans) also follow
+this file adds what is specific to `paseka`. Coding agents (and humans) also follow
 [AGENTS.md](AGENTS.md): module boundaries, ADR-first for new crates, dependencies, pins and
 contracts, budgets.
 
@@ -33,5 +33,5 @@ must match the commit author. The `dco` check enforces it on pull requests from 
 maintainer team.
 
 ## License
-`ulei` is licensed under [AGPL-3.0-only](LICENSE). By signing off you certify that you have the
+`paseka` is licensed under [AGPL-3.0-only](LICENSE). By signing off you certify that you have the
 right to submit your contribution under that license, and you license it under the same terms.

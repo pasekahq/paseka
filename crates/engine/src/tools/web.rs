@@ -1,6 +1,6 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! `web_search` and `web_extract`: the reference schemas and argument handling; each call runs
-//! the `ulei-web` helper once, in its own process group with an empty environment, and its
+//! the `paseka-web` helper once, in its own process group with an empty environment, and its
 //! reply is the result the model sees, framed as untrusted data.
 
 use std::io::{self, Read as _, Write as _};
@@ -11,9 +11,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use paseka_contracts::generated::c4g;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::terminal::{End, Event, spawn_waiter, terminate, wait_for_end};
 use super::{
@@ -56,7 +56,7 @@ the browser tool instead.";
 /// Where the web tools reach Exa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Web {
-    /// The `ulei-web` helper binary.
+    /// The `paseka-web` helper binary.
     pub helper: PathBuf,
     /// Base URL of the Exa API; `/search` and `/contents` are appended.
     pub base_url: String,

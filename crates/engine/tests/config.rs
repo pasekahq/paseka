@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fake_gateway::Scratch;
-use ulei_engine::compress::{Prune, Settings as CompressionSettings};
-use ulei_engine::config::{
+use paseka_engine::compress::{Prune, Settings as CompressionSettings};
+use paseka_engine::config::{
     CONCURRENT_TOOL_TIMEOUT, Config, Error, MAX_STEPS, MAX_TIMEOUT, ROUTE_CONTEXT_LENGTH,
     ROUTE_MAX_TOKENS, WEB_BASE_URL,
 };
-use ulei_engine::garden;
-use ulei_engine::policy::GuardrailConfig;
-use ulei_engine::tools::Budget;
+use paseka_engine::garden;
+use paseka_engine::policy::GuardrailConfig;
+use paseka_engine::tools::Budget;
 
 const DEFAULT: Duration = Duration::from_secs(420);
 
@@ -30,9 +30,9 @@ fn from_env(value: &str) -> Result<Option<Duration>, Error> {
     )
 }
 
-/// `ulei.toml` of `text` in `dir`.
+/// `paseka.toml` of `text` in `dir`.
 fn write(dir: &Scratch, text: &str) -> PathBuf {
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).unwrap();
     path
 }
@@ -90,7 +90,7 @@ fn the_deadline_is_seconds_from_the_environment_with_zero_and_nan_for_none() {
     let error = from_env("soon").unwrap_err();
     assert_eq!(
         error.to_string(),
-        "engine.concurrent_tool_timeout (ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT) must be a number \
+        "engine.concurrent_tool_timeout (PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT) must be a number \
          of seconds"
     );
 }
@@ -117,7 +117,7 @@ fn the_config_file_sets_the_deadline_when_the_environment_does_not() {
         from_file("concurrent_tool_timeout = \"soon\"", None)
             .unwrap_err()
             .to_string(),
-        "engine.concurrent_tool_timeout (ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT) must be a number \
+        "engine.concurrent_tool_timeout (PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT) must be a number \
          of seconds"
     );
     assert_eq!(
@@ -154,7 +154,7 @@ fn the_step_limit_is_a_count_with_no_limit_for_zero_negatives_and_unlimited_spel
     let error = steps(&none, Some("many")).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "engine.max_steps (ULEI_ENGINE_MAX_STEPS) must be a number of steps or unlimited"
+        "engine.max_steps (PASEKA_ENGINE_MAX_STEPS) must be a number of steps or unlimited"
     );
 }
 
@@ -194,7 +194,7 @@ fn the_exa_base_url_is_required_and_https_only() {
         let error = url(&config, Some(refused)).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "engine.web_base_url (ULEI_ENGINE_WEB_BASE_URL) must be an https:// URL"
+            "engine.web_base_url (PASEKA_ENGINE_WEB_BASE_URL) must be an https:// URL"
         );
     }
     assert!(matches!(
@@ -260,7 +260,7 @@ fn the_tool_loop_guardrails_section_overrides_each_switch_and_count() {
         want
     );
     let env = |name: &str| {
-        (name == "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE")
+        (name == "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE")
             .then(|| OsString::from("4"))
     };
     assert_eq!(
@@ -279,18 +279,18 @@ fn a_tool_loop_guardrails_count_that_is_not_positive_is_a_settings_error_naming_
     assert_eq!(
         error.to_string(),
         "engine.tool_loop_guardrails.warn_after.exact_failure \
-         (ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE) must be a positive integer"
+         (PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE) must be a positive integer"
     );
     for value in ["-1", "two", ""] {
         let env = |name: &str| {
-            (name == "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS")
+            (name == "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS")
                 .then(|| OsString::from(value))
         };
         let error = GuardrailConfig::from_settings(&empty(), &env).unwrap_err();
         assert_eq!(
             error.to_string(),
             "engine.tool_loop_guardrails.hard_stop_after.idempotent_no_progress \
-             (ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS) must be a \
+             (PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS) must be a \
              positive integer",
             "{value:?}"
         );
@@ -314,8 +314,10 @@ fn stall_guards_and_the_web_search_cap_come_from_the_file_then_the_environment()
         want
     );
     let env = |name: &str| match name {
-        "ULEI_ENGINE_STALL_GUARDS" => Some(OsString::from("on")),
-        "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES" => Some(OsString::from("7")),
+        "PASEKA_ENGINE_STALL_GUARDS" => Some(OsString::from("on")),
+        "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES" => {
+            Some(OsString::from("7"))
+        }
         _ => None,
     };
     assert_eq!(
@@ -331,7 +333,7 @@ fn stall_guards_and_the_web_search_cap_come_from_the_file_then_the_environment()
 #[test]
 fn a_web_search_cap_that_is_negative_or_not_an_integer_is_a_settings_error_naming_its_key() {
     let message = "engine.tool_loop_guardrails.loop_caps.max_web_searches \
-                   (ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES) must be a \
+                   (PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES) must be a \
                    non-negative integer";
     let config =
         file("# web search cap\n[engine.tool_loop_guardrails.loop_caps]\nmax_web_searches = -1");
@@ -346,7 +348,7 @@ fn a_web_search_cap_that_is_negative_or_not_an_integer_is_a_settings_error_namin
     );
     for value in ["-1", "two", "1.5", ""] {
         let env = |name: &str| {
-            (name == "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES")
+            (name == "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES")
                 .then(|| OsString::from(value))
         };
         let error = GuardrailConfig::from_settings(&empty(), &env).unwrap_err();
@@ -408,7 +410,7 @@ fn the_compression_section_overrides_the_route_timeout_tail_floor_ratio_and_thre
         want
     );
     let env = |name: &str| {
-        (name == "ULEI_ENGINE_COMPRESSION_TARGET_RATIO").then(|| OsString::from("0.5"))
+        (name == "PASEKA_ENGINE_COMPRESSION_TARGET_RATIO").then(|| OsString::from("0.5"))
     };
     assert_eq!(
         CompressionSettings::from_settings(&config, &env, 16_384, None)
@@ -447,10 +449,10 @@ fn a_route_alias_takes_its_window_and_reserve_from_its_section_or_its_variables(
             .route_positive(ROUTE_CONTEXT_LENGTH, "fast-lane", &no_env)
             .unwrap_err()
             .to_string(),
-        "engine.routes.fast-lane.context_length (ULEI_ENGINE_ROUTES_FAST_LANE_CONTEXT_LENGTH) must be a positive integer"
+        "engine.routes.fast-lane.context_length (PASEKA_ENGINE_ROUTES_FAST_LANE_CONTEXT_LENGTH) must be a positive integer"
     );
     let env = |name: &str| {
-        (name == "ULEI_ENGINE_ROUTES_FAST_LANE_CONTEXT_LENGTH").then(|| OsString::from("64000"))
+        (name == "PASEKA_ENGINE_ROUTES_FAST_LANE_CONTEXT_LENGTH").then(|| OsString::from("64000"))
     };
     assert_eq!(
         config
@@ -507,17 +509,17 @@ fn a_server_section_that_the_server_list_does_not_name_is_refused_with_its_line(
         read(&path, &|_| None).unwrap_err().to_string(),
         format!(
             "config {} line 5: section [engine.mcp.stale] is not listed in engine.mcp_servers \
-             (ULEI_ENGINE_MCP_SERVERS)",
+             (PASEKA_ENGINE_MCP_SERVERS)",
             path.display()
         )
     );
-    let env = |name: &str| (name == "ULEI_ENGINE_MCP_SERVERS").then(|| OsString::from("docs"));
+    let env = |name: &str| (name == "PASEKA_ENGINE_MCP_SERVERS").then(|| OsString::from("docs"));
     assert!(matches!(
         read(&path, &env),
         Err(Error::Unlisted { line: 5, name, .. }) if name == "stale"
     ));
     let env =
-        |name: &str| (name == "ULEI_ENGINE_MCP_SERVERS").then(|| OsString::from("docs, stale"));
+        |name: &str| (name == "PASEKA_ENGINE_MCP_SERVERS").then(|| OsString::from("docs, stale"));
     assert!(read(&path, &env).is_ok());
 }
 
@@ -537,7 +539,7 @@ fn a_server_section_header_without_keys_that_the_list_does_not_name_is_refused_w
         read(&path, &|_| None).unwrap_err().to_string(),
         format!(
             "config {} line 6: section [engine.mcp.ghost] is not listed in engine.mcp_servers \
-             (ULEI_ENGINE_MCP_SERVERS)",
+             (PASEKA_ENGINE_MCP_SERVERS)",
             path.display()
         )
     );
@@ -581,7 +583,7 @@ fn the_spill_keys_set_the_thresholds_of_saving_tool_results_to_files() {
     assert_eq!(configured.for_window(Some(65_536)).result_size, 39_321);
 
     let env =
-        |name: &str| (name == "ULEI_ENGINE_SPILL_STEP_CHARS").then(|| OsString::from("90000"));
+        |name: &str| (name == "PASEKA_ENGINE_SPILL_STEP_CHARS").then(|| OsString::from("90000"));
     assert_eq!(
         Budget::from_settings(&config, &env).unwrap().turn_budget,
         90_000
@@ -595,7 +597,7 @@ fn the_spill_keys_set_the_thresholds_of_saving_tool_results_to_files() {
         Budget::from_settings(&file("spill_result_chars = 0"), &no_env)
             .unwrap_err()
             .to_string(),
-        "engine.spill_result_chars (ULEI_ENGINE_SPILL_RESULT_CHARS) must be a positive integer"
+        "engine.spill_result_chars (PASEKA_ENGINE_SPILL_RESULT_CHARS) must be a positive integer"
     );
     assert_eq!(
         refused("spill_step_chars = \"lots\""),
@@ -630,7 +632,7 @@ fn the_garden_pointers_deadline_comes_from_the_environment_then_the_file_and_ref
         garden::pointers_deadline(&garden_file("pointers_deadline_ms = 0"), None)
             .unwrap_err()
             .to_string(),
-        "garden.pointers_deadline_ms (ULEI_GARDEN_POINTERS_DEADLINE_MS) must be a positive integer"
+        "garden.pointers_deadline_ms (PASEKA_GARDEN_POINTERS_DEADLINE_MS) must be a positive integer"
     );
     for env in ["0", "-5", "fast", "0.3"] {
         let error = garden::pointers_deadline(&config, Some(OsString::from(env))).unwrap_err();

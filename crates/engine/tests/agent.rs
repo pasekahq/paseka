@@ -18,23 +18,23 @@ use fake_gateway::{
     cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, request, route,
     route_info, search_step, stop, text, text_block, text_step, thinking, tool_step, turns, usage,
 };
-use serde_json::{Map, Value, json};
-use ulei_engine::agent::{
+use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_OVERLOADED_RETRIES, Outcome, Sleeper,
     Template, text_message,
 };
-use ulei_engine::gateway::{Client, Error};
-use ulei_engine::policy::{
+use paseka_engine::gateway::{Client, Error};
+use paseka_engine::policy::{
     Chain, Classifier, GuardrailConfig, INSTRUCTION_FIELDS, NOTE_FIELDS, NoAskGuard, Origin,
     Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, Verdict, ends_with_question,
 };
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Context, Interrupt, Output, Registry, Tool};
-use ulei_engine::trace::Trace;
-use ulei_engine::wire::c4g::{
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
+use paseka_engine::trace::Trace;
+use paseka_engine::wire::c4g::{
     self, Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, ToolCall,
     TurnRequest,
 };
+use serde_json::{Map, Value, json};
 
 const SLOW: Duration = Duration::from_secs(2);
 
@@ -1154,7 +1154,7 @@ fn the_images_follow_the_input_of_every_request_and_never_the_outcome() {
         text_step("Seen."),
     ]);
     let mut run = Run::new(&dir.0);
-    run.images = ulei_engine::images::blocks(&[
+    run.images = paseka_engine::images::blocks(&[
         png.display().to_string(),
         dir.0.join("missing.jpg").display().to_string(),
     ]);
@@ -1605,7 +1605,7 @@ fn shapes(out: &Outcome) -> Vec<String> {
         .map(|m| {
             let calls = m.content.iter().any(|b| b.r#type == BlockType::ToolUse);
             let results = m.content.iter().any(|b| b.r#type == BlockType::ToolResult);
-            let text = ulei_engine::agent::text(m);
+            let text = paseka_engine::agent::text(m);
             match (calls, results) {
                 (_, true) => "results".to_owned(),
                 (true, _) => format!("{text}+calls"),
@@ -2328,7 +2328,7 @@ fn step_results(out: &Outcome) -> Vec<(bool, String)> {
 fn answer(out: &Outcome) -> String {
     let last = out.messages.last().unwrap();
     assert_eq!(last.role, Role::Assistant);
-    ulei_engine::agent::text(last)
+    paseka_engine::agent::text(last)
 }
 
 fn ran_lines(dir: &Path) -> usize {

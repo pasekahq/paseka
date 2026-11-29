@@ -8,15 +8,15 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustix::net::sockopt::{self, Timeout};
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use serde::Serialize;
-use serde_json::Value;
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Ack, Empty, Error as WireError, ErrorCode, IdleStatus, InjectRequest, InjectResponse,
     JobResult, JobResults, JobResultsRequest, JobsDone, SessionStatus, StatusRequest, TurnOutcome,
     TurnReport, TurnState,
 };
+use rustix::net::sockopt::{self, Timeout};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::inbox::{canonical, own_uid};
 

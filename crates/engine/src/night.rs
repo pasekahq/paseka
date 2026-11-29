@@ -1,4 +1,4 @@
-//! The night gardener, `ulei-engine night` (ADR-0078): once per run it clears the facts the
+//! The night gardener, `paseka-engine night` (ADR-0078): once per run it clears the facts the
 //! garden's forget queue reaches (stage b), sorts the seedbed through the extraction model into
 //! the garden's edge (stage a), sorts the history of the configured archive sources session
 //! by session (stage c), and judges the new facts the garden hinted against their earlier ones
@@ -23,87 +23,87 @@ pub use stages::{GIVE_UP_AFTER, Options, Stage, Stop, Totals, run};
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {
     key: "night.route",
-    env: "ULEI_NIGHT_ROUTE",
+    env: "PASEKA_NIGHT_ROUTE",
 };
 /// The directory of the cursor and the run reports.
 pub const STATE: Setting = Setting {
     key: "night.state",
-    env: "ULEI_NIGHT_STATE",
+    env: "PASEKA_NIGHT_STATE",
 };
 /// Most USD one run spends.
 pub const MAX_USD: Setting = Setting {
     key: "night.max_usd",
-    env: "ULEI_NIGHT_MAX_USD",
+    env: "PASEKA_NIGHT_MAX_USD",
 };
 /// USD per million uncached input tokens.
 pub const PRICE_INPUT: Setting = Setting {
     key: "night.price_input",
-    env: "ULEI_NIGHT_PRICE_INPUT",
+    env: "PASEKA_NIGHT_PRICE_INPUT",
 };
 /// USD per million output tokens.
 pub const PRICE_OUTPUT: Setting = Setting {
     key: "night.price_output",
-    env: "ULEI_NIGHT_PRICE_OUTPUT",
+    env: "PASEKA_NIGHT_PRICE_OUTPUT",
 };
 /// USD per million input tokens read from the cache.
 pub const PRICE_CACHE_READ: Setting = Setting {
     key: "night.price_cache_read",
-    env: "ULEI_NIGHT_PRICE_CACHE_READ",
+    env: "PASEKA_NIGHT_PRICE_CACHE_READ",
 };
 /// USD per million input tokens written to the cache.
 pub const PRICE_CACHE_WRITE: Setting = Setting {
     key: "night.price_cache_write",
-    env: "ULEI_NIGHT_PRICE_CACHE_WRITE",
+    env: "PASEKA_NIGHT_PRICE_CACHE_WRITE",
 };
 /// Most estimated input tokens of one call.
 pub const MAX_PROMPT_TOKENS: Setting = Setting {
     key: "night.max_prompt_tokens",
-    env: "ULEI_NIGHT_MAX_PROMPT_TOKENS",
+    env: "PASEKA_NIGHT_MAX_PROMPT_TOKENS",
 };
 /// Output tokens of one call.
 pub const MAX_TOKENS: Setting = Setting {
     key: "night.max_tokens",
-    env: "ULEI_NIGHT_MAX_TOKENS",
+    env: "PASEKA_NIGHT_MAX_TOKENS",
 };
 /// Seconds one call may take.
 pub const TIMEOUT: Setting = Setting {
     key: "night.timeout",
-    env: "ULEI_NIGHT_TIMEOUT",
+    env: "PASEKA_NIGHT_TIMEOUT",
 };
 /// Seedbed records per call.
 pub const SEED_BATCH: Setting = Setting {
     key: "night.seed_batch",
-    env: "ULEI_NIGHT_SEED_BATCH",
+    env: "PASEKA_NIGHT_SEED_BATCH",
 };
 /// Most USD the judge of stage d spends in one run, a budget of its own.
 pub const JUDGE_MAX_USD: Setting = Setting {
     key: "night.judge_max_usd",
-    env: "ULEI_NIGHT_JUDGE_MAX_USD",
+    env: "PASEKA_NIGHT_JUDGE_MAX_USD",
 };
 /// New facts per judge call.
 pub const JUDGE_BATCH: Setting = Setting {
     key: "night.judge_batch",
-    env: "ULEI_NIGHT_JUDGE_BATCH",
+    env: "PASEKA_NIGHT_JUDGE_BATCH",
 };
 /// The archive sources of stage c.
 pub const SOURCES: Setting = Setting {
     key: "night.sources",
-    env: "ULEI_NIGHT_SOURCES",
+    env: "PASEKA_NIGHT_SOURCES",
 };
 /// The separator of a history entry's `external_id`.
 pub const SEPARATOR: Setting = Setting {
     key: "night.separator",
-    env: "ULEI_NIGHT_SEPARATOR",
+    env: "PASEKA_NIGHT_SEPARATOR",
 };
 /// The `who` values a transcript keeps.
 pub const ROLES: Setting = Setting {
     key: "night.roles",
-    env: "ULEI_NIGHT_ROLES",
+    env: "PASEKA_NIGHT_ROLES",
 };
 /// Most characters of one history message.
 pub const MESSAGE_CHARS: Setting = Setting {
     key: "night.message_chars",
-    env: "ULEI_NIGHT_MESSAGE_CHARS",
+    env: "PASEKA_NIGHT_MESSAGE_CHARS",
 };
 
 /// Defaults of ADR-0078.
@@ -177,7 +177,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The settings of `config`, each `ULEI_NIGHT_*` variable read through `env` winning over its
+    /// The settings of `config`, each `PASEKA_NIGHT_*` variable read through `env` winning over its
     /// key. A socket or the state directory left unset is `None`; a run that needs it refuses to
     /// start.
     ///

@@ -2,7 +2,7 @@
 //! The owner chat's engine session over C6 (ADR-0033): the session key of the chat, turns with
 //! their context, and the owner commands mapped onto C6 methods.
 
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     InterruptRequest, SessionStatus, SetRouteRequest, StatusRequest, SubmitTurnRequest,
 };
 

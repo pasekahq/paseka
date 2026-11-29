@@ -1,8 +1,8 @@
-//! `ulei-tg`: the owner's Telegram channel (ADR-0032). SIGTERM and SIGINT stop it after the
+//! `paseka-tg`: the owner's Telegram channel (ADR-0032). SIGTERM and SIGINT stop it after the
 //! pending work is handed on, the offset is confirmed, the queued engine calls are made, the
 //! readers of the turns and the inbox thread stop and the queued messages are sent.
-//! `ulei-tg notify` sends one technical notice from stdin or a file (ADR-0097) and exits;
-//! `ulei-tg uncertain` tells the owner of the inbox's uncertain events once (ADR-0097 section 5).
+//! `paseka-tg notify` sends one technical notice from stdin or a file (ADR-0097) and exits;
+//! `paseka-tg uncertain` tells the owner of the inbox's uncertain events once (ADR-0097 section 5).
 
 #![forbid(unsafe_code)]
 
@@ -15,19 +15,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use signal_hook::consts::{SIGINT, SIGTERM};
-use ulei_channels::alert::Alerter;
-use ulei_channels::bot_api::Client;
-use ulei_channels::bot_api::{Sender, Stop, SystemClock};
-use ulei_channels::c6;
-use ulei_channels::notify::{self, MAX_TEXT_BYTES};
-use ulei_channels::tg::{
+use paseka_channels::alert::Alerter;
+use paseka_channels::bot_api::Client;
+use paseka_channels::bot_api::{Sender, Stop, SystemClock};
+use paseka_channels::c6;
+use paseka_channels::notify::{self, MAX_TEXT_BYTES};
+use paseka_channels::tg::{
     AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Transport,
 };
+use signal_hook::consts::{SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: ulei-tg [--config PATH] | ulei-tg --version\n       \
-                     ulei-tg notify [--config PATH] [--file PATH]\n       \
-                     ulei-tg uncertain [--config PATH] --state PATH\n";
+const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n       \
+                     paseka-tg notify [--config PATH] [--file PATH]\n       \
+                     paseka-tg uncertain [--config PATH] --state PATH\n";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -48,8 +48,8 @@ fn main() -> ExitCode {
         [flag] if flag == "--version" => {
             return match writeln!(
                 io::stdout().lock(),
-                "ulei-tg {}",
-                ulei_contracts::BUILD_VERSION
+                "paseka-tg {}",
+                paseka_contracts::BUILD_VERSION
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(_) => ExitCode::from(EXIT_FAILURE),
@@ -61,13 +61,13 @@ fn main() -> ExitCode {
     match serve(path) {
         Ok(()) => ExitCode::SUCCESS,
         Err(line) => {
-            let _ = writeln!(io::stderr().lock(), "ulei-tg: {line}");
+            let _ = writeln!(io::stderr().lock(), "paseka-tg: {line}");
             ExitCode::from(EXIT_FAILURE)
         }
     }
 }
 
-/// `ulei-tg notify [--config PATH] [--file PATH]`: the receipt on stdout and exit 0, else one
+/// `paseka-tg notify [--config PATH] [--file PATH]`: the receipt on stdout and exit 0, else one
 /// stderr line and `EXIT_REFUSED` before any send or `EXIT_FAILURE` after one may have gone out.
 fn notify_main(args: &[OsString]) -> ExitCode {
     let Some([config, file]) = path_flags(args, ["--config", "--file"]) else {
@@ -80,11 +80,11 @@ fn notify_main(args: &[OsString]) -> ExitCode {
         },
         Err(failed) => failed,
     };
-    let _ = writeln!(io::stderr().lock(), "ulei-tg notify: {line}");
+    let _ = writeln!(io::stderr().lock(), "paseka-tg notify: {line}");
     ExitCode::from(code)
 }
 
-/// `ulei-tg uncertain [--config PATH] --state PATH`: one run of the alerter. The receipt on
+/// `paseka-tg uncertain [--config PATH] --state PATH`: one run of the alerter. The receipt on
 /// stdout when a notice went out, a stderr line when the inbox could not be read, and exit 0;
 /// else one stderr line and `EXIT_REFUSED` before any send or `EXIT_FAILURE` after one.
 fn uncertain_main(args: &[OsString]) -> ExitCode {
@@ -94,7 +94,7 @@ fn uncertain_main(args: &[OsString]) -> ExitCode {
     let (code, line) = match alert(config, state) {
         Ok((receipt, inbox_error)) => {
             if let Some(error) = inbox_error {
-                let _ = writeln!(io::stderr().lock(), "ulei-tg uncertain: {error}");
+                let _ = writeln!(io::stderr().lock(), "paseka-tg uncertain: {error}");
             }
             match receipt.map_or(Ok(()), |r| writeln!(io::stdout().lock(), "{r}")) {
                 Ok(()) => return ExitCode::SUCCESS,
@@ -103,7 +103,7 @@ fn uncertain_main(args: &[OsString]) -> ExitCode {
         }
         Err(failed) => failed,
     };
-    let _ = writeln!(io::stderr().lock(), "ulei-tg uncertain: {line}");
+    let _ = writeln!(io::stderr().lock(), "paseka-tg uncertain: {line}");
     ExitCode::from(code)
 }
 
@@ -217,7 +217,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let mut link = Link::start(engine, outbound.outbox(), zone, echo_transcripts)
         .map_err(|e| format!("engine thread: {e}"))?;
     let mut out = io::stdout().lock();
-    writeln!(out, "ulei-tg ready")
+    writeln!(out, "paseka-tg ready")
         .and_then(|()| out.flush())
         .map_err(|e| format!("stdout: {e}"))?;
     drop(out);
@@ -228,7 +228,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let finished = outbound.finish();
     let _ = writeln!(
         io::stderr().lock(),
-        "ulei-tg: dispatched {} turns, {} commands, {} notices",
+        "paseka-tg: dispatched {} turns, {} commands, {} notices",
         counts.turns,
         counts.commands,
         counts.notices

@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! `ulei-engine`: the ecosystem's own agent loop.
+//! `paseka-engine`: the ecosystem's own agent loop.
 //!
 //! `run` runs one turn of a journaled session on the qb gateway and prints the answer, and
 //! SIGINT, SIGTERM or SIGHUP interrupts that turn; `serve` runs such turns for the C6 callers
@@ -17,44 +17,46 @@ use std::process::ExitCode;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-use ulei_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
-use ulei_engine::agent::{
+use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
+use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use ulei_engine::compress::{self, Compaction, Compressor, Window};
-use ulei_engine::config::{self, Config};
-use ulei_engine::gateway::{self, Client};
-use ulei_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
-use ulei_engine::journal::{self, Journal, Writer, unix_now};
-use ulei_engine::mcp::{self, Server};
-use ulei_engine::policy::{
+use paseka_engine::compress::{self, Compaction, Compressor, Window};
+use paseka_engine::config::{self, Config};
+use paseka_engine::gateway::{self, Client};
+use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
+use paseka_engine::journal::{self, Journal, Writer, unix_now};
+use paseka_engine::mcp::{self, Server};
+use paseka_engine::policy::{
     Chain, Classifier, DEFAULT_TIMEOUT, GuardrailConfig, Hardline, INSTRUCTION_FIELDS, NOTE_FIELDS,
     NoAskGuard, Origin, OwnerUrgent, Policy, Sender, StateDbGuard, TextTemplate, ToolGuardrails,
     TurnReminder,
 };
-use ulei_engine::prompt::core::Core;
-use ulei_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
-use ulei_engine::prompt::{self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host};
-use ulei_engine::serve::{self, Ending, Input, READ_TIMEOUT, Runner};
-use ulei_engine::skills::Skills;
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::web::{
+use paseka_engine::prompt::core::Core;
+use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
+use paseka_engine::prompt::{
+    self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
+};
+use paseka_engine::serve::{self, Ending, Input, READ_TIMEOUT, Runner};
+use paseka_engine::skills::Skills;
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::web::{
     DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit,
 };
-use ulei_engine::tools::{
+use paseka_engine::tools::{
     ArchiveRead, ArchiveSearch, Budget, DuplicateTool, Forget, GardenPropose, GardenReview,
     GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
     SessionSearch, SetModel,
 };
-use ulei_engine::trace::{self, Trace};
-use ulei_engine::wire::c6::TurnOutcome;
-use ulei_engine::wire::c8::Session;
-use ulei_engine::zone::{self, Zone};
-use ulei_engine::{archive, garden, night, window};
+use paseka_engine::trace::{self, Trace};
+use paseka_engine::wire::c6::TurnOutcome;
+use paseka_engine::wire::c8::Session;
+use paseka_engine::zone::{self, Zone};
+use paseka_engine::{archive, garden, night, window};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: ulei-engine --version | ulei-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | ulei-engine serve [--config PATH] | ulei-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]\n";
 
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
@@ -114,8 +116,8 @@ fn main() -> ExitCode {
     if args.len() == 1 && args[0] == "--version" {
         return match writeln!(
             std::io::stdout().lock(),
-            "ulei-engine {}",
-            ulei_contracts::BUILD_VERSION
+            "paseka-engine {}",
+            paseka_contracts::BUILD_VERSION
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(EXIT_FAILURE),
@@ -145,9 +147,9 @@ fn main() -> ExitCode {
     }) {
         Ok((config, cache)) => match interrupt_on_signals(&interrupt) {
             Ok(()) => turn(&config, cache, &run, &interrupt, &Mutex::new(None)).1,
-            Err(e) => Err((EXIT_FAILURE, format!("ulei-engine: signal handler: {e}"))),
+            Err(e) => Err((EXIT_FAILURE, format!("paseka-engine: signal handler: {e}"))),
         },
-        Err(e) => Err((EXIT_FAILURE, format!("ulei-engine: {e}"))),
+        Err(e) => Err((EXIT_FAILURE, format!("paseka-engine: {e}"))),
     };
     match result {
         Ok(answer) => match writeln!(std::io::stdout().lock(), "{answer}") {
@@ -298,7 +300,7 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
 /// Runs the night gardener once; the exit status and its summary line: 0 when it ran to its end
 /// or to a limit, [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
 fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
-    let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("ulei-engine night: {e}"));
+    let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("paseka-engine night: {e}"));
     let settings =
         match Config::read(path, &env).and_then(|config| night::Settings::read(&config, &env)) {
             Ok(settings) => settings,
@@ -344,8 +346,8 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
 /// Serves C6 on the configured socket until `accept` fails; the exit status and the line saying
 /// why it stopped: [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
 fn serve(path: Option<&Path>) -> (u8, String) {
-    let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("ulei-engine: {e}"));
-    let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("ulei-engine: {e}"));
+    let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
+    let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("paseka-engine: {e}"));
     let invalid = |setting: config::Setting, rule| config::Error::Item {
         key: setting.key.to_owned(),
         env: setting.env.to_owned(),
@@ -424,7 +426,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
     let pins = windows(&config, &[&route, &compression, &night]);
     let mut out = std::io::stdout().lock();
     if let Err(e) =
-        writeln!(out, "ulei-engine ready {}", socket.display()).and_then(|()| out.flush())
+        writeln!(out, "paseka-engine ready {}", socket.display()).and_then(|()| out.flush())
     {
         return fail(&format!("stdout: {e}"));
     }
@@ -570,7 +572,7 @@ fn journaled(
     interim: Option<&mut dyn FnMut(&str)>,
     pins: &Pins,
 ) -> Result<Outcome, (u8, String)> {
-    let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("ulei-engine: {e}"));
+    let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
     let socket = config
         .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
         .map_err(|e| fail(&e))?;
@@ -651,7 +653,7 @@ fn journaled(
             clock: &unix_now,
         }),
         context: context.as_deref(),
-        images: &ulei_engine::images::blocks(&run.images),
+        images: &paseka_engine::images::blocks(&run.images),
         interim: interim.map(|f| f as &mut dyn FnMut(&str)),
         trace: trace.as_ref(),
     }
@@ -868,11 +870,11 @@ fn answer(outcome: Outcome) -> Finish {
         }
         ended @ Ended::Interrupted => (
             TurnOutcome::Interrupted,
-            Err((EXIT_INTERRUPTED, format!("ulei-engine: {ended}"))),
+            Err((EXIT_INTERRUPTED, format!("paseka-engine: {ended}"))),
         ),
         ended @ (Ended::Gateway(_) | Ended::Transport(_)) => (
             TurnOutcome::Failed,
-            Err((EXIT_FAILURE, format!("ulei-engine: {ended}"))),
+            Err((EXIT_FAILURE, format!("paseka-engine: {ended}"))),
         ),
     }
 }
@@ -1068,7 +1070,8 @@ fn turn_context(
             let found = garden_prompt::pointers(garden, &run.prompt);
             let ms = trace::millis(start, trace::now());
             let pointers = found.unwrap_or_else(|e| {
-                let line = format!("ulei-engine: garden pointers: {e}; the turn runs without them");
+                let line =
+                    format!("paseka-engine: garden pointers: {e}; the turn runs without them");
                 let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
                 probe = Some(serde_json::json!({"ms": ms, "pointers": 0, "error": e.to_string()}));
                 None
@@ -1113,7 +1116,7 @@ fn trace_of(config: &Config, next: journal::Turn) -> Option<Trace> {
         Ok(path) => Some(Trace::new(path, next.session, next.number)),
         Err(config::Error::Missing(_)) => None,
         Err(e) => {
-            let _ = writeln!(std::io::stderr().lock(), "ulei-engine: trace off: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "paseka-engine: trace off: {e}");
             None
         }
     }
@@ -1135,7 +1138,7 @@ fn core_block(config: &Config) -> Result<String, config::Error> {
     Ok(CoreProfile { file, char_limit }
         .block()
         .unwrap_or_else(|e| {
-            let line = format!("ulei-engine: garden core profile: {e}; the prompt has no block");
+            let line = format!("paseka-engine: garden core profile: {e}; the prompt has no block");
             let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
             String::new()
         }))
@@ -1185,7 +1188,7 @@ fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) 
     for warning in warnings {
         let _ = writeln!(
             std::io::stderr().lock(),
-            "ulei-engine: {}",
+            "paseka-engine: {}",
             warning.replace('\n', " ")
         );
     }

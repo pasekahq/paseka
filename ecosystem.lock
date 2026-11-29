@@ -1,5 +1,5 @@
 # Pins of class-1 products (ADR-0002, ADR-0003). A class-1 product lives in its own
-# repository with its own release, license and CI; it never imports ulei code. This repository
+# repository with its own release, license and CI; it never imports paseka code. This repository
 # talks to it only over its wire contract, vendored into contracts/ at the pinned version.
 #
 # Changing a pin = one PR that bumps the entry here and updates the vendored contract.

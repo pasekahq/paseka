@@ -1,4 +1,4 @@
-# The keys `ulei-hive-mcp serve` requires.
+# The keys `paseka-hive-mcp serve` requires.
 [hive_mcp]
 listen = "127.0.0.1:8740"
 token_file = "/srv/example/secrets/hive-mcp.token"

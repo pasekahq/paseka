@@ -10,7 +10,7 @@ const UNIT_DIR: &str = "deploy/systemd";
 
 /// The class slices: interactive, Hive heads, urgent owner heads, background.
 pub const CLASSES: &[&str] = &[
-    "ulei.slice",
+    "paseka.slice",
     "hive-heads.slice",
     "hive-urgent.slice",
     "background.slice",
@@ -82,7 +82,8 @@ mod tests {
 
     #[test]
     fn a_service_without_slice_is_refused() {
-        let text = "[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n# Slice=ulei.slice\n";
+        let text =
+            "[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n# Slice=paseka.slice\n";
         assert!(
             class_of(text)
                 .unwrap_err()
@@ -98,9 +99,9 @@ mod tests {
                 .unwrap_err()
                 .contains("app.slice is no class slice")
         );
-        let misplaced = "[Unit]\nSlice=ulei.slice\n[Service]\nExecStart=/bin/true\n";
+        let misplaced = "[Unit]\nSlice=paseka.slice\n[Service]\nExecStart=/bin/true\n";
         assert!(class_of(misplaced).is_err());
-        let twice = "[Service]\nSlice=ulei.slice\nSlice=background.slice\n";
+        let twice = "[Service]\nSlice=paseka.slice\nSlice=background.slice\n";
         assert_eq!(class_of(twice).unwrap_err(), "2 Slice= lines in [Service]");
     }
 

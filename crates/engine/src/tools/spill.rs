@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use paseka_contracts::generated::c4g::ToolCall;
 use sha2::{Digest as _, Sha256};
-use ulei_contracts::generated::c4g::ToolCall;
 
 use super::{
     Output, READ_FILE, char_byte, hex, remove_stale, thousands, untrusted, untrusted_parts,
@@ -276,7 +276,7 @@ fn maybe_persist(
         Ok(()) => Some(persisted_message(preview, has_more, size, &path)),
         Err(e) => {
             eprintln!(
-                "ulei-engine: could not save a large tool result to {}: {e}",
+                "paseka-engine: could not save a large tool result to {}: {e}",
                 path.display()
             );
             Some(format!(
@@ -404,7 +404,7 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "ulei-spill-{name}-{}-{}",
+            "paseka-spill-{name}-{}-{}",
             std::process::id(),
             super::super::random_hex(4).unwrap()
         ));

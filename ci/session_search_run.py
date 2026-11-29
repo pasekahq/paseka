@@ -1,7 +1,7 @@
-"""Driver of the `session_search` line of the `ulei-engine` budgets in ``ci/budgets.sh``
+"""Driver of the `session_search` line of the `paseka-engine` budgets in ``ci/budgets.sh``
 (ADR-0051 section 7).
 
-``python3 ci/session_search_run.py ULEI_ENGINE WORKDIR`` runs ``ULEI_ENGINE serve`` against a
+``python3 ci/session_search_run.py PASEKA_ENGINE WORKDIR`` runs ``PASEKA_ENGINE serve`` against a
 fake gateway, fills a fresh journal with ``FILL_SESSIONS`` sessions of ``FILL_MESSAGES``
 messages through C6 `submit_turn`, then runs search turns in which the gateway asks for
 ``CALLS`` `session_search` calls in turn discovery, scroll and read. A call's latency is the
@@ -282,7 +282,7 @@ def measure(engine_bin: str, work: Path) -> dict[str, int | str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: session_search_run.py ULEI_ENGINE WORKDIR", file=sys.stderr)
+        print("usage: session_search_run.py PASEKA_ENGINE WORKDIR", file=sys.stderr)
         return 2
     try:
         with tempfile.TemporaryDirectory(prefix="session-search-", dir=argv[1]) as work:

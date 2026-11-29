@@ -18,12 +18,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use paseka_channels::bot_api::{Client, Config, Sender};
+use paseka_channels::render::{SendOptions, plan_reply};
+use paseka_channels::tg::{Outbound, SentTexts};
 use serde_json::{Value, json};
 use support::fake_bot_api::{FakeBotApi, Recorded, Reply, fail, ok};
 use support::fake_clock::FakeClock;
-use ulei_channels::bot_api::{Client, Config, Sender};
-use ulei_channels::render::{SendOptions, plan_reply};
-use ulei_channels::tg::{Outbound, SentTexts};
 
 const CHAT: i64 = 1001;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic-png";
@@ -37,7 +37,8 @@ impl Files {
     fn new(tag: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("ulei-media-{}-{n}-{tag}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("paseka-media-{}-{n}-{tag}", std::process::id()));
         fs::create_dir_all(&dir).expect("scratch dir");
         Self(dir)
     }

@@ -11,8 +11,8 @@ use std::os::unix::fs::FileTypeExt as _;
 use std::path::Path;
 use std::time::SystemTime;
 
+use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::difflib;
 use super::redact::{Flags, Redactor};

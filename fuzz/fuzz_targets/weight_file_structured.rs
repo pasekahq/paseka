@@ -11,13 +11,13 @@ fuzz_target!(|data: &[u8]| {
     let n = usize::from(u16::from_be_bytes([*hi, *lo])).min(rest.len());
     let (header, blobs) = rest.split_at(n);
     let version = match flags & 3 { 0 => 1, 1 => 2, _ => 3 };
-    let file = ulei_fuzz::assemble(header, blobs, version, flags & 4 != 0);
+    let file = paseka_fuzz::assemble(header, blobs, version, flags & 4 != 0);
     if version < 3 {
         assert!(
-            !matches!(ulei_infer::weights::file::WeightFile::read(&file[..]), Ok(_)),
+            !matches!(paseka_infer::weights::file::WeightFile::read(&file[..]), Ok(_)),
             "an old format version opened"
         );
         return;
     }
-    ulei_fuzz::exercise_weight_file(&file);
+    paseka_fuzz::exercise_weight_file(&file);
 });

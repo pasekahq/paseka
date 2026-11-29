@@ -1,4 +1,4 @@
-//! The pipe between `ulei-garden serve` and its embedder helper `ulei-garden-embed` (ADR-0047
+//! The pipe between `paseka-garden serve` and its embedder helper `paseka-garden-embed` (ADR-0047
 //! sections 1 and 2). The helper's first stdout line is its [`Identity`] as one JSON object, or
 //! `{"error": <reason>}` before it exits, with `"class": "corrupted"` when the reason is a
 //! corrupted model file ([`CORRUPTED`], ADR-0087 open question 15). A request is one JSON line

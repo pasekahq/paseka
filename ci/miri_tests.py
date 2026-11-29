@@ -1,4 +1,4 @@
-"""Miri over ``ulei-infer``'s unit tests, one test per process (ADR-0087 E12a).
+"""Miri over ``paseka-infer``'s unit tests, one test per process (ADR-0087 E12a).
 
 ``python3 ci/miri_tests.py OUT [--filter PREFIX] [--per-test SECONDS] [--jobs N] [-- CARGO_ARGS...]``
 lists the lib tests (``cargo miri test ... -- --list``), runs each alone with a time limit and
@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-CARGO = ["cargo", "miri", "test", "--locked", "-p", "ulei-infer", "--all-features", "--lib"]
+CARGO = ["cargo", "miri", "test", "--locked", "-p", "paseka-infer", "--all-features", "--lib"]
 
 
 def classify(rc: int | None, out: str) -> str:

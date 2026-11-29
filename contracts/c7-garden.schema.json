@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c7-garden.schema.json",
+  "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts of its entity nearest to it by the stored vectors (lexical without them); the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `ulei-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055).",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts of its entity nearest to it by the stored vectors (lexical without them); the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055).",
   "x-methods": [
     {
       "name": "search",
@@ -694,11 +694,11 @@
     },
     "Health": {
       "type": "object",
-      "description": "The daemon's state for the operator and `ulei status`.",
+      "description": "The daemon's state for the operator and `paseka status`.",
       "properties": {
         "version": {
           "type": "string",
-          "description": "Server name and version, e.g. `ulei-garden 0.0.1`.",
+          "description": "Server name and version, e.g. `paseka-garden 0.0.1`.",
           "minLength": 1
         },
         "dense": {
@@ -751,7 +751,7 @@
     },
     "ModelCheck": {
       "type": "object",
-      "description": "The last content check of the encoder engine's weight file since the daemon started (`ulei-garden-embed verify`, ADR-0087 section 8); absent before the first one and while the model directory needs none (the ONNX backend).",
+      "description": "The last content check of the encoder engine's weight file since the daemon started (`paseka-garden-embed verify`, ADR-0087 section 8); absent before the first one and while the model directory needs none (the ONNX backend).",
       "properties": {
         "at": {
           "type": "integer",

@@ -1,4 +1,4 @@
-//! The `ulei-tg` daemon: settings from `ulei.toml`, the channel's lifecycle, the delivery to
+//! The `paseka-tg` daemon: settings from `paseka.toml`, the channel's lifecycle, the delivery to
 //! the owner (ADR-0032) with the files of final replies (ADR-0052) and the owner's inbox turns
 //! (ADR-0036).
 

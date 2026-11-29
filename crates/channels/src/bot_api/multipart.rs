@@ -28,7 +28,7 @@ impl Form {
         let state = RandomState::new();
         let mut seed = Instant::now();
         let boundary = loop {
-            let candidate = format!("ulei-{:016x}", state.hash_one(seed));
+            let candidate = format!("paseka-{:016x}", state.hash_one(seed));
             let clash = fields.iter().any(|(_, value)| value.contains(&candidate))
                 || files.iter().any(|part| part.name.contains(&candidate));
             if !clash {

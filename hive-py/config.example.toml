@@ -4,11 +4,11 @@
 
 db = "/srv/hive/data/hive.db"
 workspaces = "/srv/hive/data/cards"
-delivery = "drop"                        # adapter that hands events to the secretary: "drop" or "ulei"; only its keys below are read
+delivery = "drop"                        # adapter that hands events to the secretary: "drop" or "paseka"; only its keys below are read
 inbox = "/srv/hive/data/owner-inbox"     # drop: directory the owner-inbox library opens
 inbox_library = "/srv/hive/inbox-library" # drop: directory holding the owner-inbox library module `inbox`
-inbox_socket = "/srv/hive/run/ulei-inbox.sock"             # ulei: the owner inbox's C1 socket (`inbox.socket` of ulei.toml)
-inbox_producer_key_file = "/srv/hive/keys/hive-producer.key" # ulei: the 32-byte C1 producer key, open to no group or other user
+inbox_socket = "/srv/hive/run/paseka-inbox.sock"             # paseka: the owner inbox's C1 socket (`inbox.socket` of paseka.toml)
+inbox_producer_key_file = "/srv/hive/keys/hive-producer.key" # paseka: the 32-byte C1 producer key, open to no group or other user
 results_dir = "/srv/hive/data/out"        # result files; the placeholder gate reads their first lines
 owner_actor = "owner"                     # created_by / --by of the owner
 owner_tz = "UTC"                          # IANA zone of local days, cron defaults and steward hours
@@ -79,8 +79,8 @@ timeout_s = 900
 # for claim_silence_s, is sent by the hive itself: `tg_binary notify --config tg_config` with the text on stdin. A failed
 # send is tried again retry_s later, at most max_attempts sends in all; notify_timeout_s bounds one send.
 [reminders]
-tg_binary = "/srv/hive/bin/ulei-tg"
-tg_config = "/srv/hive/ulei.toml"
+tg_binary = "/srv/hive/bin/paseka-tg"
+tg_config = "/srv/hive/paseka.toml"
 unclaimed_s = 180
 claim_silence_s = 300
 retry_s = 60

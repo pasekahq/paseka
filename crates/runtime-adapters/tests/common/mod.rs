@@ -1,4 +1,4 @@
-//! Helpers shared by the `ulei-runtime-adapters` integration tests: an owner-only scratch
+//! Helpers shared by the `paseka-runtime-adapters` integration tests: an owner-only scratch
 //! directory for sockets and the framing of a JSON answer.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -23,7 +23,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-c6-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-c6-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new()
             .mode(0o700)

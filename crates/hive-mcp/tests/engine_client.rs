@@ -1,4 +1,4 @@
-//! The engine's own MCP client against `ulei-hive-mcp`: `ulei-engine run` of this build, with
+//! The engine's own MCP client against `paseka-hive-mcp`: `paseka-engine run` of this build, with
 //! `engine.mcp_servers = "hive"` and the bearer header from an env-file, on a fake C4G gateway
 //! that calls the five tools in one step. The engine must connect (preflight, handshake,
 //! listing), register `mcp__hive__<tool>`, and hand each tool's answer back to the model.
@@ -19,15 +19,15 @@ use std::time::Duration;
 use common::{FAKE_HIVE, Running, Scratch, TOKEN, write_config};
 use serde_json::{Value, json};
 
-/// The `ulei-engine` binary of this build: in the target directory that holds this test.
+/// The `paseka-engine` binary of this build: in the target directory that holds this test.
 fn engine_binary() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
-        .map(|dir| dir.join("ulei-engine"))
+        .map(|dir| dir.join("paseka-engine"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-engine above {}; build the workspace (cargo test --workspace)",
+                "no paseka-engine above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
@@ -287,6 +287,6 @@ fn the_engine_registers_and_calls_the_five_hive_tools() {
         "hive_steer",
         "hive_cancel",
     ] {
-        assert!(log.contains(&format!("ulei-hive-mcp: {tool} ")), "{log}");
+        assert!(log.contains(&format!("paseka-hive-mcp: {tool} ")), "{log}");
     }
 }

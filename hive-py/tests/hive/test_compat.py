@@ -116,7 +116,7 @@ def test_config_without_a_deployment_key_is_refused_naming_it(tmp_path, key):
 
 
 @pytest.mark.parametrize('value,error', [
-    ('"inbox"', "config: delivery must be one of drop, ulei, got 'inbox'$"),
+    ('"inbox"', "config: delivery must be one of drop, paseka, got 'inbox'$"),
 ])
 def test_delivery_without_an_adapter_is_refused_at_load(tmp_path, value, error):
     config = tmp_path / 'config.toml'
@@ -144,14 +144,14 @@ def example_with(tmp_path, adapter, without_keys=(), key=bytes(32), mode=0o600):
 
 
 @pytest.mark.parametrize('adapter,unused', [('drop', ('inbox_socket', 'inbox_producer_key_file')),
-                                            ('ulei', ('inbox', 'inbox_library'))])
+                                            ('paseka', ('inbox', 'inbox_library'))])
 def test_config_needs_only_the_keys_of_the_selected_adapter(tmp_path, adapter, unused):
     cfg = store.load_config(example_with(tmp_path, adapter, unused))
     assert type(delivery.open_adapter(cfg)) is delivery.ADAPTERS[adapter]
 
 
 @pytest.mark.parametrize('adapter,key', [('drop', 'inbox'), ('drop', 'inbox_library'),
-                                         ('ulei', 'inbox_socket'), ('ulei', 'inbox_producer_key_file')])
+                                         ('paseka', 'inbox_socket'), ('paseka', 'inbox_producer_key_file')])
 def test_config_without_a_key_of_the_selected_adapter_is_refused_naming_it(tmp_path, adapter, key):
     with pytest.raises(ValueError, match=f'config: missing key {key}$'):
         store.load_config(example_with(tmp_path, adapter, [key]))
@@ -166,7 +166,7 @@ def test_config_without_a_key_of_the_selected_adapter_is_refused_naming_it(tmp_p
 ])
 def test_bad_producer_key_file_is_refused_at_load_naming_the_key(tmp_path, key, mode, error):
     with pytest.raises(ValueError, match=f'^config: inbox_producer_key_file {re.escape(str(tmp_path))}/producer.key: {error}$'):
-        store.load_config(example_with(tmp_path, 'ulei', key=key, mode=mode))
+        store.load_config(example_with(tmp_path, 'paseka', key=key, mode=mode))
 
 
 @pytest.mark.parametrize('table,error', [

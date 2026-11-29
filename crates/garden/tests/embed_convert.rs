@@ -1,4 +1,4 @@
-//! `ulei-garden-embed convert` (ADR-0087 section 2) on a tiny synthetic checkpoint written at
+//! `paseka-garden-embed convert` (ADR-0087 section 2) on a tiny synthetic checkpoint written at
 //! run time: the weight file opens in the encoder engine with its tokenizer, carries the
 //! digests of its inputs, is the same on a second run, and bad input is refused; no model, no
 //! network.
@@ -10,11 +10,11 @@ mod tiny_bert;
 
 use std::fs;
 
+use paseka_infer::bert::Encoder;
+use paseka_infer::weights::file::WeightFile;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tiny_bert::{H, VOCAB, VOCAB_U32, convert, convert_raw, fixture, hex};
-use ulei_infer::bert::Encoder;
-use ulei_infer::weights::file::WeightFile;
 #[test]
 fn convert_writes_a_deterministic_weight_file_the_engine_opens() {
     let dir = fixture("ok");
@@ -99,7 +99,7 @@ fn convert_refuses_bad_input_without_leaving_a_file() {
     fs::write(dir.0.join("order.u32"), [0u8; 4 * VOCAB]).unwrap();
     let out = convert(&dir.0, "x.uiw", &[]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("ulei-garden-embed convert: "));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("paseka-garden-embed convert: "));
     assert!(!dir.0.join("x.uiw").exists());
     assert!(!dir.0.join("x.uiw.part").exists());
     // With a good row order again, each bad flag alone is refused.

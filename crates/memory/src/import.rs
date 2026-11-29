@@ -1,4 +1,4 @@
-//! `ulei-memory import`: puts a stream of C10 `PutRequest` JSON lines into the archive through
+//! `paseka-memory import`: puts a stream of C10 `PutRequest` JSON lines into the archive through
 //! the daemon's socket, the C10 transport the connectors use; the archive file is opened only by
 //! the daemon and `delete`. A line may name its original by `bytes_path`, a local file this client
 //! reads, instead of `bytes_b64`. An item whose `put` body would pass the 1 MiB cap goes in parts
@@ -607,7 +607,7 @@ fn spool() -> io::Result<File> {
     let dir = std::env::temp_dir();
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!("ulei-memory-import.{}.{n}", std::process::id()));
+        let path = dir.join(format!("paseka-memory-import.{}.{n}", std::process::id()));
         match OpenOptions::new()
             .read(true)
             .write(true)
@@ -1097,7 +1097,7 @@ mod tests {
     #[test]
     fn a_line_gives_one_original_whose_sha256_matches_its_id() {
         let fields = r#""source":"notes","external_id":"n","kind":"k","text":"t""#;
-        let dir = std::env::temp_dir().join(format!("ulei-memory-prep-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("paseka-memory-prep-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("original.bin");
         fs::write(&path, b"file bytes").unwrap();
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn lines_that_are_not_put_requests_are_refused_without_a_connection() {
-        let client = Client::new(PathBuf::from("/nonexistent/ulei-memory-import.sock"));
+        let client = Client::new(PathBuf::from("/nonexistent/paseka-memory-import.sock"));
         let mut input: &[u8] = b"not json\n{\"source\":\"notes\"}\n\n[]\n";
         let mut log = Vec::new();
         let counts = import(&mut input, 0, &client, &mut log).unwrap();
@@ -1215,7 +1215,7 @@ mod tests {
 
     #[test]
     fn skipped_lines_are_neither_read_as_requests_nor_counted() {
-        let client = Client::new(PathBuf::from("/nonexistent/ulei-memory-import.sock"));
+        let client = Client::new(PathBuf::from("/nonexistent/paseka-memory-import.sock"));
         let mut input: &[u8] = b"bad\nbad\nbad\n";
         let mut log = Vec::new();
         let counts = import(&mut input, 2, &client, &mut log).unwrap();
@@ -1229,7 +1229,7 @@ mod tests {
     #[test]
     fn a_daemon_that_is_not_there_stops_the_import_after_its_tries_naming_the_line() {
         let client = Client {
-            socket: PathBuf::from("/nonexistent/ulei-memory-import.sock"),
+            socket: PathBuf::from("/nonexistent/paseka-memory-import.sock"),
             timeout: Duration::from_secs(1),
             attempts: 3,
             pause: Duration::from_millis(1),

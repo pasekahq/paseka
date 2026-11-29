@@ -1,4 +1,4 @@
-//! A running `ulei-hive-mcp serve` on a synthetic config in a scratch directory, and a raw
+//! A running `paseka-hive-mcp serve` on a synthetic config in a scratch directory, and a raw
 //! HTTP/1.1 client of its endpoint.
 
 #![allow(dead_code, clippy::unwrap_used)]
@@ -16,8 +16,8 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-pub(crate) const SERVER: &str = env!("CARGO_BIN_EXE_ulei-hive-mcp");
-pub(crate) const FAKE_HIVE: &str = env!("CARGO_BIN_EXE_ulei-hive-mcp-fake-hive");
+pub(crate) const SERVER: &str = env!("CARGO_BIN_EXE_paseka-hive-mcp");
+pub(crate) const FAKE_HIVE: &str = env!("CARGO_BIN_EXE_paseka-hive-mcp-fake-hive");
 pub(crate) const TOKEN: &str = "synthetic-test-token-0123456789abcdef";
 
 /// A directory removed on drop.
@@ -27,7 +27,7 @@ impl Scratch {
     pub(crate) fn new() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "ulei-hive-mcp-{}-{}",
+            "paseka-hive-mcp-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -55,7 +55,7 @@ pub(crate) fn write_config(
     let token = dir.join("hive-mcp.token");
     fs::write(&token, format!("{TOKEN}\n")).unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(mode)).unwrap();
-    let config = dir.join("ulei.toml");
+    let config = dir.join("paseka.toml");
     fs::write(
         &config,
         format!(
@@ -95,7 +95,7 @@ impl Running {
         reader.read_line(&mut line).unwrap();
         let address = line
             .trim()
-            .strip_prefix("ulei-hive-mcp: ready: ")
+            .strip_prefix("paseka-hive-mcp: ready: ")
             .unwrap_or_else(|| panic!("no ready line: {line:?}"));
         let port = address.rsplit(':').next().unwrap().parse().unwrap();
         let stderr = Arc::new(Mutex::new(vec![line.trim().to_owned()]));

@@ -1,4 +1,4 @@
-# Runbook: `ulei-inbox shadow` beside the live Python inbox
+# Runbook: `paseka-inbox shadow` beside the live Python inbox
 
 The shadow replays the live Python inbox through the Rust packet checks and store and writes
 every difference to a JSONL file. It runs as one pass per timer tick for at least 14 days
@@ -10,7 +10,7 @@ Placeholders used below:
 | Placeholder | Meaning |
 |---|---|
 | `<live-root>` | Directory of the live Python inbox: `events.sqlite3` and `producer.key`. |
-| `<bin-dir>` | Directory holding the `ulei` and `ulei-inbox` binaries. |
+| `<bin-dir>` | Directory holding the `paseka` and `paseka-inbox` binaries. |
 | `<state-dir>` | Private state of the shadow: its Rust store and snapshot. |
 | `<out-dir>` | Directory of the divergence file `<out-dir>/divergences.jsonl`. |
 | `<user>` | The account that owns `<live-root>` and runs the Python inbox. |
@@ -24,14 +24,14 @@ Placeholders used below:
 - Binaries from main. Build both binaries from one main commit and place them side by side:
 
   ```sh
-  cargo build --release --locked -p ulei-core --target x86_64-unknown-linux-musl
-  install -m 0755 target/x86_64-unknown-linux-musl/release/ulei \
-      target/x86_64-unknown-linux-musl/release/ulei-inbox <bin-dir>/
-  <bin-dir>/ulei --version
+  cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
+  install -m 0755 target/x86_64-unknown-linux-musl/release/paseka \
+      target/x86_64-unknown-linux-musl/release/paseka-inbox <bin-dir>/
+  <bin-dir>/paseka --version
   ```
 
-  `ulei inbox shadow ...` executes `<bin-dir>/ulei-inbox shadow ...`; it takes the sibling
-  from the directory of the running `ulei`, never from `PATH`. Either spelling may be used.
+  `paseka inbox shadow ...` executes `<bin-dir>/paseka-inbox shadow ...`; it takes the sibling
+  from the directory of the running `paseka`, never from `PATH`. Either spelling may be used.
   Record the commit the binaries were built from next to them; a rebuild during the 14 days
   is a new binary under test.
 - State and output outside the live root. `<state-dir>` and `<out-dir>` must not lie inside
@@ -79,24 +79,24 @@ oneshot process exits after its pass, so between ticks nothing of the shadow is 
 it causes no idle wake-ups; a resident loop would wake to poll. systemd does not start the
 service again while a pass is still running, so passes never overlap.
 
-`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-inbox-shadow.service`:
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-inbox-shadow.service`:
 
 ```ini
 [Unit]
-Description=ulei-inbox shadow pass over the live Python inbox
+Description=paseka-inbox shadow pass over the live Python inbox
 
 [Service]
 Type=oneshot
-ExecStart=<bin-dir>/ulei-inbox shadow --live-root <live-root> --state <state-dir> --out <out-dir>/divergences.jsonl
+ExecStart=<bin-dir>/paseka-inbox shadow --live-root <live-root> --state <state-dir> --out <out-dir>/divergences.jsonl
 SuccessExitStatus=75
 UMask=0077
 ```
 
-`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-inbox-shadow.timer`:
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-inbox-shadow.timer`:
 
 ```ini
 [Unit]
-Description=ulei-inbox shadow pass every 5 minutes
+Description=paseka-inbox shadow pass every 5 minutes
 
 [Timer]
 OnCalendar=*:0/5
@@ -112,12 +112,12 @@ still do. Enable it as `<user>`:
 ```sh
 loginctl enable-linger <user>     # once, so user timers run without a login session
 systemctl --user daemon-reload
-systemctl --user enable --now ulei-inbox-shadow.timer
-systemctl --user start ulei-inbox-shadow.service   # first pass now
-systemctl --user list-timers ulei-inbox-shadow.timer
+systemctl --user enable --now paseka-inbox-shadow.timer
+systemctl --user start paseka-inbox-shadow.service   # first pass now
+systemctl --user list-timers paseka-inbox-shadow.timer
 ```
 
-Start a manual pass only with `systemctl --user start ulei-inbox-shadow.service`, so it
+Start a manual pass only with `systemctl --user start paseka-inbox-shadow.service`, so it
 cannot overlap a timer pass. The first pass on an empty `<state-dir>` replays every row and
 has no snapshot to compare with; transitions are checked from the second pass on.
 
@@ -129,20 +129,20 @@ The 14-day count below reads the user journal. Check that it keeps at least 14 d
 
 | Exit | Output | Meaning | Operator action |
 |---|---|---|---|
-| 0 | stdout `ulei-inbox shadow: N rows, M divergences` | The pass completed; `N` live rows read, `M` lines appended. | None when `M` is 0. When `M` is above 0, read the new lines (next section). |
-| 75 | stderr `ulei-inbox shadow: live database cannot be read consistently now, retry later: ...` | The live database was locked by a writer, or holds a hot journal a read-only reader may not roll back. State and output are untouched. | None; the next tick retries. If every pass for an hour exits 75, check that the Python inbox is running: its next access rolls a hot journal back. Never delete or edit the journal by hand. |
-| 1 | stderr `ulei-inbox: shadow: ...` | The shadow itself failed: a path inside the live root, a key, state or output path refused (symlink, foreign owner, group or other mode bits, key length), an I/O or SQLite error. | Read the message, fix the cause, start a manual pass and confirm exit 0. An exit 1 restarts the 14-day count. |
-| 2 | stderr starting `usage: ulei-inbox serve ...` | The command line is wrong. | Fix `ExecStart` against the usage line below, `daemon-reload`, start a manual pass. |
+| 0 | stdout `paseka-inbox shadow: N rows, M divergences` | The pass completed; `N` live rows read, `M` lines appended. | None when `M` is 0. When `M` is above 0, read the new lines (next section). |
+| 75 | stderr `paseka-inbox shadow: live database cannot be read consistently now, retry later: ...` | The live database was locked by a writer, or holds a hot journal a read-only reader may not roll back. State and output are untouched. | None; the next tick retries. If every pass for an hour exits 75, check that the Python inbox is running: its next access rolls a hot journal back. Never delete or edit the journal by hand. |
+| 1 | stderr `paseka-inbox: shadow: ...` | The shadow itself failed: a path inside the live root, a key, state or output path refused (symlink, foreign owner, group or other mode bits, key length), an I/O or SQLite error. | Read the message, fix the cause, start a manual pass and confirm exit 0. An exit 1 restarts the 14-day count. |
+| 2 | stderr starting `usage: paseka-inbox serve ...` | The command line is wrong. | Fix `ExecStart` against the usage line below, `daemon-reload`, start a manual pass. |
 
-The usage line, also printed by `ulei-inbox --help`:
+The usage line, also printed by `paseka-inbox --help`:
 
 ```text
-usage: ulei-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N]
-       ulei-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
+usage: paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N]
+       paseka-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
 ```
 
 Each flag is given once, in any order. Every `shadow` flag is required. `serve` reads its root,
-socket and delivery switch from `ulei.toml` (`--config PATH`, else the ADR-0040 section 2
+socket and delivery switch from `paseka.toml` (`--config PATH`, else the ADR-0040 section 2
 order); its three test-only flags come only with `inbox.deliver = true` there:
 `--deliver-tick-ms` takes 10 to 2000, `--lease-ttl-ms` 4000 to 120000 and `--retry-delay-ms`
 100 to 15000.
@@ -194,8 +194,8 @@ Operator outcomes. An operator tool of the reference settles rows by hand, outsi
 and writes their `outcome` as free text (`reconciled-dismissed`, `delivered`, `reconciled
 manually <time>: <text>`, a receipt id). C1 `RowOutcome` does not list them and cannot, so each
 such row gives a `row` line `column outcome is not valid for C1 Row`. Its `reconciled-delivered`
-is the C1 outcome of `ulei inbox reconcile` (ADR-0099) and gives no line.
-The ulei store never reads an outcome back and leaves `done` rows alone, so such rows need no
+is the C1 outcome of `paseka inbox reconcile` (ADR-0099) and gives no line.
+The paseka store never reads an outcome back and leaves `done` rows alone, so such rows need no
 change in `<live-root>`. When every line is of this kind on a `done` row, normalize the outcomes
 on a fresh copy only, never on `<live-root>`, and run a pass on it with a fresh state directory:
 
@@ -207,7 +207,7 @@ install -m 0600 <live-root>/producer.key <copy>/live/producer.key
 sqlite3 <copy>/live/events.sqlite3 "UPDATE events SET outcome = 'success'
   WHERE status = 'done' AND outcome NOT IN ('success', 'silent', 'uncertain', 'deferred',
     'expired-processing', 'deferred-exhausted', 'reconciled-delivered'); SELECT changes()"
-<bin-dir>/ulei-inbox shadow --live-root <copy>/live --state <copy>/state \
+<bin-dir>/paseka-inbox shadow --live-root <copy>/live --state <copy>/state \
   --out <copy>/out/divergences.jsonl
 ```
 
@@ -242,13 +242,13 @@ ever appended.
 Exits 1, retries and completed passes from the journal:
 
 ```sh
-journalctl --user -u ulei-inbox-shadow.service --since "14 days ago" -o cat > shadow.log
-grep -c '^ulei-inbox: ' shadow.log                            # exit 1
+journalctl --user -u paseka-inbox-shadow.service --since "14 days ago" -o cat > shadow.log
+grep -c '^paseka-inbox: ' shadow.log                            # exit 1
 grep -c '^usage: ' shadow.log                                 # exit 2
 grep -c 'retry later' shadow.log                              # exit 75
-grep -c '^ulei-inbox shadow: [0-9]* rows' shadow.log          # exit 0
-journalctl --user -u ulei-inbox-shadow.service --since "14 days ago" -o short-iso --utc \
-  | grep 'ulei-inbox shadow: [0-9]* rows' | cut -c1-10 | sort | uniq -c   # passes per UTC day
+grep -c '^paseka-inbox shadow: [0-9]* rows' shadow.log          # exit 0
+journalctl --user -u paseka-inbox-shadow.service --since "14 days ago" -o short-iso --utc \
+  | grep 'paseka-inbox shadow: [0-9]* rows' | cut -c1-10 | sort | uniq -c   # passes per UTC day
 ```
 
 The window holds when the first two counts are 0, the per-day list has 14 days, and the
@@ -275,16 +275,16 @@ revisiting.
 Nothing below touches `<live-root>`; the Python inbox keeps running throughout.
 
 ```sh
-systemctl --user disable --now ulei-inbox-shadow.timer
-systemctl --user stop ulei-inbox-shadow.service      # SIGTERMs a running pass
-rm ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-inbox-shadow.service \
-   ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-inbox-shadow.timer
+systemctl --user disable --now paseka-inbox-shadow.timer
+systemctl --user stop paseka-inbox-shadow.service      # SIGTERMs a running pass
+rm ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-inbox-shadow.service \
+   ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-inbox-shadow.timer
 systemctl --user daemon-reload
 ```
 
 Stopping a running pass terminates it like a crash: lines it already appended repeat on the
 next pass (see Reading the JSONL), and nothing under `<live-root>` is affected. To let a pass
-finish instead, wait until `systemctl --user is-active ulei-inbox-shadow.service` no longer
+finish instead, wait until `systemctl --user is-active paseka-inbox-shadow.service` no longer
 prints `activating` before the `stop` line.
 
 Keep `divergences.jsonl` and the journal counts as the evidence of the window. Then remove

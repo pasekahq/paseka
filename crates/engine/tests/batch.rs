@@ -7,9 +7,9 @@ mod fake_gateway;
 use std::fs;
 
 use fake_gateway::Scratch;
+use paseka_engine::tools::{Segment, plan};
+use paseka_engine::wire::c4g::ToolCall;
 use serde_json::{Value, json};
-use ulei_engine::tools::{Segment, plan};
-use ulei_engine::wire::c4g::ToolCall;
 
 fn call(name: &str, input: Value) -> ToolCall {
     let Value::Object(input) = input else {

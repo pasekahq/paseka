@@ -1,0 +1,308 @@
+# paseka.toml: the one config file of the daemons (ADR-0040). Every section and key is in
+# contracts/c9-paseka-toml.schema.json, which `cargo xtask contracts` checks this file against.
+# Paths, names and ids here are synthetic. Secrets are never written here: the `*_file` keys
+# name files that hold them.
+#
+# Found from `--config PATH`, else PASEKA_CONFIG, else $XDG_CONFIG_HOME/paseka/paseka.toml, else
+# $HOME/.config/paseka/paseka.toml. Syntax: section headers, `key = "string"` without escapes,
+# `key = integer`, `key = true` or `false`, comments and blank lines.
+
+# paseka-inbox serve; `socket` also paseka status and paseka-engine serve, which calls its `pull` when
+# a background job ended (ADR-0102).
+[inbox]
+root = "/srv/example/inbox"
+socket = "/run/example/inbox.sock"
+deliver = true
+
+# paseka-engine; `c6_socket` also paseka-tg, paseka-inbox serve and paseka status; `owner_session`
+# also paseka status; `timezone` also paseka-tg.
+[engine]
+journal = "/srv/example/engine/journal.sqlite3"
+c6_socket = "/run/example/c6.sock"
+owner_session = "owner:example"
+default_route = "main"
+timezone = "Etc/UTC"
+soul_file = "/srv/example/brain/SOUL.md"
+index_file = "/srv/example/brain/INDEX.md"
+memory_file = "/srv/example/brain/MEMORY.md"
+user_file = "/srv/example/brain/USER.md"
+memory_char_limit = 2200
+user_char_limit = 1375
+skills_dir = "/srv/example/skills"
+disabled_skills = "alpha, beta"
+# The skills index in the system prompt: off by default.
+skills_index = false
+# Named by the task-delegation meta-skill of the core; unset, it says no task board is configured.
+task_board_file = "/srv/example/brain/task-board.md"
+terminal_output = "/srv/example/engine/terminal"
+# A tool result over spill_result_chars characters (an MCP tool's over spill_mcp_result_chars),
+# then the largest results while one step's results pass spill_step_chars, are saved whole to
+# <terminal_output>/spillover/ and the model gets a preview of spill_preview_chars characters
+# with the file's path. A route's context_length may lower the first and the step budget, never
+# raise them. Defaults shown.
+spill_result_chars = 100000
+spill_mcp_result_chars = 50000
+spill_step_chars = 200000
+spill_preview_chars = 1500
+concurrent_tool_timeout = 60
+# Seconds one tool call of an owner turn on the main channel may keep the turn waiting
+# (ADR-0102): a terminal call still running then goes on as a background job whose result
+# reaches the owner as an inbox event; any other call is stopped. 0 turns the budget off.
+owner_call_budget = 45
+max_steps = 90
+# The qb prompt cache mode of every request: auto_1h (default), auto or off.
+prompt_cache = "auto_1h"
+# The hardline floor on a grep pattern that does not parse: warn (default) or block.
+hardline_malformed_mode = "warn"
+service_unit = "example-engine.service"
+main_channel = "example-channel"
+turn_reminder_file = "/srv/example/brain/reminder.md"
+# The debug trace of the turns (ADR-0092); unset, nothing is written.
+trace_file = "/srv/example/engine/trace.ndjson"
+stall_guards = true
+web_helper = "/opt/example/bin/paseka-web"
+web_base_url = "https://search.example.invalid"
+web_env_file = "/srv/example/secrets/web.env"
+web_store = "/srv/example/engine/web"
+web_extract_char_limit = 15000
+mcp_servers = "files"
+
+[engine.empty_response_guard]
+enabled = true
+
+# On when `route` is set.
+[engine.no_ask_guard]
+route = "small"
+note_file = "/srv/example/brain/no-ask-note.md"
+instructions_file = "/srv/example/brain/no-ask-instructions.md"
+log = "/srv/example/engine/no-ask.jsonl"
+timeout = 30
+
+# Seconds and shares the subset cannot write as integers are strings.
+[engine.compression]
+route = "small"
+timeout = 120
+protect_last_n = 4
+target_ratio = "0.2"
+threshold = "0.5"
+threshold_tokens = 0
+proactive_prune_tokens = 120000
+proactive_prune_min_result_chars = 8000
+proactive_prune_min_reclaim_tokens = 4096
+
+# One section per route alias.
+# context_length may be omitted when qb pins the alias to a model of the runbook's per-model table.
+[engine.routes.main]
+context_length = 200000
+max_tokens = 8192
+
+[engine.routes.small]
+context_length = 128000
+max_tokens = 4096
+
+[engine.tool_loop_guardrails]
+warnings_enabled = true
+hard_stop_enabled = false
+
+[engine.tool_loop_guardrails.warn_after]
+exact_failure = 2
+same_tool_failure = 3
+idempotent_no_progress = 2
+
+[engine.tool_loop_guardrails.hard_stop_after]
+exact_failure = 5
+same_tool_failure = 8
+idempotent_no_progress = 5
+
+[engine.tool_loop_guardrails.loop_caps]
+max_web_searches = 0
+
+# One section per safeguard or meta-skill of the core whose shipped text is replaced or which
+# is switched off, by its id.
+[engine.core.no_unfiled_promises]
+file = "/srv/example/brain/core/no-unfiled-promises.md"
+
+[engine.core.terminal_and_files]
+enabled = false
+
+# One section per name `mcp_servers` lists.
+[engine.mcp.files]
+url = "http://127.0.0.1:8931/mcp"
+env_file = "/srv/example/secrets/files.env"
+timeout = 60
+connect_timeout = 10
+
+[engine.mcp.files.tools]
+include = "read_*, list"
+resources = true
+prompts = false
+
+# paseka-engine and paseka status.
+[qb]
+socket = "/run/example/qb.sock"
+
+# paseka-tg; it also reads `engine.c6_socket` and `engine.timezone`.
+[telegram]
+token_file = "/srv/example/secrets/telegram.token"
+owner_ids = "1001"
+attachments_dir = "/srv/example/attachments"
+engine_connect_timeout = 2
+engine_call_timeout = 10
+base_url = "https://bot.example.invalid"
+file_base_url = "https://bot.example.invalid/file"
+connect_timeout = 10
+read_timeout = 20
+write_timeout = 20
+media_read_timeout = 60
+poll_timeout = 10
+coalesce_quiet = 2
+coalesce_max = 7
+stt_env_file = "/srv/example/secrets/stt.env"
+stt_base_url = "https://stt.example.invalid/v1"
+stt_model = "example-stt"
+stt_echo_transcripts = true
+reaction_wake_delay = 15
+reaction_wake_text = "The owner reacted to a message."
+reaction_context_header = "Reactions:"
+guest_gate_url = "http://127.0.0.1:8792/internal/telegram"
+guest_gate_token_file = "/srv/example/secrets/guest-gate.token"
+
+# paseka-engine.
+[security]
+redact_secrets = true
+
+# paseka-garden serve; it also reads `inbox.socket`. Decimals are strings. Under the user unit
+# (ADR-0075) `store` and `core_file` lie in $XDG_STATE_HOME/paseka/garden/, the unit's one writable
+# state directory, and `socket` in $XDG_RUNTIME_DIR/paseka/ beside `inbox.socket`: the one directory
+# of the runtime directory the engine's system unit shows (ADR-0069). Here /srv/example/state
+# stands for $XDG_STATE_HOME/paseka and /run/example for $XDG_RUNTIME_DIR/paseka. `producer_key_file`
+# is the `producer.key` the inbox creates in `inbox.root`. Setup: docs/runbooks/garden-service.md.
+# paseka-engine reads `socket` for its tools `forget`, `archive_search`, `garden_search` and
+# `garden_propose` and the pointers of an owner turn, `pointers_deadline_ms` for the deadline of
+# that `pointers` call (milliseconds above 0, at most 5000, default 400; a later answer starts the
+# turn without pointers, ADR-0107), and `core_file` and `core_char_limit` for the core profile
+# block that ends the system prompt (ADR-0077).
+[garden]
+store = "/srv/example/state/garden/garden.sqlite3"
+socket = "/run/example/garden.sock"
+producer_key_file = "/srv/example/inbox/producer.key"
+core_file = "/srv/example/state/garden/core.md"
+core_char_limit = 1375
+pointers_deadline_ms = 400
+domains_file = "/srv/example/garden/domains.json"
+reranker = "none"
+second_level = "none"
+
+[garden.edge]
+min_confidence = "0.6"
+
+[garden.api]
+search_k = 5
+pointer_min_cosine = "0.3"
+pointer_min_lexical = "8.0"
+
+# The embedder, off by default: the daemon then answers lexical only, `health` `dense: off`.
+# `enabled = true` needs the helper and the model directory with the encoder engine's weight file
+# `model.paseka-infer` in place (docs/runbooks/garden-service.md step 5); a helper that does not get
+# ready stops the start (ADR-0047 section 2). The released helper ignores `ort_library` and
+# `threads`, which only a helper built with `onnx` reads. /srv/example/bin stands for
+# $HOME/.local/bin, where deploy/install.sh puts the helper, and /srv/example/data for
+# $XDG_DATA_HOME/paseka.
+# [garden.embedder]
+# enabled = true
+# helper = "/srv/example/bin/paseka-garden-embed"
+# model_dir = "/srv/example/data/garden/e5-small"
+# ort_library = "/srv/example/data/garden/onnxruntime/lib/libonnxruntime.so"
+# threads = 2
+# load_timeout = 120
+
+# Seconds above 0, or "never".
+[garden.ttl]
+weather = 10800
+price = 604800
+law = 7776000
+personal = "never"
+
+[garden.schedule]
+expire_interval = 60
+recheck_interval = 3600
+recheck_batch = 8
+maintain_interval = 604800
+verify_interval = 86400
+
+# paseka-engine night, the night gardener (ADR-0078), run by paseka-night.timer; it also reads
+# `qb.socket`, `garden.socket` and `memory.socket`; stage c stores each session's summary in the
+# forest of `memory.socket` (ADR-0079). The unit sets PASEKA_NIGHT_STATE to its state
+# directory $XDG_STATE_HOME/paseka/night. Prices are USD per million tokens of `route`'s model.
+# Setup, the dry run and the first pass over an imported history: docs/runbooks/night-gardener.md.
+[night]
+route = "small"
+state = "/srv/example/state/night"
+max_usd = "1.0"
+price_input = "1.0"
+price_output = "5.0"
+price_cache_read = "0.1"
+price_cache_write = "1.25"
+max_prompt_tokens = 60000
+max_tokens = 8192
+timeout = 600
+seed_batch = 20
+# Stage d, the judge of new facts against their hints (ADR-0096): a budget of its own.
+judge_max_usd = "0.5"
+judge_batch = 25
+sources = "dialogue,old-runtime"
+separator = "/"
+roles = "user,assistant"
+message_chars = 3000
+
+# paseka-memory serve: the archive and, in the same file, the forest of session summaries the night
+# writes (ADR-0079); it also reads `engine.c6_socket` to pull the dialogue. paseka-engine reads
+# `socket` for its tools `archive_search`, `archive_read` and `forget` (forest records), and
+# paseka-engine night to walk the archive and write the forest, paseka-connectors to put items, and
+# paseka-memory import to put a stream of them. Under the user unit (ADR-0070) the archive lies in
+# $XDG_STATE_HOME/paseka/memory/ and the socket in $XDG_RUNTIME_DIR/paseka/, beside `inbox.socket`
+# and `engine.c6_socket`: the one directory of the runtime directory the engine's system unit
+# shows (ADR-0069). Setup and import: docs/runbooks/memory-archive.md.
+[memory]
+archive = "/srv/example/memory/memory.archive"
+socket = "/run/example/memory.sock"
+
+# paseka-connectors; it also reads `memory.socket` to put the connectors' items into the archive.
+[connectors]
+dir = "/srv/example/connectors"
+state = "/srv/example/connectors-state"
+log = "/srv/example/connectors-state/runs.jsonl"
+run_dir = "/run/example/connectors"
+enabled = "notes,tracker"
+sync_every = 900
+
+# The owner's records for one connector: its key and wider access than its manifest asks for.
+[connectors.notes]
+key_file = "/srv/example/secrets/notes.env"
+allow = "notes.example.test:8443"
+read = "/srv/example/shared/notes-export"
+write = "/srv/example/shared/notes-outbox"
+
+# A wrapped MCP server with its own network stack, on a host without Landlock.
+[connectors.tracker]
+key_file = "/srv/example/secrets/tracker.env"
+network = "direct"
+landlock = "off"
+
+# paseka-hive-mcp: the hive's five typed tools for the engine (ADR-0071). The engine reaches it as
+# one `[engine.mcp.<name>]` whose env-file holds `Authorization=Bearer <the token of token_file>`.
+[hive_mcp]
+listen = "127.0.0.1:8740"
+token_file = "/srv/example/secrets/hive-mcp.token"
+hive_command = "/usr/bin/python3 /srv/example/hive-py/scripts/hive.py"
+hive_config = "/srv/example/hive/config.toml"
+actor = "secretary"
+timeout = 120
+hold = false
+
+# The host's disk for the class slices deploy/install.sh writes (ADR-0103): no daemon reads it.
+# The slices' IOPS caps are shares of these capacities; without the table they get none.
+[host.io]
+device = "/dev/vdz"
+read_iops = 300
+write_iops = 300

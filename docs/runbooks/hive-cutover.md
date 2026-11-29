@@ -12,7 +12,7 @@ parts, in this order:
    checks.
 3. Rollback: the old tree again on the same store and config.
 4. Retiring the old tree.
-5. Later and optional: `delivery = "ulei"`.
+5. Later and optional: `delivery = "paseka"`.
 
 Every step names its command, what it must show, how to tell pass from fail, and how to roll it
 back. A step that fails stops the run: record the command, its output and exit code, and
@@ -22,7 +22,7 @@ the way back is part 3.
 ## Relation to `mvp-pilot-cutover.md`
 
 `docs/runbooks/mvp-pilot-cutover.md` moves the consumer of the live owner inbox and the owner bot
-to ulei; this runbook moves only the hive. Neither touches the other's units, and part 3 of
+to paseka; this runbook moves only the hive. Neither touches the other's units, and part 3 of
 either leaves the other's state as it is.
 
 - Order. Run this runbook before part 2 of `mvp-pilot-cutover.md` or after the 7 days of its 2.7,
@@ -31,11 +31,11 @@ either leaves the other's state as it is.
 - Inbox root. The hive delivers with `delivery = "drop"`: it publishes through the inbox library
   into the root its config key `inbox` names, which is `<LIVE_ROOT>` before, during and after the
   MVP cutover, never `<PILOT_ROOT>`. Whichever consumer holds `<LIVE_ROOT>/consumer.lock` delivers
-  the hive's `task_result`: the old runtime until step 2.3 of that runbook, `ulei-inbox` from its
+  the hive's `task_result`: the old runtime until step 2.3 of that runbook, `paseka-inbox` from its
   2.6 on (in between the events wait `pending`), the old runtime again after its part 3. Its
   rollback needs no change of the hive.
-- The `ulei` adapter. `delivery = "ulei"` sends C1 `publish` to ulei's `inbox.socket`, which
-  serves `[inbox] root` of `ulei.toml`. In the pilot that is `<PILOT_ROOT>`, so the adapter becomes
+- The `paseka` adapter. `delivery = "paseka"` sends C1 `publish` to paseka's `inbox.socket`, which
+  serves `[inbox] root` of `paseka.toml`. In the pilot that is `<PILOT_ROOT>`, so the adapter becomes
   an option only after step 2.6 of `mvp-pilot-cutover.md` and its 7 days; part 5 below.
 - Item 4.6 of `mvp-pilot-cutover.md`, run after this cutover, hands the task to the moved hive.
 
@@ -58,9 +58,9 @@ Fill them on the host only; never write a value into this repository.
 | `<HIVE_CONFIG>` | Absolute path of the live hive config: the one file both hives read. |
 | `<HIVE_DB>` | The value of `db` in `<HIVE_CONFIG>`: the live store. |
 | `<OWNER_ACTOR>`, `<OWNER_TZ>`, `<STEWARD_DIR>`, `<ROTATION_LOG>` | The values of `owner_actor`, `owner_tz`, `steward_dir` and `rotation_log` in `<NEXT_CONFIG>`. |
-| `<COMMIT>` | The ulei commit to deploy; it holds this runbook. |
-| `<ULEI_CHECKOUT>` | A checkout of `<COMMIT>` on the host that `<HIVE_USER>` reads and nobody edits. |
-| `<HIVE_PY>` | `<ULEI_CHECKOUT>/hive-py`. |
+| `<COMMIT>` | The paseka commit to deploy; it holds this runbook. |
+| `<PASEKA_CHECKOUT>` | A checkout of `<COMMIT>` on the host that `<HIVE_USER>` reads and nobody edits. |
+| `<HIVE_PY>` | `<PASEKA_CHECKOUT>/hive-py`. |
 | `<SOURCE>` | The commit id in `<HIVE_PY>/SOURCE`. |
 | `<HIVE_VENV>` | An empty directory of `<HIVE_USER>` for the moved hive's virtual environment. |
 | `<NEXT_CONFIG>` | `<HIVE_CONFIG>` with the additions of 1.4, a file of `<HIVE_USER>` outside both trees, mode 0600. |
@@ -74,7 +74,7 @@ Fill them on the host only; never write a value into this repository.
 | `<TAG_LAUNCHER>` | The private head launcher: the binary of the vendor whose `tag_launcher` is `true`. |
 | `<LAUNCHER_PROBE_ARGS>` | Arguments that make `<TAG_LAUNCHER>` run one short prompt and exit, as the launcher's own documentation gives them. |
 | `<TEST_CARD>`, `<RUN_UNIT>`, `<ROLLBACK_CARD>` | The id 2.7 prints, the `unit` of its worker run, and the id 3.5 prints. |
-| `<LIVE_ROOT>`, `<PILOT_ROOT>`, `<ULEI_USER>`, `<RUNTIME_DIR>` | As in `docs/runbooks/mvp-pilot-cutover.md`. |
+| `<LIVE_ROOT>`, `<PILOT_ROOT>`, `<PASEKA_USER>`, `<RUNTIME_DIR>` | As in `docs/runbooks/mvp-pilot-cutover.md`. |
 | `<QB_USER>`, `<QB_GATEWAY_SOCKET>`, `<QB_ROLE>` | As in `docs/runbooks/engine-live-smoke.md`. |
 
 Shell helpers, as `<HIVE_USER>`:
@@ -118,11 +118,11 @@ Roll back: none.
 
 ### 1.2 The carry check (ADR-0068 section 6.4)
 
-As `<HIVE_USER>`, after `<ULEI_CHECKOUT>` is at `<COMMIT>`:
+As `<HIVE_USER>`, after `<PASEKA_CHECKOUT>` is at `<COMMIT>`:
 
 ```sh
-git -C <ULEI_CHECKOUT> rev-parse HEAD
-git -C <ULEI_CHECKOUT> status --porcelain
+git -C <PASEKA_CHECKOUT> rev-parse HEAD
+git -C <PASEKA_CHECKOUT> status --porcelain
 cat <HIVE_PY>/SOURCE
 cd <SECRETARY_CHECKOUT>
 git rev-parse HEAD
@@ -570,7 +570,7 @@ For each file to edit, `cp -p <file> <file>.pre-hive-cutover` and
 arguments unchanged. That covers the secretary's skills and instructions that run `hive.py` (the
 old runtime's and, after the MVP cutover, the copy of `mvp-pilot-cutover.md` 1.4), the heads'
 instruction files, the observer's `hive.py observe` and any other unit or crontab line (edit the
-crontab with `crontab -e`). A caller inside `ulei-engine.service` reaches `<HIVE_PY>`,
+crontab with `crontab -e`). A caller inside `paseka-engine.service` reaches `<HIVE_PY>`,
 `<HIVE_VENV>` and the store only where that unit's sandbox allows it: item 4.6 of
 `mvp-pilot-cutover.md` checks it. Heads get `HIVE_CONFIG` from `[head_env]` of 1.4.
 
@@ -654,7 +654,7 @@ sqlite3 -readonly <HIVE_DB> "SELECT event_id, kind, published_at IS NOT NULL, er
   WHERE card_id = '<TEST_CARD>'"
 ```
 
-Then as the owner of `<LIVE_ROOT>` (`<ULEI_USER>` of `mvp-pilot-cutover.md`):
+Then as the owner of `<LIVE_ROOT>` (`<PASEKA_USER>` of `mvp-pilot-cutover.md`):
 
 ```sh
 sqlite3 -readonly <LIVE_ROOT>/events.sqlite3 \
@@ -880,7 +880,7 @@ last resort and loses every change since its backup).
 - The extended config: the old hive ignores the new keys, so a second attempt needs no edit.
 - The rows the moved hive wrote: `judge` events, the new wait reasons, run outcomes such as
   `tag_refused`.
-- `<ULEI_CHECKOUT>`, `<HIVE_VENV>`, `<HIVE_TEXTS_DIR>`, `<BACKUP_DIR>`, the qb clients and aliases.
+- `<PASEKA_CHECKOUT>`, `<HIVE_VENV>`, `<HIVE_TEXTS_DIR>`, `<BACKUP_DIR>`, the qb clients and aliases.
 
 Roll back of the rollback: part 2 again from 2.4.
 
@@ -903,36 +903,36 @@ Retiring removes the move set from the secretary repository. The profile pack, i
 `hive.schedule` and the inbox library `inbox_library` names are not the move set: they stay while
 a collector imports the module and while `delivery = "drop"`. Remove `<BACKUP_DIR>` then.
 
-## Part 5. Later and optional: `delivery = "ulei"`
+## Part 5. Later and optional: `delivery = "paseka"`
 
-Not part of the cutover; the owner chooses it. Preconditions: part 2 passed, and `ulei-inbox`
+Not part of the cutover; the owner chooses it. Preconditions: part 2 passed, and `paseka-inbox`
 serves `<LIVE_ROOT>` after step 2.6 of `mvp-pilot-cutover.md` with its 7 days passed. As
 `<HIVE_USER>`:
 
 ```sh
 stat -c '%a %U %n' <LIVE_ROOT>/producer.key
-ls -l <RUNTIME_DIR>/ulei/inbox.sock
-curl -sS --unix-socket <RUNTIME_DIR>/ulei/inbox.sock -H 'Content-Type: application/json' \
+ls -l <RUNTIME_DIR>/paseka/inbox.sock
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/inbox.sock -H 'Content-Type: application/json' \
   -d '{"id": "hive:<TEST_CARD>:done"}' http://localhost/v1/get; echo
 ```
 
-Expected: `600 <ULEI_USER>`; the socket; the C1 row of 2.7's event. The `ulei` adapter signs with
-the 32-byte producer key of the root, which the ulei inbox accepts, and needs the hive's uid able
-to open the socket. `<RUNTIME_DIR>` is `<ULEI_USER>`'s runtime directory, mode 0700, so this
-holds when `<HIVE_USER>` is `<ULEI_USER>`; otherwise the change is the inbox unit's and not in
+Expected: `600 <PASEKA_USER>`; the socket; the C1 row of 2.7's event. The `paseka` adapter signs with
+the 32-byte producer key of the root, which the paseka inbox accepts, and needs the hive's uid able
+to open the socket. `<RUNTIME_DIR>` is `<PASEKA_USER>`'s runtime directory, mode 0700, so this
+holds when `<HIVE_USER>` is `<PASEKA_USER>`; otherwise the change is the inbox unit's and not in
 this runbook.
 
 Then in `<HIVE_CONFIG>`, `cp -p` it to `<BACKUP_DIR>/config.drop` first:
 
 ```toml
-delivery = "ulei"
-inbox_socket = "<RUNTIME_DIR>/ulei/inbox.sock"
+delivery = "paseka"
+inbox_socket = "<RUNTIME_DIR>/paseka/inbox.sock"
 inbox_producer_key_file = "<LIVE_ROOT>/producer.key"
 ```
 
 `inbox` and `inbox_library` stay for the way back. The key file must be mode 0600 and readable by
 `<HIVE_USER>`: the root's own `producer.key` when `<HIVE_USER>` owns `<LIVE_ROOT>`, a copy of it
-otherwise. Load the config as in 2.1 (`config ok ulei`), `systemctl --user restart
+otherwise. Load the config as in 2.1 (`config ok paseka`), `systemctl --user restart
 <DISPATCHER_UNIT>`, and run 2.7 again.
 
 Expected: as 2.7; the dispatcher's journal has no `C1Error`.
@@ -943,5 +943,5 @@ Pass: as 2.7. Fail: a load error naming `inbox_socket` or `inbox_producer_key_fi
 Roll back: `install -m 0600 <BACKUP_DIR>/config.drop <HIVE_CONFIG>`, `systemctl --user restart
 <DISPATCHER_UNIT>`. Outbox rows that failed meanwhile stay unpublished and go out through the drop
 adapter on the next ticks; the packet bytes are the same, so a packet both adapters published
-dedupes. Part 3 of `mvp-pilot-cutover.md` stops `ulei-inbox` and its socket: roll this part back
+dedupes. Part 3 of `mvp-pilot-cutover.md` stops `paseka-inbox` and its socket: roll this part back
 with it.

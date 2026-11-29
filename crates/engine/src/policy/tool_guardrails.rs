@@ -11,9 +11,9 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::path::Path;
 
+use paseka_contracts::generated::c4g::{Message, ToolCall};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use ulei_contracts::generated::c4g::{Message, ToolCall};
 
 use super::{Origin, Policy, Verdict};
 use crate::config::{self, Config, Setting};

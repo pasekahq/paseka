@@ -1,4 +1,4 @@
-//! `ulei-connectors serve` (ADR-0056 section 4): the schedule of the connected connectors and
+//! `paseka-connectors serve` (ADR-0056 section 4): the schedule of the connected connectors and
 //! of C10 `sync` on the wall clock, each run on its own thread, a record per run, and the stop
 //! of the running units on SIGTERM or SIGINT. The daemon sleeps until the nearest due time or
 //! the end of a run.
@@ -10,9 +10,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use paseka_contracts::config::{Config, Value};
+use paseka_contracts::generated::c10::SyncResponse;
 use signal_hook::consts::{SIGINT, SIGTERM};
-use ulei_contracts::config::{Config, Value};
-use ulei_contracts::generated::c10::SyncResponse;
 
 use super::schedule::{Action, Schedule};
 use super::{Connector, Paths, Report, Runs, append, busy, cursor, owner_grants, put, run};
@@ -77,7 +77,7 @@ pub fn sync_every(config: &Config) -> Result<u32, String> {
 
 /// One stderr line of the runner.
 pub fn say(line: &str) {
-    let _ = writeln!(io::stderr(), "ulei-connectors: {line}");
+    let _ = writeln!(io::stderr(), "paseka-connectors: {line}");
 }
 
 /// Schedules `connectors` and `sync` every `sync_every` seconds, writes the ready line once the

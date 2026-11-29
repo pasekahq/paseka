@@ -164,7 +164,8 @@ mod tests {
 
     impl Tree {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("ulei-walk-{}-{name}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("paseka-walk-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("a")).unwrap();
             for file in ["a/1", "a/2", "b"] {

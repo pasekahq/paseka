@@ -656,7 +656,7 @@ fn refused<T: DeserializeOwned>(rel: &str) {
         }
         let _ = writeln!(
             s,
-            "#[test]\nfn {m}_fixtures_match_the_types() {{\nuse ulei_contracts::generated::{m} as c;\n{body}}}\n"
+            "#[test]\nfn {m}_fixtures_match_the_types() {{\nuse paseka_contracts::generated::{m} as c;\n{body}}}\n"
         );
     }
     Ok(s)

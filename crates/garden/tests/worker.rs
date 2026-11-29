@@ -1,5 +1,5 @@
-//! The daemon's worker through `ulei_garden::worker` on an injected clock, and the wake a
-//! request sends it through `ulei_garden::serve::Server`. All people, places and texts are
+//! The daemon's worker through `paseka_garden::worker` on an injected clock, and the wake a
+//! request sends it through `paseka_garden::serve::Server`. All people, places and texts are
 //! fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -24,25 +24,27 @@ use std::thread;
 use std::time::Duration;
 
 use helper_bin::embed;
-use serde_json::json;
-use ulei_garden::api::ApiConfig;
-use ulei_garden::edge::{EdgeConfig, HINT_WAIT};
-use ulei_garden::embed::check::Verdict;
-use ulei_garden::embed::pipe::{CALL_DEADLINE, Helper, INDEX_NICE, StartError, lower_this_thread};
-use ulei_garden::embed::supervisor::{STEADY, Supervisor};
-use ulei_garden::embed::{Embedder, ONNX_FILE, TOKENIZER_FILE};
-use ulei_garden::miss::{Inbox, ProducerKey};
-use ulei_garden::model::{
+use paseka_garden::api::ApiConfig;
+use paseka_garden::edge::{EdgeConfig, HINT_WAIT};
+use paseka_garden::embed::check::Verdict;
+use paseka_garden::embed::pipe::{
+    CALL_DEADLINE, Helper, INDEX_NICE, StartError, lower_this_thread,
+};
+use paseka_garden::embed::supervisor::{STEADY, Supervisor};
+use paseka_garden::embed::{Embedder, ONNX_FILE, TOKENIZER_FILE};
+use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
     TtlKind, TtlTable,
 };
-use ulei_garden::rerank::{self, NoReranker};
-use ulei_garden::search::{SearchParams, Searcher};
-use ulei_garden::second::Provider;
-use ulei_garden::serve::{Server, Settings, TIMEOUT, open};
-use ulei_garden::store::{ModelChecks, Store, starting_domains};
-use ulei_garden::wire::c7;
-use ulei_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
+use paseka_garden::rerank::{self, NoReranker};
+use paseka_garden::search::{SearchParams, Searcher};
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{ModelChecks, Store, starting_domains};
+use paseka_garden::wire::c7;
+use paseka_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
+use serde_json::json;
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -79,7 +81,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("ulei-garden-worker-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("paseka-garden-worker-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -600,7 +602,7 @@ fn a_wake_reaches_a_waiting_worker_and_one_sent_before_the_wait_is_kept_once() {
     assert!(waiter.join().unwrap());
 }
 
-/// The supervisor of the fake helper `ulei-garden-embed --embedder fake` over synthetic
+/// The supervisor of the fake helper `paseka-garden-embed --embedder fake` over synthetic
 /// artifacts in `dir`, the tokenizer file holding `tokenizer`.
 fn fake_helper(dir: &Path, tokenizer: &str) -> Arc<Supervisor> {
     let model = dir.join("model");
@@ -838,8 +840,8 @@ fn drain_embeddings(
 #[cfg(feature = "native")]
 #[test]
 fn moving_to_the_engines_weight_file_changes_the_model_id_and_the_worker_embeds_every_fact_again() {
-    use ulei_garden::embed::ENGINE_FILE;
-    use ulei_garden::serve::EmbedderSettings;
+    use paseka_garden::embed::ENGINE_FILE;
+    use paseka_garden::serve::EmbedderSettings;
 
     let scratch = Scratch::new();
     let mut store = scratch.open();
@@ -2006,7 +2008,7 @@ fn three_facts(store: &mut Store) {
     }
 }
 
-const CORRUPTED: &str = "model file corrupted: /models/e5/model.ulei-infer: content SHA-256 is \
+const CORRUPTED: &str = "model file corrupted: /models/e5/model.paseka-infer: content SHA-256 is \
                          0f, the preamble says aa";
 
 #[test]
@@ -2346,7 +2348,7 @@ fn an_unusable_model_file_holds_the_helper_down_keeps_the_vectors_and_a_passed_c
     assert_eq!(embedded(&scratch, &model), ["f-cake", "f-door", "f-hours"]);
     let pid = scripted::pid(&scratch.0, "helper");
 
-    let reason = "model file unusable: /m/model.ulei-infer: convert the model again";
+    let reason = "model file unusable: /m/model.paseka-infer: convert the model again";
     *verdict.lock().unwrap() = Verdict::Unusable(reason.into());
     let checks = worker.passes().checks;
     clock.0.set(NOW + 400);
@@ -2512,8 +2514,8 @@ fn a_check_without_a_result_is_tried_again_after_a_minute_doubling_and_a_passed_
 }
 
 /// The identity of a model file the tests of review E13r, finding 6 put "on disk".
-fn file_id(ino: u64) -> ulei_garden::embed::check::FileId {
-    ulei_garden::embed::check::FileId {
+fn file_id(ino: u64) -> paseka_garden::embed::check::FileId {
+    paseka_garden::embed::check::FileId {
         dev: 1,
         ino,
         len: 4096,
@@ -2525,7 +2527,7 @@ fn mapping(
     scratch: &Scratch,
     name: &str,
     per_call: &str,
-    disk: &Arc<std::sync::Mutex<ulei_garden::embed::check::FileId>>,
+    disk: &Arc<std::sync::Mutex<paseka_garden::embed::check::FileId>>,
 ) -> impl Fn() -> Result<Helper, StartError> + Send + Sync + 'static {
     let script = scripted::script(&scratch.0, name, per_call);
     let disk = Arc::clone(disk);
@@ -2760,7 +2762,7 @@ fn a_dense_side_held_for_an_unusable_file_comes_back_when_the_directory_needs_no
     );
     drain(&mut worker, &clock);
     *verdict.lock().unwrap() =
-        Verdict::Unusable("model file unusable: /m/model.ulei-infer: No such file".into());
+        Verdict::Unusable("model file unusable: /m/model.paseka-infer: No such file".into());
     clock.0.set(NOW + 400);
     worker.tick();
     assert_eq!(health(&mut server).dense, c7::DenseState::Down);
@@ -3112,7 +3114,7 @@ fn the_worker_thread_runs_at_the_indexing_priority() {
         EdgeConfig::default(),
     )
     .unwrap();
-    ulei_garden::worker::spawn(worker, Arc::new(Wake::default())).unwrap();
+    paseka_garden::worker::spawn(worker, Arc::new(Wake::default())).unwrap();
     let want = (own + i64::from(INDEX_NICE)).min(19);
     // The thread lowers its own priority as it starts; other tests of this binary start no
     // worker thread, but any that did would be lowered too.

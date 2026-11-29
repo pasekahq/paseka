@@ -1,4 +1,4 @@
-//! One `ulei-engine serve` driven over C6 through two interleaved sessions, every party a fake:
+//! One `paseka-engine serve` driven over C6 through two interleaved sessions, every party a fake:
 //! the file and terminal tools, a skill, an MCP tool, `web_extract`, a compaction, a route
 //! switch and an interrupt that drops the queued turn.
 
@@ -21,13 +21,13 @@ use fake_gateway::{
     text_step, tool_step, turns, unframed, untagged, usage_of,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
+use paseka_contracts::generated::c4g::{BlockType, Message, Role, StopReason, TurnRequest};
+use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
+use paseka_engine::compress::text::SUMMARY_PREFIX;
+use paseka_engine::journal::Journal;
 use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{BlockType, Message, Role, StopReason, TurnRequest};
-use ulei_contracts::generated::c6::{TurnOutcome, TurnState};
-use ulei_engine::compress::text::SUMMARY_PREFIX;
-use ulei_engine::journal::Journal;
 
-const HELPER: &str = env!("CARGO_BIN_EXE_ulei-web");
+const HELPER: &str = env!("CARGO_BIN_EXE_paseka-web");
 const A: &str = OWNER;
 const B: &str = "side";
 const PAGE_URL: &str = "https://93.184.215.14/plan";
@@ -86,7 +86,7 @@ fn prompts(sent: &TurnRequest) -> Vec<String> {
 /// The text of the one user message of the summary request `sent`.
 fn summary_prompt(sent: &TurnRequest) -> String {
     assert_eq!(sent.messages.len(), 1);
-    ulei_engine::agent::text(&sent.messages[0])
+    paseka_engine::agent::text(&sent.messages[0])
 }
 
 /// The fake gateway's turn requests from index `from` on.
@@ -361,7 +361,7 @@ fn two_sessions_run_every_ported_feature_through_one_serve_on_fakes() {
     let live = sent[1].messages.clone();
     assert!(live.len() <= stored, "{} of {stored}", live.len());
     assert_eq!(live[..3], before[..3]);
-    let summary = ulei_engine::agent::text(&live[3]);
+    let summary = paseka_engine::agent::text(&live[3]);
     assert!(summary.contains(SUMMARY_PREFIX), "{summary}");
     assert_eq!(live[3].content[1].id.as_deref(), Some("k1"));
     assert!(

@@ -1,6 +1,6 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! Settings of `ulei-engine run` and `serve`: each comes from its environment variable, else
-//! from `ulei.toml` as `ulei_contracts::config` decodes it, else from its default.
+//! Settings of `paseka-engine run` and `serve`: each comes from its environment variable, else
+//! from `paseka.toml` as `paseka_contracts::config` decodes it, else from its default.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -8,8 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ulei_contracts::config::{self as file, Value};
-use ulei_contracts::generated::c4g::CacheMode;
+use paseka_contracts::config::{self as file, Value};
+use paseka_contracts::generated::c4g::CacheMode;
 
 use crate::policy::MalformedGrep;
 
@@ -23,7 +23,7 @@ pub struct Setting {
 }
 
 /// A setting of each named item of a section: `<section>.<name>.<field>` in the config file,
-/// `ULEI_<SECTION>_<NAME>_<FIELD>` in the environment, uppercase with every character other
+/// `PASEKA_<SECTION>_<NAME>_<FIELD>` in the environment, uppercase with every character other
 /// than a letter or digit as `_`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSetting {
@@ -41,7 +41,7 @@ impl ItemSetting {
 
     /// The environment variable of item `name`.
     pub fn env(self, name: &str) -> String {
-        format!("ULEI_{}_{name}_{}", self.section, self.field)
+        format!("PASEKA_{}_{name}_{}", self.section, self.field)
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() {
@@ -66,215 +66,215 @@ impl ItemSetting {
 /// Unix socket of the qb gateway.
 pub const QB_SOCKET: Setting = Setting {
     key: "qb.socket",
-    env: "ULEI_QB_SOCKET",
+    env: "PASEKA_QB_SOCKET",
 };
 
 /// Unix socket of the garden's C7, which `forget`, `archive_search`, `garden_search`,
 /// `garden_propose` and the pointers of an owner turn call; unset, the garden is not configured.
 pub const GARDEN_SOCKET: Setting = Setting {
     key: "garden.socket",
-    env: "ULEI_GARDEN_SOCKET",
+    env: "PASEKA_GARDEN_SOCKET",
 };
 
 /// The garden's rendered core profile, which the system prompt carries as its last block; unset,
 /// the prompt has none.
 pub const GARDEN_CORE_FILE: Setting = Setting {
     key: "garden.core_file",
-    env: "ULEI_GARDEN_CORE_FILE",
+    env: "PASEKA_GARDEN_CORE_FILE",
 };
 
 /// The core profile's budget in characters, shown as the block's usage.
 pub const GARDEN_CORE_CHAR_LIMIT: Setting = Setting {
     key: "garden.core_char_limit",
-    env: "ULEI_GARDEN_CORE_CHAR_LIMIT",
+    env: "PASEKA_GARDEN_CORE_CHAR_LIMIT",
 };
 
 /// Milliseconds of the whole C7 `pointers` call of an owner turn, above 0, at most 5000 (a larger
 /// value is cut to it); a later answer starts the turn without pointers (ADR-0107).
 pub const GARDEN_POINTERS_DEADLINE_MS: Setting = Setting {
     key: "garden.pointers_deadline_ms",
-    env: "ULEI_GARDEN_POINTERS_DEADLINE_MS",
+    env: "PASEKA_GARDEN_POINTERS_DEADLINE_MS",
 };
 
 /// Unix socket of the archive's C10, which `archive_search` and `archive_read` call; unset, the
 /// archive is not configured.
 pub const MEMORY_SOCKET: Setting = Setting {
     key: "memory.socket",
-    env: "ULEI_MEMORY_SOCKET",
+    env: "PASEKA_MEMORY_SOCKET",
 };
 
 /// The session journal file.
 pub const JOURNAL: Setting = Setting {
     key: "engine.journal",
-    env: "ULEI_ENGINE_JOURNAL",
+    env: "PASEKA_ENGINE_JOURNAL",
 };
 
-/// Unix socket on which `ulei-engine serve` serves C6.
+/// Unix socket on which `paseka-engine serve` serves C6.
 pub const C6_SOCKET: Setting = Setting {
     key: "engine.c6_socket",
-    env: "ULEI_ENGINE_C6_SOCKET",
+    env: "PASEKA_ENGINE_C6_SOCKET",
 };
 
 /// The session key of the owner's session, which C6 `is_idle` reports on.
 pub const OWNER_SESSION: Setting = Setting {
     key: "engine.owner_session",
-    env: "ULEI_ENGINE_OWNER_SESSION",
+    env: "PASEKA_ENGINE_OWNER_SESSION",
 };
 
-/// The route alias the turns of `ulei-engine serve` run on.
+/// The route alias the turns of `paseka-engine serve` run on.
 pub const DEFAULT_ROUTE: Setting = Setting {
     key: "engine.default_route",
-    env: "ULEI_ENGINE_DEFAULT_ROUTE",
+    env: "PASEKA_ENGINE_DEFAULT_ROUTE",
 };
 
 /// Directory of the files holding the full output of `terminal` calls whose result was cut.
 pub const TERMINAL_OUTPUT: Setting = Setting {
     key: "engine.terminal_output",
-    env: "ULEI_ENGINE_TERMINAL_OUTPUT",
+    env: "PASEKA_ENGINE_TERMINAL_OUTPUT",
 };
 
 /// Characters of one tool result past which it is saved to a file with a preview; above zero.
 pub const SPILL_RESULT_CHARS: Setting = Setting {
     key: "engine.spill_result_chars",
-    env: "ULEI_ENGINE_SPILL_RESULT_CHARS",
+    env: "PASEKA_ENGINE_SPILL_RESULT_CHARS",
 };
 
 /// Characters of one result of an MCP tool past which it is saved to a file, at most
 /// [`SPILL_RESULT_CHARS`]; above zero.
 pub const SPILL_MCP_RESULT_CHARS: Setting = Setting {
     key: "engine.spill_mcp_result_chars",
-    env: "ULEI_ENGINE_SPILL_MCP_RESULT_CHARS",
+    env: "PASEKA_ENGINE_SPILL_MCP_RESULT_CHARS",
 };
 
 /// Characters of all the tool results of one step past which the largest are saved to files;
 /// above zero.
 pub const SPILL_STEP_CHARS: Setting = Setting {
     key: "engine.spill_step_chars",
-    env: "ULEI_ENGINE_SPILL_STEP_CHARS",
+    env: "PASEKA_ENGINE_SPILL_STEP_CHARS",
 };
 
 /// Most characters of the preview of a saved tool result; above zero.
 pub const SPILL_PREVIEW_CHARS: Setting = Setting {
     key: "engine.spill_preview_chars",
-    env: "ULEI_ENGINE_SPILL_PREVIEW_CHARS",
+    env: "PASEKA_ENGINE_SPILL_PREVIEW_CHARS",
 };
 
 /// Deadline in seconds of one parallel segment of tool calls; `0` or less waits for every call.
 pub const CONCURRENT_TOOL_TIMEOUT: Setting = Setting {
     key: "engine.concurrent_tool_timeout",
-    env: "ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT",
+    env: "PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT",
 };
 
 /// Seconds one tool call of a top-level owner turn may keep the turn waiting; `0` or less for
 /// no budget (ADR-0102).
 pub const OWNER_CALL_BUDGET: Setting = Setting {
     key: "engine.owner_call_budget",
-    env: "ULEI_ENGINE_OWNER_CALL_BUDGET",
+    env: "PASEKA_ENGINE_OWNER_CALL_BUDGET",
 };
 
 /// Unix socket of the owner inbox, whose C1 `pull` `serve` calls when a background job ended;
 /// unset, no tool call is offloaded.
 pub const INBOX_SOCKET: Setting = Setting {
     key: "inbox.socket",
-    env: "ULEI_INBOX_SOCKET",
+    env: "PASEKA_INBOX_SOCKET",
 };
 
 /// Most steps of one turn before the summary request: a count, `0` or less, `none`, `null`,
 /// `unlimited`, `infinite`, `infinity`, `inf` or `∞` for no limit.
 pub const MAX_STEPS: Setting = Setting {
     key: "engine.max_steps",
-    env: "ULEI_ENGINE_MAX_STEPS",
+    env: "PASEKA_ENGINE_MAX_STEPS",
 };
 
 /// Whether two empty replies with zero output tokens from one route end the empty-reply
 /// retries early; on unless set to another value than `1`, `true`, `yes` or `on`.
 pub const EMPTY_RESPONSE_GUARD: Setting = Setting {
     key: "engine.empty_response_guard.enabled",
-    env: "ULEI_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED",
+    env: "PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED",
 };
 
 /// The prompt cache mode of the turn, compaction and `no-ask-guard` classifier requests:
 /// `auto_1h`, `auto`, or `off` for none.
 pub const PROMPT_CACHE: Setting = Setting {
     key: "engine.prompt_cache",
-    env: "ULEI_ENGINE_PROMPT_CACHE",
+    env: "PASEKA_ENGINE_PROMPT_CACHE",
 };
 
 /// What the hardline floor does with a command whose grep pattern operands do not parse: `warn`
 /// or `block`.
 pub const HARDLINE_MALFORMED_MODE: Setting = Setting {
     key: "engine.hardline_malformed_mode",
-    env: "ULEI_ENGINE_HARDLINE_MALFORMED_MODE",
+    env: "PASEKA_ENGINE_HARDLINE_MALFORMED_MODE",
 };
 
 /// The systemd service unit running the engine, whose restart, stop or kill `terminal` refuses;
 /// found from the process's cgroup under systemd when unset.
 pub const SERVICE_UNIT: Setting = Setting {
     key: "engine.service_unit",
-    env: "ULEI_ENGINE_SERVICE_UNIT",
+    env: "PASEKA_ENGINE_SERVICE_UNIT",
 };
 
 /// SOUL.md, the identity at the head of the system prompt.
 pub const SOUL_FILE: Setting = Setting {
     key: "engine.soul_file",
-    env: "ULEI_ENGINE_SOUL_FILE",
+    env: "PASEKA_ENGINE_SOUL_FILE",
 };
 
 /// INDEX.md of the knowledge base, which the system prompt points to.
 pub const INDEX_FILE: Setting = Setting {
     key: "engine.index_file",
-    env: "ULEI_ENGINE_INDEX_FILE",
+    env: "PASEKA_ENGINE_INDEX_FILE",
 };
 
 /// MEMORY.md, the agent's notes rendered into the system prompt.
 pub const MEMORY_FILE: Setting = Setting {
     key: "engine.memory_file",
-    env: "ULEI_ENGINE_MEMORY_FILE",
+    env: "PASEKA_ENGINE_MEMORY_FILE",
 };
 
 /// USER.md, the profile of the user rendered into the system prompt.
 pub const USER_FILE: Setting = Setting {
     key: "engine.user_file",
-    env: "ULEI_ENGINE_USER_FILE",
+    env: "PASEKA_ENGINE_USER_FILE",
 };
 
 /// Char limit of the MEMORY store shown in its block header.
 pub const MEMORY_CHAR_LIMIT: Setting = Setting {
     key: "engine.memory_char_limit",
-    env: "ULEI_ENGINE_MEMORY_CHAR_LIMIT",
+    env: "PASEKA_ENGINE_MEMORY_CHAR_LIMIT",
 };
 
 /// Char limit of the USER store shown in its block header.
 pub const USER_CHAR_LIMIT: Setting = Setting {
     key: "engine.user_char_limit",
-    env: "ULEI_ENGINE_USER_CHAR_LIMIT",
+    env: "PASEKA_ENGINE_USER_CHAR_LIMIT",
 };
 
 /// The skills directory: `skills_list` and `skill_view` read it, the skills index lists it, and
 /// C6 `skills_dir` names it.
 pub const SKILLS_DIR: Setting = Setting {
     key: "engine.skills_dir",
-    env: "ULEI_ENGINE_SKILLS_DIR",
+    env: "PASEKA_ENGINE_SKILLS_DIR",
 };
 
 /// Comma-separated names of the skills the index, `skills_list` and `skill_view` leave out.
 pub const DISABLED_SKILLS: Setting = Setting {
     key: "engine.disabled_skills",
-    env: "ULEI_ENGINE_DISABLED_SKILLS",
+    env: "PASEKA_ENGINE_DISABLED_SKILLS",
 };
 
 /// Whether the system prompt carries the skills index; off unless set to `1`, `true`, `yes` or
 /// `on`.
 pub const SKILLS_INDEX: Setting = Setting {
     key: "engine.skills_index",
-    env: "ULEI_ENGINE_SKILLS_INDEX",
+    env: "PASEKA_ENGINE_SKILLS_INDEX",
 };
 
 /// The file telling how to reach the task board, which the task-delegation meta-skill names and
 /// the engine does not read.
 pub const TASK_BOARD_FILE: Setting = Setting {
     key: "engine.task_board_file",
-    env: "ULEI_ENGINE_TASK_BOARD_FILE",
+    env: "PASEKA_ENGINE_TASK_BOARD_FILE",
 };
 
 /// The file whose stripped text replaces the shipped text of a core item.
@@ -293,144 +293,144 @@ pub const CORE_ENABLED: ItemSetting = ItemSetting {
 /// IANA time zone of the `Conversation started` line; the host's local time when unset.
 pub const TIMEZONE: Setting = Setting {
     key: "engine.timezone",
-    env: "ULEI_ENGINE_TIMEZONE",
+    env: "PASEKA_ENGINE_TIMEZONE",
 };
 
-/// The `ulei-web` helper binary; the web tools are registered only when it is set.
+/// The `paseka-web` helper binary; the web tools are registered only when it is set.
 pub const WEB_HELPER: Setting = Setting {
     key: "engine.web_helper",
-    env: "ULEI_ENGINE_WEB_HELPER",
+    env: "PASEKA_ENGINE_WEB_HELPER",
 };
 
 /// Base URL of the Exa API, an `https://` URL or, under the `web-loopback-http` test switch, an
 /// `http://` one to a loopback address literal; required with [`WEB_HELPER`].
 pub const WEB_BASE_URL: Setting = Setting {
     key: "engine.web_base_url",
-    env: "ULEI_ENGINE_WEB_BASE_URL",
+    env: "PASEKA_ENGINE_WEB_BASE_URL",
 };
 
 /// The env-file holding `EXA_API_KEY`; required with [`WEB_HELPER`].
 pub const WEB_ENV_FILE: Setting = Setting {
     key: "engine.web_env_file",
-    env: "ULEI_ENGINE_WEB_ENV_FILE",
+    env: "PASEKA_ENGINE_WEB_ENV_FILE",
 };
 
 /// Directory of the full texts of pages `web_extract` truncated; required with [`WEB_HELPER`].
 pub const WEB_STORE: Setting = Setting {
     key: "engine.web_store",
-    env: "ULEI_ENGINE_WEB_STORE",
+    env: "PASEKA_ENGINE_WEB_STORE",
 };
 
 /// Per-page character budget of a `web_extract` call that names none, clamped to 2000-500000.
 pub const WEB_EXTRACT_CHAR_LIMIT: Setting = Setting {
     key: "engine.web_extract_char_limit",
-    env: "ULEI_ENGINE_WEB_EXTRACT_CHAR_LIMIT",
+    env: "PASEKA_ENGINE_WEB_EXTRACT_CHAR_LIMIT",
 };
 
 /// The channel whose owner turns are top-level owner turns; unset, no turn is one.
 pub const MAIN_CHANNEL: Setting = Setting {
     key: "engine.main_channel",
-    env: "ULEI_ENGINE_MAIN_CHANNEL",
+    env: "PASEKA_ENGINE_MAIN_CHANNEL",
 };
 
 /// The file whose text `turn-reminder` appends to the owner's input; set, the policy is on.
 pub const TURN_REMINDER_FILE: Setting = Setting {
     key: "engine.turn_reminder_file",
-    env: "ULEI_ENGINE_TURN_REMINDER_FILE",
+    env: "PASEKA_ENGINE_TURN_REMINDER_FILE",
 };
 
 /// The debug trace file of the engine's turns (ADR-0092); unset, nothing is written.
 pub const TRACE_FILE: Setting = Setting {
     key: "engine.trace_file",
-    env: "ULEI_ENGINE_TRACE_FILE",
+    env: "PASEKA_ENGINE_TRACE_FILE",
 };
 
 /// Route alias of the `no-ask-guard` classifier; set, the policy is on and needs the note,
 /// instructions and log settings.
 pub const NO_ASK_GUARD_ROUTE: Setting = Setting {
     key: "engine.no_ask_guard.route",
-    env: "ULEI_ENGINE_NO_ASK_GUARD_ROUTE",
+    env: "PASEKA_ENGINE_NO_ASK_GUARD_ROUTE",
 };
 
 /// The file of the `no-ask-guard` continuation note, with a `{chain}` placeholder.
 pub const NO_ASK_GUARD_NOTE_FILE: Setting = Setting {
     key: "engine.no_ask_guard.note_file",
-    env: "ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE",
+    env: "PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE",
 };
 
 /// The file of the `no-ask-guard` classifier instructions, with `{tag}`, `{owner}` and `{reply}`
 /// placeholders.
 pub const NO_ASK_GUARD_INSTRUCTIONS_FILE: Setting = Setting {
     key: "engine.no_ask_guard.instructions_file",
-    env: "ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE",
+    env: "PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE",
 };
 
 /// The JSON-lines file of the `no-ask-guard` records.
 pub const NO_ASK_GUARD_LOG: Setting = Setting {
     key: "engine.no_ask_guard.log",
-    env: "ULEI_ENGINE_NO_ASK_GUARD_LOG",
+    env: "PASEKA_ENGINE_NO_ASK_GUARD_LOG",
 };
 
 /// Deadline in seconds of one `no-ask-guard` classifier call; `0` or less waits without one.
 pub const NO_ASK_GUARD_TIMEOUT: Setting = Setting {
     key: "engine.no_ask_guard.timeout",
-    env: "ULEI_ENGINE_NO_ASK_GUARD_TIMEOUT",
+    env: "PASEKA_ENGINE_NO_ASK_GUARD_TIMEOUT",
 };
 
 /// Route alias of the compaction summary turn.
 pub const COMPRESSION_ROUTE: Setting = Setting {
     key: "engine.compression.route",
-    env: "ULEI_ENGINE_COMPRESSION_ROUTE",
+    env: "PASEKA_ENGINE_COMPRESSION_ROUTE",
 };
 
 /// Deadline in seconds of the compaction summary turn; `0` or less waits without one.
 pub const COMPRESSION_TIMEOUT: Setting = Setting {
     key: "engine.compression.timeout",
-    env: "ULEI_ENGINE_COMPRESSION_TIMEOUT",
+    env: "PASEKA_ENGINE_COMPRESSION_TIMEOUT",
 };
 
 /// Recent messages a compaction keeps at least, up to 8.
 pub const COMPRESSION_PROTECT_LAST_N: Setting = Setting {
     key: "engine.compression.protect_last_n",
-    env: "ULEI_ENGINE_COMPRESSION_PROTECT_LAST_N",
+    env: "PASEKA_ENGINE_COMPRESSION_PROTECT_LAST_N",
 };
 
 /// Share of the compaction threshold kept as the verbatim tail, a decimal number.
 pub const COMPRESSION_TARGET_RATIO: Setting = Setting {
     key: "engine.compression.target_ratio",
-    env: "ULEI_ENGINE_COMPRESSION_TARGET_RATIO",
+    env: "PASEKA_ENGINE_COMPRESSION_TARGET_RATIO",
 };
 
 /// Share of a route's window at which compaction runs, a decimal number.
 pub const COMPRESSION_THRESHOLD: Setting = Setting {
     key: "engine.compression.threshold",
-    env: "ULEI_ENGINE_COMPRESSION_THRESHOLD",
+    env: "PASEKA_ENGINE_COMPRESSION_THRESHOLD",
 };
 
 /// Prompt tokens at which compaction runs at the latest; `0` sets no cap.
 pub const COMPRESSION_THRESHOLD_TOKENS: Setting = Setting {
     key: "engine.compression.threshold_tokens",
-    env: "ULEI_ENGINE_COMPRESSION_THRESHOLD_TOKENS",
+    env: "PASEKA_ENGINE_COMPRESSION_THRESHOLD_TOKENS",
 };
 
 /// Prompt tokens from which a step after tool calls prunes old tool results without a model
 /// turn; `0` never prunes.
 pub const COMPRESSION_PROACTIVE_PRUNE_TOKENS: Setting = Setting {
     key: "engine.compression.proactive_prune_tokens",
-    env: "ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS",
+    env: "PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_TOKENS",
 };
 
 /// Characters above which a proactive prune replaces an old tool result, at least 200; `0` is
 /// the default.
 pub const COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS: Setting = Setting {
     key: "engine.compression.proactive_prune_min_result_chars",
-    env: "ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS",
+    env: "PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RESULT_CHARS",
 };
 
 /// Rough tokens a proactive prune must reclaim to be kept; `0` keeps any prune.
 pub const COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS: Setting = Setting {
     key: "engine.compression.proactive_prune_min_reclaim_tokens",
-    env: "ULEI_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS",
+    env: "PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS",
 };
 
 /// Context length in tokens of a route alias; unset, the default of the model the gateway pins
@@ -450,70 +450,70 @@ pub const ROUTE_MAX_TOKENS: ItemSetting = ItemSetting {
 /// with a reference stub; on unless set to another value than `1`, `true`, `yes` or `on`.
 pub const STALL_GUARDS: Setting = Setting {
     key: "engine.stall_guards",
-    env: "ULEI_ENGINE_STALL_GUARDS",
+    env: "PASEKA_ENGINE_STALL_GUARDS",
 };
 
 /// Whether `tool-guardrails` appends its warnings to tool results; on unless set to another
 /// value than `1`, `true`, `yes` or `on`.
 pub const GUARDRAIL_WARNINGS: Setting = Setting {
     key: "engine.tool_loop_guardrails.warnings_enabled",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARNINGS_ENABLED",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARNINGS_ENABLED",
 };
 
 /// Whether `tool-guardrails` blocks calls and halts turns; off unless set to `1`, `true`, `yes`
 /// or `on`.
 pub const GUARDRAIL_HARD_STOP: Setting = Setting {
     key: "engine.tool_loop_guardrails.hard_stop_enabled",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_ENABLED",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_ENABLED",
 };
 
 /// Failures of one identical call that warn.
 pub const GUARDRAIL_WARN_EXACT_FAILURE: Setting = Setting {
     key: "engine.tool_loop_guardrails.warn_after.exact_failure",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_EXACT_FAILURE",
 };
 
 /// Failures of one tool that warn.
 pub const GUARDRAIL_WARN_SAME_TOOL_FAILURE: Setting = Setting {
     key: "engine.tool_loop_guardrails.warn_after.same_tool_failure",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_SAME_TOOL_FAILURE",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_SAME_TOOL_FAILURE",
 };
 
 /// Identical results of one read-only call that warn.
 pub const GUARDRAIL_WARN_NO_PROGRESS: Setting = Setting {
     key: "engine.tool_loop_guardrails.warn_after.idempotent_no_progress",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_IDEMPOTENT_NO_PROGRESS",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_WARN_AFTER_IDEMPOTENT_NO_PROGRESS",
 };
 
 /// Failures of one identical call after which hard stop blocks it.
 pub const GUARDRAIL_STOP_EXACT_FAILURE: Setting = Setting {
     key: "engine.tool_loop_guardrails.hard_stop_after.exact_failure",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_EXACT_FAILURE",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_EXACT_FAILURE",
 };
 
 /// Failures of one tool at which hard stop halts the turn.
 pub const GUARDRAIL_STOP_SAME_TOOL_FAILURE: Setting = Setting {
     key: "engine.tool_loop_guardrails.hard_stop_after.same_tool_failure",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_SAME_TOOL_FAILURE",
 };
 
 /// Identical results of one read-only call after which hard stop blocks it.
 pub const GUARDRAIL_STOP_NO_PROGRESS: Setting = Setting {
     key: "engine.tool_loop_guardrails.hard_stop_after.idempotent_no_progress",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_HARD_STOP_AFTER_IDEMPOTENT_NO_PROGRESS",
 };
 
 /// `web_search` calls one turn may make before `tool-guardrails` blocks the next; `0` is no
 /// limit.
 pub const GUARDRAIL_MAX_WEB_SEARCHES: Setting = Setting {
     key: "engine.tool_loop_guardrails.loop_caps.max_web_searches",
-    env: "ULEI_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES",
+    env: "PASEKA_ENGINE_TOOL_LOOP_GUARDRAILS_LOOP_CAPS_MAX_WEB_SEARCHES",
 };
 
 /// The names of the MCP servers, comma separated; each is configured under `engine.mcp.<name>`.
 pub const MCP_SERVERS: Setting = Setting {
     key: "engine.mcp_servers",
-    env: "ULEI_ENGINE_MCP_SERVERS",
+    env: "PASEKA_ENGINE_MCP_SERVERS",
 };
 
 /// The `http://` URL of an MCP server on a loopback host.
@@ -576,7 +576,7 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 3600);
 /// `true`, `yes` or `on`.
 pub const REDACT_SECRETS: Setting = Setting {
     key: "security.redact_secrets",
-    env: "ULEI_SECURITY_REDACT_SECRETS",
+    env: "PASEKA_SECURITY_REDACT_SECRETS",
 };
 
 /// Why the settings could not be resolved.

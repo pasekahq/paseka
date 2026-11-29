@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use paseka_contracts::generated::c8::{Job, JobOutcome};
 use rusqlite::{OptionalExtension, Row, params};
-use ulei_contracts::generated::c8::{Job, JobOutcome};
 
 use super::{Error, Journal};
 

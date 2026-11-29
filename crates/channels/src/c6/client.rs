@@ -6,14 +6,14 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     Ack, DeliveryReport, Error as WireError, ErrorCode, InboxTurns, InboxTurnsRequest,
     InterruptRequest, InterruptResponse, RouteSet, SessionStatus, SetRouteRequest, StatusRequest,
     SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
     TurnEventsRequest, TurnOutcome, TurnState,
 };
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::uds::{Cancel, Endpoint, Fault, MAX_BODY, Wait};
 

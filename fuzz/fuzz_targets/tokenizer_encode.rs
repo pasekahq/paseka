@@ -7,10 +7,10 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let tok = ulei_fuzz::real_tokenizer();
+    let tok = paseka_fuzz::real_tokenizer();
     let text = String::from_utf8_lossy(data);
     let ids = tok.encode(&text).expect("a sound tokenizer section encodes every text");
-    ulei_fuzz::check_ids(tok, &text);
+    paseka_fuzz::check_ids(tok, &text);
     // The same text with the e5 prefixes, as the helper sends it.
     for prefix in ["query: ", "passage: "] {
         let with = format!("{prefix}{text}");

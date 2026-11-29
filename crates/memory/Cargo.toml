@@ -1,5 +1,5 @@
 [package]
-name = "ulei-memory"
+name = "paseka-memory"
 description = "Memory below the garden: the archive of raw items and the forest made from it (C10)."
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ulei-contracts.workspace = true
+paseka-contracts.workspace = true
 rusqlite.workspace = true
 sha2.workspace = true
 miniz_oxide.workspace = true
@@ -20,7 +20,7 @@ rustix = { workspace = true, features = ["process"] }
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = 2
-role = "Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `ulei-memory serve`."
+role = "Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`."
 contracts = ["C6", "C10"]

@@ -17,14 +17,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, RouteInfo,
     RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
 };
-use ulei_engine::agent::{Sleeper, ThreadSleeper};
-use ulei_engine::skills::Skills;
-use ulei_engine::tools::Interrupt;
+use paseka_engine::agent::{Sleeper, ThreadSleeper};
+use paseka_engine::skills::Skills;
+use paseka_engine::tools::Interrupt;
+use serde_json::{Value, json};
 
 /// Bounds every read and write of the fake, so a broken test fails instead of hanging.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -267,7 +267,7 @@ fn scratch_dir() -> PathBuf {
         PathBuf::from("/tmp")
     };
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = base.join(format!("ulei-gw-{}-{n}", std::process::id()));
+    let dir = base.join(format!("paseka-gw-{}-{n}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::DirBuilder::new()
         .mode(0o700)

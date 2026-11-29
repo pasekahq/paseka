@@ -1,4 +1,4 @@
-//! The `ulei.toml` of the one-shot subcommands that reach the owner directly.
+//! The `paseka.toml` of the one-shot subcommands that reach the owner directly.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -10,7 +10,7 @@ use super::scratch::Scratch;
 /// The bot token the written config names.
 pub(crate) const TOKEN: &str = "123456:SECRET-TOKEN-OF-THE-NOTIFY-BOT";
 
-/// Writes the token file and a `ulei.toml` naming the engine's C6 socket `dir.socket("c6")`,
+/// Writes the token file and a `paseka.toml` naming the engine's C6 socket `dir.socket("c6")`,
 /// the inbox's C1 socket `dir.socket("c1")` and the fake Bot API; `telegram` is the
 /// `[telegram]` section after `base_url`, with `TOKEN_FILE` standing for the token file's path.
 pub(crate) fn write_config(dir: &Scratch, fake: &FakeBotApi, telegram: &str) -> PathBuf {
@@ -25,7 +25,7 @@ pub(crate) fn write_config(dir: &Scratch, fake: &FakeBotApi, telegram: &str) -> 
         base = fake.base_url(),
         telegram = telegram.replace("TOKEN_FILE", &token.display().to_string()),
     );
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).expect("config");
     path
 }

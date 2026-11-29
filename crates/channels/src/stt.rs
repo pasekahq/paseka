@@ -9,8 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_contracts::env_file;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use ulei_contracts::env_file;
 use ureq::{Agent, SendBody};
 
 use crate::bot_api::multipart::{FilePart, Form};

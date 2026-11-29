@@ -15,10 +15,10 @@
 use std::io::Write;
 use std::time::Instant;
 
+use paseka_infer::bert::{Encoder, Workspace};
+use paseka_infer::kernels::{self, Kernel};
+use paseka_infer::weights::file::WeightFile;
 use serde_json::{Value, json};
-use ulei_infer::bert::{Encoder, Workspace};
-use ulei_infer::kernels::{self, Kernel};
-use ulei_infer::weights::file::WeightFile;
 
 fn ids_of(v: &Value) -> Vec<Vec<u32>> {
     v.as_array()

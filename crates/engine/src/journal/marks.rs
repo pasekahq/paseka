@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 
+use paseka_contracts::generated::c8::Mark;
 use rusqlite::{Connection, TransactionBehavior, params};
-use ulei_contracts::generated::c8::Mark;
 
 use super::{Error, Journal, Turn, exists};
 

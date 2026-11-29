@@ -7,7 +7,7 @@
 //! [[command]]
 //! id = "restart-user-unit"
 //! argv = ["/usr/bin/systemctl", "--user", "-M", "someone@", "restart", "{arg}"]
-//! arg = ["ulei-inbox.service", "ulei-tg.service"]
+//! arg = ["paseka-inbox.service", "paseka-tg.service"]
 //! timeout_s = 60
 //! max_output_bytes = 65536
 //! ```
@@ -539,7 +539,8 @@ max_output_bytes = 100
             .contains("starts with -")
         );
         assert!(
-            err(&with_cmd("id = \"a\"\nargv = [\"/a\", \"<ULEI_USER>@\"]")).contains("placeholder")
+            err(&with_cmd("id = \"a\"\nargv = [\"/a\", \"<PASEKA_USER>@\"]"))
+                .contains("placeholder")
         );
         assert!(err(&with_cmd("id = \"a\"\nargv = [\"/a\"]\ntimeout_s = 0")).contains("range"));
         assert!(

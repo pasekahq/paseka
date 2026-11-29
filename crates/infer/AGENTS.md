@@ -1,4 +1,4 @@
-# AGENTS.md — `ulei-infer`
+# AGENTS.md — `paseka-infer`
 
 The inference stack (ADR-0087): the lower layers written once per CPU architecture, the models
 on top as feature-gated modules. Today it holds the encoder engine of the garden's embedders at
@@ -83,9 +83,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - No default features: a user enables the models it runs. CI builds, lints and tests with
   `--all-features`; the golden test needs `bert` (`required-features`).
 - It is a library crate (class `"lib"`, ADR-0072), not a module: it depends on no workspace
-  crate, has no binary, reads no environment or `ulei.toml`, spawns nothing and opens no socket;
+  crate, has no binary, reads no environment or `paseka.toml`, spawns nothing and opens no socket;
   it opens only the paths its caller hands it. Only the modules in `users` of its `Cargo.toml`
-  (today `ulei-garden` and its binary package `ulei-garden-embed`) may depend on it; a new user needs an ADR. Budgets belong to the binaries
+  (today `paseka-garden` and its binary package `paseka-garden-embed`) may depend on it; a new user needs an ADR. Budgets belong to the binaries
   that link it. `cargo xtask arch` enforces this. Everything of the inference stack lives in
   this one crate: library to library dependencies stay forbidden.
 - A model is configuration and a weight file. In `bert`, no code path names a model; per-model
@@ -94,7 +94,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `bert` reads weights only through slices borrowed from `weights::Checkpoint` or
   `weights::file::WeightFile` (`bert::params::Tensors`), so a mapped backing replaces the owned
   buffers without touching the model. `bert::convert` writes the int8 weight file from a
-  checkpoint (pure computation; the CLI is `ulei-garden-embed convert`, ADR-0087 section 2): the
+  checkpoint (pure computation; the CLI is `paseka-garden-embed convert`, ADR-0087 section 2): the
   int8 rules of ADR-0087 sections 2 and 3 (symmetric, `max |x| / 127`, round half away from
   zero, clamp to +-127), the token table in the caller's row order with its id -> row map, the
   activation block size B in the header (`act_block`, default 32) with the config, pooling, the
@@ -121,17 +121,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   prefixes, `/3` without the content digest) is refused with "convert the model again"; a weight file of another model family
   with its own reason.
 - Every numeric change is checked against the golden dumps of ADR-0087 E0: `tests/golden.rs`,
-  run with `--features bert` (or `--all-features`), `ULEI_INFER_GOLDEN_DIR` (the model's dump
-  directory with `manifest.json`) and `ULEI_INFER_MODEL_DIR` (the checkpoint with `config.json`
+  run with `--features bert` (or `--all-features`), `PASEKA_INFER_GOLDEN_DIR` (the model's dump
+  directory with `manifest.json`) and `PASEKA_INFER_MODEL_DIR` (the checkpoint with `config.json`
   and `model.safetensors`); without them it skips. Acceptance: every `emb` / `layer_NN` max abs
   diff <= 1e-4, pooled cosine >= 0.99999. The int8 path: `tests/golden_int8.rs` with
-  `ULEI_INFER_INT8_FILE` (the converted file) and `ULEI_INFER_GOLDEN_DIR`; acceptance pooled
+  `PASEKA_INFER_INT8_FILE` (the converted file) and `PASEKA_INFER_GOLDEN_DIR`; acceptance pooled
   cosine against PyTorch fp32 >= 0.999 on every case for a model under 24 layers (e5-small),
   >= 0.997 on every case and a median >= 0.998 from 24 layers (bge-m3; ADR-0087 open question 7), and the tokenizer's ids from each case's
   `prefixed_text` equal to its `input_ids` with `embed_text` bit-identical to the ids path.
-  Optional: `ULEI_INFER_SIM_DIR` and `ULEI_INFER_SIM_LINEAR_DIR` (dumps of the Python
+  Optional: `PASEKA_INFER_SIM_DIR` and `PASEKA_INFER_SIM_LINEAR_DIR` (dumps of the Python
   simulation of the scheme: end to end, per layer on the simulation's input, per linear layer
-  on its input, the last within 1e-5 of `1 + |y|`), `ULEI_INFER_MODEL_DIR` (fp32 timing). Run them at opt-level 3; the debug
+  on its input, the last within 1e-5 of `1 + |y|`), `PASEKA_INFER_MODEL_DIR` (fp32 timing). Run them at opt-level 3; the debug
   profile is 30 to 60 times slower.
 - `unsafe` is denied (workspace lint `unsafe_code = "deny"`). ADR-0087 section 5 lifts it for
   these modules only, each by one `#[allow(unsafe_code)]` on its `mod` line: `weights::map` (the
@@ -144,9 +144,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   written or truncated while mapped (the converter renames a new file into place).
 - The dependencies are `serde_json` and `rustix` (feature `mm`, for `mmap`; raw syscalls, no
   libc, ADR-0087 `Affects: dep:rustix`); a new one needs an ADR.
-- `tests/tokenizer_parity.rs` (ignored): `ULEI_INFER_TOKENIZER_FILE` (a weight file) and
-  `ULEI_INFER_TOKENIZER_CASES` (JSON lines `{"text", "ids"}` of the reference); its second test
-  runs random text through the real tokenizer (`ULEI_INFER_FUZZ_ROUNDS`).
+- `tests/tokenizer_parity.rs` (ignored): `PASEKA_INFER_TOKENIZER_FILE` (a weight file) and
+  `PASEKA_INFER_TOKENIZER_CASES` (JSON lines `{"text", "ids"}` of the reference); its second test
+  runs random text through the real tokenizer (`PASEKA_INFER_FUZZ_ROUNDS`).
 - `examples/tokenize_probe.rs` (feature `bert`) is the E2 probe: ids and encode time per text
   line, from a weight file or a `tokenizer.json` alone, and the text-in vectors.
 - `examples/mem_probe.rs` (feature `bert`) is the E4 memory and start-up probe: it reads

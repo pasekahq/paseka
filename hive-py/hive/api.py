@@ -32,7 +32,7 @@ WAIT_DISPUTED = 'disputed'
 RESOLUTIONS = ('accept', 'rework')
 # A reminder card fell due and waits for the secretary or the direct fallback (hive/reminder.py, ADR-0100).
 WAIT_REMINDER = 'reminder'
-# ulei-tg notify's limit of one notice.
+# paseka-tg notify's limit of one notice.
 REMINDER_MAX_BYTES = 32 * 1024
 WAITS = {'epic': WAIT_CHILDREN, 'recurring': WAIT_SCHEDULE}   # kind -> the wait it starts and stays in
 OVERLAP = ('skip', 'queue')

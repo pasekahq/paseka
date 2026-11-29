@@ -1,4 +1,4 @@
-//! The `inbox` thread of `ulei-tg` against a fake C6 engine on a Unix socket and the fake Bot
+//! The `inbox` thread of `paseka-tg` against a fake C6 engine on a Unix socket and the fake Bot
 //! API: it holds `inbox_turns` for the owner's direct chat, reads each handed-over turn
 //! quietly, sends a consumed answer once and reports the delivery.
 
@@ -16,14 +16,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use paseka_channels::bot_api::{Client as BotClient, Config, Sender};
+use paseka_channels::c6::Client;
+use paseka_channels::render::{SendOptions, plan_reply};
+use paseka_channels::tg::{Inbox, Outbound, SentTexts};
 use serde_json::json;
 use support::fake_bot_api::{self, FakeBotApi, Recorded};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
 use support::fake_clock::FakeClock;
-use ulei_channels::bot_api::{Client as BotClient, Config, Sender};
-use ulei_channels::c6::Client;
-use ulei_channels::render::{SendOptions, plan_reply};
-use ulei_channels::tg::{Inbox, Outbound, SentTexts};
 
 const OWNER: i64 = 42;
 const OTHER_OWNER: i64 = 43;
@@ -36,7 +36,7 @@ const RETRY: Duration = Duration::from_secs(2);
 /// The inbox's first wait once the engine refused every owner.
 const REFUSED_FIRST: Duration = Duration::from_secs(5);
 
-/// The inbox and delivery threads of `ulei-tg` over the fakes.
+/// The inbox and delivery threads of `paseka-tg` over the fakes.
 struct Harness {
     bot: FakeBotApi,
     outbound: Outbound,
@@ -176,7 +176,7 @@ fn a_consumed_answer_is_sent_once_ringing_to_no_message_and_reported_sent() {
 
 #[test]
 fn the_files_of_an_answer_are_parts_of_its_delivery() {
-    let dir = std::env::temp_dir().join(format!("ulei-inbox-media-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("paseka-inbox-media-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let pdf = dir.join("report.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\nsynthetic\n%%EOF\n").expect("pdf");

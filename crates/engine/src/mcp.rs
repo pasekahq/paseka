@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use paseka_contracts::generated::c4g;
 use serde_json::Value;
-use ulei_contracts::generated::c4g;
 
 pub use client::Endpoint;
 pub use recovery::{Clock, SystemClock};

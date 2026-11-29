@@ -1,4 +1,4 @@
-# ulei-memory
+# paseka-memory
 
 Memory below the garden: the archive of raw items of every source as they came, immutable and
 stored without loss, indexed by FTS5 and metadata (ADR-0051 section 2, contract C10), and the
@@ -6,10 +6,10 @@ forest: the summaries of the archive's sessions the night gardener makes, search
 archive (ADR-0079). Rules for coding agents: [`AGENTS.md`](AGENTS.md).
 
 The library `archive::Archive` holds the store over one SQLite file; `pull` pulls the engine's
-dialogue into it through C6 `raw_sessions` (ADR-0051 section 3); the binary `ulei-memory` serves
-it as the daemon `ulei-memory serve`, removes from it by the owner's command
-`ulei-memory delete`, and fills it from a stream of items with `ulei-memory import`. The binary
-is released with the others and runs under the user unit `deploy/systemd/ulei-memory.service`
+dialogue into it through C6 `raw_sessions` (ADR-0051 section 3); the binary `paseka-memory` serves
+it as the daemon `paseka-memory serve`, removes from it by the owner's command
+`paseka-memory delete`, and fills it from a stream of items with `paseka-memory import`. The binary
+is released with the others and runs under the user unit `deploy/systemd/paseka-memory.service`
 (ADR-0070); setting it up and importing a former runtime's history:
 [`docs/runbooks/memory-archive.md`](../../docs/runbooks/memory-archive.md).
 
@@ -84,11 +84,11 @@ entry its `seq` and drop the `seq` of a deleted one, which is never given again.
 
 ## The daemon
 
-`ulei-memory serve [--config PATH]` reads `memory.archive`, `memory.socket` and
-`engine.c6_socket` from `ulei.toml` (the flag, else `ULEI_CONFIG`, `XDG_CONFIG_HOME`, `HOME`),
+`paseka-memory serve [--config PATH]` reads `memory.archive`, `memory.socket` and
+`engine.c6_socket` from `paseka.toml` (the flag, else `PASEKA_CONFIG`, `XDG_CONFIG_HOME`, `HOME`),
 opens the archive for its own uid, binds the socket at mode 0600 in a directory of its own uid
 that no other user can reach (created 0700 when missing), pulls the dialogue once, prints
-`ulei-memory ready <socket>` on stdout and serves until `accept` fails. Every failure to start
+`paseka-memory ready <socket>` on stdout and serves until `accept` fails. Every failure to start
 is one stderr line: exit 2 when the config is refused (no restart fixes it), else exit 1; a
 failed pull is not one, `health` names it.
 
@@ -124,7 +124,7 @@ A pull asks the engine's socket for C6 `raw_sessions` pages of at most 100 messa
 cursor stored for source `dialogue`, each exchange within 5 s and its answer at most 512 KiB,
 until a page carries no cursor. Each message becomes an item: `source` `dialogue`,
 `external_id` `<session_key>/<session_id>/<seq>`, `who` its role, `at` its `ts`, `kind`
-`application/vnd.ulei.c4g-message+json`, the bytes of `message` and the text of `content`. Each
+`application/vnd.paseka.c4g-message+json`, the bytes of `message` and the text of `content`. Each
 `skipped` message of the page becomes a reference in `skipped` under the same external id, with
 its `len` and `ts`. The page's items, references and cursor are stored in one transaction, so a
 pull cut between pages repeats at most one page, which dedup answers `duplicate`. The engine's
@@ -135,7 +135,7 @@ before it stay stored.
 
 ## The forest
 
-The night gardener (`ulei-engine night`, ADR-0078) sends each session of an archive source, or
+The night gardener (`paseka-engine night`, ADR-0078) sends each session of an archive source, or
 each part of a long one, to a model and stores the session's summary with `forest_put` (ADR-0079):
 the session's key, the span of its messages, links to their entries, the run and route that made
 it. A part sent again replaces its record; a later continuation of a session is a record beside
@@ -146,7 +146,7 @@ How to check the forest after a night: `docs/runbooks/night-gardener.md`.
 
 ## The owner's delete
 
-`ulei-memory delete <id> --reason <text> [--config PATH]` opens the archive named by the same
+`paseka-memory delete <id> --reason <text> [--config PATH]` opens the archive named by the same
 config, refuses one that does not exist rather than creating it, and runs the archive's
 `delete` with this process's pid and real uid as the caller. It prints one stderr line: the id
 with the removed length and entry count and exit 0, or why nothing was removed and exit 1. An
@@ -154,10 +154,10 @@ unknown id writes nothing.
 
 ## The import
 
-`ulei-memory import [--skip N] [--config PATH]` reads JSON Lines on stdin and puts each line
+`paseka-memory import [--skip N] [--config PATH]` reads JSON Lines on stdin and puts each line
 through the daemon at `memory.socket`, the transport the connectors' runner uses; it opens no
 archive file and reads no other key. Compressed input is decompressed before it:
-`zcat history.jsonl.gz | ulei-memory import`. A line is a C10 `PutRequest` (`source`,
+`zcat history.jsonl.gz | paseka-memory import`. A line is a C10 `PutRequest` (`source`,
 `external_id`, `who`, `at`, `kind`, `text`, `bytes_b64`), or one with `bytes_path`, the path of
 a local file the client reads, instead of `bytes_b64`; either may add `id`, the original's
 lowercase hex SHA-256, which the client checks before it sends anything. The daemon never opens

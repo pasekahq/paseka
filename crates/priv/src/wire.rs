@@ -1,4 +1,4 @@
-//! The module-internal wire between `ulei-priv` and `ulei-priv serve` (ADR-0073 section 7).
+//! The module-internal wire between `paseka-priv` and `paseka-priv serve` (ADR-0073 section 7).
 //!
 //! One request line per connection, at most [`MAX_REQUEST`] bytes with its newline:
 //! `{"op":"list"}` or `{"op":"run","id":"<id>","args":["<value>"]}`. The reply is one JSON

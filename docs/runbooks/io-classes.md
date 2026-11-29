@@ -1,9 +1,9 @@
-# Runbook: IO and CPU classes of the ulei units and Hive heads
+# Runbook: IO and CPU classes of the paseka units and Hive heads
 
 A manual procedure, never run in CI and never run by an agent on its own: the owner, or the
-secretary on the owner's word, runs it on the deployment host as the account that runs the ulei
+secretary on the owner's word, runs it on the deployment host as the account that runs the paseka
 units. It puts the class slices of ADR-0103 in force: it delegates the io controller to the user
-manager if it is missing, gives `ulei.toml` the disk's values, installs the slices, removes the
+manager if it is missing, gives `paseka.toml` the disk's values, installs the slices, removes the
 drop-ins that would override them, and checks the caps the kernel applies. Section 1 is
 the reference for reading the classes at any time.
 
@@ -11,7 +11,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 | Placeholder | Meaning |
 |---|---|
-| `<ULEI_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
 | `<CONFIG_HOME>` | `$XDG_CONFIG_HOME` of the account (default `$HOME/.config`). |
 | `<UID>` | The account's uid (`id -u`). |
 | `<DEVICE>` | The whole block device the data's filesystem sits on, such as `/dev/vdz`: `findmnt -no SOURCE -T <data dir>`, and for a partition its disk, `lsblk -no PKNAME <source>`. A device-mapper device (LVM, crypt) is named itself: the slice's reads are throttled and counted there, not on the disk below. |
@@ -19,20 +19,20 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<HIVE_CONFIG>` | The Hive's config file (`HIVE_CONFIG` of the dispatcher). |
 | `<MANAGER>` | `/sys/fs/cgroup/user.slice/user-<UID>.slice/user@<UID>.service`. |
 | `<RUNTIME>` | `$XDG_RUNTIME_DIR` of the account (`/run/user/<UID>`). |
-| `<SLICE>` | One of `ulei.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and `background.slice`. |
+| `<SLICE>` | One of `paseka.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and `background.slice`. |
 | `<KEY>=<VALUE>` | A key of a slice the host keeps that is no CPU or IO key, such as the heads' memory ceiling `MemoryHigh`. |
 
 ## 1. The classes and how to read them
 
 | Class | Slice | Members | Caps |
 |---|---|---|---|
-| interactive | `ulei.slice` | ulei-engine, ulei-inbox, ulei-tg, ulei-memory, ulei-hive-mcp, ulei-garden, ulei-uncertain, ulei-hive-watchdog | none |
+| interactive | `paseka.slice` | paseka-engine, paseka-inbox, paseka-tg, paseka-memory, paseka-hive-mcp, paseka-garden, paseka-uncertain, paseka-hive-watchdog | none |
 | Hive heads | `hive-heads.slice` | every head and script of the hive, idle IO class, nice 10 | `CPUWeight=50`, `CPUQuota` half the CPUs, 33 % of the read and 20 % of the write IOPS |
 | urgent owner heads | `hive-urgent.slice` | the at most two urgent runs, `CPUWeight=1000`, best-effort IO class at level 0 | `CPUWeight=1000`, 15 % and 10 % |
-| background | `background.slice` | ulei-night, ulei-connectors and its runs, the host's backups, imports and other batch work, idle IO class | `CPUWeight=1`, `CPUQuota` a quarter of the CPUs, 25 % and 20 % |
+| background | `background.slice` | paseka-night, paseka-connectors and its runs, the host's backups, imports and other batch work, idle IO class | `CPUWeight=1`, `CPUQuota` a quarter of the CPUs, 25 % and 20 % |
 
 `hive-heads.slice` and `hive-urgent.slice` lie under `hive.slice`, which has `CPUWeight=30` and
-no cap: the whole hive yields the CPU to `ulei.slice` and `app.slice` at 100. Their cgroups are
+no cap: the whole hive yields the CPU to `paseka.slice` and `app.slice` at 100. Their cgroups are
 `<MANAGER>/hive.slice/hive-heads.slice` and `<MANAGER>/hive.slice/hive-urgent.slice`, the
 others `<MANAGER>/<slice>`. A slice's cgroup exists while a unit runs in it.
 
@@ -71,7 +71,7 @@ It must name `io`. If not, as root:
 
 ```sh
 mkdir -p /etc/systemd/system/user@.service.d
-printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > /etc/systemd/system/user@.service.d/90-ulei-io.conf
+printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > /etc/systemd/system/user@.service.d/90-paseka-io.conf
 systemctl daemon-reload
 systemctl restart user@<UID>.service
 ```
@@ -81,7 +81,7 @@ drop-in, `systemctl daemon-reload` and restart `user@<UID>.service` again.
 
 ### 2.2 The disk's values
 
-Add to `<CONFIG_HOME>/ulei/ulei.toml`, in this table form only:
+Add to `<CONFIG_HOME>/paseka/paseka.toml`, in this table form only:
 
 ```toml
 [host.io]
@@ -93,10 +93,10 @@ write_iops = <WRITE_IOPS>
 ### 2.3 Install the slices
 
 ```sh
-cd <ULEI_CHECKOUT> && deploy/install.sh <RELEASE_DIR>
+cd <PASEKA_CHECKOUT> && deploy/install.sh <RELEASE_DIR>
 ```
 
-It writes `ulei.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and
+It writes `paseka.slice`, `hive.slice`, `hive-heads.slice`, `hive-urgent.slice` and
 `background.slice` into `<CONFIG_HOME>/systemd/user/` with the caps of section 1 and prints a line
 when `[host.io]` is missing or the user manager has no io controller. Before it replaces a slice
 file of other bytes, it prints `the new <SLICE> drops from <path>: <KEY>=<VALUE>; ...`, each
@@ -154,7 +154,7 @@ and with one stderr line naming it.
 
 ```sh
 systemctl --user daemon-reload
-slices="ulei.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
+slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 systemctl --user show $slices -p Id -p DropInPaths
 systemctl --user show $slices -p DropInPaths --value | tr ' ' '\n' |
   xargs -r grep -HE '^[[:space:]]*(Startup)?(CPU|IO|AllowedCPUs)'

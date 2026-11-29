@@ -9,12 +9,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fake_gateway::{Answer, FakeGateway, STREAM_HEAD, chunk, gateway_error, json_bytes, line};
-use serde_json::Value;
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     CancelAnswer, Error as GatewayError, ErrorClass, EventType, RoutesAnswer, StopReason,
     StreamEvent, TurnRequest,
 };
-use ulei_engine::gateway::{Client, Error, MAX_HEAD, MAX_LINE, Malformed};
+use paseka_engine::gateway::{Client, Error, MAX_HEAD, MAX_LINE, Malformed};
+use serde_json::Value;
 
 const SLOW: Duration = Duration::from_secs(2);
 const SHORT: Duration = Duration::from_millis(30);

@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
-use ulei_garden::api::{ApiConfig, Garden, Hybrid, MAX_POINTERS};
-use ulei_garden::miss::{self, ProducerKey, Queued};
-use ulei_garden::model::{Domain, EntityId};
-use ulei_garden::rerank::{NoReranker, Reranker};
-use ulei_garden::search::{Hit, PointerGate, SearchError};
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
+use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_POINTERS};
+use paseka_garden::miss::{self, ProducerKey, Queued};
+use paseka_garden::model::{Domain, EntityId};
+use paseka_garden::rerank::{NoReranker, Reranker};
+use paseka_garden::search::{Hit, PointerGate, SearchError};
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
 
 fn garden(config: ApiConfig) -> Garden {
     garden_with(config, Box::new(NoReranker))
@@ -700,7 +700,7 @@ fn address(entity: &str, fact: &str, source: &str) -> c7::ProposeRequest {
 }
 
 /// The stored record of a `seeded` answer.
-fn record(g: &Garden, answer: &c7::ProposeResponse) -> ulei_garden::store::SeedRecord {
+fn record(g: &Garden, answer: &c7::ProposeResponse) -> paseka_garden::store::SeedRecord {
     assert_eq!(answer.status, c7::ProposalStatus::Seeded, "{answer:?}");
     let seq = answer.proposal_id.strip_prefix("seed:").unwrap();
     g.store().seed(seq.parse().unwrap()).unwrap().unwrap()

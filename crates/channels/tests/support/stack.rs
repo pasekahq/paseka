@@ -1,5 +1,5 @@
-//! The real `ulei-engine serve` on the fake gateway and the real `ulei-tg` on the fake Bot API,
-//! from one synthetic `ulei.toml` in a scratch directory. The engine is the binary of the same
+//! The real `paseka-engine serve` on the fake gateway and the real `paseka-tg` on the fake Bot API,
+//! from one synthetic `paseka.toml` in a scratch directory. The engine is the binary of the same
 //! workspace build, reached only over C6; `cargo test --workspace` builds it.
 
 use std::fs::{self, DirBuilder, File, Permissions};
@@ -33,7 +33,7 @@ pub(crate) struct Stack {
 }
 
 impl Stack {
-    /// Starts the gateway, the engine on it, the Bot API and `ulei-tg` on both; the bot
+    /// Starts the gateway, the engine on it, the Bot API and `paseka-tg` on both; the bot
     /// answers `getMe`, the owner's coalescing window is 0.3 s.
     pub(crate) fn start() -> Self {
         let dir = Scratch::new();
@@ -45,7 +45,7 @@ impl Stack {
         );
         let config = write_config(&dir, &bot);
         let engine = start_engine(&dir, &config);
-        let tg = Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+        let tg = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
             .arg("--config")
             .arg(&config)
             .env_clear()
@@ -55,7 +55,7 @@ impl Stack {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn ulei-tg");
+            .expect("spawn paseka-tg");
         Self {
             bot,
             gateway,
@@ -65,7 +65,7 @@ impl Stack {
         }
     }
 
-    /// The attachments directory of `ulei-tg`.
+    /// The attachments directory of `paseka-tg`.
     pub(crate) fn inbox(&self) -> PathBuf {
         self.dir.path("inbox")
     }
@@ -75,10 +75,10 @@ impl Stack {
         self.dir.path(name)
     }
 
-    /// Stops `ulei-tg` with SIGTERM, which must exit 0, then the engine; the stderr of
-    /// `ulei-tg`.
+    /// Stops `paseka-tg` with SIGTERM, which must exit 0, then the engine; the stderr of
+    /// `paseka-tg`.
     pub(crate) fn stop(&mut self) -> String {
-        let tg = self.tg.take().expect("ulei-tg");
+        let tg = self.tg.take().expect("paseka-tg");
         sigterm(&tg);
         let output = finish(tg);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -98,8 +98,8 @@ impl Drop for Stack {
     }
 }
 
-/// `ulei.toml` of both daemons: the engine on the gateway with owner session
-/// [`OWNER_SESSION`], `ulei-tg` on the Bot API and the STT endpoint of `bot`, owner [`OWNER`],
+/// `paseka.toml` of both daemons: the engine on the gateway with owner session
+/// [`OWNER_SESSION`], `paseka-tg` on the Bot API and the STT endpoint of `bot`, owner [`OWNER`],
 /// token file 0600.
 fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
     let brain = dir.path("brain");
@@ -132,12 +132,12 @@ fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
         files = bot.file_base_url(),
         stt_env = stt_env.display(),
     );
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).expect("config");
     path
 }
 
-/// `ulei-engine serve` in `dir` once it is ready; its stderr goes to `engine.log` there.
+/// `paseka-engine serve` in `dir` once it is ready; its stderr goes to `engine.log` there.
 fn start_engine(dir: &Scratch, config: &Path) -> Child {
     let log = File::create(dir.path("engine.log")).expect("engine log");
     let mut child = Command::new(engine_binary())
@@ -157,22 +157,22 @@ fn start_engine(dir: &Scratch, config: &Path) -> Child {
         .read_line(&mut line)
         .expect("ready line");
     assert!(
-        line.starts_with("ulei-engine ready "),
+        line.starts_with("paseka-engine ready "),
         "no ready line: {line:?}, {}",
         fs::read_to_string(dir.path("engine.log")).unwrap_or_default()
     );
     child
 }
 
-/// The `ulei-engine` binary of this build: in the target directory that holds this test.
+/// The `paseka-engine` binary of this build: in the target directory that holds this test.
 fn engine_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test executable");
     exe.ancestors()
-        .map(|dir| dir.join("ulei-engine"))
+        .map(|dir| dir.join("paseka-engine"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-engine above {}; build the workspace (cargo test --workspace)",
+                "no paseka-engine above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
@@ -191,7 +191,7 @@ impl Scratch {
             PathBuf::from("/tmp")
         };
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("ulei-e2e-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-e2e-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         DirBuilder::new()
             .mode(0o700)

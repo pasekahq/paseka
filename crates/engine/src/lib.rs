@@ -1,6 +1,6 @@
 //! Own synchronous agent loop: tool loop, tools, sessions; all model calls go to the qb gateway.
 //!
-//! This crate talks to other modules only through `ulei-contracts` and the wire; see
+//! This crate talks to other modules only through `paseka-contracts` and the wire; see
 //! `AGENTS.md` and `docs/architecture/adr/0010-*.md`.
 
 #![forbid(unsafe_code)]
@@ -28,7 +28,7 @@ pub mod web;
 pub mod window;
 pub mod zone;
 
-/// Wire types of the contracts this module speaks (`[package.metadata.ulei] contracts`).
+/// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
 pub mod wire {
-    pub use ulei_contracts::generated::{c4g, c6, c7, c8, c10};
+    pub use paseka_contracts::generated::{c4g, c6, c7, c8, c10};
 }

@@ -1,7 +1,7 @@
-//! Typed reads of the `ulei.toml` values the core's binaries take from
-//! `ulei_contracts::config`.
+//! Typed reads of the `paseka.toml` values the core's binaries take from
+//! `paseka_contracts::config`.
 
-use ulei_contracts::config::{Config, Value};
+use paseka_contracts::config::{Config, Value};
 
 /// The non-empty string of `key`; an error is one line naming the key.
 ///

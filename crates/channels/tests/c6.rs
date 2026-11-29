@@ -1,4 +1,4 @@
-//! The engine link of `ulei-tg` against a fake C6 engine on a Unix socket and the fake Bot API:
+//! The engine link of `paseka-tg` against a fake C6 engine on a Unix socket and the fake Bot API:
 //! turns and commands reach their C6 methods, each accepted turn is read to its end, and its
 //! replies and failures reach the owner.
 
@@ -17,17 +17,17 @@ use std::os::unix::net::UnixListener;
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseka_channels::bot_api::{Client as BotClient, Config, Sender};
+use paseka_channels::c6::Client;
+use paseka_channels::ingress::{Command, MessageKind, Output, Turn, Zone};
+use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
+use paseka_channels::tg::{
+    Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound, SentTexts, spawn_vital,
+};
 use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
 use support::fake_clock::FakeClock;
-use ulei_channels::bot_api::{Client as BotClient, Config, Sender};
-use ulei_channels::c6::Client;
-use ulei_channels::ingress::{Command, MessageKind, Output, Turn, Zone};
-use ulei_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
-use ulei_channels::tg::{
-    Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound, SentTexts, spawn_vital,
-};
 
 const CHAT: i64 = 1001;
 const OTHER_CHAT: i64 = 1002;
@@ -36,7 +36,7 @@ const BUSY_CHATS: [i64; 4] = [1003, 1004, 1005, 1006];
 const KEY: &str = "agent:main:telegram:dm:1001";
 const SINCE: f64 = 1_790_003_600.0;
 
-/// The link and delivery threads of `ulei-tg` over the fakes, on virtual time.
+/// The link and delivery threads of `paseka-tg` over the fakes, on virtual time.
 struct Harness {
     bot: FakeBotApi,
     clock: Arc<FakeClock>,
@@ -902,7 +902,7 @@ fn a_read_that_reaches_the_call_timeout_is_made_again_with_the_same_cursor() {
 }
 
 /// Set in the child run of the test below, which re-runs it in a process of its own.
-const PANIC_CHILD: &str = "ULEI_TG_TEST_PANIC_CHILD";
+const PANIC_CHILD: &str = "PASEKA_TG_TEST_PANIC_CHILD";
 
 #[test]
 fn a_panic_of_the_engine_thread_exits_the_process_with_status_one_and_one_line() {
@@ -919,6 +919,6 @@ fn a_panic_of_the_engine_thread_exits_the_process_with_status_one_and_one_line()
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(1), "{stderr}");
-    let line = "ulei-tg: engine thread panicked: synthetic worker fault";
+    let line = "paseka-tg: engine thread panicked: synthetic worker fault";
     assert_eq!(stderr.lines().filter(|l| *l == line).count(), 1, "{stderr}");
 }

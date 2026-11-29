@@ -1,5 +1,5 @@
 # Parent of the hive's classes (user unit, ADR-0103): hive-heads.slice and hive-urgent.slice lie
-# under it. CPUWeight=30 makes the whole hive subtree yield the CPU to ulei.slice and app.slice at
+# under it. CPUWeight=30 makes the whole hive subtree yield the CPU to paseka.slice and app.slice at
 # 100, while the heads' own weights split its share among them. No IO, CPU quota or memory limit:
 # the caps sit on its children.
 [Unit]

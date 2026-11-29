@@ -10,12 +10,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-use ulei_channels::ingress::{
+use paseka_channels::ingress::{
     Author, Command, Engine, EngineError, EngineStatus, FileSource, Ingress, IngressConfig,
     Interrupted, MessageKind, MessageTexts, NewSession, Output, Ports, ReactionConfig, RemoteFile,
     RouteSwitch, Timing, Transcriber, Turn, Update, UpdateKind, Zone, ZoneError, run_command,
 };
+use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
 const OGG: &[u8] = b"OggS\x00\x02rest";
@@ -119,7 +119,7 @@ impl Inbox {
     fn new() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "ulei-ingress-test-{}-{}",
+            "paseka-ingress-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));

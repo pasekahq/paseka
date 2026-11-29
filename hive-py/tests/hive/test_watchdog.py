@@ -1,5 +1,5 @@
 """The stall watchdog (ADR-0101) on a fake hive store, fake qb limits, a fake journal and escalation source, a fake
-`ulei-tg` and an injected clock, with no dispatcher ticking: each stall condition makes exactly one `watchdog_alert`, a
+`paseka-tg` and an injected clock, with no dispatcher ticking: each stall condition makes exactly one `watchdog_alert`, a
 healthy hive none, a repeat only after its cooldown; an alert nobody claims or whose claim falls silent is sent once as
 it is with its receipt recorded and the secretary told, a withdrawn one never, and a failed send is retried and not
 delivered."""
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
-from test_delivery_adapter import c1, ulei_keys  # noqa: F401
+from test_delivery_adapter import c1, paseka_keys  # noqa: F401
 from test_hive import env, mk, mk_series  # noqa: F401
 from test_reminder import cli, receipt, tg_answers, tg_calls
 from hive import api, delivery, store, watchdog
@@ -346,7 +346,7 @@ def test_a_ticking_dispatcher_sends_an_overdue_alert_too(hive, env, tmp_path):
 
 
 def test_alerts_are_valid_c1_packets_for_the_owner_inbox(hive, tmp_path, c1):
-    cfg = dict(hive.cfg, delivery='ulei', **ulei_keys(tmp_path, c1.path))
+    cfg = dict(hive.cfg, delivery='paseka', **paseka_keys(tmp_path, c1.path))
     cooldown(hive.conn)
     [fired] = hive.run(START, cfg=cfg)['fired']
     hive.run(START + 180, cfg=cfg)

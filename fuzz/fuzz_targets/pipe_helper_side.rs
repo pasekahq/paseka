@@ -9,8 +9,8 @@ use std::io::Cursor;
 
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
-use ulei_garden::embed::HashEmbedder;
-use ulei_garden::embed::pipe::{self, Identity};
+use paseka_garden::embed::HashEmbedder;
+use paseka_garden::embed::pipe::{self, Identity};
 
 const DIM: usize = 8;
 

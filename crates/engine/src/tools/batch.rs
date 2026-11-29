@@ -5,8 +5,8 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use paseka_contracts::generated::c4g::ToolCall;
 use serde_json::{Map, Value};
-use ulei_contracts::generated::c4g::ToolCall;
 
 use super::{
     PATCH, READ_FILE, SEARCH_FILES, SKILL_VIEW, SKILLS_LIST, WRITE_FILE, py_strip, realpath,

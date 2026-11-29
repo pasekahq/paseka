@@ -1,7 +1,7 @@
 # Runbook: a places list into the places bed
 
 The owner's secretary agent runs it on the owner's host when the owner hands over a list of
-places: it converts the list into the format `ulei-garden places import` accepts (ADR-0080
+places: it converts the list into the format `paseka-garden places import` accepts (ADR-0080
 section 4) and imports it through the running garden daemon. The list and the converted file
 stay on the host. Examples below are invented: the town of Fennwick and its places do not exist.
 
@@ -129,7 +129,7 @@ inside a sentence. `vibe` words are compared by their stems, so word forms there
 2. Run the dry run until it prints no error:
 
    ```sh
-   ulei-garden places import <FILE> --dry-run
+   paseka-garden places import <FILE> --dry-run
    ```
 
    An error is one JSON object `{"error":"refused","lines":[...]}` that names every refused line
@@ -140,7 +140,7 @@ inside a sentence. `vibe` words are compared by their stems, so word forms there
 4. Import:
 
    ```sh
-   ulei-garden places import <FILE> [--config <ulei.toml>]
+   paseka-garden places import <FILE> [--config <paseka.toml>]
    ```
 
    The report counts the places `created`, `adopted` (a place the garden knew without the bed)
@@ -157,17 +157,17 @@ one JSON object on stdout: the answer with exit 0, or an error with exit 1, or e
 arguments that form no command (`{"error":"usage",...}`). A refusal is
 `{"error":"refused","refused":[{"rule":...,"message":...}]}`, with `key` for an attribute, and
 writes nothing; an unreachable socket is `{"error":"failed","message":...}`. Times are Unix
-seconds and default to now; `--config <ulei.toml>` works as for the import.
+seconds and default to now; `--config <paseka.toml>` works as for the import.
 
 Search. The filters are flags (`--cuisine` and `--status` may repeat), or the whole
 `PlacesSearchRequest` of C7 goes in `--request`. The answer is the daemon's
 `PlacesSearchResponse` as sent, best first, each place with its `maps_url`:
 
 ```sh
-ulei-garden places search --cuisine noodles --near '0.5041, -25.0032' --max-distance-m 1500 \
+paseka-garden places search --cuisine noodles --near '0.5041, -25.0032' --max-distance-m 1500 \
   --min-rating 4.2 --max-price-for-two 60 --status active --vibe 'quiet courtyard' \
   --open-now --local-time 2031-03-20T19:30 --limit 3
-ulei-garden places search --request '{"filters":{"cuisine":["noodles"]},"limit":3}'
+paseka-garden places search --request '{"filters":{"cuisine":["noodles"]},"limit":3}'
 ```
 
 `--open-now` without `--local-time`, or `--max-distance-m` without `--near` and without a
@@ -178,7 +178,7 @@ each attribute as `--attr key=value` with the keys and value forms of the import
 same source and `--checked-at`, the day the value was seen:
 
 ```sh
-ulei-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \
+paseka-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \
   --attr 'address=Harbour Row 9' --attr cuisine=seafood --attr 'location=0.5049, -25.0011' \
   --checked-at 1931990400
 ```
@@ -194,7 +194,7 @@ or alias and writes a name it does not hold as a new candidate with the `--sourc
 source. `--better-than` is the id of a place the owner said this one beats:
 
 ```sh
-ulei-garden places verdict --name 'Tidepool Kitchen' --verdict +1 \
+paseka-garden places verdict --name 'Tidepool Kitchen' --verdict +1 \
   --source-ref chat:msg-9003 --note 'good chowder, slow service' --said-at 1932076800
 ```
 

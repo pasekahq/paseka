@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ulei_contracts::generated::c10::{
+use paseka_contracts::generated::c10::{
     Error as ArchiveError, ForestForgetRequest, ForestForgetResponse, ForestSearchRequest,
     ForestSearchResponse, ReadRequest, ReadResponse, SearchRequest, SearchResponse,
 };

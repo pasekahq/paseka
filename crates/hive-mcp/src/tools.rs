@@ -3,13 +3,13 @@
 //! read-only snapshot tools `hive_inspect`, `hive_health` and `hive_file` of ADR-0086; the
 //! reminder verbs of `hive_reminder`, ADR-0101).
 
-use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c2::{
+use paseka_contracts::generated::c2::{
     Ack, CardRef, CardStatus, Empty, HiveCancelInput, HiveCreateInput, HiveCreateInputKind,
     HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput, HiveInspectOutput,
     HiveListInput, HiveListInputCardClass, HiveListInputPlacement, HiveListInputState,
     HiveListOutput, HiveReminderInput, HiveReminderInputAction, HiveResolveInput, HiveSteerInput,
 };
+use serde_json::{Map, Value, json};
 
 use crate::config::Settings;
 use crate::hive::Exit;
@@ -2230,12 +2230,12 @@ mod tests {
                 &exit(
                     1,
                     "",
-                    "hive: reminder send failed: ulei-tg notify: exit 1: synthetic\n"
+                    "hive: reminder send failed: paseka-tg notify: exit 1: synthetic\n"
                 )
             )
             .unwrap_err()
             .0,
-            "reminder send failed: ulei-tg notify: exit 1: synthetic"
+            "reminder send failed: paseka-tg notify: exit 1: synthetic"
         );
         let claim = parse(
             "hive_reminder",

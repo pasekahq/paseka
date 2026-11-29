@@ -1,4 +1,4 @@
-//! `ulei-connectors` against a fake C10 socket, with `ulei-connector-test`, scripted stdio
+//! `paseka-connectors` against a fake C10 socket, with `paseka-connector-test`, scripted stdio
 //! connectors and scripted MCP servers over pipes; `serve` under SIGTERM. A fake `systemd-run` on `PATH` records its argv, skips the launcher,
 //! which refuses outside a unit, runs the connector under `timeout` for `RuntimeMaxSec=` and
 //! prints the real one's start and result lines, or fails to start under a marker file; a fake
@@ -20,13 +20,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
 use serde_json::{Value, json};
-use ulei_contracts::generated::c11::{RunOutcome, RunRecord};
 
 use common::http::{json_answer, read_request};
 use common::{Scratch, unix_now, write_mode};
 
-const RUNNER: &str = env!("CARGO_BIN_EXE_ulei-connectors");
+const RUNNER: &str = env!("CARGO_BIN_EXE_paseka-connectors");
 const ITEM_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The binary `name` of this build: in the target directory that holds this test.
@@ -272,7 +272,7 @@ exit $code
         FakeArchive::start(&self.socket(), self.state_file(name))
     }
 
-    /// Writes `ulei.toml` with `enabled`, the paths above and the `extra` lines.
+    /// Writes `paseka.toml` with `enabled`, the paths above and the `extra` lines.
     fn config(&self, enabled: &str, extra: &str) {
         let text = format!(
             "[memory]\nsocket = \"{}\"\n\n[connectors]\ndir = \"{}\"\nstate = \"{}\"\nlog = \"{}\"\nrun_dir = \"{}\"\nenabled = \"{enabled}\"\n\n{extra}",
@@ -282,7 +282,7 @@ exit $code
             self.log().display(),
             self.run_dir().display(),
         );
-        fs::write(self.scratch.0.join("ulei.toml"), text).expect("ulei.toml");
+        fs::write(self.scratch.0.join("paseka.toml"), text).expect("paseka.toml");
     }
 
     fn manifest(&self, name: &str, manifest: &Value) {
@@ -291,16 +291,16 @@ exit $code
         fs::write(dir.join("connector.json"), manifest.to_string()).expect("manifest");
     }
 
-    /// `ulei-connector-test` as connector `name`, needing `key` when given.
+    /// `paseka-connector-test` as connector `name`, needing `key` when given.
     fn test_connector(&self, name: &str, key: Option<&str>) {
         let bin = self.dir().join(name).join("bin");
         fs::create_dir_all(&bin).expect("bin dir");
         symlink(
-            built("ulei-connector-test"),
-            bin.join("ulei-connector-test"),
+            built("paseka-connector-test"),
+            bin.join("paseka-connector-test"),
         )
         .expect("symlink");
-        let mut manifest = manifest(name, "bin/ulei-connector-test");
+        let mut manifest = manifest(name, "bin/paseka-connector-test");
         if let Some(key) = key {
             manifest["key"] = json!(key);
         }
@@ -326,13 +326,13 @@ exit $code
             .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .args(args)
             .arg("--config")
-            .arg(self.scratch.0.join("ulei.toml"))
+            .arg(self.scratch.0.join("paseka.toml"))
             .current_dir(&self.scratch.0);
         command
     }
 
     fn runner(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("run ulei-connectors")
+        self.command(args).output().expect("run paseka-connectors")
     }
 
     /// A script connector `name` that blocks reading the FIFO it returns until the test opens
@@ -492,7 +492,7 @@ fn items_arrive_under_the_manifest_name_and_a_second_run_continues_from_the_curs
     let out = bed.run("test");
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("ulei-connectors: test ok: stored 100, duplicate 0"),
+        stderr(&out).contains("paseka-connectors: test ok: stored 100, duplicate 0"),
         "{}",
         stderr(&out)
     );
@@ -510,7 +510,7 @@ fn items_arrive_under_the_manifest_name_and_a_second_run_continues_from_the_curs
     assert!(record.cursor_moved);
     let unit = record.unit.expect("the run's unit");
     let at = unit
-        .strip_prefix("ulei-connector-test-")
+        .strip_prefix("paseka-connector-test-")
         .and_then(|rest| rest.strip_suffix(".service"))
         .expect("unit name");
     assert!(at.bytes().all(|b| b.is_ascii_digit()), "{unit}");
@@ -521,7 +521,7 @@ fn items_arrive_under_the_manifest_name_and_a_second_run_continues_from_the_curs
     let (options, launcher) = call.split_once(" -- ").expect("launcher after --");
     assert!(
         options.starts_with(&format!(
-            "systemd-run --user --wait --pipe --collect --unit=ulei-connector-test-{at} --slice=background.slice --property=NoNewPrivileges=yes "
+            "systemd-run --user --wait --pipe --collect --unit=paseka-connector-test-{at} --slice=background.slice --property=NoNewPrivileges=yes "
         )),
         "{options}"
     );
@@ -538,7 +538,7 @@ fn items_arrive_under_the_manifest_name_and_a_second_run_continues_from_the_curs
             bed.dir()
                 .join("test")
                 .join("bin")
-                .join("ulei-connector-test")
+                .join("paseka-connector-test")
                 .display()
         )
     );
@@ -674,12 +674,12 @@ fn discovery_schedules_only_enabled_names_with_valid_manifests() {
     );
     let lines = stderr(&out);
     for expected in [
-        "ulei-connectors: badport: source.addresses: port 65536 of \"source.example.org:65536\" is outside 1..65535",
-        "ulei-connectors: badjson: connector.json is not a C11 Manifest: wrong field or value",
-        "ulei-connectors: renamed: manifest name \"test\" is not its directory name",
-        "ulei-connectors: missing: no connector.json in",
-        "ulei-connectors: Bad: not a connector name",
-        "ulei-connectors: .git: not a connector name",
+        "paseka-connectors: badport: source.addresses: port 65536 of \"source.example.org:65536\" is outside 1..65535",
+        "paseka-connectors: badjson: connector.json is not a C11 Manifest: wrong field or value",
+        "paseka-connectors: renamed: manifest name \"test\" is not its directory name",
+        "paseka-connectors: missing: no connector.json in",
+        "paseka-connectors: Bad: not a connector name",
+        "paseka-connectors: .git: not a connector name",
     ] {
         assert!(lines.contains(expected), "{expected:?} in {lines}");
     }
@@ -724,12 +724,12 @@ fn a_relative_key_file_or_data_dir_is_refused_before_the_connector_starts() {
     assert_eq!(record.outcome, RunOutcome::Refused);
     assert_eq!(record.code.as_deref(), Some("key_file_not_absolute"));
 
-    let text = fs::read_to_string(bed.scratch.0.join("ulei.toml")).expect("config");
+    let text = fs::read_to_string(bed.scratch.0.join("paseka.toml")).expect("config");
     let relative = text.replace(
         &format!("state = \"{}\"", bed.state().display()),
         "state = \"state\"",
     );
-    fs::write(bed.scratch.0.join("ulei.toml"), relative).expect("config");
+    fs::write(bed.scratch.0.join("paseka.toml"), relative).expect("config");
     let out = bed.run("keyed");
     assert!(
         stderr(&out).contains("keyed refused data_dir_not_absolute")
@@ -765,15 +765,15 @@ fn over_long_ids_and_cursors_and_broken_lines_end_or_refuse_the_run() {
     bed.script("crashing", "echo boom >&2; exit 3");
     bed.script(
         "launcher",
-        "echo 'ulei-connectors: exec refused seccomp: NoNewPrivs 0, Seccomp 0' >&2; exit 125",
+        "echo 'paseka-connectors: exec refused seccomp: NoNewPrivs 0, Seccomp 0' >&2; exit 125",
     );
     bed.script(
         "execfailed",
-        "echo 'ulei-connectors: exec landlock abi 8' >&2; echo 'ulei-connectors: exec refused exec_failed: /srv/c/bin/run: No such file or directory (os error 2)' >&2; exit 125",
+        "echo 'paseka-connectors: exec landlock abi 8' >&2; echo 'paseka-connectors: exec refused exec_failed: /srv/c/bin/run: No such file or directory (os error 2)' >&2; exit 125",
     );
     bed.script(
         "forged",
-        "echo 'ulei-connectors: exec landlock abi 8' >&2; echo 'ulei-connectors: exec refused seccomp: x' >&2; exit 125",
+        "echo 'paseka-connectors: exec landlock abi 8' >&2; echo 'paseka-connectors: exec refused seccomp: x' >&2; exit 125",
     );
     bed.script(
         "fakeresult",
@@ -857,7 +857,7 @@ fn reset_clears_the_cursor_and_the_next_run_starts_over() {
 
     let out = bed.runner(&["reset", "test"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(stderr(&out), "ulei-connectors: test: cursor cleared\n");
+    assert_eq!(stderr(&out), "paseka-connectors: test: cursor cleared\n");
     assert_eq!(bed.cursor("test"), None);
     assert!(bed.state_file("test").is_file());
 
@@ -1001,8 +1001,8 @@ fn exec_outside_a_run_unit_is_refused_before_it_executes_anything() {
     let line = stderr(&out);
     // A test host that itself runs under NoNewPrivs and a filter is still no run unit.
     assert!(
-        line.starts_with("ulei-connectors: exec refused seccomp: NoNewPrivs ")
-            || line.starts_with("ulei-connectors: exec refused unit: cgroup "),
+        line.starts_with("paseka-connectors: exec refused seccomp: NoNewPrivs ")
+            || line.starts_with("paseka-connectors: exec refused unit: cgroup "),
         "{line}"
     );
     assert_eq!(line.lines().count(), 1, "{line}");
@@ -1033,7 +1033,7 @@ fn a_unit_that_fails_to_start_is_refused_with_the_line_of_systemd_run() {
     assert!(
         stderr(&out).contains(
             "test refused unit_start_failed: stored 0, duplicate 0, conflict 0, too_large 0, cursor unchanged, "
-        ) && stderr(&out).contains("; systemd-run: Failed to start transient service unit: Unit ulei-connector-test-"),
+        ) && stderr(&out).contains("; systemd-run: Failed to start transient service unit: Unit paseka-connector-test-"),
         "{}",
         stderr(&out)
     );
@@ -1052,7 +1052,7 @@ fn the_launcher_gets_the_owner_paths_and_the_record_names_the_landlock_used() {
     bed.test_connector("keyed", Some("notes"));
     bed.script(
         "landlocked",
-        "echo 'ulei-connectors: exec landlock abi 8' >&2; echo said >&2; printf '%s\\n' '{\"type\":\"done\"}'",
+        "echo 'paseka-connectors: exec landlock abi 8' >&2; echo said >&2; printf '%s\\n' '{\"type\":\"done\"}'",
     );
     bed.script("unconfined", "printf '%s\\n' '{\"type\":\"done\"}'");
     bed.script("relative", "printf '%s\\n' '{\"type\":\"done\"}'");
@@ -1089,7 +1089,7 @@ fn the_launcher_gets_the_owner_paths_and_the_record_names_the_landlock_used() {
             bed.state().join("keyed").join("data").display(),
             dir.display(),
             key_file.display(),
-            dir.join("bin").join("ulei-connector-test").display()
+            dir.join("bin").join("paseka-connector-test").display()
         )
     );
     assert_eq!(
@@ -1193,7 +1193,7 @@ fn network_direct_opens_inet_and_the_record_names_the_connect_ports_landlock_lim
         write_mode(
             &bed.dir().join(name).join("run.sh"),
             format!(
-                "#!/bin/sh\necho 'ulei-connectors: exec landlock {landlock}' >&2\nprintf '%s\\n' '{{\"type\":\"done\"}}'\n"
+                "#!/bin/sh\necho 'paseka-connectors: exec landlock {landlock}' >&2\nprintf '%s\\n' '{{\"type\":\"done\"}}'\n"
             )
             .as_bytes(),
             0o755,
@@ -1408,7 +1408,7 @@ fn serve_runs_due_connectors_calls_sync_and_on_sigterm_stops_its_units_with_thei
             }
         }
     };
-    let mut seen = wait_for("ulei-connectors: test ok: stored 100");
+    let mut seen = wait_for("paseka-connectors: test ok: stored 100");
     let release = File::options()
         .write(true)
         .open(&fifo)
@@ -1427,16 +1427,16 @@ fn serve_runs_due_connectors_calls_sync_and_on_sigterm_stops_its_units_with_thei
         .status()
         .expect("kill");
     assert!(killed.success());
-    seen.extend(wait_for("ulei-connectors: stopped"));
+    seen.extend(wait_for("paseka-connectors: stopped"));
     let status = serve.wait().expect("serve");
     drop(release);
     reader.join().expect("reader");
     assert_eq!(status.code(), Some(0), "{seen:?}");
     let seen = seen.join("\n");
     for line in [
-        "ulei-connectors: missing: no connector.json in",
-        "ulei-connectors: ready: 2 connectors, sync every 600 s",
-        "ulei-connectors: stopping: 1 runs in flight",
+        "paseka-connectors: missing: no connector.json in",
+        "paseka-connectors: ready: 2 connectors, sync every 600 s",
+        "paseka-connectors: stopping: 1 runs in flight",
         "stopped at the runner's shutdown",
     ] {
         assert!(seen.contains(line), "{line:?} in {seen}");
@@ -1469,7 +1469,7 @@ fn serve_runs_due_connectors_calls_sync_and_on_sigterm_stops_its_units_with_thei
 }
 
 #[test]
-fn an_mcp_connector_pages_through_ulei_pull_and_stores_each_cursor_after_its_items() {
+fn an_mcp_connector_pages_through_paseka_pull_and_stores_each_cursor_after_its_items() {
     let bed = Bed::new();
     let pages = [
         answer(&page(2, &["m-1", "m-2"], Some("c1"), true)),
@@ -1546,7 +1546,7 @@ fn an_mcp_connector_pages_through_ulei_pull_and_stores_each_cursor_after_its_ite
         assert_eq!(
             read[index + 2],
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-                "name": "ulei_pull",
+                "name": "paseka_pull",
                 "arguments": {
                     "contract": contract,
                     "cursor": cursor,
@@ -1653,7 +1653,7 @@ fn every_protocol_fault_of_an_mcp_server_ends_the_run_protocol_naming_it() {
             "nostructured",
             call(&json!({"jsonrpc": "2.0", "id": 2,
                 "result": {"content": [{"type": "text", "text": "[]"}]}})),
-            "page 1: the ulei_pull result has no structuredContent",
+            "page 1: the paseka_pull result has no structuredContent",
         ),
         (
             "notpage",
@@ -1811,8 +1811,9 @@ fn an_mcp_server_that_ends_mid_session_names_the_answer_it_owed() {
     assert_eq!(out.status.code(), Some(1));
     assert!(
         stderr(&out).contains("quits protocol: stored 1")
-            && stderr(&out)
-                .contains("; the MCP server ended its stdout before it answered ulei_pull page 2"),
+            && stderr(&out).contains(
+                "; the MCP server ended its stdout before it answered paseka_pull page 2"
+            ),
         "{}",
         stderr(&out)
     );
@@ -1944,12 +1945,12 @@ fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_re
         if transport == "mcp" {
             let bin = bed.dir().join("synthetic").join("bin");
             fs::create_dir_all(&bin).expect("bin dir");
-            let example = bin.join("ulei-connector-mcp-example");
-            symlink(built("ulei-connector-mcp-example"), &example).expect("symlink");
-            let mut manifest = manifest("synthetic", "bin/ulei-connector-mcp-example");
+            let example = bin.join("paseka-connector-mcp-example");
+            symlink(built("paseka-connector-mcp-example"), &example).expect("symlink");
+            let mut manifest = manifest("synthetic", "bin/paseka-connector-mcp-example");
             manifest["transport"] = json!("mcp");
             manifest["command"] = json!([
-                "bin/ulei-connector-mcp-example",
+                "bin/paseka-connector-mcp-example",
                 "--tool",
                 "list_records",
                 "--entries",
@@ -1965,7 +1966,7 @@ fn the_mcp_example_puts_the_test_connectors_bodies_byte_for_byte_for_the_same_re
                 "--limit",
                 "limit",
                 "--",
-                built("ulei-connector-mcp-synthetic"),
+                built("paseka-connector-mcp-synthetic"),
                 "--count",
                 "100",
             ]);

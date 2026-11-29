@@ -722,6 +722,161 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-channels"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "ureq",
+]
+
+[[package]]
+name = "paseka-connector-mcp-example"
+version = "0.0.1"
+dependencies = [
+ "listenfd",
+ "paseka-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-connector-test"
+version = "0.0.1"
+dependencies = [
+ "listenfd",
+ "paseka-contracts",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-contracts"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-core"
+version = "0.0.1"
+dependencies = [
+ "hmac",
+ "landlock",
+ "paseka-contracts",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+]
+
+[[package]]
+name = "paseka-engine"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "regex-lite",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "ureq",
+]
+
+[[package]]
+name = "paseka-garden"
+version = "0.0.1"
+dependencies = [
+ "hmac",
+ "ort",
+ "paseka-contracts",
+ "paseka-infer",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "spm_precompiled",
+]
+
+[[package]]
+name = "paseka-garden-embed"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "paseka-garden",
+ "paseka-infer",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "paseka-glue"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+]
+
+[[package]]
+name = "paseka-hive"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+]
+
+[[package]]
+name = "paseka-hive-mcp"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-infer"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-memory"
+version = "0.0.1"
+dependencies = [
+ "miniz_oxide",
+ "paseka-contracts",
+ "rusqlite",
+ "rustix",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "paseka-priv"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-runtime-adapters"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rustix",
+ "serde_json",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1199,161 +1354,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "ulei-channels"
-version = "0.0.1"
-dependencies = [
- "rustix",
- "serde",
- "serde_json",
- "signal-hook",
- "ulei-contracts",
- "ureq",
-]
-
-[[package]]
-name = "ulei-connector-mcp-example"
-version = "0.0.1"
-dependencies = [
- "listenfd",
- "serde_json",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-connector-test"
-version = "0.0.1"
-dependencies = [
- "listenfd",
- "rustix",
- "serde_json",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-contracts"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ulei-core"
-version = "0.0.1"
-dependencies = [
- "hmac",
- "landlock",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-engine"
-version = "0.0.1"
-dependencies = [
- "regex-lite",
- "ring",
- "rusqlite",
- "rustix",
- "serde_json",
- "sha2",
- "signal-hook",
- "ulei-contracts",
- "ureq",
-]
-
-[[package]]
-name = "ulei-garden"
-version = "0.0.1"
-dependencies = [
- "hmac",
- "ort",
- "rusqlite",
- "rustix",
- "serde_json",
- "sha2",
- "spm_precompiled",
- "ulei-contracts",
- "ulei-infer",
-]
-
-[[package]]
-name = "ulei-garden-embed"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "sha2",
- "ulei-contracts",
- "ulei-garden",
- "ulei-infer",
-]
-
-[[package]]
-name = "ulei-glue"
-version = "0.0.1"
-dependencies = [
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-hive"
-version = "0.0.1"
-dependencies = [
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-hive-mcp"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-infer"
-version = "0.0.1"
-dependencies = [
- "rustix",
- "serde_json",
-]
-
-[[package]]
-name = "ulei-memory"
-version = "0.0.1"
-dependencies = [
- "miniz_oxide",
- "rusqlite",
- "rustix",
- "serde_json",
- "sha2",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-priv"
-version = "0.0.1"
-dependencies = [
- "rustix",
- "serde_json",
- "ulei-contracts",
-]
-
-[[package]]
-name = "ulei-runtime-adapters"
-version = "0.0.1"
-dependencies = [
- "rustix",
- "serde_json",
- "ulei-contracts",
-]
 
 [[package]]
 name = "unicode-general-category"

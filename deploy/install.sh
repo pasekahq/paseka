@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs a ulei release for the current account, without root (ADR-0042 section 10, ADR-0056
+# Installs a paseka release for the current account, without root (ADR-0042 section 10, ADR-0056
 # section 6, ADR-0070, ADR-0071 section 8, ADR-0075, ADR-0078,
 # ADR-0097, ADR-0101, ADR-0103), or as root the engine's system unit (ADR-0069, ADR-0111).
 #   deploy/install.sh RELEASE_DIR
@@ -7,29 +7,29 @@
 #   deploy/install.sh --verify RELEASE_DIR
 #   deploy/install.sh --system ACCOUNT [--params FILE] [--owner-full-access] [--root DIR]
 # Before copying anything, all three check every file RELEASE_DIR/SHA256SUMS lists against it, and
-# that it lists every ulei binary and otherwise only the root helper ulei-priv and connector files
+# that it lists every paseka binary and otherwise only the root helper paseka-priv and connector files
 # connectors/<name>/<file>; the third stops there and writes nothing. The first puts the binaries into $HOME/.local/bin (mode 0755) and the
 # user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
-# no connector and not ulei-priv, which the owner installs as root (ADR-0073). The class slices
+# no connector and not paseka-priv, which the owner installs as root (ADR-0073). The class slices
 # hive-heads, hive-urgent and background get their caps appended (ADR-0103): CPUQuota a share of
-# the CPUs (nproc), and the IOPS caps shares of the [host.io] table of ulei.toml, without which
+# the CPUs (nproc), and the IOPS caps shares of the [host.io] table of paseka.toml, without which
 # they get none; it says so, and whether the user manager has the io controller. Before it
 # replaces a slice of other bytes, it prints one line naming each Key=value of the installed file
 # that the new one lacks; it writes and removes no drop-in of a slice. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
-# The fourth, as root, fills the placeholders of systemd/system/ulei-engine.service, its gateway
-# proxy's two units and the drop-ins of systemd/system/ulei-engine.service.d for ACCOUNT and the
+# The fourth, as root, fills the placeholders of systemd/system/paseka-engine.service, its gateway
+# proxy's two units and the drop-ins of systemd/system/paseka-engine.service.d for ACCOUNT and the
 # KEY=VALUE lines of FILE, and puts them into /etc/systemd/system (under DIR with --root, which
 # needs no root); a drop-in with a placeholder neither fills is skipped with one line, and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
 # foreign file of the drop-in directory stays.
-# The first keeps the record $HOME/.local/bin/ulei-install.record: the release's identity (the
-# installed ulei-engine --version), the install time in UTC and the sha256 of every binary, written by a
+# The first keeps the record $HOME/.local/bin/paseka-install.record: the release's identity (the
+# installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
 # rename after the last binary is in place, when a binary was written or no record exists. Before
 # copying a binary, the first and third name every installed binary whose sha256 is neither the
 # record's nor the release's (docs/runbooks/mvp-pilot-cutover.md part 1.3).
 # A file already in place with the same bytes is left as it is, and one with other bytes is
-# replaced and named. It never writes ulei.toml or a secret and never calls systemctl: it prints
+# replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
 
@@ -128,7 +128,7 @@ outside() {
   printf '%s' "$found"
 }
 
-# Reads the table [host.io] of the ulei.toml $1 into $device, $read_iops and $write_iops, all
+# Reads the table [host.io] of the paseka.toml $1 into $device, $read_iops and $write_iops, all
 # empty without the table; only that table form is read, so a host key in another form, a missing
 # key or a malformed value fails the install.
 host_io() {
@@ -175,7 +175,7 @@ host_io() {
 
 # Writes to $2 the slice $1 of deploy/systemd with its caps appended: CPUQuota of $cpus CPUs and,
 # with $device set, the IOPS shares of $read_iops and $write_iops; the percentages are ADR-0103's.
-# ulei.slice and hive.slice get none.
+# paseka.slice and hive.slice get none.
 class_slice() {
   case "$1" in
     hive-heads.slice) cpu=50 read=33 write=20 ;;
@@ -247,7 +247,7 @@ is_path() {
 # to $given.
 read_params() {
   { [ -f "$1" ] && [ -r "$1" ]; } || fail params "cannot read $1"
-  keys="ULEI_HOST_DENY, ULEI_SECRETARY_CHECKOUT, ULEI_SECRETARY_BRAIN, ULEI_HEALTH_LOG and ULEI_HEALTH_DATA"
+  keys="PASEKA_HOST_DENY, PASEKA_SECRETARY_CHECKOUT, PASEKA_SECRETARY_BRAIN, PASEKA_HEALTH_LOG and PASEKA_HEALTH_DATA"
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "" | "#"*) continue ;;
@@ -259,7 +259,7 @@ read_params() {
       *" $key "*) fail params "$1: $key is given twice" ;;
     esac
     case "$key" in
-      ULEI_HOST_DENY)
+      PASEKA_HOST_DENY)
         case "$value" in
           "" | *[!A-Za-z0-9._/@+\ -]*)
             fail params "$1: $key must be absolute paths separated by spaces, got $value" ;;
@@ -271,7 +271,7 @@ read_params() {
         done
         [ -n "$list" ] || fail params "$1: $key names no path"
         value=$list ;;
-      ULEI_SECRETARY_CHECKOUT | ULEI_SECRETARY_BRAIN | ULEI_HEALTH_LOG | ULEI_HEALTH_DATA)
+      PASEKA_SECRETARY_CHECKOUT | PASEKA_SECRETARY_BRAIN | PASEKA_HEALTH_LOG | PASEKA_HEALTH_DATA)
         is_path "$value" || fail params "$1: $key must be one absolute path of [A-Za-z0-9._/@+-], got $value" ;;
       *) fail params "$1: no key $key; the keys are $keys" ;;
     esac
@@ -284,7 +284,7 @@ read_params() {
 # lacks in $missing.
 render() {
   missing=""
-  grep -o '<ULEI_[A-Z_]*>' "$1" | sort -u > "$work/placeholders"
+  grep -o '<PASEKA_[A-Z_]*>' "$1" | sort -u > "$work/placeholders"
   while IFS= read -r found; do
     found=${found#<}
     found=${found%>}
@@ -295,7 +295,7 @@ render() {
   done < "$work/placeholders"
   [ -z "$missing" ] || return 1
   sed -f "$script" "$1" > "$2" || fail system "cannot fill $1"
-  if grep -q '<ULEI_' "$2"; then fail system "$1 keeps a placeholder after filling"; fi
+  if grep -q '<PASEKA_' "$2"; then fail system "$1 keeps a placeholder after filling"; fi
 }
 
 # The engine's system unit, its gateway proxy's units and the drop-ins, filled for $account.
@@ -314,22 +314,22 @@ system_install() {
   work=$(mktemp -d) || fail system "mktemp failed"
   trap 'rm -rf "$work"' EXIT
   script=$work/fill.sed
-  printf 's|<ULEI_USER>|%s|g\ns|<ULEI_UID>|%s|g\ns|<ULEI_HOME>|%s|g\n' "$account" "$uid" "$home" \
+  printf 's|<PASEKA_USER>|%s|g\ns|<PASEKA_UID>|%s|g\ns|<PASEKA_HOME>|%s|g\n' "$account" "$uid" "$home" \
     > "$script"
-  given=" ULEI_USER ULEI_UID ULEI_HOME "
+  given=" PASEKA_USER PASEKA_UID PASEKA_HOME "
   if [ -n "$params" ]; then read_params "$params"; fi
 
   source=$here/systemd/system
   unitdir=$root/etc/systemd/system
-  dropdir=$unitdir/ulei-engine.service.d
+  dropdir=$unitdir/paseka-engine.service.d
   optional=40-owner-full-access.conf
   changed=0
   reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"
-  for unit in ulei-engine.service ulei-qb-proxy.socket ulei-qb-proxy.service; do
+  for unit in paseka-engine.service paseka-qb-proxy.socket paseka-qb-proxy.service; do
     render "$source/$unit" "$work/$unit" || fail system "$unit has placeholders no input fills: $missing"
     place "$work/$unit" "$unitdir/$unit" 0644 || fail system "$reason"
   done
-  for template in "$source"/ulei-engine.service.d/*.conf; do
+  for template in "$source"/paseka-engine.service.d/*.conf; do
     name=${template##*/}
     if [ "$name" = "$optional" ] && [ "$full" -eq 0 ]; then
       if [ -e "$dropdir/$name" ]; then
@@ -352,8 +352,8 @@ system_install() {
   cat <<EOF
 next, as root:
   systemctl daemon-reload
-  systemctl enable --now ulei-engine.service  # the first time
-  systemctl stop ulei-qb-proxy.service && systemctl restart ulei-qb-proxy.socket ulei-engine.service  # on a change
+  systemctl enable --now paseka-engine.service  # the first time
+  systemctl stop paseka-qb-proxy.service && systemctl restart paseka-qb-proxy.socket paseka-engine.service  # on a change
 and as $account the user units' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3
 EOF
 }
@@ -394,12 +394,12 @@ case "$1" in
   -*) usage ;;
 esac
 release=$1
-set -- ulei ulei-inbox ulei-engine ulei-web ulei-tg ulei-connectors ulei-memory ulei-hive-mcp \
-  ulei-garden ulei-garden-embed
-units="ulei-engine.service ulei-inbox.service ulei-tg.service ulei-connectors.service ulei-memory.service
-  ulei-hive-mcp.service ulei-garden.service ulei-night.service ulei-night.timer ulei-uncertain.service
-  ulei-uncertain.timer ulei-hive-watchdog.service ulei-hive-watchdog.timer"
-slices="ulei.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
+set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
+  paseka-garden paseka-garden-embed
+units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-connectors.service paseka-memory.service
+  paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
+  paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer"
+slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
 case "${HOME:-}" in
@@ -415,7 +415,7 @@ sums=$release/SHA256SUMS
 [ -f "$sums" ] || fail verify "no SHA256SUMS in $release"
 [ -r "$sums" ] || fail verify "cannot read $sums"
 listed=" " released=" " release_sums=""
-alien="which is neither a ulei binary, ulei-priv nor a file connectors/<name>/<file>"
+alien="which is neither a paseka binary, paseka-priv nor a file connectors/<name>/<file>"
 while IFS= read -r line || [ -n "$line" ]; do
   entry "$line"
   case "$want" in
@@ -431,7 +431,7 @@ while IFS= read -r line || [ -n "$line" ]; do
       is_name "$name" || fail verify "SHA256SUMS lists $file, whose $name is not a connector name"
       base=${file##*/}
       if [ "$base" = connector.json ]; then released="$released$name "; fi ;;
-    ulei-priv) ;;
+    paseka-priv) ;;
     *)
       case " $* " in
         *" $file "*) listed="$listed$file " ;;
@@ -453,7 +453,7 @@ for bin in "$@"; do
 done
 bins=$*
 bindir=$HOME/.local/bin
-record=$bindir/ulei-install.record
+record=$bindir/paseka-install.record
 if [ "$verify_mode" -eq 1 ]; then
   echo "verified $release: SHA256SUMS matches every file it lists, among them the $# binaries this script installs: $*"
   outside
@@ -480,13 +480,13 @@ if [ "$connector_mode" -eq 1 ]; then
   done < "$sums"
   target=$(cd "$target" && pwd -P) || fail connector "cannot resolve $target"
   cat <<EOF
-next, in ulei.toml (see docs/ulei.example.toml), to connect $connector:
+next, in paseka.toml (see docs/paseka.example.toml), to connect $connector:
   [connectors] dir = "${target%/*}", "$connector" in enabled, with state, log and run_dir
-  [memory] socket, where ulei-memory serves C10
+  [memory] socket, where paseka-memory serves C10
   [connectors.$connector] key_file, allow, read, write, network or landlock only to grant it more
 then, as this account:
-  $HOME/.local/bin/ulei-connectors list
-  systemctl --user restart ulei-connectors.service
+  $HOME/.local/bin/paseka-connectors list
+  systemctl --user restart paseka-connectors.service
 EOF
   exit 0
 fi
@@ -499,7 +499,7 @@ unitdir=$config/systemd/user
 for unit in $units $slices; do
   [ -f "$here/systemd/$unit" ] || fail verify "$unit is missing in $here/systemd"
 done
-host_io "$config/ulei/ulei.toml"
+host_io "$config/paseka/paseka.toml"
 cpus=$(nproc 2>&1) || fail slices "nproc: $cpus"
 
 outside
@@ -510,13 +510,13 @@ for bin in "$@"; do
   place "$release/$bin" "$bindir/$bin" 0755 || fail binaries "$reason"
 done
 if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
-  identity=$("$bindir/ulei-engine" --version 2>&1) || fail record "$bindir/ulei-engine --version: $identity"
+  identity=$("$bindir/paseka-engine" --version 2>&1) || fail record "$bindir/paseka-engine --version: $identity"
   case "$identity" in
-    "ulei-engine "*) identity=${identity#ulei-engine } ;;
-    *) fail record "$bindir/ulei-engine --version answers $identity" ;;
+    "paseka-engine "*) identity=${identity#paseka-engine } ;;
+    *) fail record "$bindir/paseka-engine --version answers $identity" ;;
   esac
   case "$identity" in
-    "" | *[!A-Za-z0-9._+-]*) fail record "$bindir/ulei-engine --version answers ulei-engine $identity" ;;
+    "" | *[!A-Za-z0-9._+-]*) fail record "$bindir/paseka-engine --version answers paseka-engine $identity" ;;
   esac
   made="$record.install.$$"
   lines=""
@@ -547,7 +547,7 @@ for slice in $slices; do
   rm -f "$made"
 done
 if [ -z "$device" ]; then
-  echo "no [host.io] in $config/ulei/ulei.toml: the class slices have no IOPS caps until it names the device and its read and write IOPS and this script runs again (docs/runbooks/io-classes.md)"
+  echo "no [host.io] in $config/paseka/paseka.toml: the class slices have no IOPS caps until it names the device and its read and write IOPS and this script runs again (docs/runbooks/io-classes.md)"
 fi
 uid=$(id -u)
 controllers="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
@@ -560,37 +560,37 @@ else
   esac
 fi
 
-if [ ! -f "$config/ulei/ulei.toml" ]; then
-  echo "write $config/ulei/ulei.toml before the first start (see docs/ulei.example.toml)"
+if [ ! -f "$config/paseka/paseka.toml" ]; then
+  echo "write $config/paseka/paseka.toml before the first start (see docs/paseka.example.toml)"
 fi
 cat <<EOF
 next, as this account:
   systemctl --user daemon-reload
-  systemctl --user enable --now ulei-engine.service ulei-inbox.service ulei-tg.service ulei-uncertain.timer
-  systemctl --user restart ulei-engine.service ulei-inbox.service ulei-tg.service  # on an upgrade
-  $bindir/ulei status
-the root helper ulei-priv is not installed here: the owner installs it as root to
-/usr/local/lib/ulei/ (docs/runbooks/mvp-pilot-cutover.md part 5.2)
-the archive, once ulei.toml has [memory] (docs/runbooks/memory-archive.md):
-  systemctl --user enable --now ulei-memory.service
-  systemctl --user try-restart ulei-memory.service  # on an upgrade
-the connector runner, once ulei.toml has [connectors] and memory.socket serves C10:
-  systemctl --user enable --now ulei-connectors.service
-  systemctl --user try-restart ulei-connectors.service  # on an upgrade
-the hive tools for the engine, once ulei.toml has [hive_mcp] and a drop-in names the hive's root
+  systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service paseka-uncertain.timer
+  systemctl --user restart paseka-engine.service paseka-inbox.service paseka-tg.service  # on an upgrade
+  $bindir/paseka status
+the root helper paseka-priv is not installed here: the owner installs it as root to
+/usr/local/lib/paseka/ (docs/runbooks/mvp-pilot-cutover.md part 5.2)
+the archive, once paseka.toml has [memory] (docs/runbooks/memory-archive.md):
+  systemctl --user enable --now paseka-memory.service
+  systemctl --user try-restart paseka-memory.service  # on an upgrade
+the connector runner, once paseka.toml has [connectors] and memory.socket serves C10:
+  systemctl --user enable --now paseka-connectors.service
+  systemctl --user try-restart paseka-connectors.service  # on an upgrade
+the hive tools for the engine, once paseka.toml has [hive_mcp] and a drop-in names the hive's root
 (docs/runbooks/mvp-pilot-cutover.md):
-  systemctl --user enable --now ulei-hive-mcp.service
-  systemctl --user try-restart ulei-hive-mcp.service  # on an upgrade
-the hive's stall watchdog, once $config/ulei/hive-watchdog.env names the hive (HIVE_CLI,
+  systemctl --user enable --now paseka-hive-mcp.service
+  systemctl --user try-restart paseka-hive-mcp.service  # on an upgrade
+the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive (HIVE_CLI,
 HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
 (docs/runbooks/mvp-pilot-cutover.md part 7):
-  systemctl --user enable --now ulei-hive-watchdog.timer
-the garden, once ulei.toml has [garden] (docs/runbooks/garden-service.md); the embedder
-ulei-garden-embed also needs the weight file its convert writes, which this script does not install:
-  systemctl --user enable --now ulei-garden.service
-  systemctl --user try-restart ulei-garden.service  # on an upgrade
-the night gardener, once ulei.toml has [night] and the garden runs; a dry run first
+  systemctl --user enable --now paseka-hive-watchdog.timer
+the garden, once paseka.toml has [garden] (docs/runbooks/garden-service.md); the embedder
+paseka-garden-embed also needs the weight file its convert writes, which this script does not install:
+  systemctl --user enable --now paseka-garden.service
+  systemctl --user try-restart paseka-garden.service  # on an upgrade
+the night gardener, once paseka.toml has [night] and the garden runs; a dry run first
 (docs/runbooks/night-gardener.md):
-  ULEI_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/ulei/night $bindir/ulei-engine night --dry-run
-  systemctl --user enable --now ulei-night.timer
+  PASEKA_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/paseka/night $bindir/paseka-engine night --dry-run
+  systemctl --user enable --now paseka-night.timer
 EOF

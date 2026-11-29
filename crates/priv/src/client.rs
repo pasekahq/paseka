@@ -1,4 +1,4 @@
-//! `ulei-priv list` and `ulei-priv run` (ADR-0073 section 6).
+//! `paseka-priv list` and `paseka-priv run` (ADR-0073 section 6).
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -21,7 +21,7 @@ pub type Status = u8;
 
 fn unavailable(socket: &Path, why: &dyn std::fmt::Display) -> Status {
     eprintln!(
-        "ulei-priv: daemon unavailable at {}: {why}",
+        "paseka-priv: daemon unavailable at {}: {why}",
         socket.display()
     );
     EXIT_UNAVAILABLE
@@ -48,7 +48,7 @@ fn call(socket: &Path, req: &Request) -> Result<(BufReader<UnixStream>, Value), 
         Some("ok") => Ok((reader, value)),
         Some("refused") => {
             let reason = value["reason"].as_str().unwrap_or("unknown");
-            eprintln!("ulei-priv: refused: {reason}");
+            eprintln!("paseka-priv: refused: {reason}");
             Err(EXIT_REFUSED)
         }
         _ => Err(unavailable(socket, &"a reply without a decision")),
@@ -73,10 +73,10 @@ pub fn list(socket: &Path) -> Status {
             .filter_map(Value::as_str)
             .collect();
         if choices.is_empty() {
-            let _ = writeln!(text, "ulei-priv run {id}");
+            let _ = writeln!(text, "paseka-priv run {id}");
         }
         for choice in choices {
-            let _ = writeln!(text, "ulei-priv run {id} {choice}");
+            let _ = writeln!(text, "paseka-priv run {id} {choice}");
         }
     }
     match io::stdout().lock().write_all(text.as_bytes()) {
@@ -118,10 +118,10 @@ pub fn run(socket: &Path, id: &str, args: &[String]) -> Status {
     let mut err = io::stderr().lock();
     let _ = err.write_all(&stderr);
     if value["truncated"].as_bool() == Some(true) {
-        let _ = writeln!(err, "ulei-priv: output truncated");
+        let _ = writeln!(err, "paseka-priv: output truncated");
     }
     if value["timed_out"].as_bool() == Some(true) {
-        let _ = writeln!(err, "ulei-priv: timed out, killed");
+        let _ = writeln!(err, "paseka-priv: timed out, killed");
     }
     if let Some(code) = value["exit"].as_i64() {
         return u8::try_from(code).unwrap_or(1);

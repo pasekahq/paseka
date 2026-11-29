@@ -163,7 +163,7 @@ def install_slices(release: Path, work: Path, disk: str) -> dict[str, dict[str, 
     """The class slices install.sh writes for ``[host.io]`` of ``/dev/<disk>`` at CAPACITY IOPS,
     put into this user's unit directory and loaded; their ``[Slice]`` keys by name."""
     home = work / "home"
-    config = home / ".config/ulei/ulei.toml"
+    config = home / ".config/paseka/paseka.toml"
     config.parent.mkdir(parents=True)
     config.write_text(f'[host.io]\ndevice = "/dev/{disk}"\nread_iops = {CAPACITY}\n'
                       f"write_iops = {CAPACITY}\n", encoding="utf-8")
@@ -194,20 +194,20 @@ def percentiles(values: list[float]) -> str:
 
 def classes(data: Path, scheduler: str) -> str:
     """The urgent and background probes under the uncapped idle-class load."""
-    background_load = unit("ulei-io-load", "app.slice", ["IOSchedulingClass=idle"],
+    background_load = unit("paseka-io-load", "app.slice", ["IOSchedulingClass=idle"],
                            ["load", str(data), str(LOAD_THREADS), str(UNIT_TIMEOUT - 10)])
     time.sleep(2)
     probe_args = ["probe", str(data), str(PROBE_COUNT), str(PROBE_INTERVAL)]
-    urgent = unit("ulei-io-probe-urgent", "hive-urgent.slice",
+    urgent = unit("paseka-io-probe-urgent", "hive-urgent.slice",
                   ["CPUWeight=1000", "IOSchedulingClass=best-effort", "IOSchedulingPriority=0"],
                   probe_args)
-    background = unit("ulei-io-probe-background", "background.slice",
+    background = unit("paseka-io-probe-background", "background.slice",
                       ["IOSchedulingClass=idle", "Nice=10"], probe_args)
     try:
         fast = [float(x) for x in finish(urgent, partial=True).split()]
         slow = [float(x) for x in finish(background, partial=True).split()]
     finally:
-        subprocess.run(["systemctl", "--user", "stop", "ulei-io-load.service"], check=False,
+        subprocess.run(["systemctl", "--user", "stop", "paseka-io-load.service"], check=False,
                        capture_output=True, timeout=60)
     loaded = json.loads(finish(background_load))
     verdict = ("the urgent probe is faster" if len(fast) > 1 and len(slow) > 1
@@ -222,7 +222,7 @@ def classes(data: Path, scheduler: str) -> str:
 def capped(data: Path, majmin: str, slices: dict[str, dict[str, str]]) -> str:
     """The read rate of hive-heads.slice under the same load against its IOReadIOPSMax."""
     cap = int(slices["hive-heads.slice"]["IOReadIOPSMax"].split()[1])
-    heads = unit("ulei-io-capped", "hive-heads.slice", ["IOSchedulingClass=idle"],
+    heads = unit("paseka-io-capped", "hive-heads.slice", ["IOSchedulingClass=idle"],
                  ["load", str(data), str(LOAD_THREADS), str(CAPPED_SECONDS)])
     time.sleep(1)
     group = manager_cgroup() / "hive.slice/hive-heads.slice"

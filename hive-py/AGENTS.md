@@ -8,7 +8,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 - This is the one Python tree outside `ci/`, granted to the hive until the Rust hive of step P6
   replaces it. It is no cargo package and shares no code, build or files with `crates/hive`.
-- The hive reaches ulei and qb only over their contracts (C1, C4G) with stdlib clients. `module.toml`
+- The hive reaches paseka and qb only over their contracts (C1, C4G) with stdlib clients. `module.toml`
   names the contracts it uses; `cargo xtask arch` checks them against `contracts/index.json`. The one
   out-of-tree import is the deployment's owner-inbox library, loaded only by the `drop` adapter
   in `hive/delivery.py` from the directory config `inbox_library` names. Hive code hands events
@@ -31,7 +31,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 |---|---|
 | `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, and the read-only snapshots `inspect.py` (ADR-0086). |
 | `scripts/hive.py` | The CLI; `hive_steward.py`, `hive_worktree_rotation.py` and the two store migrations `hive_migrate_*.py`. Each puts this directory on `sys.path` itself. |
-| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `ulei` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_ulei_tg.py` is the `ulei-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `source_schema.json` the SOURCE schema, which a fresh store extends only by the reform columns, and `source_config_keys.json` the config keys, all recorded at `SOURCE`. |
+| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `source_schema.json` the SOURCE schema, which a fresh store extends only by the reform columns, and `source_config_keys.json` the config keys, all recorded at `SOURCE`. |
 | `config.example.toml` | Every config key with a synthetic value. |
 | `texts/` | Neutral samples of the texts the config names under `[texts]`. |
 
@@ -42,7 +42,7 @@ is no other default. A deployment value (paths, the owner's time zone and actor 
 environments of heads, gates and scripts, the delivery adapter and its keys, the texts) has no
 default, and a config without it is refused with the key's name. `delivery` names the adapter of
 `hive/delivery.py`, and any other value is refused at load. `drop` publishes through the inbox
-library and reads `inbox` and `inbox_library`; `ulei` is the C1 client of the owner inbox and reads
+library and reads `inbox` and `inbox_library`; `paseka` is the C1 client of the owner inbox and reads
 `inbox_socket` and `inbox_producer_key_file`, a 32-byte key file open to no group or other user.
 Only the selected adapter's keys are required. `[reminders]` is required: `tg_binary` and `tg_config` have no default,
 its timings do (Reminders, below). `[watchdog]` is optional and checked at load: every key has a default but its three
@@ -159,7 +159,7 @@ card's move to `blocked` with `wait_reason` `reminder`, the event `reminder_due`
 `reminder_due` (`hive:<card>:reminder_due`) whose payload carries `text`; it starts no head. Then:
 
 - `hive.py reminder claim CARD` makes a `due` reminder `claimed`; `reminder send CARD [--text TEXT]` sends a claimed one
-  through `ulei-tg notify` (the original without `--text`) and prints the receipt; `reminder withdraw CARD --reason
+  through `paseka-tg notify` (the original without `--text`) and prints the receipt; `reminder withdraw CARD --reason
   TEXT` makes a claimed one `withdrawn` and cancels its card, sending nothing. The actor (`--by`) is `secretary` or
   `owner_actor`. Each verb holds the dispatcher's lock file; a refusal (not a reminder, not due, wrong state, card no
   longer waiting) is one stderr line and exit 2, a failed send exit 1.
@@ -176,14 +176,14 @@ card's move to `blocked` with `wait_reason` `reminder`, the event `reminder_due`
 
 `hive.py show CARD` prints the reminder's state and text; `api.get` returns its row as `reminder_state`.
 
-The secretary reaches the verbs through `ulei-hive-mcp`'s `hive_reminder` and creates a reminder with `hive_create`'s
-`reminder` (ADR-0101). The kinds `reminder_due`, `reminder_fallback` and `watchdog_alert` need the `ulei` delivery
+The secretary reaches the verbs through `paseka-hive-mcp`'s `hive_reminder` and creates a reminder with `hive_create`'s
+`reminder` (ADR-0101). The kinds `reminder_due`, `reminder_fallback` and `watchdog_alert` need the `paseka` delivery
 adapter: the `drop` adapter's older inbox library refuses them, and then only the fallback reaches the owner.
 
 ## Watchdog
 
 `hive.py watchdog` (`watchdog.Watchdog.run`, ADR-0101) is one run of the stall watchdog, a oneshot outside the
-dispatcher that the user timer `ulei-hive-watchdog.timer` starts every 5 minutes. It calls no model. A run:
+dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minutes. It calls no model. A run:
 
 1. sends the overdue alerts: the reminders' fallback (Reminders, above) over the open reminders the actor `watchdog`
    created, as `watchdog`, under the dispatcher's lock file tried every second for `lock_wait_s` (150) and without it

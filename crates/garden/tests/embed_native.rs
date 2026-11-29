@@ -19,14 +19,14 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use helper_bin::embed;
+use paseka_garden::embed::pipe::{CALL_DEADLINE, Helper, StartError};
+use paseka_garden::embed::{ENGINE_FILE, Embedder, ONNX_FILE, TOKENIZER_FILE};
+use paseka_infer::bert::Encoder;
+use paseka_infer::weights::file::{DIGEST, WeightFile};
 use sha2::{Digest, Sha256};
 use tiny_bert::{Dir, H, blob_at, convert, find, fixture, hex};
-use ulei_garden::embed::pipe::{CALL_DEADLINE, Helper, StartError};
-use ulei_garden::embed::{ENGINE_FILE, Embedder, ONNX_FILE, TOKENIZER_FILE};
-use ulei_infer::bert::Encoder;
-use ulei_infer::weights::file::{DIGEST, WeightFile};
 
-/// The fixture `tag` with its weight file converted to `model.ulei-infer` in `model/`.
+/// The fixture `tag` with its weight file converted to `model.paseka-infer` in `model/`.
 fn model(tag: &str, extra: &[&str]) -> (Dir, std::path::PathBuf) {
     let dir = fixture(tag);
     let out = convert(&dir.0, "w.uiw", extra);
@@ -155,7 +155,7 @@ fn a_weight_file_without_prefixes_embeds_the_text_as_it_is() {
 
 #[test]
 fn the_embedder_keeps_the_engines_buffers_between_calls_and_its_vectors_do_not_change() {
-    use ulei_garden::embed::native::{KEEP_BYTES, NativeEmbedder, QUERY_KEEP_BYTES};
+    use paseka_garden::embed::native::{KEEP_BYTES, NativeEmbedder, QUERY_KEEP_BYTES};
     let (_dir, model) = model("native-ws", &[]);
     let native = NativeEmbedder::load(&model.join(ENGINE_FILE)).unwrap();
     let file = WeightFile::open(&model.join(ENGINE_FILE)).unwrap();
@@ -378,7 +378,7 @@ fn the_indexing_lane_runs_at_a_lower_priority_and_the_query_lane_keeps_the_helpe
         nice_by_thread(child.id()),
         [
             ("garden-embed-in".to_owned(), (own + 10).min(19)),
-            ("ulei-garden-emb".to_owned(), own)
+            ("paseka-garden-e".to_owned(), own)
         ],
         "the thread names are cut to 15 bytes"
     );
@@ -399,11 +399,11 @@ fn a_missing_weight_file_is_refused_at_start_with_its_reason_and_no_panic() {
     fs::remove_file(&engine).unwrap();
     check(
         &refusal(&model, None),
-        "holds neither model.ulei-infer nor onnx/model_quantized.onnx",
+        "holds neither model.paseka-infer nor onnx/model_quantized.onnx",
     );
     check(
         &refusal(&model, Some("native")),
-        "model.ulei-infer: No such file",
+        "model.paseka-infer: No such file",
     );
 
     drop(dir);
@@ -470,7 +470,7 @@ fn a_corrupted_weight_file_is_refused_at_start_as_such_from_its_preamble_and_hea
         assert_eq!(exit_code(&model), Some(3), "{reason}");
     }
     // A changed blob byte is not seen at start (no blob is read): the helper starts under the
-    // sealed identity; `ulei-garden-embed verify` finds it (`embed_verify.rs`).
+    // sealed identity; `paseka-garden-embed verify` finds it (`embed_verify.rs`).
     let mut blob = good.clone();
     blob[blob_at(&good, "encoder.layer.0.attention.self.query.weight") + 1] ^= 1;
     fs::write(&engine, &blob).unwrap();
@@ -532,7 +532,7 @@ fn a_weight_file_of_an_older_format_or_another_kind_is_refused_with_its_reason()
     fs::write(model.join(ONNX_FILE), "x").unwrap();
     check(
         &refusal(&model, None),
-        "holds both model.ulei-infer and onnx/model_quantized.onnx",
+        "holds both model.paseka-infer and onnx/model_quantized.onnx",
     );
     assert!(
         start(&model, Some("native")).is_ok(),

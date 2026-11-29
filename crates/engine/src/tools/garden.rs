@@ -3,8 +3,8 @@
 //! `propose`, which writes the model's candidate into the seedbed as an unprocessed record for
 //! the night to decide, and C7 `reconcile_review`, what the night's judge changed on its own.
 
+use paseka_contracts::generated::{c4g, c7};
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::{c4g, c7};
 
 use super::forget::garden_failure;
 use super::{

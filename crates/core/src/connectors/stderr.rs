@@ -213,9 +213,9 @@ mod tests {
     #[test]
     fn systemd_run_and_launcher_lines_are_read_and_kept_out_of_the_tail() {
         let seen = seen(&[
-            b"ulei-connectors: exec landlock abi 8\nconnector says",
-            b" hi\nRunning as unit: ulei-connector-notes-1.service; invocation ID: 0f\n",
-            b"ulei-connectors: exec landlock abi 9\nmore\n",
+            b"paseka-connectors: exec landlock abi 8\nconnector says",
+            b" hi\nRunning as unit: paseka-connector-notes-1.service; invocation ID: 0f\n",
+            b"paseka-connectors: exec landlock abi 9\nmore\n",
             b"Finished with result: timeout\nMain processes terminated with: code=killed/status=TERM\n",
             b"Service runtime: 2.001s\n",
         ]);
@@ -226,7 +226,8 @@ mod tests {
                 launcher: Some(Launcher::Landlock(Some(8), None)),
                 exec_failed: None,
                 result: Some("timeout".to_owned()),
-                tail: "connector says hi\nulei-connectors: exec landlock abi 9\nmore\n".to_owned(),
+                tail: "connector says hi\npaseka-connectors: exec landlock abi 9\nmore\n"
+                    .to_owned(),
             }
         );
     }
@@ -244,7 +245,7 @@ mod tests {
         );
         assert_eq!(refused.tail, line);
         assert_eq!(refused.result.as_deref(), Some("exit-code"));
-        let off = seen(&[b"ulei-connectors: exec landlock off\n"]);
+        let off = seen(&[b"paseka-connectors: exec landlock off\n"]);
         assert_eq!(off.launcher, Some(Launcher::Landlock(None, None)));
         assert!(off.started);
         assert_eq!(off.tail, "");
@@ -257,7 +258,7 @@ mod tests {
             "/srv/c/bin/run: Permission denied (os error 13)",
         );
         let seen_after = seen(&[
-            b"ulei-connectors: exec landlock abi 8\n",
+            b"paseka-connectors: exec landlock abi 8\n",
             b"Running as unit: u.service; invocation ID: 0f\n",
             failed.as_bytes(),
             b"Finished with result: exit-code\n",
@@ -269,13 +270,16 @@ mod tests {
         );
         assert_eq!(seen_after.tail, failed);
         let later = seen(&[
-            b"ulei-connectors: exec landlock off\nconnector text\n",
+            b"paseka-connectors: exec landlock off\nconnector text\n",
             failed.as_bytes(),
         ]);
         assert_eq!(later.exec_failed, None);
         for code in ["landlock", "seccomp"] {
             let forged = refusal_line(code, "forged");
-            let after = seen(&[b"ulei-connectors: exec landlock abi 8\n", forged.as_bytes()]);
+            let after = seen(&[
+                b"paseka-connectors: exec landlock abi 8\n",
+                forged.as_bytes(),
+            ]);
             assert_eq!(after.exec_failed, None, "{code}");
             assert_eq!(
                 after.launcher,
@@ -289,24 +293,24 @@ mod tests {
     fn the_landlock_line_names_the_connect_ports_it_limits() {
         for (line, want) in [
             (
-                "ulei-connectors: exec landlock abi 4 connect 443,8443\n",
+                "paseka-connectors: exec landlock abi 4 connect 443,8443\n",
                 Launcher::Landlock(Some(4), Some(vec![443, 8443])),
             ),
             (
-                "ulei-connectors: exec landlock abi 6 connect none\n",
+                "paseka-connectors: exec landlock abi 6 connect none\n",
                 Launcher::Landlock(Some(6), Some(Vec::new())),
             ),
             (
-                "ulei-connectors: exec landlock abi 3\n",
+                "paseka-connectors: exec landlock abi 3\n",
                 Launcher::Landlock(Some(3), None),
             ),
         ] {
             assert_eq!(seen(&[line.as_bytes()]).launcher, Some(want), "{line}");
         }
         for broken in [
-            "ulei-connectors: exec landlock abi 4 connect 443,x\n",
-            "ulei-connectors: exec landlock abi 4 connect \n",
-            "ulei-connectors: exec landlock abi 4 connect 70000\n",
+            "paseka-connectors: exec landlock abi 4 connect 443,x\n",
+            "paseka-connectors: exec landlock abi 4 connect \n",
+            "paseka-connectors: exec landlock abi 4 connect 70000\n",
         ] {
             assert_eq!(seen(&[broken.as_bytes()]).launcher, None, "{broken}");
         }
@@ -314,7 +318,7 @@ mod tests {
 
     #[test]
     fn without_systemd_run_or_launcher_lines_the_unit_did_not_start() {
-        let seen = seen(&[b"Failed to start transient service unit: Unit ulei-connector-notes-1.service was already loaded or has a fragment file.\n"]);
+        let seen = seen(&[b"Failed to start transient service unit: Unit paseka-connector-notes-1.service was already loaded or has a fragment file.\n"]);
         assert!(!seen.started);
         assert_eq!(seen.launcher, None);
         assert!(

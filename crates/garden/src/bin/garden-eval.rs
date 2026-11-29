@@ -8,7 +8,7 @@
 //!             [--min-recall R] [--max-p50-ms MS]
 //!             [--pointer-min-cosine C] [--pointer-min-lexical L]
 //! ```
-//! `--embedder helper` runs the model in the helper process `--helper` (`ulei-garden-embed`)
+//! `--embedder helper` runs the model in the helper process `--helper` (`paseka-garden-embed`)
 //! over its pipe, started as the daemon starts it (`--model-dir`, `--ort-lib` and `--threads`
 //! when given, then every `--helper-arg`), so the helper's backend is the one the daemon would
 //! run (ADR-0087 E6).
@@ -35,11 +35,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_garden::embed::{EmbedError, Embedder, HashEmbedder};
+use paseka_garden::eval::{self, EvalError};
+use paseka_garden::search::{PointerGate, SearchParams, index_missing_where};
+use paseka_garden::store::Store;
 use serde_json::json;
-use ulei_garden::embed::{EmbedError, Embedder, HashEmbedder};
-use ulei_garden::eval::{self, EvalError};
-use ulei_garden::search::{PointerGate, SearchParams, index_missing_where};
-use ulei_garden::store::Store;
 
 struct Args {
     gold: PathBuf,
@@ -158,7 +158,7 @@ fn load_embedder(a: &Args) -> Result<Option<Box<dyn Embedder>>, String> {
 
 /// The helper process of `--helper`, started as the daemon starts it.
 fn helper(a: &Args) -> Result<Option<Box<dyn Embedder>>, String> {
-    use ulei_garden::embed::pipe::{CALL_DEADLINE, Helper};
+    use paseka_garden::embed::pipe::{CALL_DEADLINE, Helper};
     let bin = a
         .helper
         .as_ref()
@@ -184,7 +184,7 @@ fn onnx(a: &Args) -> Result<Option<Box<dyn Embedder>>, String> {
     let (Some(dir), Some(lib)) = (&a.model_dir, &a.ort_lib) else {
         return Err("--embedder onnx needs --model-dir and --ort-lib".into());
     };
-    ulei_garden::embed::onnx::OnnxEmbedder::load(dir, lib, a.threads)
+    paseka_garden::embed::onnx::OnnxEmbedder::load(dir, lib, a.threads)
         .map(|e| Some(Box::new(e) as Box<dyn Embedder>))
         .map_err(|e| e.to_string())
 }
@@ -259,7 +259,7 @@ fn run(a: &Args) -> Result<(serde_json::Value, eval::Outcome), String> {
     let (vectors_added, passage_ms) = match &embedder {
         Some(e) => {
             let head = a.dense_head.unwrap_or(usize::MAX);
-            let keep = |id: &ulei_garden::model::FactId| {
+            let keep = |id: &paseka_garden::model::FactId| {
                 corpus.ordinals.get(id).is_some_and(|o| *o < head)
             };
             let timed = Timed {

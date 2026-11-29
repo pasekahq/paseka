@@ -1,6 +1,6 @@
-"""Driver of the `ulei-memory` budgets in ``ci/budgets.sh`` (ADR-0051 section 7).
+"""Driver of the `paseka-memory` budgets in ``ci/budgets.sh`` (ADR-0051 section 7).
 
-``python3 ci/memory_run.py ULEI_MEMORY WORKDIR`` writes a synthetic ``ulei.toml`` with a fresh
+``python3 ci/memory_run.py PASEKA_MEMORY WORKDIR`` writes a synthetic ``paseka.toml`` with a fresh
 archive under WORKDIR and a fake engine serving C6 `raw_sessions` from a synthetic dialogue,
 whose rows the first start pulls; it fills the archive through C10 `put` with fictional notes,
 restarts ``serve`` on the filled archive, drives it with `put`, `search` and `read`, and measures
@@ -137,7 +137,7 @@ def put(path: str, index: int) -> tuple[str, float]:
 
 def write_config(root: Path, socket_path: str, engine_path: str) -> Path:
     """Writes the C9 document of the run under ``root`` and returns it."""
-    config = root / "ulei.toml"
+    config = root / "paseka.toml"
     config.write_text(
         f'[memory]\narchive = "{root / "archive" / "memory.archive"}"\n'
         f'socket = "{socket_path}"\n\n[engine]\nc6_socket = "{engine_path}"\n',
@@ -264,7 +264,7 @@ def measure(memory: str, work: Path) -> dict[str, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: memory_run.py ULEI_MEMORY WORKDIR", file=sys.stderr)
+        print("usage: memory_run.py PASEKA_MEMORY WORKDIR", file=sys.stderr)
         return 2
     try:
         results = measure(argv[0], Path(argv[1]))

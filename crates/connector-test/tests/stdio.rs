@@ -5,8 +5,8 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use paseka_contracts::generated::c11::{Error, ErrorCode, Item, Line, LineType};
 use serde_json::json;
-use ulei_contracts::generated::c11::{Error, ErrorCode, Item, Line, LineType};
 
 /// `x-stdio.max_line_bytes` of C11.
 const MAX_LINE_BYTES: usize = 1_052_672;
@@ -25,7 +25,7 @@ fn run(request: &serde_json::Value) -> Output {
 
 /// One run of the binary with `args` and `request` as its stdin line.
 fn run_with(args: &[&str], request: &serde_json::Value) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ulei-connector-test"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paseka-connector-test"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -93,7 +93,10 @@ fn scratch(name: &str) -> PathBuf {
     } else {
         PathBuf::from("/tmp")
     };
-    let dir = base.join(format!("ulei-connector-test-{}-{name}", std::process::id()));
+    let dir = base.join(format!(
+        "paseka-connector-test-{}-{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     dir
 }
@@ -353,7 +356,7 @@ fn broker_probes_ask_on_fd_3_and_read_the_first_line_through_the_passed_socket()
         .args([
             "-c",
             r#"LISTEN_PID=$$ LISTEN_FDS=1 LISTEN_FDNAMES=broker exec "$0" "$@" 3<&0 0<"$REQUEST""#,
-            env!("CARGO_BIN_EXE_ulei-connector-test"),
+            env!("CARGO_BIN_EXE_paseka-connector-test"),
             "--connect",
             &entry,
             "--connect",

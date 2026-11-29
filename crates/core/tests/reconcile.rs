@@ -1,5 +1,5 @@
-//! `ulei inbox reconcile` and `ulei-inbox reconcile` through the built binaries against the real
-//! `ulei-inbox serve` daemon on a real store holding one event in every status and every
+//! `paseka inbox reconcile` and `paseka-inbox reconcile` through the built binaries against the real
+//! `paseka-inbox serve` daemon on a real store holding one event in every status and every
 //! `uncertain` reason; rows are read over C1 `get`, audit lines from `events.sqlite3`.
 
 mod common;
@@ -10,14 +10,14 @@ use std::process::{Command, Output};
 
 use common::daemon::{Daemon, Started, call, launch};
 use common::{Scratch, sign, unix_now};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c1::{
+use paseka_contracts::generated::c1::{
     Counts, ErrorCode, GetResponse, Row, RowOutcome, Status, UncertainList,
 };
-use ulei_core::inbox::{Inbox, MAX_OFFERS, own_uid};
+use paseka_core::inbox::{Inbox, MAX_OFFERS, own_uid};
+use serde_json::{Value, json};
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
-const ULEI: &str = env!("CARGO_BIN_EXE_ulei");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
+const PASEKA: &str = env!("CARGO_BIN_EXE_paseka");
 const KEY: [u8; 32] = [9; 32];
 const HOUR: f64 = 3600.0;
 const OUTCOME: &str = "reconciled-delivered";
@@ -135,7 +135,7 @@ impl Stand {
         (child.wait_with_output().expect("wait"), pid)
     }
 
-    /// `ulei-inbox reconcile <id> --outcome <outcome> --note <note>`.
+    /// `paseka-inbox reconcile <id> --outcome <outcome> --note <note>`.
     fn reconcile(&self, id: &str, outcome: &str, note: &str) -> (Output, u32) {
         self.run(
             INBOX,
@@ -217,14 +217,14 @@ fn reconcile_closes_each_uncertain_reason_with_one_audit_line_and_changes_no_oth
             "rec:uncertain",
             "uncertain",
             "answered in a later turn",
-            ULEI,
+            PASEKA,
         ),
         ("rec:expired", "expired-processing", long.as_str(), INBOX),
         (
             "rec:exhausted",
             "deferred-exhausted",
             "seen in the chat",
-            ULEI,
+            PASEKA,
         ),
     ];
     let mut audit = Vec::new();
@@ -232,10 +232,10 @@ fn reconcile_closes_each_uncertain_reason_with_one_audit_line_and_changes_no_oth
         let before = stand.rows();
         let args = ["reconcile", id, "--outcome", OUTCOME, "--note", note];
         let start = unix_now();
-        let (out, pid) = if exe == ULEI {
+        let (out, pid) = if exe == PASEKA {
             let mut forwarded = vec!["inbox"];
             forwarded.extend(args);
-            stand.run(ULEI, &forwarded)
+            stand.run(PASEKA, &forwarded)
         } else {
             stand.run(INBOX, &args)
         };
@@ -316,7 +316,7 @@ fn reconcile_refuses_every_other_state_and_unknown_id_and_changes_nothing() {
         let (out, _) = stand.reconcile(id, OUTCOME, "should not close");
         assert_eq!(
             refusal(&out, 1),
-            format!("ulei-inbox reconcile: {id}: {reason}\n")
+            format!("paseka-inbox reconcile: {id}: {reason}\n")
         );
         assert_eq!((stand.rows(), stand.audit()), (rows, audit), "{id}");
     }
@@ -325,11 +325,11 @@ fn reconcile_refuses_every_other_state_and_unknown_id_and_changes_nothing() {
 #[test]
 fn reconcile_refuses_a_bad_outcome_or_note_before_any_call() {
     let stand = Stand::new();
-    let note_rule = "ulei-inbox reconcile: --note must be 1 to 500 characters, not blank, \
+    let note_rule = "paseka-inbox reconcile: --note must be 1 to 500 characters, not blank, \
                      without control characters\n";
-    let outcome_rule = "ulei-inbox reconcile: --outcome must be reconciled-delivered\n";
+    let outcome_rule = "paseka-inbox reconcile: --outcome must be reconciled-delivered\n";
     let required =
-        "ulei-inbox reconcile: --outcome reconciled-delivered and --note TEXT are required\n";
+        "paseka-inbox reconcile: --outcome reconciled-delivered and --note TEXT are required\n";
     let too_long = "n".repeat(501);
     let cases: [(&[&str], &str); 8] = [
         (
@@ -447,7 +447,7 @@ fn the_daemon_refuses_a_reconcile_body_outside_c1_and_changes_nothing() {
         ),
     ];
     for (body, kind) in bodies {
-        let error: ulei_contracts::generated::c1::Error = call(s, "reconcile", &body, 400);
+        let error: paseka_contracts::generated::c1::Error = call(s, "reconcile", &body, 400);
         assert_eq!(error.code, ErrorCode::BadRequest, "{body}");
         let message = if kind == "note" {
             "note must be 1 to 500 characters, not blank, without control characters"

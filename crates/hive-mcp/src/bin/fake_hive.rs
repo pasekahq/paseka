@@ -1,4 +1,4 @@
-//! `ulei-hive-mcp-fake-hive`, the stand-in for the hive's CLI in the tests: it appends its argv
+//! `paseka-hive-mcp-fake-hive`, the stand-in for the hive's CLI in the tests: it appends its argv
 //! and `HIVE_CONFIG` as one JSON line to the file `FAKE_HIVE_LOG` names beside `HIVE_CONFIG`
 //! (`<HIVE_CONFIG>.log`) and answers as `hive.py` does:
 //!
@@ -135,7 +135,7 @@ fn reminder(args: &[String], id: &str, out: &mut impl std::io::Write) -> Result<
             let _ = writeln!(out, "{id} reminder claimed by secretary");
         }
         "send" if id == "h_0000dead" => {
-            eprintln!("hive: reminder send failed: ulei-tg notify: exit 1: synthetic failure");
+            eprintln!("hive: reminder send failed: paseka-tg notify: exit 1: synthetic failure");
             return Err(ExitCode::from(1));
         }
         "send" => {

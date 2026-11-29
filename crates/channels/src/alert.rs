@@ -10,8 +10,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_contracts::generated::c1::UncertainEvent;
 use serde::{Deserialize, Serialize};
-use ulei_contracts::generated::c1::UncertainEvent;
 
 use crate::bot_api::Sender;
 use crate::c1;
@@ -207,7 +207,7 @@ fn events_notice(events: &[UncertainEvent], new: &HashSet<&str>) -> String {
         format!("{} uncertain events", events.len())
     };
     let mut text = format!(
-        "ulei inbox: {count}, {} new. They may not have reached the agent.\n",
+        "paseka inbox: {count}, {} new. They may not have reached the agent.\n",
         new.len()
     );
     for event in events {
@@ -236,7 +236,7 @@ fn events_notice(events: &[UncertainEvent], new: &HashSet<&str>) -> String {
 
 fn fault_notice(error: &c1::Error) -> String {
     format!(
-        "ulei inbox: cannot read the inbox ({error}); uncertain events, if any, are not known. \
+        "paseka inbox: cannot read the inbox ({error}); uncertain events, if any, are not known. \
          This notice repeats every 24 h while it lasts."
     )
 }

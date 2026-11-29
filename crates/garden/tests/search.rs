@@ -4,15 +4,15 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use ulei_garden::embed::HashEmbedder;
-use ulei_garden::model::{
+use paseka_garden::embed::HashEmbedder;
+use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::search::{
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::search::{
     HISTORY_WEIGHT, PointerGate, SearchError, SearchParams, Searcher, index_missing, pointers,
 };
-use ulei_garden::store::{Indexed, Store};
+use paseka_garden::store::{Indexed, Store};
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
@@ -244,7 +244,7 @@ fn invalid_weights_are_rejected_not_ignored() {
 }
 
 /// A candidate of the day without an entity.
-fn lifted(fact: &str) -> ulei_garden::wire::c7::ProposeRequest {
+fn lifted(fact: &str) -> paseka_garden::wire::c7::ProposeRequest {
     serde_json::from_value(serde_json::json!({
         "fact": fact,
         "source_ref": "archive:7",

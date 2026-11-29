@@ -16,11 +16,11 @@ use std::path::Path;
 use std::process::Command;
 
 use fake_gateway::Scratch;
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Context, Interrupt, Output, Registry, ServiceUnit, UnitError};
 use serde_json::{Map, Value, json};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Context, Interrupt, Output, Registry, ServiceUnit, UnitError};
 
-const OWN: &str = "ulei-engine-secretary.service";
+const OWN: &str = "paseka-engine-secretary.service";
 
 fn blocked_text(unit: &str) -> String {
     format!(
@@ -143,16 +143,16 @@ impl Host {
 fn systemctl_restart_stop_and_start_of_the_own_unit_are_blocked() {
     let host = Host::new();
     for command in [
-        "systemctl stop ulei-engine-secretary",
-        "systemctl --user restart ulei-engine-secretary.service",
-        "systemctl --user --no-block start ulei-engine-secretary",
-        "SYSTEMD_PAGER= nice systemctl Restart ULEI-ENGINE-SECRETARY",
-        "systemctl --user \\\n  restart \\\n  ulei-engine-secretary",
-        "systemctl --user restart ulei-engine-other ulei-engine-secretary",
-        "systemctl --user stop ulei-engine-other && systemctl --user restart ulei-engine-secretary",
-        "systemctl --user stop ulei-engine-other; echo ulei-engine-secretary",
-        "systemctl --user kill ulei-engine-secretary",
-        "true systemctl stop ulei-engine-secretary",
+        "systemctl stop paseka-engine-secretary",
+        "systemctl --user restart paseka-engine-secretary.service",
+        "systemctl --user --no-block start paseka-engine-secretary",
+        "SYSTEMD_PAGER= nice systemctl Restart PASEKA-ENGINE-SECRETARY",
+        "systemctl --user \\\n  restart \\\n  paseka-engine-secretary",
+        "systemctl --user restart paseka-engine-other paseka-engine-secretary",
+        "systemctl --user stop paseka-engine-other && systemctl --user restart paseka-engine-secretary",
+        "systemctl --user stop paseka-engine-other; echo paseka-engine-secretary",
+        "systemctl --user kill paseka-engine-secretary",
+        "true systemctl stop paseka-engine-secretary",
     ] {
         host.assert_blocked(command, None);
     }
@@ -162,13 +162,13 @@ fn systemctl_restart_stop_and_start_of_the_own_unit_are_blocked() {
 fn kill_and_pkill_naming_the_own_unit_or_the_executable_are_blocked() {
     let host = Host::new();
     for command in [
-        "pkill -f ulei-engine-secretary",
-        "pkill ulei-engine",
-        "pkill -f 'ulei-engine run --session x'",
-        "kill -TERM ulei-engine-secretary",
-        "pkill -f ulei-engine-other; pkill -f ulei-engine",
-        "pkill -f other; echo ulei-engine-secretary",
-        "pkill -f \\\n  ulei-engine",
+        "pkill -f paseka-engine-secretary",
+        "pkill paseka-engine",
+        "pkill -f 'paseka-engine run --session x'",
+        "kill -TERM paseka-engine-secretary",
+        "pkill -f paseka-engine-other; pkill -f paseka-engine",
+        "pkill -f other; echo paseka-engine-secretary",
+        "pkill -f \\\n  paseka-engine",
     ] {
         host.assert_blocked(command, None);
     }
@@ -178,24 +178,24 @@ fn kill_and_pkill_naming_the_own_unit_or_the_executable_are_blocked() {
 fn a_glob_regex_substitution_or_pipe_that_may_reach_the_own_unit_is_blocked() {
     let host = Host::new();
     for command in [
-        "systemctl --user restart 'ulei-engine-secretary*'",
-        "systemctl --user restart 'ulei-engine-$X'",
-        "systemctl --user restart 'ulei-*'",
+        "systemctl --user restart 'paseka-engine-secretary*'",
+        "systemctl --user restart 'paseka-engine-$X'",
+        "systemctl --user restart 'paseka-*'",
         "systemctl --user stop '*secret?ry.service'",
         "systemctl --user restart \"$UNIT\"",
         "systemctl --user restart $(cat unit.txt)",
-        "systemctl --user restart ulei-engine-{other,secretary}",
-        "echo ulei-engine-secretary | xargs systemctl --user restart",
+        "systemctl --user restart paseka-engine-{other,secretary}",
+        "echo paseka-engine-secretary | xargs systemctl --user restart",
         "ls units | xargs systemctl --user restart",
-        "pkill -f 'ulei.*'",
+        "pkill -f 'paseka.*'",
         "pkill engine",
         "pkill -f '['",
         "pkill -f \"$NAME\"",
-        "pkill -f 'ulei-engine-other|ulei-engine-secretary'",
-        "pkill -f ulei-engine-other; echo $(date)",
-        "kill $(pidof ulei-engine)",
-        "kill $(pgrep -f 'ulei.*')",
-        "pgrep -f ulei-engine | xargs kill",
+        "pkill -f 'paseka-engine-other|paseka-engine-secretary'",
+        "pkill -f paseka-engine-other; echo $(date)",
+        "kill $(pidof paseka-engine)",
+        "kill $(pgrep -f 'paseka.*')",
+        "pgrep -f paseka-engine | xargs kill",
         "pgrep -f engine | xargs -n1 kill",
     ] {
         host.assert_blocked(command, None);
@@ -207,32 +207,32 @@ fn the_same_commands_naming_another_unit_pass_and_run() {
     let host = Host::new();
     let cases: [(&str, &[&str]); 12] = [
         (
-            "systemctl --user stop ulei-engine-other",
-            &["systemctl --user stop ulei-engine-other"],
+            "systemctl --user stop paseka-engine-other",
+            &["systemctl --user stop paseka-engine-other"],
         ),
         (
-            "systemctl --user restart ulei-engine-other.service ulei-engine-peer",
-            &["systemctl --user restart ulei-engine-other.service ulei-engine-peer"],
+            "systemctl --user restart paseka-engine-other.service paseka-engine-peer",
+            &["systemctl --user restart paseka-engine-other.service paseka-engine-peer"],
         ),
         (
-            "systemctl --user start ulei-engine",
-            &["systemctl --user start ulei-engine"],
+            "systemctl --user start paseka-engine",
+            &["systemctl --user start paseka-engine"],
         ),
         (
             "systemctl --user restart qb-gateway.service",
             &["systemctl --user restart qb-gateway.service"],
         ),
         (
-            "systemctl --user status ulei-engine-secretary",
-            &["systemctl --user status ulei-engine-secretary"],
+            "systemctl --user status paseka-engine-secretary",
+            &["systemctl --user status paseka-engine-secretary"],
         ),
         (
             "systemctl --user restart 'nginx*'",
             &["systemctl --user restart nginx*"],
         ),
         (
-            "pkill -f ulei-engine-other",
-            &["pkill -f ulei-engine-other"],
+            "pkill -f paseka-engine-other",
+            &["pkill -f paseka-engine-other"],
         ),
         (
             "pkill -f 'python3 server.py'",
@@ -242,8 +242,8 @@ fn the_same_commands_naming_another_unit_pass_and_run() {
         ("echo 42 > other.pid; kill $(cat other.pid)", &["kill 42"]),
         ("pgrep -f sleep | xargs kill", &["pgrep -f sleep", "kill "]),
         (
-            "bash -c 'systemctl stop ulei-engine-other'",
-            &["systemctl stop ulei-engine-other"],
+            "bash -c 'systemctl stop paseka-engine-other'",
+            &["systemctl stop paseka-engine-other"],
         ),
     ];
     for (command, want) in cases {
@@ -256,31 +256,31 @@ fn a_lifecycle_shape_inside_a_data_sink_argument_runs_unless_it_can_execute() {
     let host = Host::new();
     host.write(
         "notes.txt",
-        "systemctl restart ulei-engine-secretary\nsystemctl stop ulei-engine-other\n",
+        "systemctl restart paseka-engine-secretary\nsystemctl stop paseka-engine-other\n",
     );
     host.assert_runs(
-        "grep -c 'systemctl restart ulei-engine-secretary' notes.txt",
+        "grep -c 'systemctl restart paseka-engine-secretary' notes.txt",
         None,
     );
     host.assert_runs(
-        "grep -e 'pkill -f ulei-engine' -e 'systemctl stop ulei-engine-secretary' notes.txt",
+        "grep -e 'pkill -f paseka-engine' -e 'systemctl stop paseka-engine-secretary' notes.txt",
         None,
     );
     let ran = host.assert_runs(
-        "grep 'systemctl stop ulei-engine-other' notes.txt | sh",
+        "grep 'systemctl stop paseka-engine-other' notes.txt | sh",
         None,
     );
-    assert_eq!(ran, ["systemctl stop ulei-engine-other"]);
+    assert_eq!(ran, ["systemctl stop paseka-engine-other"]);
     host.assert_blocked(
-        "grep 'systemctl restart ulei-engine-secretary' notes.txt | sh",
-        None,
-    );
-    host.assert_blocked(
-        "grep \"$(systemctl restart ulei-engine-secretary)\" notes.txt",
+        "grep 'systemctl restart paseka-engine-secretary' notes.txt | sh",
         None,
     );
     host.assert_blocked(
-        "grep x notes.txt; systemctl restart ulei-engine-secretary",
+        "grep \"$(systemctl restart paseka-engine-secretary)\" notes.txt",
+        None,
+    );
+    host.assert_blocked(
+        "grep x notes.txt; systemctl restart paseka-engine-secretary",
         None,
     );
 }
@@ -288,18 +288,22 @@ fn a_lifecycle_shape_inside_a_data_sink_argument_runs_unless_it_can_execute() {
 #[test]
 fn shell_payloads_and_referenced_scripts_are_scanned() {
     let host = Host::new();
-    let own = "systemctl --user stop ulei-engine-secretary\n";
-    let other = "systemctl --user stop ulei-engine-other\n";
+    let own = "systemctl --user stop paseka-engine-secretary\n";
+    let other = "systemctl --user stop paseka-engine-other\n";
     host.executable("own.sh", own);
     host.executable("other.sh", other);
 
-    host.assert_blocked("bash -c 'systemctl stop ulei-engine-secretary'", None);
-    host.assert_blocked("sh -c \"pkill -f ulei-engine\"", None);
+    host.assert_blocked("bash -c 'systemctl stop paseka-engine-secretary'", None);
+    host.assert_blocked("sh -c \"pkill -f paseka-engine\"", None);
     for runner in ["sh", "bash -e", "bash -o errexit --", "source", "./"] {
         let space = if runner.ends_with('/') { "" } else { " " };
         host.assert_blocked(&format!("{runner}{space}own.sh"), None);
         let ran = host.assert_runs(&format!("{runner}{space}other.sh"), None);
-        assert_eq!(ran, ["systemctl --user stop ulei-engine-other"], "{runner}");
+        assert_eq!(
+            ran,
+            ["systemctl --user stop paseka-engine-other"],
+            "{runner}"
+        );
     }
 
     host.write("outer.sh", "echo outer\nbash inner.sh\n");
@@ -340,7 +344,7 @@ fn a_script_over_one_mebibyte_is_blocked_unread_and_one_at_the_limit_is_scanned(
     host.assert_runs("bash big.sh", None);
     host.write("big.sh", &filler(1024 * 1024 + 1));
     host.assert_blocked("bash big.sh", None);
-    let mut own = "systemctl stop ulei-engine-secretary\n".to_owned();
+    let mut own = "systemctl stop paseka-engine-secretary\n".to_owned();
     own.push_str(&filler(1024 * 1024 - own.len()));
     host.write("big.sh", &own);
     host.assert_blocked("bash big.sh", None);
@@ -350,17 +354,17 @@ fn a_script_over_one_mebibyte_is_blocked_unread_and_one_at_the_limit_is_scanned(
 fn binaries_and_directories_are_not_scanned_and_other_special_files_are_blocked() {
     let host = Host::new();
     let mut elf = b"\x7fELF\x02\x01\x01\x00".to_vec();
-    elf.extend_from_slice(b"systemctl stop ulei-engine-secretary\n");
+    elf.extend_from_slice(b"systemctl stop paseka-engine-secretary\n");
     fs::write(host.path("tool.bin"), &elf).unwrap();
     host.assert_runs("bash tool.bin", None);
 
     let mut nul = b"#!/bin/sh\n\x00".to_vec();
-    nul.extend_from_slice(b"systemctl stop ulei-engine-secretary\n");
+    nul.extend_from_slice(b"systemctl stop paseka-engine-secretary\n");
     fs::write(host.path("nul.sh"), &nul).unwrap();
     host.assert_runs("bash nul.sh", None);
 
     // An executable magic without a NUL byte is read again by the run and scanned.
-    host.write("mz.sh", "MZ=1\nsystemctl stop ulei-engine-secretary\n");
+    host.write("mz.sh", "MZ=1\nsystemctl stop paseka-engine-secretary\n");
     host.assert_blocked("bash mz.sh", None);
 
     fs::create_dir(host.path("scripts.d")).unwrap();
@@ -380,19 +384,19 @@ fn the_guard_resolves_scripts_against_the_run_working_directory_before_the_workd
     fs::create_dir(host.path("sub")).unwrap();
     fs::write(
         host.path("sub/restart.sh"),
-        "systemctl stop ulei-engine-secretary\n",
+        "systemctl stop paseka-engine-secretary\n",
     )
     .unwrap();
     host.write("restart.sh", "echo harmless\n");
     host.assert_blocked("bash restart.sh", Some("sub"));
     host.assert_runs("bash restart.sh", None);
-    host.assert_blocked("systemctl stop ulei-engine-secretary", Some("a;b"));
+    host.assert_blocked("systemctl stop paseka-engine-secretary", Some("a;b"));
 }
 
 #[test]
 fn without_a_unit_the_guard_is_off() {
     let host = Host::new();
-    let out = host.call(None, "true systemctl stop ulei-engine-secretary", None);
+    let out = host.call(None, "true systemctl stop paseka-engine-secretary", None);
     assert!(!out.is_error, "{}", out.content);
     assert_eq!(host.take_ran(), ["done"]);
 }
@@ -410,16 +414,16 @@ fn discover(
 fn the_unit_is_the_setting_else_under_systemd_the_service_of_the_cgroup() {
     let cases = [
         (
-            "0::/system.slice/ulei-engine.service\n",
-            "ulei-engine.service",
+            "0::/system.slice/paseka-engine.service\n",
+            "paseka-engine.service",
         ),
         (
-            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ulei-engine-secretary.service\n",
-            "ulei-engine-secretary.service",
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/paseka-engine-secretary.service\n",
+            "paseka-engine-secretary.service",
         ),
         (
-            "0::/system.slice/system-ulei\\x2dengine.slice/ulei-engine@secretary.service/payload\n",
-            "ulei-engine@secretary.service",
+            "0::/system.slice/system-paseka\\x2dengine.slice/paseka-engine@secretary.service/payload\n",
+            "paseka-engine@secretary.service",
         ),
         (
             "12:pids:/system.slice/a.service\n1:name=systemd:/system.slice/legacy.service\n0::/\n",
@@ -453,7 +457,7 @@ fn under_systemd_without_a_unit_the_engine_does_not_start() {
     assert_eq!(
         error.to_string(),
         "running under systemd (INVOCATION_ID is set) but /proc/self/cgroup names no service \
-         unit; set engine.service_unit (ULEI_ENGINE_SERVICE_UNIT)"
+         unit; set engine.service_unit (PASEKA_ENGINE_SERVICE_UNIT)"
     );
     let error = discover(None, true, Err(io::Error::from(io::ErrorKind::NotFound))).unwrap_err();
     assert!(
@@ -466,7 +470,7 @@ fn under_systemd_without_a_unit_the_engine_does_not_start() {
     assert_eq!(
         error.to_string(),
         "\"bad unit\" is not a service unit name; set engine.service_unit \
-         (ULEI_ENGINE_SERVICE_UNIT)"
+         (PASEKA_ENGINE_SERVICE_UNIT)"
     );
 }
 
@@ -474,11 +478,11 @@ fn under_systemd_without_a_unit_the_engine_does_not_start() {
 fn the_blocked_text_names_the_configured_unit() {
     let host = Host::new();
     let out = host.call(
-        Some("ulei-engine@other"),
-        "systemctl stop ulei-engine@other",
+        Some("paseka-engine@other"),
+        "systemctl stop paseka-engine@other",
         None,
     );
     let body: Value = serde_json::from_str(&out.content).unwrap();
-    assert_eq!(body["error"], blocked_text("ulei-engine@other.service"));
+    assert_eq!(body["error"], blocked_text("paseka-engine@other.service"));
     assert!(!Path::new(&host.path("ran")).exists());
 }

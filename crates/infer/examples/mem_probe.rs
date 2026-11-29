@@ -24,10 +24,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use paseka_infer::bert::{Encoder, Workspace};
+use paseka_infer::text;
+use paseka_infer::weights::file::WeightFile;
 use serde_json::{Value, json};
-use ulei_infer::bert::{Encoder, Workspace};
-use ulei_infer::text;
-use ulei_infer::weights::file::WeightFile;
 
 const PAGE: usize = 4096;
 

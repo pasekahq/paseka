@@ -1,4 +1,4 @@
-//! `ulei-tg`, its delivery and the transport's `FileSource` against the fake Bot API on
+//! `paseka-tg`, its delivery and the transport's `FileSource` against the fake Bot API on
 //! loopback.
 
 #[allow(
@@ -21,6 +21,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use paseka_channels::bot_api::{Client, Config, Sender, Stop};
+use paseka_channels::ingress::{
+    FileSource, Ingress, IngressConfig, Output as IngressOutput, Ports, ReactionConfig, RemoteFile,
+    Timing, Turn, Update, Zone,
+};
+use paseka_channels::render::TYPING_INTERVAL;
+use paseka_channels::stt::{MAX_FILE_BYTES, Stt, SttConfig};
+use paseka_channels::tg::{Channel, Dispatch, Outbound, Outbox, SentTexts, Settings};
 use serde_json::{Value, json};
 use support::fake_bot_api::{FakeBotApi, Recorded, Reply, fail, ok, texts, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate};
@@ -28,14 +36,6 @@ use support::fake_clock::FakeClock;
 use support::files::saved;
 use support::process::{finish, sigterm, stderr};
 use support::scratch::Scratch;
-use ulei_channels::bot_api::{Client, Config, Sender, Stop};
-use ulei_channels::ingress::{
-    FileSource, Ingress, IngressConfig, Output as IngressOutput, Ports, ReactionConfig, RemoteFile,
-    Timing, Turn, Update, Zone,
-};
-use ulei_channels::render::TYPING_INTERVAL;
-use ulei_channels::stt::{MAX_FILE_BYTES, Stt, SttConfig};
-use ulei_channels::tg::{Channel, Dispatch, Outbound, Outbox, SentTexts, Settings};
 
 const TOKEN: &str = "123456:SECRET-TOKEN-OF-THE-TEST-BOT";
 const OWNER: i64 = 42;
@@ -45,7 +45,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0jpeg";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\npng";
 
-/// Writes the token file (mode `token_mode`) and `ulei.toml` pointing at `fake`; `owner_ids`
+/// Writes the token file (mode `token_mode`) and `paseka.toml` pointing at `fake`; `owner_ids`
 /// goes in only when `with_owner` holds, `extra` lines close the `[telegram]` section.
 fn write_config(
     dir: &Scratch,
@@ -72,7 +72,7 @@ fn write_config(
         base = fake.base_url(),
         files = fake.file_base_url(),
     );
-    let path = dir.path("ulei.toml");
+    let path = dir.path("paseka.toml");
     fs::write(&path, text).expect("config");
     path
 }
@@ -98,14 +98,14 @@ fn text_update(id: i64) -> Value {
 }
 
 fn spawn(config: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+    Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .arg("--config")
         .arg(config)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ulei-tg")
+        .expect("spawn paseka-tg")
 }
 
 /// Waits until the fake saw a `getUpdates` with `offset`, which the poller sends only after the
@@ -178,7 +178,7 @@ fn missing_required_key_is_a_startup_error_naming_it() {
     assert!(fake.requests().is_empty());
 }
 
-/// The exit status and stderr of `ulei-tg --config` on the config `extra` closes; nothing may
+/// The exit status and stderr of `paseka-tg --config` on the config `extra` closes; nothing may
 /// reach the Bot API.
 fn refused(tag: &str, extra: &str) -> (Option<i32>, String, PathBuf) {
     let fake = FakeBotApi::start();
@@ -196,7 +196,7 @@ fn an_unknown_telegram_key_stops_it_with_the_decoders_line() {
     assert_eq!(
         err,
         format!(
-            "ulei-tg: config {} line 12: unknown key telegram.colour\n",
+            "paseka-tg: config {} line 12: unknown key telegram.colour\n",
             config.display()
         )
     );
@@ -209,29 +209,29 @@ fn an_unknown_key_of_a_section_it_does_not_read_stops_it_too() {
     assert_eq!(
         err,
         format!(
-            "ulei-tg: config {} line 14: unknown key qb.port\n",
+            "paseka-tg: config {} line 14: unknown key qb.port\n",
             config.display()
         )
     );
 }
 
 #[test]
-fn without_the_flag_the_file_named_by_ulei_config_is_read() {
+fn without_the_flag_the_file_named_by_paseka_config_is_read() {
     let fake = FakeBotApi::start();
-    let dir = Scratch::new("ulei-config");
+    let dir = Scratch::new("paseka-config");
     let config = write_config(&dir, &fake, 0o600, false, "");
-    let child = Command::new(env!("CARGO_BIN_EXE_ulei-tg"))
+    let child = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .env_clear()
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .env("HOME", dir.path("home"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn ulei-tg");
+        .expect("spawn paseka-tg");
     let output = finish(child);
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stderr(&output), "ulei-tg: missing telegram.owner_ids\n");
+    assert_eq!(stderr(&output), "paseka-tg: missing telegram.owner_ids\n");
     assert!(fake.requests().is_empty());
 }
 
@@ -922,7 +922,7 @@ fn image_hint(path: &Path) -> String {
     format!("[Image attached at: {}]", path.display())
 }
 
-/// Runs `ulei-tg` over `updates` until the engine read its one turn; the turn's prompt.
+/// Runs `paseka-tg` over `updates` until the engine read its one turn; the turn's prompt.
 fn prompt_of(fake: &FakeBotApi, dir: &Scratch, updates: &[Value]) -> String {
     submitted(fake, dir, updates)["prompt"]
         .as_str()
@@ -930,7 +930,7 @@ fn prompt_of(fake: &FakeBotApi, dir: &Scratch, updates: &[Value]) -> String {
         .to_owned()
 }
 
-/// Runs `ulei-tg` over `updates` until the engine read its one turn; the `submit_turn` body.
+/// Runs `paseka-tg` over `updates` until the engine read its one turn; the `submit_turn` body.
 fn submitted(fake: &FakeBotApi, dir: &Scratch, updates: &[Value]) -> Value {
     let config = write_config(dir, fake, 0o600, true, "coalesce_quiet = 0\n");
     bot_user(fake);
@@ -1300,7 +1300,7 @@ fn the_key_never_appears_in_errors_or_debug() {
 const SPOKEN: &str = "привет из голоса";
 const ANSWER: &str = "Готово";
 
-/// What the owner voice notes of one turn produced in `ulei-tg`.
+/// What the owner voice notes of one turn produced in `paseka-tg`.
 struct VoiceRun {
     /// `sendMessage` bodies recorded by the time `submit_turn` reached the engine.
     before_submit: Vec<Value>,
@@ -1310,7 +1310,7 @@ struct VoiceRun {
     prompt: String,
 }
 
-/// Runs `ulei-tg` over owner voice notes sent together, one per entry of `transcriptions`, the
+/// Runs `paseka-tg` over owner voice notes sent together, one per entry of `transcriptions`, the
 /// fake STT endpoint's answers to their uploads in order; `extra` closes the `[telegram]`
 /// section. The notes make one turn; the engine holds its `submit_turn` until the messages sent
 /// before it are read, then answers it with [`ANSWER`].

@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
+use paseka_infer::Error;
+use paseka_infer::weights::file::{Data, Entry, WeightFile, write};
 use serde_json::json;
-use ulei_infer::Error;
-use ulei_infer::weights::file::{Data, Entry, WeightFile, write};
 
 fn dir(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);

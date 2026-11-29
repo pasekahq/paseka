@@ -9,7 +9,7 @@ use std::io;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-use ulei_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState};
+use paseka_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState};
 
 use super::link::ENGINE_FAILED;
 use super::outbound::{Closed, Outbox};
@@ -98,7 +98,7 @@ impl Followers {
         for (chat_id, reader) in self.chats {
             drop(reader.turns);
             if reader.thread.join().is_err() {
-                eprintln!("ulei-tg: reader of chat {chat_id} ended abnormally");
+                eprintln!("paseka-tg: reader of chat {chat_id} ended abnormally");
             }
         }
     }
@@ -237,14 +237,14 @@ pub(super) fn read_turn(
             Err(c6::Error::Timeout) => continue,
             Err(c6::Error::Cancelled) => return Read::Stopped,
             Err(e) => {
-                eprintln!("ulei-tg: reading turn {turn} of chat {chat_id} failed: {e}");
+                eprintln!("paseka-tg: reading turn {turn} of chat {chat_id} failed: {e}");
                 return Read::Lost;
             }
         };
         if page.events.is_empty() {
             match page.state {
                 TurnState::Unknown => {
-                    eprintln!("ulei-tg: turn {turn} of chat {chat_id} is unknown to the engine");
+                    eprintln!("paseka-tg: turn {turn} of chat {chat_id} is unknown to the engine");
                     return Read::Lost;
                 }
                 TurnState::Ended | TurnState::Dropped => return Read::Done,

@@ -1,4 +1,4 @@
-//! The embedder helper `ulei-garden-embed --embedder fake` behind `ulei_garden::embed::pipe`,
+//! The embedder helper `paseka-garden-embed --embedder fake` behind `paseka_garden::embed::pipe`,
 //! over synthetic artifact files, and scripted helpers that hang or answer slowly; no model, no
 //! network.
 
@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use helper_bin::embed;
-use ulei_garden::embed::pipe::{CALL_DEADLINE, Helper, Identity};
-use ulei_garden::embed::{EmbedError, Embedder, HashEmbedder, ONNX_FILE, TOKENIZER_FILE};
+use paseka_garden::embed::pipe::{CALL_DEADLINE, Helper, Identity};
+use paseka_garden::embed::{EmbedError, Embedder, HashEmbedder, ONNX_FILE, TOKENIZER_FILE};
 
 /// SHA-256 of `abc`.
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -31,8 +31,10 @@ impl ModelDir {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("ulei-garden-embed-pipe-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "paseka-garden-embed-pipe-{}-{n}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(ONNX_FILE).parent().unwrap()).unwrap();
         fs::write(dir.join(ONNX_FILE), "abc").unwrap();
@@ -389,7 +391,7 @@ fn a_call_to_a_helper_that_died_while_idle_is_down_and_never_reaches_it() {
 fn a_build_without_the_native_feature_refuses_the_engines_weight_file() {
     let dir = ModelDir::new();
     fs::remove_file(dir.0.join(ONNX_FILE)).unwrap();
-    fs::write(dir.0.join(ulei_garden::embed::ENGINE_FILE), "x").unwrap();
+    fs::write(dir.0.join(paseka_garden::embed::ENGINE_FILE), "x").unwrap();
     for embedder in [None, Some("native")] {
         let mut command = Command::new(embed());
         if let Some(e) = embedder {
@@ -397,7 +399,7 @@ fn a_build_without_the_native_feature_refuses_the_engines_weight_file() {
         }
         command.arg("--model-dir").arg(&dir.0);
         match Helper::start(command, Duration::from_secs(30), CALL_DEADLINE) {
-            Err(ulei_garden::embed::pipe::StartError::Refused(reason)) => assert_eq!(
+            Err(paseka_garden::embed::pipe::StartError::Refused(reason)) => assert_eq!(
                 reason, "--embedder native: this build has no native feature",
                 "{embedder:?}"
             ),
@@ -506,7 +508,7 @@ fn the_single_call_helper_side_frames_every_answer() {
     };
     let input = b"{\"kind\":\"query\",\"texts\":[\"a\"]}\nnot json\n{\"kind\":\"passage\",\"texts\":[\"b\",\"c\"]}\n";
     let mut out = Vec::new();
-    ulei_garden::embed::pipe::serve(&embedder, &identity, &input[..], &mut out).unwrap();
+    paseka_garden::embed::pipe::serve(&embedder, &identity, &input[..], &mut out).unwrap();
     // Walk the frames: each header line, then exactly its vectors' bytes.
     let mut at = 0;
     let mut headers = Vec::new();
@@ -630,7 +632,7 @@ fn identity_of_dim(dim: &str) -> String {
 /// an allocation of gigabytes or an overflow of the answer's size (review E13r, finding 8).
 #[test]
 fn a_ready_line_with_a_vector_length_out_of_bounds_is_malformed() {
-    use ulei_garden::embed::pipe::StartError;
+    use paseka_garden::embed::pipe::StartError;
     for dim in ["0", "4097", "100000000", "4611686018427387904"] {
         let dir = ModelDir::new();
         fs::write(dir.0.join("identity"), identity_of_dim(dim)).unwrap();
