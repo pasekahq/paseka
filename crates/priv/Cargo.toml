@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 paseka-contracts.workspace = true
+paseka-toml-subset = { path = "../toml-subset" }
 serde_json.workspace = true
 rustix = { workspace = true, features = ["event", "process", "fs"] }
 
