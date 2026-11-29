@@ -288,10 +288,30 @@ and `[garden]`). Every answer has a flag for a run without a terminal: `sh -s --
 --profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. Without a release
 yet, `--release-dir <release-dir>` takes an unpacked release directory, such as the CI artifact
 below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
-same answers changes nothing and says so; another answer rewrites only `paseka.toml`, keeping the
-previous one as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the units it
-enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
+same answers changes nothing and says so. A rerun keeps every section, key and value of the
+current `paseka.toml`, rewrites only the keys of the answers, adds the template's keys it lacks,
+and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
+units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway.
+
+As root on a clean host, the same command sets up the owner's account first:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap.sh | sudo sh -s -- --user <account>
+```
+
+It creates the account with its home (or takes an existing one), turns its linger on, starts
+`user@<uid>.service`, asks the questions itself and runs the account install above as that
+account in its own user manager, the token handed over in a file only the account reads. On a
+host where the user manager cannot create namespaces (`docs/runbooks/mvp-pilot-cutover.md` part
+6.1 case (b), for example Ubuntu 24.04), `--profile system` also installs the engine's system
+unit, its qb proxy and its drop-ins through `deploy/install.sh --system` (`--deny <path>` for
+drop-in 10, `--owner-full-access` for 40), leaves the engine's user unit out with the user
+drop-ins of part 6.3, and enables the system engine. Without root, `--user` and `--profile
+system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units it
+installed, runs the account's uninstall and turns linger off when it turned it on; it keeps the
+account, its home, `paseka.toml`, the token and the state. The record is
+`/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
 `<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
