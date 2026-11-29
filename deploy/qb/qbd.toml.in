@@ -1,0 +1,31 @@
+# /etc/qb/qbd.toml written by deploy/bootstrap.sh in root mode; format: qb's docs/config.md at the
+# commit ecosystem.lock pins. The owner's Claude subscription as one vendor with its windows and one
+# login, the role of the gateway's route main, and the gateway as a client by bearer: qbd.service
+# runs with PrivateUsers=yes, which hides the callers' uids. A rerun keeps this file unless the
+# gateway's bearer changed.
+
+[journal]
+mode = "off"
+
+[[vendors]]
+name = "anthropic"
+windows = [
+  { name = "five_hour", length_s = 18000, t_burn_s = 1800 },
+  { name = "seven_day", length_s = 604800, t_burn_s = 43200 },
+]
+
+[[logins]]
+name = "@LOGIN@"
+vendor = "anthropic"
+
+[[roles]]
+name = "paseka"
+
+[[roles.ladder]]
+difficulty = 1
+candidates = [{ vendor = "anthropic", model = "claude-opus-5-5", tier = 1 }]
+
+[[clients]]
+name = "gateway"
+bearer_sha256 = "@BEARER_SHA256@"
+role = "paseka"
