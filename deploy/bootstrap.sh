@@ -308,7 +308,7 @@ main() {
     need curl curl
     if [ -z "$tag" ]; then
       fetch "$api/repos/$repo/releases?per_page=1" "$work/releases.json" release
-      tag=$(tr ',{}' '\n\n\n' < "$work/releases.json" |
+      tag=$(tr ',{}' '[\n*]' < "$work/releases.json" |
         sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
       [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
     fi
