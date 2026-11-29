@@ -299,9 +299,9 @@ fn garden_propose_seeds_the_candidate_as_the_owner_in_an_owner_turn_and_as_the_a
     assert_eq!(bodies(&fake), [sent("owner"), sent("agent")]);
 }
 
-/// A busy garden writes the record and answers after the client's 5 s, as on 5wce on 26.11
-/// (seed 22414 written, the tool said "garden timed out"): the tool sends the same candidate
-/// once more and returns the record the seedbed answers with.
+/// A busy garden writes the record and answers after the client's 5 s, as once seen live (the
+/// seed written, the tool said "garden timed out"): the tool sends the same candidate once more
+/// and returns the record the seedbed answers with.
 #[test]
 fn garden_propose_sends_a_timed_out_candidate_once_more_and_returns_its_record() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
