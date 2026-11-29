@@ -107,7 +107,7 @@ FOREIGN = {"50-local.conf": "[Service]\nEnvironment=SYNTHETIC=1\n", "20-home-all
 # The engine's sandbox drop-ins of the user unit (ADR-0117).
 USER_DROPINS = UNIT_DIR / "paseka-engine.service.d"
 SANDBOX = "05-sandbox.conf"
-DENY_SECRETS = "10-deny-secrets.conf"
+DENY_LIST = "10-deny-secrets.conf"
 # The options that stop sudo in a unit run without CAP_SYS_ADMIN, as a user unit or a system unit
 # with User= is (systemd.exec(5)): NoNewPrivileges itself, the options that imply it, and a
 # capability bounding set.
@@ -774,10 +774,10 @@ def run(release: Path, work: Path) -> bool:
         diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         if diff != [str(dropin.relative_to(sandbox_home))]:
             raise Failure(f"--sandbox changed {diff}, not only {dropin}")
-        shutil.copyfile(USER_DROPINS / DENY_SECRETS, dropdir / DENY_SECRETS)
+        shutil.copyfile(USER_DROPINS / DENY_LIST, dropdir / DENY_LIST)
         before = snapshot(sandbox_home)
         done = installer.run(release, sandbox_home)
-        named = [name for name in (SANDBOX, DENY_SECRETS)
+        named = [name for name in (SANDBOX, DENY_LIST)
                  if f"kept {dropdir / name}: " not in done.stdout]
         if done.returncode != 0 or named or snapshot(sandbox_home) != before:
             raise Failure(f"a run without --sandbox does not name and keep {named}")
@@ -791,7 +791,7 @@ def run(release: Path, work: Path) -> bool:
             usage.append(" ".join(args[:2]))
         return (f"without --sandbox no drop-in and the output says so; --sandbox adds only {dropin} "
                 f"(0644, the shipped bytes); a run without it names and keeps {SANDBOX} and "
-                f"{DENY_SECRETS}; {', '.join(usage)} refused with the usage")
+                f"{DENY_LIST}; {', '.join(usage)} refused with the usage")
 
     sys_home = work / "home-system"
     sys_home.mkdir()
