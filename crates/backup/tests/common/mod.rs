@@ -87,6 +87,19 @@ pub(crate) fn s(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// The stdout lines of a run.
+pub(crate) fn stdout(out: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The stderr of a run as text.
+pub(crate) fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 /// Writes `text` to `path`, making its parents.
 pub(crate) fn write(path: &Path, text: impl AsRef<[u8]>) {
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
