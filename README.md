@@ -518,7 +518,7 @@ Outside contributions are welcome. The project is built by AI agents with human 
 - Find a task: [`help wanted`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), [`good first issue`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), [`token-heavy`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3Atoken-heavy) (big tasks), or [`help wanted` across pasekahq](https://github.com/issues?q=is%3Aopen+is%3Aissue+org%3Apasekahq+label%3A%22help+wanted%22).
 - Every issue says where to start, how to check locally and when it is done; sizes are `size/S`, `size/M`, `size/L`.
 - Claim an issue by commenting on it or asking to be assigned (label `claimed`); a claim is released after 14 days without a PR. One issue — one PR.
-- Sign off every commit (DCO, `git commit -s`); there is no CLA. The license is AGPL-3.0-only. See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Contributions are accepted under AGPL-3.0-only (inbound = outbound, GitHub ToS D.6); there is no CLA and no sign-off is needed. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - Plans: the public [ROADMAP](ROADMAP.md) (alpha → beta, with the open issues of each stage); the maintainers' sprint plan is in [docs/roadmap.md](docs/roadmap.md). Tests need no servers of ours: see [Checks in CONTRIBUTING.md](CONTRIBUTING.md#checks).
 
 ## License
@@ -529,4 +529,4 @@ Licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (SPDX:
 If you run a modified `paseka` for users over a network, section 13 asks you to offer them its source.
 Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Contributions are accepted under the same license with a DCO sign-off; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are accepted under the same license (inbound = outbound, GitHub ToS D.6); there is no CLA and no sign-off is needed; see [CONTRIBUTING.md](CONTRIBUTING.md).

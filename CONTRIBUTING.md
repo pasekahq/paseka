@@ -21,18 +21,5 @@ Running the tests locally, the fixtures and fakes, and the optional live tests: 
 CI also runs gitleaks, MSRV, budgets, contract and kill tests. `main` is protected: every change
 lands through a pull request with green CI.
 
-## Sign-off (DCO), no CLA
-Every commit must be signed off under the
-[Developer Certificate of Origin 1.1](https://developercertificate.org/):
-
-```
-Signed-off-by: Your Name <you@example.com>
-```
-
-Use `git commit -s` (or `git rebase --signoff main` for commits you already made). The sign-off
-must match the commit author. The `dco` check enforces it on pull requests from outside the
-maintainer team.
-
 ## License
-`paseka` is licensed under [AGPL-3.0-only](LICENSE). By signing off you certify that you have the
-right to submit your contribution under that license, and you license it under the same terms.
+`paseka` is licensed under [AGPL-3.0-only](LICENSE). Contributions are accepted under this license; there is no CLA and no sign-off is required.
