@@ -3,7 +3,9 @@
 
 mod common;
 
-use common::{Root, s, write};
+use std::path::Path;
+
+use common::{Root, s, state, write};
 
 /// `plan` refuses with exactly `line` and nothing else.
 fn assert_refused(root: &Root, line: &str) {
@@ -555,20 +557,16 @@ fn core_modules_are_refused_under_backup_d_while_core_is_true() {
     }
 }
 
-fn state(path: &str, kind: &str) -> String {
-    format!("[[state]]\nmodule = \"example\"\npath = \"{path}\"\nkind = \"{kind}\"\n")
-}
-
 #[test]
 fn a_path_twice_across_manifests_names_both_files() {
     let root = Root::new();
-    let first = root.manifest("a.toml", &state("/srv/example/a", "dir"));
+    let first = root.manifest("a.toml", &state(Path::new("/srv/example/a"), "dir", ""));
     let second = root.manifest(
         "b.toml",
         &format!(
             "{}{}",
-            state("/srv/example/b", "file"),
-            state("/srv/example/a/", "file")
+            state(Path::new("/srv/example/b"), "file", ""),
+            state(Path::new("/srv/example/a/"), "file", "")
         ),
     );
     assert_refused(
@@ -588,8 +586,8 @@ fn a_path_twice_in_one_manifest_or_beside_the_core_is_refused() {
         "m.toml",
         &format!(
             "{}{}",
-            state("/srv/example/a", "dir"),
-            state("/srv/example/a", "file")
+            state(Path::new("/srv/example/a"), "dir", ""),
+            state(Path::new("/srv/example/a"), "file", "")
         ),
     );
     assert_refused(
@@ -603,7 +601,7 @@ fn a_path_twice_in_one_manifest_or_beside_the_core_is_refused() {
 
     let root = Root::new();
     let qb = root.dirs.home.join(".config/qb");
-    let file = root.manifest("m.toml", &state(&s(&qb), "dir"));
+    let file = root.manifest("m.toml", &state(&qb, "dir", ""));
     assert_refused(
         &root,
         &format!(
@@ -619,8 +617,8 @@ fn a_spool_name_twice_is_refused() {
     manifest_refused(
         &format!(
             "{}{}",
-            state("/srv/example/a/x.db", "sqlite"),
-            state("/srv/example/b/x.db", "sqlite")
+            state(Path::new("/srv/example/a/x.db"), "sqlite", ""),
+            state(Path::new("/srv/example/b/x.db"), "sqlite", "")
         ),
         5,
         "duplicate spool name example/x.db",
@@ -628,8 +626,8 @@ fn a_spool_name_twice_is_refused() {
     manifest_refused(
         &format!(
             "{}name = \"x.db\"\n{}argv = [\"/bin/true\"]\nname = \"x.db\"\nmax_mb = 1\n",
-            state("/srv/example/a.db", "sqlite"),
-            state("/srv/example/x", "command")
+            state(Path::new("/srv/example/a.db"), "sqlite", ""),
+            state(Path::new("/srv/example/x"), "command", "")
         ),
         6,
         "duplicate spool name example/x.db",
@@ -639,7 +637,7 @@ fn a_spool_name_twice_is_refused() {
 #[test]
 fn the_backups_own_files_may_not_lie_under_a_dir_state() {
     let root = Root::new();
-    let manifest = root.manifest("m.toml", &state("/srv/example", "dir"));
+    let manifest = root.manifest("m.toml", &state(Path::new("/srv/example"), "dir", ""));
     let file = root.backup_toml("[backup]\npassword_file = \"/srv/example/key\"\n");
     assert_refused(
         &root,

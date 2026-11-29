@@ -1,6 +1,7 @@
 //! The spool (ADR-0118 section 6 step 2): a directory of the account's own, mode 0700, not a
 //! symbolic link, held for the run by a non-blocking `flock` on its `.lock`.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -108,6 +109,15 @@ pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+/// `.<name>.tmp-<pid>` beside `dest`: the temporary file of a spool copy or command output, which
+/// no state names.
+pub(crate) fn temporary(dest: &Path) -> Option<PathBuf> {
+    let mut tmp = OsString::from(".");
+    tmp.push(dest.file_name()?);
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    Some(dest.parent()?.join(tmp))
 }
 
 /// Puts the written file `tmp` in place of `dest`: fsync, rename, fsync of the directory.

@@ -5,6 +5,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod child;
+mod command;
 pub mod config;
 pub mod copy;
 pub mod pattern;

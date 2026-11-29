@@ -1,6 +1,5 @@
 //! One database copy with SQLite's online backup API in one step (ADR-0118 section 7.1).
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::OpenOptionsExt;
@@ -11,7 +10,7 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::config::Check;
-use crate::spool::replace;
+use crate::spool::{replace, temporary};
 
 /// The copy size above which `check = "auto"` runs `quick_check` instead of `integrity_check`.
 pub const QUICK_ABOVE: u64 = 1 << 30;
@@ -39,13 +38,9 @@ pub fn copy(
     quick_above: u64,
 ) -> Result<Check, CopyError> {
     let failed = |what: &str, e: &dyn std::fmt::Display| CopyError::Failed(format!("{what}: {e}"));
-    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+    let (Some(dir), Some(tmp)) = (dest.parent(), temporary(dest)) else {
         return Err(CopyError::Failed("the copy has no file name".into()));
     };
-    let mut tmp = OsString::from(".");
-    tmp.push(name);
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    let tmp = dir.join(tmp);
     fs::create_dir_all(dir).map_err(|e| failed("the spool directory cannot be made", &e))?;
     remove(&tmp);
     let result = copy_into(source, &tmp, check, quick_above).and_then(|used| {
