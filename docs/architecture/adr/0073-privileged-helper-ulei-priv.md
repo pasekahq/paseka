@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-25
 Affects: crates/priv, dep:rustix, dep:serde_json
+Amended by: ADR-0118 (a policy command with `stdout = "caller"` writes its stdout into the file descriptor the client passes with the request; the policy's TOML subset moves into the library crate `paseka-toml-subset`).
 
 ## Context
 

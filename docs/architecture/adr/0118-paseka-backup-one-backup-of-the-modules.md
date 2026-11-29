@@ -2,9 +2,9 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/architecture/module-map.md, docs/architecture/adr/0115-local-restic-backup.md, README.md, AGENTS.md
-Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check)
-Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0073 (the TOML subset of `paseka-priv` and root output through it), ADR-0103 (the background class)
+Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/architecture/module-map.md, docs/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
+Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check), ADR-0073 (sections 2 and 4 to 7: a command whose stdout is the caller's file descriptor; section 2: its TOML subset moves into a library crate)
+Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0103 (the background class), ADR-0117 (`sudo` and the sandbox of a user unit)
 
 ## Context
 
@@ -263,9 +263,21 @@ module = "example"
 path = "/srv/example/vault"
 kind = "command"
 requires = "/srv/example/vault"
-argv = ["paseka-priv", "run", "example-vault-export"]
+argv = ["/usr/local/lib/paseka/paseka-priv", "run", "example-vault-export"]
 name = "vault.tar.age"
 max_mb = 64
+```
+
+The root command behind the last state is a command of the host's `paseka-priv` policy
+(ADR-0073), written by the owner as root, whose stdout goes to the caller (section 12.1):
+
+```toml
+# /etc/paseka/priv.toml
+[[command]]
+id = "example-vault-export"
+argv = ["/srv/example/bin/vault-export"]
+timeout_s = 1800
+stdout = "caller"
 ```
 
 A key `excludes` in the first state gives `paseka-backup: config: <CONFIG>/paseka/backup.d/example.toml
@@ -447,9 +459,46 @@ environment and the timer, with these changes:
   `paseka-backup.service.d/20-paths.conf`; `plan` prints those `ReadWritePaths=-<dir>` lines, and
   a copy that fails on a read-only file system names the drop-in. `~/.ssh` stays read-only:
   `init`, run by hand, records an sftp host's key in `known_hosts` before the first timer run.
-- `NoNewPrivileges=yes` stays, so `sudo` in a command state does not elevate; root output comes
-  through `paseka-priv run <id>` (ADR-0073), whose policy's `max_output_bytes` must hold the
-  state's `max_mb`.
+  An rclone remote that refreshes an OAuth token rewrites its config file, so its config
+  directory goes into the same drop-in's `ReadWritePaths=`, which `plan` names for each
+  `rclone:` repository.
+- `NoNewPrivileges=yes` stays, and in a user unit every namespace option implies
+  `PrivateUsers=`, in whose user namespace no set-uid program gains root (ADR-0117): `sudo` in a
+  command state cannot work in this unit. A command state that needs root runs
+  `paseka-priv run <id>` against a policy command with `stdout = "caller"` (section 12.1), which
+  carries outputs of any size up to the state's `max_mb`. Running this unit without its sandbox so
+  that `sudo` works, as ADR-0117 does for the engine, is not chosen: it would drop the read-only
+  file system, the private `/tmp`, the address-family and system-call limits of a unit that reads
+  every module's secrets and talks to remote hosts, and give every set-uid program back to each
+  of its children and restic's, while a backup's root output is a short fixed list of commands
+  the owner's policy can name one by one.
+
+#### 12.1 Root output through `paseka-priv`
+
+ADR-0073's policy command gets one key, `stdout`, a string: `"capture"` (the default, ADR-0073 as
+it is) or `"caller"`; any other value is refused at load with `stdout must be "capture" or
+"caller"`.
+
+- `paseka-priv run <id> [<arg>]` sends its own standard output with the request line as one
+  `SCM_RIGHTS` file descriptor (`rustix`'s `net` feature, already in the workspace declaration).
+  The request line itself is unchanged.
+- For a `"caller"` command the daemon requires that descriptor to be a pipe or a regular file open
+  for writing and gives it to the child as its stdout; it never reads or holds that output, so
+  `paseka-priv serve` keeps its memory budget for an output of any size. A missing descriptor or
+  one of another kind refuses the call with `bad_stdout` before the command runs. For a
+  `"capture"` command the daemon closes a passed descriptor and works as before.
+- `max_output_bytes` of a `"caller"` command caps its stderr only. The reply header carries
+  `"stdout_bytes":0` and the audit line `"stdout":"caller"` in place of a stdout count; exit,
+  signal, timeout and audit stay as ADR-0073 says.
+- The size limit is the caller's: `paseka-backup` reads the pipe of the command state and closes it
+  past `max_mb`, which ends the root child with `EPIPE` or `SIGPIPE` as under `| head -c`; the
+  state fails and keeps its previous output (section 6 step 7). The earlier of the state's
+  `timeout_s` and the policy's `timeout_s` (at most 3600 s) ends a slow command.
+- The descriptor is one the caller already holds open for writing, so the root child writes
+  nowhere the caller could not.
+- The backup unit reaches `/run/paseka-priv/priv.sock` on its read-only `/run` as the engine does
+  (ADR-0073 section 9), with `AF_UNIX` among its address families; `SO_PEERCRED` gives the daemon
+  the account's own uid from outside the unit's user namespace, so `allowed_uids` names that uid.
 
 ### 13. Budgets
 
@@ -531,7 +580,7 @@ Every behaviour of `backup_restic.py` and where it is, or why it is not carried 
 | Host fixed as a constant | `[backup] host` (section 4.2) |
 | Wrapper under `ionice -c3 nice -n19`; unit with `Nice=19`, idle IO, batch CPU, `MemoryHigh=2G`, 8 h | Section 12, in the unit itself |
 | Unit ordered after `network-online.target` | Not carried: the user manager has none (section 12) |
-| `sudo` in a command state | Not carried: `NoNewPrivileges=yes`; `paseka-priv run` instead (section 12) |
+| `sudo` in a command state, output up to its `max_mb` | Carried through `paseka-priv run <id>` with a policy command of `stdout = "caller"`, any size up to `max_mb` (section 12.1); `sudo` itself cannot gain root in the sandboxed unit (section 12) |
 | Data and log directories from variables with a default under the owner's home | Not carried: no log file; nothing personal in the repository |
 
 ## Implementation steps
@@ -540,7 +589,8 @@ Each step merges on its own and leaves `main` green; until step 9 the release st
 ADR-0115's script. Rust steps are proved in the Rust test lane (`python3 -m ci.broad_check`
 locally, CI jobs `test` and `architecture`), against a fake `restic` that the test writes as a
 POSIX sh script recording its argv and environment; the real restic runs only in job
-`systemd-units`. The ADR gate counts only ADRs added in the same change, so steps 1 and 2 each
+`systemd-units`. Step 11 changes only `crates/priv` and merges at any point before a manifest
+uses a `"caller"` command. The ADR gate counts only ADRs added in the same change, so steps 1 and 2 each
 add a short ADR naming their new crate and dependencies and pointing at this record. The 55
 reference tests are 27 test functions plus 28 parametrised cases of three of them; each is carried
 over by meaning as listed, with synthetic fixtures.
@@ -557,6 +607,7 @@ over by meaning as listed, with synthetic fixtures.
 | 8. `restore`, `restore-test`, `snapshots` | `crates/backup/` | (1) `restore-test` equal, different, source changed after the snapshot, source missing; (2) its refusals; (3) restic's time with nanoseconds and offsets; (4) `restore` moves the copies by `manifest.json` and checks them, refuses a non-empty target | Rust test lane | `test_restore_test_compares_sha256`, `test_parse_restic_time_handles_nanoseconds` |
 | 9. Release and install | `ci/release.sh`, `deploy/install.sh`, `deploy/backup.sh` (removed), `deploy/bootstrap.sh`, `ci/install_run.py`, `ci/bootstrap_run.py`, `ci/budgets.sh`, `.github/workflows/ci.yml`, AGENTS.md, README.md | (1) the release holds `paseka-backup`, static, answering `--version`; (2) `install.sh` installs it with the binaries, lists it in `--verify` and the install record, and no longer installs a script; (3) `bootstrap.sh` keeps no backup-script line and `--uninstall` removes the binary through the install record; (4) the size budget of section 13 | jobs `release` and `budgets` | none |
 | 10. Unit and round trip | `deploy/systemd/paseka-backup.service`, `deploy/systemd/paseka-backup.timer`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`, AGENTS.md, README.md | (1) the installed unit backs up synthetic paseka and qb state and a synthetic module manifest into a local repository and a second local one by `copy_from` while a WAL database is written, and its properties show section 12's values; (2) after the directories are deleted, `restore` gives every file its bytes and every database its rows and `integrity_check`, and `restore-test` passes and fails as section 10 says; (3) a second run reuses the unchanged copies, a database removed during the run is skipped; (4) three runs leave what the retention keeps, a `final-2026` snapshot kept; (5) the run's `VmHWM` within section 13 | job `systemd-units` | `test_wrapper_execs_under_idle_io_and_nice` |
+| 11. Root output through `paseka-priv` | `crates/priv/src/policy.rs`, `crates/priv/src/wire.rs`, `crates/priv/src/serve.rs`, `crates/priv/src/child.rs`, `crates/priv/src/client.rs`, `crates/priv/tests/serve.rs`, `crates/priv/AGENTS.md`, `ci/priv_run.py` | (1) the policy accepts `stdout = "capture"` and `"caller"` and refuses another value with its line; (2) `paseka-priv run` of a `"caller"` command writes a 64 MiB output into the client's stdout pipe byte for byte, with `stdout_bytes` 0 in the reply and `"stdout":"caller"` in the audit line; (3) a `"caller"` call without a descriptor, or with one that is not a writable pipe or file, is refused `bad_stdout` and the command does not run; (4) a reader that closes the pipe early ends the child by `EPIPE` or `SIGPIPE` within the timeout; (5) `paseka-priv serve`'s `VmHWM` after a 64 MiB `"caller"` call stays within its budget | Rust test lane; job `budgets` (`ci/priv_run.py`) | none: the reference ran `sudo`; the state's own behaviour is carried in step 5 |
 
 Not carried: `test_profile_config_loads_with_expected_policy` and
 `test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the
@@ -567,6 +618,8 @@ backup compares `paseka-backup plan` with the reference's dry run on that manife
 
 - One more crate, one library crate, one release binary of at most 2 MiB; `deploy/backup.sh`
   goes. No new external crate.
+- `paseka-priv`'s module-internal wire carries a file descriptor beside its request line, and a
+  policy command may hand its stdout to the caller; the owner's policy decides which commands do.
 - The owner's secretary can drop its own backup unit once its manifest, without its repositories
   and without the states the core's manifest now holds, lies under `backup.d` and `backup.toml`
   names its repositories with `host` set to its series' host: the same tag, host and grouping
