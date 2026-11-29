@@ -53,7 +53,7 @@ locally, CI runs them on every pull request.
 | `assurance.yml` | on demand and weekly | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios |
 | `judge-eval.yml` | on demand, weekly, path-filtered pull requests; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
 | `release.yml` | a pushed tag `v*` on `main` | the GitHub release |
-| `dco.yml`, `dependency-review.yml`, `scorecard.yml` | pull requests / schedule | sign-off, dependency review, OpenSSF scorecard |
+| `dependency-review.yml`, `scorecard.yml` | pull requests / schedule | dependency review, OpenSSF scorecard |
 
 Every CI fake is synthetic and on loopback or a Unix socket in a temporary directory. The only
 steps with network are package and toolchain installs, the pinned downloads (qb at the pin,
