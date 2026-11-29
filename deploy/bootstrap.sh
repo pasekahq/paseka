@@ -1150,15 +1150,15 @@ qbd_step() {
     echo "replaced $conf: it did not admit the gateway's bearer $bearer"
   fi
   reload=0
-  for name in qbd.socket qbd.service; do
-    dest=/etc/systemd/system/$name
+  for qbd_unit in qbd.socket qbd.service; do
+    dest=/etc/systemd/system/$qbd_unit
     if [ -e "$dest" ] && ! listed "$dest" "$qfiles"; then
       echo "kept $dest, which this script did not install"
       continue
     fi
     existed=0
     if [ -e "$dest" ]; then existed=1; fi
-    put "$qb_units/$name" "$dest" 0644
+    put "$qb_units/$qbd_unit" "$dest" 0644
     if [ "$wrote" -eq 0 ]; then
       echo "unchanged $dest"
       continue
@@ -1262,9 +1262,9 @@ qb_account_uninstall() {
 # the root record names, and names a qb binary that was there before.
 qb_system_uninstall() {
   stop=""
-  for name in qbd.socket qbd.service; do
-    if listed "/etc/systemd/system/$name" "$qfiles" && [ -e "/etc/systemd/system/$name" ]; then
-      stop="$stop${stop:+ }$name"
+  for qbd_unit in qbd.socket qbd.service; do
+    if listed "/etc/systemd/system/$qbd_unit" "$qfiles" && [ -e "/etc/systemd/system/$qbd_unit" ]; then
+      stop="$stop${stop:+ }$qbd_unit"
     fi
   done
   if [ -n "$stop" ]; then

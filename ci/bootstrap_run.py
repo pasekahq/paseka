@@ -24,11 +24,12 @@ and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serv
 a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
 qb download refused before any write; then on a throwaway account the test creates with a
 ``paseka.toml`` naming the fake Bot API, a symbolic link and a root-owned ``paseka.toml`` refused
-before any write; profile ``minimal`` on a pseudo-terminal installing qb, qbd and the gateway, its
-``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
+before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
+Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
+gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
 ``paseka doctor`` printing ``ok qb``; an idempotent rerun skipping the login; an uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
-``--profile system`` the account's linger on and its manager up, every file of its home its own
+``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's and the gateway with the kept
 credential, and the engine's system units with the drop-in of ``--deny`` and without 40 accepted
 by ``systemd-analyze verify``; an idempotent rerun; an uninstall removing the system units, qb, the
@@ -101,6 +102,7 @@ QB_CODE = "SyntheticSignInCode"
 QB_ACCESS = "at:synthetic-access-of-the-sign-in"
 QB_REFRESH = "rt:synthetic-refresh-of-the-sign-in"
 POLL_HOLD_SECONDS = 1.0
+RU_NAME = "Ботик"
 # What no output of a run may hold, by kind.
 SECRETS = {"bot token": TOKEN.split(":")[1]}
 
@@ -513,17 +515,17 @@ def sudo(*command: str, stdin: bytes | None = None,
                                   start_new_session=True))
 
 
-def sudo_tty(*command: str, answer: Callable[[str], bytes | None],
+def sudo_tty(*command: str, answer: Callable[[str, int], bytes | None],
              cwd: Path) -> subprocess.CompletedProcess[str]:
     """``command`` as root with a new pseudo-terminal as its controlling terminal and its only
-    input and output. ``answer`` gets the output so far until it returns the bytes to type, once.
-    A Failure when the output holds a secret."""
+    input and output. ``answer`` gets the output so far and how many answers it typed, and returns
+    the bytes of the next answer or None to wait. A Failure when the output holds a secret."""
     master, slave = os.openpty()
     proc = subprocess.Popen(["setsid", "--ctty", "--wait", "sudo", "-n", *command], stdin=slave,
                             stdout=slave, stderr=slave, cwd=cwd)
     os.close(slave)
     output = bytearray()
-    typed = False
+    typed = 0
     deadline = time.monotonic() + 300
     try:
         while True:
@@ -542,11 +544,10 @@ def sudo_tty(*command: str, answer: Callable[[str], bytes | None],
             if not chunk:
                 break
             output += chunk
-            if not typed:
-                typing = answer(output.decode("utf-8", "replace"))
-                if typing is not None:
-                    os.write(master, typing)
-                    typed = True
+            typing = answer(output.decode("utf-8", "replace"), typed)
+            if typing is not None:
+                os.write(master, typing)
+                typed += 1
         proc.wait(timeout=60)
     finally:
         os.close(master)
@@ -556,7 +557,7 @@ def sudo_tty(*command: str, answer: Callable[[str], bytes | None],
 
 def root_read(path: str) -> str:
     """The text of ``path`` read as root, kept out of every output check."""
-    done = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, text=True,
+    done = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, encoding="utf-8",
                           check=False, timeout=30)
     if done.returncode != 0:
         raise Failure(f"sudo cat {path}: exit {done.returncode} {done.stderr.strip()}")
@@ -609,10 +610,13 @@ def qb_pin(qb: Path) -> tuple[str, str, dict[str, bytes]]:
     return pin["version"], artifact, routes
 
 
-def paste(seen: str) -> bytes | None:
-    """The sign-in's paste once the authorize URL with its state is printed whole."""
+def default_name_then_paste(seen: str, typed: int) -> bytes | None:
+    """Enter at the bot name prompt, which keeps the language's default, then the sign-in's
+    paste once the authorize URL with its state is printed whole."""
+    if typed == 0:
+        return b"\n" if f"[{RU_NAME}]: " in seen else None
     found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
-    return f"{QB_CODE}#{found.group(1)}\n".encode() if found else None
+    return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 1 and found else None
 
 
 def run_root(release: Path, work: Path, qb: Path) -> bool:
@@ -751,10 +755,13 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     def qb_minimal() -> str:
         grants = len(Vendor.grants)
         done = sudo_tty("sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "minimal", "--tag", TAG,
-                        *github, "--qb-token-url", token_url, *answers, answer=paste, cwd=cwd)
+                        *github, "--qb-token-url", token_url, "--lang", "ru", "--token-file",
+                        str(token_file), "--owner-id", OWNER, answer=default_name_then_paste, cwd=cwd)
         ok(done)
         uid, home = account()
         paths = qb_paths(home)
+        if f'bot_name = "{RU_NAME}"' not in root_read(f"{home}/.config/paseka/paseka.toml").splitlines():
+            raise Failure(f"paseka.toml does not name the bot {RU_NAME}, the default of --lang ru")
         for line in (f"checked qb {version} against the sha256 of ecosystem.lock",
                      f"installed qb {version} at {QB_BIN}", f"created the group {QB_GROUP}",
                      f"took the account {ACCOUNT}"):
@@ -790,7 +797,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"qbd.socket {state}, group {group!r}, qb-gateway.service {gateway}")
         return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
                 f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
-                "and qb-gateway.service active; qb login on a pseudo-terminal sent the pasted code to "
+                f"and qb-gateway.service active, bot_name the ru default {RU_NAME} after Enter at its "
+                "prompt; "
+                "qb login on a pseudo-terminal sent the pasted code to "
                 "the fake vendor and wrote the credential 0600; no output holds the code, a token or "
                 "the bearer")
 
@@ -845,6 +854,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         ok(done)
         uid, home = account()
         paths = qb_paths(home)
+        if 'bot_name = "Buzz"' not in root_read(f"{home}/.config/paseka/paseka.toml").splitlines():
+            raise Failure("paseka.toml does not name the bot Buzz, as --bot-name passes it")
         if f"kept the qb credential {paths['cred']}; qb login skipped" not in done.stdout:
             raise Failure(f"the output does not say the login was skipped: {done.stdout[-1500:]}")
         if not home.is_dir() or not linger.exists():
@@ -888,7 +899,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if enabled.stdout.strip() != "enabled":
             raise Failure(f"the system paseka-engine.service is {enabled.stdout.strip()}")
         found.update(installed_files())
-        return (f"from a pipe, --profile system on {ACCOUNT} (uid {uid}): linger on, "
+        return (f"from a pipe, --profile system on {ACCOUNT} (uid {uid}): bot_name Buzz of --bot-name, linger on, "
                 f"user@{uid}.service active, {len(listed)} entries of the home its own, binaries "
                 "0755, units and drop-ins 0644, paseka.toml, the token and the qb files 0600; user "
                 f"units {dict(zip(MINIMAL, units))}, qb-gateway.service active with the kept "
