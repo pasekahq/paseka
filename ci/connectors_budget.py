@@ -57,7 +57,8 @@ SAMPLE_SECONDS = 0.02
 MAX_RSS_KB = int(os.environ.get("PASEKA_CONNECTORS_MAX_RSS_KB", "4096"))
 MAX_WRITE_BYTES = int(os.environ.get("PASEKA_CONNECTORS_MAX_WRITE_BYTES", "16384"))
 TITLE = "paseka-connectors budgets"
-# The MCP page: items of about 1 MiB each and one over the cap (C11 `x-stdio.max_line_bytes`).
+# The MCP page: items of 1 MB (1,000,000 bytes) each and one over the cap
+# (C11 `x-stdio.max_line_bytes`).
 LARGE_ITEMS = 10
 LARGE_TEXT = 1_000_000
 OVER_CAP_TEXT = 2 * 1024 * 1024
