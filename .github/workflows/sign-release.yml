@@ -1,0 +1,78 @@
+name: Sign release
+
+# ADR-0120: signs the assets of a release that was published without signatures, keylessly with
+# cosign (GitHub OIDC, sigstore), and adds each signature bundle `<asset>.sigstore.json` to the
+# release. This workflow did not build those bytes: it signs them as published and makes no build
+# provenance for them. It only adds assets; it never replaces one, nor touches the tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag, v<major>.<minor>.<patch>[-<pre>]"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/sign-release.yml@refs/heads/main
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: The tag is a release tag and the release has no signature yet
+        run: |
+          refuse() { echo "::error title=sign release::$1"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+            refuse "the tag input is not v<major>.<minor>.<patch>[-<pre>]"
+          names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            -q '.assets[].name') || refuse "no release $TAG"
+          for asset in paseka-x86_64-unknown-linux-musl.tar.gz \
+                       paseka-x86_64-unknown-linux-musl.tar.gz.sha256; do
+            grep -qxF "$asset" <<< "$names" || refuse "the release $TAG has no asset $asset"
+            if grep -qxF "$asset.sigstore.json" <<< "$names"; then
+              refuse "the release $TAG already has $asset.sigstore.json"
+            fi
+          done
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Download the assets and check the archive against its sha256 line
+        run: |
+          mkdir "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern paseka-x86_64-unknown-linux-musl.tar.gz \
+            --pattern paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+          if ! sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256; then
+            echo "::error title=sign release::the archive of $TAG does not match its published sha256 line"
+            exit 1
+          fi
+      - name: Sign each asset and verify its signature
+        working-directory: ${{ runner.temp }}/assets
+        run: |
+          for asset in paseka-x86_64-unknown-linux-musl.tar.gz \
+                       paseka-x86_64-unknown-linux-musl.tar.gz.sha256; do
+            cosign sign-blob --yes --bundle "$asset.sigstore.json" "$asset"
+            cosign verify-blob --bundle "$asset.sigstore.json" \
+              --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$asset"
+          done
+      - name: Add the signatures to the release
+        working-directory: ${{ runner.temp }}/assets
+        run: |
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+            paseka-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+            paseka-x86_64-unknown-linux-musl.tar.gz.sha256.sigstore.json

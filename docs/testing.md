@@ -52,7 +52,8 @@ locally, CI runs them on every pull request.
 | `encoder.yml` | path-filtered pushes and pull requests | the encoder on the real e5-small model, downloaded at a pinned revision |
 | `assurance.yml` | on demand and weekly | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios |
 | `judge-eval.yml` | on demand, weekly, path-filtered pull requests; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
-| `release.yml` | a pushed tag `v*` on `main` | the GitHub release |
+| `release.yml` | a pushed tag `v*` on `main` | the GitHub release, then its keyless sigstore build provenance (ADR-0120) |
+| `sign-release.yml` | on demand from `main`, input `tag` | keyless cosign signatures of a release published without them (ADR-0120) |
 | `dependency-review.yml`, `scorecard.yml` | pull requests / schedule | dependency review, OpenSSF scorecard |
 
 Every CI fake is synthetic and on loopback or a Unix socket in a temporary directory. The only
