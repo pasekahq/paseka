@@ -134,7 +134,7 @@ fn render(root: &Path) -> Result<String, Errors> {
         or_dash(
             tree.packages
                 .iter()
-                .map(|(n, v)| format!("`{n}=={v}`"))
+                .map(|p| format!("`{}=={}`", p.name, p.version))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
