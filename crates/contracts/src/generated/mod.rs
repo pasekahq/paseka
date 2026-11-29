@@ -61,6 +61,13 @@ pub const CONTRACTS: &[Contract] = &[
         status: "vendored",
     },
     Contract {
+        id: "C4G",
+        version: "1.0.0",
+        file: "c4g-qb-gateway.openapi.json",
+        title: "qb model gateway",
+        status: "vendored",
+    },
+    Contract {
         id: "C5",
         version: "0.1.1",
         file: "c5-gate.openapi.json",
@@ -108,12 +115,5 @@ pub const CONTRACTS: &[Contract] = &[
         file: "c11-connector.schema.json",
         title: "Source connector",
         status: "draft",
-    },
-    Contract {
-        id: "C4G",
-        version: "1.0.0",
-        file: "c4g-qb-gateway.openapi.json",
-        title: "qb model gateway",
-        status: "vendored",
     },
 ];
