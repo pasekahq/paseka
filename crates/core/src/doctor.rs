@@ -6,7 +6,7 @@
 //! the sockets check connects to each socket, so a path nobody listens on fails; the qb check
 //! asks the gateway's `health` and the state of the routes the config's turns run on, then
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
-//! file (ADR-0120).
+//! file (ADR-0121).
 
 use std::ffi::OsStr;
 use std::fs;
@@ -635,7 +635,7 @@ pub enum Credentials {
     Broken(String),
 }
 
-/// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0120): the
+/// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0121): the
 /// logins a route's `[[routes]]` entry lists in `logins`, else every `[[logins]]` entry, each
 /// with its `credentials` (or `credential`) path, relative ones from the file's directory. A
 /// credential file is only looked up, as `test -e` does; it is never opened.
@@ -782,7 +782,7 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
             &format!("{observed}, but gateway config {path}: {reason}"),
             &format!(
                 "fix {path} to qb's gateway config in the TOML forms of deploy/qb/gateway.toml.in \
-                 (ADR-0120)"
+                 (ADR-0121)"
             ),
         ),
     }

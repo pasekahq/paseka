@@ -402,7 +402,7 @@ writes) that can serve them has its credential file: qb reads a login that was n
 `ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
 route main ready, but the model is not connected: login anthropic-1 has no credential at <path>
 (qb login not done), sign the gateway in: ...` (doctor only looks the file up, never reads it;
-without that gateway config the line says the credential was not checked; ADR-0120), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+without that gateway config the line says the credential was not checked; ADR-0121), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 

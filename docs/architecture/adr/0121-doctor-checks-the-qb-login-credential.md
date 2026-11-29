@@ -1,4 +1,4 @@
-# ADR-0120: `paseka doctor` checks that the qb gateway's login has its credential file
+# ADR-0121: `paseka doctor` checks that the qb gateway's login has its credential file
 
 Status: accepted
 Date: 2026-11-29

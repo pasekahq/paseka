@@ -969,7 +969,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         """``ok qb`` with route main ready and the login's credential present once signed in;
         with the credential moved away and no turn sent, the fresh install's state before
         ``qb login``, qb 0.2.0 still reads route main ``ready`` and doctor fails the qb check
-        saying the model is not connected and naming ``qb login`` (ADR-0120); after one turn
+        saying the model is not connected and naming ``qb login`` (ADR-0121); after one turn
         qbd marks the login auth_dead and the route reads ``unavailable``, still naming
         ``qb login``; the credential back and the gateway reloaded, as that todo says, ok
         again."""

@@ -9,7 +9,7 @@ synthetic ``paseka.toml`` naming them and, under a scratch ``HOME``, the qb gate
 credential file), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
 line naming route ``main`` ready and the login's credential present; the credential file moved
 away while the gateway still reads route ``main`` ``ready``, as on a fresh install before
-``qb login`` (ADR-0120), which must give exactly the ``qb`` FAIL line saying the model is not
+``qb login`` (ADR-0121), which must give exactly the ``qb`` FAIL line saying the model is not
 connected and naming ``qb login`` and exit 1; the gateway answering route ``main``
 ``unavailable``, as after a turn without the credential, which must give exactly the ``qb`` FAIL
 line naming ``qb login`` and exit 1; then with the system engine ``inactive``, the fake gateway stopped (its
@@ -178,7 +178,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
                                  "anthropic-1 present"):
             raise Failure(f"the qb line of the healthy run is {green[4]!r}")
         # A fresh install before qb login: the gateway reads the login that was never signed in
-        # ready, but its credential file does not exist (ADR-0120).
+        # ready, but its credential file does not exist (ADR-0121).
         away = credential.with_name("anthropic-1.json.away")
         credential.rename(away)
         try:
