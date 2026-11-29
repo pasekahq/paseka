@@ -4,13 +4,15 @@
 //! The units check asks the user manager and the system manager, whose paseka units of this
 //! install (`--profile system`'s engine and qb proxy, the root helper `paseka-priv`) count too;
 //! the sockets check connects to each socket, so a path nobody listens on fails; the qb check
-//! asks the gateway's `health` and the state of the routes the config's turns run on.
+//! asks the gateway's `health` and the state of the routes the config's turns run on, then
+//! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
+//! file (ADR-0121).
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::FileTypeExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
+use paseka_toml_subset::{Table, Value};
 
 use crate::c6;
 use crate::config::string;
@@ -615,8 +618,188 @@ pub fn qb_routes(
     )
 }
 
-/// The qb check: the gateway at `qb.socket` answers C4G `health`, and the routes of the
-/// config's turns can run ([`qb_routes`]).
+/// Where `deploy/bootstrap.sh` writes the account's qb gateway config, below `$HOME`.
+pub const GATEWAY_CONFIG: &str = ".config/qb/gateway.toml";
+
+/// What a gateway config says of the credential files of the logins that can serve the turn
+/// routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credentials {
+    /// No file at the path: a gateway the installer did not set up, not checked.
+    NoConfig,
+    /// Each turn route has a login whose credential file exists: those logins, each once.
+    Present(Vec<String>),
+    /// A turn route has no login whose credential file exists: its logins with their paths.
+    Missing(Vec<(String, PathBuf)>),
+    /// The file cannot be read, is outside the TOML subset, or names no usable login: why.
+    Broken(String),
+}
+
+/// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0121): the
+/// logins a route's `[[routes]]` entry lists in `logins`, else every `[[logins]]` entry, each
+/// with its `credentials` (or `credential`) path, relative ones from the file's directory. A
+/// credential file is only looked up, as `test -e` does; it is never opened.
+#[must_use]
+pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Credentials::NoConfig,
+        Err(e) => return Credentials::Broken(io_text(&e)),
+    };
+    let doc = match paseka_toml_subset::parse(&text) {
+        Ok(doc) => doc,
+        Err(e) => return Credentials::Broken(format!("line {}: {}", e.line, e.reason)),
+    };
+    let dir = path.parent().unwrap_or_else(|| Path::new("/"));
+    let mut logins: Vec<(String, PathBuf)> = Vec::new();
+    for table in doc.tables.iter().filter(|t| t.array && t.name == "logins") {
+        let Some(name) = text_of(table, "name") else {
+            return Credentials::Broken(format!(
+                "the [[logins]] of line {} has no name",
+                table.line
+            ));
+        };
+        let Some(credential) =
+            text_of(table, "credentials").or_else(|| text_of(table, "credential"))
+        else {
+            return Credentials::Broken(format!(
+                "login {name} (line {}) has no credentials path",
+                table.line
+            ));
+        };
+        logins.push((name, dir.join(credential)));
+    }
+    if logins.is_empty() {
+        return Credentials::Broken("it names no [[logins]]".to_owned());
+    }
+    let mut present: Vec<String> = Vec::new();
+    let mut missing: Vec<(String, PathBuf)> = Vec::new();
+    for alias in wanted {
+        let route = doc.tables.iter().find(|t| {
+            t.array && t.name == "routes" && text_of(t, "alias").as_deref() == Some(alias.as_str())
+        });
+        let listed = route.and_then(|t| match value_of(t, "logins") {
+            Some(Value::Strs(names)) => Some(names),
+            _ => None,
+        });
+        let serving: Vec<&(String, PathBuf)> = logins
+            .iter()
+            .filter(|(name, _)| listed.is_none_or(|l| l.contains(name)))
+            .collect();
+        if serving.is_empty() {
+            return Credentials::Broken(format!("route {alias} lists no login of its [[logins]]"));
+        }
+        let signed: Vec<&String> = serving
+            .iter()
+            .copied()
+            .filter(|(_, file)| fs::metadata(file).is_ok())
+            .map(|(name, _)| name)
+            .collect();
+        if signed.is_empty() {
+            for &login in &serving {
+                if !missing.contains(login) {
+                    missing.push(login.clone());
+                }
+            }
+        }
+        for name in signed {
+            if !present.contains(name) {
+                present.push(name.clone());
+            }
+        }
+    }
+    if missing.is_empty() {
+        Credentials::Present(present)
+    } else {
+        Credentials::Missing(missing)
+    }
+}
+
+/// The value of `key` in `table`.
+fn value_of<'a>(table: &'a Table, key: &str) -> Option<&'a Value> {
+    table
+        .entries
+        .iter()
+        .find(|e| e.key == key)
+        .map(|e| &e.value)
+}
+
+/// The non-empty string of `key` in `table`.
+fn text_of(table: &Table, key: &str) -> Option<String> {
+    match value_of(table, key) {
+        Some(Value::Str(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// The qb check of a passing routes line `routes` ([`qb_routes`]) and the gateway config at
+/// `gateway` for the turn routes `wanted` ([`gateway_credentials`]): a failing `routes` stands
+/// as it is; a turn route without a login whose credential file exists fails even though the
+/// gateway reads it `ready`, naming the logins and the `qb login` todo.
+#[must_use]
+pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
+    if !routes.ok {
+        return routes;
+    }
+    let observed = routes
+        .text
+        .strip_prefix("ok qb: ")
+        .unwrap_or(&routes.text)
+        .to_owned();
+    let path = gateway.display();
+    match gateway_credentials(gateway, wanted) {
+        Credentials::NoConfig => Line::ok(
+            "qb",
+            &format!("{observed}; credential not checked: no gateway config at {path}"),
+        ),
+        Credentials::Present(names) => {
+            let which = if names.len() == 1 {
+                "credential of login"
+            } else {
+                "credentials of logins"
+            };
+            Line::ok(
+                "qb",
+                &format!("{observed}, {which} {} present", names.join(", ")),
+            )
+        }
+        Credentials::Missing(logins) => {
+            let each: Vec<String> = logins
+                .iter()
+                .map(|(name, file)| format!("login {name} has no credential at {}", file.display()))
+                .collect();
+            Line::fail(
+                "qb",
+                &format!(
+                    "{observed}, but the model is not connected: {} (qb login not done)",
+                    each.join(", ")
+                ),
+                &format!("sign the gateway in: {QB_LOGIN}"),
+            )
+        }
+        Credentials::Broken(reason) => Line::fail(
+            "qb",
+            &format!("{observed}, but gateway config {path}: {reason}"),
+            &format!(
+                "fix {path} to qb's gateway config in the TOML forms of deploy/qb/gateway.toml.in \
+                 (ADR-0121)"
+            ),
+        ),
+    }
+}
+
+/// The gateway config of the account doctor runs as: [`GATEWAY_CONFIG`] below an absolute
+/// `HOME`.
+fn gateway_config() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(GATEWAY_CONFIG))
+}
+
+/// The qb check: the gateway at `qb.socket` answers C4G `health`, the routes of the config's
+/// turns can run ([`qb_routes`]), and a login of the account's gateway config that can serve
+/// them has its credential file ([`qb_signed_in`]).
 fn qb(config: &Config) -> Line {
     let socket = match string(config, "qb.socket") {
         Ok(socket) => socket,
@@ -649,7 +832,20 @@ fn qb(config: &Config) -> Line {
         }
     };
     match gateway_routes(Path::new(&socket)) {
-        Ok(answer) => qb_routes(&socket, &health, &wanted, &answer),
+        Ok(answer) => {
+            let routes = qb_routes(&socket, &health, &wanted, &answer);
+            match gateway_config() {
+                Some(gateway) => qb_signed_in(routes, &gateway, &wanted),
+                None if routes.ok => Line::ok(
+                    "qb",
+                    &format!(
+                        "{}; credential not checked: HOME is not an absolute path",
+                        routes.text.strip_prefix("ok qb: ").unwrap_or(&routes.text)
+                    ),
+                ),
+                None => routes,
+            }
+        }
         Err(reason) => Line::fail(
             "qb",
             &format!("routes at {socket}: {reason}"),

@@ -4,10 +4,15 @@
 ``ci/status_run.py`` on Unix sockets under WORKDIR, a loopback fake Bot API and a fake
 ``systemctl`` first on ``PATH`` whose system manager holds the engine's system unit of this
 config (``--profile system``), another account's proxy socket and the root helper, writes a
-synthetic ``paseka.toml`` naming them, and runs ``PASEKA doctor --config`` three times: all ok
-with exit 0 and the ``qb`` line naming route ``main`` ready; the gateway answering route ``main``
-``unavailable``, as before ``qb login``, which must give exactly the ``qb`` FAIL line naming
-``qb login`` and exit 1; then with the system engine ``inactive``, the fake gateway stopped (its
+synthetic ``paseka.toml`` naming them and, under a scratch ``HOME``, the qb gateway config
+``deploy/bootstrap.sh`` writes (``.config/qb/gateway.toml`` with login ``anthropic-1`` and its
+credential file), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
+line naming route ``main`` ready and the login's credential present; the credential file moved
+away while the gateway still reads route ``main`` ``ready``, as on a fresh install before
+``qb login`` (ADR-0121), which must give exactly the ``qb`` FAIL line saying the model is not
+connected and naming ``qb login`` and exit 1; the gateway answering route ``main``
+``unavailable``, as after a turn without the credential, which must give exactly the ``qb`` FAIL
+line naming ``qb login`` and exit 1; then with the system engine ``inactive``, the fake gateway stopped (its
 socket file left, nobody listening) and ``getMe`` answered 401, which must give exactly the
 ``units`` (naming the system engine and its ``journalctl -u``), ``sockets`` (``qb.socket``
 refused), ``qb`` and ``bot`` FAIL lines and exit 1. The token must appear in no output.
@@ -136,7 +141,21 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         f'base_url = "http://127.0.0.1:{bot.server_address[1]}/bot"\n',
         encoding="utf-8",
     )
-    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}")
+    home = work / "home"
+    qbconf = home / ".config" / "qb"
+    (qbconf / "credentials").mkdir(parents=True, mode=0o700)
+    credential = qbconf / "credentials" / "anthropic-1.json"
+    credential.write_text("{}\n", encoding="ascii")
+    credential.chmod(0o600)
+    (qbconf / "gateway.toml").write_text(
+        f'socket = "{paths["qb"]}"\nqbd_socket = "/run/qb/qb.sock"\n'
+        f'qbd_bearer_file = "{qbconf}/credentials/qbd-bearer"\n\n'
+        f'[[logins]]\nname = "anthropic-1"\nkind = "oauth_anthropic"\ncredentials = "{credential}"\n\n'
+        '[[routes]]\nalias = "main"\nrole = "paseka"\ndifficulty = 1\n',
+        encoding="utf-8",
+    )
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+               HOME=str(home))
     listeners = {}
     try:
         for name, answers in ANSWERS.items():
@@ -155,8 +174,26 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
                 "system paseka-engine.service, system paseka-priv.service")
         if green[2] != want:
             raise Failure(f"the units line of the healthy run is {green[2]!r}, want {want!r}")
-        if not green[4].endswith(", route main ready vendor-a/model-a"):
+        if not green[4].endswith(", route main ready vendor-a/model-a, credential of login "
+                                 "anthropic-1 present"):
             raise Failure(f"the qb line of the healthy run is {green[4]!r}")
+        # A fresh install before qb login: the gateway reads the login that was never signed in
+        # ready, but its credential file does not exist (ADR-0121).
+        away = credential.with_name("anthropic-1.json.away")
+        credential.rename(away)
+        try:
+            code, fresh = doctor(paseka, config, env)
+        finally:
+            away.rename(credential)
+        failed = [line for line in fresh if line.startswith("FAIL ")]
+        if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
+                ", route main ready vendor-a/model-a, but the model is not connected: login " \
+                f"anthropic-1 has no credential at {credential} (qb login not done)" not in failed[0] or \
+                "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
+            raise Failure(f"the run with route main ready and no credential exited {code} with "
+                          f"{failed}")
+        green.append("")
+        green.extend(fresh)
         # Before qb login the gateway's login is unusable: qbd marks it auth_dead at the first
         # turn and the route reads unavailable.
         routes = ANSWERS["qb"]["GET /v1/model/routes"]
@@ -207,7 +244,8 @@ def main(argv: list[str]) -> int:
         annotate("error", "paseka doctor", str(e))
         return 1
     annotate("notice", "paseka doctor",
-             "healthy, exit 0, then route main unavailable, exit 1:\n" + "\n".join(green)
+             "healthy, exit 0, then route main ready without the login's credential, exit 1, "
+             "then route main unavailable, exit 1:\n" + "\n".join(green)
              + "\n\nsystem engine inactive, gateway stopped and token refused, exit 1:\n"
              + "\n".join(red))
     return 0
