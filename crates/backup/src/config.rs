@@ -107,8 +107,13 @@ pub struct Repository {
 pub enum Url {
     /// A local directory, `~` expanded and normalised.
     Local(PathBuf),
-    /// `sftp:user@host:/path` as written.
-    Sftp(String),
+    /// `sftp:user@host:/path` or `sftp:host:/path` as written.
+    Sftp {
+        /// The url as written.
+        url: String,
+        /// Its `user@host` or host, ssh's destination.
+        target: String,
+    },
     /// `rclone:remote:path` as written.
     Rclone(String),
 }
@@ -117,7 +122,7 @@ impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Url::Local(path) => f.write_str(&shown(path)),
-            Url::Sftp(url) | Url::Rclone(url) => f.write_str(url),
+            Url::Sftp { url, .. } | Url::Rclone(url) => f.write_str(url),
         }
     }
 }
@@ -673,7 +678,7 @@ fn decode_repository(
     let url = decode_url(cx, url, url_line)?;
     let ssh_key = match cx.string(table, "ssh_key")? {
         None => None,
-        Some(_) if !matches!(url, Url::Sftp(_)) => {
+        Some(_) if !matches!(url, Url::Sftp { .. }) => {
             return cx.err(
                 get(table, "ssh_key").map_or(table.line, |e| e.line),
                 "ssh_key is only for an sftp: url",
@@ -704,7 +709,7 @@ fn decode_repository(
                     "copy_from must name an earlier repository without copy_from",
                 );
             };
-            if matches!(url, Url::Sftp(_)) && matches!(found.url, Url::Sftp(_)) {
+            if matches!(url, Url::Sftp { .. }) && matches!(found.url, Url::Sftp { .. }) {
                 return cx.err(
                     line,
                     "copy_from between two sftp: repositories is refused: restic has one sftp.command for both ends",
@@ -730,18 +735,25 @@ fn decode_url(cx: &Ctx<'_>, url: &str, line: usize) -> Result<Url, Error> {
         return Ok(Url::Local(cx.path("url", url, line)?));
     }
     if let Some(rest) = url.strip_prefix("sftp:") {
-        let well_formed = rest.split_once(':').is_some_and(|(user_host, path)| {
-            user_host.split_once('@').is_some_and(|(user, host)| {
-                !user.is_empty()
-                    && !host.is_empty()
-                    && !user_host[user.len() + 1..].contains('@')
-                    && !user_host.contains('/')
-            }) && path.starts_with('/')
+        let target = rest.split_once(':').and_then(|(target, path)| {
+            let (user, host) = target.split_once('@').unwrap_or(("", target));
+            let named = |part: &str| !part.is_empty() && !part.starts_with('-');
+            ((named(user) || !target.contains('@'))
+                && named(host)
+                && !host.contains(['@', '/'])
+                && !user.contains('/')
+                && path.starts_with('/'))
+            .then_some(target)
         });
-        return if well_formed {
-            Ok(Url::Sftp(url.to_owned()))
-        } else {
-            cx.err(line, "an sftp url is sftp:user@host:/path")
+        return match target {
+            Some(target) => Ok(Url::Sftp {
+                url: url.to_owned(),
+                target: target.to_owned(),
+            }),
+            None => cx.err(
+                line,
+                "an sftp url is sftp:user@host:/path or sftp:host:/path",
+            ),
         };
     }
     if let Some(rest) = url.strip_prefix("rclone:") {
@@ -754,7 +766,7 @@ fn decode_url(cx: &Ctx<'_>, url: &str, line: usize) -> Result<Url, Error> {
     }
     cx.err(
         line,
-        "url must be an absolute path, ~/path, sftp:user@host:/path or rclone:remote:path",
+        "url must be an absolute path, ~/path, sftp:[user@]host:/path or rclone:remote:path",
     )
 }
 

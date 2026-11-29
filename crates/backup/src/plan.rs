@@ -351,7 +351,7 @@ impl Planner<'_> {
             match &repository.url {
                 Url::Local(path) => self.written.push(path.clone()),
                 Url::Rclone(_) => self.written.push(dirs.config.join("rclone")),
-                Url::Sftp(_) => {}
+                Url::Sftp { .. } => {}
             }
         }
         let r = &config.retention;

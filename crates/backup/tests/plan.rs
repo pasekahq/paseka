@@ -75,7 +75,7 @@ fn plan_lists_states_excludes_skips_preparation_repositories_retention_and_dropi
     example(&root);
     let d = &root.dirs;
     let srv = &root.srv;
-    let spool = d.cache.join("paseka-backup/spool");
+    let spool = root.spool();
     let inbox = d.state.join("paseka/inbox.sqlite3");
     let found = srv.join("notes/sub/found.db");
     let notes = escape(&srv.join("notes"));
