@@ -1,0 +1,18 @@
+# ~/.config/qb/gateway.toml written by deploy/bootstrap.sh in root mode; format: qb's
+# docs/config.md#gateway-config at the commit ecosystem.lock pins. The route main of paseka.toml on
+# the role of /etc/qb/qbd.toml, and the owner's subscription login, signed in with qb login. The
+# gateway's own uid, which the engine shares, needs no [[clients]] entry. A rerun keeps this file.
+socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
+qbd_socket = "/run/qb/qb.sock"
+qbd_bearer_file = "@CREDENTIALS@/qbd-bearer"
+
+[[logins]]
+name = "@LOGIN@"
+kind = "oauth_anthropic"
+credentials = "@CREDENTIALS@/@LOGIN@.json"
+#token_url token_url = "@TOKEN_URL@"
+
+[[routes]]
+alias = "main"
+role = "paseka"
+difficulty = 1
