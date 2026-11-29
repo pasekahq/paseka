@@ -6,13 +6,15 @@ the core's manifest; `src/plan.rs` is `paseka-backup plan` and the plan of a run
 databases and excludes; `src/pattern.rs` matches restic's exclude patterns; `src/spool.rs` is the
 spool with its lock; `src/copy.rs` decides by fingerprint which databases to copy, checks the
 spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step;
-`src/restic.rs` finds restic, checks its version and runs it with the children's environment;
-`src/child.rs` runs every child with stdin `/dev/null`, its stdout read in blocks and its process
-group killed at its timeout; `src/command.rs` streams a command state's stdout into the spool;
+`src/restic.rs` finds restic, checks its version, runs it with the children's environment and
+gives an `sftp:` repository its ssh options; `src/child.rs` runs every child with stdin
+`/dev/null`, its stdout read in blocks and its process group killed at its timeout;
+`src/command.rs` streams a command state's stdout into the spool;
 `src/run.rs` is `paseka-backup backup`: the spool, restic and the password file, the `[[pre]]`
 commands, the plan, the copies and the command states, `manifest.json` and the stale spool files,
-the two lists, then per repository its init when it is a new local one and one direct
-`restic backup`. `copy_from`, the sftp options, retention, check and the other commands of
+the two lists, then per repository in order its init when it is a new local one, a `restic copy`
+of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
+source, the source got none or the copy fails. Retention, check and the other commands of
 ADR-0118 section 2 are not built yet, and the release still installs ADR-0115's
 `deploy/backup.sh` as `paseka-backup`.
 

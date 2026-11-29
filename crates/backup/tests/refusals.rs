@@ -45,6 +45,7 @@ const COMMAND_KEYS: &str =
 const BACKUP_TABLES: &str = "backup.toml holds [backup], [[repository]] and [retention]";
 const MANIFEST_TABLES: &str = "a manifest holds [[state]] and [[pre]]";
 const REPO: &str = "[[repository]]\nname = \"r\"\n";
+const SFTP: &str = "an sftp url is sftp:user@host:/path or sftp:host:/path";
 
 #[test]
 fn the_example_with_a_misspelt_key_gives_the_line_of_section_5() {
@@ -223,17 +224,49 @@ fn repositories() {
         (
             format!("{REPO}url = \"s3:example-bucket\"\n"),
             3,
-            "url must be an absolute path, ~/path, sftp:user@host:/path or rclone:remote:path",
+            "url must be an absolute path, ~/path, sftp:[user@]host:/path or rclone:remote:path",
+        ),
+        (format!("{REPO}url = \"sftp:host\"\n"), 3, SFTP),
+        (
+            format!("{REPO}url = \"sftp:backup.example.org:srv/example\"\n"),
+            3,
+            SFTP,
         ),
         (
-            format!("{REPO}url = \"sftp:host\"\n"),
+            format!("{REPO}url = \"sftp:@backup.example.org:/srv/example\"\n"),
             3,
-            "an sftp url is sftp:user@host:/path",
+            SFTP,
+        ),
+        (format!("{REPO}url = \"sftp:u@:/srv/example\"\n"), 3, SFTP),
+        (
+            format!("{REPO}url = \"sftp:u@h@backup.example.org:/srv/example\"\n"),
+            3,
+            SFTP,
         ),
         (
-            format!("{REPO}url = \"sftp:backup.example.org:/srv/example\"\n"),
+            format!("{REPO}url = \"sftp:-oProxyCommand=x:/srv/example\"\n"),
             3,
-            "an sftp url is sftp:user@host:/path",
+            SFTP,
+        ),
+        (
+            format!("{REPO}url = \"sftp:u@-oProxyCommand=x:/srv/example\"\n"),
+            3,
+            SFTP,
+        ),
+        (
+            format!("{REPO}url = \"sftp:-u@backup.example.org:/srv/example\"\n"),
+            3,
+            SFTP,
+        ),
+        (
+            format!("{REPO}url = \"sftp:u/x@backup.example.org:/srv/example\"\n"),
+            3,
+            SFTP,
+        ),
+        (
+            format!("{REPO}url = \"sftp:backup.example.org/x:/srv/example\"\n"),
+            3,
+            SFTP,
         ),
         (
             format!("{REPO}url = \"rclone:\"\n"),
@@ -277,6 +310,12 @@ fn copy_from_names_an_earlier_direct_repository_and_not_two_sftp_ends() {
         ),
         (
             "[[repository]]\nname = \"a\"\nurl = \"sftp:u@backup.example.org:/a\"\n\
+             [[repository]]\nname = \"b\"\nurl = \"sftp:u@backup.example.org:/b\"\ncopy_from = \"a\"\n",
+            7,
+            "copy_from between two sftp: repositories is refused: restic has one sftp.command for both ends",
+        ),
+        (
+            "[[repository]]\nname = \"a\"\nurl = \"sftp:backup.example.org:/a\"\n\
              [[repository]]\nname = \"b\"\nurl = \"sftp:u@backup.example.org:/b\"\ncopy_from = \"a\"\n",
             7,
             "copy_from between two sftp: repositories is refused: restic has one sftp.command for both ends",
