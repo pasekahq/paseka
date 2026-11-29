@@ -152,6 +152,19 @@ jobs:
         run: cargo xtask names
       - name: Shell scripts
         run: shellcheck ci/*.sh deploy/*.sh
+      # README runs the scripts of deploy/ it names from a checkout (`deploy/bootstrap.sh
+      # --release-dir ...`): each must be mode 100755 in git, else Permission denied.
+      - name: README's deploy scripts are executable in git
+        run: |
+          status=0
+          for f in $(grep -o 'deploy/[A-Za-z0-9_.-]*\.sh' README.md | sort -u); do
+            mode=$(git ls-files -s -- "$f" | cut -d ' ' -f 1)
+            if [ "$mode" != 100755 ]; then
+              echo "::error file=$f,title=not executable::$f is mode ${mode:-untracked} in git; README runs it from a checkout: git update-index --chmod=+x $f"
+              status=1
+            fi
+          done
+          exit "$status"
       - name: Rollback script on a fake environment
         timeout-minutes: 2
         run: python3 ci/rollback_run.py "$(mktemp -d)"
@@ -258,7 +271,8 @@ jobs:
           target/x86_64-unknown-linux-musl/release/paseka-priv
           target/x86_64-unknown-linux-musl/release/paseka-garden-embed
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
-      # all ok, then the gateway stopped and the token refused.
+      # all ok, then route main unavailable (before qb login), then the system engine inactive,
+      # the gateway stopped (its socket file left) and the token refused.
       - name: paseka doctor
         if: ${{ !cancelled() }}
         run: >-

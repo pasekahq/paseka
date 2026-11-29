@@ -2,10 +2,15 @@
 
 ``python3 ci/doctor_run.py PASEKA WORKDIR`` serves the fake C1, C6 and C4G daemons of
 ``ci/status_run.py`` on Unix sockets under WORKDIR, a loopback fake Bot API and a fake
-``systemctl`` first on ``PATH``, writes a synthetic ``paseka.toml`` naming them, and runs
-``PASEKA doctor --config`` twice: all ok with exit 0, then with the fake gateway stopped (its
-socket file left) and ``getMe`` answered 401, which must give exactly the ``qb`` and ``bot`` FAIL
-lines and exit 1. The token must appear in no output.
+``systemctl`` first on ``PATH`` whose system manager holds the engine's system unit of this
+config (``--profile system``), another account's proxy socket and the root helper, writes a
+synthetic ``paseka.toml`` naming them, and runs ``PASEKA doctor --config`` three times: all ok
+with exit 0 and the ``qb`` line naming route ``main`` ready; the gateway answering route ``main``
+``unavailable``, as before ``qb login``, which must give exactly the ``qb`` FAIL line naming
+``qb login`` and exit 1; then with the system engine ``inactive``, the fake gateway stopped (its
+socket file left, nobody listening) and ``getMe`` answered 401, which must give exactly the
+``units`` (naming the system engine and its ``journalctl -u``), ``sockets`` (``qb.socket``
+refused), ``qb`` and ``bot`` FAIL lines and exit 1. The token must appear in no output.
 """
 
 from __future__ import annotations
@@ -24,14 +29,30 @@ from status_run import ANSWERS, Failure, serve
 
 TOKEN = "123456:synthetic-doctor-token"
 CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "bot"]
+SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
+        "--no-pager paseka-engine.service paseka-priv.service paseka-qb-proxy.socket")
 SYSTEMCTL = """#!/bin/sh
 case "$*" in
   --version) echo 'systemd 255 (255.4-1ubuntu8)'; echo '+PAM +AUDIT' ;;
   '--user list-unit-files --no-legend --no-pager')
     echo 'paseka-inbox.service enabled enabled'
-    echo 'paseka-engine.service enabled enabled'
+    echo 'paseka-tg.service enabled enabled'
+    echo 'paseka-engine.service disabled enabled'
     echo 'paseka-night.service static -' ;;
-  '--user is-active paseka-inbox.service paseka-engine.service') echo active; echo active ;;
+  '--user is-active paseka-inbox.service paseka-tg.service') echo active; echo active ;;
+  'list-unit-files --no-legend --no-pager')
+    echo 'paseka-engine.service enabled enabled'
+    echo 'paseka-priv.service enabled enabled'
+    echo 'paseka-qb-proxy.service static -'
+    echo 'paseka-qb-proxy.socket enabled enabled'
+    echo 'ssh.service enabled enabled' ;;
+  '@SHOW@')
+    printf 'Id=paseka-engine.service\nUser=doctor\nSocketUser=\nEnvironment=PASEKA_CONFIG=@CONFIG@ XDG_RUNTIME_DIR=/run/user/1\n\n'
+    printf 'Id=paseka-priv.service\nUser=\nSocketUser=\nEnvironment=\n\n'
+    printf 'Id=paseka-qb-proxy.socket\nUser=\nSocketUser=someone-else\nEnvironment=\n' ;;
+  'is-active paseka-engine.service paseka-priv.service')
+    cat '@STATE@'; echo active
+    grep -qx active '@STATE@' || exit 3 ;;
   *) echo "fake systemctl: unexpected arguments: $*" >&2; exit 64 ;;
 esac
 """
@@ -94,18 +115,22 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
     paths = {name: str(work / f"doctor-{name}.sock") for name in ANSWERS}
     bin_dir = work / "bin"
     bin_dir.mkdir()
+    config = work / "doctor.toml"
+    engine_state = work / "system-engine.state"
+    engine_state.write_text("active\n", encoding="ascii")
     systemctl = bin_dir / "systemctl"
-    systemctl.write_text(SYSTEMCTL, encoding="ascii")
+    systemctl.write_text(SYSTEMCTL.replace("@SHOW@", SHOW).replace("@CONFIG@", str(config))
+                         .replace("@STATE@", str(engine_state)), encoding="ascii")
     systemctl.chmod(0o755)
     token = work / "token"
     token.touch(mode=0o600)
     token.write_text(TOKEN + "\n", encoding="ascii")
     bot = ThreadingHTTPServer(("127.0.0.1", 0), BotApi)
     threading.Thread(target=bot.serve_forever, daemon=True).start()
-    config = work / "doctor.toml"
     config.write_text(
         f'[inbox]\nsocket = "{paths["inbox"]}"\n\n'
-        f'[engine]\nc6_socket = "{paths["engine"]}"\nowner_session = "doctor-session"\n\n'
+        f'[engine]\nc6_socket = "{paths["engine"]}"\nowner_session = "doctor-session"\n'
+        'default_route = "main"\n\n'
         f'[qb]\nsocket = "{paths["qb"]}"\n\n'
         f'[telegram]\ntoken_file = "{token}"\n'
         f'base_url = "http://127.0.0.1:{bot.server_address[1]}/bot"\n',
@@ -126,6 +151,29 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
             raise Failure(f"the healthy run exited {code} with {failed}")
         if green[-1] != "ok bot: getMe @doctor_bot":
             raise Failure(f"the bot line of the healthy run is {green[-1]!r}")
+        want = ("ok units: 4 enabled, all active: paseka-inbox.service, paseka-tg.service, "
+                "system paseka-engine.service, system paseka-priv.service")
+        if green[2] != want:
+            raise Failure(f"the units line of the healthy run is {green[2]!r}, want {want!r}")
+        if not green[4].endswith(", route main ready vendor-a/model-a"):
+            raise Failure(f"the qb line of the healthy run is {green[4]!r}")
+        # Before qb login the gateway's login is unusable: qbd marks it auth_dead at the first
+        # turn and the route reads unavailable.
+        routes = ANSWERS["qb"]["GET /v1/model/routes"]
+        ANSWERS["qb"]["GET /v1/model/routes"] = {"routes": [
+            {"alias": "main", "state": "unavailable", "vendor": "vendor-a", "model": "model-a"}]}
+        try:
+            code, unsigned = doctor(paseka, config, env)
+        finally:
+            ANSWERS["qb"]["GET /v1/model/routes"] = routes
+        failed = [line for line in unsigned if line.startswith("FAIL ")]
+        if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
+                "route main is unavailable" not in failed[0] or \
+                "qb login --config ~/.config/qb/gateway.toml" not in failed[0]:
+            raise Failure(f"the run with route main unavailable exited {code} with {failed}")
+        green.append("")
+        green.extend(unsigned)
+        engine_state.write_text("inactive\n", encoding="ascii")
         # A shutdown stops the listening; a bare close would leave a blocked accept holding it.
         stopped = listeners.pop("qb")
         stopped.shutdown(socket.SHUT_RDWR)
@@ -133,9 +181,14 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         BotApi.refuse = True
         code, red = doctor(paseka, config, env)
         failed = [check_of(line) for line in red if line.startswith("FAIL ")]
-        if code != 1 or failed != ["qb", "bot"]:
-            raise Failure(f"the run without qb and with a refused token exited {code} "
-                          f"with FAIL lines of {failed}: {red}")
+        if code != 1 or failed != ["units", "sockets", "qb", "bot"]:
+            raise Failure(f"the run without qb, the system engine inactive and with a refused "
+                          f"token exited {code} with FAIL lines of {failed}: {red}")
+        for line, words in ((red[2], ("system paseka-engine.service (inactive)",
+                                      "journalctl -u paseka-engine.service")),
+                            (red[3], (f"qb.socket {paths['qb']}: connect: Connection refused",))):
+            if not all(word in line for word in words) or "--user -u paseka-engine" in line:
+                raise Failure(f"{line!r} does not name {words}")
     finally:
         for listener in listeners.values():
             listener.close()
@@ -154,8 +207,9 @@ def main(argv: list[str]) -> int:
         annotate("error", "paseka doctor", str(e))
         return 1
     annotate("notice", "paseka doctor",
-             "healthy, exit 0:\n" + "\n".join(green)
-             + "\n\ngateway stopped and token refused, exit 1:\n" + "\n".join(red))
+             "healthy, exit 0, then route main unavailable, exit 1:\n" + "\n".join(green)
+             + "\n\nsystem engine inactive, gateway stopped and token refused, exit 1:\n"
+             + "\n".join(red))
     return 0
 
 
