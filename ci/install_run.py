@@ -19,13 +19,25 @@ run naming none; with ``--connector test --dir DIR``, that exactly the test conn
 refused by both forms before any copy, and an unknown name is refused. ``--verify`` accepts the
 release, naming every binary, and refuses it, writing nothing, with any one of those binaries
 removed from its files or from SHA256SUMS: the check ``ci/release.sh`` runs on its output.
-``--system`` for the running account with ``--root`` and synthetic parameters puts the engine's
-system unit, its gateway proxy's units and the drop-ins 10, 20 and 30 filled into the scratch
-root and not 40, skips a drop-in whose parameters are not given with one line naming it, adds 40
-only with ``--owner-full-access``, leaves a foreign file of the drop-in directory as it was,
-replaces and names a changed shipped file, says that a second run changes nothing and changes
-nothing, and refuses an unknown key, a relative path and a run without root or ``--root`` with
-one line before writing. Each check's result is one GitHub annotation; any failed check makes the
+The engine's user unit gets no drop-in by default and the output says it runs without a sandbox;
+``--sandbox`` adds only its ``05-sandbox.conf``, and a later run without it names and keeps 05 and
+``10-deny-secrets.conf``; ``--sandbox`` with ``--verify`` or ``--connector`` is a usage error
+(ADR-0117). Neither engine unit sets an option that stops ``sudo`` (``NoNewPrivileges``, one that
+implies it, a capability set), nor the user unit one that makes a user namespace; both 05 drop-ins
+set ``NoNewPrivileges=yes``, the system one an empty ``CapabilityBoundingSet=``, and
+``systemd-analyze security --offline`` marks ``NoNewPrivileges`` off for each unit alone and on with
+its 05, the user unit with 05 within the exposure threshold of job ``systemd-units``.
+``--system`` for the running account with ``--root`` puts by default only the engine's system unit,
+without ``NoNewPrivileges`` (ADR-0117), and its gateway proxy's units filled into the scratch root,
+skipping every drop-in with one line naming ``--sandbox``; with ``--sandbox`` and synthetic
+parameters it adds the drop-ins 05, 10, 20 and 30 filled and not 40, skips a drop-in whose
+parameters are not given with one line naming it, adds 40 only with ``--owner-full-access``, leaves
+a foreign file of the drop-in directory as it was, replaces and names a changed shipped file, says
+that a second run changes nothing and changes nothing, and a run without ``--sandbox`` names the
+sandbox's drop-ins it keeps; it refuses an unknown key, a relative path and a run without root or
+``--root`` with one line before writing, and ``--params`` or ``--owner-full-access`` without
+``--sandbox`` with its usage; drop-ins 10 to 40 without 05, as a host installed before ADR-0117
+has them, make a run without ``--sandbox`` fail with one line before writing. Each check's result is one GitHub annotation; any failed check makes the
 exit status 1.
 """
 
@@ -82,7 +94,7 @@ TIMEOUT = 60.0
 SYSTEM_DIR = ROOT / "deploy/systemd/system"
 SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
 DROPIN_DIR = "etc/systemd/system/paseka-engine.service.d"
-DROPINS = ("10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf")
+DROPINS = ("05-sandbox.conf", "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf")
 FULL_ACCESS = "40-owner-full-access.conf"
 PARAMS = {
     "PASEKA_HOST_DENY": "-/srv/synthetic/token /srv/synthetic/keys",
@@ -92,6 +104,30 @@ PARAMS = {
     "PASEKA_HEALTH_DATA": "/srv/synthetic/health",
 }
 FOREIGN = {"50-local.conf": "[Service]\nEnvironment=SYNTHETIC=1\n", "20-home-allowlist.conf.bak": "x\n"}
+# The engine's sandbox drop-ins of the user unit (ADR-0117).
+USER_DROPINS = UNIT_DIR / "paseka-engine.service.d"
+SANDBOX = "05-sandbox.conf"
+DENY_LIST = "10-deny-secrets.conf"
+# The options that stop sudo in a unit run without CAP_SYS_ADMIN, as a user unit or a system unit
+# with User= is (systemd.exec(5)): NoNewPrivileges itself, the options that imply it, and a
+# capability bounding set.
+NO_SUDO = (
+    "NoNewPrivileges", "SystemCallFilter", "SystemCallArchitectures", "SystemCallLog",
+    "RestrictAddressFamilies", "RestrictNamespaces", "RestrictFileSystems", "RestrictRealtime",
+    "RestrictSUIDSGID", "LockPersonality", "MemoryDenyWriteExecute", "PrivateDevices",
+    "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectClock",
+    "ProtectHostname", "DynamicUser", "CapabilityBoundingSet", "AmbientCapabilities",
+)
+# The options for which a user manager puts a user unit into a user namespace (PrivateUsers),
+# where no set-uid program gains root.
+USER_NAMESPACE = (
+    "PrivateUsers", "ProtectSystem", "ProtectHome", "ReadWritePaths", "ReadOnlyPaths",
+    "InaccessiblePaths", "ExecPaths", "NoExecPaths", "PrivateTmp", "TemporaryFileSystem",
+    "BindPaths", "BindReadOnlyPaths", "ProtectControlGroups", "ProtectProc", "ProcSubset",
+    "PrivateNetwork", "PrivateIPC", "PrivateMounts", "MountAPIVFS",
+)
+# Tenths: the threshold of the engine's user unit with its sandbox in job systemd-units.
+EXPOSURE = 58
 
 
 class Failure(Exception):
@@ -200,6 +236,43 @@ def expect_system(
         if path.stat().st_mode & 0o7777 != 0o644:
             raise Failure(f"{path} has mode {path.stat().st_mode & 0o7777:o}, not 644")
     return f"{', '.join(SYSTEM_UNITS)} and the drop-ins {', '.join(dropins) or 'none'} filled, 0644"
+
+
+def service_keys(path: Path) -> dict[str, str]:
+    """The keys of the ``[Service]`` section of the unit or drop-in ``path``, each with its last
+    value."""
+    keys, section = {}, ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Service]" and "=" in line and not line.startswith(("#", ";")):
+            key, value = line.split("=", 1)
+            keys[key.strip()] = value.strip()
+    return keys
+
+
+def security(unit: Path, dropins: tuple[Path, ...], work: Path) -> tuple[str, int]:
+    """``systemd-analyze security --offline=yes`` of ``unit`` with ``dropins`` beside it, copied
+    under a name no unit path of the host holds: the mark of its NoNewPrivileges line and the
+    exposure in tenths."""
+    name = "paseka-sandbox-check.service"
+    shutil.rmtree(work, ignore_errors=True)
+    (work / f"{name}.d").mkdir(parents=True)
+    shutil.copyfile(unit, work / name)
+    for dropin in dropins:
+        shutil.copyfile(dropin, work / f"{name}.d" / dropin.name)
+    done = subprocess.run(["systemd-analyze", "security", "--offline=yes", "--no-pager",
+                           str(work / name)], capture_output=True, text=True, timeout=TIMEOUT,
+                          check=False)
+    out = done.stdout + done.stderr
+    marks = [line.split()[0] for line in out.splitlines() if "NoNewPrivileges=" in line]
+    level = [line for line in out.splitlines() if "Overall exposure level" in line]
+    if len(marks) != 1 or len(level) != 1:
+        raise Failure(f"systemd-analyze security of {unit} with {[d.name for d in dropins]}: "
+                      f"exit {done.returncode}: {out[-600:]!r}")
+    measured = level[0].split(":", 1)[1].split()[0]
+    return marks[0], int(measured.replace(".", ""))
 
 
 def skipped(done: subprocess.CompletedProcess, name: str, *named: str) -> str:
@@ -693,37 +766,146 @@ def run(release: Path, work: Path) -> bool:
         line = refused(done, "connector", "nosuch", fresh, target)
         return f"exit 1 with {line!r}, nothing written"
 
+    sandbox_home = work / "home-sandbox"
+    sandbox_home.mkdir()
+
+    def user_sandbox() -> str:
+        units = sandbox_home / ".config/systemd/user"
+        dropdir = units / "paseka-engine.service.d"
+        done = installer.run(release, sandbox_home)
+        expect_installed(release, sandbox_home, units, done)
+        if "runs without a sandbox" not in done.stdout:
+            raise Failure("the output does not say that the engine runs without a sandbox")
+        before = snapshot(sandbox_home)
+        done = installer.run(release, sandbox_home, args=("--sandbox",))
+        dropin = dropdir / SANDBOX
+        if done.returncode != 0 or f"installed {dropin}" not in done.stdout:
+            raise Failure(f"--sandbox: exit {done.returncode}, no line installing {dropin}")
+        if dropin.read_bytes() != (USER_DROPINS / SANDBOX).read_bytes() or \
+                dropin.stat().st_mode & 0o7777 != 0o644:
+            raise Failure(f"{dropin} is not the shipped {SANDBOX} with mode 0644")
+        after = snapshot(sandbox_home)
+        diff = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+        if diff != [str(dropin.relative_to(sandbox_home))]:
+            raise Failure(f"--sandbox changed {diff}, not only {dropin}")
+        shutil.copyfile(USER_DROPINS / DENY_LIST, dropdir / DENY_LIST)
+        before = snapshot(sandbox_home)
+        done = installer.run(release, sandbox_home)
+        named = [name for name in (SANDBOX, DENY_LIST)
+                 if f"kept {dropdir / name}: " not in done.stdout]
+        if done.returncode != 0 or named or snapshot(sandbox_home) != before:
+            raise Failure(f"a run without --sandbox does not name and keep {named}")
+        if "runs without a sandbox" in done.stdout:
+            raise Failure("a run keeping the sandbox's drop-ins says the engine runs without one")
+        usage = []
+        for args in (("--sandbox", "--verify"), ("--sandbox", *connector_args)):
+            done = installer.run(release, sandbox_home, args=args)
+            if done.returncode != 2 or "usage:" not in done.stderr or snapshot(sandbox_home) != before:
+                raise Failure(f"{' '.join(args[:2])}: exit {done.returncode} {done.stderr.strip()!r}")
+            usage.append(" ".join(args[:2]))
+        return (f"without --sandbox no drop-in and the output says so; --sandbox adds only {dropin} "
+                f"(0644, the shipped bytes); a run without it names and keeps {SANDBOX} and "
+                f"{DENY_LIST}; {', '.join(usage)} refused with the usage")
+
     sys_home = work / "home-system"
     sys_home.mkdir()
     full = work / "root-full"
-    full_args = ("--params", str(params_file(work / "params-all", tuple(PARAMS))),
+    full_args = ("--sandbox", "--params", str(params_file(work / "params-all", tuple(PARAMS))),
                  "--root", str(full), "--owner-full-access")
+
+    def system_plain() -> str:
+        root = work / "root-plain"
+        done = installer.system(sys_home, ("--root", str(root)))
+        found = expect_system(root, done, (), ())
+        for name in (*DROPINS, FULL_ACCESS):
+            skipped(done, name, "--sandbox")
+        if (root / DROPIN_DIR).exists():
+            raise Failure(f"wrote the drop-in directory {root / DROPIN_DIR} without --sandbox")
+        unit = (root / "etc/systemd/system/paseka-engine.service").read_text(encoding="utf-8")
+        tight = [line for line in unit.splitlines()
+                 if line.startswith(("NoNewPrivileges=", "CapabilityBoundingSet=",
+                                     "RestrictSUIDSGID=", "SystemCallFilter="))]
+        if tight:
+            raise Failure(f"the engine's unit without --sandbox keeps {tight}")
+        return (f"without --sandbox: {found}, no NoNewPrivileges, CapabilityBoundingSet, "
+                "RestrictSUIDSGID or SystemCallFilter; every drop-in skipped naming --sandbox")
 
     def system_default() -> str:
         root = work / "root-default"
-        args = ("--params", str(params_file(work / "params-default", tuple(PARAMS))),
+        args = ("--sandbox", "--params", str(params_file(work / "params-default", tuple(PARAMS))),
                 "--root", str(root))
         done = installer.system(sys_home, args)
         found = expect_system(root, done, DROPINS, tuple(PARAMS))
         line = skipped(done, FULL_ACCESS, "--owner-full-access")
         if "skipped" in done.stdout.replace(line, ""):
             raise Failure("a drop-in other than 40 is skipped with every parameter given")
-        return f"with every parameter: {found}; {line!r}"
+        sandbox = (root / DROPIN_DIR / DROPINS[0]).read_text(encoding="utf-8")
+        if "NoNewPrivileges=yes" not in sandbox.splitlines():
+            raise Failure(f"{DROPINS[0]} lacks NoNewPrivileges=yes")
+        return f"with --sandbox and every parameter: {found}; {line!r}"
+
+    def engine_units() -> str:
+        """The engine's units without the sandbox allow sudo; their 05 drop-ins bring it back."""
+        system = work / "root-plain/etc/systemd/system/paseka-engine.service"
+        sandboxed = work / "root-default" / DROPIN_DIR / DROPINS[0]
+        user = UNIT_DIR / "paseka-engine.service"
+        found = []
+        for unit, forbidden in ((user, NO_SUDO + USER_NAMESPACE), (system, NO_SUDO)):
+            keys = sorted(set(service_keys(unit)) & set(forbidden))
+            if keys:
+                raise Failure(f"{unit} sets {keys}, which stop sudo from its tools (ADR-0117)")
+        user_05 = service_keys(USER_DROPINS / SANDBOX)
+        system_05 = service_keys(sandboxed)
+        if user_05.get("NoNewPrivileges") != "yes" or system_05.get("NoNewPrivileges") != "yes" \
+                or system_05.get("CapabilityBoundingSet") != "":
+            raise Failure(f"a {SANDBOX} lacks NoNewPrivileges=yes or the system one an empty "
+                          "CapabilityBoundingSet=")
+        checks = work / "security"
+        for label, unit, dropins, mark in (
+            ("user unit", user, (), "✗"),
+            ("user unit with 05", user, (USER_DROPINS / SANDBOX,), "✓"),
+            ("system unit", system, (), "✗"),
+            ("system unit with 05", system, (sandboxed,), "✓"),
+        ):
+            got, exposure = security(unit, dropins, checks)
+            if got != mark:
+                raise Failure(f"{label}: NoNewPrivileges marked {got}, not {mark}")
+            if label == "user unit with 05" and exposure > EXPOSURE:
+                raise Failure(f"{label}: exposure {exposure / 10} above {EXPOSURE / 10}")
+            found.append(f"{label} NoNewPrivileges {got} exposure {exposure / 10}")
+        return ("the user unit sets none of the options that stop sudo or make a user namespace, "
+                "the system unit none of those that stop sudo; both 05 drop-ins set "
+                "NoNewPrivileges=yes, the system one CapabilityBoundingSet= empty; "
+                + "; ".join(found))
+
+    def system_orphans() -> str:
+        """A drop-in directory of a host installed before ADR-0117: 10 to 40 without 05."""
+        root = work / "root-orphans"
+        done = installer.system(sys_home, ("--sandbox", "--root", str(root)))
+        if done.returncode != 0:
+            raise Failure(f"--sandbox: exit {done.returncode} {done.stderr.strip()}")
+        (root / DROPIN_DIR / DROPINS[0]).unlink()
+        before = snapshot(root)
+        done = installer.system(sys_home, ("--root", str(root)))
+        line = refused(done, "system", DROPINS[2], sys_home)
+        if "--sandbox" not in line or snapshot(root) != before:
+            raise Failure(f"the refusal {line!r} does not name --sandbox or the run wrote")
+        return f"20 without 05, no --sandbox: exit 1 with {line!r}, nothing written"
 
     def system_skips() -> str:
         partial = work / "root-partial"
-        args = ("--params", str(params_file(work / "params-deny", ("PASEKA_HOST_DENY",))),
-                "--root", str(partial))
+        args = ("--sandbox", "--params",
+                str(params_file(work / "params-deny", ("PASEKA_HOST_DENY",))), "--root", str(partial))
         done = installer.system(sys_home, args)
-        found = expect_system(partial, done, DROPINS[:2], ("PASEKA_HOST_DENY",))
-        line = skipped(done, DROPINS[2], *list(PARAMS)[1:])
+        found = expect_system(partial, done, DROPINS[:3], ("PASEKA_HOST_DENY",))
+        line = skipped(done, DROPINS[3], *list(PARAMS)[1:])
         bare = work / "root-bare"
-        done = installer.system(sys_home, ("--root", str(bare)))
-        alone = expect_system(bare, done, DROPINS[1:2], ())
-        host = skipped(done, DROPINS[0], "PASEKA_HOST_DENY")
-        skipped(done, DROPINS[2], *list(PARAMS)[1:])
+        done = installer.system(sys_home, ("--sandbox", "--root", str(bare)))
+        alone = expect_system(bare, done, (DROPINS[0], DROPINS[2]), ())
+        host = skipped(done, DROPINS[1], "PASEKA_HOST_DENY")
+        skipped(done, DROPINS[3], *list(PARAMS)[1:])
         return (f"only PASEKA_HOST_DENY: {found}, {line!r}; no --params: {alone}, {host!r} and "
-                f"the line skipping {DROPINS[2]}")
+                f"the line skipping {DROPINS[3]}")
 
     def system_full() -> str:
         dropdir = full / DROPIN_DIR
@@ -754,10 +936,17 @@ def run(release: Path, work: Path) -> bool:
         without = installer.system(sys_home, full_args[:-1])
         if without.returncode != 0 or f"kept {full / DROPIN_DIR / FULL_ACCESS}" not in without.stdout:
             raise Failure(f"a run without --owner-full-access does not keep {FULL_ACCESS}")
-        return f"{result}, and says nothing changed; without --owner-full-access 40 is kept"
+        before = snapshot(full / DROPIN_DIR)
+        plain = installer.system(sys_home, ("--root", str(full)))
+        named = [name for name in (*DROPINS, FULL_ACCESS)
+                 if f"kept {full / DROPIN_DIR / name}: " not in plain.stdout]
+        if plain.returncode != 0 or named or snapshot(full / DROPIN_DIR) != before:
+            raise Failure(f"a run without --sandbox does not name and keep {named}")
+        return (f"{result}, and says nothing changed; without --owner-full-access 40 is kept; "
+                "without --sandbox every drop-in of the sandbox is named and kept")
 
     def system_replaced() -> str:
-        target = full / DROPIN_DIR / DROPINS[1]
+        target = full / DROPIN_DIR / DROPINS[2]
         target.write_bytes(target.read_bytes() + b"# a local edit\n")
         before = snapshot(full)
         done = installer.system(sys_home, full_args)
@@ -768,7 +957,7 @@ def run(release: Path, work: Path) -> bool:
         changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
         if changed != [str(target.relative_to(full))]:
             raise Failure(f"the run changed {changed}, not only {target}")
-        return f"a changed {DROPINS[1]} is replaced by its filled template and named; nothing else"
+        return f"a changed {DROPINS[2]} is replaced by its filled template and named; nothing else"
 
     def system_refused() -> str:
         if os.getuid() == 0:
@@ -780,13 +969,21 @@ def run(release: Path, work: Path) -> bool:
             root = work / f"root-{case}"
             root.mkdir()
             (work / f"params-{case}").write_text(text, encoding="utf-8")
-            done = installer.system(sys_home, ("--params", str(work / f"params-{case}"),
-                                               "--root", str(root)))
+            done = installer.system(sys_home, ("--sandbox", "--params",
+                                               str(work / f"params-{case}"), "--root", str(root)))
             word = text.split("=")[0]
             found.append(refused(done, "params", word, root))
         done = installer.system(sys_home, ())
         found.append(refused(done, "system", "root", sys_home))
-        return "; ".join(f"exit 1 with {line!r}" for line in found) + ", nothing written"
+        lines = [f"exit 1 with {line!r}" for line in found]
+        for args in (("--params", str(work / "params-all")), ("--owner-full-access",)):
+            root = work / "root-nosandbox"
+            done = installer.system(sys_home, (*args, "--root", str(root)))
+            if done.returncode != 2 or "usage:" not in done.stderr or root.exists():
+                raise Failure(f"{args[0]} without --sandbox: exit {done.returncode} "
+                              f"{done.stderr.strip()!r}, {root} exists: {root.exists()}")
+            lines.append(f"{args[0]} without --sandbox exit 2 with the usage")
+        return "; ".join(lines) + ", nothing written"
 
     results = [
         check("install", install),
@@ -804,7 +1001,11 @@ def run(release: Path, work: Path) -> bool:
         check("install corrupted connector file", connector_corrupt),
         check("install unknown connector", unknown),
         check("install --verify, the installer's binaries in the release", verify_set),
-        check("install --system default drop-ins", system_default),
+        check("install --sandbox, the engine's user unit", user_sandbox),
+        check("install --system without the sandbox", system_plain),
+        check("install --system --sandbox default drop-ins", system_default),
+        check("install the engine's units: sudo by default, the sandbox from 05", engine_units),
+        check("install --system without 05 under 10 to 40 refused", system_orphans),
         check("install --system skips a drop-in without its parameters", system_skips),
         check("install --system --owner-full-access beside foreign drop-ins", system_full),
         check("install --system idempotent", system_again),
