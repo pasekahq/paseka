@@ -993,7 +993,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             lines = done.stdout.splitlines()
             failed = [x for x in lines if x.startswith("FAIL qb: ")]
             if done.returncode != 1 or not failed or "route main is unavailable" not in failed[0] or \
-                    "qb login --config ~/.config/qb/gateway.toml" not in failed[0]:
+                    "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
                 raise Failure(f"without the credential, after a turn answered "
                               f"{turn.stdout.strip()[:400]!r}, paseka doctor exited "
                               f"{done.returncode} with {lines}")

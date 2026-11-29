@@ -517,7 +517,7 @@ fn listening(path: &Path) -> Result<(), String> {
 
 /// The command that signs the qb gateway's login in, as `deploy/bootstrap.sh` prints it for the
 /// login it sets up, and the reload that makes the gateway take the credential.
-pub const QB_LOGIN: &str = "as this account run qb login --config ~/.config/qb/gateway.toml \
+pub const QB_LOGIN: &str = "as this account run qb login --config $HOME/.config/qb/gateway.toml \
     anthropic-1 && systemctl --user reload qb-gateway.service (the login deploy/bootstrap.sh sets \
     up; another login of gateway.toml by its name)";
 

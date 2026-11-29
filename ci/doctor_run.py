@@ -169,7 +169,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         failed = [line for line in unsigned if line.startswith("FAIL ")]
         if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
                 "route main is unavailable" not in failed[0] or \
-                "qb login --config ~/.config/qb/gateway.toml" not in failed[0]:
+                "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
             raise Failure(f"the run with route main unavailable exited {code} with {failed}")
         green.append("")
         green.extend(unsigned)

@@ -273,7 +273,7 @@ fn a_stale_socket_nobody_listens_on_fails_the_sockets_check() {
 const SHOWN: &str = "Id=paseka-engine.service\n\
                      User=owner\n\
                      SocketUser=\n\
-                     Environment=PASEKA_CONFIG=/home/owner/.config/paseka/paseka.toml \
+                     Environment=PASEKA_CONFIG=/srv/owner/.config/paseka/paseka.toml \
                      XDG_RUNTIME_DIR=/run/user/1000\n\
                      \n\
                      Id=paseka-priv.service\n\
@@ -293,7 +293,7 @@ const SHOWN: &str = "Id=paseka-engine.service\n\
 
 #[test]
 fn the_system_units_of_this_install_are_its_engines_account_and_the_root_units() {
-    let ours = Path::new("/home/owner/.config/paseka/paseka.toml");
+    let ours = Path::new("/srv/owner/.config/paseka/paseka.toml");
     assert_eq!(
         doctor::system_units(SHOWN, Some(ours)),
         [
@@ -302,13 +302,13 @@ fn the_system_units_of_this_install_are_its_engines_account_and_the_root_units()
             "paseka-qb-proxy.socket"
         ]
     );
-    let theirs = Path::new("/home/someone/.config/paseka/paseka.toml");
+    let theirs = Path::new("/srv/someone/.config/paseka/paseka.toml");
     assert_eq!(
         doctor::system_units(SHOWN, Some(theirs)),
         ["paseka-priv.service"]
     );
     assert_eq!(doctor::system_units(SHOWN, None), ["paseka-priv.service"]);
-    assert!(doctor::system_units("", Some(ours)).is_empty());
+    assert_eq!(doctor::system_units("", Some(ours)), Vec::<&str>::new());
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
     );
     assert!(
         line.text
-            .contains("qb login --config ~/.config/qb/gateway.toml")
+            .contains("qb login --config $HOME/.config/qb/gateway.toml")
     );
 
     let unknown = doctor::qb_routes(
