@@ -10,6 +10,7 @@
 //! arg = ["paseka-inbox.service", "paseka-tg.service"]
 //! timeout_s = 60
 //! max_output_bytes = 65536
+//! stdout = "capture"
 //! ```
 
 use std::fmt;
@@ -40,8 +41,19 @@ pub struct Command {
     pub arg: Vec<String>,
     /// Seconds until SIGTERM.
     pub timeout_s: u64,
-    /// Bytes kept of stdout and of stderr each.
+    /// Bytes kept of stdout and of stderr each; of stderr only for [`Stdout::Caller`].
     pub max_output_bytes: usize,
+    /// Where the child's stdout goes.
+    pub stdout: Stdout,
+}
+
+/// The `stdout` key of a command (ADR-0118 section 12.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stdout {
+    /// Read by the daemon and sent back after the reply header, at most `max_output_bytes`.
+    Capture,
+    /// The descriptor the client passed with its request; the daemon never reads it.
+    Caller,
 }
 
 /// A checked policy.
@@ -238,6 +250,7 @@ fn command(entries: Vec<Entry>) -> Result<Command, String> {
     let mut arg = Vec::new();
     let mut timeout_s = DEFAULT_TIMEOUT_S;
     let mut max_output_bytes = DEFAULT_MAX_OUTPUT;
+    let mut stdout = Stdout::Capture;
     for Entry { key, value, .. } in entries {
         match (key.as_str(), value) {
             ("id", Value::Str(s)) => id = Some(s),
@@ -250,6 +263,9 @@ fn command(entries: Vec<Entry>) -> Result<Command, String> {
                     .filter(|m| (1..=MAX_OUTPUT).contains(m))
                     .ok_or(format!("max_output_bytes must be 1 to {MAX_OUTPUT}"))?;
             }
+            ("stdout", Value::Str(s)) if s == "capture" => stdout = Stdout::Capture,
+            ("stdout", Value::Str(s)) if s == "caller" => stdout = Stdout::Caller,
+            ("stdout", _) => return Err(r#"stdout must be "capture" or "caller""#.into()),
             ("id" | "argv" | "arg" | "timeout_s" | "max_output_bytes", _) => {
                 return Err(format!(
                     "{key} has the wrong kind or range (id a string, argv and arg lists of strings, timeout_s 1 to {MAX_TIMEOUT_S})"
@@ -304,6 +320,7 @@ fn command(entries: Vec<Entry>) -> Result<Command, String> {
         arg,
         timeout_s,
         max_output_bytes,
+        stdout,
     })
 }
 
@@ -334,6 +351,11 @@ argv = ["/usr/bin/systemctl", "is-active", "{arg}"]
 arg = ["a.service", "b.service"]
 timeout_s = 5
 max_output_bytes = 100
+
+[[command]]
+id = "export"
+argv = ["/bin/cat", "/srv/export"]
+stdout = "caller"
 "#;
 
     fn err(text: &str) -> String {
@@ -354,6 +376,15 @@ max_output_bytes = 100
         assert_eq!(p.commands[1].arg, ["a.service", "b.service"]);
         assert_eq!(p.commands[1].timeout_s, 5);
         assert_eq!(p.commands[1].max_output_bytes, 100);
+        let stdout: Vec<Stdout> = p.commands.iter().map(|c| c.stdout).collect();
+        assert_eq!(stdout, [Stdout::Capture, Stdout::Capture, Stdout::Caller]);
+        let explicit = parse(&with_cmd(
+            "id = \"a\"\nargv = [\"/a\"]\nstdout = \"capture\"",
+        ));
+        assert_eq!(
+            explicit.expect("parses").commands[0].stdout,
+            Stdout::Capture
+        );
     }
 
     #[test]
@@ -420,6 +451,13 @@ max_output_bytes = 100
             .contains("1 to")
         );
         assert!(err(&with_cmd("id = \"a\"\nargv = [\"/a\"]\nshell = 1")).contains("unknown key"));
+        for bad in ["\"file\"", "\"Caller\"", "1", "[\"caller\"]"] {
+            let text = with_cmd(&format!("id = \"a\"\nargv = [\"/a\"]\nstdout = {bad}"));
+            assert_eq!(
+                parse(&text).expect_err(bad),
+                (2, r#"stdout must be "capture" or "caller""#.to_owned())
+            );
+        }
         assert!(err(&with_cmd("id = \"a\"\nid = \"b\"")).contains("duplicate key"));
         assert!(err(&with_cmd("id = \"a\"\nargv = [\"/a\", 1]")).contains("mixes"));
         assert!(err(&with_cmd("id = \"a\"\nargv = [\"/a\\q\"]")).contains("escape"));
