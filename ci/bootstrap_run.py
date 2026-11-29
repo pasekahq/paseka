@@ -8,7 +8,7 @@ PATH records every call; HOME is a scratch directory and no terminal is attached
 install from the newest release with the script read from a pipe, an idempotent second run from
 ``--release-dir``, a changed bot name rewriting only ``paseka.toml`` beside its backup, the full
 profile enabling the rest of the units, a corrupted archive refused before any write, a repository
-without a release refused with one line naming ``--release-dir``, an uninstall keeping the
+without a release refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup script and the units and keeping the
 configuration, the token file, the state and a slice that was there before, and a second
 uninstall doing nothing. Every check also requires that no output holds the bot token. Each
 check's result is one GitHub annotation; any failed check makes the exit status 1.
@@ -28,7 +28,7 @@ from typing import Callable
 
 from annotations import annotate
 from inbox_load import Failure
-from install_run import BINS, UNIT_DIR, snapshot
+from install_run import BACKUP, BINS, UNIT_DIR, snapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/bootstrap.sh"
@@ -42,7 +42,7 @@ MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service")
 FULL_EXTRA = (
     "paseka-memory.service", "paseka-garden.service", "paseka-connectors.service",
     "paseka-hive-mcp.service", "paseka-uncertain.timer", "paseka-night.timer",
-    "paseka-hive-watchdog.timer",
+    "paseka-hive-watchdog.timer", "paseka-backup.timer",
 )
 UNIT_FILES = tuple(sorted(p.name for p in UNIT_DIR.iterdir() if p.is_file()))
 PRESENT_SLICE = "hive.slice"
@@ -215,7 +215,7 @@ def run(release: Path, work: Path) -> bool:
         (unitdir / PRESENT_SLICE).write_bytes((UNIT_DIR / PRESENT_SLICE).read_bytes())
         done = bootstrap(home, answers, piped=True)
         ok(done)
-        for bin_name in BINS:
+        for bin_name in (*BINS, BACKUP):
             if mode(bindir / bin_name) != 0o755:
                 raise Failure(f"{bin_name} has mode {mode(bindir / bin_name):o}")
         for unit in UNIT_FILES:
@@ -248,7 +248,7 @@ def run(release: Path, work: Path) -> bool:
         if f"checked {ASSET} of {TAG} against its .sha256" not in done.stdout:
             raise Failure("the output does not say the archive was checked")
         return (f"from a pipe, newest release {TAG} and deploy/ from its source archive: "
-                f"{len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, paseka.toml and the "
+                f"{len(BINS)} binaries and {BACKUP} 0755, {len(UNIT_FILES)} units 0644, paseka.toml and the "
                 f"token file 0600 with bot Buzz and owner {OWNER}; systemctl: {want_calls}")
 
     def again() -> str:
@@ -323,7 +323,7 @@ def run(release: Path, work: Path) -> bool:
         want = ["--user disable --now " + " ".join((*MINIMAL, *FULL_EXTRA)), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
-        left = [b for b in BINS if (bindir / b).exists()]
+        left = [b for b in (*BINS, BACKUP) if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         for path in (bindir / "paseka-install.record", confdir / "bootstrap.record"):
             if path.exists():
