@@ -15,6 +15,10 @@ use rusqlite::Connection;
 pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_paseka-backup");
 /// The synthetic key of [`Root::initialised`].
 pub(crate) const KEY: &str = "synthetic-key-value-7f3a";
+/// The snapshot id of the fake restic's backup summary.
+pub(crate) const SNAPSHOT: &str = "0123456789abcdef0123456789abcdef";
+/// The run's line of that summary.
+pub(crate) const SUMMARY: &str = "files_new=3 files_changed=1 files_unmodified=2 dirs_new=4 dirs_changed=0 data_added=1234 data_added_packed=567 total_files_processed=6 total_bytes_processed=4321 total_duration=0.5 snapshot_id=0123456789abcdef0123456789abcdef";
 
 pub(crate) struct Root {
     pub(crate) path: PathBuf,
@@ -164,6 +168,31 @@ impl Drop for Root {
     }
 }
 
+/// The run's `restic backup` arguments after its repository options.
+pub(crate) fn backup_args(root: &Root, host: &str) -> Vec<String> {
+    let spool = root.spool();
+    [
+        "backup",
+        "--json",
+        "--files-from-verbatim",
+        &s(&spool.join(".files-from")),
+        "--exclude-file",
+        &s(&spool.join(".excludes")),
+        "--tag",
+        "nightly",
+        "--host",
+        host,
+        "--group-by",
+        "host,tags",
+        "--compression",
+        "auto",
+        "--retry-lock",
+        "10m",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// `path` as the binary prints it.
 pub(crate) fn s(path: &Path) -> String {
     path.display().to_string()
@@ -226,9 +255,11 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
     conn.execute_batch("COMMIT").expect("commit");
 }
 
-/// A restic that records its argv and environment and answers `version`, `init` and `backup`
-/// as restic 0.16 does in JSON mode. `backup` keeps copies of its two lists and needs a readable
-/// password file and the repository's `config`; `FAKE_RESTIC_EXIT` is its exit code.
+/// A restic that records its argv and environment and answers `version`, `init`, `backup` and
+/// `copy` as restic 0.16 does in JSON mode. `backup` keeps copies of its two lists and needs a
+/// readable password file and a local repository's `config`; `FAKE_RESTIC_EXIT` is its exit code,
+/// and it fails without a summary for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`.
+/// `copy` fails when `FAKE_RESTIC_FAIL_COPY` is set.
 const FAKE_RESTIC: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -236,7 +267,13 @@ while [ -e "$calls/argv-$n" ]; do n=$((n + 1)); done
 for arg in "$@"; do printf '%s\n' "$arg"; done > "$calls/argv-$n"
 env > "$calls/env-$n"
 repo=
-if [ "$1" = --repo ]; then repo=$2; shift 2; fi
+while :; do
+  case $1 in
+  --repo) repo=$2; shift 2 ;;
+  -o) shift 2 ;;
+  *) break ;;
+  esac
+done
 cmd=$1
 shift
 case $cmd in
@@ -248,7 +285,10 @@ init)
   echo "created restic repository 0123abcd at $repo" ;;
 backup)
   [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
-  [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; }
+  case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; } ;; esac
+  case " ${FAKE_RESTIC_FAIL_REPOS:-} " in
+  *" $repo "*) echo "Fatal: unable to open repository at $repo" >&2; exit 1 ;;
+  esac
   while [ $# -gt 0 ]; do
     case $1 in
     --files-from-verbatim) cp "$2" "$calls/files-from-$n"; shift ;;
@@ -263,6 +303,15 @@ backup)
   fi
   echo '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":2,"dirs_new":4,"dirs_changed":0,"data_added":1234,"data_added_packed":567,"total_files_processed":6,"total_bytes_processed":4321,"total_duration":0.5,"snapshot_id":"0123456789abcdef0123456789abcdef"}'
   exit "${FAKE_RESTIC_EXIT:-0}" ;;
+copy)
+  [ -r "$RESTIC_PASSWORD_FILE" ] || { echo "Fatal: no password file" >&2; exit 1; }
+  if [ -n "${FAKE_RESTIC_FAIL_COPY:-}" ]; then
+    echo "Fatal: unable to open source repository" >&2
+    exit 1
+  fi
+  echo "snapshot 01234567 of [/srv/example] at 2026-01-01 00:00:00 +0000 UTC)"
+  echo "  copy started, this may take a while..."
+  echo "snapshot fedcba98 saved" ;;
 *)
   echo "fake restic: unknown command $cmd" >&2
   exit 2 ;;

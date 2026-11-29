@@ -61,7 +61,10 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
         repositories: vec![
             Repository {
                 name: "offsite".into(),
-                url: Url::Sftp("sftp:backup@backup.example.org:/srv/example/restic".into()),
+                url: Url::Sftp {
+                    url: "sftp:backup@backup.example.org:/srv/example/restic".into(),
+                    target: "backup@backup.example.org".into(),
+                },
                 ssh_key: Some(d.home.join(".ssh/backup_example")),
                 copy_from: None,
                 line: Some(6),
@@ -230,6 +233,30 @@ fn tilde_expands_paths_normalise_and_kind_defaults_apply() {
             timeout_s: 600,
             fatal: false,
         }]
+    );
+}
+
+#[test]
+fn an_sftp_url_names_user_and_host_or_a_host_alias_of_sshs_config() {
+    let root = Root::new();
+    root.backup_toml(
+        "[[repository]]\nname = \"user\"\nurl = \"sftp:backup@backup.example.org:/srv/example/u\"\n\n\
+         [[repository]]\nname = \"alias\"\nurl = \"sftp:backup.example.org:/srv/example/a\"\n",
+    );
+    let config = load(&root.dirs).expect("config");
+    let urls: Vec<&Url> = config.repositories.iter().map(|r| &r.url).collect();
+    assert_eq!(
+        urls,
+        [
+            &Url::Sftp {
+                url: "sftp:backup@backup.example.org:/srv/example/u".into(),
+                target: "backup@backup.example.org".into(),
+            },
+            &Url::Sftp {
+                url: "sftp:backup.example.org:/srv/example/a".into(),
+                target: "backup.example.org".into(),
+            },
+        ]
     );
 }
 
