@@ -29,7 +29,9 @@
 # before it is replaced. It then enables and starts the units of the profile with systemctl
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
 # disables those of another profile, and keeps the profile, what it enabled and the unit files,
-# drop-ins and backup script it installed new in bootstrap.record beside paseka.toml.
+# drop-ins and backup script it installed new in bootstrap.record beside paseka.toml. Profile full
+# leaves paseka-backup.timer out while restic or sqlite3 is not on PATH, in one line naming them and
+# the apt-get command, and enables it on the first run that finds both.
 # The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
@@ -57,7 +59,9 @@
 # --system-engine, then enables the system engine, or restarts it on a change. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
 # system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
-# the account uninstall.
+# the account uninstall. With profile full, after the checks of NAME's files and before the
+# questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
+# sqlite3 whose command is not on PATH.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files, drop-ins
 # and backup script, the binaries the install record names and that record, and keeps
 # paseka.toml, the token file and the state directory, naming them. As root it first disables and
@@ -103,6 +107,32 @@ usage() {
 
 need() {
   command -v "$1" > /dev/null 2>&1 || fail tools "$1 is not installed (Ubuntu package $2)"
+}
+
+# Sets $missing to the commands among restic and sqlite3, which paseka-backup.timer runs and whose
+# Ubuntu packages have their names, that are not on PATH.
+backup_missing() {
+  missing=""
+  for cmd in restic sqlite3; do
+    command -v "$cmd" > /dev/null 2>&1 || missing="$missing${missing:+ }$cmd"
+  done
+}
+
+# Installs with apt-get the packages of backup_missing before profile full enables the backup timer.
+packages_step() {
+  backup_missing
+  [ -n "$missing" ] || return 0
+  command -v apt-get > /dev/null 2>&1 ||
+    fail packages "$missing missing for paseka-backup.timer and no apt-get to install them; install them first"
+  for args in update "install -y --no-install-recommends $missing"; do
+    # shellcheck disable=SC2086 # package names hold no space
+    reason=$(DEBIAN_FRONTEND=noninteractive apt-get $args 2>&1 < /dev/null) ||
+      fail packages "apt-get $args: $(printf '%s\n' "$reason" | tail -n 2)"
+  done
+  for cmd in $missing; do
+    command -v "$cmd" > /dev/null 2>&1 || fail packages "$cmd is not on PATH after apt-get install $cmd"
+  done
+  echo "installed the Ubuntu packages $missing for paseka-backup.timer"
 }
 
 # Downloads $1 into the file $2, failing the step $3.
@@ -761,6 +791,13 @@ account_main() {
   units=$(printf '%s' "$units" | tr -s ' \n' '  ')
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
+  fi
+  if has paseka-backup.timer "$units"; then
+    backup_missing
+    if [ -n "$missing" ]; then
+      units=$(printf '%s' " $units " | sed 's/ paseka-backup\.timer / /')
+      echo "skipped paseka-backup.timer: $missing not on PATH; install with sudo apt-get install $missing, then rerun bootstrap.sh"
+    fi
   fi
   extra="" fresh="" again=""
   for unit in $recorded; do
@@ -1448,6 +1485,7 @@ root_main() {
     tokenfile=$home/.config/paseka/telegram.token
     account_files_step
   fi
+  if [ "$profile" = full ]; then packages_step; fi
   answers_step
 
   if [ -z "$home" ]; then

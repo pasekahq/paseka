@@ -58,7 +58,11 @@ function called on the last line, so a truncated download runs nothing.
   through their timers; the template's `#full` lines add `[memory]` and `[garden]`). The script
   enables and starts the units of the profile, restarts the enabled ones when a binary, a unit,
   `paseka.toml` or the token changed, and disables those of the other profile. A run that changes
-  nothing calls no `systemctl` and says so.
+  nothing calls no `systemctl` and says so. Profile `full` counts `paseka-backup.timer` among its
+  units only while `restic` and `sqlite3` (ADR-0115 section 2) are on `PATH`; while one is missing
+  every other unit of the profile is enabled, the timer is neither enabled nor recorded (an enabled
+  one is disabled), and one line names the missing commands and `sudo apt-get install` of them.
+  The first run that finds both enables it.
 - `--system-engine`, once root installed the engine's system unit (section 2), leaves
   `paseka-engine.service` out of the profile's units, disabling it when it was enabled, and
   installs the user drop-ins of runbook part 6.3: `user-engine-off.conf` as
@@ -85,7 +89,7 @@ nothing installs into root's home.
   one (not uid 0). Its linger is turned on unless `/var/lib/systemd/linger/NAME` exists, and
   `systemctl start user@<uid>.service` waits for its manager.
 - The answers are asked by root, with the account's current `paseka.toml` and token file as the
-  defaults, before anything is written. A symbolic link or an entry of another owner than NAME
+  defaults, before anything but the backup packages below is written. A symbolic link or an entry of another owner than NAME
   among `~/.config`, `~/.config/paseka`, `paseka.toml` and `telegram.token` is refused with one
   line before any write, so root follows no link the account planted. The release, `deploy/` and the token go into a temporary
   directory owned by NAME; root runs nothing from it, so the account cannot change what root
@@ -94,6 +98,12 @@ nothing installs into root's home.
   `XDG_RUNTIME_DIR=/run/user/<uid>`, the answers as flags and the token by `--token-file`: the
   token is on no command line, in no environment and in no output. Every file the account install
   writes is NAME's.
+- Profile `full` installs the backup's tools first: after the check of NAME's files and before the
+  answers, `apt-get update` and `apt-get install -y --no-install-recommends` with
+  `DEBIAN_FRONTEND=noninteractive` of exactly the packages among `restic` and `sqlite3` whose
+  command is not on `PATH`; with both there it calls no package manager. A failed call, no
+  `apt-get` or a command still missing after the install is refused with one line naming the step
+  `packages`, before any unit is enabled.
 - Profiles `minimal` and `full` are the account's. Profile `system` (runbook part 6.1 case (b), for
   example Ubuntu 24.04) first runs `install.sh --system NAME --params FILE [--owner-full-access]`
   under umask 022, FILE written into the temporary directory from the `--deny PATH` flags
