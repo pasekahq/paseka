@@ -3,8 +3,8 @@ ADR-0056 section 6, ADR-0103) and of its ``--system`` mode in scratch roots (ADR
 
 ``python3 ci/install_run.py RELEASE_DIR WORKDIR`` runs the install script on RELEASE_DIR (the
 files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``systemctl`` and
-``sudo`` on PATH that record any call. It checks that every binary and unit lands in place with
-its mode and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
+``sudo`` on PATH that record any call. It checks that every binary, the backup script
+``paseka-backup`` and every unit land in place with their modes and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
 written but the install record, which holds the release's identity, the install time and every
 binary's sha256; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
 and that a corrupted binary is refused before any copy. A run without a record says in one line
@@ -54,8 +54,12 @@ UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-connectors.service",
     "paseka-memory.service", "paseka-hive-mcp.service", "paseka-garden.service", "paseka-night.service",
     "paseka-night.timer", "paseka-uncertain.service", "paseka-uncertain.timer", "paseka-hive-watchdog.service",
-    "paseka-hive-watchdog.timer", "paseka.slice", "hive.slice",
+    "paseka-hive-watchdog.timer", "paseka-backup.service", "paseka-backup.timer", "paseka.slice",
+    "hive.slice",
 )
+BACKUP_SCRIPT = ROOT / "deploy/backup.sh"
+BACKUP = "paseka-backup"
+TIMERS = ("paseka-uncertain.timer", "paseka-hive-watchdog.timer", "paseka-backup.timer")
 HIVE_WEIGHT = "30"
 # The class slices install.sh appends caps to (ADR-0103): CPUWeight as shipped, CPUQuota percent per
 # CPU, and the read and write IOPS caps of HOST_IO.
@@ -319,6 +323,7 @@ def expect_installed(
     want = {}
     for bin in BINS:
         want[home / ".local/bin" / bin] = ((release / bin).read_bytes(), 0o755)
+    want[home / ".local/bin" / BACKUP] = (BACKUP_SCRIPT.read_bytes(), 0o755)
     for unit in UNITS:
         want[units / unit] = ((UNIT_DIR / unit).read_bytes(), 0o644)
     for name in SLICES:
@@ -351,7 +356,7 @@ def expect_installed(
             raise Failure(f"the output does not print {command!r}")
     enables = [line.split() for line in done.stdout.splitlines()
                if line.strip().startswith("systemctl --user enable --now")]
-    for timer in ("paseka-uncertain.timer", "paseka-hive-watchdog.timer"):
+    for timer in TIMERS:
         if not any(timer in words for words in enables):
             raise Failure(f"no printed enable line names {timer}")
     return f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}"
@@ -474,8 +479,8 @@ def run(release: Path, work: Path) -> bool:
         said = [line for line in done.stdout.splitlines() if NO_RECORD in line]
         if len(said) != 1 or OUTSIDE in done.stdout:
             raise Failure(f"without a record, not one line saying {NO_RECORD!r}: {said}")
-        return (f"{len(BINS)} binaries ({', '.join(BINS)}) with mode 0755 and the record {RECORD} "
-                f"in ~/.local/bin, the "
+        return (f"{len(BINS)} binaries ({', '.join(BINS)}) and the backup script {BACKUP} with "
+                f"mode 0755 and the record {RECORD} in ~/.local/bin, the "
                 f"{len(UNITS)} units ({', '.join(UNITS)}) unchanged and the {len(SLICES)} class "
                 "slices with mode 0644 in ~/.config/systemd/user, no connector, not the root "
                 f"helper paseka-priv and no other file; without paseka.toml, no IOPS caps: {caps}; "

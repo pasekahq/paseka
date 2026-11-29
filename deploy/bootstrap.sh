@@ -28,11 +28,11 @@
 # the template's keys it lacks; a paseka.toml of other bytes is kept as paseka.toml.bak.<UTC time>
 # before it is replaced. It then enables and starts the units of the profile with systemctl
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
-# disables those of another profile, and keeps the profile, what it enabled and the unit files and
-# drop-ins it installed new in bootstrap.record beside paseka.toml. --system-engine, once root
-# installed the engine's system unit, leaves the engine's user unit out and installs the user
-# drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3. A run that changes nothing calls no
-# systemctl and says so. It never prints the token.
+# disables those of another profile, and keeps the profile, what it enabled and the unit files,
+# drop-ins and backup script it installed new in bootstrap.record beside paseka.toml.
+# --system-engine, once root installed the engine's system unit, leaves the engine's user unit out
+# and installs the user drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3. A run that
+# changes nothing calls no systemctl and says so. It never prints the token.
 # As root, --user NAME creates the account with its home or takes an existing one, turns its linger
 # on, starts user@<uid>.service and runs this account install as NAME in that manager, its answers
 # as flags and the token in a file only NAME reads. --profile system first installs the engine's
@@ -41,12 +41,12 @@
 # --system-engine, then enables the system engine, or restarts it on a change. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
 # system files it installed new; the copy bootstrap.NAME.sh beside it runs the account uninstall.
-# --uninstall stops and disables the units of bootstrap.record, removes its unit files and
-# drop-ins, the binaries the install record names and that record, and keeps paseka.toml, the
-# token file and the state directory, naming them. As root it first disables and removes the
-# system units of the root record, then runs that as NAME, turns linger off only when it turned
-# it on, and keeps the account and its home. A failure exits 1 (2 for usage) with one line naming
-# the step.
+# --uninstall stops and disables the units of bootstrap.record, removes its unit files, drop-ins
+# and backup script, the binaries the install record names and that record, and keeps
+# paseka.toml, the token file and the state directory, naming them. As root it first disables and
+# removes the system units of the root record, then runs that as NAME, turns linger off only when
+# it turned it on, and keeps the account and its home. A failure exits 1 (2 for usage) with one
+# line naming the step.
 set -eu
 
 repo=pasekahq/ulei
@@ -55,7 +55,8 @@ nl="
 "
 minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
-  paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer"
+  paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
+  paseka-backup.timer"
 # The user units that reach the system engine's socket (runbook part 6.3).
 client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain"
 asked="engine.bot_name engine.owner_session telegram.owner_ids telegram.token_file"
@@ -290,8 +291,8 @@ merge() {
   ' "$1" "$2" "$2"
 }
 
-# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files
-# and drop-ins in $files.
+# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files,
+# drop-ins and backup script in $files.
 save_record() {
   {
     echo "profile $profile"
@@ -327,6 +328,7 @@ read_record() {
           */*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
+      "file $bindir/paseka-backup") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -369,7 +371,7 @@ uninstall() {
         echo "removed $file"
       fi
       dir=${file%/*}
-      if [ "$dir" != "$unitdir" ] && [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]; then
+      if [ "$dir" != "$unitdir" ] && [ "$dir" != "$bindir" ] && [ -d "$dir" ] && [ -z "$(ls -A "$dir")" ]; then
         rmdir "$dir" || fail units "cannot remove $dir"
         echo "removed $dir"
       fi
@@ -702,7 +704,8 @@ account_main() {
   if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' "$work/install.out"; then installed=1; changed=1; fi
   units_changed=0
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
-  sed -n "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
+  sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" -e "s|^installed \\($bindir/paseka-backup\\)\$|\\1|p" \
+    "$work/install.out" > "$work/new-files"
   while IFS= read -r file; do
     if ! printf '%s' "$files" | grep -Fqx -e "$file"; then files="$files$file$nl"; fi
   done < "$work/new-files"

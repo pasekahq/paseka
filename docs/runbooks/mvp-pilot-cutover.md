@@ -171,8 +171,8 @@ files `SHA256SUMS` lists: the eleven binaries `paseka`, `paseka-inbox`, `paseka-
 `paseka-garden-embed` and the two files of `connectors/test/`; that `SHA256SUMS` equals the one in
 the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...` naming the ten
 binaries the script installs (all but `paseka-priv`, which is 5.2's) and one of the three record
-lines. The install prints `installed` or `unchanged` for each of the ten binaries in
-`$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
+lines. The install prints `installed` or `unchanged` for each of the ten binaries and the backup
+script `paseka-backup` in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
 `write <CONFIG_HOME>/paseka/paseka.toml before the first start` and the `systemctl --user` commands;
 it starts nothing and installs no connector. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
 output of `git describe` above (ADR-0109).
@@ -186,11 +186,11 @@ that is every file below. A file it printed as `replaced` or `unchanged` was the
 
 ```sh
 cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-web paseka-tg \
-  paseka-connectors paseka-memory paseka-hive-mcp paseka-garden paseka-garden-embed
+  paseka-connectors paseka-memory paseka-hive-mcp paseka-garden paseka-garden-embed paseka-backup
 cd <CONFIG_HOME>/systemd/user && rm paseka-engine.service paseka-inbox.service paseka-tg.service \
   paseka-connectors.service paseka-memory.service paseka-hive-mcp.service paseka-garden.service \
   paseka-night.service paseka-night.timer paseka-uncertain.service paseka-uncertain.timer \
-  paseka-hive-watchdog.service paseka-hive-watchdog.timer \
+  paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service paseka-backup.timer \
   paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice
 systemctl --user daemon-reload
 ```
