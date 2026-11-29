@@ -91,6 +91,7 @@ To add or change a contract fixture:
 | `crates/engine/tests/fixtures/prompt/` | `prompt.rs` (copies `brain/` and `repo/` into a scratch root, compares `golden.txt` and `skills-index.txt`) | Hand-maintained golden; `<ROOT>` stands for the scratch root. |
 | `crates/engine/tests/fixtures/skills/` | `skills.rs`, the whole tree copied into a scratch root | Synthetic skills. |
 | `crates/engine/tests/fixtures/judge-prompt.txt` | `night.rs` | Hand-maintained golden of the judge's prompt. |
+| `crates/engine/tests/fixtures/fts5-query.json` | `journal.rs` and the unit tests of `crates/memory/src/archive/query.rs`, the two ports of the reference's FTS5 query sanitizer | Hand-maintained (query, sanitized) pairs and one over-long query. |
 | `crates/garden/tests/fixtures/garden-corpus/`, `gold-synthetic.jsonl` | `eval_synthetic.rs`, `garden_eval.rs`, job `garden-eval` | Fictional corpus and gold set. |
 | `crates/garden/tests/fixtures/places-*.md` | `places_search.rs`, `places_recheck.rs` (`include_str!`), `places_cli.rs` | Synthetic place notes. |
 | `crates/garden/tests/fixtures/reconcile-eval/` | `reconcile_eval.rs`; `ci/judge_eval.py` | Written by `python3 -I ci/reconcile_eval/gen.py`; job `architecture` runs it with `--check`. |
