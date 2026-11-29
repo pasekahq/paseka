@@ -23,6 +23,8 @@ owner_session = "owner:example"
 default_route = "main"
 timezone = "Etc/UTC"
 soul_file = "/srv/example/brain/SOUL.md"
+# The assistant's name, stated in the system prompt after SOUL.md; unset, the prompt names none.
+bot_name = "Example"
 index_file = "/srv/example/brain/INDEX.md"
 memory_file = "/srv/example/brain/MEMORY.md"
 user_file = "/srv/example/brain/USER.md"

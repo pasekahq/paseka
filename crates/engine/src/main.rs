@@ -886,6 +886,7 @@ fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
         |setting: config::Setting, default| config.count(setting, env(setting.env), default);
     let brain = Brain {
         soul: path(config::SOUL_FILE)?,
+        name: config.text(config::BOT_NAME, env(config::BOT_NAME.env))?,
         index: path(config::INDEX_FILE)?,
         memory: path(config::MEMORY_FILE)?,
         user: path(config::USER_FILE)?,

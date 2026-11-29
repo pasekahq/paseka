@@ -270,6 +270,29 @@ with its mode) and its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha2
 and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
 run makes the same assets and checks them unpacked, so only the publishing differs.
 
+The owner's account on a fresh Ubuntu 24.04 host installs the newest release in one command
+(`deploy/bootstrap.sh`, ADR-0114):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap.sh | sh
+```
+
+It checks the archive against its `.sha256` line, has `deploy/install.sh --verify` check
+`SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
+for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
+name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in` and the
+token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
+profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
+`paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
+and `[garden]`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
+--profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. Without a release
+yet, `--release-dir <release-dir>` takes an unpacked release directory, such as the CI artifact
+below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
+same answers changes nothing and says so; another answer rewrites only `paseka.toml`, keeping the
+previous one as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the units it
+enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
+`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway.
+
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
 `<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
 
