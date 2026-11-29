@@ -1,0 +1,36 @@
+[[pre]]
+argv = ["/srv/example/bin/dump-database"]
+timeout_s = 900
+fatal = true
+
+[[state]]
+module = "example"
+path = "/srv/example/notes"
+kind = "dir"
+exclude = [
+  "*.lock",
+  # Rebuilt from the notes.
+  "index",
+  "**/__pycache__",
+]
+
+[[state]]
+module = "example"
+path = "/srv/example/app.db"
+kind = "sqlite"
+check = "quick"
+
+[[state]]
+module = "example"
+path = "/srv/example/settings.json"
+kind = "file"
+optional = true
+
+[[state]]
+module = "example"
+path = "/srv/example/vault"
+kind = "command"
+requires = "/srv/example/vault"
+argv = ["/usr/local/lib/paseka/paseka-priv", "run", "example-vault-export"]
+name = "vault.tar.age"
+max_mb = 64
