@@ -5,7 +5,9 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use paseka_backup::day::Day;
-use paseka_backup::{Dirs, config, init, plan, run};
+use std::path::Path;
+
+use paseka_backup::{Dirs, config, init, plan, restore, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
@@ -15,6 +17,15 @@ paseka-backup: one backup of paseka's modules over restic.
   paseka-backup plan     what a backup would do, without running anything
   paseka-backup init     the password file when it is absent and each missing
                          repository
+  paseka-backup snapshots [REPO]
+                         restic snapshots of REPO, by default the first repository
+  paseka-backup restore REPO TARGET [SNAPSHOT]
+                         SNAPSHOT, by default the latest nightly one of the host,
+                         into the absent or empty TARGET, each database copy moved
+                         to its source path under TARGET and checked
+  paseka-backup restore-test REPO PATH DEST
+                         the absolute file PATH alone from the latest snapshot into
+                         the absent or empty DEST, compared with the live PATH by sha256
 
 Config: $XDG_CONFIG_HOME/paseka/backup.toml and the module manifests
 $XDG_CONFIG_HOME/paseka/backup.d/*.toml. Exit 1: a config error, a missing
@@ -53,6 +64,37 @@ fn main() -> ExitCode {
             }
         }),
         ["init"] => run(|config, dirs| init::init(config, dirs, &parent_env(), &mut stdout)),
+        ["snapshots", repo @ ..] if repo.len() <= 1 => run(|config, dirs| {
+            restore::snapshots(
+                config,
+                dirs,
+                &parent_env(),
+                repo.first().copied(),
+                &mut stdout,
+            )
+        }),
+        ["restore", repo, target, snapshot @ ..] if snapshot.len() <= 1 => run(|config, dirs| {
+            restore::restore(
+                config,
+                dirs,
+                &parent_env(),
+                repo,
+                Path::new(target),
+                snapshot.first().copied(),
+                &mut stdout,
+            )
+        }),
+        ["restore-test", repo, path, dest] => run(|config, dirs| {
+            restore::restore_test(
+                config,
+                dirs,
+                &parent_env(),
+                repo,
+                Path::new(path),
+                Path::new(dest),
+                &mut stdout,
+            )
+        }),
         _ => {
             eprint!("{HELP}");
             ExitCode::from(2)

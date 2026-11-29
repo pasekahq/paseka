@@ -14,6 +14,7 @@ paseka-toml-subset = { path = "../toml-subset" }
 rusqlite = { workspace = true, features = ["backup"] }
 rustix = { workspace = true, features = ["fs", "process"] }
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

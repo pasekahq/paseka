@@ -123,6 +123,15 @@ pub(crate) fn create(
     Err(format!("restic {}", ended(out.status)))
 }
 
+/// `bytes` in lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .flat_map(|b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
+        .map(char::from)
+        .collect()
+}
+
 /// 32 random bytes in hex into `file`, mode 0600, its directory made 0700.
 ///
 /// # Errors
@@ -145,11 +154,7 @@ pub(crate) fn write_key(file: &Path) -> Result<(), String> {
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(fail)?;
-    let hex: String = bytes
-        .iter()
-        .flat_map(|b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
-        .map(char::from)
-        .collect();
+    let hex = hex(&bytes);
     File::options()
         .write(true)
         .create_new(true)
