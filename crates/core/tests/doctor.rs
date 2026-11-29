@@ -11,7 +11,8 @@ use std::process::Command;
 
 use common::Scratch;
 use paseka_contracts::config::Config;
-use paseka_core::doctor::{self, Line};
+use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
+use paseka_core::doctor::{self, Enabled, Line};
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 
@@ -138,7 +139,10 @@ fn the_sockets_check_passes_only_when_every_named_path_is_a_socket() {
     );
     assert_eq!(
         doctor::sockets(&all),
-        ok("ok sockets: inbox.socket, engine.c6_socket, qb.socket, memory.socket are sockets")
+        ok(
+            "ok sockets: inbox.socket, engine.c6_socket, qb.socket, memory.socket are sockets \
+            with a listener"
+        )
     );
 
     fs::write(sock("file"), "").expect("file");
@@ -197,6 +201,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
            echo 'paseka-inbox.service enabled enabled'; echo 'paseka-tg.service enabled enabled' ;;\n\
          '--user is-active paseka-inbox.service paseka-tg.service')\n\
            echo active; echo failed; exit 3 ;;\n\
+         'list-unit-files --no-legend --no-pager') echo 'other.service enabled enabled' ;;\n\
          *) echo \"unexpected: $*\" >&2; exit 64 ;;\n\
          esac\n",
     )
@@ -232,4 +237,230 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
         assert!(line.contains(&missing), "{line}");
     }
     assert!(lines[5].starts_with("FAIL bot: "), "{}", lines[5]);
+}
+
+#[test]
+fn a_stale_socket_nobody_listens_on_fails_the_sockets_check() {
+    let dir = Scratch::new();
+    let sock = |name: &str| dir.0.join(name);
+    let _held: Vec<UnixListener> = ["c1", "qb"]
+        .iter()
+        .map(|name| UnixListener::bind(sock(name)).expect("bind"))
+        .collect();
+    // A dead engine's socket file: bound, then its listener gone, the file left.
+    drop(UnixListener::bind(sock("c6")).expect("bind"));
+    assert!(sock("c6").exists());
+    let stale = config(
+        &dir.0,
+        &format!(
+            "[inbox]\nsocket = \"{}\"\n\n[engine]\nc6_socket = \"{}\"\n\n[qb]\nsocket = \"{}\"\n",
+            sock("c1").display(),
+            sock("c6").display(),
+            sock("qb").display()
+        ),
+    );
+    assert_eq!(
+        doctor::sockets(&stale),
+        fail(&format!(
+            "FAIL sockets: engine.c6_socket {}: connect: Connection refused, \
+             start the daemon that binds each or fix the key in {}",
+            sock("c6").display(),
+            dir.0.join("paseka.toml").display()
+        ))
+    );
+}
+
+const SHOWN: &str = "Id=paseka-engine.service\n\
+                     User=owner\n\
+                     SocketUser=\n\
+                     Environment=PASEKA_CONFIG=/srv/owner/.config/paseka/paseka.toml \
+                     XDG_RUNTIME_DIR=/run/user/1000\n\
+                     \n\
+                     Id=paseka-priv.service\n\
+                     User=\n\
+                     SocketUser=\n\
+                     Environment=\n\
+                     \n\
+                     Id=paseka-qb-proxy.socket\n\
+                     User=\n\
+                     SocketUser=owner\n\
+                     Environment=\n\
+                     \n\
+                     Id=paseka-qb-proxy.service\n\
+                     User=other\n\
+                     SocketUser=\n\
+                     Environment=\n";
+
+#[test]
+fn the_system_units_of_this_install_are_its_engines_account_and_the_root_units() {
+    let ours = Path::new("/srv/owner/.config/paseka/paseka.toml");
+    assert_eq!(
+        doctor::system_units(SHOWN, Some(ours)),
+        [
+            "paseka-engine.service",
+            "paseka-priv.service",
+            "paseka-qb-proxy.socket"
+        ]
+    );
+    let theirs = Path::new("/srv/someone/.config/paseka/paseka.toml");
+    assert_eq!(
+        doctor::system_units(SHOWN, Some(theirs)),
+        ["paseka-priv.service"]
+    );
+    assert_eq!(doctor::system_units(SHOWN, None), ["paseka-priv.service"]);
+    assert_eq!(doctor::system_units("", Some(ours)), Vec::<&str>::new());
+}
+
+#[test]
+fn a_dead_system_engine_fails_the_units_check_naming_its_system_commands() {
+    let user = ["paseka-inbox.service", "paseka-tg.service"];
+    let system = ["paseka-engine.service", "paseka-qb-proxy.socket"];
+    let of = |system_states: &'static str| {
+        doctor::units_of(&[
+            Enabled {
+                system: false,
+                units: &user,
+                states: "active\nactive\n",
+            },
+            Enabled {
+                system: true,
+                units: &system,
+                states: system_states,
+            },
+        ])
+    };
+    assert_eq!(
+        of("active\nactive\n"),
+        ok(
+            "ok units: 4 enabled, all active: paseka-inbox.service, paseka-tg.service, \
+            system paseka-engine.service, system paseka-qb-proxy.socket"
+        )
+    );
+    assert_eq!(
+        of("inactive\nactive\n"),
+        fail(
+            "FAIL units: enabled but not active: system paseka-engine.service (inactive), \
+             see systemctl status paseka-engine.service and journalctl -u paseka-engine.service"
+        )
+    );
+    assert!(!of("active\n").ok);
+    assert_eq!(
+        doctor::units_of(&[
+            Enabled {
+                system: false,
+                units: &[],
+                states: "",
+            },
+            Enabled {
+                system: true,
+                units: &[],
+                states: "",
+            },
+        ]),
+        ok("ok units: no paseka user or system unit of this install is enabled")
+    );
+}
+
+fn health() -> Health {
+    serde_json::from_str(r#"{"status":"ok","api_version":"v1","version":"0.2.0","uptime_s":3}"#)
+        .expect("health")
+}
+
+fn routes(body: &str) -> RoutesAnswer {
+    serde_json::from_str(body).expect("routes")
+}
+
+#[test]
+fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
+    let main = ["main".to_owned()];
+    let sock = "/run/user/1000/qb-gateway/gateway.sock";
+    let line = doctor::qb_routes(
+        sock,
+        &health(),
+        &main,
+        &routes(
+            r#"{"routes":[{"alias":"main","state":"unavailable","vendor":"anthropic","model":"m"}]}"#,
+        ),
+    );
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL qb: health ok at {sock} (0.2.0), but route main is unavailable: no login of the \
+             gateway can serve it (not signed in, credential missing or rejected, or qbd down), \
+             sign the gateway in: {}; check the route names in gateway.toml and systemctl status \
+             qbd.socket",
+            doctor::QB_LOGIN
+        ))
+    );
+    assert!(
+        line.text
+            .contains("qb login --config $HOME/.config/qb/gateway.toml")
+    );
+
+    let unknown = doctor::qb_routes(
+        sock,
+        &health(),
+        &main,
+        &routes(r#"{"routes":[{"alias":"small","state":"ready"}]}"#),
+    );
+    assert!(!unknown.ok);
+    assert!(
+        unknown
+            .text
+            .contains("route main is not a route of the gateway")
+            && unknown.text.contains("qb login"),
+        "{}",
+        unknown.text
+    );
+    assert!(!doctor::qb_routes(sock, &health(), &main, &routes(r#"{"routes":[]}"#)).ok);
+
+    let waits = doctor::qb_routes(
+        sock,
+        &health(),
+        &main,
+        &routes(r#"{"routes":[{"alias":"main","state":"exhausted","resets_at":86400}]}"#),
+    );
+    assert_eq!(
+        waits,
+        fail(&format!(
+            "FAIL qb: health ok at {sock} (0.2.0), but route main is exhausted until \
+             1970-01-02T00:00:00Z: every login of it waits, wait for the reset or add a login \
+             to the gateway"
+        ))
+    );
+}
+
+#[test]
+fn qb_passes_when_every_turn_route_is_ready() {
+    let sock = "/run/user/1000/qb-gateway/gateway.sock";
+    let both = ["main".to_owned(), "compact".to_owned()];
+    let answer = routes(
+        r#"{"routes":[{"alias":"compact","state":"ready"},
+                      {"alias":"main","state":"ready","vendor":"anthropic","model":"m"}]}"#,
+    );
+    assert_eq!(
+        doctor::qb_routes(sock, &health(), &both, &answer),
+        ok(&format!(
+            "ok qb: health ok at {sock} (0.2.0), route main ready anthropic/m, route compact ready"
+        ))
+    );
+    let one_down = routes(
+        r#"{"routes":[{"alias":"compact","state":"unavailable"},
+                      {"alias":"main","state":"ready"}]}"#,
+    );
+    assert!(!doctor::qb_routes(sock, &health(), &both, &one_down).ok);
+}
+
+#[test]
+fn the_turn_routes_are_the_default_route_and_the_ones_the_config_sets() {
+    let dir = Scratch::new();
+    let routes = doctor::turn_routes(&config(
+        &dir.0,
+        "[engine]\ndefault_route = \"main\"\n\n[engine.compression]\nroute = \"main\"\n\n\
+         [engine.no_ask_guard]\nroute = \"guard\"\n",
+    ))
+    .expect("routes");
+    assert_eq!(routes, ["main", "guard"]);
+    let missing = doctor::turn_routes(&config(&dir.0, "[engine]\nbot_name = \"Buzz\"\n"));
+    assert_eq!(missing, Err("missing engine.default_route".to_owned()));
 }
