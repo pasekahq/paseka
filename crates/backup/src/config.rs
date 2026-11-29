@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use paseka_toml_subset::{Entry, Table, Value};
 
+use crate::day::WEEKDAYS;
 use crate::{Dirs, escape_controls, shown};
 
 /// The label of the core's manifest in output and errors.
@@ -16,7 +17,6 @@ pub const CORE_MANIFEST: &str = "the core's built-in manifest";
 /// The tag of every nightly snapshot; `keep_tags` may not name it.
 pub const NIGHTLY_TAG: &str = "nightly";
 
-const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const KINDS: &str = "dir, file, sqlite, command";
 const COMMON_KEYS: [&str; 4] = ["module", "path", "kind", "optional"];
 const BACKUP_KEYS: [&str; 4] = ["host", "password_file", "spool", "core"];

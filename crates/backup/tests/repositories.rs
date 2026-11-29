@@ -6,7 +6,10 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{KEY, Root, SNAPSHOT, SUMMARY, backup_args, s, state, stderr, stdout, write};
+use common::{
+    KEY, Root, SNAPSHOT, SUMMARY, backup_args, check_args, forget_args, s, state, stderr, stdout,
+    write,
+};
 
 const SSH_OPTIONS: &str = "-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=60 \
                            -o StrictHostKeyChecking=accept-new -s sftp";
@@ -69,6 +72,16 @@ fn sftp(target: &str, key: Option<&str>) -> Vec<String> {
     ]
 }
 
+/// The `forget` of a repository after its snapshot, with its `options`.
+fn forget(url: &str, options: &[String]) -> Vec<String> {
+    call(url, options, forget_args("paseka", &[]))
+}
+
+/// The `check` of a repository after its `forget`, with its `options`.
+fn check(url: &str, options: &[String]) -> Vec<String> {
+    call(url, options, check_args())
+}
+
 fn version() -> Vec<String> {
     vec!["version".to_owned()]
 }
@@ -95,15 +108,21 @@ fn a_repository_naming_copy_from_gets_a_copy_of_its_sources_new_snapshot_and_the
         stdout(&out)
     );
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&a, &[], backup_args(&root, "paseka")),
+            forget(&a, &[]),
+            check(&a, &[]),
             call(&b, &[], copy_args(&root, &a)),
+            forget(&b, &[]),
+            check(&b, &[]),
         ]
     );
-    assert!(root.calls.join("files-from-2").exists());
-    assert!(!root.calls.join("files-from-3").exists());
+    let lists = (1..=root.restic_calls().len())
+        .filter(|n| root.calls.join(format!("files-from-{n}")).exists())
+        .count();
+    assert_eq!(lists, 1);
     let lines = stdout(&out);
     assert!(lines.contains(&format!("backup a: {SUMMARY}")), "{lines:?}");
     assert!(lines.contains(&format!("copy b: snapshot {SNAPSHOT} of a")));
@@ -131,11 +150,13 @@ fn first_use_initialises_a_copying_repository_with_its_sources_chunker_parameter
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let password = s(&root.password());
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&a, &[], vec!["init".to_owned()]),
             call(&a, &[], backup_args(&root, "paseka")),
+            forget(&a, &[]),
+            check(&a, &[]),
             call(
                 &b,
                 &[],
@@ -151,8 +172,71 @@ fn first_use_initialises_a_copying_repository_with_its_sources_chunker_parameter
                 .to_vec()
             ),
             call(&b, &[], copy_args(&root, &a)),
+            forget(&b, &[]),
+            check(&b, &[]),
         ]
     );
+}
+
+#[test]
+fn a_failed_chunker_init_of_a_new_copy_target_gives_a_plain_init_and_a_direct_backup_with_one_warning()
+ {
+    let root = Root::new();
+    let a = existing(&root, "a");
+    let b = s(&local(&root, "b"));
+    configure(
+        &root,
+        &[
+            repository("a", &a, ""),
+            repository("b", &b, "copy_from = \"a\""),
+        ]
+        .concat(),
+    );
+    let out = root.run_with(&["backup"], &[("FAKE_RESTIC_FAIL_CHUNKER", "1")]);
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(0), String::new()),
+        "{:?}",
+        stdout(&out)
+    );
+    let password = s(&root.password());
+    assert_eq!(
+        root.restic_calls_any_day(),
+        [
+            version(),
+            call(&a, &[], backup_args(&root, "paseka")),
+            forget(&a, &[]),
+            check(&a, &[]),
+            call(
+                &b,
+                &[],
+                [
+                    "init",
+                    "--from-repo",
+                    &a,
+                    "--from-password-file",
+                    &password,
+                    "--copy-chunker-params",
+                ]
+                .map(str::to_owned)
+                .to_vec()
+            ),
+            call(&b, &[], vec!["init".to_owned()]),
+            call(&b, &[], backup_args(&root, "paseka")),
+            forget(&b, &[]),
+            check(&b, &[]),
+        ]
+    );
+    let lines = stdout(&out);
+    let warnings: Vec<&String> = lines.iter().filter(|l| l.starts_with("warning:")).collect();
+    assert_eq!(
+        warnings,
+        [
+            "warning: init b: restic exited 1 with the chunker parameters of a; a plain init and a direct backup instead"
+        ]
+    );
+    assert!(lines.contains(&"init b restic: Fatal: unable to open source repository".to_owned()));
+    assert!(lines.contains(&format!("backup b: {SUMMARY}")), "{lines:?}");
 }
 
 #[test]
@@ -176,12 +260,16 @@ fn a_failed_copy_gives_that_repository_a_direct_backup_with_one_warning_line() {
         stdout(&out)
     );
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&a, &[], backup_args(&root, "paseka")),
+            forget(&a, &[]),
+            check(&a, &[]),
             call(&b, &[], copy_args(&root, &a)),
             call(&b, &[], backup_args(&root, "paseka")),
+            forget(&b, &[]),
+            check(&b, &[]),
         ]
     );
     let lines = stdout(&out);
@@ -216,11 +304,13 @@ fn a_source_without_a_new_snapshot_gives_its_copy_a_direct_backup_and_fails_the_
         )
     );
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&a, &[], backup_args(&root, "paseka")),
             call(&b, &[], backup_args(&root, "paseka")),
+            forget(&b, &[]),
+            check(&b, &[]),
         ]
     );
     let lines = stdout(&out);
@@ -256,12 +346,16 @@ fn a_failed_repository_fails_the_run_and_the_next_is_still_backed_up() {
         )
     );
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&a, &[], backup_args(&root, "paseka")),
+            forget(&a, &[]),
+            check(&a, &[]),
             call(&b, &[], backup_args(&root, "paseka")),
             call(&c, &[], backup_args(&root, "paseka")),
+            forget(&c, &[]),
+            check(&c, &[]),
         ]
     );
     let lines = stdout(&out);
@@ -300,20 +394,27 @@ fn sftp_repositories_get_ssh_in_batch_mode_with_their_key_and_a_copy_the_options
         stdout(&out)
     );
     let key = s(&root.dirs.home.join("keys/b"));
+    let keyed_options = sftp("backup@backup.example.org", Some(&key));
     let alias = sftp("backup.example.org", None);
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             version(),
             call(&near, &[], backup_args(&root, "paseka")),
-            call(
-                keyed,
-                &sftp("backup@backup.example.org", Some(&key)),
-                copy_args(&root, &near)
-            ),
+            forget(&near, &[]),
+            check(&near, &[]),
+            call(keyed, &keyed_options, copy_args(&root, &near)),
+            forget(keyed, &keyed_options),
+            check(keyed, &keyed_options),
             call(alias_url, &alias, backup_args(&root, "paseka")),
+            forget(alias_url, &alias),
+            check(alias_url, &alias),
             call(&mirror, &alias, copy_args(&root, alias_url)),
+            forget(&mirror, &[]),
+            check(&mirror, &[]),
             call(rclone, &[], backup_args(&root, "paseka")),
+            forget(rclone, &[]),
+            check(rclone, &[]),
         ]
     );
 }

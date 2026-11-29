@@ -7,14 +7,15 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use common::{KEY, Root, SNAPSHOT, SUMMARY, backup_args, make_db, s, state, stderr, stdout, write};
+use common::{
+    KEY, Root, SNAPSHOT, SUMMARY, backup_args, check_args, forget_args, make_db, on_repo, s, state,
+    stderr, stdout, write,
+};
 use paseka_backup::spool::Spool;
 use serde_json::{Value, json};
 
 fn backup_argv(root: &Root, host: &str) -> Vec<String> {
-    let mut argv = vec!["--repo".to_owned(), s(&root.repo())];
-    argv.extend(backup_args(root, host));
-    argv
+    on_repo(root, &backup_args(root, host))
 }
 
 fn live(db: &Path) -> Vec<String> {
@@ -58,10 +59,12 @@ fn a_run_gives_restic_the_backup_argv_both_lists_and_prints_the_summary_and_fina
     );
     let spool = root.spool();
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             vec!["version".to_owned()],
-            backup_argv(&root, "example-host")
+            backup_argv(&root, "example-host"),
+            on_repo(&root, &forget_args("example-host", &[])),
+            on_repo(&root, &check_args()),
         ]
     );
     assert_eq!(
@@ -119,9 +122,8 @@ fn restic_gets_the_password_only_as_a_file_and_none_of_the_parents_restic_variab
     ];
     let out = root.run_with(&["backup"], &parent);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let calls = root.restic_calls();
-    assert_eq!(calls.len(), 2);
-    for n in 1..=calls.len() {
+    assert_eq!(root.restic_calls_any_day().len(), 4);
+    for n in 1..=root.restic_calls().len() {
         let env = root.recorded_lines("env", n);
         assert!(env.contains(&format!("RESTIC_PASSWORD_FILE={}", s(&root.password()))));
         assert!(env.contains(&format!(
@@ -165,11 +167,13 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
         0o600
     );
     assert_eq!(
-        root.restic_calls(),
+        root.restic_calls_any_day(),
         [
             vec!["version".to_owned()],
             vec!["--repo".to_owned(), s(&root.repo()), "init".to_owned()],
             backup_argv(&root, "paseka"),
+            on_repo(&root, &forget_args("paseka", &[])),
+            on_repo(&root, &check_args()),
         ]
     );
     let lines = stdout(&out);
@@ -183,7 +187,7 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
             .any(|l| l.starts_with(&format!("init local: {} (", s(&root.repo())))),
         "{lines:?}"
     );
-    for n in 1..=3 {
+    for n in 1..=root.restic_calls().len() {
         assert!(!root.recorded("env", n).contains(&key));
         assert!(!root.recorded("argv", n).contains(&key));
     }
@@ -192,10 +196,15 @@ fn first_use_writes_a_0600_hex_key_and_initialises_the_local_repository() {
     let out = root.run(&["backup"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(fs::read_to_string(root.password()).expect("key"), key);
-    let calls = root.restic_calls();
+    let calls = root.restic_calls_any_day();
     assert_eq!(
-        calls[3..],
-        [vec!["version".to_owned()], backup_argv(&root, "paseka")]
+        calls[5..],
+        [
+            vec!["version".to_owned()],
+            backup_argv(&root, "paseka"),
+            on_repo(&root, &forget_args("paseka", &[])),
+            on_repo(&root, &check_args()),
+        ]
     );
 }
 
@@ -340,6 +349,13 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
     ), "{lines:?}");
     assert!(lines.contains(&format!("backup local: {SUMMARY}")));
     assert!(!root.spool().join(".files-from").exists());
+    assert_eq!(
+        root.restic_calls_any_day()[2..],
+        [
+            on_repo(&root, &forget_args("paseka", &[])),
+            on_repo(&root, &check_args())
+        ]
+    );
 
     let out = root.run_with(&["backup"], &[("FAKE_RESTIC_EXIT", "1")]);
     assert_eq!(
@@ -348,6 +364,10 @@ fn restic_exit_3_is_a_failure_whose_snapshot_counts_and_another_exit_a_failure()
             Some(1),
             "paseka-backup: backup: local: restic exited 1\n".to_owned()
         )
+    );
+    assert_eq!(
+        root.restic_calls_any_day()[4..],
+        [vec!["version".to_owned()], backup_argv(&root, "paseka")]
     );
     assert!(!root.spool().join(".excludes").exists());
 }
@@ -422,9 +442,8 @@ fn manifest_json_is_rewritten_only_on_change_and_stale_spool_files_are_deleted()
             .expect("json");
     let keys: Vec<&String> = store.as_object().expect("object").keys().collect();
     assert_eq!(keys, ["example/a.db"]);
-    let n = root.restic_calls().len();
     assert_eq!(
-        root.recorded_lines("files-from", n),
+        root.last_files_from(),
         [s(&spool.join("example/a.db")), s(&file)]
     );
 }

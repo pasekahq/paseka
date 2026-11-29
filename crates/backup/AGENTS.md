@@ -14,8 +14,10 @@ gives an `sftp:` repository its ssh options; `src/child.rs` runs every child wit
 commands, the plan, the copies and the command states, `manifest.json` and the stale spool files,
 the two lists, then per repository in order its init when it is a new local one, a `restic copy`
 of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
-source, the source got none or the copy fails. Retention, check and the other commands of
-ADR-0118 section 2 are not built yet, and the release still installs ADR-0115's
+source, the source got none, its init with the source's chunker parameters or the copy fails, and
+after its snapshot `forget` and `check`; `src/day.rs` is the run's UTC day, its weekday and ISO
+week; `src/init.rs` is `paseka-backup init`, the key and the missing repositories. `snapshots`,
+`restore` and `restore-test` are not built yet, and the release still installs ADR-0115's
 `deploy/backup.sh` as `paseka-backup`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
@@ -39,5 +41,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that
   records its argv and environment; the real restic runs only in CI job `systemd-units`.
+- What depends on the day (`--prune`, the sampled data check) is tested through `run::backup` on
+  an injected `Day`; tests of the binary compare `restic_calls_any_day`, which leaves it out.
 - Helpers used by more than one test file live in `tests/common/mod.rs`.
 - Check: `python3 -m ci.broad_check` from the repository root.

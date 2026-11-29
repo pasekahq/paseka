@@ -1,16 +1,17 @@
-//! `paseka-backup backup` (ADR-0118 sections 6, 8 and 11): the spool, restic and its password,
+//! `paseka-backup backup` (ADR-0118 sections 6, 8, 9 and 11): the spool, restic and its password,
 //! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
 //! and the stale spool files, the two lists, then per repository its init when it is a new local
-//! one and a `restic copy` of its source's new snapshot or a direct `restic backup`.
+//! one, a `restic copy` of its source's new snapshot or a direct `restic backup`, and after its
+//! snapshot `forget` and `check`.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::{self, DirBuilder, File};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -19,6 +20,8 @@ use crate::child::{self, Lines, Stderr};
 use crate::command::capture;
 use crate::config::{Config, Kind, NIGHTLY_TAG, Pre, Repository, Url};
 use crate::copy::{self, Copies, FINGERPRINTS, MIB};
+use crate::day::Day;
+use crate::init::{create, write_key};
 use crate::plan::{self, CommandState, Plan, shown_argv};
 use crate::restic::{Output, Restic, ended, sftp_options, url_arg};
 use crate::spool::{LOCK, Spool, write_atomic};
@@ -31,7 +34,8 @@ pub const FILES_FROM: &str = ".files-from";
 /// restic's `--exclude-file`, removed after the run.
 pub const EXCLUDES: &str = ".excludes";
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
+/// The parts of `check --read-data-subset`: every pack is read once in this many weeks.
+const READ_DATA_PARTS: i64 = 28;
 
 /// The spool's own files, which are no state's.
 const OWN: [&str; 5] = [LOCK, FINGERPRINTS, MANIFEST, FILES_FROM, EXCLUDES];
@@ -43,18 +47,30 @@ struct Named {
     module: String,
 }
 
-/// The run's stdout and its failures, each one stderr line.
-struct Report<W: Write> {
+/// A command's stdout and its failures, each one stderr line.
+pub(crate) struct Report<W: Write> {
     out: W,
     failures: usize,
 }
 
 impl<W: Write> Report<W> {
-    fn line(&mut self, line: impl Display) {
+    pub(crate) fn new(out: W) -> Self {
+        Self { out, failures: 0 }
+    }
+
+    pub(crate) fn failures(&self) -> usize {
+        self.failures
+    }
+
+    pub(crate) fn flush(&mut self) {
+        let _ = self.out.flush();
+    }
+
+    pub(crate) fn line(&mut self, line: impl Display) {
         let _ = writeln!(self.out, "{line}");
     }
 
-    fn fail(&mut self, line: impl Display) {
+    pub(crate) fn fail(&mut self, line: impl Display) {
         let _ = self.out.flush();
         eprintln!("{line}");
         self.failures += 1;
@@ -66,7 +82,7 @@ impl<W: Write> Report<W> {
     }
 
     /// restic's error messages and its last other lines under `label`.
-    fn restic(&mut self, label: &str, out: &Output) {
+    pub(crate) fn restic(&mut self, label: &str, out: &Output) {
         for error in &out.errors {
             self.line(format_args!("{label} error: {error}"));
         }
@@ -82,10 +98,17 @@ impl<W: Write> Report<W> {
     }
 }
 
-/// Runs `backup` for `config` with the parent's environment `env`; returns the exit code.
-pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: impl Write) -> u8 {
+/// Runs `backup` for `config` with the parent's environment `env` on the UTC day `today`; returns
+/// the exit code.
+pub fn backup(
+    config: &Config,
+    dirs: &Dirs,
+    env: &[(OsString, OsString)],
+    today: Day,
+    out: impl Write,
+) -> u8 {
     let started = Instant::now();
-    let mut report = Report { out, failures: 0 };
+    let mut report = Report::new(out);
     let spool = match Spool::open(&config.spool) {
         Ok(spool) => spool,
         Err(line) => {
@@ -160,7 +183,7 @@ pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: i
                 }
             };
         if keyed {
-            repositories(&restic, config, (files_from, excludes), &mut report);
+            repositories(&restic, config, (files_from, excludes), today, &mut report);
         }
         for list in [files_from, excludes] {
             match fs::remove_file(list) {
@@ -283,42 +306,6 @@ fn first_use(config: &Config) -> Result<bool, String> {
 
 fn holds_config(repository: &Path) -> bool {
     repository.join("config").symlink_metadata().is_ok()
-}
-
-/// 32 random bytes in hex into `file`, mode 0600, its directory made 0700.
-fn write_key(file: &Path) -> Result<(), String> {
-    let fail = |e: std::io::Error| {
-        format!(
-            "paseka-backup: password: {} cannot be written: {e}",
-            shown(file)
-        )
-    };
-    if let Some(dir) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-    }
-    let mut bytes = [0u8; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(fail)?;
-    let hex: String = bytes
-        .iter()
-        .flat_map(|b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
-        .map(char::from)
-        .collect();
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
-        .and_then(|mut f| {
-            f.write_all(hex.as_bytes())?;
-            f.sync_all()
-        })
-        .map_err(fail)
 }
 
 /// The spool files the states of this run name, by spool name: every database copied, reused or
@@ -552,6 +539,7 @@ fn repositories(
     restic: &Restic,
     config: &Config,
     lists: (&Path, &Path),
+    today: Day,
     report: &mut Report<impl Write>,
 ) {
     let mut sources = BTreeMap::new();
@@ -560,7 +548,7 @@ fn repositories(
             .copy_from
             .as_deref()
             .map(|from| (from, sources.get(from)));
-        if let Some(id) = store(restic, config, repository, source, lists, report) {
+        if let Some(id) = store(restic, config, repository, source, lists, today, report) {
             sources.insert(repository.name.as_str(), (repository, id));
         }
     }
@@ -569,19 +557,21 @@ fn repositories(
 /// A source repository's name and, when it got one this run, itself with its new snapshot id.
 type Source<'a> = (&'a str, Option<&'a (&'a Repository, String)>);
 
-/// One repository (section 6 step 10, section 8): its init when it is a new local one, then a
-/// `restic copy` of its source's new snapshot, or a direct `restic backup` when it names no
-/// source, the source got no snapshot or the copy fails. Returns a direct backup's snapshot id.
+/// One repository (section 6 step 10, sections 8 and 9): its init when it is a new local one, then
+/// a `restic copy` of its source's new snapshot, or a direct `restic backup` when it names no
+/// source, the source got no snapshot, its init with the source's chunker parameters fails or the
+/// copy fails; after a snapshot, its retention and check. Returns a direct backup's snapshot id.
 fn store(
     restic: &Restic,
     config: &Config,
     repository: &Repository,
     source: Option<Source<'_>>,
     (files_from, excludes): (&Path, &Path),
+    today: Day,
     report: &mut Report<impl Write>,
 ) -> Option<String> {
     let name = &repository.name;
-    let snapshot = match source {
+    let mut snapshot = match source {
         Some((_, Some((source, id)))) => Some((*source, id.as_str())),
         Some((from, None)) => {
             report.line(format_args!(
@@ -591,77 +581,170 @@ fn store(
         }
         None => None,
     };
-    if !init(
+    match init(
         restic,
         config,
         repository,
         snapshot.map(|(source, _)| source),
         report,
     ) {
-        return None;
+        Init::Ready => {}
+        Init::Plain => snapshot = None,
+        Init::Failed => return None,
     }
     if let Some((source, id)) = snapshot {
         match copy(restic, config, repository, source, id, report) {
-            Ok(()) => return None,
+            Ok(()) => {
+                retain(restic, config, repository, today, report);
+                return None;
+            }
             Err(problem) => report.line(format_args!(
                 "warning: copy {name}: {problem}; a direct backup instead"
             )),
         }
     }
-    back_up(restic, config, repository, files_from, excludes, report)
+    let id = back_up(restic, config, repository, files_from, excludes, report)?;
+    retain(restic, config, repository, today, report);
+    Some(id)
+}
+
+/// How the init of [`store`] left a repository.
+enum Init {
+    /// It holds a `config`, made with the chunker parameters it was asked for.
+    Ready,
+    /// Its init with its source's chunker parameters failed and a plain one made it.
+    Plain,
+    /// It has no `config`.
+    Failed,
 }
 
 /// `restic init` of a local repository without a `config`, with the chunker parameters of
-/// `source` so that a copy deduplicates; false when it fails.
+/// `source` so that a copy deduplicates, or a plain one with one warning line when that fails.
 fn init(
     restic: &Restic,
     config: &Config,
     repository: &Repository,
     source: Option<&Repository>,
     report: &mut Report<impl Write>,
-) -> bool {
+) -> Init {
     let name = &repository.name;
     let Url::Local(path) = &repository.url else {
-        return true;
+        return Init::Ready;
     };
     if holds_config(path) {
-        return true;
+        return Init::Ready;
     }
     let started = Instant::now();
-    let mut init = restic.command(Some(repository));
-    init.arg("init");
-    if let Some(source) = source {
-        sftp_options(&mut init, source);
-        init.arg("--from-repo")
-            .arg(url_arg(&source.url))
-            .arg("--from-password-file")
-            .arg(&config.password_file)
-            .arg("--copy-chunker-params");
+    let mut made = Init::Ready;
+    let mut created = create(restic, config, repository, source, report);
+    if let (Err(problem), Some(source)) = (&created, source) {
+        report.line(format_args!(
+            "warning: init {name}: {problem} with the chunker parameters of {}; a plain init and a direct backup instead",
+            source.name
+        ));
+        made = Init::Plain;
+        created = create(restic, config, repository, None, report);
     }
-    match restic.run(init) {
-        Ok(out) if out.status.success() => {
+    match created {
+        Ok(()) => {
             report.line(format_args!(
                 "init {name}: {} ({} ms)",
                 shown(path),
                 started.elapsed().as_millis()
             ));
-            true
+            made
         }
-        Ok(out) => {
-            report.restic(&format!("init {name}"), &out);
-            report.fail(format_args!(
-                "paseka-backup: init: {name}: restic {}",
-                ended(out.status)
-            ));
-            false
-        }
-        Err(e) => {
-            report.fail(format_args!(
-                "paseka-backup: init: {name}: restic cannot be run: {e}"
-            ));
-            false
+        Err(problem) => {
+            report.fail(format_args!("paseka-backup: init: {name}: {problem}"));
+            Init::Failed
         }
     }
+}
+
+/// Retention and check of a repository that got a snapshot (section 9): `forget` of this host's
+/// nightly snapshots, then `check`; on the prune day `forget --prune` and a second `check` reading
+/// the week's part of the data. A failed call skips the rest.
+fn retain(
+    restic: &Restic,
+    config: &Config,
+    repository: &Repository,
+    today: Day,
+    report: &mut Report<impl Write>,
+) {
+    let name = &repository.name;
+    let kept = &config.retention;
+    let prune = today.weekday() == kept.prune_weekday;
+    let mut forget = restic.command(Some(repository));
+    forget
+        .args(["forget", "--tag", NIGHTLY_TAG, "--host", &config.host])
+        .args(["--group-by", "host,tags"])
+        .arg("--keep-daily")
+        .arg(kept.keep_daily.to_string())
+        .arg("--keep-weekly")
+        .arg(kept.keep_weekly.to_string())
+        .arg("--keep-monthly")
+        .arg(kept.keep_monthly.to_string());
+    for tag in &kept.keep_tags {
+        forget.args(["--keep-tag", tag]);
+    }
+    if prune {
+        forget.arg("--prune");
+    }
+    forget.args(["--retry-lock", "10m"]);
+    if !step(restic, "forget", name, forget, report) {
+        return;
+    }
+    let mut check = restic.command(Some(repository));
+    check.args(["check", "--retry-lock", "10m"]);
+    if !step(restic, "check", name, check, report) || !prune {
+        return;
+    }
+    let part = today.iso_week() % READ_DATA_PARTS + 1;
+    let mut sampled = restic.command(Some(repository));
+    sampled
+        .arg("check")
+        .arg(format!("--read-data-subset={part}/{READ_DATA_PARTS}"))
+        .args(["--retry-lock", "10m"]);
+    step(
+        restic,
+        "check",
+        &format!("{name} data {part}/{READ_DATA_PARTS}"),
+        sampled,
+        report,
+    );
+}
+
+/// One restic call of [`retain`]: its lines and phase under `<verb> <what>`, a failure line when
+/// it does not exit 0; true when it does.
+fn step(
+    restic: &Restic,
+    verb: &str,
+    what: &str,
+    command: Command,
+    report: &mut Report<impl Write>,
+) -> bool {
+    let started = Instant::now();
+    let label = format!("{verb} {what}");
+    match restic.run(command) {
+        Ok(out) => {
+            report.restic(&label, &out);
+            report.line(format_args!(
+                "phase {label} {} ms",
+                started.elapsed().as_millis()
+            ));
+            if out.status.success() {
+                return true;
+            }
+            report.fail(format_args!(
+                "paseka-backup: {verb}: {what}: restic {}",
+                ended(out.status)
+            ));
+        }
+        Err(e) => report.fail(format_args!(
+            "paseka-backup: {verb}: {what}: restic cannot be run: {e}"
+        )),
+    }
+    false
 }
 
 /// `restic copy` of snapshot `id` of `source` into `repository`, with the sftp options of both
