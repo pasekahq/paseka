@@ -8,11 +8,14 @@
 should outlive any particular agent runtime. It is a Rust cargo workspace with strict module
 boundaries, language-neutral contracts and resource budgets enforced in CI.
 
-**Status:** pre-alpha, building the MVP (see [roadmap](docs/roadmap.md)). The agent loop
+**Status:** alpha. Pre-releases are published on the
+[releases page](https://github.com/pasekahq/paseka/releases) (static x86_64 musl binaries with
+their `SHA256SUMS`); they are for testers who can follow a runbook and read a failing check, not
+for general use. Install one as [Release and install](#release-and-install) says. The agent loop
 (`paseka-engine`, against qb's model gateway), the Telegram channel (`paseka-channels`) and the owner
-inbox (`paseka-core`) are being built in sprints U1–U4; `paseka-memory` serves the archive store as a
-daemon; `paseka-hive` and `paseka-glue` are still empty shells. Code moves in step by step from the existing Python system. No release
-yet; not ready for use.
+inbox (`paseka-core`) make the MVP (see [roadmap](docs/roadmap.md) and [ROADMAP.md](ROADMAP.md));
+`paseka-memory` serves the archive store as a daemon; `paseka-hive` and `paseka-glue` are still
+empty shells. Code moves in step by step from the existing Python system.
 
 ## Modules
 
@@ -300,9 +303,9 @@ token file `telegram.token` beside it, both mode 0600, and enables and starts th
 profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
 `paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
 and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
---profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. Without a release
-yet, `--release-dir <release-dir>` takes an unpacked release directory, such as the CI artifact
-below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
+--profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
+something other than a published release, `--release-dir <release-dir>` takes an unpacked release
+directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
 current `paseka.toml`, rewrites only the keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
@@ -386,9 +389,16 @@ After the install and `systemctl --user enable --now` of the units (see
 [systemd user units](#systemd-user-units)), `paseka doctor [--config PATH]` checks the host in one
 run and prints one line per check, `ok <check>: <observed>` or `FAIL <check>: <observed>, <what to
 do>`: the kernel is at least 6.2 (`uname -r`), systemd at least 253 (`systemctl --version`), every
-enabled paseka user unit is active (`systemctl --user`, naming the others), every socket
-`paseka.toml` names exists and is a socket, the qb gateway answers C4G `health`, and the bot token
-answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+enabled paseka user unit is active (`systemctl --user`, naming the others), and so is every
+enabled paseka system unit of this install: `--profile system`'s engine and qb proxy socket,
+whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead one is `system
+<unit> (inactive)` with its `systemctl status` and `journalctl -u`), every socket `paseka.toml`
+names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
+refused`), the qb gateway answers C4G `health` and the routes the turns run on
+(`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
+are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names `qb login`; the
+gateway's login without a credential reads `unavailable` from the first turn on, when qbd marks it
+`auth_dead`), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 

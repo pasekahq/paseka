@@ -1,5 +1,10 @@
 //! `paseka-inbox doctor`: the post-install checks in a fixed order, one `ok <check>: <observed>`
 //! or `FAIL <check>: <observed>, <what to do>` line each; a check that cannot run is a `FAIL`.
+//!
+//! The units check asks the user manager and the system manager, whose paseka units of this
+//! install (`--profile system`'s engine and qb proxy, the root helper `paseka-priv`) count too;
+//! the sockets check connects to each socket, so a path nobody listens on fails; the qb check
+//! asks the gateway's `health` and the state of the routes the config's turns run on.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -11,10 +16,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use paseka_contracts::config::Config;
+use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
 
+use crate::c6;
 use crate::config::string;
-use crate::status::{gateway_health, io_text};
+use crate::status::{gateway_health, gateway_routes, io_text, utc};
 
 /// The oldest kernel release, as (major, minor), the deployment runs on.
 pub const MIN_KERNEL: (u32, u32) = (6, 2);
@@ -81,7 +88,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
                 "install systemd or put systemctl on PATH",
             ),
         },
-        units_check(),
+        units_check(config.as_ref().ok().map(|c| c.path.as_path())),
         match &config {
             Ok(config) => sockets(config),
             Err(reason) => Line::fail("sockets", reason, "fix paseka.toml or pass --config"),
@@ -166,56 +173,203 @@ pub fn enabled_units(listing: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The units check of the enabled `units` and the `systemctl is-active` lines of them, one per
-/// unit in that order: every unit `active`, else a failure naming the others with their state.
+/// The units check of the enabled user `units` and the `systemctl --user is-active` lines of
+/// them, one per unit in that order: every unit `active`, else a failure naming the others with
+/// their state.
 #[must_use]
 pub fn units(units: &[&str], states: &str) -> Line {
-    let todo = "see systemctl --user status UNIT and journalctl --user -u UNIT";
-    if units.is_empty() {
-        return Line::ok("units", "no paseka user unit is enabled");
+    units_of(&[Enabled {
+        system: false,
+        units,
+        states,
+    }])
+}
+
+/// The enabled paseka units of one manager and its `is-active` lines of them.
+#[derive(Debug, Clone, Copy)]
+pub struct Enabled<'a> {
+    /// The system manager's units (`systemctl` without `--user`), else the user manager's.
+    pub system: bool,
+    /// The enabled units, in the order they were asked.
+    pub units: &'a [&'a str],
+    /// The `is-active` output: one line per unit in that order.
+    pub states: &'a str,
+}
+
+/// The units check of the enabled units of each manager: every unit `active`, else a failure
+/// naming the others with their state, a system unit as `system <unit>`, and the `systemctl
+/// status` and `journalctl -u` commands of its manager.
+#[must_use]
+pub fn units_of(managers: &[Enabled<'_>]) -> Line {
+    const USER_TODO: &str = "see systemctl --user status UNIT and journalctl --user -u UNIT";
+    let any_system = managers.iter().any(|m| m.system);
+    if managers.iter().all(|m| m.units.is_empty()) {
+        let which = if any_system {
+            "no paseka user or system unit of this install is enabled"
+        } else {
+            "no paseka user unit is enabled"
+        };
+        return Line::ok("units", which);
     }
-    let states: Vec<&str> = states.lines().map(str::trim).collect();
-    if states.len() != units.len() {
-        return Line::fail(
-            "units",
-            &format!(
-                "systemctl --user is-active gave {} lines for {} units",
-                states.len(),
-                units.len()
-            ),
-            todo,
-        );
+    let mut active = Vec::new();
+    let mut inactive = Vec::new();
+    let mut todo = Vec::new();
+    for manager in managers.iter().filter(|m| !m.units.is_empty()) {
+        let name = |unit: &str| {
+            if manager.system {
+                format!("system {unit}")
+            } else {
+                unit.to_owned()
+            }
+        };
+        let states: Vec<&str> = manager.states.lines().map(str::trim).collect();
+        if states.len() != manager.units.len() {
+            let asked = if manager.system {
+                "systemctl is-active"
+            } else {
+                "systemctl --user is-active"
+            };
+            return Line::fail(
+                "units",
+                &format!(
+                    "{asked} gave {} lines for {} units",
+                    states.len(),
+                    manager.units.len()
+                ),
+                if manager.system {
+                    "see systemctl status and journalctl -u of the paseka system units"
+                } else {
+                    USER_TODO
+                },
+            );
+        }
+        for (&unit, state) in manager.units.iter().zip(&states) {
+            if *state == "active" {
+                active.push(name(unit));
+                continue;
+            }
+            inactive.push(format!("{} ({state})", name(unit)));
+            if manager.system {
+                todo.push(format!(
+                    "see systemctl status {unit} and journalctl -u {unit}"
+                ));
+            } else if !todo.iter().any(|t| t == USER_TODO) {
+                todo.insert(0, USER_TODO.to_owned());
+            }
+        }
     }
-    let inactive: Vec<String> = units
-        .iter()
-        .zip(&states)
-        .filter(|(_, state)| **state != "active")
-        .map(|(unit, state)| format!("{unit} ({state})"))
-        .collect();
     if inactive.is_empty() {
         Line::ok(
             "units",
-            &format!("{} enabled, all active: {}", units.len(), units.join(", ")),
+            &format!(
+                "{} enabled, all active: {}",
+                active.len(),
+                active.join(", ")
+            ),
         )
     } else {
         Line::fail(
             "units",
             &format!("enabled but not active: {}", inactive.join(", ")),
-            todo,
+            &todo.join("; "),
         )
     }
 }
 
-/// Lists the user manager's unit files, then asks `is-active` of the enabled paseka units.
-fn units_check() -> Line {
+/// The paseka units of a `systemctl show --property=Id --property=User --property=SocketUser
+/// --property=Environment` listing of the system manager that belong to the install of the
+/// config at `config`: a root unit (neither `User=` nor `SocketUser=`, such as `paseka-priv`),
+/// and a unit of the account whose unit's `Environment=` names `PASEKA_CONFIG=<config>`, as
+/// `deploy/install.sh --system` writes the engine's, in listing order. Without such a unit, or
+/// without a config, only the root units.
+#[must_use]
+pub fn system_units<'a>(shown: &'a str, config: Option<&Path>) -> Vec<&'a str> {
+    let blocks: Vec<Shown<'a>> = shown
+        .split("\n\n")
+        .map(Shown::parse)
+        .filter(|b| !b.id.is_empty())
+        .collect();
+    let owner = config.and_then(|config| {
+        blocks
+            .iter()
+            .find(|b| b.names_config(config))
+            .map(|b| b.user)
+            .filter(|user| !user.is_empty())
+    });
+    blocks
+        .iter()
+        .filter(|b| match (b.user, b.socket_user) {
+            ("", "") => true,
+            (user, socket_user) => owner.is_some_and(|o| o == user || o == socket_user),
+        })
+        .map(|b| b.id)
+        .collect()
+}
+
+/// One unit of a `systemctl show` listing; an absent property is empty.
+#[derive(Default)]
+struct Shown<'a> {
+    id: &'a str,
+    user: &'a str,
+    socket_user: &'a str,
+    environment: &'a str,
+}
+
+impl<'a> Shown<'a> {
+    fn parse(block: &'a str) -> Self {
+        let mut shown = Self::default();
+        for line in block.lines() {
+            match line.trim().split_once('=') {
+                Some(("Id", value)) => shown.id = value,
+                Some(("User", value)) => shown.user = value,
+                Some(("SocketUser", value)) => shown.socket_user = value,
+                Some(("Environment", value)) => shown.environment = value,
+                _ => {}
+            }
+        }
+        shown
+    }
+
+    /// `Environment=` holds `PASEKA_CONFIG=<config>`, by its path or the canonical one.
+    fn names_config(&self, config: &Path) -> bool {
+        self.environment
+            .split_whitespace()
+            .filter_map(|word| word.trim_matches('"').strip_prefix("PASEKA_CONFIG="))
+            .any(|path| same_path(Path::new(path), config))
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// The `systemctl show` listing of the owner and environment of the system manager's `units`.
+fn show(units: &[&str]) -> Result<String, String> {
+    if units.is_empty() {
+        return Ok(String::new());
+    }
+    let mut args = vec![
+        "show",
+        "--property=Id",
+        "--property=User",
+        "--property=SocketUser",
+        "--property=Environment",
+        "--no-pager",
+    ];
+    args.extend(units);
+    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).and_then(success)
+}
+
+/// Lists the unit files of the user manager and of the system manager, picks the enabled paseka
+/// units, those of the system manager by [`system_units`] for `config`, then asks `is-active` of
+/// them.
+fn units_check(config: Option<&Path>) -> Line {
     let todo = "run paseka doctor as the account that runs paseka, with its user manager";
-    let listing = match command(
-        Path::new(SYSTEMCTL),
-        &["--user", "list-unit-files", "--no-legend", "--no-pager"],
-        COMMAND_TIMEOUT,
-    )
-    .and_then(success)
-    {
+    let user_listing = match unit_files(true) {
         Ok(listing) => listing,
         Err(reason) => {
             return Line::fail(
@@ -225,25 +379,89 @@ fn units_check() -> Line {
             );
         }
     };
-    let enabled = enabled_units(&listing);
-    if enabled.is_empty() {
-        return units(&enabled, "");
+    let system_listing = match unit_files(false) {
+        Ok(listing) => listing,
+        Err(reason) => {
+            return Line::fail(
+                "units",
+                &format!("systemctl list-unit-files: {reason}"),
+                "run paseka doctor on a host whose system manager is systemd",
+            );
+        }
+    };
+    let user = enabled_units(&user_listing);
+    let shown = match show(&enabled_units(&system_listing)) {
+        Ok(shown) => shown,
+        Err(reason) => {
+            return Line::fail(
+                "units",
+                &format!("systemctl show: {reason}"),
+                "see systemctl status of the paseka system units",
+            );
+        }
+    };
+    let system = system_units(&shown, config);
+    let user_states = match is_active(true, &user) {
+        Ok(states) => states,
+        Err(reason) => {
+            return Line::fail(
+                "units",
+                &format!("systemctl --user is-active: {reason}"),
+                todo,
+            );
+        }
+    };
+    let system_states = match is_active(false, &system) {
+        Ok(states) => states,
+        Err(reason) => {
+            return Line::fail(
+                "units",
+                &format!("systemctl is-active: {reason}"),
+                "see systemctl status of the paseka system units",
+            );
+        }
+    };
+    units_of(&[
+        Enabled {
+            system: false,
+            units: &user,
+            states: &user_states,
+        },
+        Enabled {
+            system: true,
+            units: &system,
+            states: &system_states,
+        },
+    ])
+}
+
+/// `systemctl [--user] list-unit-files` of the user manager or of the system manager.
+fn unit_files(user: bool) -> Result<String, String> {
+    let mut args = vec!["list-unit-files", "--no-legend", "--no-pager"];
+    if user {
+        args.insert(0, "--user");
     }
-    let mut args = vec!["--user", "is-active"];
-    args.extend(&enabled);
+    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).and_then(success)
+}
+
+/// The `systemctl [--user] is-active` lines of `units`; none without units.
+fn is_active(user: bool, units: &[&str]) -> Result<String, String> {
+    if units.is_empty() {
+        return Ok(String::new());
+    }
+    let mut args = vec!["is-active"];
+    if user {
+        args.insert(0, "--user");
+    }
+    args.extend(units);
     // `is-active` exits non-zero when a unit is not active; its lines say which.
-    match command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT) {
-        Ok(done) => units(&enabled, &done.stdout),
-        Err(reason) => Line::fail(
-            "units",
-            &format!("systemctl --user is-active: {reason}"),
-            todo,
-        ),
-    }
+    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).map(|done| done.stdout)
 }
 
 /// The sockets check: each socket key of C9 the config names, and always those of
-/// `paseka status`, is a path to an existing socket.
+/// `paseka status`, is a path to a socket a daemon listens on: a connect within
+/// [`c6::CONNECT_TIMEOUT`], closed at once without a byte sent, so a socket file left by a dead
+/// daemon fails.
 #[must_use]
 pub fn sockets(config: &Config) -> Line {
     let mut found = Vec::new();
@@ -254,7 +472,10 @@ pub fn sockets(config: &Config) -> Line {
         }
         match string(config, key) {
             Ok(path) => match fs::metadata(&path) {
-                Ok(meta) if meta.file_type().is_socket() => found.push(*key),
+                Ok(meta) if meta.file_type().is_socket() => match listening(Path::new(&path)) {
+                    Ok(()) => found.push(*key),
+                    Err(reason) => wrong.push(format!("{key} {path}: {reason}")),
+                },
                 Ok(_) => wrong.push(format!("{key} {path} is not a socket")),
                 Err(e) => wrong.push(format!("{key} {path}: {}", io_text(&e))),
             },
@@ -262,7 +483,10 @@ pub fn sockets(config: &Config) -> Line {
         }
     }
     if wrong.is_empty() {
-        Line::ok("sockets", &format!("{} are sockets", found.join(", ")))
+        Line::ok(
+            "sockets",
+            &format!("{} are sockets with a listener", found.join(", ")),
+        )
     } else {
         Line::fail(
             "sockets",
@@ -275,7 +499,124 @@ pub fn sockets(config: &Config) -> Line {
     }
 }
 
-/// The qb check: the gateway at `qb.socket` answers C4G `health`.
+/// Connects to the socket at `path` and closes the connection; the failure is its reason.
+fn listening(path: &Path) -> Result<(), String> {
+    match c6::connect(path, Instant::now() + c6::CONNECT_TIMEOUT) {
+        Ok(stream) => {
+            drop(stream);
+            Ok(())
+        }
+        Err(c6::Error::Io { error, .. }) => Err(format!("connect: {}", io_text(&error))),
+        Err(c6::Error::Timeout) => Err(format!(
+            "connect: no listener took it within {} s",
+            c6::CONNECT_TIMEOUT.as_secs()
+        )),
+        Err(other) => Err(format!("connect: {other}")),
+    }
+}
+
+/// The command that signs the qb gateway's login in, as `deploy/bootstrap.sh` prints it for the
+/// login it sets up, and the reload that makes the gateway take the credential.
+pub const QB_LOGIN: &str = "as this account run qb login --config $HOME/.config/qb/gateway.toml \
+    anthropic-1 && systemctl --user reload qb-gateway.service (the login deploy/bootstrap.sh sets \
+    up; another login of gateway.toml by its name)";
+
+/// The route aliases the config's turns run on: `engine.default_route`, then
+/// `engine.compression.route` and `engine.no_ask_guard.route` when the config sets them, each
+/// once; the failure is the reason `engine.default_route` cannot be read.
+///
+/// # Errors
+/// `engine.default_route` is missing, empty or not a string.
+pub fn turn_routes(config: &Config) -> Result<Vec<String>, String> {
+    let mut routes = vec![string(config, "engine.default_route")?];
+    let set = ["engine.compression.route", "engine.no_ask_guard.route"]
+        .iter()
+        .filter_map(|key| string(config, key).ok());
+    for alias in set {
+        if !routes.contains(&alias) {
+            routes.push(alias);
+        }
+    }
+    Ok(routes)
+}
+
+/// The qb check of the gateway at `socket` from its `health` answer and its C4G `GET
+/// /v1/model/routes` answer: each alias of `wanted` is a route of the gateway in state `ready`
+/// (or `degraded`), so a turn can run on it. A route that is not the gateway's, or `unavailable`
+/// (no login of it is usable: never signed in, its credential missing or rejected, so qbd marks
+/// it `auth_dead` at the first turn; or qbd unreachable), fails with the `qb login` todo; an
+/// `exhausted` one fails with its reset.
+#[must_use]
+pub fn qb_routes(
+    socket: &str,
+    health: &GatewayHealth,
+    wanted: &[String],
+    answer: &RoutesAnswer,
+) -> Line {
+    let head = format!(
+        "health {} at {socket} ({})",
+        health.status.as_str(),
+        health.version
+    );
+    let mut ready = Vec::new();
+    let mut broken = Vec::new();
+    let mut login = false;
+    let mut waits = false;
+    for alias in wanted {
+        match answer.routes.iter().find(|r| &r.alias == alias) {
+            None => {
+                login = true;
+                broken.push(format!("route {alias} is not a route of the gateway"));
+            }
+            Some(route) => match route.state {
+                RouteState::Ready | RouteState::Degraded => {
+                    let pinned = match (&route.vendor, &route.model) {
+                        (Some(vendor), Some(model)) => format!(" {vendor}/{model}"),
+                        _ => String::new(),
+                    };
+                    ready.push(format!("route {alias} {}{pinned}", route.state.as_str()));
+                }
+                RouteState::Exhausted => {
+                    waits = true;
+                    let until = route
+                        .resets_at
+                        .map_or_else(String::new, |at| format!(" until {}", utc(at)));
+                    broken.push(format!(
+                        "route {alias} is exhausted{until}: every login of it waits"
+                    ));
+                }
+                RouteState::Unavailable => {
+                    login = true;
+                    broken.push(format!(
+                        "route {alias} is unavailable: no login of the gateway can serve it \
+                         (not signed in, credential missing or rejected, or qbd down)"
+                    ));
+                }
+            },
+        }
+    }
+    if broken.is_empty() {
+        return Line::ok("qb", &format!("{head}, {}", ready.join(", ")));
+    }
+    let mut todo = Vec::new();
+    if login {
+        todo.push(format!(
+            "sign the gateway in: {QB_LOGIN}; check the route names in gateway.toml and \
+             systemctl status qbd.socket"
+        ));
+    }
+    if waits {
+        todo.push("wait for the reset or add a login to the gateway".to_owned());
+    }
+    Line::fail(
+        "qb",
+        &format!("{head}, but {}", broken.join("; ")),
+        &todo.join("; "),
+    )
+}
+
+/// The qb check: the gateway at `qb.socket` answers C4G `health`, and the routes of the
+/// config's turns can run ([`qb_routes`]).
 fn qb(config: &Config) -> Line {
     let socket = match string(config, "qb.socket") {
         Ok(socket) => socket,
@@ -287,19 +628,32 @@ fn qb(config: &Config) -> Line {
             );
         }
     };
-    match gateway_health(Path::new(&socket)) {
-        Ok(health) => Line::ok(
-            "qb",
-            &format!(
-                "health {} at {socket} ({})",
-                health.status.as_str(),
-                health.version
-            ),
-        ),
+    let health = match gateway_health(Path::new(&socket)) {
+        Ok(health) => health,
+        Err(reason) => {
+            return Line::fail(
+                "qb",
+                &format!("health at {socket}: {reason}"),
+                "start the qb gateway or fix qb.socket",
+            );
+        }
+    };
+    let wanted = match turn_routes(config) {
+        Ok(wanted) => wanted,
+        Err(reason) => {
+            return Line::fail(
+                "qb",
+                &reason,
+                &format!("set it in {}", config.path.display()),
+            );
+        }
+    };
+    match gateway_routes(Path::new(&socket)) {
+        Ok(answer) => qb_routes(&socket, &health, &wanted, &answer),
         Err(reason) => Line::fail(
             "qb",
-            &format!("health at {socket}: {reason}"),
-            "start the qb gateway or fix qb.socket",
+            &format!("routes at {socket}: {reason}"),
+            "see journalctl --user -u qb-gateway.service",
         ),
     }
 }
