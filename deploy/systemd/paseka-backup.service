@@ -1,39 +1,43 @@
-# paseka local backup (user unit, ADR-0115): `paseka-backup backup` runs once and exits. It copies
-# every SQLite database under the backed-up paths with VACUUM INTO, makes one restic snapshot of
-# the paseka state, config and model directories and qb's directories into the local repository
-# and applies the retention. The repository, the paths and the retention are the script's defaults
-# or the lines of %E/paseka/backup.env. paseka-backup.timer starts it; it has no [Install].
+# paseka backup (user unit, ADR-0118): `paseka-backup backup` runs once and exits. It reads
+# %E/paseka/backup.toml and the module manifests %E/paseka/backup.d/*.toml (the core's manifest is
+# built in), runs their [[pre]] commands, copies each database into the spool with SQLite's online
+# backup API, reusing an unchanged one's copy, streams the command states into it, and per
+# repository makes one restic snapshot or copies the snapshot of its copy_from source, then
+# applies the retention and checks it. A %E/paseka/backup.env stops it with one line.
+# paseka-backup.timer starts it; it has no [Install].
 [Unit]
-Description=paseka local backup
+Description=paseka backup
 
 [Service]
 Type=oneshot
-# Background class (ADR-0103): idle IO class, the CPU only when no other class wants it.
+# Background class (ADR-0103).
 Slice=background.slice
+Nice=19
 IOSchedulingClass=idle
-Nice=10
-# The script's default paths are these specifiers, which the sandbox below names.
+CPUSchedulingPolicy=batch
+# The binary's default paths are these specifiers, which the sandbox below names.
 Environment=XDG_CONFIG_HOME=%E XDG_STATE_HOME=%S XDG_CACHE_HOME=%C
 # The default repository's directory must exist before ReadWritePaths= can open it; `+` runs this
 # one command outside the sandbox.
 ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/.local/share/paseka-backup
 ExecStart=%h/.local/bin/paseka-backup backup
-# A first snapshot of the model directory reads every byte of it.
-TimeoutStartSec=6h
-# The staging directory of the database copies and restic's cache.
+# A first upload to a remote repository reads and sends every byte of the covered paths.
+TimeoutStartSec=8h
+# The spool with its fingerprints and lock, and restic's cache.
 CacheDirectory=paseka-backup
 CacheDirectoryMode=0700
 
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-# The repository, and the state directory, where a read-only SQLite connection to a WAL database
-# still writes its -shm file. A repository or a database elsewhere needs its directory in a
-# drop-in, e.g. paseka-backup.service.d/10-paths.conf with ReadWritePaths=<the directory>.
+# The default repository and its key, and the state directory, where a read-only SQLite connection
+# to a WAL database writes its -shm file. A database, a local repository, a spool or an rclone
+# config elsewhere needs its directory in paseka-backup.service.d/20-paths.conf, whose lines
+# `paseka-backup plan` prints.
 ReadWritePaths=%h/.local/share/paseka-backup -%S/paseka
 PrivateTmp=yes
-# A local repository; no network.
-RestrictAddressFamilies=AF_UNIX
+# sftp and rclone repositories; the resolver's address check uses netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 SystemCallArchitectures=native
@@ -43,6 +47,7 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
 UMask=0077
-# restic's index and pack buffers, and its Go runtime's threads, one per CPU and a few more.
-MemoryMax=1G
-TasksMax=64
+# restic's index of a remote repository and its Go runtime's threads.
+MemoryHigh=2G
+MemoryMax=3G
+TasksMax=128
