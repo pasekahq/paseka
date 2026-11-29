@@ -15,7 +15,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `delete`, the owner's command, removes an item, writing an audit row that is never removed.
   The schema's triggers refuse every other update or delete; keep them.
 - `src/archive/query.rs` ports the reference's FTS5 query sanitizer
-  (`THIRD_PARTY_NOTICES.md#ref-agent`), the same port as the engine's history search.
+  (`THIRD_PARTY_NOTICES.md#ref-agent`), the same port as the engine's history search; both run
+  the pairs of `crates/engine/tests/fixtures/fts5-query.json`, so a fix goes into both ports.
 - The archive reads the engine's dialogue only through C6 `raw_sessions`, never the journal's
   database (ADR-0051 section 3). It pulls at start, before `search` and on `sync`, never on a
   timer, and keeps every skipped reference.
