@@ -2,8 +2,9 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/backup.sh, deploy/systemd, deploy/install.sh, ci/install_run.py, ci/backup_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md
+Affects: deploy/backup.sh, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/install_run.py, ci/bootstrap_run.py, ci/backup_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md
 Relates to: ADR-0057 (encrypted external backups)
+Amends: ADR-0114 (`bootstrap.record` keeps the backup script beside the unit files)
 
 ## Context
 
@@ -79,7 +80,10 @@ Relates to: ADR-0057 (encrypted external backups)
    connection to a WAL database still writes its `-shm`) and its cache directory; a repository
    or a database elsewhere needs a drop-in with `ReadWritePaths=`. `paseka-backup.timer`: nightly
    at 04:30 with up to 15 minutes' delay, `Persistent=true`. `deploy/install.sh` installs both
-   and prints the timer's enable line; it enables nothing.
+   and prints the timer's enable line; it enables nothing. `deploy/bootstrap.sh` (ADR-0114)
+   enables the timer in its `full` profile, as every timer `install.sh` installs, and keeps
+   `~/.local/bin/paseka-backup` in `bootstrap.record` when `install.sh` installed it new, so
+   `--uninstall` removes it with the unit files.
 8. Restore: `paseka-backup restore TARGET [SNAPSHOT]` restores into an absent or empty directory
    with `restic restore --verify`, moves the database copies into place under it and checks each
    with `PRAGMA integrity_check`. Moving the files into the live paths is the runbook's

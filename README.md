@@ -284,13 +284,13 @@ name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy
 token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
 profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
 `paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
-and `[garden]`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
+and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
 --profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. Without a release
 yet, `--release-dir <release-dir>` takes an unpacked release directory, such as the CI artifact
 below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so; another answer rewrites only `paseka.toml`, keeping the
 previous one as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the units it
-enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
+enabled, removes the binaries, the backup script, units and install record `install.sh` wrote, and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway.
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of

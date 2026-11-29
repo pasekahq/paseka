@@ -22,9 +22,10 @@
 # other bytes is kept as paseka.toml.bak.<UTC time> before it is replaced. It then enables and
 # starts the units of the profile with systemctl --user, restarts the enabled ones when a binary,
 # a unit, paseka.toml or the token changed, disables those of another profile, and keeps what it
-# enabled and the unit files install.sh installed new in bootstrap.record beside paseka.toml.
+# enabled and the unit files and backup script install.sh installed new in bootstrap.record
+# beside paseka.toml.
 # A run that changes nothing calls no systemctl and says so. It never prints the token.
-# --uninstall stops and disables the units of bootstrap.record, removes its unit files, the
+# --uninstall stops and disables the units of bootstrap.record, removes its files, the
 # binaries the install record names and that record, and keeps paseka.toml, the token file and
 # the state directory, naming them. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
@@ -35,7 +36,8 @@ nl="
 "
 minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
-  paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer"
+  paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
+  paseka-backup.timer"
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -129,7 +131,7 @@ render() {
   ' "$deploy/paseka.toml.in"
 }
 
-# Writes bootstrap.record: the profile, the units in $enabled and the unit files in $files.
+# Writes bootstrap.record: the profile, the units in $enabled and the files in $files.
 save_record() {
   {
     echo "profile $profile"
@@ -141,7 +143,8 @@ save_record() {
   put "$work/record" "$own"
 }
 
-# Reads bootstrap.record into $recorded_profile, $recorded (units) and $files (one per line).
+# Reads bootstrap.record into $recorded_profile, $recorded (units) and $files (one per line): unit
+# files and the backup script.
 read_record() {
   recorded_profile="" recorded="" files=""
   [ -e "$own" ] || return 0
@@ -160,6 +163,7 @@ read_record() {
           */* | .*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
+      "file $bindir/paseka-backup") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -504,7 +508,8 @@ main() {
   if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' "$work/install.out"; then installed=1; changed=1; fi
   units_changed=0
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
-  sed -n "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
+  sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" -e "s|^installed \\($bindir/paseka-backup\\)\$|\\1|p" \
+    "$work/install.out" > "$work/new-files"
   while IFS= read -r file; do
     if ! printf '%s' "$files" | grep -Fqx -e "$file"; then files="$files$file$nl"; fi
   done < "$work/new-files"
