@@ -1,6 +1,6 @@
 [package]
 name = "paseka-contracts"
-description = "Rust types generated from contracts/ (C1-C8), the paseka.toml key catalogue (C9), its two decoders `config` and `env_file`, and thin wire helpers. The only crate other crates may depend on."
+description = "Rust types generated from contracts/ (C1-C11 and C4G), among them the paseka.toml key catalogue (C9), its two decoders `config` and `env_file`, and thin wire helpers. The only crate other crates may depend on."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
