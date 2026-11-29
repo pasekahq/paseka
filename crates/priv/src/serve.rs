@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::audit::{self, Record};
 use crate::child;
-use crate::policy::{self, Policy};
+use crate::policy::{self, Policy, Stdout};
 use crate::wire::{self, Request};
 
 /// Connections of allowed uids handled at once; one more is answered `busy` at once.
@@ -147,7 +148,10 @@ fn record_for(stream: &UnixStream) -> (Record, Option<u32>) {
 
 /// The reply bytes of one connection; the audit line is written before it returns.
 fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: Instant) -> Vec<u8> {
-    let request = wire::read_line(stream).and_then(|line| wire::decode(&line));
+    let (request, passed) = match wire::read_request(stream) {
+        Ok((line, fd)) => (wire::decode(&line), fd),
+        Err(fault) => (Err(fault), None),
+    };
     match &request {
         Ok(Request::List) => rec.set("op", "list"),
         Ok(Request::Run { id, args }) => {
@@ -181,6 +185,16 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
         Ok(found) => found,
         Err(refusal) => return refuse(rec, refusal.as_str()),
     };
+    let stdout = match cmd.stdout {
+        Stdout::Capture => {
+            drop(passed);
+            None
+        }
+        Stdout::Caller => match passed.and_then(caller_stdout) {
+            Some(fd) => Some(fd),
+            None => return refuse(rec, "bad_stdout"),
+        },
+    };
     let _guard = match shared.running.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::WouldBlock) => return refuse(rec, "busy"),
@@ -198,6 +212,7 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
         &command_line,
         Duration::from_secs(cmd.timeout_s),
         cmd.max_output_bytes,
+        stdout,
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -208,7 +223,13 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
     rec.set("exit", outcome.exit);
     rec.set("signal", outcome.signal);
     rec.set("timed_out", outcome.timed_out);
-    rec.set("stdout_bytes", outcome.stdout.len());
+    match cmd.stdout {
+        Stdout::Capture => rec.set("stdout_bytes", outcome.stdout.len()),
+        Stdout::Caller => {
+            rec.remove("stdout_bytes");
+            rec.set("stdout", "caller");
+        }
+    }
     rec.set("stderr_bytes", outcome.stderr.len());
     rec.set("truncated", outcome.truncated);
     if finish(shared, rec, Some(file), "ok", started) != "ok" {
@@ -226,6 +247,17 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
     reply.extend_from_slice(&outcome.stdout);
     reply.extend_from_slice(&outcome.stderr);
     reply
+}
+
+/// `fd` when it is a pipe or a regular file open for writing: what a `stdout = "caller"`
+/// command may write to.
+fn caller_stdout(fd: OwnedFd) -> Option<OwnedFd> {
+    use rustix::fs::{FileType, OFlags};
+    let kind = FileType::from_raw_mode(rustix::fs::fstat(&fd).ok()?.st_mode);
+    let access = rustix::fs::fcntl_getfl(&fd).ok()? & OFlags::ACCMODE;
+    let sink = matches!(kind, FileType::Fifo | FileType::RegularFile)
+        && (access == OFlags::WRONLY || access == OFlags::RDWR);
+    sink.then_some(fd)
 }
 
 /// Writes the audit line with `decision` (`ok` or the reason after `refused:`) to the audit file

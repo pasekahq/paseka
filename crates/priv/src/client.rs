@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -27,11 +28,15 @@ fn unavailable(socket: &Path, why: &dyn std::fmt::Display) -> Status {
     EXIT_UNAVAILABLE
 }
 
-/// Sends `req` and returns the reader positioned after the header, and the header.
-fn call(socket: &Path, req: &Request) -> Result<(BufReader<UnixStream>, Value), Status> {
+/// Sends `req` with `fd` and returns the reader positioned after the header, and the header.
+fn call(
+    socket: &Path,
+    req: &Request,
+    fd: Option<BorrowedFd<'_>>,
+) -> Result<(BufReader<UnixStream>, Value), Status> {
     let mut stream = UnixStream::connect(socket).map_err(|e| unavailable(socket, &e))?;
     // The daemon refuses some callers before it reads: a failed write may still have a reply.
-    let sent = stream.write_all(&wire::encode(req));
+    let sent = wire::send(&mut stream, req, fd);
     let mut reader = BufReader::new(stream);
     let mut header = Vec::new();
     let read = (&mut reader)
@@ -57,7 +62,7 @@ fn call(socket: &Path, req: &Request) -> Result<(BufReader<UnixStream>, Value), 
 
 /// Prints every call this caller may make, one per line.
 pub fn list(socket: &Path) -> Status {
-    let value = match call(socket, &Request::List) {
+    let value = match call(socket, &Request::List, None) {
         Ok((_, v)) => v,
         Err(status) => return status,
     };
@@ -85,13 +90,17 @@ pub fn list(socket: &Path) -> Status {
     }
 }
 
-/// Runs `id` with `args` and relays its output; the status is the child's.
+/// Runs `id` with `args` and relays its output; the status is the child's. The process's stdout
+/// goes with the request, for a `stdout = "caller"` command to write into.
 pub fn run(socket: &Path, id: &str, args: &[String]) -> Status {
     let req = Request::Run {
         id: id.to_owned(),
         args: args.to_vec(),
     };
-    let (mut reader, value) = match call(socket, &req) {
+    let out = io::stdout();
+    // A closed stdout goes as no descriptor, which the daemon refuses for a "caller" command.
+    let fd = rustix::io::fcntl_getfd(&out).is_ok().then(|| out.as_fd());
+    let (mut reader, value) = match call(socket, &req, fd) {
         Ok(found) => found,
         Err(status) => return status,
     };

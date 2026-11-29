@@ -8,14 +8,20 @@ its client, which the engine's `terminal` tool runs in place of `sudo`.
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Nothing from the client reaches the child but one `{arg}` value equal to an entry of the
-  command's `arg` list in the policy. No shell, no glob, no client environment: the child's
+  command's `arg` list in the policy and, for a `stdout = "caller"` command, the client's stdout
+  descriptor (ADR-0118 section 12.1). No shell, no glob, no client environment: the child's
   environment is exactly `child::ENV`, cwd `/`, stdin `/dev/null`, its own process group.
+- A `"caller"` command's stdout is the descriptor the client passed, a pipe or a regular file open
+  for writing, else `bad_stdout` before it runs; `serve` never reads that output, so its memory
+  does not grow with it, and `max_output_bytes` caps its stderr only. A `"capture"` command (the
+  default) closes a passed descriptor.
 - The policy file and its directory must be owned by the daemon's own euid (root in the unit) and
   not writable by group or others; `policy::check_owner` takes the owner as an argument so the
   tests run as a normal user. Every `argv[0]` is absolute; a `<PLACEHOLDER>` left is refused.
 - The wire is module-internal (ADR-0073 section 7), documented in `src/wire.rs`: one JSON request
-  line of at most 4 KiB per connection, a JSON header line back, then for `run` the raw stdout
-  and stderr bytes. No other module may speak it; if one must, it becomes a contract first.
+  line of at most 4 KiB per connection, for `run` with the client's stdout as one `SCM_RIGHTS`
+  descriptor, a JSON header line back, then for `run` the raw stdout (none for `"caller"`) and
+  stderr bytes. No other module may speak it; if one must, it becomes a contract first.
 - Every call, allowed or refused, writes one audit line (`src/audit.rs`) to the audit file and to
   stderr before the reply. No audit file, no command: `audit_failed`.
 - One command at a time (`busy`), at most `serve::MAX_CONNECTIONS` connections handled at once.

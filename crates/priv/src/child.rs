@@ -2,6 +2,7 @@
 //! process group, capped output, SIGTERM at the timeout and SIGKILL after a grace.
 
 use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,7 +29,7 @@ pub struct Outcome {
     pub signal: Option<i32>,
     /// Whether the timeout killed it.
     pub timed_out: bool,
-    /// Its stdout, at most the cap.
+    /// Its stdout, at most the cap; empty when it went to a given descriptor.
     pub stdout: Vec<u8>,
     /// Its stderr, at most the cap.
     pub stderr: Vec<u8>,
@@ -66,21 +67,29 @@ impl<R: Read> Stream<R> {
     }
 }
 
-/// Runs `argv` and waits for it.
+/// Runs `argv` and waits for it. With `stdout` the child writes there and the daemon never sees
+/// that output; without it stdout is captured like stderr.
 ///
 /// # Errors
 /// The spawn's error (`exec_failed`), or a failed wait.
-pub fn run(argv: &[String], timeout: Duration, cap: usize) -> io::Result<Outcome> {
+pub fn run(
+    argv: &[String],
+    timeout: Duration,
+    cap: usize,
+    stdout: Option<OwnedFd>,
+) -> io::Result<Outcome> {
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
+    // The command, and with it the daemon's copy of `stdout`, is dropped after the spawn, so the
+    // caller's reader sees EOF when the child and its group are gone.
     let mut child = Command::new(program)
         .args(rest)
         .env_clear()
         .envs(ENV)
         .current_dir("/")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout.map_or_else(Stdio::piped, Stdio::from))
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()?;
@@ -178,13 +187,19 @@ mod tests {
 
     #[test]
     fn captures_exit_and_output() {
-        let o = run(&argv(&["/bin/echo", "hi"]), Duration::from_secs(5), 100).expect("runs");
+        let o = run(
+            &argv(&["/bin/echo", "hi"]),
+            Duration::from_secs(5),
+            100,
+            None,
+        )
+        .expect("runs");
         assert_eq!(
             (o.exit, o.signal, o.timed_out, o.truncated),
             (Some(0), None, false, false)
         );
         assert_eq!(o.stdout, b"hi\n");
-        let o = run(&argv(&["/usr/bin/env"]), Duration::from_secs(5), 1000).expect("runs");
+        let o = run(&argv(&["/usr/bin/env"]), Duration::from_secs(5), 1000, None).expect("runs");
         let env = String::from_utf8(o.stdout).expect("utf-8");
         let mut lines: Vec<&str> = env.lines().collect();
         lines.sort_unstable();
@@ -192,14 +207,15 @@ mod tests {
             lines,
             ["LANG=C.UTF-8", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"]
         );
-        let o = run(&argv(&["/bin/pwd"]), Duration::from_secs(5), 100).expect("runs");
+        let o = run(&argv(&["/bin/pwd"]), Duration::from_secs(5), 100, None).expect("runs");
         assert_eq!(o.stdout, b"/\n");
-        let o = run(&argv(&["/bin/cat"]), Duration::from_secs(5), 100).expect("runs");
+        let o = run(&argv(&["/bin/cat"]), Duration::from_secs(5), 100, None).expect("runs");
         assert_eq!((o.exit, o.stdout.len()), (Some(0), 0), "stdin is /dev/null");
         let o = run(
             &argv(&["/bin/ls", "/nonexistent-path"]),
             Duration::from_secs(5),
             1000,
+            None,
         )
         .expect("runs");
         assert_eq!(o.exit, Some(2));
@@ -208,7 +224,7 @@ mod tests {
 
     #[test]
     fn cuts_at_the_cap_and_kills_at_the_timeout() {
-        let o = run(&argv(&["/usr/bin/yes"]), Duration::from_secs(5), 1000).expect("runs");
+        let o = run(&argv(&["/usr/bin/yes"]), Duration::from_secs(5), 1000, None).expect("runs");
         assert!(o.truncated);
         assert_eq!(o.stdout.len(), 1000);
         assert_eq!(
@@ -221,11 +237,20 @@ mod tests {
             &argv(&["/bin/sleep", "30"]),
             Duration::from_millis(300),
             100,
+            None,
         )
         .expect("runs");
         assert!(o.timed_out);
         assert_eq!(o.signal, Some(15));
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(run(&argv(&["/nonexistent/program"]), Duration::from_secs(1), 10).is_err());
+        assert!(
+            run(
+                &argv(&["/nonexistent/program"]),
+                Duration::from_secs(1),
+                10,
+                None
+            )
+            .is_err()
+        );
     }
 }
