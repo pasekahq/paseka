@@ -1305,14 +1305,15 @@ fn plain_user(message: &Message) -> bool {
             .any(|b| b.r#type == BlockType::ToolResult)
 }
 
-/// The text blocks of `message`, joined.
+/// The text blocks of `message`, joined with a newline.
 pub fn text(message: &Message) -> String {
     message
         .content
         .iter()
         .filter(|b| b.r#type == BlockType::Text)
         .filter_map(|b| b.text.as_deref())
-        .collect()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn quota_line(route: &str, resets_at: Option<u64>) -> String {
