@@ -1,4 +1,4 @@
-# ADR-0121: the crate `paseka-backup` with its config decoder and `plan`
+# ADR-0122: the crate `paseka-backup` with its config decoder and `plan`
 
 Status: accepted
 Date: 2026-11-29

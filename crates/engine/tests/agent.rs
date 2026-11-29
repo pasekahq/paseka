@@ -3205,3 +3205,21 @@ fn a_thinking_only_message_is_left_out_of_the_resent_request_and_the_users_aroun
         )]
     );
 }
+
+#[test]
+fn text_joins_text_blocks_with_a_newline_across_other_blocks() {
+    let message = Message {
+        role: Role::Assistant,
+        content: vec![
+            text_block("a"),
+            Block {
+                id: Some("call-1".into()),
+                name: Some("search".into()),
+                input: Some(Map::new()),
+                ..paseka_engine::agent::block(BlockType::ToolUse)
+            },
+            text_block("b"),
+        ],
+    };
+    assert_eq!(paseka_engine::agent::text(&message), "a\nb");
+}
