@@ -1,0 +1,662 @@
+# ADR-0118: `paseka-backup` is the one backup of paseka's modules: a Rust binary over restic with module manifests, several repositories and reused SQLite snapshots
+
+Status: accepted
+Date: 2026-11-29
+Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/architecture/module-map.md, docs/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
+Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check), ADR-0073 (sections 2 and 4 to 7: a command whose stdout is the caller's file descriptor; section 2: its TOML subset moves into a library crate)
+Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0103 (the background class), ADR-0117 (`sudo` and the sandbox of a user unit)
+
+## Context
+
+- ADR-0115 backs up one account's paseka and qb state into one local restic repository with the
+  POSIX sh script `deploy/backup.sh`, installed as `paseka-backup`: every SQLite file under the
+  covered paths copied with `VACUUM INTO` into a staging directory that is deleted after each run,
+  `forget --group-by host --prune` on every run, values from `%E/paseka/backup.env`.
+- A module outside this repository, the owner's secretary, runs its own restic backup
+  (`backup_restic.py` with a manifest of `[[state]]` blocks, two repositories, a nightly unit).
+  Its behaviours that ADR-0115 lacks: a snapshot of an unchanged database reused by fingerprint
+  instead of copied and checked again each night; one read of the disk for two repositories by
+  `restic copy`; repositories over sftp and rclone; declared states of four kinds with optional
+  paths, excludes, size-limited command outputs and preparation commands; forget only by the
+  nightly tag, so snapshots kept under another tag stay; a weekly prune with a sampled data
+  check; a restore test by sha256. Its database copies and the copy of ADR-0115 both take one
+  read transaction; neither may fail a whole night for a database that disappears between
+  discovery and copy, which ADR-0115's script does.
+- The pre-release `v0.1.0-alpha` ships ADR-0115's `deploy/backup.sh`: its producer of
+  `backup.env` is the owner by hand (`docs/runbooks/backup-restore.md`) and `ci/backup_run.py`
+  in CI; its consumer is that script, installed by `deploy/install.sh` as
+  `~/.local/bin/paseka-backup`. No installer writes `backup.env`; every key has a default.
+- AGENTS.md: all code is Rust; Python lives only in `hive-py/` and `ci/`; a new crate or
+  dependency needs an ADR first; budgets are part of the contract; nothing personal in the
+  repository. ADR-0057 plans a crate `crates/backup` with a `paseka-backup` binary for the
+  encrypted external copy and rejects putting backup code into `paseka` or a daemon.
+
+## Decision
+
+### 1. Language and place
+
+The backup is the Rust crate `crates/backup`, package `paseka-backup`, class 2 with
+`contracts = []`, the crate ADR-0057 names, holding one binary `paseka-backup`. Its workspace
+dependencies are `paseka-contracts` (the build identity of `--version`) and the library crate of
+section 4.1; its other dependencies are workspace declarations already in `Cargo.lock`:
+`rusqlite` with the `backup` feature (an empty feature of the same crate), `sha2`, `serde_json`
+and `rustix` with `fs`. It is synchronous; restic, ssh and rclone are child processes.
+
+- `deploy/backup.sh` cannot carry the schema: arrays of tables, restic's JSON stream, a
+  fingerprint store, sha256, child timeouts and a free-space check have no sound form in POSIX sh,
+  and `deploy/*.sh` are installers, not product code.
+- Python is not allowed outside `hive-py/` and `ci/`.
+- A subcommand of `paseka` would put SQLite's backup path and the restic driver into a binary held
+  to 512 KiB, 40 syscalls and no file open at `--version`. A binary of `paseka-core` would compile
+  the crypto crates of ADR-0057 into every build of that package.
+- One more release file: `ci/release.sh` builds it static for musl with the other binaries,
+  `deploy/install.sh` installs it with them into `~/.local/bin` and lists it in `--verify` and in
+  its install record; `deploy/backup.sh` leaves the release and the repository. The command and
+  the unit keep the name `paseka-backup`.
+
+The commands of this record are `backup`, `plan`, `init`, `snapshots`, `restore` and
+`restore-test`. ADR-0057's section 1 names `init` and `restore` for the encrypted copy; the card
+that builds ADR-0057 names its commands apart from these in its own ADR.
+
+### 2. Commands
+
+| Command | What it does |
+|---|---|
+| `paseka-backup backup` | The nightly run of section 6. The unit's `ExecStart`. |
+| `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing. |
+| `paseka-backup init` | Writes the password file when it is absent (section 8), then for each repository runs `restic cat config` and, unless it answers 0, `restic init`, with `--copy-chunker-params` from its `copy_from` repository. One line per repository. Run by hand, outside the unit, it also records an sftp host's key. |
+| `paseka-backup snapshots [REPO]` | `restic snapshots` of one repository, by default the first. |
+| `paseka-backup restore REPO TARGET [SNAPSHOT]` | Section 10. |
+| `paseka-backup restore-test REPO PATH DEST` | Section 10. |
+
+Usage errors exit 2. `--version` prints `paseka-backup <identity>` (ADR-0109).
+
+### 3. Files
+
+- The config is `$XDG_CONFIG_HOME/paseka/backup.toml` (`%E/paseka/backup.toml`): where to back up
+  to and how long to keep it. Absent, every key has its default and the one repository is the
+  local repository of ADR-0115. It is not a C9 key: C9's subset has no arrays of tables.
+- Module manifests say what to back up. The core's manifest is built into the binary (section
+  4.4). A module outside this repository contributes one or more files
+  `$XDG_CONFIG_HOME/paseka/backup.d/*.toml`, read in byte order of their names; a symbolic link to
+  a file the module keeps elsewhere is read through. The owner's paths live only in those files on
+  the host, never in this repository.
+- `$XDG_CONFIG_HOME/paseka/backup.env` is refused, not read: while it exists every command exits
+  1 with `paseka-backup: config: <file> is the format of ADR-0115; write its values into
+  backup.toml (ADR-0118) and remove it`. Its one released producer is the owner's hand under a
+  pre-release, its values are four paths and one retention, and a refusal shows the change on the
+  first night instead of keeping a second reader of an old format.
+- The manifest format is defined here and enforced by `paseka-backup` alone. It is not a contract
+  under `contracts/`: those describe the wire between paseka's modules and `paseka.toml`, and the
+  hand-written code of `paseka-contracts` is limited to the two decoders of C9.
+
+### 4. Schema
+
+#### 4.1 Syntax
+
+Both files are read in one strict TOML subset: `[table]` and `[[array]]` headers; `key = value`
+with bare keys of `[A-Za-z0-9_-]`; values a basic string in double quotes with the escapes `\t`,
+`\n`, `\"` and `\\`, a decimal integer, `true` or `false`, or an array of strings or of integers
+that may span lines, with comments and a trailing comma inside; `#` comments; blank lines.
+Literal and multi-line strings, inline tables, dotted keys, floats, dates and nested arrays are
+refused with their line, as are a key given twice in one table and a single table given twice.
+
+The reader is the library crate `crates/toml-subset`, package `paseka-toml-subset`, class `"lib"`,
+users `paseka-priv` and `paseka-backup`: the reader of `crates/priv/src/policy.rs` (ADR-0073
+section 2) moved there and extended with booleans, `[table]` headers and arrays across lines.
+`paseka-priv` uses it for its policy with the same results; a module cannot link another module,
+and a second copy of the reader would drift.
+
+Every error is one line `paseka-backup: config: <file> line <n>: <reason>`.
+
+#### 4.2 `backup.toml`
+
+Top level: only the tables below. Another table is refused with `unknown table [<name>];
+backup.toml holds [backup], [[repository]] and [retention]`; `[[state]]` or `[[pre]]` there with
+`<name> belongs in a manifest under backup.d`. A key outside a table's list is refused with
+`unknown keys in [<table>]: <keys>; the keys are <the table's keys>`, a value of another type with
+`<key> must be <type>`, a missing required key with `<key> is required`.
+
+`[backup]`, optional:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `host` | string | `"paseka"` | `[A-Za-z0-9._-]+`; restic's `--host` of every snapshot, fixed so that the series goes on after a move to another machine |
+| `password_file` | path | `~/.local/share/paseka-backup/password` | not under a backed-up `dir` state |
+| `spool` | path | `$XDG_CACHE_HOME/paseka-backup/spool` | not under `/tmp` or `/var/tmp` (the unit's `PrivateTmp=` hides them between runs), not under a backed-up `dir` state |
+| `core` | bool | `true` | `false` leaves the built-in manifest of section 4.4 out, so that a manifest under `backup.d` names those paths itself |
+
+`[[repository]]`, zero or more, in order; none means one repository `local` with url
+`~/.local/share/paseka-backup/repo`:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `name` | string | required | `[A-Za-z0-9_-]+`, unique |
+| `url` | string | required | no whitespace; one of: an absolute path or `~/...` (a local repository, not under a backed-up `dir` state), `sftp:user@host:/path`, `rclone:remote:path`. Other restic backends are refused: their credentials come from environment variables the unit does not pass, and rclone reaches the same stores through its config file |
+| `ssh_key` | path | none | only with an `sftp:` url; no whitespace |
+| `copy_from` | string | none | the name of an earlier repository without `copy_from`; not when both are `sftp:` (restic has one `sftp.command` for both ends of `copy`) |
+
+`[retention]`, optional:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `keep_daily` | integer | 7 | at least 0 |
+| `keep_weekly` | integer | 4 | at least 0 |
+| `keep_monthly` | integer | 6 | at least 0; at least one `keep_*` above 0 |
+| `keep_tags` | array of strings | `[]` | each `[A-Za-z0-9._-]+`, not `nightly`; a snapshot carrying one of them is never forgotten |
+| `prune_weekday` | string | `"sun"` | `mon` to `sun`: the day of `--prune` and the sampled data check |
+
+#### 4.3 Manifests
+
+A manifest under `backup.d` holds only `[[state]]` and `[[pre]]`; another table is refused with
+`unknown table [<name>]; a manifest holds [[state]] and [[pre]]`. A preparation command lives in
+the manifest of the module whose state it prepares.
+
+`[[state]]`, keys of every kind:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `module` | string | required | `[a-z][a-z0-9-]{0,31}`; `paseka` and `qb` belong to the built-in manifest and are refused under `backup.d` while `core = true` |
+| `path` | path | required | absolute or `~/...` (`~` is `$HOME`), no newline or NUL, normalised; for `command` it is the state's label. A `dir` of `/` or of a path holding the home is refused. The same path twice across all manifests is refused naming both files |
+| `kind` | string | required | `dir`, `file`, `sqlite` or `command`; else `kind must be one of dir, file, sqlite, command` |
+| `optional` | bool | `false` | `false`: a missing path is a failure of the run, the rest is still backed up; `true`: one line and the state is skipped |
+
+Keys of one kind; a key of another kind, or any other key, is refused with `unknown keys for
+kind=<kind>: <keys>; the keys are <the keys of that kind>`:
+
+| Kind | Key | Type | Default | Rule |
+|---|---|---|---|---|
+| `dir` | `exclude` | array of strings | `[]` | restic patterns relative to `path` (`*` and `?` within a name, `**` across names, a match of a directory excludes its tree); no leading `/`, no `..` component |
+| `dir` | `follow` | bool | `false` | a symbolic link at `path` itself is resolved, as `cp -L` does for the root only; without it a link there is "not a directory" |
+| `dir` | `scan_sqlite` | bool | `false` | every regular file under the tree that starts with `SQLite format 3\0` and is not excluded is copied as a `sqlite` state with `check = "auto"` (section 7); off by default because reading a header of every file costs more than the walk on a tree of thousands of files |
+| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity` or `quick`; `auto` is `integrity_check` up to 1 GiB of copy and `quick_check` above |
+| `sqlite` | `name` | string | basename of `path` | a plain file name: no `/`, not starting with `.` |
+| `command` | `argv` | array of strings | required | non-empty; run without a shell, its stdout is the state |
+| `command` | `name` | string | required | a plain file name |
+| `command` | `max_mb` | integer | required | at least 1; a longer output fails the state |
+| `command` | `requires` | path | none | the command is skipped with one line while this path does not exist |
+| `command` | `timeout_s` | integer | 1800 | at least 1 |
+
+The spool name of a `sqlite` or `command` state is `<module>/<name>`; one name twice is refused
+with `duplicate spool name <module>/<name>`.
+
+`[[pre]]`:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `argv` | array of strings | required | non-empty, no shell |
+| `timeout_s` | integer | 600 | at least 1 |
+| `fatal` | bool | `false` | `true`: its failure is a failure of the run; either way the run goes on with the data as it is |
+
+No placeholder is expanded in an `argv`; a manifest on the host names its programs.
+
+#### 4.4 The core's manifest
+
+Built into the binary, shown by `plan`, every state `optional = true` and `scan_sqlite = true`:
+module `paseka` with the `dir` states `$XDG_STATE_HOME/paseka`, `$XDG_CONFIG_HOME/paseka` and
+`~/.local/share/paseka`; module `qb` with the `dir` state `~/.config/qb` and one `dir` state for
+the directory of each file its `gateway.toml` names under the keys of ADR-0115 section 4
+(`qbd_bearer_file`, `spend_file`, `audit_file`, `credentials`, `file`, `token_file`,
+`grace_file`), each read as one quoted absolute path, any other value refused naming the line. A
+directory that holds another state's directory is kept and the inner one dropped, as ADR-0115
+does. These are the covered paths of ADR-0115 section 4, with its list of what is not covered.
+
+### 5. Example
+
+`$XDG_CONFIG_HOME/paseka/backup.toml`:
+
+```toml
+[backup]
+host = "example-host"
+
+[[repository]]
+name = "offsite"
+url = "sftp:backup@backup.example.org:/srv/example/restic"
+ssh_key = "~/.ssh/backup_example"
+
+[[repository]]
+name = "bucket"
+url = "rclone:example-remote:example-bucket/restic"
+copy_from = "offsite"
+
+[retention]
+keep_daily = 7
+keep_weekly = 4
+keep_monthly = 6
+keep_tags = ["final-2026"]
+prune_weekday = "sun"
+```
+
+`$XDG_CONFIG_HOME/paseka/backup.d/example.toml`:
+
+```toml
+[[pre]]
+argv = ["/srv/example/bin/dump-database"]
+timeout_s = 900
+fatal = true
+
+[[state]]
+module = "example"
+path = "/srv/example/notes"
+kind = "dir"
+exclude = [
+  "*.lock",
+  # Rebuilt from the notes.
+  "index",
+  "**/__pycache__",
+]
+
+[[state]]
+module = "example"
+path = "/srv/example/app.db"
+kind = "sqlite"
+check = "quick"
+
+[[state]]
+module = "example"
+path = "/srv/example/settings.json"
+kind = "file"
+optional = true
+
+[[state]]
+module = "example"
+path = "/srv/example/vault"
+kind = "command"
+requires = "/srv/example/vault"
+argv = ["/usr/local/lib/paseka/paseka-priv", "run", "example-vault-export"]
+name = "vault.tar.age"
+max_mb = 64
+```
+
+The root command behind the last state is a command of the host's `paseka-priv` policy
+(ADR-0073), written by the owner as root, whose stdout goes to the caller (section 12.1):
+
+```toml
+# /etc/paseka/priv.toml
+[[command]]
+id = "example-vault-export"
+argv = ["/srv/example/bin/vault-export"]
+timeout_s = 1800
+stdout = "caller"
+```
+
+A key `excludes` in the first state gives `paseka-backup: config: <CONFIG>/paseka/backup.d/example.toml
+line 10: unknown keys for kind=dir: excludes; the keys are module, path, kind, optional, exclude,
+follow, scan_sqlite`.
+
+### 6. A run
+
+`paseka-backup backup`, in this order:
+
+1. Read and check `backup.toml` and every manifest; any error stops the run before anything else.
+2. Make the spool a directory of the account's own, mode 0700, not a symbolic link, and take a
+   non-blocking `flock` on `<spool>/.lock`; held by another run, exit 1 with one line.
+3. Find restic on `PATH` with `$HOME/.local/bin` first and require version 0.16.0 or newer
+   (`--retry-lock`, `backup --group-by`); the password file must be readable, or section 8's
+   first use applies. Each failure is one line before any restic call.
+4. Run every `[[pre]]` with its timeout, stdin `/dev/null`, its output into the run's output; a
+   non-zero exit, a timeout or an exec error is a warning line, or a failure when `fatal`.
+5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional) or
+   missing (a failure); each `command` due or skipped by `requires`; the excludes: each state's
+   patterns prefixed with its resolved path, and each database's path with `-wal`, `-shm` and
+   `-journal`, escaped for restic. Under `scan_sqlite` the trees are walked for databases here.
+6. Decide which databases need a new copy (section 7.2) and check the spool's free space (7.4).
+7. Copy the databases (7.1, 7.3), then run the command states: stdout streamed into a temporary
+   file in the spool, mode 0600, killed at `timeout_s`; kept only with exit 0, a non-empty output
+   and at most `max_mb` MiB, then fsynced and renamed over the previous output. A failed state
+   keeps its previous output, which still goes to restic, and is a failure of the run.
+8. Write `<spool>/manifest.json` (each spool file's source path, kind and module; rewritten only
+   when it changes) and delete spool files and fingerprints that no state of this run names, with
+   one line giving their count.
+9. Write the list of paths (present `dir` and `file` states at their resolved paths, every spool
+   copy and output, `manifest.json`) to `<spool>/.files-from` and the excludes to
+   `<spool>/.excludes`; neither is in the list.
+10. For each repository in order (section 8): a `restic copy` of the new snapshot when it names
+    `copy_from` and that repository got one this run, else
+    `restic backup --json --files-from-verbatim <spool>/.files-from --exclude-file <spool>/.excludes
+    --tag nightly --host <host> --group-by host,tags --compression auto`, without
+    `--one-file-system`. Exit 3 (some files unread) is a failure of the run whose snapshot still
+    counts for `copy` and retention; another exit is a failure and skips that repository's
+    retention. Then `forget` and `check` (section 9); a failed `forget` skips `check`.
+11. Remove the two lists and release the lock.
+
+Every restic call that takes the repository's lock passes `--retry-lock 10m`. Each failure in
+steps 4 to 10 is recorded and the run goes on with the rest; the run exits 1 when any was
+recorded.
+
+### 7. SQLite snapshots
+
+#### 7.1 Method
+
+Each database is copied with SQLite's online backup API in one step of all pages
+(`sqlite3_backup_step(-1)`, rusqlite's `Backup::step(-1)`), from a read-only connection with a
+30 s busy timeout into `.<name>.tmp-<pid>` beside the spool copy. Both connections have
+`cache_size` of 4 MiB and `mmap_size = 0`. One step holds one read transaction, so the copy is the
+state of one commit while WAL writers go on; the objection of ADR-0115 section 5 applies to the
+CLI's `.backup` in steps of 100 pages, which restart on another process's write, not to one step.
+The copy is then set to `journal_mode = DELETE` so that it is one file, checked with
+`integrity_check(20)` or `quick_check(20)` by `check`, set to mode 0600, fsynced and renamed over
+the previous copy, and its directory fsynced. Any failure removes the temporary file and leaves the
+previous copy, which still goes to restic, and is a failure of the run.
+
+The backup API is chosen over `VACUUM INTO`: it copies pages as they are, an IO-bound pass without
+rebuilding every b-tree, index and FTS5 shadow table of a store of several GiB; it keeps the page
+layout of unchanged data between nights, so restic's chunks of those pages repeat; and it is the
+method whose restores the reference implementation has verified. A copy keeps the source's free
+pages; that size is accepted. The live database and its `-wal`, `-shm` and `-journal` never go to
+restic. A database in rollback journal mode holds off its writers for the copy's duration under
+either method; the stores of paseka use WAL (ADR-0108).
+
+#### 7.2 Reuse by fingerprint
+
+Before a copy the source's fingerprint is taken: inode, size and modification time in nanoseconds
+of the resolved database file, the same of its `-wal` when that is not empty (a reader leaves an
+empty one), and the state's `check`. `<spool>/.fingerprints.json`, outside every spool module
+directory and never in the list, holds per spool name the fingerprint the copy was taken from and
+the copy's own inode, size and modification time. When both match, the copy is not made or
+checked again and goes to restic as it is, with one line `reused`. Any write to the database
+changes the file or its `-wal`; a write during a copy changes the fingerprint taken before it, so
+the next run copies again. A missing or changed copy, or a fingerprint entry that cannot be read,
+means a new copy.
+
+#### 7.3 Databases found and databases gone
+
+A database found under a `scan_sqlite` tree has the spool name
+`<module>/.found/<its absolute path without the leading />`, which no declared name can take. A
+found or optional database that no longer exists when its copy opens it is skipped with one line
+`skipped <path>: it no longer exists`, its old copy deleted in step 8, and the run goes on; any
+other error of a copy fails the run. A required `sqlite` state that is gone at copy time is a
+missing state.
+
+#### 7.4 Free space
+
+Before the first copy, the spool's file system must have free blocks for the copies of this run:
+the sum, over the databases to copy, of the database's size and its `-wal`'s, plus `max_mb` MiB of
+each due command state. When it has fewer, the run stops before any copy and any restic call with
+one line `paseka-backup: spool: <spool> has <free> MiB free, the copies of this run need up to
+<need> MiB`, exit 1, rather than leave a half-written copy.
+
+### 8. Repositories
+
+- The password is one file, `password_file`, for every repository and both ends of `copy`
+  (`--from-password-file`). Its contents are never read by `paseka-backup`, never in an argv, an
+  environment value or an output line. Each child gets `RESTIC_PASSWORD_FILE` and loses
+  `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and `RESTIC_REPOSITORY_FILE`
+  of its parent; restic's cache is `$XDG_CACHE_HOME/paseka-backup/restic`.
+- First use, as in ADR-0115: when the password file is absent, every repository is local and none
+  holds a `config`, `backup` writes 32 random bytes in hex with mode 0600 and initialises them
+  (one that names `copy_from` with `--copy-chunker-params` from its source). Otherwise a missing
+  password file stops the run with one line before any restic call. `backup` initialises a
+  missing local repository whose `config` is absent; a remote one only `init` creates, so that a
+  wrong url does not make a stray repository.
+- `sftp:` repositories get `-o sftp.command=ssh <user@host> [-i <ssh_key> -o IdentitiesOnly=yes]
+  -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=60 -o
+  StrictHostKeyChecking=accept-new -s sftp`; with `copy`, the options of both ends, of which at most
+  one is sftp.
+- `rclone:` repositories use rclone from `PATH` with its own config file.
+- With `copy_from`, the disk is read once: the source repository gets a `backup`, the one naming
+  it a `restic copy --from-repo <source url> --from-password-file <file> <snapshot id>` of the
+  snapshot the source got this run. A failed copy, or a source without a new snapshot, gives that
+  repository a direct `backup` with one warning line; a failure of one repository never stops the
+  next.
+
+### 9. Retention and check
+
+After a repository's snapshot: `restic forget --tag nightly --host <host> --group-by host,tags
+--keep-daily <d> --keep-weekly <w> --keep-monthly <m>` with `--keep-tag <t>` for each of
+`keep_tags`, and `--prune` on `prune_weekday`. Only snapshots tagged `nightly` of this host are
+candidates, and among them one that also carries a listed tag is kept, so a snapshot marked by
+hand with `restic tag --add final-2026` stays however old it gets. Then `restic check`, and on
+`prune_weekday` `restic check --read-data-subset=<n>/28` with `n` the ISO week number modulo 28
+plus 1, so 28 weeks read every pack once.
+
+### 10. Restore
+
+- `restore REPO TARGET [SNAPSHOT]` (default `latest` of the host and tag) restores into an absent
+  or empty TARGET with `restic restore --verify`, moves each database copy listed in the
+  snapshot's `manifest.json` to its source path under TARGET, checks each with
+  `PRAGMA integrity_check` and leaves command outputs at their spool path. Moving files into the
+  live paths stays the runbook's (`docs/runbooks/backup-restore.md`), with the units stopped.
+- `restore-test REPO PATH DEST`: PATH is an absolute file path inside the snapshot, DEST absent or
+  empty. It restores PATH alone from the latest snapshot of the host and tag, prints the sha256,
+  and compares it with the live PATH: equal is `restore-test: ok`, exit 0; different is exit 1
+  naming both files and the snapshot. When the live file is missing or was modified after the
+  snapshot's time (restic's time with nanoseconds, compared in UTC), the comparison is skipped with
+  one line and exit 0. An unknown REPO, a relative PATH, a non-empty DEST or a failed restore exit
+  1 with one line.
+
+### 11. Output and failures
+
+Progress goes to stdout, one line per step: each `pre`, `copied`, `reused`, `skipped`, command
+output and phase with its duration; per repository the summary fields of restic's JSON
+(`files_new`, `files_changed`, `files_unmodified`, `dirs_new`, `dirs_changed`, `data_added`,
+`data_added_packed`, `total_files_processed`, `total_bytes_processed`, `total_duration`,
+`snapshot_id`), up to 20 of restic's error messages and the last 20 lines it printed that are not
+JSON; a final line with the run's duration, the count of failures, the run's own read and write
+bytes from `/proc/self/io`, its children's block IO and its own `VmHWM`. Each failure is one
+stderr line `paseka-backup: <step>: <reason>` (ADR-0115 section 9); usage exits 2. Under the unit
+all of it is the journal.
+
+### 12. Unit and sandbox
+
+`paseka-backup.service` keeps ADR-0115's oneshot in `background.slice`, `ExecStartPre=` of the
+default repository's directory, `ExecStart=%h/.local/bin/paseka-backup backup`, the XDG
+environment and the timer, with these changes:
+
+- `Nice=19`, `IOSchedulingClass=idle`, `CPUSchedulingPolicy=batch`, `MemoryHigh=2G`,
+  `MemoryMax=3G`, `TasksMax=128`, `TimeoutStartSec=8h`: restic's index for a remote repository and
+  a first upload need more than a local one.
+- `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK`: sftp and rclone need the network,
+  and the resolver's address check uses netlink. The user manager has no `network-online.target`;
+  a run before the network is up fails that night's remote repositories and the next night tries
+  again.
+- `ProtectHome=read-only` with `ProtectSystem=strict` already lets the unit read module paths in
+  the home and outside it, as far as the account may.
+- Writable: `%h/.local/share/paseka-backup` (default repository and key), `-%S/paseka` (a
+  read-only connection to a WAL database writes its `-shm`) and the `CacheDirectory=paseka-backup`
+  (spool, fingerprints, lock, restic's cache). A database, a local repository or a spool
+  elsewhere needs its directory in a drop-in
+  `paseka-backup.service.d/20-paths.conf`; `plan` prints those `ReadWritePaths=-<dir>` lines, and
+  a copy that fails on a read-only file system names the drop-in. `~/.ssh` stays read-only:
+  `init`, run by hand, records an sftp host's key in `known_hosts` before the first timer run.
+  An rclone remote that refreshes an OAuth token rewrites its config file, so its config
+  directory goes into the same drop-in's `ReadWritePaths=`, which `plan` names for each
+  `rclone:` repository.
+- `NoNewPrivileges=yes` stays, and in a user unit every namespace option implies
+  `PrivateUsers=`, in whose user namespace no set-uid program gains root (ADR-0117): `sudo` in a
+  command state cannot work in this unit. A command state that needs root runs
+  `paseka-priv run <id>` against a policy command with `stdout = "caller"` (section 12.1), which
+  carries outputs of any size up to the state's `max_mb`. Running this unit without its sandbox so
+  that `sudo` works, as ADR-0117 does for the engine, is not chosen. On a host of case (a) it would
+  drop the read-only file system and the private `/tmp`; on a host of case (b) those are inert
+  anyway (ADR-0069) and the drop-in below clears them, but `NoNewPrivileges` is also implied by
+  the system-call filter, `RestrictAddressFamilies=`, `RestrictNamespaces=`,
+  `MemoryDenyWriteExecute=` and the other seccomp options (ADR-0117), which apply on both hosts.
+  `sudo` would need all of them gone from a unit that reads every module's secrets and talks to
+  remote hosts, and every set-uid program given back to each of its children and restic's, while
+  a backup's root output is a short fixed list of commands the owner's policy can name one by
+  one.
+- The socket of `paseka-priv` on both host states of ADR-0069. `paseka-priv.service` binds
+  `/run/paseka-priv/priv.sock` in its own mount namespace; the client `paseka-priv run` runs
+  inside this unit. This unit's sandbox is the one place that decides whether the client reaches
+  it:
+  - Case (a), unprivileged user namespaces unrestricted: the unit runs in its own user and mount
+    namespace, sees the host's `/run` read-only and connects by path; `connect()` to a socket on
+    a read-only mount is not refused (ADR-0073 section 9).
+  - Case (b), `kernel.apparmor_restrict_unprivileged_userns=1`: the user manager still puts a unit
+    with namespace options into an unprivileged user namespace, whose AppArmor profile
+    `unprivileged_userns` refuses `connect` to a socket bound in another mount namespace (ADR-0069
+    section 2). This unit then takes the treatment of the other clients of a system socket:
+    `deploy/systemd/system/client-no-userns.conf` as
+    `paseka-backup.service.d/90-system-engine.conf`, which clears `ProtectSystem`, `ProtectHome`,
+    `PrivateTmp` and `ReadWritePaths`, inert on that host in any case. `deploy/bootstrap.sh`
+    installs it by the same path and list as for the other clients: `paseka-backup` joins
+    `client_units`, which it applies when the engine is the system unit, the way a host of case
+    (b) runs (ADR-0069 section 2, ADR-0114 profile `system`). `docs/runbooks/backup-restore.md`
+    gives the same `install` line the other services' runbooks give for a host set up by hand.
+    The unit holds no namespace option beyond those four, so with the drop-in it runs without a
+    user namespace and connects, its seccomp options and `NoNewPrivileges` still on.
+
+#### 12.1 Root output through `paseka-priv`
+
+ADR-0073's policy command gets one key, `stdout`, a string: `"capture"` (the default, ADR-0073 as
+it is) or `"caller"`; any other value is refused at load with `stdout must be "capture" or
+"caller"`.
+
+- `paseka-priv run <id> [<arg>]` sends its own standard output with the request line as one
+  `SCM_RIGHTS` file descriptor (`rustix`'s `net` feature, already in the workspace declaration).
+  The request line itself is unchanged.
+- For a `"caller"` command the daemon requires that descriptor to be a pipe or a regular file open
+  for writing and gives it to the child as its stdout; it never reads or holds that output, so
+  `paseka-priv serve` keeps its memory budget for an output of any size. A missing descriptor or
+  one of another kind refuses the call with `bad_stdout` before the command runs. For a
+  `"capture"` command the daemon closes a passed descriptor and works as before.
+- `max_output_bytes` of a `"caller"` command caps its stderr only. The reply header carries
+  `"stdout_bytes":0` and the audit line `"stdout":"caller"` in place of a stdout count; exit,
+  signal, timeout and audit stay as ADR-0073 says.
+- The size limit is the caller's: `paseka-backup` reads the pipe of the command state and closes it
+  past `max_mb`, which ends the root child with `EPIPE` or `SIGPIPE` as under `| head -c`; the
+  state fails and keeps its previous output (section 6 step 7). At the state's `timeout_s`
+  `paseka-backup` ends the client; a `"caller"` command whose client went away runs until the
+  policy's `timeout_s` (at most 3600 s), so that timeout bounds it; step 11 may end such a command
+  when its client hangs up.
+- The descriptor is one the caller already holds open for writing, so the root child writes
+  nowhere the caller could not.
+- The backup unit reaches `/run/paseka-priv/priv.sock` as section 12 decides for both host
+  states, with `AF_UNIX` among its address families; `SO_PEERCRED` gives the daemon the account's
+  own uid, from outside the unit's user namespace where it has one, so `allowed_uids` names that
+  uid.
+
+### 13. Budgets
+
+| Binary | Static size | Peak RSS | IO |
+|---|---|---|---|
+| `paseka-backup` | at most 2 MiB (`ci/budgets.sh`, `PASEKA_BACKUP_MAX_BINARY_BYTES`) | its own `VmHWM` at most 24 MiB in a run that copies a 64 MiB WAL database, restic's processes not counted (its final line, checked by `ci/backup_run.py`) | a run whose databases are unchanged writes no byte to their spool copies (same inode and modification time) |
+
+It is a oneshot: no wake-up or cold-start row.
+
+### 14. Tools
+
+Restic stays the Ubuntu 24.04 package `restic` (ADR-0115 section 2), version 0.16.0 or newer
+required at run time; it brings its security fixes with the host's updates. `paseka-backup` links
+SQLite and no longer needs the `sqlite3` package; an installer may still install it for the
+runbook's manual inspection. ssh comes with the host; rclone is the owner's, only for `rclone:`
+repositories.
+
+### 15. What changes in ADR-0115
+
+| Section | Now |
+|---|---|
+| 2 | Restic as there; `sqlite3` no longer needed (section 14). |
+| 3 | The binary of section 1 instead of `deploy/backup.sh`; `backup.toml` and manifests instead of `backup.env`, which is refused (section 3); the defaults of its table are the defaults of section 4.2 and the core's manifest of 4.4. |
+| 4 | The same paths as the core's manifest, plus whatever manifests under `backup.d` name. |
+| 5 | The backup API in one step instead of `VACUUM INTO`; a persistent spool with fingerprints instead of a staging directory deleted after each run; declared databases, and found ones only under `scan_sqlite`; a database gone at copy time skipped. |
+| 6 | Forget by tag `nightly`, `--group-by host,tags`, keep 7 daily, 4 weekly, 6 monthly and `keep_tags`; prune weekly. |
+| 7 | Section 12. `bootstrap.record` no longer names `paseka-backup` beside the unit files: as a release binary it is in the install record, and `--uninstall` removes it with the other binaries. |
+| 8 | `restore REPO TARGET [SNAPSHOT]` over `manifest.json` (section 10), and `restore-test`. |
+| 9 | A failure of one state or repository is recorded and the run goes on; the run exits 1 when any was recorded. |
+| 10 | `ci/backup_run.py` checks the binary (step 10 below). |
+
+Snapshots made by ADR-0115's script carry no tag: forget never selects them, and the runbook names
+`restic forget <id>` for them.
+
+## Behaviour of the reference implementation
+
+Every behaviour of `backup_restic.py` and where it is, or why it is not carried over.
+
+| Behaviour | Here |
+|---|---|
+| Commands `run` (default), `--dry-run`, `init`, `restore-test REPO PATH DEST` | Section 2: `backup`, `plan`, `init`, `restore-test` |
+| `--config FILE` and its environment variable | Not carried: one location (section 3), so the unit and a run by hand read the same files |
+| Success: empty stdout, exit 0; failure: exit 1 and a short text on stdout; the detailed log `restic-last-run.log` | Changed: lines to stdout and the journal, one stderr line per failure, exit 1 (section 11); no log file, as there is no cron caller to keep quiet |
+| Password from `RESTIC_PASSWORD_FILE`, parent's `RESTIC_*` dropped, never in argv or log | Section 8 |
+| `RCLONE_CONFIG` defaulting to `~/.config/rclone/rclone.conf` | Not carried: rclone's own default is that path |
+| `PATH` with `~/.local/bin` first | Section 6 step 3 |
+| A fixed list of four module names, one of them the core | Replaced by the module name rule and the core's reserved names (section 4.3) |
+| `~` from the account's passwd entry or a variable | `$HOME` (section 4.3) |
+| Validation of states, kinds, keys per kind, paths, excludes, names, `check`, command keys | Section 4.3 |
+| Duplicate state path, duplicate spool name | Section 4.3 |
+| Repository name, url, `ssh_key` only for sftp, sftp url form, `copy_from` rules | Section 4.2 |
+| Any restic url accepted | Narrowed to local, `sftp:` and `rclone:` (section 4.2) |
+| Retention keys, `prune_weekday`, at least one `keep_*` | Section 4.2 |
+| Plan from metadata only; `follow`; optional and required states | Section 6 step 5, `plan` (section 2) |
+| Live database files and their `-wal`, `-shm`, `-journal` excluded | Section 6 step 5 |
+| `{repo}` placeholder in argv | Not carried: there is no checkout to name; a manifest on the host names its programs |
+| Spool `/var/tmp/...` from a variable; own directory 0700, not a link | `[backup] spool` under the cache directory (section 4.2), same checks (section 6 step 2) |
+| Fingerprint of database and non-empty `-wal`, reuse of an intact copy | Section 7.2 |
+| Backup API with all pages, bounded cache, no mmap, `journal_mode = DELETE`, check `auto`/`integrity`/`quick` at 1 GiB, atomic replace with fsync, previous copy kept on failure | Section 7.1 |
+| Command output: streamed, size limit, timeout, exit code, non-empty, atomic, previous kept | Section 6 step 7 |
+| `manifest.json` in the spool, rewritten only on change | Section 6 step 8, used by `restore` (section 10) |
+| `[[pre]]` with timeout and `fatal`, run going on | Section 6 step 4 |
+| Lock on `<spool>/.lock`, a second run refused | Section 6 step 2 |
+| Missing password file or restic fails before any restic call | Section 6 step 3, plus the version check |
+| Missing required state a failure, the rest backed up | Section 6 step 5 |
+| `--files-from-verbatim` list in the spool, removed after | Section 6 steps 9 and 11 |
+| Backup flags `--json`, `--tag nightly`, `--host`, `--group-by host,tags`, `--compression auto`, no one-file-system; `--retry-lock 10m` | Section 6 step 10 |
+| Excludes as `--exclude` arguments | Changed to `--exclude-file`, as found databases make the count unbounded |
+| Summary fields, error messages and other lines in the log; phase durations; own and children's IO | Section 11 |
+| `copy_from`: `restic copy` of the new snapshot, direct backup on copy failure or without a source snapshot | Section 8 |
+| Exit 3 an incomplete snapshot that still counts | Section 6 step 10 |
+| One repository's failure does not stop the next | Section 8 |
+| `forget --tag nightly --host --group-by host,tags` with daily, weekly, monthly; prune on the weekday | Section 9, plus `keep_tags` |
+| `check` each run, `--read-data-subset=n/28` on the prune day | Section 9 |
+| A failed `forget` skips `check` | Section 6 step 10 |
+| `init`: `cat config` probe, exit 10 as missing, `--copy-chunker-params` from the copy source | Section 2: `init` runs `restic init` on any probe other than 0 and lets restic refuse an existing repository, since restic 0.16 has no exit 10 |
+| `restore-test`: latest snapshot of host and tag, time with nanoseconds, `--include`, sha256, comparison skipped for a changed or missing source, refusals | Section 10 |
+| Any unexpected error a short failure, exit 1 | Section 11; errors are values |
+| Host fixed as a constant | `[backup] host` (section 4.2) |
+| Wrapper under `ionice -c3 nice -n19`; unit with `Nice=19`, idle IO, batch CPU, `MemoryHigh=2G`, 8 h | Section 12, in the unit itself |
+| Unit ordered after `network-online.target` | Not carried: the user manager has none (section 12) |
+| `sudo` in a command state, output up to its `max_mb` | Carried through `paseka-priv run <id>` with a policy command of `stdout = "caller"`, any size up to `max_mb` (section 12.1); `sudo` itself cannot gain root in the sandboxed unit (section 12) |
+| Data and log directories from variables with a default under the owner's home | Not carried: no log file; nothing personal in the repository |
+
+## Implementation steps
+
+Each step merges on its own and leaves `main` green; until step 9 the release still installs
+ADR-0115's script. Rust steps are proved in the Rust test lane (`python3 -m ci.broad_check`
+locally, CI jobs `test` and `architecture`), against a fake `restic` that the test writes as a
+POSIX sh script recording its argv and environment; the real restic runs only in job
+`systemd-units`. Step 11 changes only `crates/priv` and merges at any point before a manifest
+uses a `"caller"` command; step 12 follows steps 5, 10 and 11. The ADR gate counts only ADRs added in the same change, so steps 1 and 2 each
+add a short ADR naming their new crate and dependencies and pointing at this record. The 55
+reference tests are 27 test functions plus 28 parametrised cases of three of them; each is carried
+over by meaning as listed, with synthetic fixtures.
+
+| Step | Files | Criteria | Proof | Reference tests carried |
+|---|---|---|---|---|
+| 1. The TOML subset library | `crates/toml-subset/` (with `AGENTS.md`), `crates/priv/src/policy.rs`, `crates/priv/Cargo.toml`, `Cargo.toml`, `Cargo.lock`, `docs/architecture/module-map.md`, AGENTS.md | (1) `paseka-priv`'s policy tests pass unchanged on the moved reader; (2) each value form of section 4.1 decodes; (3) arrays across lines with comments and a trailing comma; (4) each refused form, a repeated key and a repeated table give their line; (5) `cargo xtask arch` accepts the users | Rust test lane | none |
+| 2. Crate, decoder, core manifest, `plan` | `crates/backup/` (with `AGENTS.md`), `Cargo.toml`, `Cargo.lock`, `docs/architecture/module-map.md`, AGENTS.md | (1) the example of section 5 decodes with the defaults of section 4; (2) every refusal of sections 4.2 and 4.3 is its one line; (3) a `backup.env` makes every command exit 1 with its line; (4) the core's manifest from the XDG directories and a synthetic `gateway.toml`, a malformed value refused; (5) `plan` lists states, skipped and missing ones (exit 1), excludes, repositories, retention and drop-in lines, opens no database and runs no restic | Rust test lane | the 14 cases of `test_config_rejects_malformed_state`, the 11 of `test_config_rejects_malformed_document`, the 3 of `test_copy_from_validation`, `test_config_expands_tilde_defaults_and_keeps_exclude`, `test_bad_toml_is_a_config_error_with_short_stdout`, `test_dry_run_touches_neither_sqlite_nor_restic` |
+| 3. Spool and database copies | `crates/backup/` | (1) a copy taken while another thread commits holds every row committed before it, is one file of mode 0600 and the live files are excluded; (2) `check` by kind and size, a failed check keeps the previous copy and fails the run; (3) an unchanged database is reused (same inode and modification time, line `reused`), a changed database or `-wal`, a missing or damaged copy is copied again; (4) `scan_sqlite` finds databases outside the excludes, a vanished one is skipped with its line and exit 0, another open error fails; (5) a database whose sparse size exceeds the spool's free space stops the run with the spool line before any copy | Rust test lane | `test_sqlite_snapshot_is_atomic_and_checked`, `test_sqlite_snapshot_auto_uses_quick_check_for_large`, `test_unchanged_sqlite_source_reuses_previous_snapshot`, `test_damaged_or_missing_snapshot_is_redone`, `test_integrity_failure_keeps_previous_spool_snapshot_and_fails` |
+| 4. One repository | `crates/backup/` | (1) the backup argv, the path list and the exclude file of section 6, the summary line; (2) the password only as `RESTIC_PASSWORD_FILE`, parent `RESTIC_*` dropped, the value in no argv or output, first-use key and init of a local repository; (3) a missing password file or restic, or restic older than 0.16, fails before any restic call; (4) a missing required state fails the run while the rest is backed up, a held lock refuses the run; (5) `manifest.json` and the removal of stale spool files | Rust test lane | `test_run_success_contract_and_restic_argv`, `test_missing_required_source_fails_but_backs_up_the_rest`, `test_missing_password_file_fails_before_restic`, `test_concurrent_run_is_refused` |
+| 5. Preparation and command states | `crates/backup/` | (1) `pre` warns or fails by `fatal` and the backup still runs; (2) a command output within `max_mb` lands in the spool, a longer one, a non-zero exit, an empty output or a timeout fails and keeps the previous output; (3) `requires` skips a command; (4) the free-space check counts `max_mb` | Rust test lane | `test_pre_commands_fatal_and_warn`, `test_command_source_goes_to_spool_with_size_limit` |
+| 6. Several repositories | `crates/backup/` | (1) with `copy_from` one `backup` and one `copy` of its snapshot id, retention and check on both; (2) a failed copy gives a direct backup; (3) a failed source gives the next a direct backup and no copy; (4) a failed repository leaves the next backed up and fails the run; (5) the sftp options of section 8 | Rust test lane | `test_copy_from_repo_reads_disk_once`, `test_copy_failure_falls_back_to_direct_backup`, `test_copy_skipped_when_source_backup_failed`, `test_one_repo_failure_does_not_stop_the_other`, `test_sftp_repository_uses_key_batchmode_and_identities_only` |
+| 7. `init`, retention, check | `crates/backup/` | (1) `init` leaves an existing repository and creates a missing one, with `--copy-chunker-params` from its source; (2) `forget` flags with `--tag nightly` and one `--keep-tag` per listed tag; (3) `--prune` and `--read-data-subset=n/28` only on `prune_weekday` | Rust test lane | `test_init_copies_chunker_params_from_source`, `test_init_creates_only_missing_repositories`, `test_prune_day_adds_prune_and_read_data_subset` |
+| 8. `restore`, `restore-test`, `snapshots` | `crates/backup/` | (1) `restore-test` equal, different, source changed after the snapshot, source missing; (2) its refusals; (3) restic's time with nanoseconds and offsets; (4) `restore` moves the copies by `manifest.json` and checks them, refuses a non-empty target | Rust test lane | `test_restore_test_compares_sha256`, `test_parse_restic_time_handles_nanoseconds` |
+| 9. Release and install | `ci/release.sh`, `deploy/install.sh`, `deploy/backup.sh` (removed), `deploy/bootstrap.sh`, `ci/install_run.py`, `ci/bootstrap_run.py`, `ci/budgets.sh`, `.github/workflows/ci.yml`, AGENTS.md, README.md | (1) the release holds `paseka-backup`, static, answering `--version`; (2) `install.sh` installs it with the binaries, lists it in `--verify` and the install record, and no longer installs a script; (3) `bootstrap.sh` keeps no backup-script line and `--uninstall` removes the binary through the install record; (4) the size budget of section 13 | jobs `release` and `budgets` | none |
+| 10. Unit and round trip | `deploy/systemd/paseka-backup.service`, `deploy/systemd/paseka-backup.timer`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`, AGENTS.md, README.md | (1) the installed unit backs up synthetic paseka and qb state and a synthetic module manifest into a local repository and a second local one by `copy_from` while a WAL database is written, and its properties show section 12's values; (2) after the directories are deleted, `restore` gives every file its bytes and every database its rows and `integrity_check`, and `restore-test` passes and fails as section 10 says; (3) a second run reuses the unchanged copies, a database removed during the run is skipped; (4) three runs leave what the retention keeps, a `final-2026` snapshot kept; (5) the run's `VmHWM` within section 13 | job `systemd-units` | `test_wrapper_execs_under_idle_io_and_nice` |
+| 11. Root output through `paseka-priv` | `crates/priv/src/policy.rs`, `crates/priv/src/wire.rs`, `crates/priv/src/serve.rs`, `crates/priv/src/child.rs`, `crates/priv/src/client.rs`, `crates/priv/tests/serve.rs`, `crates/priv/AGENTS.md`, `ci/priv_run.py` | (1) the policy accepts `stdout = "capture"` and `"caller"` and refuses another value with its line; (2) `paseka-priv run` of a `"caller"` command writes a 64 MiB output into the client's stdout pipe byte for byte, with `stdout_bytes` 0 in the reply and `"stdout":"caller"` in the audit line; (3) a `"caller"` call without a descriptor, or with one that is not a writable pipe or file, is refused `bad_stdout` and the command does not run; (4) a reader that closes the pipe early ends the child by `EPIPE` or `SIGPIPE` within the timeout; (5) `paseka-priv serve`'s `VmHWM` after a 64 MiB `"caller"` call stays within its budget | Rust test lane; job `budgets` (`ci/priv_run.py`) | none: the reference ran `sudo`; the state's own behaviour is carried in step 5 |
+| 12. Root output from inside the installed unit on both host states | `deploy/bootstrap.sh` (`paseka-backup` in `client_units`), `ci/bootstrap_run.py`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`; `deploy/systemd/system/client-no-userns.conf` byte for byte as it is | (1) `deploy/bootstrap.sh --profile system` installs `client-no-userns.conf` as `paseka-backup.service.d/90-system-engine.conf` beside the other clients' and `--uninstall` removes it (`ci/bootstrap_run.py root`); (2) with `paseka-priv.service` installed as root on a synthetic policy holding one `"caller"` command of 20 MiB of synthetic output, the installed `paseka-backup.service` under `kernel.apparmor_restrict_unprivileged_userns=1` with that drop-in ends `Result=success` with the command state's spool file holding those bytes; (3) the same without the drop-in fails that state with the connect refusal in its line, the case the drop-in exists for; (4) under `kernel.apparmor_restrict_unprivileged_userns=0` without the drop-in the unit runs in its own mount namespace and ends `Result=success` with the same bytes | job `systemd-units`: the step sets each state with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` and `=0`, as its user namespace step already does for `=0` | none |
+
+Not carried: `test_profile_config_loads_with_expected_policy` and
+`test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the
+secretary's older script, both outside this repository; the card that switches the secretary's
+backup compares `paseka-backup plan` with the reference's dry run on that manifest on the host.
+
+## Consequences
+
+- One more crate, one library crate, one release binary of at most 2 MiB; `deploy/backup.sh`
+  goes. No new external crate.
+- `paseka-priv`'s module-internal wire carries a file descriptor beside its request line, and a
+  policy command may hand its stdout to the caller; the owner's policy decides which commands do.
+- The owner's secretary can drop its own backup unit once its manifest, without its repositories
+  and without the states the core's manifest now holds, lies under `backup.d` and `backup.toml`
+  names its repositories with `host` set to its series' host: the same tag, host and grouping
+  continue that series, and only the spool paths in the snapshots change.
+- `backup.env` stops a v0.1.0-alpha host's backup until the owner moves its values; with no
+  `backup.env` such a host goes on into the same local repository, its earlier snapshots outside
+  the retention.
+- A repository on the same disk still does not survive the host; sftp and rclone repositories
+  now can, encrypted with restic's key only. ADR-0057 stays the plan for copies encrypted with the
+  owner's keys.
+- Every module path the account can read can be backed up, and every directory holding a WAL
+  database outside `%S/paseka` needs its drop-in line, which `plan` prints.
