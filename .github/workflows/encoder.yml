@@ -52,6 +52,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -107,6 +109,8 @@ jobs:
       PASEKA_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
@@ -116,9 +120,11 @@ jobs:
           name: encoder-e5
           path: encoder-e5
       - name: CPU
+        env:
+          RUNNER_LABEL: ${{ matrix.os }}
         run: |
           {
-            echo "### ${{ matrix.os }}"
+            echo "### ${RUNNER_LABEL}"
             uname -m
             if [ -r /proc/cpuinfo ]; then grep -m1 -E '^(model name|Features|flags)' /proc/cpuinfo | cut -c1-400; fi
             if command -v sysctl > /dev/null && [ "$(uname)" = Darwin ]; then
