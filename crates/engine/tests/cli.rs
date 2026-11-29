@@ -74,6 +74,7 @@ fn engine(cwd: &Path) -> Command {
         .env_remove("PASEKA_ENGINE_MAIN_CHANNEL")
         .env_remove("PASEKA_ENGINE_TURN_REMINDER_FILE")
         .env_remove("PASEKA_ENGINE_TRACE_FILE")
+        .env_remove("PASEKA_ENGINE_EVENTS_FILE")
         .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_ROUTE")
         .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE")
         .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE")
@@ -218,10 +219,14 @@ fn version_succeeds_and_other_invocations_print_usage() {
     );
     assert_eq!(stderr(&out), "");
 
-    let usage_errors: [&[&str]; 11] = [
+    let usage_errors: [&[&str]; 15] = [
         &[],
         &["--help"],
         &["run"],
+        &["report"],
+        &["report", "send"],
+        &["report", "export", "--out"],
+        &["report", "export", "--out", "a", "--out", "b"],
         &["--version", "extra"],
         &["run", "--session", "s", "--route", "r"],
         &["run", "--session", "s", "--route", "r", "--prompt"],
@@ -2861,4 +2866,362 @@ fn without_a_config_file_run_and_serve_refuse_to_start_and_the_file_in_the_xdg_d
 /// The exit status of a refused config: 2 for `serve`, so its unit does not restart it, else 1.
 fn refused_config_code(args: &[String]) -> i32 {
     if args[0] == "serve" { 2 } else { 1 }
+}
+
+/// A string no line of the event journal or its export may carry.
+const CANARY: &str = "canary-5d1e83a7";
+
+/// The lines of the ndjson file `path`.
+fn ndjson(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The `kind` of each line.
+fn kinds(lines: &[Value]) -> Vec<&str> {
+    lines.iter().map(|l| l["kind"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn no_conversation_text_reaches_the_event_journal_or_its_export() {
+    let refused = GatewayError {
+        message: Some(format!("vendor answered HTTP 400: {CANARY}")),
+        ..gateway_error(ErrorClass::BadRequest)
+    };
+    let file = format!("{CANARY}.txt");
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call("c1", "read_file", json!({"path": file}))]),
+        text_step(&format!("The file says {CANARY}.")),
+        Answer::Reject(400, refused),
+    ]);
+    let dir = Scratch::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join(&file), format!("{CANARY}\n")).unwrap();
+    let db = dir.0.join("journal.sqlite3");
+    let (events, trace) = (dir.0.join("events.ndjson"), dir.0.join("trace.ndjson"));
+    let reminder = dir.0.join("reminder.md");
+    fs::write(&reminder, format!("Reminder {CANARY}.")).unwrap();
+    let config = write_config(
+        &dir.0,
+        &format!(
+            "{}main_channel = \"main-chat\"\nturn_reminder_file = \"{}\"\nevents_file = \"{}\"\n\
+             trace_file = \"{}\"\n",
+            config_text(fake.socket(), &db, &dir.0),
+            reminder.display(),
+            events.display(),
+            trace.display()
+        ),
+    );
+    let turn = |prompt: String| {
+        engine(&work)
+            .args(run_args(&format!("chat-{CANARY}"), &prompt))
+            .args(["--channel", "main-chat"])
+            .env("PASEKA_CONFIG", &config)
+            .output()
+            .unwrap()
+    };
+
+    let out = turn(format!("Read {CANARY}.txt"));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains(CANARY));
+    let out = turn(format!("Again {CANARY}"));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+
+    // The trace carries the turn context and the error text, so both reached the emission points.
+    let traced = fs::read_to_string(&trace).unwrap();
+    assert!(traced.matches(CANARY).count() >= 3, "{traced}");
+    let journal = fs::read_to_string(&events).unwrap();
+    assert!(!journal.contains(CANARY), "{journal}");
+    let lines = ndjson(&events);
+    assert_eq!(
+        kinds(&lines),
+        [
+            "turn", "context", "tools", "request", "tool", "request", "turn_end", "turn",
+            "context", "tools", "request", "turn_end"
+        ]
+    );
+    for line in &lines {
+        assert_eq!(line["paseka"], json!(paseka_contracts::BUILD_VERSION));
+        if ["request", "tool"].contains(&line["kind"].as_str().unwrap()) {
+            assert!(line["ms"].as_f64().unwrap() >= 0.0, "{line}");
+        }
+    }
+    assert_eq!(lines[4]["name"], json!("read_file"));
+    assert_eq!(
+        (lines[6]["end"].clone(), lines[6]["stop"].clone()),
+        (json!("stopped"), json!("end"))
+    );
+    assert_eq!(lines[10]["error"], json!("refused"));
+    assert_eq!(
+        (lines[11]["end"].clone(), lines[11]["error"].clone()),
+        (json!("error"), json!("refused"))
+    );
+
+    let report = dir.0.join("report.ndjson");
+    let out = engine(&dir.0)
+        .args(["report", "export", "--out"])
+        .arg(&report)
+        .env("PASEKA_CONFIG", &config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let exported = fs::read_to_string(&report).unwrap();
+    assert!(!exported.contains(CANARY), "{exported}");
+    let exported = ndjson(&report);
+    assert_eq!(exported[0]["kind"], json!("export"));
+    assert_eq!(exported[1..], lines[..]);
+}
+
+/// The event journal of one turn with a tool call, the trace on or off, without its times.
+fn journal_of_a_turn(trace: bool) -> Vec<Value> {
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call("c1", "read_file", json!({"path": "a.txt"}))]),
+        text_step("read"),
+    ]);
+    let dir = Scratch::new();
+    fs::write(dir.0.join("a.txt"), "a-line\n").unwrap();
+    let db = dir.0.join("journal.sqlite3");
+    let events = dir.0.join("events.ndjson");
+    let mut text = format!(
+        "{}events_file = \"{}\"\n",
+        config_text(fake.socket(), &db, &dir.0),
+        events.display()
+    );
+    if trace {
+        text = format!(
+            "{text}trace_file = \"{}\"\n",
+            dir.0.join("trace.ndjson").display()
+        );
+    }
+    let config = write_config(&dir.0, &text);
+    let out = engine(&dir.0)
+        .args(run_args("chat", "read it"))
+        .env("PASEKA_CONFIG", &config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(dir.0.join("trace.ndjson").exists(), trace);
+    let mut lines = ndjson(&events);
+    for line in &mut lines {
+        let line = line.as_object_mut().unwrap();
+        for time in ["at", "start", "end", "ms"] {
+            line.remove(time);
+        }
+    }
+    lines
+}
+
+#[test]
+fn the_event_journal_does_not_depend_on_the_trace_and_is_not_written_without_its_key() {
+    let with_trace = journal_of_a_turn(true);
+    assert_eq!(
+        kinds(&with_trace),
+        [
+            "turn", "context", "tools", "request", "tool", "request", "turn_end"
+        ]
+    );
+    assert_eq!(with_trace, journal_of_a_turn(false));
+
+    let fake = FakeGateway::start(vec![text_step("hi")]);
+    let dir = Scratch::new();
+    let db = dir.0.join("journal.sqlite3");
+    let trace = dir.0.join("trace.ndjson");
+    let config = write_config(
+        &dir.0,
+        &format!(
+            "{}trace_file = \"{}\"\n",
+            config_text(fake.socket(), &db, &dir.0),
+            trace.display()
+        ),
+    );
+    let out = engine(&dir.0)
+        .args(run_args("chat", "hi"))
+        .env("PASEKA_CONFIG", &config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let written: Vec<PathBuf> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ndjson"))
+        .collect();
+    assert_eq!(written, [trace]);
+}
+
+#[test]
+fn report_export_keeps_both_files_in_order_drops_unlisted_fields_and_opens_no_socket() {
+    let dir = Scratch::new();
+    let events = dir.0.join("events.ndjson");
+    fs::write(
+        dir.0.join("events.ndjson.1"),
+        format!(
+            "{}\nnot json\n{}\n",
+            json!({"v": 1, "at": 1.5, "kind": "request", "ms": 40, "note": CANARY,
+                "usage": {"input": 7, "text": CANARY}}),
+            json!({"v": 1, "at": 1.6, "kind": "message", "text": CANARY}),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &events,
+        format!(
+            "{}\n",
+            json!({"v": 1, "at": 2.5, "kind": "tool", "name": "terminal", "id": CANARY,
+                "is_error": false, "ms": CANARY})
+        ),
+    )
+    .unwrap();
+    let config = write_config(
+        &dir.0,
+        &format!("[engine]\nevents_file = \"{}\"\n", events.display()),
+    );
+    let report = dir.0.join("report.ndjson");
+    let calls = dir.0.join("network.strace");
+    let out = Command::new("strace")
+        .args(["-f", "-e", "trace=%network", "-o"])
+        .arg(&calls)
+        .arg(BIN)
+        .args(["report", "export", "--config"])
+        .arg(&config)
+        .arg("--out")
+        .arg(&report)
+        .env_clear()
+        .output()
+        .expect("strace on PATH");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "paseka-engine report export: 2 lines to {} (2 dropped)\n",
+            report.display()
+        )
+    );
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert!(
+        calls.lines().all(|l| l.contains("+++ exited with")),
+        "{calls}"
+    );
+    assert_eq!(
+        fs::metadata(&report).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let lines = ndjson(&report);
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        (
+            lines[0]["v"].clone(),
+            lines[0]["kind"].clone(),
+            lines[0]["paseka"].clone()
+        ),
+        (
+            json!(1),
+            json!("export"),
+            json!(paseka_contracts::BUILD_VERSION)
+        )
+    );
+    assert!(lines[0]["at"].as_f64().unwrap() > 1.7e9);
+    assert_eq!(
+        lines[1..],
+        [
+            json!({"v": 1, "at": 1.5, "kind": "request", "ms": 40, "usage": {"input": 7}}),
+            json!({"v": 1, "at": 2.5, "kind": "tool", "name": "terminal", "is_error": false}),
+        ]
+    );
+
+    let out = engine(&dir.0)
+        .args(["report", "export", "--config"])
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let named = stdout(&out);
+    let path = named
+        .strip_prefix("paseka-engine report export: 2 lines to ")
+        .and_then(|rest| rest.strip_suffix(" (2 dropped)\n"))
+        .unwrap_or_else(|| panic!("{named}"));
+    let path = Path::new(path);
+    assert!(path.starts_with(fs::canonicalize(&dir.0).unwrap()) || path.starts_with(&dir.0));
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("paseka-report-")
+    );
+    assert_eq!(ndjson(path)[1..], lines[1..]);
+}
+
+#[test]
+fn report_export_without_a_journal_fails_with_one_line_naming_the_key() {
+    let dir = Scratch::new();
+    let report = dir.0.join("report.ndjson");
+    let events = dir.0.join("events.ndjson");
+    let cases = [
+        (
+            String::new(),
+            "paseka-engine report export: missing engine.events_file: set it in the config file \
+             or in PASEKA_ENGINE_EVENTS_FILE\n"
+                .to_owned(),
+        ),
+        (
+            format!("[engine]\nevents_file = \"{}\"\n", events.display()),
+            format!(
+                "paseka-engine report export: no event journal at {} (engine.events_file)\n",
+                events.display()
+            ),
+        ),
+    ];
+    for (text, line) in cases {
+        let config = write_config(&dir.0, &text);
+        let out = engine(&dir.0)
+            .args(["report", "export", "--out"])
+            .arg(&report)
+            .env("PASEKA_CONFIG", &config)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert_eq!(stderr(&out), line);
+        assert_eq!(stdout(&out), "");
+        assert!(!report.exists());
+    }
+}
+
+#[test]
+fn report_export_refuses_an_out_that_is_the_journal_and_leaves_it_unchanged() {
+    let dir = Scratch::new();
+    let events = dir.0.join("events.ndjson");
+    let rotated = dir.0.join("events.ndjson.1");
+    let line = format!(
+        "{}\n",
+        json!({"v": 1, "at": 1.5, "kind": "tools", "count": 3})
+    );
+    fs::write(&events, &line).unwrap();
+    fs::write(&rotated, &line).unwrap();
+    let config = write_config(
+        &dir.0,
+        &format!("[engine]\nevents_file = \"{}\"\n", events.display()),
+    );
+    let same_rotated = dir.0.join(".").join("events.ndjson.1");
+    for out in [&events, &same_rotated] {
+        let out_run = engine(&dir.0)
+            .args(["report", "export", "--out"])
+            .arg(out)
+            .env("PASEKA_CONFIG", &config)
+            .output()
+            .unwrap();
+        assert_eq!(out_run.status.code(), Some(1), "{}", out.display());
+        assert_eq!(
+            stderr(&out_run),
+            format!(
+                "paseka-engine report export: --out {} is the event journal or its rotated file\n",
+                out.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(&events).unwrap(), line);
+        assert_eq!(fs::read_to_string(&rotated).unwrap(), line);
+    }
 }

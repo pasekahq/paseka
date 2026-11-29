@@ -1018,7 +1018,7 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
     run.chain = Chain::new(vec![Box::new(TurnReminder::new(
         "Synthetic reminder.".into(),
     ))]);
-    run.trace = Some(Trace::new(path.clone(), 3, 9));
+    run.trace = Trace::new(Some(path.clone()), None, 3, 9);
     let out = run.go(&fake);
     assert!(
         matches!(out.ended, Ended::Stopped(StopReason::End)),

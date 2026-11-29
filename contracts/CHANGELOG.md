@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.21.0
+- Key `engine.events_file` (`string`; additive, ADR-0116): the event journal of the engine's
+  turns, one JSON object per line with only event types, times, durations, counts, error classes
+  and the build version; `paseka report export` collects it into one file. Unset, the engine
+  writes no journal. The owner installer's template `deploy/paseka.toml.in` sets it.
+
 ## C9 0.20.0
 - Key `engine.bot_name` (`string`; additive, ADR-0114): the assistant's name, which the engine's
   system prompt states in one line after SOUL.md; unset, the prompt has no such line. The owner
