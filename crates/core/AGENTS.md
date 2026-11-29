@@ -12,6 +12,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ADR-0040 section 6). `doctor` (`doctor.rs`) reuses the gateway probe of `status.rs` and checks the
   bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
   the two constants there.
+  `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
 - `uncertain` is final for delivery; only the owner's C1 `reconcile` (ADR-0099) leaves it, and

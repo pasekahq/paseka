@@ -53,10 +53,10 @@ use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
 use paseka_engine::wire::c8::Session;
 use paseka_engine::zone::{self, Zone};
-use paseka_engine::{archive, garden, night, window};
+use paseka_engine::{archive, events, garden, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH]\n";
 
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
@@ -135,6 +135,18 @@ fn main() -> ExitCode {
             let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
             return ExitCode::from(code);
         }
+        Some(Command::Report { config, out }) => {
+            return match report(config.as_deref(), out) {
+                Ok(line) => match writeln!(std::io::stdout().lock(), "{line}") {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::from(EXIT_FAILURE),
+                },
+                Err(line) => {
+                    let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
+                    ExitCode::from(EXIT_FAILURE)
+                }
+            };
+        }
         None => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
             return ExitCode::from(EXIT_USAGE);
@@ -196,6 +208,10 @@ enum Command {
     Run(Run, Option<PathBuf>),
     Serve(Option<PathBuf>),
     Night(night::Options, Option<PathBuf>),
+    Report {
+        config: Option<PathBuf>,
+        out: Option<PathBuf>,
+    },
 }
 
 /// `serve [--config PATH]`, or `run` with each flag at most once and the required ones
@@ -210,6 +226,9 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
     }
     if args.first().is_some_and(|a| a == "night") {
         return parse_night(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "report") {
+        return parse_report(&args[1..]);
     }
     let mut args = args.into_iter();
     if args.next()? != "run" {
@@ -295,6 +314,56 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
         },
         config,
     ))
+}
+
+/// `report export [--config PATH] [--out PATH]`, each flag at most once; `None` is a usage error.
+fn parse_report(args: &[OsString]) -> Option<Command> {
+    let (export, flags) = args.split_first()?;
+    if export != "export" {
+        return None;
+    }
+    let (mut config, mut out) = (None, None);
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let slot = match flag.to_str()? {
+            "--config" => &mut config,
+            "--out" => &mut out,
+            _ => return None,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(PathBuf::from(flags.next()?));
+    }
+    Some(Command::Report { config, out })
+}
+
+/// Exports the event journal `engine.events_file` names to `out`, by default
+/// `paseka-report-<unix seconds>.ndjson` in the working directory (ADR-0116); the line naming
+/// the file written, or the one line of the failure.
+fn report(config: Option<&Path>, out: Option<PathBuf>) -> Result<String, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("paseka-engine report export: {e}");
+    let setting = config::EVENTS_FILE;
+    let events = Config::read(config, &env)
+        .and_then(|config| config.path(setting, env(setting.env)))
+        .map_err(|e| failed(&e))?;
+    let out = match out {
+        Some(out) => out,
+        None => std::path::absolute(format!("paseka-report-{}.ndjson", unix_now()))
+            .map_err(|e| failed(&e))?,
+    };
+    match events::export(&events, &out) {
+        Ok(done) => Ok(format!(
+            "paseka-engine report export: {} lines to {} ({} dropped)",
+            done.kept,
+            out.display(),
+            done.dropped
+        )),
+        Err(e @ events::ExportError::NoJournal(_)) => {
+            Err(failed(&format_args!("{e} ({})", setting.key)))
+        }
+        Err(e) => Err(failed(&e)),
+    }
 }
 
 /// Runs the night gardener once; the exit status and its summary line: 0 when it ran to its end
@@ -1054,9 +1123,9 @@ fn route_of<'a>(run: &'a Run, session: &'a Session, default: &'a String) -> &'a 
 
 /// The ephemeral context of `run`: the caller's, then in an owner turn the pointers of the
 /// garden of `garden` for its prompt, joined by a blank line. A failed or late `pointers` call
-/// is one stderr line and no pointers, and the turn goes on. With `engine.trace_file` set, also
-/// the trace of the turn `next` on `route`, its `turn` line written (ADR-0092); a trace setting
-/// that cannot be used is one stderr line and no trace.
+/// is one stderr line and no pointers, and the turn goes on. With `engine.trace_file` or
+/// `engine.events_file` set, also the trace of the turn `next` on `route`, its `turn` line
+/// written (ADR-0092, ADR-0116).
 fn turn_context(
     config: &Config,
     garden: Option<&garden::Client>,
@@ -1110,17 +1179,23 @@ fn turn_context(
     (context, trace)
 }
 
-/// The trace of turn `next` when `engine.trace_file` is set; a setting that cannot be used is
-/// one stderr line and no trace, never a failed turn.
+/// The trace of turn `next` when `engine.trace_file` or `engine.events_file` is set; a setting
+/// that cannot be used is one stderr line and that file off, never a failed turn.
 fn trace_of(config: &Config, next: journal::Turn) -> Option<Trace> {
-    match config.path(config::TRACE_FILE, env(config::TRACE_FILE.env)) {
-        Ok(path) => Some(Trace::new(path, next.session, next.number)),
+    let file = |setting: config::Setting| match config.path(setting, env(setting.env)) {
+        Ok(path) => Some(path),
         Err(config::Error::Missing(_)) => None,
         Err(e) => {
-            let _ = writeln!(std::io::stderr().lock(), "paseka-engine: trace off: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "paseka-engine: {e}; file off");
             None
         }
-    }
+    };
+    Trace::new(
+        file(config::TRACE_FILE),
+        file(config::EVENTS_FILE),
+        next.session,
+        next.number,
+    )
 }
 
 /// The core profile block of the file `garden.core_file` names, read now; empty when the key is

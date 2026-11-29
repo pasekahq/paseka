@@ -172,6 +172,10 @@
           "type": "string",
           "description": "The debug trace file of the engine's turns, one JSON object per line (ADR-0092); unset, nothing is written."
         },
+        "events_file": {
+          "type": "string",
+          "description": "The event journal of the engine's turns, one JSON object per line holding event types, times, durations, counts, error classes and the build version and no conversation text (ADR-0116); unset, nothing is written."
+        },
         "stall_guards": {
           "type": ["boolean", "integer", "string"],
           "description": "Switch of the identical-call notice and stub."

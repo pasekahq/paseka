@@ -393,6 +393,11 @@ impl Registry {
         self.entries.iter().map(|(d, _)| d.clone()).collect()
     }
 
+    /// Whether a tool of the name `name` is registered.
+    pub fn knows(&self, name: &str) -> bool {
+        self.entries.iter().any(|(d, _)| d.name == name)
+    }
+
     /// Runs the tool `name`; an unknown or empty name or an interrupted handle is an `is_error`
     /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it.
     pub fn execute(&self, name: &str, input: &Map<String, Value>, ctx: Context<'_>) -> Output {

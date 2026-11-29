@@ -21,6 +21,7 @@ use paseka_contracts::generated::c4g::{
 };
 
 use crate::compress::{self, Compaction, Compression, MAX_COMPRESSION_ATTEMPTS};
+use crate::events::ErrorKind;
 use crate::gateway::{Client, Error, Turn};
 use crate::jobs::OwnerBudget;
 use crate::policy::{Chain, Origin, StopDecision};
@@ -797,7 +798,13 @@ impl Agent<'_> {
             for (((call, output), (start, end)), spilled) in
                 calls.iter().zip(&outputs).zip(&spans).zip(&spilled)
             {
-                trace.record(
+                // A name the registry does not know is text the model wrote.
+                let unknown: &[(&str, serde_json::Value)] = if self.tools.knows(&call.name) {
+                    &[]
+                } else {
+                    &[("name", serde_json::Value::Null)]
+                };
+                trace.record_with(
                     "tool",
                     serde_json::json!({
                         "request_id": live.request.request_id,
@@ -810,6 +817,7 @@ impl Agent<'_> {
                         "is_error": output.is_error,
                         "spilled": spilled,
                     }),
+                    unknown,
                 );
             }
         }
@@ -850,14 +858,15 @@ impl Agent<'_> {
         let start = trace::now();
         let reply = self.answer_untraced(request, unsigned, interrupt, sleeper, step);
         let end = trace::now();
-        let (stop_reason, error) = match &reply {
-            Ok(reply) => (Some(reply.reason), None),
+        let (stop_reason, error, class) = match &reply {
+            Ok(reply) => (Some(reply.reason), None, None),
             Err(ended) => (
                 None,
                 Some(format!("{ended:?}").chars().take(300).collect::<String>()),
+                ErrorKind::of(ended).map(ErrorKind::as_str),
             ),
         };
-        trace.record(
+        trace.record_with(
             "request",
             serde_json::json!({
                 "request_id": step.request_id,
@@ -871,6 +880,7 @@ impl Agent<'_> {
                 "stop": stop_reason,
                 "error": error,
             }),
+            &[("error", serde_json::json!(class))],
         );
         reply
     }

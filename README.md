@@ -359,6 +359,11 @@ answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's nam
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 
+To report a fault, `paseka report export [--config PATH] [--out PATH]` collects the engine's event
+journal (`engine.events_file`, on in an owner install) into one 0600 file and prints its path. The
+journal holds event types, times, durations, counts, error classes and the build version, never
+conversation text (ADR-0116); nothing is sent, the owner sends the file by hand.
+
 `<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
 same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
