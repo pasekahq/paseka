@@ -10,8 +10,8 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use serde_json::{Map, Value};
 
-use crate::child::{self, KEEP, Lines, Stderr, clip};
-use crate::config::Url;
+use crate::child::{self, KEEP, Lines, Stderr, printable};
+use crate::config::{Repository, Url};
 use crate::{Dirs, escape_controls, shown};
 
 /// The oldest restic with `--retry-lock` and `backup --group-by`.
@@ -141,7 +141,7 @@ impl Restic {
         let version = parse_version(first).ok_or_else(|| {
             fail(format!(
                 "version cannot be read from \"{}\"",
-                clip(&escape_controls(first))
+                printable(first.as_bytes())
             ))
         })?;
         if version < MIN_VERSION {
@@ -164,11 +164,12 @@ impl Restic {
         command
     }
 
-    /// restic as [`Restic::child`], `--repo` when given.
-    pub fn command(&self, repository: Option<&Url>) -> Command {
+    /// restic as [`Restic::child`], with `--repo` and the sftp options of `repository` when given.
+    pub fn command(&self, repository: Option<&Repository>) -> Command {
         let mut command = self.child(&self.program);
-        if let Some(url) = repository {
-            command.arg("--repo").arg(url_arg(url));
+        if let Some(repository) = repository {
+            command.arg("--repo").arg(url_arg(&repository.url));
+            sftp_options(&mut command, repository);
         }
         command
     }
@@ -200,7 +201,7 @@ impl Output {
             if self.other.len() == KEEP {
                 self.other.pop_front();
             }
-            self.other.push_back(clip(&escape_controls(line)));
+            self.other.push_back(printable(line.as_bytes()));
             return;
         };
         match message.get("message_type").and_then(Value::as_str) {
@@ -208,7 +209,7 @@ impl Output {
             Some("error") => {
                 self.error_count += 1;
                 if self.errors.len() < KEEP {
-                    self.errors.push(clip(&escape_controls(line)));
+                    self.errors.push(printable(line.as_bytes()));
                 }
             }
             _ => {}
@@ -244,11 +245,31 @@ pub fn ended(status: ExitStatus) -> String {
     }
 }
 
+/// Adds `-o sftp.command=ssh ...` of an `sftp:` repository (ADR-0118 section 8), nothing for
+/// another; a bare host is an alias whose user and address come from ssh's config.
+pub fn sftp_options(command: &mut Command, repository: &Repository) {
+    let Url::Sftp { target, .. } = &repository.url else {
+        return;
+    };
+    let mut ssh = OsString::from("sftp.command=ssh ");
+    ssh.push(target);
+    if let Some(key) = &repository.ssh_key {
+        ssh.push(" -i ");
+        ssh.push(key);
+        ssh.push(" -o IdentitiesOnly=yes");
+    }
+    ssh.push(
+        " -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=60 \
+         -o StrictHostKeyChecking=accept-new -s sftp",
+    );
+    command.arg("-o").arg(ssh);
+}
+
 /// The url as restic's `--repo` takes it.
-fn url_arg(url: &Url) -> &OsStr {
+pub fn url_arg(url: &Url) -> &OsStr {
     match url {
         Url::Local(path) => path.as_os_str(),
-        Url::Sftp(text) | Url::Rclone(text) => OsStr::new(text),
+        Url::Sftp { url: text, .. } | Url::Rclone(text) => OsStr::new(text),
     }
 }
 

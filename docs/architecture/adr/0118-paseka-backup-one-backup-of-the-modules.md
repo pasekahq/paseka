@@ -132,7 +132,7 @@ backup.toml holds [backup], [[repository]] and [retention]`; `[[state]]` or `[[p
 | Key | Type | Default | Rule |
 |---|---|---|---|
 | `name` | string | required | `[A-Za-z0-9_-]+`, unique |
-| `url` | string | required | no whitespace; one of: an absolute path or `~/...` (a local repository, not under a backed-up `dir` state), `sftp:user@host:/path`, `rclone:remote:path`. Other restic backends are refused: their credentials come from environment variables the unit does not pass, and rclone reaches the same stores through its config file |
+| `url` | string | required | no whitespace; one of: an absolute path or `~/...` (a local repository, not under a backed-up `dir` state), `sftp:user@host:/path` or `sftp:host:/path` (`host` an ssh alias whose user and address come from the ssh config; neither user nor host starts with `-`), `rclone:remote:path`. Other restic backends are refused: their credentials come from environment variables the unit does not pass, and rclone reaches the same stores through its config file |
 | `ssh_key` | path | none | only with an `sftp:` url; no whitespace |
 | `copy_from` | string | none | the name of an earlier repository without `copy_from`; not when both are `sftp:` (restic has one `sftp.command` for both ends of `copy`) |
 
@@ -389,8 +389,8 @@ one line `paseka-backup: spool: <spool> has <free> MiB free, the copies of this 
   password file stops the run with one line before any restic call. `backup` initialises a
   missing local repository whose `config` is absent; a remote one only `init` creates, so that a
   wrong url does not make a stray repository.
-- `sftp:` repositories get `-o sftp.command=ssh <user@host> [-i <ssh_key> -o IdentitiesOnly=yes]
-  -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=60 -o
+- `sftp:` repositories get `-o sftp.command=ssh <user@host or host> [-i <ssh_key> -o
+  IdentitiesOnly=yes] -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=60 -o
   StrictHostKeyChecking=accept-new -s sftp`; with `copy`, the options of both ends, of which at most
   one is sftp.
 - `rclone:` repositories use rclone from `PATH` with its own config file.

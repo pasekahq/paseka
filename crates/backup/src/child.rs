@@ -134,7 +134,7 @@ fn last_lines(mut reader: PipeReader) -> VecDeque<String> {
         if kept.len() == KEEP {
             kept.pop_front();
         }
-        kept.push_back(clip(&escape_controls(&String::from_utf8_lossy(line))));
+        kept.push_back(printable(line));
     };
     let mut lines = Lines::default();
     let mut block = vec![0u8; BLOCK];
@@ -181,7 +181,10 @@ impl Lines {
     }
 }
 
-/// `line` cut to [`LINE_MAX`] characters.
-pub(crate) fn clip(line: &str) -> String {
-    line.chars().take(LINE_MAX).collect()
+/// `line` as one output line: lossy UTF-8, controls escaped, cut to [`LINE_MAX`] characters.
+pub(crate) fn printable(line: &[u8]) -> String {
+    escape_controls(&String::from_utf8_lossy(line))
+        .chars()
+        .take(LINE_MAX)
+        .collect()
 }

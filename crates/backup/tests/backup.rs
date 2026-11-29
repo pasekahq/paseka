@@ -7,36 +7,14 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use common::{KEY, Root, make_db, s, state, stderr, stdout, write};
+use common::{KEY, Root, SNAPSHOT, SUMMARY, backup_args, make_db, s, state, stderr, stdout, write};
 use paseka_backup::spool::Spool;
 use serde_json::{Value, json};
 
-const SNAPSHOT: &str = "0123456789abcdef0123456789abcdef";
-const SUMMARY: &str = "files_new=3 files_changed=1 files_unmodified=2 dirs_new=4 dirs_changed=0 data_added=1234 data_added_packed=567 total_files_processed=6 total_bytes_processed=4321 total_duration=0.5 snapshot_id=0123456789abcdef0123456789abcdef";
 fn backup_argv(root: &Root, host: &str) -> Vec<String> {
-    let spool = root.spool();
-    [
-        "--repo",
-        &s(&root.repo()),
-        "backup",
-        "--json",
-        "--files-from-verbatim",
-        &s(&spool.join(".files-from")),
-        "--exclude-file",
-        &s(&spool.join(".excludes")),
-        "--tag",
-        "nightly",
-        "--host",
-        host,
-        "--group-by",
-        "host,tags",
-        "--compression",
-        "auto",
-        "--retry-lock",
-        "10m",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    let mut argv = vec!["--repo".to_owned(), s(&root.repo())];
+    argv.extend(backup_args(root, host));
+    argv
 }
 
 fn live(db: &Path) -> Vec<String> {
