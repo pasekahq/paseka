@@ -1,6 +1,6 @@
 //! Detectors of secret values in text. The edge refuses a candidate that [`looks_secret`], the
-//! store refuses a secret-pointer fact whose text [`may_carry_secret`] (ADR-0046 section 2,
-//! ADR-0044 section 5) and the places bed a text that [`may_carry_credential`] (ADR-0080
+//! store refuses a secret-pointer fact whose text `may_carry_secret` (ADR-0046 section 2,
+//! ADR-0044 section 5) and the places bed a text that `may_carry_credential` (ADR-0080
 //! section 1); all three run the same detectors.
 
 /// Whether `text` looks like it carries a secret value: a payment card number (Luhn), an IBAN
