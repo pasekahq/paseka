@@ -381,7 +381,7 @@ fn connected(error: io::Error) -> Error {
 
 /// Connects to `socket` before `deadline`: a listener whose backlog stays full until then is
 /// [`Error::Timeout`].
-fn connect(socket: &Path, deadline: Instant) -> Result<UnixStream, Error> {
+pub(crate) fn connect(socket: &Path, deadline: Instant) -> Result<UnixStream, Error> {
     let errno = |e: rustix::io::Errno| not_connected(e.into());
     let fd = rustix::net::socket_with(
         AddressFamily::UNIX,

@@ -32,12 +32,17 @@ symbolic link and a root-owned ``paseka.toml`` refused
 before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
-``paseka doctor`` printing ``ok qb``; an idempotent rerun skipping the login; an uninstall removing
+``paseka doctor`` printing ``ok qb`` with route ``main`` ready, then, with the credential moved away
+and one turn sent (qbd marks the login ``auth_dead``, as before ``qb login``), ``FAIL qb`` naming
+``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway reloaded; an idempotent rerun skipping the login; an uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's and the gateway with the kept
 credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
-drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; an idempotent rerun; an uninstall removing the system units, qb, the
+drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; the system engine stopped giving ``paseka doctor``'s ``FAIL
+units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
+listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
+rerun; an uninstall removing the system units, qb, the
 account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
 the token, the state and the qb credentials; a second uninstall doing nothing.
 
@@ -714,6 +719,25 @@ def default_name_then_paste(seen: str, typed: int) -> bytes | None:
     return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 1 and found else None
 
 
+# One C4G turn on the gateway socket argv[1], as the engine sends it; prints the answer's status
+# line and the end of its body (an error names a class and a credential path, never a token).
+TURN = """
+import json, socket, sys, time
+body = json.dumps({"route": "main", "max_tokens": 16, "request_id": f"doctor-{time.time_ns()}",
+                   "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]})
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.settimeout(60)
+    conn.connect(sys.argv[1])
+    conn.sendall(("POST /v1/model/turn HTTP/1.1\\r\\nHost: localhost\\r\\n"
+                  "Content-Type: application/json\\r\\nConnection: close\\r\\n"
+                  f"Content-Length: {len(body)}\\r\\n\\r\\n{body}").encode())
+    raw = b""
+    while chunk := conn.recv(65536):
+        raw += chunk
+print(raw.split(b"\\r\\n", 1)[0].decode(errors="replace"), raw[-300:].decode(errors="replace"))
+"""
+
+
 def run_root(release: Path, work: Path, qb: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -940,15 +964,50 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "the bearer")
 
     def doctor() -> str:
+        """``ok qb`` with route main ready once signed in; without the credential, as before
+        ``qb login``, the first turn has qbd mark the login auth_dead and doctor fails the qb check
+        naming ``qb login``; the credential back and the gateway reloaded, as that todo says, ok
+        again."""
         uid, home = account()
         socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
-        lines: list[str] = []
-        for _ in range(20):
-            lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
-            if any(x.startswith("ok qb: health ") and socket in x for x in lines):
-                return f"paseka doctor as {ACCOUNT}: " + "; ".join(lines)
-            time.sleep(0.5)
-        raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket}: {lines}")
+        cred = qb_paths(home)["cred"]
+
+        def signed_in() -> list[str]:
+            lines: list[str] = []
+            for _ in range(20):
+                lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
+                if any(x.startswith("ok qb: health ") and socket in x and ", route main ready" in x
+                       for x in lines):
+                    return lines
+                time.sleep(0.5)
+            raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket} with "
+                          f"route main ready: {lines}")
+
+        before = signed_in()
+        away = f"{cred}.doctor-away"
+        if sudo("mv", cred, away).returncode != 0:
+            raise Failure(f"sudo mv {cred} failed")
+        try:
+            turn = as_account("python3", "-c", TURN, socket)
+            done = as_account(f"{home}/.local/bin/paseka", "doctor")
+            lines = done.stdout.splitlines()
+            failed = [x for x in lines if x.startswith("FAIL qb: ")]
+            if done.returncode != 1 or not failed or "route main is unavailable" not in failed[0] or \
+                    "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
+                raise Failure(f"without the credential, after a turn answered "
+                              f"{turn.stdout.strip()[:400]!r}, paseka doctor exited "
+                              f"{done.returncode} with {lines}")
+        finally:
+            if sudo("mv", away, cred).returncode != 0:
+                raise Failure(f"sudo mv {away} {cred} failed")
+        reloaded = as_account("systemctl", "--user", "reload", "qb-gateway.service")
+        if reloaded.returncode != 0:
+            raise Failure(f"systemctl --user reload qb-gateway.service: {reloaded.stderr.strip()}")
+        after = signed_in()
+        return (f"paseka doctor as {ACCOUNT}: " + "; ".join(before)
+                + f" | without the credential after one turn, exit 1: {failed[0]}"
+                + " | the credential back and the gateway reloaded: "
+                + next(x for x in after if x.startswith("ok qb: ")))
 
     def qb_again() -> str:
         _, home = account()
@@ -1042,6 +1101,41 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"credential; system units with drop-ins {dropins} accepted by systemd-analyze "
                 "verify, paseka-engine.service enabled")
 
+    def system_doctor() -> str:
+        """The system engine stopped: doctor fails the units check naming it as a system unit
+        with its system journal; a socket file at engine.c6_socket that nobody listens on fails
+        the sockets check; the engine is started again after."""
+        _, home = account()
+        c6 = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]["c6_socket"]
+        paseka = f"{home}/.local/bin/paseka"
+        if sudo("systemctl", "stop", "paseka-engine.service").returncode != 0:
+            raise Failure("sudo systemctl stop paseka-engine.service failed")
+        try:
+            done = as_account(paseka, "doctor")
+            units = [x for x in done.stdout.splitlines() if x.startswith(("ok units:", "FAIL units:"))]
+            if done.returncode != 1 or not units or \
+                    not re.search(r"^FAIL units: .*system paseka-engine\.service \((inactive|failed)\)",
+                                  units[0]) or \
+                    "journalctl -u paseka-engine.service" not in units[0]:
+                raise Failure(f"with the system engine stopped paseka doctor exited {done.returncode} "
+                              f"with {done.stdout.splitlines()}")
+            if sudo("test", "-S", c6).returncode != 0:
+                bound = as_account("python3", "-c",
+                                   "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", c6)
+                if bound.returncode != 0:
+                    raise Failure(f"binding a socket file at {c6}: {bound.stderr.strip()}")
+            stale = as_account(paseka, "doctor")
+            sockets = [x for x in stale.stdout.splitlines() if x.startswith("FAIL sockets: ")]
+            if stale.returncode != 1 or not sockets or \
+                    f"engine.c6_socket {c6}: connect: Connection refused" not in sockets[0]:
+                raise Failure(f"with a socket file nobody listens on at {c6} paseka doctor exited "
+                              f"{stale.returncode} with {stale.stdout.splitlines()}")
+        finally:
+            as_account("rm", "-f", c6)
+            sudo("systemctl", "start", "paseka-engine.service")
+        return (f"the system engine stopped: {units[0]}; a socket file left at {c6}: {sockets[0]}; "
+                "the engine started again")
+
     def again() -> str:
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
         ok(done)
@@ -1110,6 +1204,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             results.append(False)
         if results[-1] and notices.check(system_fold, "profile system", system):
             results += [
+                notices.check(system_fold, "paseka doctor of the system engine", system_doctor),
                 notices.check(system_fold, "idempotent", again),
                 notices.check(system_fold, "uninstall", uninstall),
                 notices.check(system_fold, "uninstall again", uninstall_again),
