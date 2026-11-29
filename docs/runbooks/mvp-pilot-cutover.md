@@ -140,6 +140,28 @@ tar -xzf <DOWNLOAD_DIR>/paseka-x86_64-unknown-linux-musl.tar.gz -C <RELEASE_DIR>
 ~/.local/bin/paseka --version
 ```
 
+The release's signature (ADR-0120), from `<DOWNLOAD_DIR>`: a release built after ADR-0120 carries
+the build provenance `paseka-x86_64-unknown-linux-musl.intoto.jsonl`, checked with gh 2.49 or later:
+
+```sh
+(cd <DOWNLOAD_DIR> && gh attestation verify paseka-x86_64-unknown-linux-musl.tar.gz \
+  --repo pasekahq/paseka --bundle paseka-x86_64-unknown-linux-musl.intoto.jsonl \
+  --signer-workflow pasekahq/paseka/.github/workflows/release.yml)
+```
+
+A release published before it carries instead `<asset>.sigstore.json` for both assets, signed
+after the fact by the workflow `sign-release.yml`, checked with cosign 2.4 or later for each
+`<asset>`:
+
+```sh
+(cd <DOWNLOAD_DIR> && cosign verify-blob --bundle <asset>.sigstore.json \
+  --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>)
+```
+
+Pass: `Verification succeeded!` (gh) or `Verified OK` (cosign). Fail: stop; the assets are not the
+ones the repository's workflow built or signed.
+
 Without `gh`, the two assets are
 `https://github.com/pasekahq/paseka/releases/download/<TAG>/paseka-x86_64-unknown-linux-musl.tar.gz` and
 the same URL with `.sha256` appended; `curl -fL -o <DOWNLOAD_DIR>/<name> <URL>` fetches each.

@@ -270,6 +270,21 @@ with its mode) and its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha2
 and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
 run makes the same assets and checks them unpacked, so only the publishing differs.
 
+After publishing, the workflow adds keyless sigstore build provenance of both assets as
+`paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120); a release published before that
+carries a signature `<asset>.sigstore.json` of each asset instead, made after the fact by the
+workflow `sign-release.yml` (a signature of the bytes as published, not provenance). From the
+directory of the downloaded assets:
+
+```sh
+gh attestation verify paseka-x86_64-unknown-linux-musl.tar.gz --repo pasekahq/paseka \
+  --bundle paseka-x86_64-unknown-linux-musl.intoto.jsonl \
+  --signer-workflow pasekahq/paseka/.github/workflows/release.yml
+cosign verify-blob --bundle <asset>.sigstore.json \
+  --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>
+```
+
 The owner's account on a fresh Ubuntu 24.04 host installs the newest release in one command
 (`deploy/bootstrap.sh`, ADR-0114):
 

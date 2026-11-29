@@ -113,3 +113,39 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" "$archive" "$archive.sha256"
+
+  # ADR-0120: keyless sigstore build provenance of the published assets, after `publish`, so that a
+  # failure here never stops the release. Attests the bytes job `build` made and `publish` published,
+  # and adds the bundle to the release as one more asset.
+  provenance:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paseka-release-assets
+          path: assets
+      - name: The archive matches its sha256 line
+        working-directory: assets
+        run: sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/paseka-x86_64-unknown-linux-musl.tar.gz
+            assets/paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+      - name: Add the provenance bundle to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          out="$RUNNER_TEMP/paseka-x86_64-unknown-linux-musl.intoto.jsonl"
+          jq -c . "$BUNDLE" > "$out"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$out"
