@@ -9,7 +9,8 @@ and C1 (`garden_miss`) to the owner inbox. Decisions: ADR-0043 to ADR-0051 and A
 The model sees the garden through `paseka-engine` (ADR-0077): the core profile ends the system
 prompt of every turn, an owner turn carries the garden's pointers, and the tools `garden_search`
 and `garden_propose` call C7 `search` and `propose`. The second-level providers over the wire are
-not built yet (ADR-0047 section 9). The daemon serves any local C7 client on its socket. Both
+not built (ADR-0047 section 9). The daemon serves C7 on its socket to local clients of its own
+uid. Both
 binaries are in the release and run under the user unit `paseka-garden.service` (ADR-0075; below).
 
 ## What it holds
