@@ -8,7 +8,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - S1 lands here: the owner inbox in Rust over the same `events.sqlite3` file and the same C1 packet (HMAC-SHA256, at-least-once, `id` idempotent), first in shadow mode next to the Python copy.
 - The `paseka` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
 - Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
-  forwards `paseka inbox ...` and `paseka status ...` to its sibling (ADR-0007, ADR-0040 section 6).
+  forwards `paseka inbox ...`, `paseka status ...` and `paseka doctor ...` to its sibling (ADR-0007,
+  ADR-0040 section 6). `doctor` (`doctor.rs`) reuses the gateway probe of `status.rs` and checks the
+  bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
+  the two constants there.
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
 - `uncertain` is final for delivery; only the owner's C1 `reconcile` (ADR-0099) leaves it, and

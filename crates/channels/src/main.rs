@@ -3,6 +3,7 @@
 //! readers of the turns and the inbox thread stop and the queued messages are sent.
 //! `paseka-tg notify` sends one technical notice from stdin or a file (ADR-0097) and exits;
 //! `paseka-tg uncertain` tells the owner of the inbox's uncertain events once (ADR-0097 section 5).
+//! `paseka-tg getme` checks the token with `getMe` and prints the bot's name, never the token.
 
 #![forbid(unsafe_code)]
 
@@ -21,13 +22,14 @@ use paseka_channels::bot_api::{Sender, Stop, SystemClock};
 use paseka_channels::c6;
 use paseka_channels::notify::{self, MAX_TEXT_BYTES};
 use paseka_channels::tg::{
-    AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Transport,
+    AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Transport, load_bot,
 };
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n       \
                      paseka-tg notify [--config PATH] [--file PATH]\n       \
-                     paseka-tg uncertain [--config PATH] --state PATH\n";
+                     paseka-tg uncertain [--config PATH] --state PATH\n       \
+                     paseka-tg getme [--config PATH]\n";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -41,6 +43,7 @@ fn main() -> ExitCode {
     match args.first().and_then(|a| a.to_str()) {
         Some("notify") => return notify_main(&args[1..]),
         Some("uncertain") => return uncertain_main(&args[1..]),
+        Some("getme") => return getme_main(&args[1..]),
         _ => {}
     }
     let path = match args.as_slice() {
@@ -104,6 +107,32 @@ fn uncertain_main(args: &[OsString]) -> ExitCode {
         Err(failed) => failed,
     };
     let _ = writeln!(io::stderr().lock(), "paseka-tg uncertain: {line}");
+    ExitCode::from(code)
+}
+
+/// `paseka-tg getme [--config PATH]`: `@<username>` of the bot, else `id <id>`, on stdout and exit
+/// 0; else one stderr line and `EXIT_REFUSED` for an unusable config or `EXIT_FAILURE` for a
+/// failed call.
+fn getme_main(args: &[OsString]) -> ExitCode {
+    let Some([config]) = path_flags(args, ["--config"]) else {
+        return usage();
+    };
+    let (code, line) = match load_bot(config) {
+        Err(e) => (EXIT_REFUSED, e.to_string()),
+        Ok(bot) => match Client::new(bot).get_me() {
+            Err(e) => (EXIT_FAILURE, format!("getMe: {e}")),
+            Ok(me) => {
+                let name = me
+                    .username
+                    .map_or_else(|| format!("id {}", me.id), |u| format!("@{u}"));
+                match writeln!(io::stdout().lock(), "{name}") {
+                    Ok(()) => return ExitCode::SUCCESS,
+                    Err(e) => (EXIT_FAILURE, format!("stdout: {e}")),
+                }
+            }
+        },
+    };
+    let _ = writeln!(io::stderr().lock(), "paseka-tg getme: {line}");
     ExitCode::from(code)
 }
 
