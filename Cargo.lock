@@ -722,6 +722,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-backup"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "paseka-toml-subset",
+]
+
+[[package]]
 name = "paseka-channels"
 version = "0.0.1"
 dependencies = [

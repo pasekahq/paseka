@@ -1,0 +1,19 @@
+[backup]
+host = "example-host"
+
+[[repository]]
+name = "offsite"
+url = "sftp:backup@backup.example.org:/srv/example/restic"
+ssh_key = "~/.ssh/backup_example"
+
+[[repository]]
+name = "bucket"
+url = "rclone:example-remote:example-bucket/restic"
+copy_from = "offsite"
+
+[retention]
+keep_daily = 7
+keep_weekly = 4
+keep_monthly = 6
+keep_tags = ["final-2026"]
+prune_weekday = "sun"
