@@ -341,10 +341,23 @@ impl Run {
 
     /// [`Run::with`], polling every `poll` when given.
     fn polling(uid: u32, pace: Pace, poll: Option<Duration>) -> Self {
+        Self::seeded(uid, pace, poll, |_, _| ()).0
+    }
+
+    /// [`Run::polling`] that runs `setup` on the store and the fake engine before the consumer
+    /// thread starts, so rows it writes are in place before the loop's first step; returns what
+    /// `setup` returns.
+    fn seeded<T>(
+        uid: u32,
+        pace: Pace,
+        poll: Option<Duration>,
+        setup: impl FnOnce(&mut Inbox, &FakeC6) -> T,
+    ) -> (Self, T) {
         let scratch = Scratch::new();
         let root = enabled_root(&scratch);
         let engine = FakeC6::start(&scratch.socket());
-        let inbox = Inbox::open(&root).expect("inbox");
+        let mut inbox = Inbox::open(&root).expect("inbox");
+        let seeded = setup(&mut inbox, &engine);
         let client = Client::with_limits(scratch.socket(), CALL, CALL, uid);
         let mut consumer = deliver::open(&root, client, pace)
             .expect("open")
@@ -354,13 +367,14 @@ impl Run {
         }
         let (published, wake) = mpsc::sync_channel(1);
         let thread = thread::spawn(move || consumer.run(&wake));
-        Self {
+        let run = Self {
             inbox,
             engine,
             published: Some(published),
             thread: Some(thread),
             scratch,
-        }
+        };
+        (run, seeded)
     }
 
     fn signal(&self) {
@@ -726,15 +740,18 @@ fn an_expiring_lease_wakes_the_loop_without_a_publish() {
         tick: NO_TICK,
         ..Pace::DEFAULT
     };
-    let mut run = Run::with(own_uid().expect("uid"), pace);
-    run.engine.script("is_idle", idle(true));
-    run.engine.script("inject", accepted());
-    run.engine.script("status", status("running", None));
-    let at = unix_now();
-    run.inbox
-        .publish(&packet("evt:1", "task_result", "Card finished."), at)
-        .expect("publish");
-    let leased = run.inbox.claim(at, 1.0).expect("claim").expect("row");
+    // The row is published and claimed before the consumer thread starts, so its first step
+    // cannot claim the row first.
+    let (run, leased) = Run::seeded(own_uid().expect("uid"), pace, None, |inbox, engine| {
+        engine.script("is_idle", idle(true));
+        engine.script("inject", accepted());
+        engine.script("status", status("running", None));
+        let at = unix_now();
+        inbox
+            .publish(&packet("evt:1", "task_result", "Card finished."), at)
+            .expect("publish");
+        inbox.claim(at, 1.0).expect("claim").expect("row")
+    });
     run.signal();
     let injects = run.engine.wait_calls("inject", 1);
     let woke = unix_now() - (injects[0].1.elapsed().as_secs_f64());
@@ -745,17 +762,25 @@ fn an_expiring_lease_wakes_the_loop_without_a_publish() {
 
 #[test]
 fn a_retried_event_is_offered_again_when_it_is_due_without_a_publish() {
-    let mut run = Run::start();
-    run.engine.script("is_idle", idle(true));
-    run.engine.script("inject", accepted());
-    run.engine.script("status", status("running", None));
-    let at = unix_now();
-    run.inbox
-        .publish(&packet("evt:1", "task_result", "Card finished."), at)
-        .expect("publish");
-    let row = run.inbox.claim(at, 120.0).expect("claim").expect("row");
-    let lease = row.lease.expect("lease");
-    assert!(run.inbox.retry("evt:1", &lease, at, 1.0).expect("retry"));
+    // Published, claimed and retried before the consumer thread starts, as above.
+    let (run, at) = Run::seeded(
+        own_uid().expect("uid"),
+        Pace::DEFAULT,
+        None,
+        |inbox, engine| {
+            engine.script("is_idle", idle(true));
+            engine.script("inject", accepted());
+            engine.script("status", status("running", None));
+            let at = unix_now();
+            inbox
+                .publish(&packet("evt:1", "task_result", "Card finished."), at)
+                .expect("publish");
+            let row = inbox.claim(at, 120.0).expect("claim").expect("row");
+            let lease = row.lease.expect("lease");
+            assert!(inbox.retry("evt:1", &lease, at, 1.0).expect("retry"));
+            at
+        },
+    );
     run.signal();
     let injects = run.engine.wait_calls("inject", 1);
     let woke = unix_now() - (injects[0].1.elapsed().as_secs_f64());

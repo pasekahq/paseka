@@ -6,18 +6,17 @@
 
 mod helper_bin;
 mod scripted;
+mod support;
 #[cfg(feature = "native")]
 mod tiny_bert;
 
-use std::cell::Cell;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
@@ -45,6 +44,7 @@ use paseka_garden::store::{ModelChecks, Store, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
 use serde_json::json;
+use support::{Fake, Scratch};
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -55,42 +55,7 @@ const SCHEDULE: Schedule = Schedule {
     verify_interval: 86_400,
 };
 
-/// A clock the test sets.
-#[derive(Clone, Default)]
-struct Fake(Rc<Cell<i64>>);
-
-impl Fake {
-    fn at(t: i64) -> Self {
-        let clock = Self::default();
-        clock.0.set(t);
-        clock
-    }
-}
-
-impl Clock for Fake {
-    fn now(&self) -> i64 {
-        self.0.get()
-    }
-}
-
-/// A fresh directory holding a store, removed on drop.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("paseka-garden-worker-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn store(&self) -> PathBuf {
-        self.0.join("garden.sqlite3")
-    }
-
     /// A synthetic producer key, written owner-only on first use.
     fn key(&self) -> ProducerKey {
         let path = self.0.join("producer.key");
@@ -126,12 +91,6 @@ impl Scratch {
             })
             .unwrap();
         store
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
