@@ -1,4 +1,4 @@
-//! `ulei_core::inbox` through its public API on temporary roots. The lease cases replay the
+//! `paseka_core::inbox` through its public API on temporary roots. The lease cases replay the
 //! store calls and asserted rows of the Python inbox tests, with the clock as a parameter.
 
 mod common;
@@ -11,13 +11,13 @@ use common::{
     GOLDEN_KEY_HEX, Scratch, api_values, golden, golden_rows, golden_values, hex, sign, unhex,
     write_mode,
 };
-use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
-use ulei_contracts::generated::c1::{Kind, ReconcileOutcome, UncertainReason};
-use ulei_core::inbox::{
+use paseka_contracts::generated::c1::{Kind, ReconcileOutcome, UncertainReason};
+use paseka_core::inbox::{
     DEFER_SECONDS, Error, EventRow, Guarded, Inbox, Invalid, LEASE_TTL, MAX_OFFERS, Peer,
     RETRY_DELAY, canonical,
 };
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 const NOW: f64 = 1_763_290_000.0;
 const TEST_KEY: [u8; 32] = [7; 32];
@@ -1560,7 +1560,7 @@ fn done_rows_with_free_text_outcomes_are_left_alone() {
     for (row, outcome) in before.iter().zip(OPERATOR_OUTCOMES) {
         assert_eq!(row.outcome.as_deref(), Some(outcome), "{}", row.id);
     }
-    let idle = ulei_contracts::generated::c1::Counts {
+    let idle = paseka_contracts::generated::c1::Counts {
         pending: 0,
         leased: 0,
         processing: 0,

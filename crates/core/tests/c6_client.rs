@@ -11,14 +11,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use common::Scratch;
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     ErrorCode, IdleStatus, InjectRequest, InjectResponse, SessionStatus, StatusRequest,
 };
-use ulei_core::c6::{Client, Error, MAX_BODY};
-use ulei_core::inbox::{EventRow, canonical};
-use ulei_core::prompt::model_text;
+use paseka_core::c6::{Client, Error, MAX_BODY};
+use paseka_core::inbox::{EventRow, canonical};
+use paseka_core::prompt::model_text;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 

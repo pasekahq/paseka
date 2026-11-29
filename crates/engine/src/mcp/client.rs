@@ -607,7 +607,7 @@ impl Session {
             && !MCP_CONTENT_TYPES.contains(&ct.as_str())
             && (200..300).contains(&head.status)
         {
-            let body = br#"{"jsonrpc":"2.0","id":"_probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ulei-probe","version":"0.1"}}}"#;
+            let body = br#"{"jsonrpc":"2.0","id":"_probe","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"paseka-probe","version":"0.1"}}}"#;
             let extra = [
                 ("Content-Type", "application/json"),
                 ("Accept", "application/json, text/event-stream"),

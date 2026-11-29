@@ -7,15 +7,15 @@
 
 use std::path::{Path, PathBuf};
 
-use ulei_garden::api::{ApiConfig, Garden, Hybrid};
-use ulei_garden::embed::{Embedder, HashEmbedder};
-use ulei_garden::eval::{self, Corpus, GoldRow};
-use ulei_garden::miss::ProducerKey;
-use ulei_garden::model::FactId;
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::search::{PointerGate, SearchParams, Searcher, index_missing, pointers};
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
+use paseka_garden::api::{ApiConfig, Garden, Hybrid};
+use paseka_garden::embed::{Embedder, HashEmbedder};
+use paseka_garden::eval::{self, Corpus, GoldRow};
+use paseka_garden::miss::ProducerKey;
+use paseka_garden::model::FactId;
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::search::{PointerGate, SearchParams, Searcher, index_missing, pointers};
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
 
 const NOW: i64 = 1_800_000_000;
 
@@ -265,7 +265,7 @@ const LEXICAL_POINTED_FLOOR: usize = 20;
 
 #[test]
 fn documents_sharing_a_name_stay_their_own_entities() {
-    let root = std::env::temp_dir().join(format!("ulei-garden-same-name-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("paseka-garden-same-name-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("a")).unwrap();
     std::fs::create_dir_all(root.join("b")).unwrap();

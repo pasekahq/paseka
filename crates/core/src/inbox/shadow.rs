@@ -11,12 +11,12 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_contracts::generated::c1::{Event, RowOutcome, Status};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ulei_contracts::generated::c1::{Event, RowOutcome, Status};
 
 use super::packet::{digest_hex, lower_hex, signed_bytes, verify};
 use super::{

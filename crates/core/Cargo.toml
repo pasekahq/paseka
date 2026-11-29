@@ -1,6 +1,6 @@
 [package]
-name = "ulei-core"
-description = "Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `ulei` CLI, source connectors' runner (C11)."
+name = "paseka-core"
+description = "Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,19 +9,19 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "ulei"
+name = "paseka"
 path = "src/main.rs"
 
 [[bin]]
-name = "ulei-inbox"
-path = "src/bin/ulei_inbox.rs"
+name = "paseka-inbox"
+path = "src/bin/paseka_inbox.rs"
 
 [[bin]]
-name = "ulei-connectors"
-path = "src/bin/ulei_connectors.rs"
+name = "paseka-connectors"
+path = "src/bin/paseka_connectors.rs"
 
 [dependencies]
-ulei-contracts.workspace = true
+paseka-contracts.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
@@ -35,7 +35,7 @@ signal-hook.workspace = true
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = 2
-role = "Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `ulei` CLI, source connectors' runner (C11)."
+role = "Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11)."
 contracts = ["C1", "C2", "C4G", "C6", "C9", "C10", "C11"]

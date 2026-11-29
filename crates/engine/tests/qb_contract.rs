@@ -1,7 +1,7 @@
 //! The engine's gateway client against `qbd` and `qb gateway` built at the qb pin of
 //! `ecosystem.lock`, with fake vendor endpoints, and each failure of those cases through the fake
 //! gateway. The qb cases are ignored in the ordinary run; the CI job `qb-contract` runs them with
-//! the binary named by `ULEI_QB_BIN`. Their fake vendor listens on 127.0.0.1:443, the only port
+//! the binary named by `PASEKA_QB_BIN`. Their fake vendor listens on 127.0.0.1:443, the only port
 //! the gateway's sandbox connects to, so they need `net.ipv4.ip_unprivileged_port_start` <= 443.
 
 mod fake_gateway;
@@ -24,15 +24,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fake_gateway::{
     Answer, FakeGateway, Scratch, error_event, gateway_error, json_bytes, route, text,
 };
-use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     CancelAnswer, Error as GatewayError, ErrorClass, EventType, StopReason, StreamEvent,
     TurnRequest, Usage,
 };
-use ulei_engine::gateway::{CANCEL_TIMEOUT, Client, Error};
+use paseka_engine::gateway::{CANCEL_TIMEOUT, Client, Error};
+use serde_json::{Value, json};
 
 /// Names the qb binary built at the pin.
-const QB_BIN: &str = "ULEI_QB_BIN";
+const QB_BIN: &str = "PASEKA_QB_BIN";
 /// Where the fake vendor listens.
 const VENDOR: &str = "127.0.0.1:443";
 /// Bounds every wait for qb, the fake vendor and the engine's client.

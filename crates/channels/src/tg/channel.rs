@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! The lifecycle of `ulei-tg` (ADR-0032): `getMe`, the poller on its own thread, the ingress
+//! The lifecycle of `paseka-tg` (ADR-0032): `getMe`, the poller on its own thread, the ingress
 //! loop on the caller's thread, and the stop that flushes the ingress before the offset is
 //! confirmed. With a guest gate (ADR-0083) the owner's protocol updates go to its worker thread
 //! before the ingress, and the ones it does not take come back to the loop.
@@ -205,7 +205,7 @@ fn feed(
                         gate.and_then(|(_, owners)| guest::classify(&update.payload, owners));
                     let Ok(parsed) = Update::from_value(update.payload) else {
                         // The parser's message may quote the owner's text.
-                        eprintln!("ulei-tg: update {id} skipped: unreadable");
+                        eprintln!("paseka-tg: update {id} skipped: unreadable");
                         continue;
                     };
                     let usual = match (forward, gate) {

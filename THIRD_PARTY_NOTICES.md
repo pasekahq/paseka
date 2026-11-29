@@ -1,6 +1,6 @@
 # Third-party notices
 
-`ulei` ports behaviour and algorithms from the projects below to Rust. Their licences require the
+`paseka` ports behaviour and algorithms from the projects below to Rust. Their licences require the
 copyright and permission notice to travel with substantial portions of their code.
 
 <a id="ref-agent"></a>
@@ -17,7 +17,7 @@ copyright and permission notice to travel with substantial portions of their cod
 
 ### Ported modules
 
-| ulei file | upstream path | notes |
+| paseka file | upstream path | notes |
 |---|---|---|
 | `crates/engine/src/tools.rs` | `tools/registry.py` | `tool_error` and its 2048-character bound with `… [truncated]` |
 | `crates/engine/src/tools.rs` | `model_tools.py` | `_sanitize_tool_error`, the `[TOOL_ERROR] ` form |

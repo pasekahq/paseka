@@ -10,7 +10,7 @@
 //! and the layer's output must still be bit-equal.
 //!
 //! `fuzz_long` (ignored) runs many more cases; run it at opt-level 3:
-//! `CARGO_PROFILE_TEST_OPT_LEVEL=3 cargo test -p ulei-infer --lib fuzz_long -- --ignored`.
+//! `CARGO_PROFILE_TEST_OPT_LEVEL=3 cargo test -p paseka-infer --lib fuzz_long -- --ignored`.
 
 use std::cell::RefCell;
 

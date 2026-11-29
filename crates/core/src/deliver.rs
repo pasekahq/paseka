@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! The owner inbox delivery loop of `ulei-inbox serve` with `inbox.deliver` (ADR-0036 sections
+//! The owner inbox delivery loop of `paseka-inbox serve` with `inbox.deliver` (ADR-0036 sections
 //! 1 to 3 and 7): the single consumer of a root, taking each claimable event into the engine's
 //! owner session over C6 and settling it from the turn's report. After a C1 `pull` it also
 //! publishes the engine's ended background jobs as `job_result` events (ADR-0102).
@@ -17,12 +17,12 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
-use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c1::{AckOutcome, EventTrust, Kind};
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c1::{AckOutcome, EventTrust, Kind};
+use paseka_contracts::generated::c6::{
     Delivery, InjectRequest, InjectResponse, JobResult, StatusRequest, TurnOutcome, TurnReport,
     TurnState,
 };
+use serde_json::{Map, Value, json};
 
 use crate::c6::{self, Client};
 use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY};
@@ -37,12 +37,12 @@ pub const ENABLED: &str = "ENABLED";
 /// The file under the root whose exclusive `flock` makes the holder the root's one consumer.
 pub const CONSUMER_LOCK: &str = "consumer.lock";
 /// The stderr line of a failed step; it never carries a payload, lease or error text.
-pub const TICK_FAILED: &str = "ulei-inbox: owner inbox tick failed; durable event retained";
+pub const TICK_FAILED: &str = "paseka-inbox: owner inbox tick failed; durable event retained";
 /// The prefix of the stderr line written once when the engine's `is_idle` starts failing (or
 /// fails in another way); the error's category follows, never its text.
-pub const ENGINE_UNREACHABLE: &str = "ulei-inbox: engine unreachable: ";
+pub const ENGINE_UNREACHABLE: &str = "paseka-inbox: engine unreachable: ";
 /// The stderr line written once when `is_idle` answers again after [`ENGINE_UNREACHABLE`].
-pub const ENGINE_REACHABLE: &str = "ulei-inbox: engine reachable again";
+pub const ENGINE_REACHABLE: &str = "paseka-inbox: engine reachable again";
 /// Job results asked for at once after a `pull`.
 pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
@@ -87,9 +87,9 @@ impl Off {
     /// The fixed stderr line naming the reason.
     pub const fn line(self) -> &'static str {
         match self {
-            Self::NotEnabled => "ulei-inbox: owner inbox delivery off; ENABLED is missing",
+            Self::NotEnabled => "paseka-inbox: owner inbox delivery off; ENABLED is missing",
             Self::Locked => {
-                "ulei-inbox: owner inbox delivery off; consumer.lock is held by another consumer"
+                "paseka-inbox: owner inbox delivery off; consumer.lock is held by another consumer"
             }
         }
     }
@@ -297,7 +297,7 @@ impl Consumer {
                     Err(inbox::Error::Conflict) => {
                         let _ = writeln!(
                             std::io::stderr(),
-                            "ulei-inbox: the result of job {} conflicts with its stored event; the stored one stays",
+                            "paseka-inbox: the result of job {} conflicts with its stored event; the stored one stays",
                             result.job
                         );
                     }

@@ -1,9 +1,9 @@
 //! The C7 writes of the places importer answered by an in-process garden, shared by the bed's
 //! test crates.
 
-use ulei_garden::api::Garden;
-use ulei_garden::places_wire::{BedWire, CallError};
-use ulei_garden::wire::c7;
+use paseka_garden::api::Garden;
+use paseka_garden::places_wire::{BedWire, CallError};
+use paseka_garden::wire::c7;
 
 /// The importer's C7 writes answered by the garden at the Unix time `.1`.
 pub(crate) struct Wire<'a>(pub(crate) &'a mut Garden, pub(crate) i64);

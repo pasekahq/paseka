@@ -1,5 +1,5 @@
-//! `ulei-priv serve` as the test's own user on a temp policy, socket and audit file, driven by
-//! the `ulei-priv` client and by raw requests (ADR-0073).
+//! `paseka-priv serve` as the test's own user on a temp policy, socket and audit file, driven by
+//! the `paseka-priv` client and by raw requests (ADR-0073).
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ulei-priv");
+const BIN: &str = env!("CARGO_BIN_EXE_paseka-priv");
 
 fn uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -26,7 +26,7 @@ impl Dir {
     fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "ulei-priv-test-{}-{}",
+            "paseka-priv-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
@@ -73,11 +73,11 @@ max_output_bytes = 1000
 
 [[command]]
 id = "fail"
-argv = ["/bin/ls", "/nonexistent-ulei-priv"]
+argv = ["/bin/ls", "/nonexistent-paseka-priv"]
 
 [[command]]
 id = "missing"
-argv = ["/nonexistent/ulei-priv-program"]
+argv = ["/nonexistent/paseka-priv-program"]
 
 [[command]]
 id = "touch"
@@ -114,7 +114,7 @@ impl Daemon {
         let sink = Arc::clone(&log);
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if line.starts_with("ulei-priv: ready: ") {
+                if line.starts_with("paseka-priv: ready: ") {
                     let _ = tx.send(());
                 }
                 sink.lock().expect("log").push(line);
@@ -186,7 +186,7 @@ fn stderr(out: &Output) -> String {
 
 fn assert_refused(out: &Output, reason: &str) {
     assert_eq!(out.status.code(), Some(77), "{}", stderr(out));
-    assert_eq!(stderr(out), format!("ulei-priv: refused: {reason}\n"));
+    assert_eq!(stderr(out), format!("paseka-priv: refused: {reason}\n"));
     assert_eq!(out.stdout.len(), 0);
 }
 
@@ -233,7 +233,7 @@ fn runs_a_listed_command_and_audits_it() {
     let log = d.log.lock().expect("log").clone();
     assert!(
         log.iter().any(|l| l
-            .strip_prefix("ulei-priv: audit ")
+            .strip_prefix("paseka-priv: audit ")
             .and_then(|j| serde_json::from_str::<Value>(j).ok())
             == Some(a.clone())),
         "{line} in {log:?}"
@@ -279,10 +279,10 @@ fn lists_the_calls() {
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8(out.stdout).expect("utf-8");
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "ulei-priv run echo");
+    assert_eq!(lines[0], "paseka-priv run echo");
     assert_eq!(
         lines[1..3],
-        ["ulei-priv run echo-arg a", "ulei-priv run echo-arg b"]
+        ["paseka-priv run echo-arg a", "paseka-priv run echo-arg b"]
     );
     assert_eq!(lines.len(), 9);
     let a = d.last_audit();
@@ -299,7 +299,7 @@ fn kills_at_the_timeout_and_cuts_at_the_cap() {
     let out = d.client(&["run", "sleep"]);
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(out.status.code(), Some(128 + 15), "{}", stderr(&out));
-    assert!(stderr(&out).contains("ulei-priv: timed out"));
+    assert!(stderr(&out).contains("paseka-priv: timed out"));
     let a = d.last_audit();
     assert_eq!(
         (a["timed_out"].as_bool(), a["signal"].as_i64()),
@@ -309,7 +309,7 @@ fn kills_at_the_timeout_and_cuts_at_the_cap() {
 
     let out = d.client(&["run", "yes"]);
     assert_eq!(out.stdout.len(), 1000);
-    assert!(stderr(&out).contains("ulei-priv: output truncated"));
+    assert!(stderr(&out).contains("paseka-priv: output truncated"));
     assert_eq!(
         out.status.code(),
         Some(128 + 13),
@@ -415,10 +415,10 @@ fn client_without_a_daemon_exits_69() {
         .output()
         .expect("client");
     assert_eq!(out.status.code(), Some(69));
-    assert!(stderr(&out).starts_with("ulei-priv: daemon unavailable at "));
+    assert!(stderr(&out).starts_with("paseka-priv: daemon unavailable at "));
     let help = Command::new(BIN).arg("--help").output().expect("help");
     assert_eq!(help.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&help.stdout).contains("ulei-priv run <id> [<arg>]"));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("paseka-priv run <id> [<arg>]"));
     assert_eq!(
         Command::new(BIN).output().expect("usage").status.code(),
         Some(2)
@@ -453,8 +453,8 @@ fn serve_refuses_a_bad_policy_or_socket() {
         0o644,
         "not an absolute path",
     );
-    check(&good.replace("echo-arg", "<ULEI_USER>"), 0o644, "id");
-    check("allowed_uids = [<ULEI_UID>]\n", 0o644, "line 1");
+    check(&good.replace("echo-arg", "<PASEKA_USER>"), 0o644, "id");
+    check("allowed_uids = [<PASEKA_UID>]\n", 0o644, "line 1");
     let dir = Dir::new();
     let policy = dir.0.join("priv.toml");
     fs::write(&policy, &good).expect("policy");
@@ -470,13 +470,13 @@ fn shipped_example_parses_once_filled() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/priv/priv.example.toml");
     let text = fs::read_to_string(path).expect("example");
     assert!(
-        ulei_priv::policy::parse(&text).is_err(),
+        paseka_priv::policy::parse(&text).is_err(),
         "placeholders refused"
     );
     let filled = text
-        .replace("<ULEI_UID>", "1000")
-        .replace("<ULEI_USER>", "someone");
-    let p = ulei_priv::policy::parse(&filled).expect("the filled example parses");
+        .replace("<PASEKA_UID>", "1000")
+        .replace("<PASEKA_USER>", "someone");
+    let p = paseka_priv::policy::parse(&filled).expect("the filled example parses");
     let ids: Vec<&str> = p.commands.iter().map(|c| c.id.as_str()).collect();
     for id in [
         "sshd-effective",
@@ -505,10 +505,10 @@ fn shipped_example_parses_once_filled() {
         );
     }
     let (_, argv) = p
-        .resolve("journal-user-unit", &["ulei-tg.service".into()])
+        .resolve("journal-user-unit", &["paseka-tg.service".into()])
         .expect("resolves");
     assert_eq!(
         argv[1..3],
-        ["_UID=1000", "_SYSTEMD_USER_UNIT=ulei-tg.service"]
+        ["_UID=1000", "_SYSTEMD_USER_UNIT=paseka-tg.service"]
     );
 }

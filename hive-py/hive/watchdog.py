@@ -2,7 +2,7 @@
 store, qb's weekly limits and the two outside sources [watchdog] names, calls no model and is quiet while the hive is
 healthy. Each condition that holds and is past its cooldown becomes one alert: a reminder card of the actor `watchdog`,
 due at once as a `watchdog_alert` event. An alert nobody claims or whose claim falls silent is sent as it is through
-`ulei-tg notify` by this run's fallback or by the dispatcher's, as a reminder is (hive/reminder.py)."""
+`paseka-tg notify` by this run's fallback or by the dispatcher's, as a reminder is (hive/reminder.py)."""
 import contextlib
 import fcntl
 import json

@@ -1,6 +1,6 @@
-"""Driver of the `ulei-garden` budgets in ``ci/budgets.sh`` (ADR-0047 section 7).
+"""Driver of the `paseka-garden` budgets in ``ci/budgets.sh`` (ADR-0047 section 7).
 
-``python3 ci/garden_run.py ULEI_GARDEN WORKDIR`` writes a synthetic ``ulei.toml`` with the
+``python3 ci/garden_run.py PASEKA_GARDEN WORKDIR`` writes a synthetic ``paseka.toml`` with the
 embedder off, a producer key and a fresh store under WORKDIR, serves a fake C1 inbox there,
 fills the store with fictional facts through C7 `propose` into the seedbed and the night path
 `seedbed_take` and `seedbed_done`, restarts ``serve`` on the filled store, drives it with
@@ -216,7 +216,7 @@ def write_config(
         os.write(fd, bytes(range(32)))
     finally:
         os.close(fd)
-    config = root / "ulei.toml"
+    config = root / "paseka.toml"
     config.write_text(
         f'[garden]\nstore = "{root / "store" / "garden.sqlite3"}"\nsocket = "{socket_path}"\n'
         f'producer_key_file = "{key}"\n\n[garden.embedder]\n{embedder}\n'
@@ -702,7 +702,7 @@ def measure(garden: str, work: Path) -> dict[str, int | str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: garden_run.py ULEI_GARDEN WORKDIR", file=sys.stderr)
+        print("usage: garden_run.py PASEKA_GARDEN WORKDIR", file=sys.stderr)
         return 2
     try:
         results = measure(argv[0], Path(argv[1]))

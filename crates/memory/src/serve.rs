@@ -1,4 +1,4 @@
-//! The daemon `ulei-memory serve` (ADR-0051 sections 2 and 3): its settings from `ulei.toml`,
+//! The daemon `paseka-memory serve` (ADR-0051 sections 2 and 3): its settings from `paseka.toml`,
 //! the private socket, and the C10 `x-methods` but `delete` over `x-transport`, synchronous
 //! HTTP/1.1 JSON on a Unix socket, one request per connection, served one connection at a time.
 //! `search` and `sync` pull the engine's dialogue first; nothing runs on a timer. The forest's
@@ -15,9 +15,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::config::{self, Config, Entry};
 use serde_json::Value;
-use ulei_contracts::BUILD_VERSION;
-use ulei_contracts::config::{self, Config, Entry};
 
 use crate::archive::{self, Archive, Begun, Item, MAX_RANGE, Upload};
 use crate::pull::{self, Engine};
@@ -34,7 +34,7 @@ pub const MAX_HEAD: usize = 8 * 1024;
 
 const CHUNK: usize = 8 * 1024;
 
-/// What the daemon and the `delete` command read from `ulei.toml`.
+/// What the daemon and the `delete` command read from `paseka.toml`.
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// `memory.archive`.
@@ -67,7 +67,7 @@ impl Settings {
 }
 
 /// `memory.socket` of the file `flag` names, else of the one [`Config::read`] finds: all that
-/// `ulei-memory import` reads.
+/// `paseka-memory import` reads.
 ///
 /// # Errors
 /// As [`Settings::read`], for this one key.
@@ -405,7 +405,7 @@ impl Server {
                 let skipped = self.archive.skipped().map_err(|e| failure(&e))?;
                 let forest = self.archive.forest_records().map_err(|e| failure(&e))?;
                 serde_json::to_vec(&c10::Health {
-                    version: format!("ulei-memory {BUILD_VERSION}"),
+                    version: format!("paseka-memory {BUILD_VERSION}"),
                     items: self.archive.items().map_err(|e| failure(&e))?,
                     forest: (forest > 0).then_some(forest),
                     last_sync_at: self.last_sync_at,

@@ -1,4 +1,4 @@
-//! The worker thread of `ulei-garden serve` (ADR-0047 section 6): on its own connection to the
+//! The worker thread of `paseka-garden serve` (ADR-0047 section 6): on its own connection to the
 //! store it runs the passes, lookups, helper restarts, passage embeddings and updates of the
 //! resident matrix that no request runs, the periodic content check of the model file (ADR-0087
 //! open question 15), and between them sleeps on a condition variable until its nearest deadline

@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# Tooling only: never a dependency of a ulei crate, never shipped. Not covered by the MSRV job.
+# Tooling only: never a dependency of a paseka crate, never shipped. Not covered by the MSRV job.
 [dependencies]
 jsonschema = { version = "0.61", default-features = false }
 serde_json = { version = "1", features = ["preserve_order"] }

@@ -14,7 +14,7 @@ use crate::wire::c6::{Error as WireError, RawMessage, RawSessionsPage, RawSessio
 /// The source of the dialogue's items.
 pub const SOURCE: &str = "dialogue";
 /// Media type of a dialogue item: one C4G message in its canonical serialization.
-pub const KIND: &str = "application/vnd.ulei.c4g-message+json";
+pub const KIND: &str = "application/vnd.paseka.c4g-message+json";
 /// Messages asked for per page. The engine's last page carries no cursor, so up to this many
 /// messages are read again by the next pull and answered as duplicates.
 pub const PAGE_LIMIT: u64 = 100;

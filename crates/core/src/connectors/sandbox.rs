@@ -331,7 +331,7 @@ mod tests {
         let key = run.key.clone().expect("key");
         fs::write(&key, "TOKEN=x\n").expect("key");
         fs::write(root.join("secrets/other.env"), "TOKEN=y\n").expect("other key");
-        fs::write(root.join("ulei.toml"), "[connectors]\n").expect("config");
+        fs::write(root.join("paseka.toml"), "[connectors]\n").expect("config");
         fs::write(root.join("archive.bin"), b"archive bytes").expect("archive");
         let shared = run.read[0].join("shared.txt");
         fs::write(&shared, "shared").expect("shared");
@@ -363,7 +363,7 @@ mod tests {
                     ("write data", kind(fs::write(data.join("x"), "x"))),
                     ("write granted", kind(fs::write(&outbox, "x"))),
                     ("read other key", read(&at.join("secrets/other.env"))),
-                    ("read ulei.toml", read(&at.join("ulei.toml"))),
+                    ("read paseka.toml", read(&at.join("paseka.toml"))),
                     ("create outside", kind(fs::write(at.join("new.txt"), "x"))),
                     ("truncate archive", truncate(&at.join("archive.bin"))),
                     ("write read grant", kind(fs::write(&shared, "x"))),

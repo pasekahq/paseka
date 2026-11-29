@@ -11,8 +11,8 @@ onehot(ids[b,t])``: the CLS vector is the row's token histogram plus the CLS tok
 (Metaspace, no byte fallback, ``<s> <pad> </s> <unk>`` as ids 0 to 3), without the precompiled
 character map.
 
-``python3 ci/garden_onnx.py serve ULEI_GARDEN HELPER MODEL_DIR ORT_LIB WORKDIR`` starts
-``ULEI_GARDEN serve`` with ``garden.embedder.enabled`` on HELPER, MODEL_DIR and ORT_LIB, checks
+``python3 ci/garden_onnx.py serve PASEKA_GARDEN HELPER MODEL_DIR ORT_LIB WORKDIR`` starts
+``PASEKA_GARDEN serve`` with ``garden.embedder.enabled`` on HELPER, MODEL_DIR and ORT_LIB, checks
 that `health` answers `dense: ready`, proposes fictional facts and processes their seedbed
 records through `seedbed_take` and `seedbed_done`, checks that `search` for a
 query sharing no word or word prefix with any fact ranks first the fact its letters match and
@@ -124,7 +124,7 @@ def model(dim: int) -> bytes:
         + nested(11, value_info("attention_mask", INT64, ["batch", "sequence"]))
         + nested(12, value_info("last_hidden_state", FLOAT, ["batch", "sequence", dim]))
     )
-    return (scalar(1, IR_VERSION) + text(2, "ulei-ci") + nested(7, graph)
+    return (scalar(1, IR_VERSION) + text(2, "paseka-ci") + nested(7, graph)
             + nested(8, scalar(2, OPSET)))
 
 
@@ -259,7 +259,7 @@ def main(argv: list[str]) -> int:
     except (Failure, OSError, KeyError, ValueError) as e:
         print(f"garden_onnx: {e}", file=sys.stderr)
         return 1
-    print("usage: garden_onnx.py model DIR | serve ULEI_GARDEN HELPER MODEL_DIR ORT_LIB WORKDIR",
+    print("usage: garden_onnx.py model DIR | serve PASEKA_GARDEN HELPER MODEL_DIR ORT_LIB WORKDIR",
           file=sys.stderr)
     return 2
 

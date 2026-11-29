@@ -1,4 +1,4 @@
-//! `ulei-priv serve` (ADR-0073 sections 2 to 5): the socket, the peer check, one command at a
+//! `paseka-priv serve` (ADR-0073 sections 2 to 5): the socket, the peer check, one command at a
 //! time, the audit before every reply.
 
 use std::fs;
@@ -53,7 +53,7 @@ pub fn serve(opts: &Options) -> Result<(), String> {
     audit::open(&opts.audit).map_err(|e| format!("audit {}: {e}", opts.audit.display()))?;
     let listener = bind(&opts.socket)?;
     eprintln!(
-        "ulei-priv: ready: {} with {} commands",
+        "paseka-priv: ready: {} with {} commands",
         opts.socket.display(),
         policy.commands.len()
     );
@@ -68,7 +68,7 @@ pub fn serve(opts: &Options) -> Result<(), String> {
             Ok((stream, _)) => dispatch(&shared, stream),
             Err(e) => {
                 // EMFILE and the like: do not spin on them.
-                eprintln!("ulei-priv: accept: {e}");
+                eprintln!("paseka-priv: accept: {e}");
                 thread::sleep(Duration::from_millis(100));
             }
         }
@@ -130,7 +130,7 @@ fn dispatch(shared: &Arc<Shared>, mut stream: UnixStream) {
     });
     if let Err(e) = spawned {
         // The closure, the stream and the slot with it, is dropped: the peer sees EOF.
-        eprintln!("ulei-priv: thread: {e}");
+        eprintln!("paseka-priv: thread: {e}");
     }
 }
 
@@ -190,7 +190,7 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
     let file = match audit::open(&shared.audit) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("ulei-priv: audit {}: {e}", shared.audit.display());
+            eprintln!("paseka-priv: audit {}: {e}", shared.audit.display());
             return refuse(rec, "audit_failed");
         }
     };
@@ -201,7 +201,7 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
     ) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("ulei-priv: {}: {e}", cmd.id);
+            eprintln!("paseka-priv: {}: {e}", cmd.id);
             return wire::refused(finish(shared, rec, Some(file), "exec_failed", started));
         }
     };
@@ -248,7 +248,7 @@ fn finish(
         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
     let text = rec.line();
-    eprintln!("ulei-priv: audit {text}");
+    eprintln!("paseka-priv: audit {text}");
     let written = match file {
         Some(mut f) => audit::append(&mut f, &text),
         None => audit::open(&shared.audit).and_then(|mut f| audit::append(&mut f, &text)),
@@ -256,7 +256,7 @@ fn finish(
     match written {
         Ok(()) => decision,
         Err(e) => {
-            eprintln!("ulei-priv: audit {}: {e}", shared.audit.display());
+            eprintln!("paseka-priv: audit {}: {e}", shared.audit.display());
             "audit_failed"
         }
     }

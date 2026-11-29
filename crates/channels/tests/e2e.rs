@@ -1,5 +1,5 @@
-//! The owner's Telegram flow end to end: the fake Bot API drives the real `ulei-tg`, which runs
-//! its turns over C6 on the real `ulei-engine serve`, whose model is the fake gateway.
+//! The owner's Telegram flow end to end: the fake Bot API drives the real `paseka-tg`, which runs
+//! its turns over C6 on the real `paseka-engine serve`, whose model is the fake gateway.
 
 #[allow(
     dead_code,
@@ -20,17 +20,17 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_channels::c6::Client;
+use paseka_channels::ingress::Zone;
+use paseka_channels::render::{TYPING_INTERVAL, to_markdown_v2};
+use paseka_contracts::generated::c4g::{Error as GatewayError, ErrorClass};
+use paseka_contracts::generated::c6::{Delivery, SetRouteRequest, StatusRequest};
 use serde_json::{Value, json};
 use support::fake_bot_api::{Recorded, Reply, fail, ok, texts, typing_calls};
 use support::fake_gateway::{Answer, user_texts};
 use support::files::saved;
 use support::process::{dead, pid_file};
 use support::stack::{CHAT, OWNER, OWNER_SESSION, STT_KEY, Stack};
-use ulei_channels::c6::Client;
-use ulei_channels::ingress::Zone;
-use ulei_channels::render::{TYPING_INTERVAL, to_markdown_v2};
-use ulei_contracts::generated::c4g::{Error as GatewayError, ErrorClass};
-use ulei_contracts::generated::c6::{Delivery, SetRouteRequest, StatusRequest};
 
 const DATE: i64 = 1_790_000_000;
 const STRANGER: i64 = 77;
@@ -533,7 +533,7 @@ fn unix_now() -> i64 {
     i64::try_from(elapsed.as_secs()).expect("unix time")
 }
 
-/// The zone `ulei-tg` dates in without `engine.timezone`: the host's.
+/// The zone `paseka-tg` dates in without `engine.timezone`: the host's.
 fn host_zone() -> Zone {
     let localtime = Path::new("/etc/localtime");
     if localtime.exists() {
@@ -625,7 +625,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic-png";
 const OPUS: &[u8] = b"OggS\x00\x02synthetic-opus";
 const PDF: &[u8] = b"%PDF-1.4\nsynthetic-pdf-body\n%%EOF\n";
 
-/// Every message and upload `ulei-tg` sent, in order.
+/// Every message and upload `paseka-tg` sent, in order.
 fn deliveries(stack: &Stack) -> Vec<Recorded> {
     stack
         .bot

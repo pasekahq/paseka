@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::{Args, Context, Output, SET_MODEL, json_array, json_object, json_str, object_schema};
 use crate::gateway;

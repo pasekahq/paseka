@@ -11,10 +11,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ulei_contracts::generated::c1::PullResponse;
-use ulei_contracts::generated::c4g::ToolCall;
-use ulei_contracts::generated::c6::{JobOutcome, JobResult};
-use ulei_contracts::generated::c8;
+use paseka_contracts::generated::c1::PullResponse;
+use paseka_contracts::generated::c4g::ToolCall;
+use paseka_contracts::generated::c6::{JobOutcome, JobResult};
+use paseka_contracts::generated::c8;
 
 use crate::gateway;
 use crate::journal::{self, Journal, Writer};
@@ -181,7 +181,7 @@ impl Jobs {
                 store.end_job(id, now(), outcome, &content)
             });
         if let Err(e) = ended {
-            eprintln!("ulei-engine: could not record the end of job {id}: {e}");
+            eprintln!("paseka-engine: could not record the end of job {id}: {e}");
         }
         self.lock().running -= 1;
         self.notify();
@@ -202,7 +202,7 @@ impl Jobs {
             .spawn(move || notifier(&inner));
         match spawned {
             Ok(_) => state.notifier = true,
-            Err(e) => eprintln!("ulei-engine: cannot start the owner inbox pull: {e}"),
+            Err(e) => eprintln!("paseka-engine: cannot start the owner inbox pull: {e}"),
         }
     }
 
@@ -240,7 +240,7 @@ fn notifier(inner: &Inner) {
         match failure {
             Some(e) if !failing => {
                 eprintln!(
-                    "ulei-engine: owner inbox pull failed ({e}); job results wait in the journal"
+                    "paseka-engine: owner inbox pull failed ({e}); job results wait in the journal"
                 );
                 failing = true;
             }
@@ -381,7 +381,7 @@ fn offloadable(
         }
         Ok(None) => Stop::JobsFull,
         Err(e) => {
-            eprintln!("ulei-engine: could not record a background job: {e}");
+            eprintln!("paseka-engine: could not record a background job: {e}");
             Stop::Stopped
         }
     };

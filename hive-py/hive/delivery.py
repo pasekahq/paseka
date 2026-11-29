@@ -85,7 +85,7 @@ def producer_key(cfg):
     return key
 
 
-class Ulei:
+class Paseka:
     """C1 client of the owner inbox on the socket config `inbox_socket` names, signing with `producer_key(cfg)`.
     Its packets are byte for byte those the drop adapter's library makes of the same event and key."""
     KEYS = ('inbox_socket', 'inbox_producer_key_file')
@@ -161,7 +161,7 @@ def inbox_row(row):
     return {k: row.get(k) for k in ROW_FIELDS if k in row}
 
 
-ADAPTERS = {'drop': Drop, 'ulei': Ulei}
+ADAPTERS = {'drop': Drop, 'paseka': Paseka}
 
 
 def check(cfg):

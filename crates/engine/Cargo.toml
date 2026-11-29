@@ -1,5 +1,5 @@
 [package]
-name = "ulei-engine"
+name = "paseka-engine"
 description = "Own synchronous agent loop: tool loop, tools, sessions; all model calls go to the qb gateway."
 version.workspace = true
 edition.workspace = true
@@ -9,13 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "ulei-engine"
+name = "paseka-engine"
 path = "src/main.rs"
 
-# The HTTPS helper of the web tools (ADR-0015); `ulei-engine` itself never links TLS.
+# The HTTPS helper of the web tools (ADR-0015); `paseka-engine` itself never links TLS.
 [[bin]]
-name = "ulei-web"
-path = "src/bin/ulei-web.rs"
+name = "paseka-web"
+path = "src/bin/paseka-web.rs"
 required-features = ["web"]
 
 [[test]]
@@ -31,13 +31,13 @@ name = "budget"
 required-features = ["web-loopback-http"]
 
 [features]
-# Builds `ulei-web` with ureq, rustls, ring and webpki-roots.
+# Builds `paseka-web` with ureq, rustls, ring and webpki-roots.
 web = ["dep:ureq", "dep:ring"]
-# Test switch: `ulei-web` also takes an `http://` Exa base URL on a loopback address.
+# Test switch: `paseka-web` also takes an `http://` Exa base URL on a loopback address.
 web-loopback-http = ["web"]
 
 [dependencies]
-ulei-contracts.workspace = true
+paseka-contracts.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["process", "fs"] }
 regex-lite.workspace = true
@@ -51,7 +51,7 @@ ring = { version = "0.17", default-features = false, optional = true }
 workspace = true
 
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
-[package.metadata.ulei]
+[package.metadata.paseka]
 class = 2
 role = "Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009)."
 contracts = ["C1", "C4G", "C6", "C7", "C8", "C9", "C10"]

@@ -44,7 +44,7 @@ const DENIED_HOME_SUBPATHS: &[&str] = &[
     "Library/Keychains",
 ];
 
-/// The path checks and routing of one `ulei-tg` process.
+/// The path checks and routing of one `paseka-tg` process.
 pub(super) struct Media {
     /// `$HOME`, for `~` in a tag and the credential trees.
     home: Option<String>,
@@ -136,7 +136,7 @@ impl Media {
             match self.check(&file.path) {
                 Err(refusal) => {
                     eprintln!(
-                        "ulei-tg: MEDIA file {} for chat {chat_id} refused: {refusal}",
+                        "paseka-tg: MEDIA file {} for chat {chat_id} refused: {refusal}",
                         log_safe(&file.path)
                     );
                     slot.push(Step::Refused(notice));
@@ -246,7 +246,7 @@ pub(super) fn send(
                     Ok(_) => outcome.sent += items.len(),
                     Err(err) => {
                         eprintln!(
-                            "ulei-tg: album of {} photos to chat {chat_id} failed: {err}",
+                            "paseka-tg: album of {} photos to chat {chat_id} failed: {err}",
                             items.len()
                         );
                         for item in &items {
@@ -301,7 +301,7 @@ fn upload(chat_id: i64, kind: MediaKind, path: &Path) -> Upload {
 
 fn log_failure(chat_id: i64, kind: MediaKind, path: &Path, err: &bot_api::Error) {
     eprintln!(
-        "ulei-tg: MEDIA file {} to chat {chat_id} as {kind:?} failed: {err}",
+        "paseka-tg: MEDIA file {} to chat {chat_id} as {kind:?} failed: {err}",
         log_safe(&path.to_string_lossy())
     );
 }

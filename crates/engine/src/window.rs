@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 
-use ulei_contracts::generated::c4g::RoutesAnswer;
+use paseka_contracts::generated::c4g::RoutesAnswer;
 
 use crate::config::{self, Config};
 
@@ -156,7 +156,7 @@ pub fn line(
             aliases.push(alias);
         }
     }
-    let mut text = String::from("ulei-engine windows:");
+    let mut text = String::from("paseka-engine windows:");
     if let Err(why) = routes {
         let _ = write!(text, " gateway unreachable ({why}), settings only;");
     }

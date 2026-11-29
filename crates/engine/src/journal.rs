@@ -21,14 +21,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::generated::c4g::{Message, Usage};
+use paseka_contracts::generated::c8::{
+    self, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session, Step,
+};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior, params,
 };
 use serde_json::{Map, Value};
-use ulei_contracts::generated::c4g::{Message, Usage};
-use ulei_contracts::generated::c8::{
-    self, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session, Step,
-};
 
 use crate::agent::Outcome;
 use crate::compress;
@@ -285,7 +285,7 @@ pub fn busy_line(e: &Error, what: fmt::Arguments<'_>, start: Instant) {
         && e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
     {
         eprintln!(
-            "ulei-engine: journal busy: {what} waited={}ms",
+            "paseka-engine: journal busy: {what} waited={}ms",
             start.elapsed().as_millis()
         );
     }

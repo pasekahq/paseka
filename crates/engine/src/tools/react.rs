@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::{Args, Context, Output, REACT_TO_MESSAGE, json_object, json_str, object_schema};
 

@@ -4,8 +4,8 @@
 //! hive's reminder kinds (ADR-0101) and the engine's job results (ADR-0102), which the reference
 //! does not have.
 
+use paseka_contracts::generated::c1::EventTrust;
 use serde_json::{Map, Value};
-use ulei_contracts::generated::c1::EventTrust;
 
 use crate::inbox::{Error, EventRow};
 

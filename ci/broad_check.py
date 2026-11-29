@@ -4,7 +4,7 @@ Stdlib only, so any Python 3.9+ interpreter can drive it: ``python3 -m ci.broad_
 It mirrors the ``fmt``, ``clippy``, ``test``, ``architecture`` and ``contracts`` CI jobs
 (without the base-revision compatibility checks) and exits with the first failing status.
 Extra arguments are passed to ``cargo test`` (for example a test-name filter).
-Set ``ULEI_CHECK_JOBS`` to limit parallel compile jobs (default 2).
+Set ``PASEKA_CHECK_JOBS`` to limit parallel compile jobs (default 2).
 
 A thin driver for external harnesses; Python here is limited to stdlib CI tools.
 All ecosystem code is Rust (ADR-0001).
@@ -43,7 +43,7 @@ def steps(cargo: str, jobs: str, test_args: list[str]) -> list[list[str]]:
 
 def main(argv: list[str]) -> int:
     cargo = _cargo()
-    jobs = os.environ.get("ULEI_CHECK_JOBS", "2")
+    jobs = os.environ.get("PASEKA_CHECK_JOBS", "2")
     env = dict(os.environ)
     bindir = str(Path(cargo).parent)
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

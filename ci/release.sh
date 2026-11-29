@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Static x86_64-unknown-linux-musl release of the shipped binaries and connectors (ADR-0042
-# section 10, ADR-0056 section 6, ADR-0070, ADR-0071 section 8), the root helper ulei-priv included
-# (ADR-0073), and the garden's embedder helper ulei-garden-embed with the encoder engine
+# section 10, ADR-0056 section 6, ADR-0070, ADR-0071 section 8), the root helper paseka-priv included
+# (ADR-0073), and the garden's embedder helper paseka-garden-embed with the encoder engine
 # (`native`, ADR-0075, ADR-0104).
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
 # Builds into ./target with the reproducibility settings of section 10, copies the binaries into
 # OUT_DIR and the test connector into OUT_DIR/connectors/test (its binary and the manifest of
 # deploy/connectors/test), writes OUT_DIR/SHA256SUMS over exactly these files by relative path,
 # and fails unless each binary is static, OUT_DIR holds no other file, the released
-# `ulei-connectors list` accepts the manifest and `deploy/install.sh --verify` accepts OUT_DIR, so
+# `paseka-connectors list` accepts the manifest and `deploy/install.sh --verify` accepts OUT_DIR, so
 # the release holds and lists every binary the installer expects. Every binary embeds the build
 # identity of ADR-0109, `git describe --tags --long --dirty` of the checkout (`untagged-<commits>-
-# g<sha>[-dirty]` without a tag), passed as ULEI_BUILD_VERSION; a checkout it cannot describe, a
+# g<sha>[-dirty]` without a tag), passed as PASEKA_BUILD_VERSION; a checkout it cannot describe, a
 # shallow one included, fails before any build, and every binary must answer `--version` with
 # `<name> <identity>`. With REBUILD_DIR, which must not exist, it builds a second time from a clean
 # REBUILD_DIR/target at the same time and fails, naming the file, unless both SHA256SUMS are
@@ -22,10 +22,10 @@
 set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
-BINS=(ulei ulei-inbox ulei-engine ulei-web ulei-tg ulei-connectors ulei-memory ulei-hive-mcp ulei-priv
-  ulei-garden ulei-garden-embed)
+BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
+  paseka-garden paseka-garden-embed)
 TEST=connectors/test
-EXECUTABLES=("${BINS[@]}" "$TEST/ulei-connector-test")
+EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
 FILES=("${EXECUTABLES[@]}" "$TEST/connector.json")
 
 usage() {
@@ -70,17 +70,17 @@ identity() {
   commits=$(git rev-list --count HEAD 2>&1) || { echo "$commits" >&2; return 1; }
   echo "untagged-$commits-g$described"
 }
-if ! ULEI_BUILD_VERSION=$(identity 2>&1); then
+if ! PASEKA_BUILD_VERSION=$(identity 2>&1); then
   annotate error "build identity" \
-    "release: cannot obtain the build identity: ${ULEI_BUILD_VERSION//$'\n'/ }"
+    "release: cannot obtain the build identity: ${PASEKA_BUILD_VERSION//$'\n'/ }"
   exit 1
 fi
-if ! [[ $ULEI_BUILD_VERSION =~ ^.+-[0-9]+-g[0-9a-f]{7,}(-dirty)?$ ]]; then
+if ! [[ $PASEKA_BUILD_VERSION =~ ^.+-[0-9]+-g[0-9a-f]{7,}(-dirty)?$ ]]; then
   annotate error "build identity" \
-    "release: the build identity $ULEI_BUILD_VERSION is not of the git describe shape"
+    "release: the build identity $PASEKA_BUILD_VERSION is not of the git describe shape"
   exit 1
 fi
-export ULEI_BUILD_VERSION
+export PASEKA_BUILD_VERSION
 cargo_home=$(mkdir -p "${CARGO_HOME:-$HOME/.cargo}" && cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0
@@ -93,7 +93,7 @@ build() (
   out_dir=$(cd "$2" && pwd -P)
   # The last matching remap wins, so the target directory, which may lie in the checkout, is last.
   rustflags="" cflags=""
-  for map in "$root=/ulei" "$cargo_home=/cargo" "$target_dir=/target"; do
+  for map in "$root=/paseka" "$cargo_home=/cargo" "$target_dir=/target"; do
     case "$map" in
       *[[:space:]]*) echo "release: a build path holds whitespace: $map" >&2; exit 1 ;;
     esac
@@ -103,22 +103,22 @@ build() (
   export RUSTFLAGS="${rustflags# }" TARGET_CFLAGS="${cflags# }"
   # Separate builds: one build of the packages unifies their features and changes the binaries.
   cargo_release() { cargo build --release --locked --target "$TRIPLE" --target-dir "$target_dir" "$@"; }
-  cargo_release -p ulei-core
-  cargo_release -p ulei-engine
-  cargo_release -p ulei-engine --features web --bin ulei-web
-  cargo_release -p ulei-channels --bin ulei-tg
-  cargo_release -p ulei-memory --bin ulei-memory
-  cargo_release -p ulei-connector-test
-  cargo_release -p ulei-hive-mcp --bin ulei-hive-mcp
-  cargo_release -p ulei-priv
-  cargo_release -p ulei-garden --bin ulei-garden
-  cargo_release -p ulei-garden-embed --features native
+  cargo_release -p paseka-core
+  cargo_release -p paseka-engine
+  cargo_release -p paseka-engine --features web --bin paseka-web
+  cargo_release -p paseka-channels --bin paseka-tg
+  cargo_release -p paseka-memory --bin paseka-memory
+  cargo_release -p paseka-connector-test
+  cargo_release -p paseka-hive-mcp --bin paseka-hive-mcp
+  cargo_release -p paseka-priv
+  cargo_release -p paseka-garden --bin paseka-garden
+  cargo_release -p paseka-garden-embed --features native
   for name in "${BINS[@]}"; do
     install -m 0755 "$target_dir/$TRIPLE/release/$name" "$out_dir/$name"
   done
   mkdir -p "$out_dir/$TEST"
-  install -m 0755 "$target_dir/$TRIPLE/release/ulei-connector-test" \
-    "$out_dir/$TEST/ulei-connector-test"
+  install -m 0755 "$target_dir/$TRIPLE/release/paseka-connector-test" \
+    "$out_dir/$TEST/paseka-connector-test"
   install -m 0644 "$root/deploy/$TEST/connector.json" "$out_dir/$TEST/connector.json"
   cd "$out_dir"
   sha256sum "${FILES[@]}" > SHA256SUMS
@@ -139,16 +139,16 @@ build "$root/target" "$out"
 status=0
 versions=""
 for bin in "${BINS[@]}"; do
-  if said=$("$out/$bin" --version 2>&1 </dev/null) && [ "$said" = "$bin $ULEI_BUILD_VERSION" ]; then
+  if said=$("$out/$bin" --version 2>&1 </dev/null) && [ "$said" = "$bin $PASEKA_BUILD_VERSION" ]; then
     versions="$versions$said"$'\n'
   else
-    annotate error "version $bin" "--version answers '$said', not '$bin $ULEI_BUILD_VERSION'"
+    annotate error "version $bin" "--version answers '$said', not '$bin $PASEKA_BUILD_VERSION'"
     status=1
   fi
 done
 if [ -n "$versions" ]; then annotate notice versions "${versions%$'\n'}"; fi
 static=""
-for bin in "${BINS[@]}" "$TEST/ulei-connector-test"; do
+for bin in "${BINS[@]}" "$TEST/paseka-connector-test"; do
   desc=$(file -b "$out/$bin")
   case "$desc" in
     *interpreter* | *"dynamically linked"*)
@@ -169,8 +169,8 @@ check=$(mktemp -d)
 case "$out" in
   *\"* | *\\*) listed="the release path $out holds a quote or backslash"; listing=1 ;;
   *)
-    printf '[connectors]\ndir = "%s"\nenabled = "test"\n' "$out/connectors" > "$check/ulei.toml"
-    if listed=$("$out/ulei-connectors" list --config "$check/ulei.toml" 2>&1); then listing=0
+    printf '[connectors]\ndir = "%s"\nenabled = "test"\n' "$out/connectors" > "$check/paseka.toml"
+    if listed=$("$out/paseka-connectors" list --config "$check/paseka.toml" 2>&1); then listing=0
     else listing=$?; fi ;;
 esac
 rm -rf "$check"
@@ -179,11 +179,11 @@ if [ -n "$extra" ]; then
   status=1
 elif [ "$listing" -ne 0 ]; then
   annotate error connectors \
-    "ulei-connectors list refuses the released manifest (exit $listing): $listed"
+    "paseka-connectors list refuses the released manifest (exit $listing): $listed"
   status=1
 else
   annotate notice connectors "$(cd "$out" && find connectors ! -type d | LC_ALL=C sort)
-no file outside SHA256SUMS; ulei-connectors list of the release accepts the manifest: $listed"
+no file outside SHA256SUMS; paseka-connectors list of the release accepts the manifest: $listed"
 fi
 if verified=$(sh "$root/deploy/install.sh" --verify "$out" 2>&1); then
   annotate notice installer "$verified"

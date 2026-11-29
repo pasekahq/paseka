@@ -1,4 +1,4 @@
-//! The worker's recheck pass of the places bed through `ulei_garden::worker` on an injected
+//! The worker's recheck pass of the places bed through `paseka_garden::worker` on an injected
 //! clock, with an in-process fake `places::Recheck` source, over a bed imported from a synthetic
 //! fixture. Every place, `osm_id`, value, source and date is invented.
 
@@ -15,23 +15,23 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::OptionalExtension;
-use serde_json::{Value, json};
-use ulei_garden::api::{ApiConfig, Garden, Hybrid};
-use ulei_garden::edge::EdgeConfig;
-use ulei_garden::miss::{Inbox, ProducerKey};
-use ulei_garden::places::{
+use paseka_garden::api::{ApiConfig, Garden, Hybrid};
+use paseka_garden::edge::EdgeConfig;
+use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::places::{
     Answer, Asked, Closing, RECHECK_FIRST_RETRY, RECHECK_MAX_RETRY, Recheck, Seen,
 };
-use ulei_garden::places_import;
-use ulei_garden::places_search;
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::second::SourceError;
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
+use paseka_garden::places_import;
+use paseka_garden::places_search;
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::second::SourceError;
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
 
 use bed::Wire;
-use ulei_garden::worker::{Clock, Schedule, Worker};
+use paseka_garden::worker::{Clock, Schedule, Worker};
 
 const DAY: i64 = 86_400;
 const HOUR: i64 = 3_600;
@@ -45,7 +45,7 @@ const SCHEDULE: Schedule = Schedule {
     maintain_interval: 1_000 * DAY,
     verify_interval: DAY,
 };
-const CHILD: &str = "ULEI_GARDEN_RECHECK_CHILD";
+const CHILD: &str = "PASEKA_GARDEN_RECHECK_CHILD";
 
 /// A clock the test sets.
 #[derive(Clone, Default)]
@@ -80,7 +80,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("ulei-garden-recheck-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("paseka-garden-recheck-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)

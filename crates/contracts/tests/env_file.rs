@@ -1,4 +1,4 @@
-//! `ulei_contracts::env_file` on synthetic files.
+//! `paseka_contracts::env_file` on synthetic files.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ulei_contracts::env_file;
+use paseka_contracts::env_file;
 
 /// A file under a directory removed on drop.
 struct Scratch(PathBuf);
@@ -15,7 +15,7 @@ impl Scratch {
     fn with(bytes: &[u8]) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "ulei-env-file-test-{}-{}",
+            "paseka-env-file-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));

@@ -5,6 +5,6 @@
   "vendor": "claude",
   "model": "model-a",
   "effort": "high",
-  "workspace": "/srv/ulei/cards/h_0000beef",
+  "workspace": "/srv/paseka/cards/h_0000beef",
   "prompt": "Do the card."
 }

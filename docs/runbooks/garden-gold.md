@@ -11,8 +11,8 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 | Placeholder | Meaning |
 |---|---|
-| `<COMMIT>` | The ulei commit under test. |
-| `<ULEI_CHECKOUT>` | A checkout of `<COMMIT>`. |
+| `<COMMIT>` | The paseka commit under test. |
+| `<PASEKA_CHECKOUT>` | A checkout of `<COMMIT>`. |
 | `<GOLD>` | The gold set v2, JSON lines with `id`, `query`, `category`, `expected_source`, `gold_paths`. |
 | `<CORPUS>` | The Markdown corpus the gold paths are relative to. |
 | `<FILES>` | Optional: corpus-relative Markdown paths, one per line, when not every `*.md` of `<CORPUS>` belongs to the run. |
@@ -22,7 +22,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<BASELINE_RECALL>` | The prototype's recall@3 on `<GOLD>` from step 1. |
 
 The ONNX Runtime library is `<WORK>/ort/libonnxruntime.so` (step 3). Commands run from
-`<ULEI_CHECKOUT>`; `cargo` may be `$HOME/.cargo/bin/cargo`. A release build uses fat LTO: run
+`<PASEKA_CHECKOUT>`; `cargo` may be `$HOME/.cargo/bin/cargo`. A release build uses fat LTO: run
 one build at a time, under `nice`. Every `garden-eval` call below takes the same base flags:
 
 ```sh
@@ -49,11 +49,11 @@ p50. Its recall@3 is `<BASELINE_RECALL>`, the recall target of step 6 (ADR-0050 
 ## 2. Builds
 
 ```sh
-nice cargo build --release --locked -p ulei-garden --features onnx --bin garden-eval \
+nice cargo build --release --locked -p paseka-garden --features onnx --bin garden-eval \
   --target x86_64-unknown-linux-gnu
-nice cargo build --release --locked -p ulei-garden-embed --features onnx \
+nice cargo build --release --locked -p paseka-garden-embed --features onnx \
   --target x86_64-unknown-linux-gnu
-nice cargo build --release --locked -p ulei-garden --bin ulei-garden \
+nice cargo build --release --locked -p paseka-garden --bin paseka-garden \
   --target x86_64-unknown-linux-musl
 ```
 
@@ -136,7 +136,7 @@ python3 -c 'import json, sys
 text = open(sys.argv[1], encoding="utf-8").read()[:int(sys.argv[2])]
 print(json.dumps({"kind": "passage", "texts": [text]}))
 print(json.dumps({"kind": "query", "texts": ["test query"]}))' <a long file of CORPUS> <PASSAGE_CHARS> \
-  | /usr/bin/time -f 'helper maxrss %M kB' target/x86_64-unknown-linux-gnu/release/ulei-garden-embed \
+  | /usr/bin/time -f 'helper maxrss %M kB' target/x86_64-unknown-linux-gnu/release/paseka-garden-embed \
       --model-dir <MODEL_DIR> --ort-lib <WORK>/ort/libonnxruntime.so --threads 2 >/dev/null
 ```
 
@@ -156,7 +156,7 @@ A scratch store under `<WORK>/garden` with fictional facts only, never the corpu
 ```sh
 mkdir -m 700 <WORK>/garden <WORK>/garden/run
 head -c 32 /dev/urandom > <WORK>/garden/producer.key && chmod 600 <WORK>/garden/producer.key
-cat > <WORK>/garden/ulei.toml <<EOF
+cat > <WORK>/garden/paseka.toml <<EOF
 [garden]
 store = "<WORK>/garden/garden.sqlite3"
 socket = "<WORK>/garden/run/garden.sock"
@@ -164,14 +164,14 @@ producer_key_file = "<WORK>/garden/producer.key"
 
 [garden.embedder]
 enabled = true
-helper = "<ULEI_CHECKOUT>/target/x86_64-unknown-linux-gnu/release/ulei-garden-embed"
+helper = "<PASEKA_CHECKOUT>/target/x86_64-unknown-linux-gnu/release/paseka-garden-embed"
 model_dir = "<MODEL_DIR>"
 ort_library = "<WORK>/ort/libonnxruntime.so"
 
 [inbox]
 socket = "<WORK>/garden/inbox.sock"
 EOF
-target/x86_64-unknown-linux-musl/release/ulei-garden serve --config <WORK>/garden/ulei.toml &
+target/x86_64-unknown-linux-musl/release/paseka-garden serve --config <WORK>/garden/paseka.toml &
 GARDEN=$!
 g() { curl -sS --unix-socket <WORK>/garden/run/garden.sock -d "$2" "http://localhost/v1/$1"; echo; }
 g health '{}'
@@ -203,5 +203,5 @@ targets met or missed; the per-category figures of `final.json`; the tables of s
 and the chosen `<PASSAGE_CHARS>`, `<MIN_COSINE>`, `<MIN_LEXICAL>`; `build.passage_ms` against
 150 ms; the RSS of steps 7 and 8; the pass or fail of step 8; `<COMMIT>`, the ONNX Runtime
 version, both model SHA-256, the CPU model and the thread count. Quote no question, passage or
-corpus path. The chosen pointer thresholds go into the deployment's `ulei.toml`; the first
+corpus path. The chosen pointer thresholds go into the deployment's `paseka.toml`; the first
 run's figures become the thresholds of ADR-0050 by a separate change.

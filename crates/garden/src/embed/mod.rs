@@ -1,7 +1,7 @@
 //! Text embedders behind one trait: a deterministic hashing fake for tests and CI, the encoder
-//! engine of `ulei-infer` behind the `native` feature (ADR-0087 E6), and bge-m3 int8 through
+//! engine of `paseka-infer` behind the `native` feature (ADR-0087 E6), and bge-m3 int8 through
 //! ONNX Runtime behind the `onnx` feature. The models run only in the helper
-//! `ulei-garden-embed` behind [`pipe`]. Every vector an embedder returns has unit length (or is
+//! `paseka-garden-embed` behind [`pipe`]. Every vector an embedder returns has unit length (or is
 //! all zeros for a text without features), so a dot product is the cosine.
 
 use std::fmt;
@@ -23,8 +23,8 @@ pub const ONNX_FILE: &str = "onnx/model_quantized.onnx";
 /// Tokenizer file inside the model directory.
 pub const TOKENIZER_FILE: &str = "tokenizer.json";
 /// The encoder engine's weight file inside the model directory (ADR-0087 E6), written by
-/// `ulei-garden-embed convert`; it holds the tokenizer too.
-pub const ENGINE_FILE: &str = "model.ulei-infer";
+/// `paseka-garden-embed convert`; it holds the tokenizer too.
+pub const ENGINE_FILE: &str = "model.paseka-infer";
 
 /// A text embedder. Queries and passages may be encoded differently (prefixes, pooling).
 pub trait Embedder {

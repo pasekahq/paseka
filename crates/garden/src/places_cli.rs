@@ -1,4 +1,4 @@
-//! `ulei-garden places search|add-candidate|verdict`: the secretary's commands over the places
+//! `paseka-garden places search|add-candidate|verdict`: the secretary's commands over the places
 //! bed (ADR-0080 section 7), clients of the daemon's socket that answer one line of JSON. A write
 //! is rehearsed on a scratch in-memory garden first, so a refusal the bed's rules decide writes
 //! nothing.

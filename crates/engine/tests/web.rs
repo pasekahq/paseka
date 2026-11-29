@@ -1,4 +1,4 @@
-//! `web_search` and `web_extract` through the `ulei-web` helper against a local fake Exa on
+//! `web_search` and `web_extract` through the `paseka-web` helper against a local fake Exa on
 //! loopback plain http, which the helper takes only under its test switch.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -17,17 +17,17 @@ use std::time::{Duration, Instant};
 
 use fake_exa::{Answer, FakeExa, pages};
 use fake_gateway::{FakeGateway, Recorder, Request, Scratch, call, text_step, tool_step, unframed};
+use paseka_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template};
+use paseka_engine::gateway::Client;
+use paseka_engine::journal::Journal;
+use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
+use paseka_engine::tools::{Context, Interrupt, Output, Registry};
+use paseka_engine::wire::c4g::{Message, Role};
 use serde_json::{Map, Value, json};
-use ulei_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template};
-use ulei_engine::gateway::Client;
-use ulei_engine::journal::Journal;
-use ulei_engine::policy::{Chain, Origin};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
-use ulei_engine::tools::{Context, Interrupt, Output, Registry};
-use ulei_engine::wire::c4g::{Message, Role};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_ulei-web");
+const HELPER: &str = env!("CARGO_BIN_EXE_paseka-web");
 const KEY: &str = "synthetic-exa-key-for-tests";
 const AT: i64 = 1_700_000_000;
 const PRIVATE_TARGET: &str = "Blocked: URL targets a private or internal network address";
@@ -136,7 +136,7 @@ fn search_sends_the_sdk_request_and_answers_the_reference_shape() {
     assert_eq!(header(&requests[0], "x-api-key").as_deref(), Some(KEY));
     assert_eq!(
         header(&requests[0], "user-agent"),
-        Some(format!("ulei-web/{}", ulei_contracts::BUILD_VERSION))
+        Some(format!("paseka-web/{}", paseka_contracts::BUILD_VERSION))
     );
     assert_eq!(header(&requests[0], "accept-encoding"), None);
     assert_eq!(
@@ -597,7 +597,7 @@ fn a_base_url_that_is_not_https_or_loopback_is_refused() {
 /// pid there,
 /// then becomes the real helper.
 fn wrapper(dir: &Scratch) -> PathBuf {
-    let path = dir.path("ulei-web-wrapper");
+    let path = dir.path("paseka-web-wrapper");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > {argv}\ncat /proc/$$/environ > {environ}\necho $$ >> {pid}\nexec {HELPER}\n",
         argv = dir.path("argv").display(),

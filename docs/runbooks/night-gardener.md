@@ -1,17 +1,17 @@
 # Runbook: the night gardener
 
 A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
-host, as the account that runs the ulei units. It sets up `ulei-engine night` (ADR-0078) under
+host, as the account that runs the paseka units. It sets up `paseka-engine night` (ADR-0078) under
 its timer, checks a dry run first, makes the first full pass over an imported history within a
 budget, and reads the run report and the digest. Every step names its command, what it must show,
 and how to roll it back. A step that fails stops the run: record the command, its output and exit
-code and `journalctl --user -u ulei-night -n 50`, then roll back from that step upwards.
+code and `journalctl --user -u paseka-night -n 50`, then roll back from that step upwards.
 
 Placeholders. Fill them on the host only; never write a value into this repository.
 
 | Placeholder | Meaning |
 |---|---|
-| `<ULEI_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
 | `<CONFIG_HOME>`, `<STATE_HOME>`, `<RUNTIME_DIR>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`) and `$XDG_RUNTIME_DIR` (`/run/user/<uid>`) of the account. |
 | `<ROUTE>` | The cheap route alias of the gateway the night calls; it must be in the gateway's config. |
 | `<PRICES>` | The USD prices per million tokens of `<ROUTE>`'s model: input, output, cache read, cache write. |
@@ -20,17 +20,17 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/runbooks/memory-archive.md`) running.
-Its unit writes only `<STATE_HOME>/ulei/night/` and reaches the three by their sockets.
+Its unit writes only `<STATE_HOME>/paseka/night/` and reaches the three by their sockets.
 
 ## 1. Install
 
-`deploy/install.sh` puts `ulei-night.service` and `ulei-night.timer` in place with the other
-units; the night is the subcommand `night` of `ulei-engine`, so no binary is added:
+`deploy/install.sh` puts `paseka-night.service` and `paseka-night.timer` in place with the other
+units; the night is the subcommand `night` of `paseka-engine`, so no binary is added:
 
 ```sh
-<ULEI_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
+<PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
 systemctl --user daemon-reload
-systemctl --user cat ulei-night.service ulei-night.timer
+systemctl --user cat paseka-night.service paseka-night.timer
 ```
 
 Expected: both units printed. The timer is not enabled yet.
@@ -40,25 +40,25 @@ night the clients' drop-in, as for the inbox, the channel, the archive and the g
 the run cannot reach the sockets and stops at its first call:
 
 ```sh
-d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ulei-night.service.d
+d=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/paseka-night.service.d
 install -d -m 0755 "$d"
-install -m 0644 <ULEI_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$d/90-system-engine.conf"
+install -m 0644 <PASEKA_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$d/90-system-engine.conf"
 systemctl --user daemon-reload
 ```
 
-The file is `~/.config/systemd/user/ulei-night.service.d/90-system-engine.conf`.
+The file is `~/.config/systemd/user/paseka-night.service.d/90-system-engine.conf`.
 
 Roll back: nothing to undo; the units stay unused until the timer is enabled. Remove the drop-in
 with the rest of case (b).
 
-## 2. `[night]` in `ulei.toml`
+## 2. `[night]` in `paseka.toml`
 
-Add the section of `docs/ulei.example.toml`, with the history sources and a small first budget:
+Add the section of `docs/paseka.example.toml`, with the history sources and a small first budget:
 
 ```toml
 [night]
 route = "<ROUTE>"
-state = "<STATE_HOME>/ulei/night"
+state = "<STATE_HOME>/paseka/night"
 max_usd = "0.5"
 price_input = "<input price>"
 price_output = "<output price>"
@@ -67,7 +67,7 @@ price_cache_write = "<cache write price>"
 sources = "dialogue,<SOURCE>"
 ```
 
-`state` is the unit's state directory; the unit also sets `ULEI_NIGHT_STATE` to it. An archive
+`state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. An archive
 whose `external_id` has another separator than `/` between session and message sets `separator`.
 Tool output and system text stay out of the transcripts unless `roles` names them; a message is
 cut at `message_chars` (default 3,000).
@@ -77,7 +77,7 @@ Roll back: remove the section.
 ## 3. A dry run
 
 ```sh
-ULEI_NIGHT_STATE=<STATE_HOME>/ulei/night ~/.local/bin/ulei-engine night --dry-run
+PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --dry-run
 ```
 
 Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` the seedbed
@@ -93,19 +93,19 @@ Roll back: nothing to undo.
 ## 4. One small run by hand
 
 ```sh
-systemctl --user start ulei-night.service
-journalctl --user -u ulei-night -n 5
+systemctl --user start paseka-night.service
+journalctl --user -u paseka-night -n 5
 ```
 
 Expected: the start returns once the run ends; the journal's last line is
-`ulei-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
+`paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
 cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report <file>`. `<stop>`
 is `done`; `done_with_failures` when every stage ran to its end but `waiting` sessions or parts
 of the history failed and are tried again on the next runs; or `spend_limit` when the budget ran
 out first. All three are clean ends with exit 0. `failed` (exit 1) names the daemon or the
 gateway error; what was done before it stays done.
 
-To try a few sessions first: `ULEI_NIGHT_STATE=<STATE_HOME>/ulei/night ~/.local/bin/ulei-engine
+To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
 
 Roll back: the garden keeps what the run proposed; a fact is withdrawn with the engine's `forget`
@@ -113,7 +113,7 @@ of its evidence, which the next night clears (stage b).
 
 ## 5. Reading the report
 
-The report is `<STATE_HOME>/ulei/night/runs/<start>-<pid>.jsonl`, one JSON line per call and a
+The report is `<STATE_HOME>/paseka/night/runs/<start>-<pid>.jsonl`, one JSON line per call and a
 last `total` line:
 
 - `forget`: forget queue rows taken and facts closed.
@@ -133,8 +133,8 @@ last `total` line:
   `given_up` the sessions given up in this run and `waiting` the sessions still left to try again.
 
 ```sh
-tail -n 1 <STATE_HOME>/ulei/night/runs/*.jsonl | tail -n 1
-grep '"type":"session"' <STATE_HOME>/ulei/night/runs/<report> | head -n 3
+tail -n 1 <STATE_HOME>/paseka/night/runs/*.jsonl | tail -n 1
+grep '"type":"session"' <STATE_HOME>/paseka/night/runs/<report> | head -n 3
 ```
 
 The summaries are in the forest (ADR-0079), section 5a.
@@ -161,7 +161,7 @@ for <WORD>`; the answer's `forest` list holds the record with its `forest:<id>` 
 
 Fail: `forest` absent from `health` after a run with `sessions` above 0: the run's `total` line
 has `stop` `failed` and its stderr line names the archive's error (`journalctl --user -u
-ulei-night.service`); the unsent session waits for the next run. A `forest_put` refused
+paseka-night.service`); the unsent session waits for the next run. A `forest_put` refused
 `not_found` names an entry deleted from the archive during the run; the next run sends that
 session again without it.
 
@@ -177,7 +177,7 @@ between a new fact and an earlier one, each with the judge's one-line reason in 
 (ADR-0096). Nothing is pushed to the owner; the digest is read on demand:
 
 ```sh
-curl -sS --unix-socket <RUNTIME_DIR>/ulei/garden.sock -d '{}' http://localhost/v1/digest
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{}' http://localhost/v1/digest
 ```
 
 Expected: the open items with their reasons. The owner settles each with C7 `resolve`; the
@@ -189,9 +189,9 @@ change is recorded with both facts, the judge's model and reason and the embedde
 can be listed and reversed:
 
 ```sh
-curl -sS --unix-socket <RUNTIME_DIR>/ulei/garden.sock -d '{"limit": 20}' \
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"limit": 20}' \
   http://localhost/v1/reconcile_review
-curl -sS --unix-socket <RUNTIME_DIR>/ulei/garden.sock -d '{"change_id": 42}' \
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"change_id": 42}' \
   http://localhost/v1/reconcile_undo
 ```
 
@@ -289,11 +289,11 @@ precision is not noise.
 Raise `max_usd` to `<BUDGET>` and run by hand, or let the timer do it night by night:
 
 ```sh
-ULEI_NIGHT_MAX_USD=<BUDGET> ULEI_NIGHT_STATE=<STATE_HOME>/ulei/night \
-  ~/.local/bin/ulei-engine night --stage c
+PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
+  ~/.local/bin/paseka-engine night --stage c
 ```
 
-The cursor `<STATE_HOME>/ulei/night/cursor.json` holds per source the `seq` all earlier entries
+The cursor `<STATE_HOME>/paseka/night/cursor.json` holds per source the `seq` all earlier entries
 of which are done, the window being walked and, under `retry`, the failed sessions of earlier
 windows with their failure counts. A run stopped by the limit, a timeout or a kill resumes at the
 next unsent session; no session is sent twice. A failed session does not stop the pass; it waits
@@ -301,17 +301,17 @@ in `retry` until it is done or given up after three runs. A pass larger than one
 budget continues on the next nights. Check the dry run of step 3 again between runs: its stage `c`
 shrinks to the history still unsorted.
 
-Roll back: stop the run (`systemctl --user stop ulei-night.service`); the cursor stays consistent.
+Roll back: stop the run (`systemctl --user stop paseka-night.service`); the cursor stays consistent.
 Deleting `cursor.json` would send the history again.
 
 ## 8. Enable the timer
 
 ```sh
-systemctl --user enable --now ulei-night.timer
-systemctl --user list-timers ulei-night.timer
+systemctl --user enable --now paseka-night.timer
+systemctl --user list-timers paseka-night.timer
 ```
 
 Expected: the next run at 03:30 within 15 minutes. A night missed while the user manager was down
 runs at its next start (`Persistent=true`).
 
-Roll back: `systemctl --user disable --now ulei-night.timer`.
+Roll back: `systemctl --user disable --now paseka-night.timer`.

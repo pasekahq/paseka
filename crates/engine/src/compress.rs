@@ -13,10 +13,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::time::Duration;
 
-use serde_json::{Map, Value};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     Block, BlockType, CacheMode, ErrorClass, Message, Role, TurnRequest, Usage,
 };
+use serde_json::{Map, Value};
 
 use crate::agent::{self, Ended, block, text_message};
 use crate::config::{self, Config, Setting};

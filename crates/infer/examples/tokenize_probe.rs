@@ -18,10 +18,10 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use paseka_infer::bert::{Encoder, Workspace};
+use paseka_infer::text::{Pipeline, Tokenizer, convert};
+use paseka_infer::weights::file::WeightFile;
 use serde_json::json;
-use ulei_infer::bert::{Encoder, Workspace};
-use ulei_infer::text::{Pipeline, Tokenizer, convert};
-use ulei_infer::weights::file::WeightFile;
 
 fn main() {
     let mut args = std::env::args().skip(1);

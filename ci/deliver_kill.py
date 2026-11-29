@@ -1,7 +1,7 @@
 """Delivery kill test of the owner inbox (ADR-0037 section 6).
 
-``python3 ci/deliver_kill.py ULEI_INBOX ULEI_ENGINE WORKDIR --events N --kills K --seed S`` runs
-``ULEI_INBOX serve`` with ``inbox.deliver`` and ``ULEI_ENGINE serve`` on one test root under WORKDIR with a
+``python3 ci/deliver_kill.py PASEKA_INBOX PASEKA_ENGINE WORKDIR --events N --kills K --seed S`` runs
+``PASEKA_INBOX serve`` with ``inbox.deliver`` and ``PASEKA_ENGINE serve`` on one test root under WORKDIR with a
 fake gateway, a fake channel and a C6 proxy between consumer and engine, kills them with SIGKILL
 at the points K1 to K9 and K times at random, reconciles every event against its C1 row and the
 journal, prints one ``<name> <value>`` line per figure and the summary as one ``::notice`` line,
@@ -423,7 +423,7 @@ class Harness:
 
     def start_engine(self) -> None:
         engine = subprocess.Popen(
-            [self.engine_bin, "serve", "--config", str(self.root / "ulei.toml")],
+            [self.engine_bin, "serve", "--config", str(self.root / "paseka.toml")],
             cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:

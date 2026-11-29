@@ -1,7 +1,7 @@
 //! The garden as the model sees it, on a fake C7 garden: `garden_search` and `garden_propose`
 //! through the registry with their answers and errors, the pointer context of an owner turn
 //! with a garden that is down or slow, and the core profile block of the system prompt. One
-//! test proposes into and searches the workspace-built `ulei-garden serve`.
+//! test proposes into and searches the workspace-built `paseka-garden serve`.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,14 +15,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
-use serde_json::{Value, json};
-use ulei_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
-use ulei_engine::policy::Origin;
-use ulei_engine::prompt::garden::{CoreProfile, pointers, with_core_block};
-use ulei_engine::tools::{
+use paseka_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
+use paseka_engine::policy::Origin;
+use paseka_engine::prompt::garden::{CoreProfile, pointers, with_core_block};
+use paseka_engine::tools::{
     Context, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
 };
-use ulei_engine::wire::c7;
+use paseka_engine::wire::c7;
+use serde_json::{Value, json};
 
 fn fact(text: &str) -> c7::Fact {
     c7::Fact {
@@ -561,21 +561,21 @@ fn the_core_block_is_appended_replaced_and_removed_as_the_prompts_last_part() {
     assert_eq!(with_core_block(base, ""), base);
 }
 
-/// The `ulei-garden` binary of this build: in the target directory that holds this test.
+/// The `paseka-garden` binary of this build: in the target directory that holds this test.
 fn garden_binary() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors()
-        .map(|dir| dir.join("ulei-garden"))
+        .map(|dir| dir.join("paseka-garden"))
         .find(|path| path.is_file())
         .unwrap_or_else(|| {
             panic!(
-                "no ulei-garden above {}; build the workspace (cargo test --workspace)",
+                "no paseka-garden above {}; build the workspace (cargo test --workspace)",
                 exe.display()
             )
         })
 }
 
-/// `ulei-garden serve` on a fresh store in `dir`, killed on drop; the lexical pointer gate is
+/// `paseka-garden serve` on a fresh store in `dir`, killed on drop; the lexical pointer gate is
 /// set for a store of one record, whose bm25 stays far below the default's corpus scale.
 struct Garden(Child);
 
@@ -614,7 +614,7 @@ impl Garden {
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        assert!(line.starts_with("ulei-garden ready /"), "{line:?}");
+        assert!(line.starts_with("paseka-garden ready /"), "{line:?}");
         Self(child)
     }
 }

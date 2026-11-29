@@ -1,5 +1,5 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! The work of the `ulei-web` helper: one `web_search` or `web_extract` [`Request`] on Exa,
+//! The work of the `paseka-web` helper: one `web_search` or `web_extract` [`Request`] on Exa,
 //! answered with the reference result text. The binary supplies the HTTPS transport.
 
 mod page;
@@ -103,7 +103,7 @@ pub fn serve(input: &[u8], post: &mut dyn FnMut(&Call<'_>) -> Result<Value, ExaE
 
 /// `EXA_API_KEY` from the env-file; its last assignment wins.
 fn load_key(env_file: &Path) -> Result<String, String> {
-    let entries = ulei_contracts::env_file::read(env_file)
+    let entries = paseka_contracts::env_file::read(env_file)
         .map_err(|e| format!("cannot read the env-file {}: {e}", env_file.display()))?;
     let key = entries
         .into_iter()

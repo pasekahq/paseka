@@ -1,6 +1,6 @@
 //! The delivery loop against a fake C6 engine: the gate, the lock and the publish signal through
-//! `ulei-inbox serve` with `inbox.deliver`; each ack-table row, each `inject` error class and
-//! the due-time wake through `ulei_core::deliver` with short client timeouts. Every test reads
+//! `paseka-inbox serve` with `inbox.deliver`; each ack-table row, each `inject` error class and
+//! the due-time wake through `paseka_core::deliver` with short client timeouts. Every test reads
 //! the C1 row back.
 
 mod common;
@@ -18,16 +18,16 @@ use std::time::{Duration, Instant};
 
 use common::daemon::{Daemon, Started, call, launch, status_field};
 use common::{Scratch, hex, sign, unix_now, write_mode};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c1::PublishResponse;
-use ulei_core::c6::Client;
-use ulei_core::deliver::{
+use paseka_contracts::generated::c1::PublishResponse;
+use paseka_core::c6::Client;
+use paseka_core::deliver::{
     self, ENGINE_REACHABLE, ENGINE_UNREACHABLE, Off, Pace, TICK, TICK_FAILED,
 };
-use ulei_core::inbox::{EventRow, Inbox, RETRY_DELAY, own_uid};
-use ulei_core::prompt::model_text;
+use paseka_core::inbox::{EventRow, Inbox, RETRY_DELAY, own_uid};
+use paseka_core::prompt::model_text;
+use serde_json::{Value, json};
 
-const INBOX: &str = env!("CARGO_BIN_EXE_ulei-inbox");
+const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const KEY: [u8; 32] = [7; 32];
 /// Bounds every wait of the tests and of the fake engine.
 const WAIT: Duration = Duration::from_secs(10);
@@ -821,7 +821,7 @@ fn a_watched_root_wakes_the_loop_for_rows_written_past_the_socket() {
     drop(run.thread.take());
 }
 
-/// `ulei-inbox serve <tail>` on `<root>`, `<scratch>/i` and the engine at `<scratch>/s`.
+/// `paseka-inbox serve <tail>` on `<root>`, `<scratch>/i` and the engine at `<scratch>/s`.
 fn start(scratch: &Scratch, root: &Path, tail: &[&str]) -> Started {
     launch(
         INBOX,

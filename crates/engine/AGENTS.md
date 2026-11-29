@@ -1,6 +1,6 @@
-# AGENTS.md: `ulei-engine`
+# AGENTS.md: `paseka-engine`
 
-The ecosystem's own synchronous agent loop: tool loop, tools, sessions, the `ulei-engine` binary.
+The ecosystem's own synchronous agent loop: tool loop, tools, sessions, the `paseka-engine` binary.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -21,7 +21,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   failed or delayed turn; and the tools `garden_search` and `garden_propose`, registered only
   when the socket is set, with `garden_review` (C7 `reconcile_review`, what the night's judge
   changed on its own; it never reports changes unasked). `tests/garden.rs` runs them on the fake
-  and once on a real `ulei-garden serve`.
+  and once on a real `paseka-garden serve`.
 - The one test of a real gateway is `tests/qb_contract.rs`: qb built at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
@@ -31,23 +31,23 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `true`, such as `hive_create`'s, is refused unless the turn is `Origin::TopLevelOwner`. An
   owner-designed addition, not a port.
 - Synchronous: no async runtime, no background threads or timers when idle.
-- `ulei-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
+- `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - Sort through `crate::sort`, not the slice sorts or a collected `BTreeSet` or JSON `Map`:
   each such call site links its own copy of the sort (ADR-0027).
-- TLS lives only in the `ulei-web` helper (ADR-0015, ADR-0021): `ureq` is used only in
-  `src/bin/ulei-web.rs`, and the helper's logic in `src/web*` compiles only with the `web`
-  feature. `ulei-engine` never gets the feature. The helper's tests in `tests/web.rs` and the
+- TLS lives only in the `paseka-web` helper (ADR-0015, ADR-0021): `ureq` is used only in
+  `src/bin/paseka-web.rs`, and the helper's logic in `src/web*` compiles only with the `web`
+  feature. `paseka-engine` never gets the feature. The helper's tests in `tests/web.rs` and the
   end-to-end run of `serve` in `tests/e2e.rs` need `--all-features` and use the fake Exa
   `tests/fake_exa/` on loopback, never the network.
-- Tests that drive `ulei-engine serve` over its C6 socket start it and call it through
+- Tests that drive `paseka-engine serve` over its C6 socket start it and call it through
   `tests/c6_wire/` (`mod fake_gateway; mod c6_wire;`).
-- Settings: `src/config.rs` reads `ulei.toml` only through `ulei_contracts::config` (ADR-0040):
-  the file is required and checked whole against C9, and each `ULEI_*` setting variable wins
-  over its key. A test, fake or CI driver that starts `ulei-engine` writes a valid C9 document or
+- Settings: `src/config.rs` reads `paseka.toml` only through `paseka_contracts::config` (ADR-0040):
+  the file is required and checked whole against C9, and each `PASEKA_*` setting variable wins
+  over its key. A test, fake or CI driver that starts `paseka-engine` writes a valid C9 document or
   points at an empty one.
 - `night` (`src/night.rs`, `src/night/`) is the night gardener of ADR-0078, an owner-designed
-  addition, not a port: `ulei-engine night` runs once and exits, under
-  `deploy/systemd/ulei-night.service` and its timer. It reaches the gateway, the garden (C7) and
+  addition, not a port: `paseka-engine night` runs once and exits, under
+  `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and
   the archive (C10) only over their sockets through `gateway.rs`, writes the garden only through
   `propose`, `seedbed_done`, `forget_done` and `reconcile_done`, writes the forest only through `forest_put`
   (ADR-0079; no tool writes it), and keeps its cursor and run reports in `night.state`. A record or session is never marked done without an answer of the model or the
@@ -87,5 +87,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   read opens `Journal::open_read_only`, which neither migrates nor locks for writing. Do not open
   a second read-write `Journal` outside tests and do not add a retry on `SQLITE_BUSY`; a write
   that meets it writes one `journal busy:` stderr line. Tests: `tests/journal_wal.rs`.
-- Talk to other modules only through `ulei-contracts` and the wire.
+- Talk to other modules only through `paseka-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

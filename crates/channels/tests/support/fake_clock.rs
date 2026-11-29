@@ -3,7 +3,7 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ulei_channels::bot_api::Clock;
+use paseka_channels::bot_api::Clock;
 
 /// Virtual time starting at creation; `jitter` is a fixed value.
 pub(crate) struct FakeClock {

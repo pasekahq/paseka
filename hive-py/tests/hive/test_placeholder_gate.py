@@ -36,7 +36,7 @@ JOURNAL_FINAL = [
     'RESULT: done действий не требуется: gate отклоняет заглушки, PR #1 влит и задеплоен.',
     'RESULT: done [NEWS] — реши, переводить ли чат на qb (скажи «да» или «ждём сброса»), и оплати серверы.',
     'RESULT: done — no action needed; sprint:1 is still open (waiting), so no release/stop was done.',
-    'RESULT: needs-owner. ulei is deployed and running on the test bot and all automated checks passed; '
+    'RESULT: needs-owner. paseka is deployed and running on the test bot and all automated checks passed; '
     'the owner needs to send the test messages.',
     'RESULT: done — действий не нужно: sprint:2 запущен, наблюдатель в состоянии running, первая карточка нарезана.',
     'RESULT: done — ничего делать не нужно: sprint:3 запущен, observer работает.',

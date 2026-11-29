@@ -1,9 +1,9 @@
-//! `ulei-connector-mcp-example`, a C11 MCP connector that wraps a ready MCP server (ADR-0056
-//! section 7). It serves `ulei_pull` over stdio: the first call starts the wrapped server as its
+//! `paseka-connector-mcp-example`, a C11 MCP connector that wraps a ready MCP server (ADR-0056
+//! section 7). It serves `paseka_pull` over stdio: the first call starts the wrapped server as its
 //! child, and each call asks the wrapped server's listing tool for the entries after the cursor
 //! and answers them mapped to `Item`s as one `Page`, or an `Error` with `isError`.
 //!
-//! `ulei-connector-mcp-example --tool NAME --entries FIELD --id FIELD --text FIELD --cursor FIELD
+//! `paseka-connector-mcp-example --tool NAME --entries FIELD --id FIELD --text FIELD --cursor FIELD
 //! --after ARG [--limit ARG] [--who FIELD] [--at FIELD] [--kind FIELD] [--bytes FIELD]
 //! -- PROGRAM [ARG...]`
 //!
@@ -27,11 +27,11 @@ use std::io::{self, BufRead, BufReader, Read as _, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
 use listenfd::ListenFd;
+use paseka_contracts::generated::c11::{Error, ErrorCode, Item, Page, Request};
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c11::{Error, ErrorCode, Item, Page, Request};
 
 const PROTOCOL: &str = "2025-11-25";
-const TOOL: &str = "ulei_pull";
+const TOOL: &str = "paseka_pull";
 const NAME: &str = env!("CARGO_PKG_NAME");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The variables of this process the wrapped server gets: the ones the run's launcher sets.
@@ -173,7 +173,7 @@ impl Server {
         })
     }
 
-    /// The `tools/call` result of `ulei_pull` with `arguments`.
+    /// The `tools/call` result of `paseka_pull` with `arguments`.
     fn pull(&mut self, arguments: &Value) -> Value {
         match self.page(arguments) {
             Ok(page) => json!({

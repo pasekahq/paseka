@@ -1,6 +1,6 @@
 //! The second level end to end: a search miss or an expired fact on
-//! `ulei_garden::serve::Server`, the worker on an injected clock asking a fake
-//! `ulei_garden::second::Source`, and a fake C1 inbox on a Unix socket in the test. Places,
+//! `paseka_garden::serve::Server`, the worker on an injected clock asking a fake
+//! `paseka_garden::second::Source`, and a fake C1 inbox on a Unix socket in the test. Places,
 //! URLs and keys are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
@@ -20,17 +20,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use paseka_garden::api::ApiConfig;
+use paseka_garden::edge::EdgeConfig;
+use paseka_garden::miss::{Inbox, ProducerKey};
+use paseka_garden::model::{FactId, SourceKind, TtlKind, TtlTable};
+use paseka_garden::rerank;
+use paseka_garden::second::{Provider, Source, SourceError};
+use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
+use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::wire::c7;
+use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
-use ulei_garden::api::ApiConfig;
-use ulei_garden::edge::EdgeConfig;
-use ulei_garden::miss::{Inbox, ProducerKey};
-use ulei_garden::model::{FactId, SourceKind, TtlKind, TtlTable};
-use ulei_garden::rerank;
-use ulei_garden::second::{Provider, Source, SourceError};
-use ulei_garden::serve::{Server, Settings, TIMEOUT, open};
-use ulei_garden::store::{Store, starting_domains};
-use ulei_garden::wire::c7;
-use ulei_garden::worker::{Clock, Schedule, Wake, Worker};
 
 const NOW: i64 = 1_800_000_000;
 const SCHEDULE: Schedule = Schedule {
@@ -119,7 +119,7 @@ impl Scratch {
         } else {
             PathBuf::from("/tmp")
         };
-        let dir = base.join(format!("ulei-garden-second-{}-{n}", std::process::id()));
+        let dir = base.join(format!("paseka-garden-second-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         Self(dir)
@@ -449,7 +449,7 @@ fn a_query_that_looks_secret_is_never_handed_to_the_source() {
 }
 
 /// Set in the child run of the test below, which re-runs it in a process of its own.
-const FAILED_LOOKUP_CHILD: &str = "ULEI_GARDEN_TEST_FAILED_LOOKUP_CHILD";
+const FAILED_LOOKUP_CHILD: &str = "PASEKA_GARDEN_TEST_FAILED_LOOKUP_CHILD";
 
 #[test]
 fn a_failed_lookup_is_one_stderr_line_with_its_class_and_the_miss_is_published() {
@@ -672,7 +672,7 @@ fn a_batch_hands_at_most_recheck_batch_facts_to_the_source() {
 }
 
 /// Set in the child run of the test below, which re-runs it in a process of its own.
-const FAILED_RECHECK_CHILD: &str = "ULEI_GARDEN_TEST_FAILED_RECHECK_CHILD";
+const FAILED_RECHECK_CHILD: &str = "PASEKA_GARDEN_TEST_FAILED_RECHECK_CHILD";
 
 #[test]
 fn a_failed_recheck_is_one_stderr_line_with_its_class_and_stays_queued() {

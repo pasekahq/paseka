@@ -5,6 +5,24 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.7.1
+## C2 0.7.1
+## C3 0.1.1
+## C4 0.3.1
+## C5 0.1.1
+## C6 0.15.1
+## C7 0.14.1
+## C8 0.11.1
+## C9 0.19.0
+## C10 0.7.0
+## C11 0.3.0
+- The core is named `paseka` (ADR-0113). Every schema id is `https://paseka.invalid/contracts/<file>`;
+  C9 is the file `c9-paseka-toml.schema.json`, its title `paseka.toml`, and it describes
+  `paseka.toml` with the example `docs/paseka.example.toml`; the vendoring marker of C4 and C5 is
+  `x-paseka-vendored`; the MCP tool of a C11 connector is `paseka_pull`; the media type of the
+  archive's dialogue items in C10 is `application/vnd.paseka.c4g-message+json`; descriptions name
+  the binaries `paseka-*` and the CLI `paseka`. No definition, field or validation keyword changes.
+
 ## C1 1.7.0
 - `Kind` gains `job_result` (additive; the packet is unchanged): the final result of a tool call
   the engine offloaded from an owner turn as a background job, id `engine:job:<job>`, its payload

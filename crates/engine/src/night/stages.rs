@@ -197,7 +197,7 @@ impl Totals {
     #[must_use]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
         let mut line = format!(
-            "ulei-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4} in {seconds:.0} s",
+            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4} in {seconds:.0} s",
             stop.word(),
             self.taken,
             self.proposed,

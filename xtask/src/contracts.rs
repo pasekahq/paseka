@@ -289,7 +289,7 @@ fn read_instance(path: &Path) -> Result<Value, String> {
 }
 
 /// The JSON document of a TOML text. Floats, datetimes and arrays are refused: the subset of
-/// `ulei.toml` has none, and JSON Schema would take a float such as `1.0` as an integer.
+/// `paseka.toml` has none, and JSON Schema would take a float such as `1.0` as an integer.
 fn toml_instance(text: &str) -> Result<Value, String> {
     fn outside(key: &str, value: &toml::Value) -> Option<String> {
         let what = match value {
@@ -306,7 +306,7 @@ fn toml_instance(text: &str) -> Result<Value, String> {
             }
         };
         Some(format!(
-            "{} is {what}, outside the subset of ulei.toml",
+            "{} is {what}, outside the subset of paseka.toml",
             key.trim_start_matches('.')
         ))
     }

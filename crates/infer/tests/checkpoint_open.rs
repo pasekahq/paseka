@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ulei_infer::weights::Checkpoint;
+use paseka_infer::weights::Checkpoint;
 
 /// A `safetensors` file of the header `json` and `data`.
 fn raw(json: &str, data: &[u8]) -> Vec<u8> {

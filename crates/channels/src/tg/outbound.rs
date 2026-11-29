@@ -178,7 +178,7 @@ impl Outbox {
     }
 }
 
-/// The delivery and typing threads of `ulei-tg` and their first [`Outbox`].
+/// The delivery and typing threads of `paseka-tg` and their first [`Outbox`].
 pub struct Outbound {
     outbox: Outbox,
     delivery: JoinHandle<()>,
@@ -406,12 +406,12 @@ impl Worker {
         {
             Ok(()) => {
                 eprintln!(
-                    "ulei-tg: reaction {emoji} on message {message_id} of chat {chat_id} set"
+                    "paseka-tg: reaction {emoji} on message {message_id} of chat {chat_id} set"
                 );
             }
             Err(e) => {
                 eprintln!(
-                    "ulei-tg: reaction on message {message_id} of chat {chat_id} failed: {e}"
+                    "paseka-tg: reaction on message {message_id} of chat {chat_id} failed: {e}"
                 );
             }
         }
@@ -447,7 +447,7 @@ impl Worker {
             |notice| gave_up = Some(notice.to_owned()),
         );
         let Err(err) = result else { return };
-        eprintln!("ulei-tg: delivery to chat {chat_id} failed: {err}");
+        eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
         let resend = match gave_up {
             Some(notice) => notice,
             None if calls == 1 && err.description.to_lowercase().contains("timed out") => return,
@@ -458,7 +458,7 @@ impl Worker {
         };
         let plan = plan_reply(&resend, reply_to, notify, &self.options);
         if let Err(err) = self.send(chat_id, &plan) {
-            eprintln!("ulei-tg: delivery to chat {chat_id} failed: {err}");
+            eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
         }
     }
 
@@ -477,7 +477,7 @@ impl Worker {
         let texts_sent = match self.send(chat_id, &plan) {
             Ok(()) => true,
             Err(err) => {
-                eprintln!("ulei-tg: message to chat {chat_id} failed: {err}");
+                eprintln!("paseka-tg: message to chat {chat_id} failed: {err}");
                 false
             }
         };
@@ -492,7 +492,7 @@ impl Worker {
         media::send(&self.sender, chat_id, steps, &mut |line| {
             let plan = plan_reply(line, None, true, &self.options);
             if let Err(err) = self.send(chat_id, &plan) {
-                eprintln!("ulei-tg: message to chat {chat_id} failed: {err}");
+                eprintln!("paseka-tg: message to chat {chat_id} failed: {err}");
             }
         })
     }

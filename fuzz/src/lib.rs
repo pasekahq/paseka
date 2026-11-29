@@ -7,9 +7,9 @@
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 
-use ulei_infer::bert::Encoder;
-use ulei_infer::text::Tokenizer;
-use ulei_infer::weights::file::{self, WeightFile};
+use paseka_infer::bert::Encoder;
+use paseka_infer::text::Tokenizer;
+use paseka_infer::weights::file::{self, WeightFile};
 
 /// Texts every model-level target encodes once a file opens: empty, ASCII, Cyrillic with a
 /// combining mark, an emoji, controls, and one long run without spaces.
@@ -114,11 +114,11 @@ pub fn content_digest(bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// The tokenizer-only weight file of `ULEI_FUZZ_TOKENIZER_FILE` (the fuzz job), loaded once.
+/// The tokenizer-only weight file of `PASEKA_FUZZ_TOKENIZER_FILE` (the fuzz job), loaded once.
 pub fn tokenizer_bytes() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     BYTES.get_or_init(|| {
-        let path = std::env::var_os("ULEI_FUZZ_TOKENIZER_FILE").expect("ULEI_FUZZ_TOKENIZER_FILE");
+        let path = std::env::var_os("PASEKA_FUZZ_TOKENIZER_FILE").expect("PASEKA_FUZZ_TOKENIZER_FILE");
         let mut v = Vec::new();
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut v)).expect("tokenizer file");
         v
@@ -184,10 +184,10 @@ const CRAFTED_TOKENIZER: &str = r#"{
 }"#;
 
 /// The tokenizer section of [`CRAFTED_TOKENIZER`] (8 tokens at most), built once.
-fn crafted_section() -> &'static ulei_infer::text::convert::Section {
-    static SECTION: OnceLock<ulei_infer::text::convert::Section> = OnceLock::new();
+fn crafted_section() -> &'static paseka_infer::text::convert::Section {
+    static SECTION: OnceLock<paseka_infer::text::convert::Section> = OnceLock::new();
     SECTION.get_or_init(|| {
-        ulei_infer::text::convert::section(CRAFTED_TOKENIZER, ulei_infer::text::Pipeline::WhitespaceSplit, 8)
+        paseka_infer::text::convert::section(CRAFTED_TOKENIZER, paseka_infer::text::Pipeline::WhitespaceSplit, 8)
             .expect("the crafted tokenizer converts")
     })
 }
@@ -209,8 +209,8 @@ fn crafted_section() -> &'static ulei_infer::text::convert::Section {
 /// is finite (`Encoder::embed_with`'s contract since E13r F3).
 pub fn crafted_model(data: &[u8]) {
     use serde_json::json;
-    use ulei_infer::text::convert::Owned;
-    use ulei_infer::weights::file::{Data, Entry};
+    use paseka_infer::text::convert::Owned;
+    use paseka_infer::weights::file::{Data, Entry};
 
     let Some((cfg, fill)) = data.split_first_chunk::<12>() else { return };
     let fill: &[u8] = if fill.is_empty() { &[0x3f, 0x80, 0x00, 0x00] } else { fill };
@@ -293,7 +293,7 @@ pub fn crafted_model(data: &[u8]) {
 
     let section = crafted_section();
     let meta = json!({
-        "format": ulei_infer::bert::convert::FORMAT,
+        "format": paseka_infer::bert::convert::FORMAT,
         "config": {
             "model_type": if flags & 1 == 0 { "bert" } else { "xlm-roberta" },
             "hidden_act": "gelu",
@@ -338,7 +338,7 @@ pub fn crafted_model(data: &[u8]) {
     file::write(&mut bytes, &meta, &entries).expect("an in-memory weight file writes");
     let file = WeightFile::read(&bytes[..]).expect("a written weight file opens");
     let Ok(encoder) = Encoder::from_file(&file) else { return };
-    let check = |v: &ulei_infer::Result<Vec<f32>>| {
+    let check = |v: &paseka_infer::Result<Vec<f32>>| {
         if let Ok(v) = v {
             assert_eq!(v.len(), encoder.config().hidden_size, "pooled width");
             assert!(v.iter().all(|x| x.is_finite()), "an Ok vector is finite: {v:?}");

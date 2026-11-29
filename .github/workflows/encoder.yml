@@ -2,7 +2,7 @@ name: Encoder
 
 # ADR-0087 E12a: the encoder engine on the real e5-small model, from public sources only:
 # the fp32 checkpoint from Hugging Face at a pinned revision, converted in the job by
-# `ulei-garden-embed convert` to the content digest every measurement of ADR-0087 used, and the
+# `paseka-garden-embed convert` to the content digest every measurement of ADR-0087 used, and the
 # reference pack (golden dumps, probe inputs and vectors, synthetic texts, token order, parity
 # cases) from this repository's release asset, both checked by SHA-256 (ci/encoder_model.py).
 # Then on x86_64, native aarch64 and (main and dispatch only) Apple silicon: the golden int8
@@ -65,7 +65,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
       - name: Helper (converter)
         if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo build --release --locked -p ulei-garden-embed --features native
+        run: cargo build --release --locked -p paseka-garden-embed --features native
       - name: Reference venv (torch CPU, transformers; the versions of ADR-0087 E0)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -74,7 +74,7 @@ jobs:
       - name: Download, convert, check the digest, dump the fp32 reference
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          python3 ci/encoder_model.py e5 encoder-e5 target/release/ulei-garden-embed "$RUNNER_TEMP/ref-venv/bin/python"
+          python3 ci/encoder_model.py e5 encoder-e5 target/release/paseka-garden-embed "$RUNNER_TEMP/ref-venv/bin/python"
           rm -rf encoder-e5/checkpoint encoder-e5/order.u32
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -103,8 +103,8 @@ jobs:
       # The golden and parity tests at opt-level 3 (crates/infer/AGENTS.md: debug is 30 to 60
       # times slower); debug assertions stay on.
       CARGO_PROFILE_DEV_OPT_LEVEL: "3"
-      ULEI_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-      ULEI_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
+      PASEKA_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+      PASEKA_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -129,25 +129,25 @@ jobs:
       # Includes kernels::fuzz (every kernel against portable) and, with the two variables
       # above, tests/golden_int8.rs: pooled cosine against PyTorch fp32 >= 0.999 on every case,
       # the tokenizer's ids equal to the reference's, every kernel's vectors bit for bit.
-      - name: ulei-infer tests with the golden int8 test
-        run: cargo test --locked -p ulei-infer --all-features -- --nocapture
+      - name: paseka-infer tests with the golden int8 test
+        run: cargo test --locked -p paseka-infer --all-features -- --nocapture
       - name: Tokenizer parity on the reference cases
         env:
-          ULEI_INFER_TOKENIZER_FILE: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-          ULEI_INFER_TOKENIZER_CASES: ${{ github.workspace }}/encoder-e5/ref/parity/e5-cases.jsonl
-          ULEI_INFER_FUZZ_ROUNDS: "2000"
-        run: cargo test --locked -p ulei-infer --features text --test tokenizer_parity -- --ignored
+          PASEKA_INFER_TOKENIZER_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+          PASEKA_INFER_TOKENIZER_CASES: ${{ github.workspace }}/encoder-e5/ref/parity/e5-cases.jsonl
+          PASEKA_INFER_FUZZ_ROUNDS: "2000"
+        run: cargo test --locked -p paseka-infer --features text --test tokenizer_parity -- --ignored
       - name: Probe vectors of every kernel, byte for byte
         shell: bash
         run: |
-          cargo build --release --locked -p ulei-infer --features bert --example speed_probe
+          cargo build --release --locked -p paseka-infer --features bert --example speed_probe
           case "$(uname -m)" in
             x86_64) kernels="portable avx2" ;;
             aarch64 | arm64) kernels="portable neon" ;;
           esac
           status=0
           for k in $kernels; do
-            target/release/examples/speed_probe encoder-e5/model/model.ulei-infer \
+            target/release/examples/speed_probe encoder-e5/model/model.paseka-infer \
               encoder-e5/ref/inputs/e5-probe.json "$k" 1 "$RUNNER_TEMP/probe-$k.f32" > "$RUNNER_TEMP/probe-$k.jsonl"
             if cmp "$RUNNER_TEMP/probe-$k.f32" encoder-e5/ref/ref/e5-116.f32; then
               echo "::notice title=probe $k::116 vectors identical to the reference"
@@ -162,9 +162,9 @@ jobs:
       - name: Helper vectors on the synthetic texts
         if: runner.os == 'Linux'
         run: |
-          cargo build --release --locked -p ulei-garden-embed --features native
-          mkdir -p "$RUNNER_TEMP/m" && ln -sf "$PWD/encoder-e5/model/model.ulei-infer" "$RUNNER_TEMP/m/model.ulei-infer"
-          python3 ci/encoder_vectors.py target/release/ulei-garden-embed "$RUNNER_TEMP/m" \
+          cargo build --release --locked -p paseka-garden-embed --features native
+          mkdir -p "$RUNNER_TEMP/m" && ln -sf "$PWD/encoder-e5/model/model.paseka-infer" "$RUNNER_TEMP/m/model.paseka-infer"
+          python3 ci/encoder_vectors.py target/release/paseka-garden-embed "$RUNNER_TEMP/m" \
             encoder-e5/ref/texts/synthetic-664.jsonl encoder-e5/ref/texts/synthetic-664.f32
       # ADR-0096: the garden's related-fact hints on the real model, the frozen synthetic
       # selection set of tests/fixtures/reconcile-eval: recall at 5 within 0.02 of the 0.886
@@ -172,5 +172,5 @@ jobs:
       - name: Hint recall of the garden on the synthetic selection set
         if: runner.os == 'Linux'
         env:
-          ULEI_GARDEN_EVAL_MODEL: ${{ github.workspace }}/encoder-e5/model/model.ulei-infer
-        run: cargo test --locked -p ulei-garden --features native --test reconcile_eval -- --ignored --nocapture
+          PASEKA_GARDEN_EVAL_MODEL: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
+        run: cargo test --locked -p paseka-garden --features native --test reconcile_eval -- --ignored --nocapture

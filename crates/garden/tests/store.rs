@@ -6,16 +6,16 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ulei_garden::edge::{Edge, EdgeConfig};
-use ulei_garden::model::{
+use paseka_garden::edge::{Edge, EdgeConfig};
+use paseka_garden::model::{
     Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, Hardness, PlaceAttrs, Polarity,
     PreferenceAttrs, Provenance, Sensitivity, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
     VisitAttrs, WikidataQid,
 };
-use ulei_garden::store::{
+use paseka_garden::store::{
     ForgetRef, Indexed, ModelChecks, SeedRecord, Store, StoreError, parse_domains, starting_domains,
 };
-use ulei_garden::wire::c7;
+use paseka_garden::wire::c7;
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -134,7 +134,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("ulei-garden-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("paseka-garden-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self(p)

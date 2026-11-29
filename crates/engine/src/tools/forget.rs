@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use paseka_contracts::generated::{c4g, c7, c10};
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::{c4g, c7, c10};
 
 use super::{
     Args, Context, FORGET, Output, json_array, json_object, json_str, object_schema, record_id,

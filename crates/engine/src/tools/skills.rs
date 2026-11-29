@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::glob::Pattern;
 use super::{

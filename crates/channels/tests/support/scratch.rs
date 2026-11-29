@@ -18,7 +18,7 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let pid = std::process::id();
-        let dir = std::env::temp_dir().join(format!("ulei-tg-{pid}-{n}-{tag}"));
+        let dir = std::env::temp_dir().join(format!("paseka-tg-{pid}-{n}-{tag}"));
         fs::create_dir_all(&dir).expect("scratch dir");
         Self {
             dir,

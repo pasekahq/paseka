@@ -5,14 +5,14 @@
 
 mod bed;
 
+use paseka_garden::api::{ApiError, Garden, Hybrid};
+use paseka_garden::miss::ProducerKey;
+use paseka_garden::places_import;
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
+use paseka_garden::wire::c7::OpenState::{Open, ProbablyOpen, Unknown};
 use serde_json::{Value, json};
-use ulei_garden::api::{ApiError, Garden, Hybrid};
-use ulei_garden::miss::ProducerKey;
-use ulei_garden::places_import;
-use ulei_garden::rerank::NoReranker;
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
-use ulei_garden::wire::c7::OpenState::{Open, ProbablyOpen, Unknown};
 
 use bed::Wire;
 
@@ -25,7 +25,7 @@ fn garden() -> Garden {
     Garden::new(
         Store::open_in_memory().unwrap(),
         Hybrid::new(None, Box::new(NoReranker)),
-        ulei_garden::api::ApiConfig::default(),
+        paseka_garden::api::ApiConfig::default(),
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
 }

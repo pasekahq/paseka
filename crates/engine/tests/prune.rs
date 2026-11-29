@@ -13,16 +13,18 @@ use std::time::Duration;
 use fake_gateway::{
     FakeGateway, Recorder, Scratch, request, search_step, text_block, text_step, turns,
 };
+use paseka_engine::agent::{
+    Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
+};
+use paseka_engine::compress::{Compaction, Compressor, Prune, Settings};
+use paseka_engine::gateway::Client;
+use paseka_engine::journal::Journal;
+use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Interrupt, Registry};
+use paseka_engine::wire::c4g::{Block, Message, Role, StopReason, TurnRequest, Usage};
+use paseka_engine::zone::Zone;
 use serde_json::json;
-use ulei_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template};
-use ulei_engine::compress::{Compaction, Compressor, Prune, Settings};
-use ulei_engine::gateway::Client;
-use ulei_engine::journal::Journal;
-use ulei_engine::policy::{Chain, Origin};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Interrupt, Registry};
-use ulei_engine::wire::c4g::{Block, Message, Role, StopReason, TurnRequest, Usage};
-use ulei_engine::zone::Zone;
 
 const SLOW: Duration = Duration::from_secs(2);
 const KEY: &str = "main";
@@ -187,7 +189,7 @@ fn the_prune_waits_until_the_rows_regrew_by_the_trigger_after_the_last_one() {
     assert_eq!(compressor.prune_rearm(), 0);
 
     let pruned = compressor.prune(&request_of(&messages), &messages).unwrap();
-    let after = u64::try_from(ulei_engine::compress::messages_tokens_rough(&pruned)).unwrap();
+    let after = u64::try_from(paseka_engine::compress::messages_tokens_rough(&pruned)).unwrap();
     let rearm = compressor.prune_rearm();
     assert!(rearm > 120_000, "{rearm}");
     assert!(rearm < after + 120_000 + 1000, "{rearm} {after}");
@@ -299,7 +301,7 @@ fn store_usage(journal: &mut Journal, session: u64, input: u64) {
         .unwrap();
 }
 
-/// One turn of `prompt` as `ulei-engine run` runs it on a route without a window: the
+/// One turn of `prompt` as `paseka-engine run` runs it on a route without a window: the
 /// compressor bound to the session with its stored runway and last usage, then journaled.
 fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> Outcome {
     let session = journal.session(KEY).unwrap().id;
@@ -431,7 +433,7 @@ fn a_compaction_removes_the_stored_runway() {
         messages: vec![assistant(vec![text_block("Fine.")])],
         steps: vec![],
         ended: Ended::Stopped(StopReason::End),
-        compacted: Some(ulei_engine::agent::Compacted {
+        compacted: Some(paseka_engine::agent::Compacted {
             live: exchange(1, 300),
             after: 0,
             prune_rearm: 150_000,

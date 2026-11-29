@@ -12,9 +12,9 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::generated::c4g::ToolCall;
 use regex_lite::{Captures, Regex};
 use serde_json::Value;
-use ulei_contracts::generated::c4g::ToolCall;
 
 use super::{Policy, Verdict};
 use crate::tools::redact::{Flags, Redactor, SPACE};
@@ -233,7 +233,7 @@ impl Hardline {
             }
             let shown: String = command.chars().take(WARNING_COMMAND_CHARS).collect();
             let line = format!(
-                "ulei-engine: Hardline downgraded to warning: {MALFORMED_EXEC_DESCRIPTION} \
+                "paseka-engine: Hardline downgraded to warning: {MALFORMED_EXEC_DESCRIPTION} \
                  (command: {shown})"
             );
             let line = self.redactor.sensitive_text(&line, Flags::default());

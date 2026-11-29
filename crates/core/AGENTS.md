@@ -1,16 +1,16 @@
-# AGENTS.md — `ulei-core`
+# AGENTS.md — `paseka-core`
 
-Owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), the `ulei` binary
-and the source connectors' runner `ulei-connectors` (C10 client, C11).
+Owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), the `paseka` binary
+and the source connectors' runner `paseka-connectors` (C10 client, C11).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - S1 lands here: the owner inbox in Rust over the same `events.sqlite3` file and the same C1 packet (HMAC-SHA256, at-least-once, `id` idempotent), first in shadow mode next to the Python copy.
-- The `ulei` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
-- Everything that opens `events.sqlite3` lives in the `ulei-inbox` binary; `ulei` links no SQLite and
-  forwards `ulei inbox ...` and `ulei status ...` to its sibling (ADR-0007, ADR-0040 section 6).
-  `ulei-inbox status` and `ulei-inbox reconcile` open no database: they are C1 clients of
-  `ulei-inbox serve`, the one writer of the store.
+- The `paseka` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
+- Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
+  forwards `paseka inbox ...` and `paseka status ...` to its sibling (ADR-0007, ADR-0040 section 6).
+  `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
+  `paseka-inbox serve`, the one writer of the store.
 - `uncertain` is final for delivery; only the owner's C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
   transaction. The caller is the socket peer's credentials, never an argument.
@@ -23,14 +23,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   engine's ended jobs over C6 `job_results`, publishes each as a `job_result` signed with the root's producer key
   (`Inbox::publish_own`) and confirms them with C6 `jobs_done`. Without a `pull` the loop never calls those methods,
   so an idle inbox calls no engine.
-- Config comes from a file; no personal ids or paths in code. `ulei-inbox serve` and `status` read
-  `ulei.toml` only through `ulei_contracts::config`; this crate holds no TOML reader.
-- `ulei-connectors` (module `connectors`, ADR-0056) reads `ulei.toml` only through
-  `ulei_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
+- Config comes from a file; no personal ids or paths in code. `paseka-inbox serve` and `status` read
+  `paseka.toml` only through `paseka_contracts::config`; this crate holds no TOML reader.
+- `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
+  `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
   C10. It never reads a key file; a run record holds no item content and no key value.
 - A connector runs only through `systemd-run` with the properties of ADR-0056 section 5.1 and the
-  launcher `ulei-connectors exec`, which refuses before executing anything unless it finds its
+  launcher `paseka-connectors exec`, which refuses before executing anything unless it finds its
   seccomp filter and its own run unit, then restricts itself with the Landlock rules of section
   5.2 (ABI 3 or later, hard requirement) unless the owner set `landlock = "off"`. The runner reads
   the unit's start and `Result=` from `systemd-run`'s stderr lines, never from elapsed time. The
@@ -48,9 +48,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   handing each item to the driver as it is parsed, so neither it nor the stdio path ever holds a
   page or a whole `put` body (`put` streams the body to C10). `mcp::linger` takes the wait as an
   argument, so its test waits milliseconds; CI proves the real 3 s.
-- `ulei-connectors serve` (`connectors/daemon.rs`) keeps its schedule in `connectors/schedule.rs`,
+- `paseka-connectors serve` (`connectors/daemon.rs`) keeps its schedule in `connectors/schedule.rs`,
   which reads no clock: the daemon passes the time in, so the schedule's tests need no waiting.
   The daemon sleeps until the nearest due time or a run's end, one run per connector across
   processes through the `flock` of `<connectors.state>/<name>/lock`, at most four at once.
-- Talk to other modules only through `ulei-contracts` and the wire; a new dependency needs an ADR.
+- Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

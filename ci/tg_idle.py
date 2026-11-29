@@ -1,6 +1,6 @@
-"""Idle driver of the `ulei-tg` budget in ``ci/budgets.sh`` (ADR-0017 section 4).
+"""Idle driver of the `paseka-tg` budget in ``ci/budgets.sh`` (ADR-0017 section 4).
 
-``python3 ci/tg_idle.py ULEI_TG WORKDIR`` runs ``ULEI_TG`` on a synthetic config against a
+``python3 ci/tg_idle.py PASEKA_TG WORKDIR`` runs ``PASEKA_TG`` on a synthetic config against a
 loopback fake Bot API that holds ``getUpdates`` unanswered and a fake engine socket that holds
 ``inbox_turns`` unanswered (ADR-0036 section 9), measures the blocked process over all its
 threads, stops it with SIGTERM and prints one ``<name> <value>`` line per measurement.
@@ -145,11 +145,11 @@ class FakeEngine:
 
 
 def config(work: Path, port: int) -> Path:
-    """Writes the synthetic token file and `ulei.toml` into ``work``; returns the config."""
+    """Writes the synthetic token file and `paseka.toml` into ``work``; returns the config."""
     token = work / "token"
     token.touch(mode=0o600)
     token.write_text(TOKEN + "\n", encoding="ascii")
-    path = work / "ulei.toml"
+    path = work / "paseka.toml"
     path.write_text(
         f'[telegram]\ntoken_file = "{token}"\nbase_url = "http://127.0.0.1:{port}/bot"\n'
         f'owner_ids = {OWNER_ID}\nattachments_dir = "{work / "attachments"}"\n\n'
@@ -162,7 +162,7 @@ def config(work: Path, port: int) -> Path:
 def exited(tg: subprocess.Popen, when: str) -> Failure:
     _, stderr = tg.communicate()
     line = stderr.decode(errors="replace").strip() or "no stderr"
-    return Failure(f"ulei-tg exited with status {tg.returncode} {when}: {line}")
+    return Failure(f"paseka-tg exited with status {tg.returncode} {when}: {line}")
 
 
 def wait_held(tg: subprocess.Popen, held: threading.Event, what: str, timeout: float) -> None:
@@ -190,10 +190,10 @@ def stop(tg: subprocess.Popen, api: FakeBotApi) -> None:
     except subprocess.TimeoutExpired:
         tg.kill()
         tg.communicate()
-        raise Failure(f"ulei-tg did not stop within {STOP_TIMEOUT} s of SIGTERM") from None
+        raise Failure(f"paseka-tg did not stop within {STOP_TIMEOUT} s of SIGTERM") from None
     if tg.returncode != 0:
         line = stderr.decode(errors="replace").strip() or "no stderr"
-        raise Failure(f"ulei-tg exited with status {tg.returncode} after SIGTERM: {line}")
+        raise Failure(f"paseka-tg exited with status {tg.returncode} after SIGTERM: {line}")
 
 
 def measure(tg_bin: str, work: Path) -> dict[str, int]:
@@ -240,7 +240,7 @@ def measure(tg_bin: str, work: Path) -> dict[str, int]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
-        print("usage: tg_idle.py ULEI_TG WORKDIR", file=sys.stderr)
+        print("usage: tg_idle.py PASEKA_TG WORKDIR", file=sys.stderr)
         return 2
     try:
         with tempfile.TemporaryDirectory(prefix="tg-", dir=argv[1]) as work:

@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from garden_run import FakeInbox  # noqa: E402  (repository tooling)
 from inbox_load import Failure, call  # noqa: E402
 
-HELPER_COMM = "ulei-garden-emb"  # comm is cut to 15 bytes
+HELPER_COMM = "paseka-garden-e"  # comm is cut to 15 bytes
 
 
 # ----------------------------------------------------------------------------- results
@@ -111,7 +111,7 @@ def write_config(root: Path, embedder: dict | None, schedule: dict | None = None
 
     # The daemon refuses a socket directory not owner-only (0700).
     (root / "run").mkdir(mode=0o700, exist_ok=True)
-    config = root / "ulei.toml"
+    config = root / "paseka.toml"
     config.write_text(
         f'[garden]\nstore = "{root / "store" / "garden.sqlite3"}"\n'
         f'socket = "{root / "run" / "garden.sock"}"\nproducer_key_file = "{key}"\n\n'
@@ -132,7 +132,7 @@ def embedder_keys(helper: Path, model_dir: Path, **extra) -> dict:
 
 
 class Daemon:
-    """``ulei-garden serve`` under test: started with its stderr in ``root/stderr-N.log``."""
+    """``paseka-garden serve`` under test: started with its stderr in ``root/stderr-N.log``."""
 
     def __init__(self, binary: Path, root: Path, config: Path, prefix: list[str] | None = None):
         self.binary, self.root, self.config = binary, root, config
@@ -337,7 +337,7 @@ def integrity(db: Path) -> dict:
 
 
 class RefHelper:
-    """A separate ``ulei-garden-embed`` on a model directory, spoken to as the daemon does (one
+    """A separate ``paseka-garden-embed`` on a model directory, spoken to as the daemon does (one
     request per line, no lanes id: the single-call exchange every helper keeps)."""
 
     def __init__(self, helper: Path, model_dir: Path):

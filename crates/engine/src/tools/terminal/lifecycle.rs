@@ -20,7 +20,7 @@ use crate::tools::redact::SPACE;
 use crate::tools::{file_name, is_py_space, py_splitlines, re, realpath, resolve, shlex};
 
 /// The engine executable, which a `kill`/`pkill` may name in place of the unit.
-const EXECUTABLE: &str = "ulei-engine";
+const EXECUTABLE: &str = "paseka-engine";
 
 const SHELL_EXECUTABLES: [&str; 5] = ["sh", "bash", "dash", "ksh", "zsh"];
 const SHELL_OPTIONS_WITH_VALUES: [&str; 4] = ["-O", "+O", "-o", "+o"];

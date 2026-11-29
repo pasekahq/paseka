@@ -1,6 +1,6 @@
-# `ulei-engine` size
+# `paseka-engine` size
 
-Where the bytes of the static musl `ulei-engine` go, how the binary grew, and which
+Where the bytes of the static musl `paseka-engine` go, how the binary grew, and which
 reductions are known with their saving and risk. The static limit of the binary is
 4,194,304 B (4 MiB) by the owner's decision (ADR-0053). None of the reductions below is
 applied; each one that is adopted needs its own change and rewrites its row here.
@@ -15,9 +15,9 @@ with the package opt-level of ADR-0027, `x86_64-unknown-linux-musl`, rustc 1.100
 libraries of the distribution's `musl-dev` 1.2.4, as `musl-tools` installs it), `CARGO_INCREMENTAL=0`, `RUSTFLAGS="-D warnings"`:
 
 ```sh
-cargo build --release --locked -p ulei-engine --bin ulei-engine --target x86_64-unknown-linux-musl
-stat -c %s target/x86_64-unknown-linux-musl/release/ulei-engine
-size -A target/x86_64-unknown-linux-musl/release/ulei-engine
+cargo build --release --locked -p paseka-engine --bin paseka-engine --target x86_64-unknown-linux-musl
+stat -c %s target/x86_64-unknown-linux-musl/release/paseka-engine
+size -A target/x86_64-unknown-linux-musl/release/paseka-engine
 ```
 
 At `d5b7d89` this gives 2,620,544 B, CI's figure. Two builds of the commit from a clean tree
@@ -64,7 +64,7 @@ another 6,964 B of those sections is alignment fill.
 | Crate or object | Bytes |
 |---|---|
 | bundled SQLite (C) | 691,636 |
-| `ulei_engine` | 593,700 |
+| `paseka_engine` | 593,700 |
 | Rust anonymous constants and merged strings | 194,861 |
 | `core` | 177,124 |
 | `std` | 151,236 |
@@ -81,7 +81,7 @@ another 6,964 B of those sections is alignment fill.
 | methods of primitive types (`core`, `alloc`) | 14,814 |
 | `addr2line` | 12,051 |
 | `sha2` | 12,032 |
-| `ulei_contracts` | 10,723 |
+| `paseka_contracts` | 10,723 |
 | `miniz_oxide` | 9,937 |
 | 11 others (`memchr`, `signal_hook`, `zmij`, `std_detect`, `rustix`, ...) | 12,894 |
 
@@ -89,7 +89,7 @@ another 6,964 B of those sections is alignment fill.
 callers in `std` make up the backtrace symbolizer of the default panic hook, 166,269 B of
 symbols (ADR-0027 section 4).
 
-### `ulei_engine` by module
+### `paseka_engine` by module
 
 | Module | Bytes | Module | Bytes |
 |---|---|---|---|
@@ -117,7 +117,7 @@ defines it, whatever it is instantiated for.
 
 | Bytes | Section | Symbol |
 |---|---|---|
-| 51,250 | `.text` | `ulei_engine::journaled` |
+| 51,250 | `.text` | `paseka_engine::journaled` |
 | 32,207 | `.rodata` | merged strings `.rodata.str1.1` |
 | 31,264 | `.text` | `serve::Server::dispatch` |
 | 26,456 | `.text` | SQLite `sqlite3VdbeExec` |
@@ -135,7 +135,7 @@ defines it, whatever it is instantiated for.
 | 12,830 | `.text` | SQLite `sqlite3WhereBegin` |
 | 12,813 | `.text` | `agent::read_unless_interrupted` |
 | 12,456 | `.text` | `std` backtrace `gimli::Context::new` |
-| 12,416 | `.text` | `ulei_engine::main` |
+| 12,416 | `.text` | `paseka_engine::main` |
 | 11,400 | `.text` | `tools::read::ReadFile::run` |
 
 ### Generic families
@@ -181,8 +181,8 @@ is 0 B for all but `9ee9d5b`, marked with +.
 | `83096a3` | 2,366,208 | +12,288 | inbox turns and `report_delivery` (ADR-0036) |
 | `5ff1d4b` | 2,374,400 | +8,192 | durable inject delivery record (ADR-0037) |
 | `815ab82` | 2,378,496 | +4,096 | C4G vendored from qb (ADR-0038) |
-| `fdf1e08` | 2,382,592 | +4,096 | the `ulei.toml` decoder in `ulei-contracts` (ADR-0040) |
-| `37f691c` | 2,390,784 | +8,192 | the engine reads `ulei.toml` through it (ADR-0040) |
+| `fdf1e08` | 2,382,592 | +4,096 | the `paseka.toml` decoder in `paseka-contracts` (ADR-0040) |
+| `37f691c` | 2,390,784 | +8,192 | the engine reads `paseka.toml` through it (ADR-0040) |
 | `4efb322` | 2,526,336 | +135,552 | FTS5 compiled into the shared bundled SQLite (ADR-0044) |
 | `3f1a07e` | 2,530,432 | +4,096 | a panic becomes a visible turn failure |
 | `156cad0` | 2,534,528 | +4,096 | C7 0.3.0 and C9 0.2.0 (ADR-0047) |
@@ -206,7 +206,7 @@ The same growth by contributing change:
 | `memory` tool | +32,768 |
 | No-ask-guard | +24,576 |
 | Owner inbox delivery | +20,480 |
-| `ulei.toml` decoder | +12,288 |
+| `paseka.toml` decoder | +12,288 |
 | C4G vendoring and prompt cache mode | +8,192 |
 | Journal version 6 | +8,192 |
 | C7 and C9 contracts | +4,096 |
@@ -220,11 +220,11 @@ compaction, the `memory` tool and no-ask-guard; in-file tests are among the coun
 
 ## Applied
 
-- Opt-level "z" for the package `ulei-engine` and the shared sort (ADR-0027). The package at
+- Opt-level "z" for the package `paseka-engine` and the shared sort (ADR-0027). The package at
   "s" instead measures 2,841,728 B, so "z" accounts for 221,184 B.
 - C code without unwind tables, `panic = "abort"`, fat LTO, one codegen unit, `strip`
   (ADR-0001 section 8).
-- Bundled SQLite without the optional modules no ulei SQL uses (ADR-0007 section 2).
+- Bundled SQLite without the optional modules no paseka SQL uses (ADR-0007 section 2).
 
 ## Reductions found
 
@@ -234,15 +234,15 @@ saving is against the base the row names. "cand" is the build with R1 and R2 app
 
 ### R1. Packed relative relocations
 
-Link the musl `ulei-engine` with `-Wl,-z,pack-relative-relocs`, from a build script
+Link the musl `paseka-engine` with `-Wl,-z,pack-relative-relocs`, from a build script
 `crates/engine/build.rs` that prints
-`cargo::rustc-link-arg-bin=ulei-engine=-Wl,-z,pack-relative-relocs` when
+`cargo::rustc-link-arg-bin=paseka-engine=-Wl,-z,pack-relative-relocs` when
 `CARGO_CFG_TARGET_ENV` is `musl`. A build script is the way that survives CI's global
 `RUSTFLAGS`, which override target rustflags.
 
 - Saving, measured: -98,232 B against `d5b7d89` (2,522,312 B). `.rela.dyn` (100,608 B) becomes
   `.relr.dyn` (1,256 B).
-- Touches: a new `crates/engine/build.rs`; `ulei-web` and the other binaries are not linked
+- Touches: a new `crates/engine/build.rs`; `paseka-web` and the other binaries are not linked
   with it.
 - Risk, low: the linker must know the option (GNU ld 2.38 or later) and the loader must apply
   `DT_RELR`. A static-pie musl binary has no `PT_INTERP`; it relocates itself in `_start_c` of
@@ -273,7 +273,7 @@ Build with `-C relocation-model=static`: a static, non-PIE binary.
 
 - Saving, measured: -102,904 B against `d5b7d89` (2,517,640 B); -4,672 B against cand
   (2,501,256 B). R1 takes almost all of it.
-- Touches: the rustflags of the release build of `ulei-engine` (CI, `ci/release.sh`).
+- Touches: the rustflags of the release build of `paseka-engine` (CI, `ci/release.sh`).
 - Risk: the engine loses ASLR. A rustflag is overridden by CI's global `RUSTFLAGS`, so it needs
   a change of every build that produces the release binary. An owner's reserve.
 
@@ -285,7 +285,7 @@ link with `--no-eh-frame-hdr`.
 
 - Saving, measured: -213,000 B against `d5b7d89` (2,407,544 B); -208,904 B against cand
   (2,297,024 B).
-- Touches: a linker script and the linker arguments of `ulei-engine`.
+- Touches: a linker script and the linker arguments of `paseka-engine`.
 - Risk: with `panic = "abort"` nothing unwinds, but the default panic hook can no longer walk
   the stack, so `RUST_BACKTRACE` shows no frames; the panic message and its location stay. The
   linker script is a copy of the default script of one binutils version and has to follow
@@ -295,7 +295,7 @@ link with `--no-eh-frame-hdr`.
 ### R5. Helper binary for the MCP client
 
 Move the MCP client (`mcp`, its HTTP and SSE code) into a helper process the engine reaches
-over a local wire, as `ulei-web` is for the web tools (ADR-0015).
+over a local wire, as `paseka-web` is for the web tools (ADR-0015).
 
 - Saving: measured -94,336 B for the engine without the client (cand with `mcp::connect`
   replaced by an empty session list, 2,411,592 B). Estimated net -75,000 to -85,000 B: the
@@ -318,7 +318,7 @@ Add to `LIBSQLITE3_FLAGS` in `.cargo/config.toml`: `SQLITE_OMIT_DEPRECATED`,
 
 - Saving, measured: -12,416 B against `d5b7d89` (2,608,128 B). `SQLITE_OMIT_INCRBLOB` does not
   link: `rusqlite` calls `sqlite3_blob_*`.
-- Touches: the workspace-wide `LIBSQLITE3_FLAGS`, so `ulei-inbox` and `ulei-garden` change too
+- Touches: the workspace-wide `LIBSQLITE3_FLAGS`, so `paseka-inbox` and `paseka-garden` change too
   (not measured).
 - Risk: SQLite does not support most `OMIT` options in the amalgamation build; the build only
   links, and no test suite was run on it. A `rusqlite` API that calls an omitted function
@@ -328,7 +328,7 @@ Add to `LIBSQLITE3_FLAGS` in `.cargo/config.toml`: `SQLITE_OMIT_DEPRECATED`,
 
 - Saving, measured: -12,288 B against cand (2,493,640 B).
 - Touches: `[profile.release] opt-level` in `Cargo.toml`.
-- Risk: puts the cold start, syscall, publish p99 and ready budgets of `ulei` and `ulei-inbox`
+- Risk: puts the cold start, syscall, publish p99 and ready budgets of `paseka` and `paseka-inbox`
   at stake for binaries that do not need the room (ADR-0027 section 4). An owner's reserve.
 
 ### R8. Tool schemas from static JSON text

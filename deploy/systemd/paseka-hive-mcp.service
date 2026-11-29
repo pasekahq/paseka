@@ -1,0 +1,48 @@
+# paseka hive tools (user unit, ADR-0042, ADR-0071): the five typed C2 hive tools over MCP on the
+# loopback address of hive_mcp.listen for the engine; each call runs the hive's CLI. Writes only
+# the hive's root: %S/paseka/hive by default; a drop-in names the deployment's hive root, e.g.
+# paseka-hive-mcp.service.d/10-hive-root.conf with ReadWritePaths=<the hive's db, workspaces and
+# results directories>.
+[Unit]
+Description=paseka hive tools for the engine (MCP on loopback)
+StartLimitIntervalSec=0
+
+[Service]
+# On the owner turn's path, outside any IO-capped slice (ADR-0042 section 11).
+Slice=paseka.slice
+Type=exec
+Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
+ExecStart=%h/.local/bin/paseka-hive-mcp serve
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=60s
+# A refused config exits 2 and stays stopped with its one stderr line.
+RestartPreventExitStatus=2
+StateDirectory=paseka/hive
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/hive
+PrivateTmp=yes
+# The loopback listener; the hive CLI's C1 delivery socket and the user bus a cancel stops a
+# head's unit through.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# The server's own 2 MiB and four connection threads, and one hive CLI run at a time: an
+# interpreter with SQLite, the bash -n of an acceptance and a systemctl of a cancel.
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=default.target

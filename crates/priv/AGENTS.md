@@ -1,8 +1,8 @@
-# AGENTS.md — `ulei-priv`
+# AGENTS.md — `paseka-priv`
 
-The privileged helper (ADR-0073): `ulei-priv serve` runs as root from the system unit
-`deploy/systemd/system/ulei-priv.service` and executes only the commands of the policy
-`/etc/ulei/priv.toml` for the uids it lists; `ulei-priv list` and `ulei-priv run <id> [<arg>]` are
+The privileged helper (ADR-0073): `paseka-priv serve` runs as root from the system unit
+`deploy/systemd/system/paseka-priv.service` and executes only the commands of the policy
+`/etc/paseka/priv.toml` for the uids it lists; `paseka-priv list` and `paseka-priv run <id> [<arg>]` are
 its client, which the engine's `terminal` tool runs in place of `sudo`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
@@ -22,9 +22,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The main thread blocks in `accept`: 0 wake-ups idle, checked by `ci/budgets.sh`.
 - Client exit codes: the child's (128 + signal when killed), 77 refused, 69 daemon unreachable,
   2 usage. The help text is what the model sees: keep it short.
-- Dependencies are `serde_json` and `rustix` (ADR-0073) and `ulei-contracts` for the build identity
+- Dependencies are `serde_json` and `rustix` (ADR-0073) and `paseka-contracts` for the build identity
   alone (ADR-0109); a new one needs an ADR.
 - Released static in `ci/release.sh`; `deploy/install.sh` checks its sum but never installs it.
-  The owner installs it as root to `/usr/local/lib/ulei/ulei-priv` (runbook
-  `docs/runbooks/mvp-pilot-cutover.md` part 5.2), never into the ulei account's home.
+  The owner installs it as root to `/usr/local/lib/paseka/paseka-priv` (runbook
+  `docs/runbooks/mvp-pilot-cutover.md` part 5.2), never into the paseka account's home.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -1,4 +1,4 @@
-//! The built `ulei-engine` binary: `--version`, usage errors, and `run` against the fake
+//! The built `paseka-engine` binary: `--version`, usage errors, and `run` against the fake
 //! gateway with settings from a config file or the environment, and a signal during its turn.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -18,17 +18,17 @@ use fake_gateway::{
     usage_of,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
-use rustix::process::{Pid, Signal, kill_process};
-use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::generated::c4g::{
     BlockType, Error as GatewayError, ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
-use ulei_engine::journal::{Journal, SCHEMA_VERSION};
+use paseka_engine::journal::{Journal, SCHEMA_VERSION};
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::{Value, json};
 
-const BIN: &str = env!("CARGO_BIN_EXE_ulei-engine");
+const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 
 /// The binary in `cwd` with no inherited engine settings; with neither `--config` nor
-/// `ULEI_CONFIG` it looks for `cwd/ulei/ulei.toml`.
+/// `PASEKA_CONFIG` it looks for `cwd/paseka/paseka.toml`.
 /// The built-in tools every turn advertises after the five file and shell tools, in order.
 const LATER_TOOLS: [&str; 8] = [
     "skills_list",
@@ -45,43 +45,43 @@ fn engine(cwd: &Path) -> Command {
     let mut command = Command::new(BIN);
     command
         .current_dir(cwd)
-        .env_remove("ULEI_CONFIG")
+        .env_remove("PASEKA_CONFIG")
         .env("XDG_CONFIG_HOME", cwd)
-        .env_remove("ULEI_QB_SOCKET")
-        .env_remove("ULEI_GARDEN_SOCKET")
-        .env_remove("ULEI_GARDEN_CORE_FILE")
-        .env_remove("ULEI_GARDEN_CORE_CHAR_LIMIT")
-        .env_remove("ULEI_GARDEN_POINTERS_DEADLINE_MS")
-        .env_remove("ULEI_MEMORY_SOCKET")
-        .env_remove("ULEI_ENGINE_JOURNAL")
-        .env_remove("ULEI_ENGINE_TERMINAL_OUTPUT")
-        .env_remove("ULEI_SECURITY_REDACT_SECRETS")
-        .env_remove("ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT")
-        .env_remove("ULEI_ENGINE_MAX_STEPS")
-        .env_remove("ULEI_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED")
-        .env_remove("ULEI_ENGINE_SERVICE_UNIT")
-        .env_remove("ULEI_ENGINE_SOUL_FILE")
-        .env_remove("ULEI_ENGINE_INDEX_FILE")
-        .env_remove("ULEI_ENGINE_MEMORY_FILE")
-        .env_remove("ULEI_ENGINE_USER_FILE")
-        .env_remove("ULEI_ENGINE_MEMORY_CHAR_LIMIT")
-        .env_remove("ULEI_ENGINE_USER_CHAR_LIMIT")
-        .env_remove("ULEI_ENGINE_TIMEZONE")
-        .env_remove("ULEI_ENGINE_SKILLS_DIR")
-        .env_remove("ULEI_ENGINE_DISABLED_SKILLS")
-        .env_remove("ULEI_ENGINE_SKILLS_INDEX")
-        .env_remove("ULEI_ENGINE_TASK_BOARD_FILE")
-        .env_remove("ULEI_ENGINE_MAIN_CHANNEL")
-        .env_remove("ULEI_ENGINE_TURN_REMINDER_FILE")
-        .env_remove("ULEI_ENGINE_TRACE_FILE")
-        .env_remove("ULEI_ENGINE_NO_ASK_GUARD_ROUTE")
-        .env_remove("ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE")
-        .env_remove("ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE")
-        .env_remove("ULEI_ENGINE_NO_ASK_GUARD_LOG")
-        .env_remove("ULEI_ENGINE_NO_ASK_GUARD_TIMEOUT")
-        .env_remove("ULEI_ENGINE_MCP_SERVERS")
-        .env_remove("ULEI_ENGINE_PROMPT_CACHE")
-        .env_remove("ULEI_ENGINE_HARDLINE_MALFORMED_MODE")
+        .env_remove("PASEKA_QB_SOCKET")
+        .env_remove("PASEKA_GARDEN_SOCKET")
+        .env_remove("PASEKA_GARDEN_CORE_FILE")
+        .env_remove("PASEKA_GARDEN_CORE_CHAR_LIMIT")
+        .env_remove("PASEKA_GARDEN_POINTERS_DEADLINE_MS")
+        .env_remove("PASEKA_MEMORY_SOCKET")
+        .env_remove("PASEKA_ENGINE_JOURNAL")
+        .env_remove("PASEKA_ENGINE_TERMINAL_OUTPUT")
+        .env_remove("PASEKA_SECURITY_REDACT_SECRETS")
+        .env_remove("PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT")
+        .env_remove("PASEKA_ENGINE_MAX_STEPS")
+        .env_remove("PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED")
+        .env_remove("PASEKA_ENGINE_SERVICE_UNIT")
+        .env_remove("PASEKA_ENGINE_SOUL_FILE")
+        .env_remove("PASEKA_ENGINE_INDEX_FILE")
+        .env_remove("PASEKA_ENGINE_MEMORY_FILE")
+        .env_remove("PASEKA_ENGINE_USER_FILE")
+        .env_remove("PASEKA_ENGINE_MEMORY_CHAR_LIMIT")
+        .env_remove("PASEKA_ENGINE_USER_CHAR_LIMIT")
+        .env_remove("PASEKA_ENGINE_TIMEZONE")
+        .env_remove("PASEKA_ENGINE_SKILLS_DIR")
+        .env_remove("PASEKA_ENGINE_DISABLED_SKILLS")
+        .env_remove("PASEKA_ENGINE_SKILLS_INDEX")
+        .env_remove("PASEKA_ENGINE_TASK_BOARD_FILE")
+        .env_remove("PASEKA_ENGINE_MAIN_CHANNEL")
+        .env_remove("PASEKA_ENGINE_TURN_REMINDER_FILE")
+        .env_remove("PASEKA_ENGINE_TRACE_FILE")
+        .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_ROUTE")
+        .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE")
+        .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE")
+        .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_LOG")
+        .env_remove("PASEKA_ENGINE_NO_ASK_GUARD_TIMEOUT")
+        .env_remove("PASEKA_ENGINE_MCP_SERVERS")
+        .env_remove("PASEKA_ENGINE_PROMPT_CACHE")
+        .env_remove("PASEKA_ENGINE_HARDLINE_MALFORMED_MODE")
         .env_remove("INVOCATION_ID");
     command
 }
@@ -101,7 +101,7 @@ fn run_args(session: &str, prompt: &str) -> Vec<String> {
 }
 
 fn write_config(dir: &Path, text: &str) -> PathBuf {
-    let path = dir.join("ulei.toml");
+    let path = dir.join("paseka.toml");
     fs::write(&path, text).unwrap();
     path
 }
@@ -139,19 +139,31 @@ fn brain(dir: &Path) -> [(&'static str, &'static str, PathBuf); 5] {
     fs::write(brain.join("MEMORY.md"), "Notes live in the test brain.\n").unwrap();
     fs::write(brain.join("USER.md"), "The tester prefers short answers.\n").unwrap();
     [
-        ("soul_file", "ULEI_ENGINE_SOUL_FILE", brain.join("SOUL.md")),
+        (
+            "soul_file",
+            "PASEKA_ENGINE_SOUL_FILE",
+            brain.join("SOUL.md"),
+        ),
         (
             "index_file",
-            "ULEI_ENGINE_INDEX_FILE",
+            "PASEKA_ENGINE_INDEX_FILE",
             brain.join("INDEX.md"),
         ),
         (
             "memory_file",
-            "ULEI_ENGINE_MEMORY_FILE",
+            "PASEKA_ENGINE_MEMORY_FILE",
             brain.join("MEMORY.md"),
         ),
-        ("user_file", "ULEI_ENGINE_USER_FILE", brain.join("USER.md")),
-        ("skills_dir", "ULEI_ENGINE_SKILLS_DIR", brain.join("skills")),
+        (
+            "user_file",
+            "PASEKA_ENGINE_USER_FILE",
+            brain.join("USER.md"),
+        ),
+        (
+            "skills_dir",
+            "PASEKA_ENGINE_SKILLS_DIR",
+            brain.join("skills"),
+        ),
     ]
 }
 
@@ -202,7 +214,7 @@ fn version_succeeds_and_other_invocations_print_usage() {
     assert!(out.status.success());
     assert_eq!(
         stdout(&out),
-        format!("ulei-engine {}\n", ulei_contracts::BUILD_VERSION)
+        format!("paseka-engine {}\n", paseka_contracts::BUILD_VERSION)
     );
     assert_eq!(stderr(&out), "");
 
@@ -274,7 +286,7 @@ fn version_succeeds_and_other_invocations_print_usage() {
         assert_eq!(stdout(&out), "", "{args:?} wrote stdout");
         let err = stderr(&out);
         assert!(
-            err.starts_with("usage: ulei-engine") && err.lines().count() == 1,
+            err.starts_with("usage: paseka-engine") && err.lines().count() == 1,
             "{args:?}: {err:?}"
         );
     }
@@ -299,10 +311,10 @@ fn a_session_continues_across_invocations_and_new_starts_empty() {
     let db = state.join("journal.sqlite3");
     let config = write_config(&dir.0, &config_text(fake.socket(), &db, &dir.0));
 
-    // Settings from the file named by ULEI_CONFIG; the tool runs in the working directory.
+    // Settings from the file named by PASEKA_CONFIG; the tool runs in the working directory.
     let out = engine(&work)
         .args(run_args("chat", "write a note"))
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -325,10 +337,10 @@ fn a_session_continues_across_invocations_and_new_starts_empty() {
     // Settings from the environment only: the next turn sends the stored conversation.
     let out = engine(&work)
         .args(run_args("chat", "are you there"))
-        .env("ULEI_CONFIG", empty_config(&dir.0))
-        .env("ULEI_QB_SOCKET", fake.socket())
-        .env("ULEI_ENGINE_JOURNAL", &db)
-        .env("ULEI_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
+        .env("PASEKA_CONFIG", empty_config(&dir.0))
+        .env("PASEKA_QB_SOCKET", fake.socket())
+        .env("PASEKA_ENGINE_JOURNAL", &db)
+        .env("PASEKA_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
         .envs(brain_env(&dir.0))
         .output()
         .unwrap();
@@ -348,7 +360,7 @@ fn a_session_continues_across_invocations_and_new_starts_empty() {
     ]);
     let out = engine(&work)
         .args(args)
-        .env("ULEI_QB_SOCKET", fake.socket())
+        .env("PASEKA_QB_SOCKET", fake.socket())
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -404,7 +416,7 @@ fn the_results_of_a_parallel_step_are_journaled_and_sent_in_call_order() {
 
     let out = engine(&work)
         .args(run_args("chat", "read both"))
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -431,14 +443,14 @@ fn the_results_of_a_parallel_step_are_journaled_and_sent_in_call_order() {
 
     let out = engine(&work)
         .args(run_args("chat", "again"))
-        .env("ULEI_CONFIG", &config)
-        .env("ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT", "soon")
+        .env("PASEKA_CONFIG", &config)
+        .env("PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT", "soon")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr(&out),
-        "ulei-engine: engine.concurrent_tool_timeout (ULEI_ENGINE_CONCURRENT_TOOL_TIMEOUT) must \
+        "paseka-engine: engine.concurrent_tool_timeout (PASEKA_ENGINE_CONCURRENT_TOOL_TIMEOUT) must \
          be a number of seconds\n"
     );
 }
@@ -488,10 +500,13 @@ fn a_gateway_failure_exits_1_with_one_line() {
     let dir = Scratch::new();
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))
-        .env("ULEI_CONFIG", empty_config(&dir.0))
-        .env("ULEI_QB_SOCKET", fake.socket())
-        .env("ULEI_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
-        .env("ULEI_ENGINE_TERMINAL_OUTPUT", dir.0.join("terminal-output"))
+        .env("PASEKA_CONFIG", empty_config(&dir.0))
+        .env("PASEKA_QB_SOCKET", fake.socket())
+        .env("PASEKA_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
+        .env(
+            "PASEKA_ENGINE_TERMINAL_OUTPUT",
+            dir.0.join("terminal-output"),
+        )
         .envs(brain_env(&dir.0))
         .output()
         .unwrap();
@@ -499,7 +514,7 @@ fn a_gateway_failure_exits_1_with_one_line() {
     assert_eq!(stdout(&out), "");
     assert_eq!(
         stderr(&out),
-        "ulei-engine: gateway error unavailable: no message\n"
+        "paseka-engine: gateway error unavailable: no message\n"
     );
 }
 
@@ -529,9 +544,9 @@ fn the_step_limit_comes_from_the_environment_then_the_config_file_and_defaults_t
         let mut command = engine(&dir.0);
         command
             .args(run_args("chat", "look"))
-            .env("ULEI_CONFIG", write_config(&dir.0, &text));
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text));
         if let Some(value) = env {
-            command.env("ULEI_ENGINE_MAX_STEPS", value);
+            command.env("PASEKA_ENGINE_MAX_STEPS", value);
         }
         let out = command.output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -563,10 +578,10 @@ fn terminal_output_beyond_the_cap_is_saved_in_the_configured_directory() {
     let spill = dir.0.join("spill");
     let out = engine(&dir.0)
         .args(run_args("chat", "count"))
-        .env("ULEI_CONFIG", empty_config(&dir.0))
-        .env("ULEI_QB_SOCKET", fake.socket())
-        .env("ULEI_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
-        .env("ULEI_ENGINE_TERMINAL_OUTPUT", &spill)
+        .env("PASEKA_CONFIG", empty_config(&dir.0))
+        .env("PASEKA_QB_SOCKET", fake.socket())
+        .env("PASEKA_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
+        .env("PASEKA_ENGINE_TERMINAL_OUTPUT", &spill)
         .envs(brain_env(&dir.0))
         .output()
         .unwrap();
@@ -615,9 +630,9 @@ fn the_redaction_switch_comes_from_the_environment_then_the_config_file_and_is_o
         let mut command = engine(&dir.0);
         command
             .args(run_args("chat", "echo"))
-            .env("ULEI_CONFIG", write_config(&dir.0, &text));
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text));
         if let Some(value) = env {
-            command.env("ULEI_SECURITY_REDACT_SECRETS", value);
+            command.env("PASEKA_SECURITY_REDACT_SECRETS", value);
         }
         let out = command.output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -639,18 +654,18 @@ fn a_missing_setting_names_its_key_and_variable() {
     let cases = [
         (
             format!("[engine]\njournal = \"{}\"\n", db.display()),
-            "ulei-engine: missing qb.socket: set it in the config file or in ULEI_QB_SOCKET\n",
+            "paseka-engine: missing qb.socket: set it in the config file or in PASEKA_QB_SOCKET\n",
         ),
         (
             format!("[qb]\nsocket = \"{}\"\n", socket.display()),
-            "ulei-engine: missing engine.journal: set it in the config file or in ULEI_ENGINE_JOURNAL\n",
+            "paseka-engine: missing engine.journal: set it in the config file or in PASEKA_ENGINE_JOURNAL\n",
         ),
         (
             format!(
                 "[qb]\nsocket = 7\n[engine]\njournal = \"{}\"\n",
                 db.display()
             ),
-            "ulei-engine: config {path} line 2: qb.socket must be a string\n",
+            "paseka-engine: config {path} line 2: qb.socket must be a string\n",
         ),
         (
             format!(
@@ -658,8 +673,8 @@ fn a_missing_setting_names_its_key_and_variable() {
                 socket.display(),
                 db.display()
             ),
-            "ulei-engine: missing engine.terminal_output: set it in the config file or in \
-             ULEI_ENGINE_TERMINAL_OUTPUT\n",
+            "paseka-engine: missing engine.terminal_output: set it in the config file or in \
+             PASEKA_ENGINE_TERMINAL_OUTPUT\n",
         ),
         (
             format!(
@@ -668,15 +683,15 @@ fn a_missing_setting_names_its_key_and_variable() {
                 db.display(),
                 dir.0.join("terminal-output").display()
             ),
-            "ulei-engine: missing engine.soul_file: set it in the config file or in \
-             ULEI_ENGINE_SOUL_FILE\n",
+            "paseka-engine: missing engine.soul_file: set it in the config file or in \
+             PASEKA_ENGINE_SOUL_FILE\n",
         ),
     ];
     for (text, want) in cases {
         let config = write_config(&dir.0, &text);
         let out = engine(&dir.0)
             .args(run_args("chat", "hi"))
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{text}");
@@ -713,16 +728,16 @@ fn an_unsupported_config_line_is_named() {
         );
         let out = engine(&dir.0)
             .args(run_args("chat", "hi"))
-            .env("ULEI_CONFIG", &config)
-            .env("ULEI_QB_SOCKET", dir.0.join("gw.sock"))
-            .env("ULEI_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
+            .env("PASEKA_CONFIG", &config)
+            .env("PASEKA_QB_SOCKET", dir.0.join("gw.sock"))
+            .env("PASEKA_ENGINE_JOURNAL", dir.0.join("journal.sqlite3"))
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{line}");
         assert_eq!(
             stderr(&out),
             format!(
-                "ulei-engine: config {} line 4: {reason}\n",
+                "paseka-engine: config {} line 4: {reason}\n",
                 config.display()
             ),
             "{line}"
@@ -735,21 +750,21 @@ fn the_service_unit_comes_from_the_environment_then_the_config_file_and_guards_t
     let dir = Scratch::new();
     let ran = dir.0.join("ran");
     let command = format!(
-        "true systemctl stop ulei-engine-secretary; touch {}",
+        "true systemctl stop paseka-engine-secretary; touch {}",
         ran.display()
     );
     let cases = [
-        (Some("ulei-engine-secretary.service"), None, false, true),
-        (None, Some("ulei-engine-secretary"), true, true),
+        (Some("paseka-engine-secretary.service"), None, false, true),
+        (None, Some("paseka-engine-secretary"), true, true),
         (
-            Some("ulei-engine-other.service"),
-            Some("ulei-engine-secretary"),
+            Some("paseka-engine-other.service"),
+            Some("paseka-engine-secretary"),
             false,
             true,
         ),
         (
-            Some("ulei-engine-secretary.service"),
-            Some("ulei-engine-other"),
+            Some("paseka-engine-secretary.service"),
+            Some("paseka-engine-other"),
             false,
             false,
         ),
@@ -771,9 +786,9 @@ fn the_service_unit_comes_from_the_environment_then_the_config_file_and_guards_t
         let mut engine = engine(&dir.0);
         engine
             .args(run_args("chat", "stop"))
-            .env("ULEI_CONFIG", write_config(&dir.0, &text));
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text));
         if let Some(unit) = env {
-            engine.env("ULEI_ENGINE_SERVICE_UNIT", unit);
+            engine.env("PASEKA_ENGINE_SERVICE_UNIT", unit);
         }
         if under_systemd {
             engine.env("INVOCATION_ID", "0123456789abcdef");
@@ -820,7 +835,7 @@ fn the_hardline_floor_blocks_terminal_under_the_plain_config() {
         );
         let out = engine(&dir.0)
             .args(run_args("chat", "format"))
-            .env("ULEI_CONFIG", write_config(&dir.0, &text))
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text))
             .env("HOME", &home)
             .output()
             .unwrap();
@@ -853,7 +868,7 @@ fn a_malformed_grep_runs_with_a_warning_line_and_block_mode_refuses_it() {
         dir.0.display()
     );
     let warning = format!(
-        "ulei-engine: Hardline downgraded to warning: command parser limit or malformed \
+        "paseka-engine: Hardline downgraded to warning: command parser limit or malformed \
          executable payload (command: {})\n",
         command.chars().take(200).collect::<String>()
     );
@@ -878,9 +893,9 @@ fn a_malformed_grep_runs_with_a_warning_line_and_block_mode_refuses_it() {
         }
         let mut run = engine(&dir.0);
         run.args(run_args("chat", "grep"))
-            .env("ULEI_CONFIG", write_config(&dir.0, &text));
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text));
         if let Some(mode) = variable {
-            run.env("ULEI_ENGINE_HARDLINE_MALFORMED_MODE", mode);
+            run.env("PASEKA_ENGINE_HARDLINE_MALFORMED_MODE", mode);
         }
         let out = run.output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -919,7 +934,7 @@ fn the_malformed_grep_warning_masks_the_secrets_of_the_command_as_redaction_says
     assert!(command.chars().count() < 200, "{command}");
     let warning = |shown: &str| {
         format!(
-            "ulei-engine: Hardline downgraded to warning: command parser limit or malformed \
+            "paseka-engine: Hardline downgraded to warning: command parser limit or malformed \
              executable payload (command: {})\n",
             command.replace(&token, shown)
         )
@@ -943,7 +958,7 @@ fn the_malformed_grep_warning_masks_the_secrets_of_the_command_as_redaction_says
         let out = engine(&dir.0)
             .args(run_args("chat", "grep"))
             .env(
-                "ULEI_CONFIG",
+                "PASEKA_CONFIG",
                 write_config(&dir.0, &format!("{text}{setting}")),
             )
             .output()
@@ -963,13 +978,13 @@ fn an_unknown_malformed_grep_mode_fails_the_turn_naming_the_key() {
     );
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))
-        .env("ULEI_CONFIG", write_config(&dir.0, &text))
+        .env("PASEKA_CONFIG", write_config(&dir.0, &text))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr(&out),
-        "ulei-engine: engine.hardline_malformed_mode (ULEI_ENGINE_HARDLINE_MALFORMED_MODE) must \
+        "paseka-engine: engine.hardline_malformed_mode (PASEKA_ENGINE_HARDLINE_MALFORMED_MODE) must \
          be warn or block\n"
     );
     assert_eq!(turns(&fake).len(), 0);
@@ -982,22 +997,25 @@ fn an_empty_or_invalid_service_unit_refuses_to_start() {
     let cases = [
         (
             "",
-            "ulei-engine: engine.service_unit (ULEI_ENGINE_SERVICE_UNIT) is empty\n",
+            "paseka-engine: engine.service_unit (PASEKA_ENGINE_SERVICE_UNIT) is empty\n",
         ),
         (
-            "ulei engine",
-            "ulei-engine: \"ulei engine\" is not a service unit name; set engine.service_unit \
-             (ULEI_ENGINE_SERVICE_UNIT)\n",
+            "paseka engine",
+            "paseka-engine: \"paseka engine\" is not a service unit name; set engine.service_unit \
+             (PASEKA_ENGINE_SERVICE_UNIT)\n",
         ),
     ];
     for (unit, want) in cases {
         let out = engine(&dir.0)
             .args(run_args("chat", "hi"))
-            .env("ULEI_CONFIG", empty_config(&dir.0))
-            .env("ULEI_QB_SOCKET", dir.0.join("gw.sock"))
-            .env("ULEI_ENGINE_JOURNAL", &db)
-            .env("ULEI_ENGINE_TERMINAL_OUTPUT", dir.0.join("terminal-output"))
-            .env("ULEI_ENGINE_SERVICE_UNIT", unit)
+            .env("PASEKA_CONFIG", empty_config(&dir.0))
+            .env("PASEKA_QB_SOCKET", dir.0.join("gw.sock"))
+            .env("PASEKA_ENGINE_JOURNAL", &db)
+            .env(
+                "PASEKA_ENGINE_TERMINAL_OUTPUT",
+                dir.0.join("terminal-output"),
+            )
+            .env("PASEKA_ENGINE_SERVICE_UNIT", unit)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{unit:?}");
@@ -1027,7 +1045,7 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
         }
         let out = engine(&dir.0)
             .args(args)
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1100,7 +1118,7 @@ fn a_session_resumed_from_another_directory_resends_a_refused_step_without_think
     for (cwd, prompt, answer) in [(&dir.0, "first", "one\n"), (&elsewhere, "second", "two\n")] {
         let out = engine(cwd)
             .args(run_args("chat", prompt))
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1151,7 +1169,7 @@ fn a_memory_write_keeps_the_prompt_of_its_session_and_a_new_session_sees_it() {
         }
         let out = engine(&dir.0)
             .args(args)
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1216,7 +1234,7 @@ fn forget_in_an_owner_turn_sends_its_refs_to_the_garden_socket_of_the_config() {
         args.extend(["--channel".into(), "main-chat".into()]);
         let out = engine(&dir.0)
             .args(args)
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1247,7 +1265,7 @@ fn forget_in_an_owner_turn_sends_its_refs_to_the_garden_socket_of_the_config() {
 #[test]
 fn set_model_in_an_owner_turn_stores_a_listed_alias_globally_on_request_and_refuses_an_unknown_or_a_foreign_one()
  {
-    let routes: ulei_contracts::generated::c4g::RoutesAnswer = serde_json::from_value(json!({
+    let routes: paseka_contracts::generated::c4g::RoutesAnswer = serde_json::from_value(json!({
         "routes": [
             {"alias": "chat", "state": "ready", "model": "claude-sonnet-5-5"},
             {"alias": "opus", "state": "ready"}
@@ -1279,7 +1297,7 @@ fn set_model_in_an_owner_turn_stores_a_listed_alias_globally_on_request_and_refu
         args.extend(["--channel".into(), channel.into()]);
         let out = engine(&dir.0)
             .args(args)
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1352,7 +1370,7 @@ fn archive_search_asks_the_memory_socket_of_the_config_when_garden_forest_and_hi
     fs::write(&config, format!("{text}{memory_section}")).unwrap();
     let out = engine(&dir.0)
         .args(run_args("chat", "what about the shed?"))
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1427,7 +1445,7 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
         }
         let out = engine(&dir.0)
             .args(args)
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1559,7 +1577,7 @@ fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_pointers_and_one_s
         );
         let out = engine(&dir.0)
             .args(run_args("chat", "When is Anna's birthday?"))
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         let late = answered.load(std::sync::atomic::Ordering::SeqCst);
@@ -1569,7 +1587,7 @@ fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_pointers_and_one_s
         let lines = stderr(&out);
         assert_eq!(lines.lines().count(), 1, "{lines}");
         assert!(
-            lines.starts_with(&format!("ulei-engine: garden pointers: {said}")),
+            lines.starts_with(&format!("paseka-engine: garden pointers: {said}")),
             "{lines}"
         );
         assert!(lines.ends_with("; the turn runs without them\n"), "{lines}");
@@ -1606,7 +1624,7 @@ PRAGMA user_version=1;",
     for prompt in ["are you there", "and now"] {
         let out = engine(&dir.0)
             .args(run_args("chat", prompt))
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1648,8 +1666,8 @@ fn the_char_limits_come_from_the_environment_then_the_config_file() {
     );
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))
-        .env("ULEI_CONFIG", write_config(&dir.0, &text))
-        .env("ULEI_ENGINE_USER_CHAR_LIMIT", "5")
+        .env("PASEKA_CONFIG", write_config(&dir.0, &text))
+        .env("PASEKA_ENGINE_USER_CHAR_LIMIT", "5")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1684,14 +1702,14 @@ fn the_skills_come_from_the_configured_directory_without_the_disabled_ones() {
     );
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let out = engine(&dir.0)
         .args(run_args("other", "hi"))
-        .env("ULEI_CONFIG", &config)
-        .env("ULEI_ENGINE_DISABLED_SKILLS", "bread")
+        .env("PASEKA_CONFIG", &config)
+        .env("PASEKA_ENGINE_DISABLED_SKILLS", "bread")
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1721,19 +1739,19 @@ fn a_prompt_that_cannot_be_built_fails_the_turn_before_the_gateway() {
     let soul = dir.0.join("brain/SOUL.md");
     let cases = [
         (
-            Some(("ULEI_ENGINE_MEMORY_CHAR_LIMIT", "many")),
-            "ulei-engine: engine.memory_char_limit (ULEI_ENGINE_MEMORY_CHAR_LIMIT) must be a \
+            Some(("PASEKA_ENGINE_MEMORY_CHAR_LIMIT", "many")),
+            "paseka-engine: engine.memory_char_limit (PASEKA_ENGINE_MEMORY_CHAR_LIMIT) must be a \
              non-negative integer\n"
                 .to_owned(),
         ),
         (
-            Some(("ULEI_ENGINE_TIMEZONE", "Nowhere/Zone")),
-            "ulei-engine: time zone \"Nowhere/Zone\" is not in the zone database\n".to_owned(),
+            Some(("PASEKA_ENGINE_TIMEZONE", "Nowhere/Zone")),
+            "paseka-engine: time zone \"Nowhere/Zone\" is not in the zone database\n".to_owned(),
         ),
         (
             None,
             format!(
-                "ulei-engine: SOUL.md {} is missing or blank\n",
+                "paseka-engine: SOUL.md {} is missing or blank\n",
                 soul.display()
             ),
         ),
@@ -1745,7 +1763,7 @@ fn a_prompt_that_cannot_be_built_fails_the_turn_before_the_gateway() {
         let mut command = engine(&dir.0);
         command
             .args(run_args("chat", "hi"))
-            .env("ULEI_CONFIG", &config);
+            .env("PASEKA_CONFIG", &config);
         if let Some((name, value)) = env {
             command.env(name, value);
         }
@@ -1819,7 +1837,7 @@ fn the_reminder_reaches_the_requests_of_a_main_channel_owner_turn_and_never_the_
             args.extend(["--channel".into(), "main-chat".into()]);
             let out = engine(&dir.0)
                 .args(args)
-                .env("ULEI_CONFIG", &config)
+                .env("PASEKA_CONFIG", &config)
                 .output()
                 .unwrap();
             assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1863,7 +1881,7 @@ fn another_channel_an_event_no_reminder_file_and_an_empty_one_append_nothing() {
         let out = engine(&dir.0)
             .args(run_args(&format!("chat-{n}"), "hello"))
             .args(*flags)
-            .env("ULEI_CONFIG", config)
+            .env("PASEKA_CONFIG", config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{flags:?}: {}", stderr(&out));
@@ -1889,7 +1907,7 @@ fn a_reminder_file_that_cannot_be_read_fails_the_start_and_naming_none_starts() 
         (
             &missing,
             format!(
-                "ulei-engine: engine.turn_reminder_file (ULEI_ENGINE_TURN_REMINDER_FILE) {}: No \
+                "paseka-engine: engine.turn_reminder_file (PASEKA_ENGINE_TURN_REMINDER_FILE) {}: No \
                  such file or directory (os error 2)\n",
                 missing.display()
             ),
@@ -1897,7 +1915,7 @@ fn a_reminder_file_that_cannot_be_read_fails_the_start_and_naming_none_starts() 
         (
             &directory,
             format!(
-                "ulei-engine: engine.turn_reminder_file (ULEI_ENGINE_TURN_REMINDER_FILE) {}: Is a \
+                "paseka-engine: engine.turn_reminder_file (PASEKA_ENGINE_TURN_REMINDER_FILE) {}: Is a \
                  directory (os error 21)\n",
                 directory.display()
             ),
@@ -1907,8 +1925,8 @@ fn a_reminder_file_that_cannot_be_read_fails_the_start_and_naming_none_starts() 
         let out = engine(&dir.0)
             .args(run_args("chat", "hello"))
             .args(["--channel", "main-chat"])
-            .env("ULEI_CONFIG", &config)
-            .env("ULEI_ENGINE_TURN_REMINDER_FILE", file)
+            .env("PASEKA_CONFIG", &config)
+            .env("PASEKA_ENGINE_TURN_REMINDER_FILE", file)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "{want}");
@@ -1920,7 +1938,7 @@ fn a_reminder_file_that_cannot_be_read_fails_the_start_and_naming_none_starts() 
     let out = engine(&dir.0)
         .args(run_args("chat", "hello"))
         .args(["--channel", "main-chat"])
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1990,7 +2008,7 @@ fn only_a_main_channel_owner_turn_with_the_guard_on_has_its_closing_question_cla
         let out = engine(&dir.0)
             .args(run_args(&format!("chat-{n}"), "Sort the photos."))
             .args(*flags)
-            .env("ULEI_CONFIG", config)
+            .env("PASEKA_CONFIG", config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{flags:?}: {}", stderr(&out));
@@ -2018,7 +2036,7 @@ fn only_a_main_channel_owner_turn_with_the_guard_on_has_its_closing_question_cla
         .messages(session.id)
         .unwrap()
         .iter()
-        .map(ulei_engine::agent::text)
+        .map(paseka_engine::agent::text)
         .collect();
     assert_eq!(
         stored,
@@ -2050,33 +2068,33 @@ fn the_guard_on_without_a_readable_template_fails_the_start_naming_the_setting_a
         (
             &without_note,
             None,
-            "ulei-engine: missing engine.no_ask_guard.note_file: set it in the config file or in \
-             ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE\n"
+            "paseka-engine: missing engine.no_ask_guard.note_file: set it in the config file or in \
+             PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE\n"
                 .to_owned(),
         ),
         (
             &lines,
-            Some(("ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE", &missing)),
+            Some(("PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE", &missing)),
             format!(
-                "ulei-engine: engine.no_ask_guard.note_file (ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE) \
+                "paseka-engine: engine.no_ask_guard.note_file (PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE) \
                  {}: No such file or directory (os error 2)\n",
                 missing.display()
             ),
         ),
         (
             &lines,
-            Some(("ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &directory)),
+            Some(("PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &directory)),
             format!(
-                "ulei-engine: engine.no_ask_guard.instructions_file \
-                 (ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE) {}: Is a directory (os error 21)\n",
+                "paseka-engine: engine.no_ask_guard.instructions_file \
+                 (PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE) {}: Is a directory (os error 21)\n",
                 directory.display()
             ),
         ),
         (
             &lines,
-            Some(("ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &bad_rules)),
-            "ulei-engine: engine.no_ask_guard.instructions_file \
-             (ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE): no {reply} placeholder\n"
+            Some(("PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &bad_rules)),
+            "paseka-engine: engine.no_ask_guard.instructions_file \
+             (PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE): no {reply} placeholder\n"
                 .to_owned(),
         ),
     ];
@@ -2086,7 +2104,7 @@ fn the_guard_on_without_a_readable_template_fails_the_start_naming_the_setting_a
         command
             .args(run_args("chat", "hello"))
             .args(["--channel", "main-chat"])
-            .env("ULEI_CONFIG", &config);
+            .env("PASEKA_CONFIG", &config);
         if let Some((name, path)) = env {
             command.env(name, path);
         }
@@ -2101,9 +2119,9 @@ fn the_guard_on_without_a_readable_template_fails_the_start_naming_the_setting_a
     let out = engine(&dir.0)
         .args(run_args("chat", "hello"))
         .args(["--channel", "main-chat"])
-        .env("ULEI_CONFIG", &config)
-        .env("ULEI_ENGINE_NO_ASK_GUARD_NOTE_FILE", &missing)
-        .env("ULEI_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &missing)
+        .env("PASEKA_CONFIG", &config)
+        .env("PASEKA_ENGINE_NO_ASK_GUARD_NOTE_FILE", &missing)
+        .env("PASEKA_ENGINE_NO_ASK_GUARD_INSTRUCTIONS_FILE", &missing)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -2145,14 +2163,14 @@ fn mcp_header_values_stay_out_of_tool_results_the_journal_and_the_error_lines() 
 
     let out = engine(&dir.0)
         .args(run_args("chat", "check the notes"))
-        .env("ULEI_CONFIG", &config)
+        .env("PASEKA_CONFIG", &config)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out), "done\n");
     assert_eq!(
         stderr(&out),
-        "ulei-engine: Failed to connect to MCP server 'refusing': [REDACTED] is not accepted\n"
+        "paseka-engine: Failed to connect to MCP server 'refusing': [REDACTED] is not accepted\n"
     );
     let sent = String::from_utf8(turns(&fake)[1].clone()).unwrap();
     assert!(
@@ -2249,7 +2267,7 @@ fn a_route_without_a_setting_compacts_and_spills_at_the_window_of_its_pinned_mod
         for prompt in ["Read the note.", "Make some output."] {
             let out = engine(&dir.0)
                 .args(run_args("s", prompt))
-                .env("ULEI_CONFIG", &config)
+                .env("PASEKA_CONFIG", &config)
                 .output()
                 .unwrap();
             assert_eq!(out.status.code(), Some(0), "{model}: {}", stderr(&out));
@@ -2335,9 +2353,9 @@ fn the_prompt_cache_mode_reaches_the_turn_compaction_and_classifier_requests() {
         command
             .args(run_args("chat", "Read the parts."))
             .args(["--channel", "main-chat"])
-            .env("ULEI_CONFIG", &config);
+            .env("PASEKA_CONFIG", &config);
         if let Some(mode) = variable {
-            command.env("ULEI_ENGINE_PROMPT_CACHE", mode);
+            command.env("PASEKA_ENGINE_PROMPT_CACHE", mode);
         }
         let out = command.output().unwrap();
         assert_eq!(
@@ -2379,19 +2397,19 @@ fn an_unknown_prompt_cache_mode_refuses_run_and_serve_naming_the_key() {
         &dir.0.join("brain"),
         &config_text(fake.socket(), &db, &dir.0),
     );
-    let want = "ulei-engine: engine.prompt_cache (ULEI_ENGINE_PROMPT_CACHE) must be auto_1h, \
+    let want = "paseka-engine: engine.prompt_cache (PASEKA_ENGINE_PROMPT_CACHE) must be auto_1h, \
                 auto or off\n";
     for args in [run_args("chat", "hi"), vec!["serve".to_owned()]] {
         for (config, variable) in [(&unknown, None), (&plain, Some("AUTO"))] {
             let mut command = engine(&dir.0);
             command
                 .args(&args)
-                .env("ULEI_CONFIG", config)
-                .env("ULEI_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
-                .env("ULEI_ENGINE_OWNER_SESSION", "owner")
-                .env("ULEI_ENGINE_DEFAULT_ROUTE", "main");
+                .env("PASEKA_CONFIG", config)
+                .env("PASEKA_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
+                .env("PASEKA_ENGINE_OWNER_SESSION", "owner")
+                .env("PASEKA_ENGINE_DEFAULT_ROUTE", "main");
             if let Some(mode) = variable {
-                command.env("ULEI_ENGINE_PROMPT_CACHE", mode);
+                command.env("PASEKA_ENGINE_PROMPT_CACHE", mode);
             }
             let out = command.output().unwrap();
             // `serve` exits 2 on a refused config, so its unit does not restart it.
@@ -2423,8 +2441,8 @@ fn by_default_the_prompt_carries_the_core_and_neither_the_skills_index_nor_a_rem
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))
         .args(["--channel", "main-chat"])
-        .env("ULEI_CONFIG", &config)
-        .env("ULEI_ENGINE_TASK_BOARD_FILE", &board)
+        .env("PASEKA_CONFIG", &config)
+        .env("PASEKA_ENGINE_TASK_BOARD_FILE", &board)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -2459,7 +2477,7 @@ fn an_unknown_core_id_refuses_run_and_serve_naming_the_key() {
     let line = text.lines().count() - 1;
     let config = write_config(&dir.0, &text);
     let want = format!(
-        "ulei-engine: config {} line {line}: engine.core.no_money names an unknown id; known: \
+        "paseka-engine: config {} line {line}: engine.core.no_money names an unknown id; known: \
          no_unasked_messages, no_unfiled_promises, no_irreversible_deletion, search, \
          terminal_and_files, task_delegation\n",
         config.display()
@@ -2467,10 +2485,10 @@ fn an_unknown_core_id_refuses_run_and_serve_naming_the_key() {
     for args in [run_args("chat", "hi"), vec!["serve".to_owned()]] {
         let out = engine(&dir.0)
             .args(&args)
-            .env("ULEI_CONFIG", &config)
-            .env("ULEI_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
-            .env("ULEI_ENGINE_OWNER_SESSION", "owner")
-            .env("ULEI_ENGINE_DEFAULT_ROUTE", "main")
+            .env("PASEKA_CONFIG", &config)
+            .env("PASEKA_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
+            .env("PASEKA_ENGINE_OWNER_SESSION", "owner")
+            .env("PASEKA_ENGINE_DEFAULT_ROUTE", "main")
             .output()
             .unwrap();
         assert_eq!(
@@ -2539,7 +2557,7 @@ fn the_next_turn_repeats_the_system_text_tools_and_stored_history_of_the_last_by
         let out = engine(&dir.0)
             .args(run_args("chat", prompt))
             .args(["--channel", "main-chat"])
-            .env("ULEI_CONFIG", &config)
+            .env("PASEKA_CONFIG", &config)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -2656,7 +2674,7 @@ fn sigint_sigterm_or_sighup_during_a_gateway_step_exits_130_and_journals_the_tur
         let out = interrupt(child, signal);
         assert_eq!(out.status.code(), Some(130), "{signal:?}: {}", stderr(&out));
         assert_eq!(stdout(&out), "");
-        assert_eq!(stderr(&out), "ulei-engine: the turn was interrupted\n");
+        assert_eq!(stderr(&out), "paseka-engine: the turn was interrupted\n");
         let cancelled = cancels(&fake);
         assert_eq!(
             cancelled.iter().map(|id| untagged(id)).collect::<Vec<_>>(),
@@ -2682,7 +2700,7 @@ fn sigint_during_a_shell_tool_kills_its_group_and_journals_the_turn() {
 
     let out = interrupt(child, Signal::INT);
     assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
-    assert_eq!(stderr(&out), "ulei-engine: the turn was interrupted\n");
+    assert_eq!(stderr(&out), "paseka-engine: the turn was interrupted\n");
     assert!(dead(&sleeper), "the backgrounded child {sleeper}");
     assert!(dead(&shell), "the shell {shell}");
     assert_eq!(turns(&fake).len(), 1);
@@ -2731,14 +2749,14 @@ fn every_setting_comes_from_its_variable_over_an_empty_file_and_over_the_values_
         let with_env = |command: &mut Command| {
             command
                 .args(["--config".as_ref(), config.as_os_str()])
-                .env("ULEI_QB_SOCKET", fake.socket())
-                .env("ULEI_ENGINE_JOURNAL", &db)
-                .env("ULEI_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
+                .env("PASEKA_QB_SOCKET", fake.socket())
+                .env("PASEKA_ENGINE_JOURNAL", &db)
+                .env("PASEKA_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
                 .envs(brain_env(&dir.0))
-                .env("ULEI_ENGINE_MAX_STEPS", "1")
-                .env("ULEI_ENGINE_C6_SOCKET", &c6)
-                .env("ULEI_ENGINE_OWNER_SESSION", "owner")
-                .env("ULEI_ENGINE_DEFAULT_ROUTE", "main");
+                .env("PASEKA_ENGINE_MAX_STEPS", "1")
+                .env("PASEKA_ENGINE_C6_SOCKET", &c6)
+                .env("PASEKA_ENGINE_OWNER_SESSION", "owner")
+                .env("PASEKA_ENGINE_DEFAULT_ROUTE", "main");
         };
 
         let mut run = engine(&dir.0);
@@ -2768,7 +2786,7 @@ fn every_setting_comes_from_its_variable_over_an_empty_file_and_over_the_values_
         let out = child.wait_with_output().unwrap();
         assert_eq!(
             line,
-            format!("ulei-engine ready {}\n", c6.display()),
+            format!("paseka-engine ready {}\n", c6.display()),
             "{config:?}: {}",
             stderr(&out)
         );
@@ -2780,18 +2798,18 @@ fn without_a_config_file_run_and_serve_refuse_to_start_and_the_file_in_the_xdg_d
     let fake = FakeGateway::start(vec![text_step("found")]);
     let dir = Scratch::new();
     let db = dir.0.join("journal.sqlite3");
-    let xdg = dir.0.join("ulei/ulei.toml");
+    let xdg = dir.0.join("paseka/paseka.toml");
     for args in [run_args("chat", "hi"), vec!["serve".to_owned()]] {
         let settings = |command: &mut Command| {
             command
                 .args(&args)
-                .env("ULEI_QB_SOCKET", fake.socket())
-                .env("ULEI_ENGINE_JOURNAL", &db)
-                .env("ULEI_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
+                .env("PASEKA_QB_SOCKET", fake.socket())
+                .env("PASEKA_ENGINE_JOURNAL", &db)
+                .env("PASEKA_ENGINE_TERMINAL_OUTPUT", spill_dir(&db))
                 .envs(brain_env(&dir.0))
-                .env("ULEI_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
-                .env("ULEI_ENGINE_OWNER_SESSION", "owner")
-                .env("ULEI_ENGINE_DEFAULT_ROUTE", "main");
+                .env("PASEKA_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
+                .env("PASEKA_ENGINE_OWNER_SESSION", "owner")
+                .env("PASEKA_ENGINE_DEFAULT_ROUTE", "main");
         };
         let mut missing = engine(&dir.0);
         settings(&mut missing);
@@ -2804,7 +2822,7 @@ fn without_a_config_file_run_and_serve_refuse_to_start_and_the_file_in_the_xdg_d
         assert_eq!(
             stderr(&out),
             format!(
-                "ulei-engine: config {}: No such file or directory (os error 2)\n",
+                "paseka-engine: config {}: No such file or directory (os error 2)\n",
                 xdg.display()
             ),
             "{args:?}"
@@ -2823,14 +2841,14 @@ fn without_a_config_file_run_and_serve_refuse_to_start_and_the_file_in_the_xdg_d
         );
         assert_eq!(
             stderr(&out),
-            "ulei-engine: config: no --config and none of ULEI_CONFIG, XDG_CONFIG_HOME or HOME \
+            "paseka-engine: config: no --config and none of PASEKA_CONFIG, XDG_CONFIG_HOME or HOME \
              is set\n",
             "{args:?}"
         );
     }
     assert!(!db.exists());
 
-    fs::create_dir(dir.0.join("ulei")).unwrap();
+    fs::create_dir(dir.0.join("paseka")).unwrap();
     fs::write(&xdg, config_text(fake.socket(), &db, &dir.0)).unwrap();
     let out = engine(&dir.0)
         .args(run_args("chat", "hi"))

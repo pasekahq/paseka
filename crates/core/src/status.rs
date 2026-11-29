@@ -1,7 +1,7 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! `ulei-inbox status` (ADR-0040 section 5): the inbox (C1), the engine (C6) and the qb gateway
+//! `paseka-inbox status` (ADR-0040 section 5): the inbox (C1), the engine (C6) and the qb gateway
 //! (C4G) probed at once over their sockets, one thread each, and the status lines in their order;
-//! then the `hive-mcp` line of `ulei-hive-mcp` (ADR-0074), which never decides the exit status.
+//! then the `hive-mcp` line of `paseka-hive-mcp` (ADR-0074), which never decides the exit status.
 
 use std::fmt::Write as _;
 use std::io::{self, Read as _, Write as _};
@@ -10,23 +10,23 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::de::DeserializeOwned;
-use serde_json::Value;
-use ulei_contracts::config::{Config, Value as ConfigValue};
-use ulei_contracts::generated::c1::{Counts, Error as InboxError, Health as InboxHealth};
-use ulei_contracts::generated::c4g::{
+use paseka_contracts::config::{Config, Value as ConfigValue};
+use paseka_contracts::generated::c1::{Counts, Error as InboxError, Health as InboxHealth};
+use paseka_contracts::generated::c4g::{
     Error as GatewayError, Health as GatewayHealth, RouteStatus, RoutesAnswer,
 };
-use ulei_contracts::generated::c6::{
+use paseka_contracts::generated::c6::{
     IdleStatus, SessionStatus, StatusRequest, TurnReport, TurnState,
 };
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::c6::{self, Client, exchange};
 
 /// Bound of each call from connect to the last answer byte.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The four keys `status` requires, and where it finds `ulei-hive-mcp`.
+/// The four keys `status` requires, and where it finds `paseka-hive-mcp`.
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// `inbox.socket`.
@@ -41,7 +41,7 @@ pub struct Settings {
     pub hive_mcp: HiveMcp,
 }
 
-/// Where `status` finds `ulei-hive-mcp` (ADR-0074).
+/// Where `status` finds `paseka-hive-mcp` (ADR-0074).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HiveMcp {
     /// The config has neither `hive_mcp.listen` nor `engine.mcp.hive.url`.
@@ -63,7 +63,7 @@ pub enum HiveMcp {
 
 const LISTEN: &str = "hive_mcp.listen";
 const ENGINE_URL: &str = "engine.mcp.hive.url";
-/// The endpoint of `ulei-hive-mcp` (ADR-0071 section 2).
+/// The endpoint of `paseka-hive-mcp` (ADR-0071 section 2).
 const MCP_PATH: &str = "/mcp";
 
 impl HiveMcp {
@@ -169,7 +169,7 @@ struct Part {
     up: bool,
 }
 
-/// Probes the three daemons and `ulei-hive-mcp` of `settings` at once; the engine must run as
+/// Probes the three daemons and `paseka-hive-mcp` of `settings` at once; the engine must run as
 /// `uid`.
 ///
 /// # Errors
@@ -467,7 +467,7 @@ fn route_line(text: &mut String, route: &RouteStatus) {
 }
 
 pub(crate) const MALFORMED: &str = "malformed answer";
-/// The most bytes of the `ulei-hive-mcp` answer head `status` reads.
+/// The most bytes of the `paseka-hive-mcp` answer head `status` reads.
 const MAX_HEAD: usize = 1024;
 
 /// ` (<version>)` when the daemon names one.

@@ -1,9 +1,9 @@
-//! `ulei-inbox reconcile` (ADR-0099): the owner closes an `uncertain` event through C1
+//! `paseka-inbox reconcile` (ADR-0099): the owner closes an `uncertain` event through C1
 //! `reconcile` on the daemon's socket; this side checks the arguments and prints the answer.
 
 use std::path::Path;
 
-use ulei_contracts::generated::c1::{
+use paseka_contracts::generated::c1::{
     Error as InboxError, ReconcileAudit, ReconcileOutcome, ReconcileRequest,
 };
 

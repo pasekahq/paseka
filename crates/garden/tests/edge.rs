@@ -3,11 +3,11 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
-use ulei_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
-use ulei_garden::model::{Attrs, Entity, EntityId, EntityKind, FactId, Sensitivity, SourceKind};
-use ulei_garden::search::Basis;
-use ulei_garden::store::Store;
-use ulei_garden::wire::c7;
+use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
+use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind, FactId, Sensitivity, SourceKind};
+use paseka_garden::search::Basis;
+use paseka_garden::store::Store;
+use paseka_garden::wire::c7;
 
 fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
     c7::ProposeRequest {

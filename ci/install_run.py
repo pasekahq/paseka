@@ -4,14 +4,14 @@ ADR-0056 section 6, ADR-0103) and of its ``--system`` mode in scratch roots (ADR
 ``python3 ci/install_run.py RELEASE_DIR WORKDIR`` runs the install script on RELEASE_DIR (the
 files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``systemctl`` and
 ``sudo`` on PATH that record any call. It checks that every binary and unit lands in place with
-its mode and bytes and no connector, no ``ulei-priv`` (the owner's root step) or other file is
+its mode and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
 written but the install record, which holds the release's identity, the install time and every
 binary's sha256; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
 and that a corrupted binary is refused before any copy. A run without a record says in one line
 that it cannot name replaced binaries; with one, ``--verify`` (writing nothing) and the install
 name exactly a binary overwritten by other bytes before any copy, the install writes a new
 record, and a failed install leaves the record as it was. The class slices carry their CPUWeight
-and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``ulei.toml`` (none without it, which the output says), and a malformed
+and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``paseka.toml`` (none without it, which the output says), and a malformed
 ``[host.io]`` is refused before any copy; ``hive.slice`` carries its CPUWeight, and an
 installed slice with a key the new one lacks is named in one line before it is replaced, a second
 run naming none; with ``--connector test --dir DIR``, that exactly the test connector's files land in
@@ -47,14 +47,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "deploy/install.sh"
 UNIT_DIR = ROOT / "deploy/systemd"
 BINS = (
-    "ulei", "ulei-inbox", "ulei-engine", "ulei-web", "ulei-tg", "ulei-connectors", "ulei-memory",
-    "ulei-hive-mcp", "ulei-garden", "ulei-garden-embed",
+    "paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors", "paseka-memory",
+    "paseka-hive-mcp", "paseka-garden", "paseka-garden-embed",
 )
 UNITS = (
-    "ulei-engine.service", "ulei-inbox.service", "ulei-tg.service", "ulei-connectors.service",
-    "ulei-memory.service", "ulei-hive-mcp.service", "ulei-garden.service", "ulei-night.service",
-    "ulei-night.timer", "ulei-uncertain.service", "ulei-uncertain.timer", "ulei-hive-watchdog.service",
-    "ulei-hive-watchdog.timer", "ulei.slice", "hive.slice",
+    "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-connectors.service",
+    "paseka-memory.service", "paseka-hive-mcp.service", "paseka-garden.service", "paseka-night.service",
+    "paseka-night.timer", "paseka-uncertain.service", "paseka-uncertain.timer", "paseka-hive-watchdog.service",
+    "paseka-hive-watchdog.timer", "paseka.slice", "hive.slice",
 )
 HIVE_WEIGHT = "30"
 # The class slices install.sh appends caps to (ADR-0103): CPUWeight as shipped, CPUQuota percent per
@@ -69,23 +69,23 @@ DROPS = " drops from "
 DEVICE = "/dev/vdz"
 HOST_IO = f'[host.io]\ndevice = "{DEVICE}"  # synthetic\nread_iops = 300\nwrite_iops = 200\n'
 NO_HOST_IO = "no [host.io] in"
-RECORD = "ulei-install.record"
+RECORD = "paseka-install.record"
 NO_RECORD = "binaries replaced outside install.sh cannot be named"
 OUTSIDE = "binaries replaced outside install.sh since it installed "
 CONNECTOR = "test"
-CONNECTOR_FILES = {"connector.json": 0o644, "ulei-connector-test": 0o755}
+CONNECTOR_FILES = {"connector.json": 0o644, "paseka-connector-test": 0o755}
 TIMEOUT = 60.0
 SYSTEM_DIR = ROOT / "deploy/systemd/system"
-SYSTEM_UNITS = ("ulei-engine.service", "ulei-qb-proxy.socket", "ulei-qb-proxy.service")
-DROPIN_DIR = "etc/systemd/system/ulei-engine.service.d"
+SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
+DROPIN_DIR = "etc/systemd/system/paseka-engine.service.d"
 DROPINS = ("10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf")
 FULL_ACCESS = "40-owner-full-access.conf"
 PARAMS = {
-    "ULEI_HOST_DENY": "-/srv/synthetic/token /srv/synthetic/keys",
-    "ULEI_SECRETARY_CHECKOUT": "/srv/synthetic/agent",
-    "ULEI_SECRETARY_BRAIN": "/srv/synthetic/brain",
-    "ULEI_HEALTH_LOG": "/srv/synthetic/health-log",
-    "ULEI_HEALTH_DATA": "/srv/synthetic/health",
+    "PASEKA_HOST_DENY": "-/srv/synthetic/token /srv/synthetic/keys",
+    "PASEKA_SECRETARY_CHECKOUT": "/srv/synthetic/agent",
+    "PASEKA_SECRETARY_BRAIN": "/srv/synthetic/brain",
+    "PASEKA_HEALTH_LOG": "/srv/synthetic/health-log",
+    "PASEKA_HEALTH_DATA": "/srv/synthetic/health",
 }
 FOREIGN = {"50-local.conf": "[Service]\nEnvironment=SYNTHETIC=1\n", "20-home-allowlist.conf.bak": "x\n"}
 
@@ -130,7 +130,7 @@ class Installer:
 
     def system(self, home: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess:
         """``--system`` for the running account with ``args``."""
-        return self.invoke(["--system", account()["ULEI_USER"], *args], home)
+        return self.invoke(["--system", account()["PASEKA_USER"], *args], home)
 
     def invoke(
         self, args: list[str], home: Path, config: Path | None = None
@@ -154,7 +154,7 @@ class Installer:
 def account() -> dict[str, str]:
     """The placeholders ``--system`` fills from the running account's passwd entry."""
     entry = pwd.getpwuid(os.getuid())
-    return {"ULEI_USER": entry.pw_name, "ULEI_UID": str(entry.pw_uid), "ULEI_HOME": entry.pw_dir}
+    return {"PASEKA_USER": entry.pw_name, "PASEKA_UID": str(entry.pw_uid), "PASEKA_HOME": entry.pw_dir}
 
 
 def params_file(path: Path, keys: tuple[str, ...]) -> Path:
@@ -168,7 +168,7 @@ def filled(template: Path, keys: tuple[str, ...]) -> bytes:
     text = template.read_text(encoding="utf-8")
     for key, value in {**account(), **{k: PARAMS[k] for k in keys}}.items():
         text = text.replace(f"<{key}>", value)
-    if "<ULEI_" in text:
+    if "<PASEKA_" in text:
         raise Failure(f"{template} keeps a placeholder with {keys}")
     return text.encode()
 
@@ -184,7 +184,7 @@ def expect_system(
     want = {root / "etc/systemd/system" / unit: filled(SYSTEM_DIR / unit, keys)
             for unit in SYSTEM_UNITS}
     for name in dropins:
-        want[root / DROPIN_DIR / name] = filled(SYSTEM_DIR / "ulei-engine.service.d" / name, keys)
+        want[root / DROPIN_DIR / name] = filled(SYSTEM_DIR / "paseka-engine.service.d" / name, keys)
     written = {p for p in root.rglob("*") if not p.is_dir()}
     extra = written - set(want) - {root / DROPIN_DIR / name for name in foreign}
     missing = set(want) - written
@@ -263,12 +263,12 @@ def expect_io_controller(done: subprocess.CompletedProcess) -> str:
 
 
 def identity(release: Path) -> str:
-    """The identity the release's ``ulei-engine --version`` names."""
-    out = subprocess.run([str(release / "ulei-engine"), "--version"], capture_output=True,
+    """The identity the release's ``paseka-engine --version`` names."""
+    out = subprocess.run([str(release / "paseka-engine"), "--version"], capture_output=True,
                          text=True, timeout=TIMEOUT, check=True).stdout.strip()
     name, _, found = out.partition(" ")
-    if name != "ulei-engine" or not found:
-        raise Failure(f"ulei-engine --version answers {out!r}")
+    if name != "paseka-engine" or not found:
+        raise Failure(f"paseka-engine --version answers {out!r}")
     return found
 
 
@@ -346,12 +346,12 @@ def expect_installed(
     if hive != {"CPUWeight": HIVE_WEIGHT}:
         raise Failure(f"{units / 'hive.slice'} has [Slice] {hive}, not CPUWeight={HIVE_WEIGHT}")
     for command in ("systemctl --user daemon-reload", "systemctl --user enable --now",
-                    "ulei-priv is not installed here"):
+                    "paseka-priv is not installed here"):
         if command not in done.stdout:
             raise Failure(f"the output does not print {command!r}")
     enables = [line.split() for line in done.stdout.splitlines()
                if line.strip().startswith("systemctl --user enable --now")]
-    for timer in ("ulei-uncertain.timer", "ulei-hive-watchdog.timer"):
+    for timer in ("paseka-uncertain.timer", "paseka-hive-watchdog.timer"):
         if not any(timer in words for words in enables):
             raise Failure(f"no printed enable line names {timer}")
     return f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}"
@@ -361,7 +361,7 @@ def expect_connector(
     release: Path, home: Path, target: Path, done: subprocess.CompletedProcess
 ) -> str:
     """Exit 0, exactly the test connector's release files in ``target`` with their modes, nothing
-    in ``home``, and next steps naming the ``ulei.toml`` keys; returns the files as measured."""
+    in ``home``, and next steps naming the ``paseka.toml`` keys; returns the files as measured."""
     if done.returncode != 0:
         raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
     left = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
@@ -478,7 +478,7 @@ def run(release: Path, work: Path) -> bool:
                 f"in ~/.local/bin, the "
                 f"{len(UNITS)} units ({', '.join(UNITS)}) unchanged and the {len(SLICES)} class "
                 "slices with mode 0644 in ~/.config/systemd/user, no connector, not the root "
-                f"helper ulei-priv and no other file; without ulei.toml, no IOPS caps: {caps}; "
+                f"helper paseka-priv and no other file; without paseka.toml, no IOPS caps: {caps}; "
                 f"the record holds {record}; without a previous record: {said[0]!r}")
 
     outside_home = work / "home-outside"
@@ -542,7 +542,7 @@ def run(release: Path, work: Path) -> bool:
 
     def host_io() -> str:
         other = work / "home-host-io"
-        config = other / ".config/ulei/ulei.toml"
+        config = other / ".config/paseka/paseka.toml"
         config.parent.mkdir(parents=True)
         config.write_text(HOST_IO, encoding="utf-8")
         done = installer.run(release, other)
@@ -554,8 +554,8 @@ def run(release: Path, work: Path) -> bool:
         fresh = work / "home-host-io-bad"
         fresh.mkdir()
         config = work / "xdg-host-io-bad"
-        (config / "ulei").mkdir(parents=True)
-        (config / "ulei/ulei.toml").write_text(HOST_IO.replace("= 300", '= "300"'), encoding="utf-8")
+        (config / "paseka").mkdir(parents=True)
+        (config / "paseka/paseka.toml").write_text(HOST_IO.replace("= 300", '= "300"'), encoding="utf-8")
         line = refused(installer.run(release, fresh, config), "host.io", "read_iops", fresh)
         if (config / "systemd").exists():
             raise Failure(f"wrote {config / 'systemd'} before refusing")
@@ -629,7 +629,7 @@ def run(release: Path, work: Path) -> bool:
 
     def connector_corrupt() -> str:
         bad = work / "corrupt-connector"
-        file = f"connectors/{CONNECTOR}/ulei-connector-test"
+        file = f"connectors/{CONNECTOR}/paseka-connector-test"
         corrupted(release, bad, file)
         fresh = work / "home-corrupt-connector"
         fresh.mkdir()
@@ -693,17 +693,17 @@ def run(release: Path, work: Path) -> bool:
 
     def system_skips() -> str:
         partial = work / "root-partial"
-        args = ("--params", str(params_file(work / "params-deny", ("ULEI_HOST_DENY",))),
+        args = ("--params", str(params_file(work / "params-deny", ("PASEKA_HOST_DENY",))),
                 "--root", str(partial))
         done = installer.system(sys_home, args)
-        found = expect_system(partial, done, DROPINS[:2], ("ULEI_HOST_DENY",))
+        found = expect_system(partial, done, DROPINS[:2], ("PASEKA_HOST_DENY",))
         line = skipped(done, DROPINS[2], *list(PARAMS)[1:])
         bare = work / "root-bare"
         done = installer.system(sys_home, ("--root", str(bare)))
         alone = expect_system(bare, done, DROPINS[1:2], ())
-        host = skipped(done, DROPINS[0], "ULEI_HOST_DENY")
+        host = skipped(done, DROPINS[0], "PASEKA_HOST_DENY")
         skipped(done, DROPINS[2], *list(PARAMS)[1:])
-        return (f"only ULEI_HOST_DENY: {found}, {line!r}; no --params: {alone}, {host!r} and "
+        return (f"only PASEKA_HOST_DENY: {found}, {line!r}; no --params: {alone}, {host!r} and "
                 f"the line skipping {DROPINS[2]}")
 
     def system_full() -> str:
@@ -755,8 +755,8 @@ def run(release: Path, work: Path) -> bool:
         if os.getuid() == 0:
             raise Failure("runs as root, where a run without --root writes /etc")
         found = []
-        bad = {"unknown": "ULEI_NO_SUCH=/srv/synthetic\n",
-               "relative": "ULEI_HEALTH_LOG=srv/synthetic\n"}
+        bad = {"unknown": "PASEKA_NO_SUCH=/srv/synthetic\n",
+               "relative": "PASEKA_HEALTH_LOG=srv/synthetic\n"}
         for case, text in bad.items():
             root = work / f"root-{case}"
             root.mkdir()

@@ -2,8 +2,8 @@
 //! sizes, bad `layer_norm_eps`, NaN and infinite weights, a wrong shape, a bad id -> row map),
 //! through `Encoder::from_file` and a forward pass per probe text (ADR-0087 E12a, E13r F7). The
 //! file is consistent where the fuzzer does not choose otherwise, so its inputs reach the
-//! forward pass instead of stopping at the tensor table. Structure in `ulei_fuzz::crafted_model`.
+//! forward pass instead of stopping at the tensor table. Structure in `paseka_fuzz::crafted_model`.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| ulei_fuzz::crafted_model(data));
+fuzz_target!(|data: &[u8]| paseka_fuzz::crafted_model(data));

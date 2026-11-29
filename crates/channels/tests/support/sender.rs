@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseka_channels::bot_api::{Client, Config, Sender};
 use serde_json::json;
-use ulei_channels::bot_api::{Client, Config, Sender};
 
 use super::fake_bot_api::{FakeBotApi, Reply, ok};
 use super::fake_clock::FakeClock;

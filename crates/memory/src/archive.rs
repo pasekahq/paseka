@@ -20,14 +20,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use miniz_oxide::deflate::compress_to_vec;
 use miniz_oxide::inflate::decompress_to_vec_with_limit;
+use paseka_contracts::generated::c10::{
+    Deletion, Entry, ErrorCode, Hit, ListRequest, ListResponse, Listed, PutResponse, PutStatus,
+    SearchRequest, Skipped,
+};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use sha2::{Digest, Sha256};
-use ulei_contracts::generated::c10::{
-    Deletion, Entry, ErrorCode, Hit, ListRequest, ListResponse, Listed, PutResponse, PutStatus,
-    SearchRequest, Skipped,
-};
 
 /// `PRAGMA user_version` of the schema this code writes.
 pub const SCHEMA_VERSION: i64 = 5;

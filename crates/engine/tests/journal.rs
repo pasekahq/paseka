@@ -14,22 +14,22 @@ use fake_gateway::{
     request, route, route_info, search_step, text, text_block, text_step, thinking, tool_step,
     turns, untagged, untagged_bodies, usage,
 };
-use serde_json::json;
-use ulei_engine::agent::{
+use paseka_engine::agent::{
     Agent, Compacted, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
 };
-use ulei_engine::compress::text::SUMMARY_PREFIX;
-use ulei_engine::gateway::Client;
-use ulei_engine::journal::marks::{Marking, Target};
-use ulei_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
-use ulei_engine::journal::{Error, Journal, SCHEMA_VERSION, Turn};
-use ulei_engine::policy::{Chain, Origin};
-use ulei_engine::tools::redact::Redactor;
-use ulei_engine::tools::{Interrupt, Registry};
-use ulei_engine::wire::c4g::{
+use paseka_engine::compress::text::SUMMARY_PREFIX;
+use paseka_engine::gateway::Client;
+use paseka_engine::journal::marks::{Marking, Target};
+use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
+use paseka_engine::journal::{Error, Journal, SCHEMA_VERSION, Turn};
+use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::tools::redact::Redactor;
+use paseka_engine::tools::{Interrupt, Registry};
+use paseka_engine::wire::c4g::{
     Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
 };
-use ulei_engine::wire::c8::{InboxDelivery, InboxDeliveryDelivery, Mark, MessageOrigin, Session};
+use paseka_engine::wire::c8::{InboxDelivery, InboxDeliveryDelivery, Mark, MessageOrigin, Session};
+use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
 const KEY: &str = "main";

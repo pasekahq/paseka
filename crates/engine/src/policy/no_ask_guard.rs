@@ -7,8 +7,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::generated::c4g::{CacheMode, Message, Role, TurnRequest};
 use serde_json::{Value, json};
-use ulei_contracts::generated::c4g::{CacheMode, Message, Role, TurnRequest};
 
 use super::{Origin, Policy, StopDecision};
 use crate::agent::{self, text, text_message};

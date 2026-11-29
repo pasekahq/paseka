@@ -1,4 +1,4 @@
-//! Settings of `ulei-tg` from `ulei.toml`, decoded by `ulei_contracts::config` (ADR-0032
+//! Settings of `paseka-tg` from `paseka.toml`, decoded by `paseka_contracts::config` (ADR-0032
 //! section 5). Every error names its key and none carries the token.
 
 use std::fmt;
@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ulei_contracts::config::{Config as File, Value};
+use paseka_contracts::config::{Config as File, Value};
 
 use super::guest_gate::{GATE_TIMEOUT, GuestGateConfig};
 use crate::bot_api::Config;
@@ -20,7 +20,7 @@ const ENGINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Default bound of a whole C6 call; above the engine's own 5 s request timeout.
 const ENGINE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Everything `ulei-tg` reads from its config file. `Debug` hides the token.
+/// Everything `paseka-tg` reads from its config file. `Debug` hides the token.
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// Bot API client settings: token, base URLs, timeouts.
@@ -85,8 +85,8 @@ impl fmt::Display for SettingsError {
 impl std::error::Error for SettingsError {}
 
 impl Settings {
-    /// Decodes the config file `flag` names, else the one `ulei_contracts::config` finds in the
-    /// process environment, checks the keys `ulei-tg` reads and creates the attachments directory.
+    /// Decodes the config file `flag` names, else the one `paseka_contracts::config` finds in the
+    /// process environment, checks the keys `paseka-tg` reads and creates the attachments directory.
     ///
     /// # Errors
     /// No file is found, it is unreadable or refused by the decoder, a required key is missing,

@@ -1,4 +1,4 @@
-//! `ulei-connector-mcp-synthetic`, the synthetic ready MCP server the example's tests and CI
+//! `paseka-connector-mcp-synthetic`, the synthetic ready MCP server the example's tests and CI
 //! wrap. It serves the tool `list_records` with arguments `after` and `limit` over stdio and
 //! answers `{"records": [...]}` as its `structuredContent` and as JSON text.
 //!
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     let mode = match mode(&std::env::args().skip(1).collect::<Vec<_>>()) {
         Ok(mode) => mode,
         Err(e) => {
-            eprintln!("ulei-connector-mcp-synthetic: {e}");
+            eprintln!("paseka-connector-mcp-synthetic: {e}");
             return ExitCode::from(2);
         }
     };

@@ -10,9 +10,9 @@ use std::io::{self, BufRead as _, BufReader, Read as _};
 use std::path::{Component, Path};
 use std::time::SystemTime;
 
+use paseka_contracts::generated::c4g;
 use regex_lite::Regex;
 use serde_json::{Map, Value, json};
-use ulei_contracts::generated::c4g;
 
 use super::glob::Pattern;
 use super::redact::{Flags, Redactor};
@@ -748,7 +748,7 @@ mod tests {
 
     #[test]
     fn the_first_block_of_a_binary_file_counts_toward_the_byte_limit() {
-        let path = std::env::temp_dir().join(format!("ulei-search-{}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!("paseka-search-{}.bin", std::process::id()));
         fs::write(&path, vec![0u8; 3 * BLOCK]).unwrap();
         let interrupt = Interrupt::new();
         let mut scan = Scan {

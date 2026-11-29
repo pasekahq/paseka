@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ulei_contracts::generated::c7::{
+use paseka_contracts::generated::c7::{
     Error as GardenError, ForgetRequest, ForgetResponse, PointersRequest, PointersResponse,
     ProposeRequest, ProposeResponse, ReconcileReviewRequest, ReconcileReviewResponse,
     SearchRequest, SearchResponse,

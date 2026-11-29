@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ulei.invalid/contracts/c2-mcp-tools.json",
+  "$id": "https://paseka.invalid/contracts/c2-mcp-tools.json",
   "title": "McpTools",
   "description": "C2 (draft): MCP tools the core exposes to any agent runtime (Claude Code, plugins of other runtimes, the Agent SDK engine). `x-tools` lists the tools; their input and output schemas are in `$defs`.",
   "x-tools": [
