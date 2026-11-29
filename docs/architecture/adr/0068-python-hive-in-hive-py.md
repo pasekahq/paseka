@@ -63,8 +63,11 @@ and its config; this repository is public.
    `hive-py/**/*.py` and `hive-py/**/*.toml`: no personal paths (`/home/`, `~/.`), no mention of
    Hermes, no model-vendor hosts or vendor credential paths. `hive-py/module.toml` declares
    `role` and `contracts` like `[package.metadata.ulei]`; `arch` fails on a contract id that is
-   not in `contracts/index.json`, and on a package in `requirements.lock` other than those
-   admitted in section 3.5.
+   not in `contracts/index.json`, on a package in `requirements.lock` or
+   `requirements-test.lock` other than those admitted in section 3.5, and on a pin of either
+   lock without a license id or with one outside `[licenses] allow` of `deny.toml`. It reads
+   the locks as pip does: `name==version` and `name===version` pins, lines continued by a
+   trailing `\`.
 5. `cargo xtask module-map` renders a table "Python trees" with one row for `hive-py`: path,
    role and contracts from `module.toml`, packages from `requirements.lock`. The contracts table
    lists `hive-py` among the users of the contracts it names. The crate graph is unchanged.
@@ -138,10 +141,14 @@ and its config; this repository is public.
    `hive-py/AGENTS.md` names the local command, the same two installs and the same pytest call.
 5. Admission of a package. A runtime or test package enters a lock only with an ADR whose
    `Affects:` names `hive-py` and `dep:py:<name>`, giving version, license and why the standard
-   library does not do it; the packages an admitted test runner requires come with it. Its license must be in the allow list of `deny.toml`; the change that
-   adds it writes the license id next to the pin. `cronsim` and the test packages are admitted
-   here: `cronsim` computes the cron cursor of schedules and series (`hive/schedule.py`), and
-   `pytest` runs the moved tests unchanged.
+   library does not do it; the packages an admitted test runner requires come with it. Its
+   license must be in the allow list of `deny.toml`; the change that adds it writes the license
+   id (an SPDX id or an `A OR B` expression, every id of which must be allowed) as the pin's
+   trailing comment. `cronsim` and the test packages are admitted here: `cronsim` computes the
+   cron cursor of schedules and series (`hive/schedule.py`), and `pytest` runs the moved tests
+   unchanged, with the packages it requires on CPython 3.12, `iniconfig`, `packaging`, `pluggy`
+   and `pygments`. `xtask/src/pytree.rs` lists the admitted packages of each lock (`ADMITTED`,
+   `TEST_ADMITTED`); an ADR that admits a package adds it there.
 
 ### 4. Personal data
 
