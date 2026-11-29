@@ -2,10 +2,11 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, contract:C9
+Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, contract:C9
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
-release assets) and ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`).
+release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
+ADR-0038 section 1 (qb on a host only from the pinned release artifact, never downgraded).
 
 ## Context
 
@@ -14,6 +15,9 @@ release assets) and ADR-0069 and ADR-0111 (the engine's system unit and `install
   and token file, then `systemctl --user`.
 - The release holds the binaries only; `install.sh`, the units and any template live in the
   repository.
+- The engine reaches models only through the qb gateway at `qb.socket` and its route
+  `engine.default_route`; runbook `engine-live-smoke.md` steps 1 to 4 set qb up by hand from qb's
+  docs at the pin (`README.md` "Install as a service", `docs/config.md`).
 - No C9 key names the assistant. The reference agent has no such setting either: its name lives
   in SOUL.md, which the owner writes.
 
@@ -81,7 +85,9 @@ nothing installs into root's home.
   one (not uid 0). Its linger is turned on unless `/var/lib/systemd/linger/NAME` exists, and
   `systemctl start user@<uid>.service` waits for its manager.
 - The answers are asked by root, with the account's current `paseka.toml` and token file as the
-  defaults, before anything is written. The release, `deploy/` and the token go into a temporary
+  defaults, before anything is written. A symbolic link or an entry of another owner than NAME
+  among `~/.config`, `~/.config/paseka`, `paseka.toml` and `telegram.token` is refused with one
+  line before any write, so root follows no link the account planted. The release, `deploy/` and the token go into a temporary
   directory owned by NAME; root runs nothing from it, so the account cannot change what root
   executes. `install.sh --verify` and then `bootstrap.sh` of that copy run as NAME through
   `runuser` with only `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG` and
@@ -102,12 +108,50 @@ nothing installs into root's home.
   for another profile is refused, naming `--uninstall`. `bootstrap.NAME.sh` beside it is the copy
   of the script that installed, which runs the account uninstall.
 - `--uninstall` with `--user NAME`: disables and stops the recorded system units, removes the
-  recorded files and the drop-in directory when it is empty, runs `bootstrap.NAME.sh --uninstall`
-  as NAME in its manager, turns linger off only when the record says the script turned it on, and
-  removes the record and the copy. It never removes the account, its home, `paseka.toml`, the token
-  or the state, and names what it keeps. Without the record it says there is nothing to uninstall
+  recorded files and the drop-in directory when it is empty, disables NAME's gateway and removes
+  its recorded files as NAME, runs `bootstrap.NAME.sh --uninstall` as NAME in its manager, stops
+  and removes the recorded qbd units and `qbd.toml` (`/etc/qb` when empty), deletes the group or
+  the membership it made and the qb binary it installed new, turns linger off only when the record
+  says the script turned it on, and removes the record and the copy. It never removes the account,
+  its home, `paseka.toml`, the token, the state or the qb credentials, a qb binary or qbd that were
+  there before, and names what it keeps. Without the record it says there is nothing to uninstall
   and changes nothing.
-- qb (its binaries, `qbd`, the gateway and `qb login`) is not part of it.
+- qb for one owner with one Claude subscription, before the account install, in qb's documented
+  formats at the pin of `ecosystem.lock` (read beside `deploy/`, so a checkout or the tag's source
+  archive):
+  - `/usr/local/bin/qb`: kept, and named with its version, when its `qb --version` is the pin's or
+    higher; else the pin's artifact, whose sha256 must match `ecosystem.lock` before anything is
+    written. `--github` also moves the artifact's and qb's source archive's `https://github.com`.
+  - Before any write a `/etc/qb/qbd.toml` this script did not write is refused with one line: it
+    sets qbd up only where there is none. Other qbd clients are not handled.
+  - The group `qb-clients` and NAME in it, before linger starts NAME's manager; a manager that
+    already runs is restarted so the gateway has the group.
+  - qbd: `qbd.socket` and `qbd.service` from qb's source archive at the pinned commit, unchanged,
+    and `/etc/qb/qbd.toml` (0644) from `deploy/qb/qbd.toml.in`: journal off, one vendor
+    `anthropic` with the windows `five_hour` and `seven_day`, one login `anthropic-1`, the role
+    `paseka` whose ladder names it, and the client `gateway` by `bearer_sha256`, because
+    `qbd.service` runs with `PrivateUsers=yes`. A rerun keeps that file unless it does not admit
+    the gateway's bearer. Then `systemctl enable --now qbd.socket`, or `try-restart qbd.service`
+    on a change.
+  - As NAME, so root writes through no link in the home: `~/.config/qb` and its `credentials/`
+    (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
+    and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none:
+    the gateway's socket `/run/user/<uid>/qb-gateway/gateway.sock`, which `qb.socket` of
+    `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
+    `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the route
+    `main` on the role's step 1. The gateway admits its own uid without a `[[clients]]` entry, and
+    the engine, its user unit or the system unit with its proxy, runs as NAME, so the file has
+    none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
+    `qb-gateway.service.d/10-paseka-qb.conf` from `deploy/qb/qb-gateway.conf`, which runs
+    `/usr/local/bin/qb`, enabled and started, or restarted on a change; a unit this script did not
+    install is kept as it is.
+  - Last, with a terminal and no credential file, `qb login --config <gateway.toml> anthropic-1` as
+    NAME, its URL and the paste on `/dev/tty` with echo off, then `systemctl --user
+    try-reload-or-restart qb-gateway.service`. With a credential file it says the login is
+    skipped; without a terminal it prints that command for the owner. No output or record holds
+    the code, a token or the bearer.
+  - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
+    NAME's gateway files the script made new.
 
 ### 3. `engine.bot_name`
 
@@ -124,7 +168,10 @@ editing SOUL.md.
 URLs by `--github`/`--github-api` or `PASEKA_GITHUB`/`PASEKA_GITHUB_API`) and no terminal. Mode
 `account` runs in job `release` on that job's release directory: `systemctl` records its calls
 and HOME is a scratch directory. Mode `root` runs in job `systemd-units` through `sudo` with the
-real managers on a throwaway account it creates.
+real managers, the pinned qb artifact and qb's source archive downloaded and checked as job
+`qb-contract` does, a fake OAuth token endpoint on loopback port 443 as the login's `token_url`,
+and a fake Bot API in the `telegram.base_url` of the throwaway account the test creates. The `qb
+login` of profile `minimal` runs on a pseudo-terminal that types a scripted paste.
 
 ## Consequences
 
@@ -132,8 +179,12 @@ real managers on a throwaway account it creates.
 - The script fetches its own files from the tag's source archive, which no checksum of the release
   covers; the trust is the same HTTPS fetch as the script's.
 - `default_route` and `engine.compression.route` are `main` and `qb.socket` is
-  `$XDG_RUNTIME_DIR/qb-gateway/gateway.sock`: the engine runs once the root-side setup provides
-  that gateway and route.
+  `$XDG_RUNTIME_DIR/qb-gateway/gateway.sock`, which root mode provides; an account install without
+  that socket prints one line naming root mode. Account mode installs no qb.
+- The gateway answers `health` before `qb login`, so `paseka doctor`'s `qb` line is green before the
+  sign-in; the engine's turns fail until the credential exists.
+- qb's units come from its source archive at the pinned commit, which no checksum of
+  `ecosystem.lock` covers; the trust is the same HTTPS fetch as the script's own files.
 - In root mode from a pipe, the account install and its uninstall run the `bootstrap.sh` of the
   tag's source archive, so a tag's release installs with that tag's script.
 - Profile `system` holds one account per host: the system unit's name is fixed.
