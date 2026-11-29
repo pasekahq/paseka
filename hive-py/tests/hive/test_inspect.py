@@ -465,14 +465,14 @@ def test_unwrap_strips_both_vendor_shell_wrappers():
             "shopt -u extglob 2>/dev/null || true && eval 'gh pr checks 7 --watch; echo '\"'\"'done'\"'\"'' "
             "&& pwd -P >| /dev/shm/hive-run-1-x/claude-0de0-cwd")
     assert inspect.unwrap(snap) == "gh pr checks 7 --watch; echo 'done'"
-    # the wrapper as a live head's process showed it (h_c3974085, 26.11)
+    # the wrapper as a live head's process showed it
     case = ("/bin/bash -c { case \"${BASH_VERSINFO-}\" in '2'|'3') \\builtin printf '%s\\n' "
             "'__CLAUDE_CODE_DID_NOT_RUN_BASH_TOO_OLD='\"${BASH_VERSION-}\" >&2; \\builtin exit 126; \\exit 126;; esac; } "
             "&& source /srv/u/.claude/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && shopt -u extglob "
             "2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 "
             "|| true && eval 'make test' && pwd -P >| /tmp/claude-1-cwd")
     assert inspect.unwrap(case) == 'make test'
-    # a command the head runs in the background reads /dev/null (h_b64145d3, 27.11)
+    # a command the head runs in the background reads /dev/null
     background = ("/bin/bash -c source /srv/u/.claude/shell-snapshots/snapshot-bash-1.sh 2>/dev/null || true && "
                   "eval 'while kill -0 42 2>/dev/null; do sleep 60; done; date' < /dev/null "
                   "&& pwd -P >| /dev/shm/hive-run-1-x/claude-35b5-cwd")
