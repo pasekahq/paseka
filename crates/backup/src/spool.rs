@@ -2,7 +2,7 @@
 //! symbolic link, held for the run by a non-blocking `flock` on its `.lock`.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,9 @@ use rustix::fs::{FlockOperation, OFlags, flock, fstatvfs};
 use rustix::io::Errno;
 
 use crate::shown;
+
+/// The lock file in the spool.
+pub const LOCK: &str = ".lock";
 
 /// The spool of one run; its lock is released when it is dropped.
 #[derive(Debug)]
@@ -61,7 +64,7 @@ impl Spool {
             .create(true)
             .mode(0o600)
             .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-            .open(dir.join(".lock"))
+            .open(dir.join(LOCK))
             .map_err(|e| fail(format!("lock cannot be opened: {e}")))?;
         match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Self {
@@ -86,6 +89,25 @@ impl Spool {
         let stat = fstatvfs(&self.lock)?;
         Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
     }
+}
+
+/// Writes `bytes` to `file` through a temporary file beside it, mode 0600.
+pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let result = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|()| replace(&tmp, file));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Puts the written file `tmp` in place of `dest`: fsync, rename, fsync of the directory.

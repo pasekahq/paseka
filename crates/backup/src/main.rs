@@ -3,13 +3,13 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use paseka_backup::spool::Spool;
-use paseka_backup::{Dirs, config, copy, plan, sqlite};
+use paseka_backup::{Dirs, config, plan, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
 
-  paseka-backup backup   the run: the copies of the databases into the spool
+  paseka-backup backup   the run: the copies of the databases into the spool,
+                         then restic backup into each repository
   paseka-backup plan     what a backup would do, without running anything
 
 Config: $XDG_CONFIG_HOME/paseka/backup.toml and the module manifests
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `backup`: the spool, the plan and the database copies.
+/// `backup`: the run of ADR-0118 section 6.
 fn backup(stdout: &mut impl Write) -> ExitCode {
     let (config, dirs) = match load() {
         Ok(config) => config,
@@ -69,40 +69,8 @@ fn backup(stdout: &mut impl Write) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let spool = match Spool::open(&config.spool) {
-        Ok(spool) => spool,
-        Err(line) => {
-            eprintln!("{line}");
-            return ExitCode::from(1);
-        }
-    };
-    let plan = plan::plan(&config, &dirs);
-    for line in &plan.skipped {
-        let _ = writeln!(stdout, "{line}");
-    }
-    for line in &plan.missing {
-        eprintln!("{line}");
-    }
-    let copies = match copy::copy_databases(&spool, &plan.databases, sqlite::QUICK_ABOVE) {
-        Ok(copies) => copies,
-        Err(line) => {
-            let _ = stdout.flush();
-            eprintln!("{line}");
-            return ExitCode::from(1);
-        }
-    };
-    for line in &copies.lines {
-        let _ = writeln!(stdout, "{line}");
-    }
-    let _ = stdout.flush();
-    for line in &copies.failures {
-        eprintln!("{line}");
-    }
-    if plan.missing.is_empty() && copies.failures.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    let env: Vec<_> = std::env::vars_os().collect();
+    ExitCode::from(run::backup(&config, &dirs, &env, stdout))
 }
 
 /// The checked configuration and the directories it was read against.

@@ -5,6 +5,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
@@ -126,6 +127,18 @@ fn copies(root: &Root, quick_above: u64) -> Copies {
     let (spool, plan) = spool_and_plan(root);
     assert_eq!(plan.missing, Vec::<String>::new());
     copy_databases(&spool, &plan.databases, quick_above).expect("copies")
+}
+
+/// The stdout lines of a run about the database copies.
+fn copy_lines(out: &Output) -> Vec<String> {
+    stdout(out)
+        .into_iter()
+        .filter(|l| {
+            ["copied ", "reused ", "skipped ", "fingerprints "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
+        .collect()
 }
 
 /// Whether a line starts with `prefix`.
@@ -288,7 +301,7 @@ fn an_unchanged_database_is_reused_and_a_changed_one_copied_again() {
 
     let out = root.run(&["backup"]);
     assert_eq!(
-        (out.status.code(), stdout(&out), stderr(&out)),
+        (out.status.code(), copy_lines(&out), stderr(&out)),
         (Some(0), vec![reused.clone()], String::new())
     );
     let again = fs::metadata(&copy).expect("copy");
@@ -312,7 +325,7 @@ fn an_unchanged_database_is_reused_and_a_changed_one_copied_again() {
     assert!(has(&stdout(&out), &copied), "{:?}", stdout(&out));
     assert_eq!(rows(&copy), (8, 1, 8));
     let out = root.run(&["backup"]);
-    assert_eq!(stdout(&out), vec![reused.clone()], "an unchanged -wal");
+    assert_eq!(copy_lines(&out), vec![reused.clone()], "an unchanged -wal");
     add_rows(&writer, 1);
     let out = root.run(&["backup"]);
     assert!(
@@ -336,7 +349,7 @@ fn a_missing_damaged_or_changed_copy_or_unreadable_fingerprints_give_a_new_copy(
     let run = || {
         let out = root.run(&["backup"]);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        stdout(&out)
+        copy_lines(&out)
     };
     assert!(has(&run(), &copied));
     assert_eq!(run(), reused);

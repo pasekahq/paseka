@@ -25,6 +25,10 @@ pub struct Plan {
     pub missing: Vec<String>,
     /// One line per optional state that is skipped, also in `lines`.
     pub skipped: Vec<String>,
+    /// One line per file or directory the scan of a tree could not read, also in `lines`.
+    pub unreadable: Vec<String>,
+    /// The present `dir` and `file` states at their resolved paths, which restic reads directly.
+    pub paths: Vec<PathBuf>,
     /// The databases a run copies, each once, in the order of the plan.
     pub databases: Vec<Database>,
     /// restic's exclude patterns: each present `dir` state's under its tree and each database's
@@ -116,7 +120,9 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
                 .extend(exclude.iter().map(|p| format!("{prefix}/{p}")));
         }
         if let Kind::Sqlite { .. } = state.kind {
-            planner.declared.push(state.path.clone());
+            // A missing database keeps its own path; its state reports it.
+            let resolved = fs::canonicalize(&state.path).unwrap_or_else(|_| state.path.clone());
+            planner.declared.push(resolved);
         }
     }
     for (state, root) in states.into_iter().zip(roots) {
@@ -132,23 +138,27 @@ struct Planner<'a> {
     plan: Plan,
     /// Every present `dir` state's excludes, prefixed with its tree.
     patterns: Vec<String>,
-    /// The paths of the `sqlite` states and of the databases found so far, which a scan does not
-    /// find again.
+    /// The resolved paths of the `sqlite` states and of the databases found so far, which a scan
+    /// does not find again.
     declared: Vec<PathBuf>,
     /// The directories a run writes into.
     written: Vec<PathBuf>,
 }
 
 impl Planner<'_> {
-    /// A database to copy, after its plan line: the excludes of its live files, indented by
-    /// `indent`, and the directory the unit writes it in.
+    /// A database to copy, after its plan line: the excludes of its live files at its path and
+    /// at its resolved path, indented by `indent`, and the directory the unit writes it in.
     fn database(&mut self, db: Database, indent: &str) {
-        for suffix in LIVE_SUFFIXES {
-            let pattern = format!("{}{suffix}", escape(&db.path));
-            self.plan
-                .lines
-                .push(format!("{indent}exclude {}", escape_controls(&pattern)));
-            self.plan.excludes.push(pattern);
+        let mut live = vec![db.path.clone()];
+        live.extend(fs::canonicalize(&db.path).ok().filter(|r| *r != db.path));
+        for path in &live {
+            for suffix in LIVE_SUFFIXES {
+                let pattern = format!("{}{suffix}", escape(path));
+                self.plan
+                    .lines
+                    .push(format!("{indent}exclude {}", escape_controls(&pattern)));
+                self.plan.excludes.push(pattern);
+            }
         }
         self.written.extend(db.path.parent().map(Path::to_path_buf));
         self.plan.databases.push(db);
@@ -189,9 +199,13 @@ impl Planner<'_> {
             } => {
                 if let Some(root) = root {
                     self.dir(state, &what, &root, exclude, *scan_sqlite);
+                    self.plan.paths.push(root);
                 }
             }
-            Kind::File => self.plan.lines.push(what),
+            Kind::File => {
+                self.plan.lines.push(what);
+                self.plan.paths.push(state.path.clone());
+            }
             Kind::Sqlite { check, name } => {
                 let spool_name = Path::new(&state.module).join(name);
                 self.plan.lines.push(format!(
@@ -250,10 +264,20 @@ impl Planner<'_> {
             return;
         }
         let mut found = Vec::new();
-        walk(root, &self.patterns, &self.declared, &mut found, out);
+        let mut unreadable = Vec::new();
+        walk(
+            root,
+            &self.patterns,
+            &self.declared,
+            &mut found,
+            &mut unreadable,
+        );
+        out.extend(unreadable.iter().map(|line| format!("  {line}")));
+        self.plan.unreadable.extend(unreadable);
         // A tree nested in another tree finds the same databases; each is copied once.
-        self.declared.extend(found.iter().cloned());
-        for db in found {
+        self.declared
+            .extend(found.iter().map(|(_, resolved)| resolved.clone()));
+        for (db, _) in found {
             let inner = db.strip_prefix("/").unwrap_or(&db);
             let spool_name = Path::new(&state.module).join(".found").join(inner);
             self.plan.lines.push(format!(
@@ -331,18 +355,19 @@ fn shown_argv(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// Databases under `dir` outside `patterns` and `declared`, in byte order of names.
+/// Databases under `dir` outside `patterns` whose resolved path is not in `declared`, in byte
+/// order of names, each with its resolved path; one `unreadable` line per entry it cannot read.
 fn walk(
     dir: &Path,
     patterns: &[String],
     declared: &[PathBuf],
-    found: &mut Vec<PathBuf>,
-    out: &mut Vec<String>,
+    found: &mut Vec<(PathBuf, PathBuf)>,
+    unreadable: &mut Vec<String>,
 ) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
-            out.push(format!("  unreadable {}: {e}", shown(dir)));
+            unreadable.push(format!("unreadable {}: {e}", shown(dir)));
             return;
         }
     };
@@ -357,12 +382,15 @@ fn walk(
             continue;
         };
         if kind.is_dir() {
-            walk(&path, patterns, declared, found, out);
-        } else if kind.is_file() && !declared.contains(&path) {
-            match is_database(&path) {
-                Ok(true) => found.push(path),
-                Ok(false) => {}
-                Err(e) => out.push(format!("  unreadable {}: {e}", shown(&path))),
+            walk(&path, patterns, declared, found, unreadable);
+        } else if kind.is_file() {
+            match is_database(&path).and_then(|db| db.then(|| fs::canonicalize(&path)).transpose())
+            {
+                Ok(Some(resolved)) if !declared.contains(&resolved) => {
+                    found.push((path, resolved));
+                }
+                Ok(_) => {}
+                Err(e) => unreadable.push(format!("unreadable {}: {e}", shown(&path))),
             }
         }
     }
