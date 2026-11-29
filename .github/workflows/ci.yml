@@ -549,6 +549,10 @@ jobs:
       # an annotation; any failed check fails the job.
       # The passed checks of each of these two steps fold into one notice, one line per unit: GitHub
       # keeps at most 10 notices per step and 50 annotations per job. A failure is an error of its own.
+      # The offline analysis reads the drop-ins of <unit>.d/ beside a unit: paseka-engine.service is
+      # measured with its sandbox drop-in 05-sandbox.conf, which deploy/install.sh writes only with
+      # --sandbox (ADR-0117), and must show NoNewPrivileges set; ci/install_run.py checks that the
+      # unit without it allows sudo.
       - name: Exposure of every unit within its threshold
         if: ${{ !cancelled() }}
         run: |
@@ -570,6 +574,11 @@ jobs:
             measured=$(sed -nE 's/.*Overall exposure level for [^:]*: ([0-9]+\.[0-9]).*/\1/p' <<<"$out" | tail -n 1)
             if [ -z "$measured" ]; then
               echo "::error title=exposure $name::no exposure computed, exit $rc: $(tail -n 1 <<<"$out")"
+              status=1
+              continue
+            fi
+            if [ "$name" = paseka-engine.service ] && ! grep -q '✓ NoNewPrivileges=' <<<"$out"; then
+              echo "::error title=exposure $name::measured without its sandbox drop-in deploy/systemd/paseka-engine.service.d/05-sandbox.conf"
               status=1
               continue
             fi
@@ -651,7 +660,9 @@ jobs:
             target/x86_64-unknown-linux-musl/release/paseka-connectors target/debug/paseka-connector-test \
             "$(mktemp -d -p "$RUNNER_TEMP" paseka-cb.XXXXXX)"
       # On this runner only: lets the user manager create the unprivileged user namespace that
-      # ProtectSystem, ProtectHome, ReadWritePaths and PrivateTmp need in a user unit.
+      # ProtectSystem, ProtectHome, ReadWritePaths and PrivateTmp need in a user unit. The engine's
+      # sandbox is its drop-in 05-sandbox.conf, which the install adds here (ADR-0117); the
+      # default start test above ran the engine without it.
       - name: Start test with unprivileged user namespaces allowed
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -660,6 +671,8 @@ jobs:
             echo "::error title=sandbox start test::the runner refused kernel.apparmor_restrict_unprivileged_userns=0"
             exit 1
           fi
+          deploy/install.sh --sandbox "$RUNNER_TEMP/release"
+          systemctl --user daemon-reload
           python3 ci/units_run.py sandbox \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
       # ADR-0056 section 9: the released test connector under the installed runner unit putting
@@ -678,11 +691,11 @@ jobs:
         timeout-minutes: 5
         run: |
           python3 ci/backup_run.py "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
-      # ADR-0069 section 2, ADR-0111: the engine's system unit with its qb gateway proxy and its
-      # drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
-      # systemd-analyze verify and the manager's lists with the drop-ins, then the unit without
-      # them keeps reaching the fake qb across a re-created gateway directory; the step removes the
-      # units again.
+      # ADR-0069 section 2, ADR-0111, ADR-0117: the engine's system unit with its qb gateway proxy
+      # and its drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
+      # systemd-analyze verify and the manager's lists with the drop-ins of --sandbox, then the unit
+      # without the sandbox (NoNewPrivs 0) and with only drop-in 05 (NoNewPrivs 1) keeps reaching
+      # the fake qb across a re-created gateway directory; the step removes the units again.
       - name: Engine system unit, its drop-ins, across a re-created gateway directory
         if: ${{ !cancelled() }}
         timeout-minutes: 5

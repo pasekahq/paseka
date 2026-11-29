@@ -1,13 +1,13 @@
 #!/bin/sh
 # Installs paseka for an account in one command (ADR-0114).
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
-#   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine]
+#   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine | --sandbox]
 #     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL]
 #     [--github-api URL]
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
-#   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--deny PATH]...
-#     [--owner-full-access] [--qb-token-url URL] [the account flags above but --system-engine]
+#   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--sandbox [--deny PATH]...
+#     [--owner-full-access]] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
 # The release is the GitHub release TAG of pasekahq/paseka, by default the newest one the API lists,
 # prereleases included: its archive must match its .sha256 line before it is unpacked into a
@@ -30,6 +30,9 @@
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
 # disables those of another profile, and keeps the profile, what it enabled and the unit files,
 # drop-ins and backup script it installed new in bootstrap.record beside paseka.toml.
+# The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
+# it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
+# paseka-engine.service.d/05-sandbox.conf, recorded like the units.
 # --system-engine, once root installed the engine's system unit, leaves the engine's user unit out
 # and installs the user drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3. A run that
 # changes nothing calls no systemctl and says so. It never prints the token. Without a qb gateway
@@ -46,9 +49,11 @@
 # the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
 # drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
 # read from /dev/tty without echo, unless the login's credential exists; without one it prints
-# that command. --profile system first installs the engine's
-# system unit, its qb proxy and its drop-ins through install.sh --system NAME with a parameter
-# file of --deny (PASEKA_HOST_DENY) and --owner-full-access, runs the account install with
+# that command. --sandbox with --profile minimal or full runs the account install with --sandbox.
+# --profile system first installs the engine's
+# system unit and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or
+# with --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
+# --owner-full-access, runs the account install with
 # --system-engine, then enables the system engine, or restarts it on a change. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
 # system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
@@ -86,10 +91,11 @@ fail() {
 }
 
 usage() {
-  echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine]" >&2
+  echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine | --sandbox]" >&2
   echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
-  echo "  as root: deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--deny PATH]... [--owner-full-access]" >&2
+  echo "  as root: deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
+  echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
   echo "         [--qb-token-url URL] [the account flags but --system-engine]" >&2
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
   exit 2
@@ -721,7 +727,9 @@ account_main() {
     echo "wrote $statedir/inbox/ENABLED"
   fi
 
-  if ! sh "$deploy/install.sh" "$release" < /dev/null > "$work/install.out" 2> "$work/install.err"; then
+  set --
+  if [ "$sandbox" -eq 1 ]; then set -- --sandbox; fi
+  if ! sh "$deploy/install.sh" "$@" "$release" < /dev/null > "$work/install.out" 2> "$work/install.err"; then
     cat "$work/install.out"
     cat "$work/install.err" >&2
     fail install "deploy/install.sh failed on $release"
@@ -1416,7 +1424,8 @@ root_main() {
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
-  if [ "$profile" != system ] && { [ -n "$deny" ] || [ "$full_access" -eq 1 ]; }; then usage; fi
+  # --deny and --owner-full-access fill or widen the system unit's sandbox drop-ins.
+  if { [ "$profile" != system ] || [ "$sandbox" -eq 0 ]; } && { [ -n "$deny" ] || [ "$full_access" -eq 1 ]; }; then usage; fi
   need sha256sum coreutils
   need tar tar
   need systemctl systemd
@@ -1497,7 +1506,8 @@ root_main() {
       echo "# deploy/install.sh --system parameters of deploy/bootstrap.sh"
       if [ -n "$deny" ]; then echo "PASEKA_HOST_DENY=$deny"; fi
     } > "$work/params" || fail system "cannot write $work/params"
-    set -- --params "$work/params"
+    set --
+    if [ "$sandbox" -eq 1 ]; then set -- --sandbox --params "$work/params"; fi
     if [ "$full_access" -eq 1 ]; then set -- "$@" --owner-full-access; fi
     if ! (umask 022 && exec sh "$deploy/install.sh" --system "$user" "$@" < /dev/null > "$work/system.out" 2> "$work/system.err"); then
       cat "$work/system.out"
@@ -1520,6 +1530,7 @@ root_main() {
     set -- --profile minimal --system-engine
   else
     set -- --profile "$profile"
+    if [ "$sandbox" -eq 1 ]; then set -- "$@" --sandbox; fi
   fi
 
   if ! as_account sh "$acct/deploy/bootstrap.sh" --release-dir "$acct/release" --lang "$lang" \
@@ -1551,7 +1562,7 @@ root_main() {
 # truncated download.
 main() {
   tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0
-  user="" deny="" full_access=0 system_engine=0 qb_token_url=""
+  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url=""
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
@@ -1568,6 +1579,7 @@ main() {
       --user) [ "$#" -ge 2 ] || usage; user=$2; shift 2 ;;
       --deny) [ "$#" -ge 2 ] || usage; deny="$deny${deny:+ }$2"; shift 2 ;;
       --owner-full-access) full_access=1; shift ;;
+      --sandbox) sandbox=1; shift ;;
       --qb-token-url) [ "$#" -ge 2 ] || usage; qb_token_url=$2; shift 2 ;;
       --system-engine) system_engine=1; shift ;;
       --uninstall) uninstall_mode=1; shift ;;
@@ -1576,7 +1588,7 @@ main() {
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$system_engine" != 00 ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
     *) usage ;;
@@ -1594,6 +1606,8 @@ main() {
   if [ "$profile" = system ] || [ -n "$deny$qb_token_url" ] || [ "$full_access" -eq 1 ]; then
     fail account "--profile system, --deny, --owner-full-access and --qb-token-url need root: run as root with --user NAME"
   fi
+  # The engine's user unit is off beside the system unit, whose sandbox root chooses.
+  if [ "$sandbox$system_engine" = 11 ]; then usage; fi
   account_main
 }
 

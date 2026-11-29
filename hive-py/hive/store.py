@@ -137,6 +137,13 @@ CREATE INDEX IF NOT EXISTS cards_board ON cards(card_class, kind, id);
 CREATE INDEX IF NOT EXISTS links_followup ON links(card_id) WHERE kind='followup';
 """
 
+# The worktree rotation (scripts/hive_worktree_rotation.py) walks final cards in finish order from a cursor through this
+# index, so each run reads its batch by key instead of the rows (and overflow pages) of every final card. The finish
+# time is the board's: finished_at, else updated_at. Additive; DROP INDEX reverts.
+ROTATION_INDEXES = """
+CREATE INDEX IF NOT EXISTS cards_finished ON cards(COALESCE(finished_at, updated_at), id, state, wait_reason, card_class, owner_visible);
+"""
+
 # One row per reminder card that fell due (ADR-0100); the dispatcher reads the open ones every tick. Additive.
 REMINDERS = """
 CREATE TABLE IF NOT EXISTS reminders(card_id TEXT PRIMARY KEY REFERENCES cards(id), state TEXT NOT NULL CHECK(state IN ('due', 'claimed', 'delivered', 'withdrawn', 'failed')), due_at REAL NOT NULL, claimed_at REAL, claimed_by TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL, error TEXT, sent_by TEXT, sent_text TEXT, receipt TEXT, sent_at REAL, reason TEXT, updated_at REAL NOT NULL);
@@ -418,7 +425,7 @@ def connect(db_path, begin_retries=0, owner_actor=None):
     conn.execute('DROP INDEX IF EXISTS runs_active_claim')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS runs_reviewer_claim ON runs(card_id, round, role)
                     WHERE role='reviewer'""")
-    conn.executescript(TICK_INDEXES + BOARD_INDEXES + REMINDERS)
+    conn.executescript(TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + REMINDERS)
     return conn
 
 
