@@ -37,6 +37,11 @@ impl Day {
             .then(|| Self(first + day - 1))
     }
 
+    /// The count of days since 1970-01-01.
+    pub fn since_epoch(self) -> i64 {
+        self.0
+    }
+
     /// Its weekday as one of [`WEEKDAYS`].
     pub fn weekday(self) -> &'static str {
         WEEKDAYS[usize::try_from(self.monday_based()).unwrap_or_default()]

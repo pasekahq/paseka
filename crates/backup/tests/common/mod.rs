@@ -18,6 +18,10 @@ pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_paseka-backup");
 pub(crate) const KEY: &str = "synthetic-key-value-7f3a";
 /// The snapshot id of the fake restic's backup summary.
 pub(crate) const SNAPSHOT: &str = "0123456789abcdef0123456789abcdef";
+/// The time of the fake restic's snapshot listing, with nanoseconds and an offset.
+pub(crate) const SNAPSHOT_TIME: &str = "2026-01-02T03:04:05.123456789+02:00";
+/// [`SNAPSHOT_TIME`] in seconds and nanoseconds since 1970-01-01T00:00:00Z.
+pub(crate) const SNAPSHOT_UTC: (u64, u32) = (1_767_315_845, 123_456_789);
 /// The run's line of that summary.
 pub(crate) const SUMMARY: &str = "files_new=3 files_changed=1 files_unmodified=2 dirs_new=4 dirs_changed=0 data_added=1234 data_added_packed=567 total_files_processed=6 total_bytes_processed=4321 total_duration=0.5 snapshot_id=0123456789abcdef0123456789abcdef";
 
@@ -30,6 +34,8 @@ pub(crate) struct Root {
     pub(crate) bin: PathBuf,
     /// Where the fake restic records each call `n` as `argv-<n>` and `env-<n>`.
     pub(crate) calls: PathBuf,
+    /// The tree of the fake restic's snapshot, its absolute paths below this directory.
+    pub(crate) store: PathBuf,
 }
 
 impl Root {
@@ -54,6 +60,7 @@ impl Root {
             srv: path.join("srv"),
             bin: path.join("bin"),
             calls: path.join("restic-calls"),
+            store: path.join("snapshot"),
             path,
             dirs,
         };
@@ -67,6 +74,7 @@ impl Root {
     pub(crate) fn fake_restic(&self, dir: &Path, version: &str) {
         let script = FAKE_RESTIC
             .replace("@CALLS@", &s(&self.calls))
+            .replace("@STORE@", &s(&self.store))
             .replace("@VERSION@", version);
         let path = dir.join("restic");
         write(&path, script);
@@ -101,6 +109,11 @@ impl Root {
             .find(|n| self.calls.join(format!("files-from-{n}")).exists())
             .expect("a backup call");
         self.recorded_lines("files-from", n)
+    }
+
+    /// Where the absolute `path` lies in the fake restic's snapshot.
+    pub(crate) fn stored(&self, path: &Path) -> PathBuf {
+        self.store.join(path.strip_prefix("/").expect("absolute"))
     }
 
     /// The default spool.
@@ -330,7 +343,10 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
 /// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
 /// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
 /// `FAKE_RESTIC_FAIL_COPY` is set; `FAKE_RESTIC_FORGET_EXIT` and `FAKE_RESTIC_CHECK_EXIT` are the
-/// exit codes of `forget` and `check`.
+/// exit codes of `forget` and `check`. `snapshots --json` lists one snapshot of the `--host` at
+/// [`SNAPSHOT_TIME`], none when `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is
+/// its exit code. `restore` copies the snapshot's tree, `@STORE@`, into `--target`, or only each
+/// `--include` path, and fails when `FAKE_RESTIC_FAIL_RESTORE` is set.
 const FAKE_RESTIC: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -401,6 +417,48 @@ forget)
 check)
   echo "no errors were found"
   exit "${FAKE_RESTIC_CHECK_EXIT:-0}" ;;
+snapshots)
+  host= json= prev=
+  for arg in "$@"; do
+    [ "$prev" = --host ] && host=$arg
+    [ "$arg" = --json ] && json=1
+    prev=$arg
+  done
+  if [ -n "$json" ]; then
+    if [ -n "${FAKE_RESTIC_NO_SNAPSHOT:-}" ]; then
+      echo '[]'
+    else
+      printf '[{"time":"2026-01-02T03:04:05.123456789+02:00","tree":"fedcba98","paths":["/srv/example"],"hostname":"%s","tags":["nightly"],"id":"0123456789abcdef0123456789abcdef","short_id":"01234567"}]\n' "$host"
+    fi
+  else
+    echo "ID        Time                 Host          Tags"
+    echo "01234567  2026-01-02 03:04:05  example-host  nightly"
+  fi
+  exit "${FAKE_RESTIC_SNAPSHOTS_EXIT:-0}" ;;
+restore)
+  if [ -n "${FAKE_RESTIC_FAIL_RESTORE:-}" ]; then
+    echo "Fatal: unable to open repository" >&2
+    exit 1
+  fi
+  store='@STORE@' target= include= prev=
+  for arg in "$@"; do
+    [ "$prev" = --target ] && target=$arg
+    [ "$arg" = --include ] && include=1
+    prev=$arg
+  done
+  echo "restoring snapshot $1 to $target"
+  mkdir -p "$target" || exit 1
+  if [ -z "$include" ]; then
+    cp -R "$store/." "$target/" || exit 1
+  else
+    prev=
+    for arg in "$@"; do
+      if [ "$prev" = --include ] && [ -e "$store$arg" ]; then
+        mkdir -p "$target$(dirname "$arg")" && cp "$store$arg" "$target$arg" || exit 1
+      fi
+      prev=$arg
+    done
+  fi ;;
 *)
   echo "fake restic: unknown command $cmd" >&2
   exit 2 ;;

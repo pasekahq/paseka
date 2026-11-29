@@ -122,22 +122,30 @@ fn copy_into(
     } else {
         "integrity_check"
     };
-    let rows = dst
+    checked(&dst, pragma)
+        .map_err(|reason| CopyError::Failed(format!("{pragma} of the copy {reason}")))?;
+    dst.close()
+        .map_err(|(_, e)| failed("the copy cannot be closed", &e))?;
+    Ok(used)
+}
+
+/// Runs `PRAGMA <pragma>(20)`, `integrity_check` or `quick_check`, on `conn`.
+///
+/// # Errors
+/// `cannot run: <reason>` or `failed: <its first 20 rows>`.
+pub(crate) fn checked(conn: &Connection, pragma: &str) -> Result<(), String> {
+    let rows = conn
         .prepare(&format!("PRAGMA {pragma}(20)"))
         .and_then(|mut stmt| {
             stmt.query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()
         })
-        .map_err(|e| failed(&format!("{pragma} of the copy cannot run"), &e))?;
-    if rows != ["ok"] {
-        return Err(CopyError::Failed(format!(
-            "{pragma} of the copy failed: {}",
-            rows.join("; ")
-        )));
+        .map_err(|e| format!("cannot run: {e}"))?;
+    if rows == ["ok"] {
+        Ok(())
+    } else {
+        Err(format!("failed: {}", rows.join("; ")))
     }
-    dst.close()
-        .map_err(|(_, e)| failed("the copy cannot be closed", &e))?;
-    Ok(used)
 }
 
 /// A 4 MiB page cache and no memory map.
