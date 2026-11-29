@@ -17,4 +17,4 @@ class = "lib"
 role = "Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119)."
 contracts = []
 # Modules that may link this library; a new user needs an ADR (ADR-0072).
-users = ["paseka-core", "paseka-priv"]
+users = ["paseka-core", "paseka-priv", "paseka-backup"]

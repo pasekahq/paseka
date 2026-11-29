@@ -1,0 +1,83 @@
+//! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118). This crate holds the
+//! decoder of `backup.toml` and of the module manifests, the core's built-in manifest and `plan`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub mod config;
+pub mod pattern;
+pub mod plan;
+
+/// The account's directories every path of the backup is resolved against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dirs {
+    /// `$HOME`, the `~` of the config files.
+    pub home: PathBuf,
+    /// `$XDG_CONFIG_HOME`, else `$HOME/.config`.
+    pub config: PathBuf,
+    /// `$XDG_STATE_HOME`, else `$HOME/.local/state`.
+    pub state: PathBuf,
+    /// `$XDG_CACHE_HOME`, else `$HOME/.cache`.
+    pub cache: PathBuf,
+}
+
+impl Dirs {
+    /// The directories from `env`; an XDG variable that is empty or relative counts as unset.
+    ///
+    /// # Errors
+    /// `HOME` unset or not absolute.
+    pub fn from_env(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
+        let var = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = var("HOME").ok_or("HOME must be set to an absolute path")?;
+        let or = |name: &str, default: &str| var(name).unwrap_or_else(|| home.join(default));
+        Ok(Self {
+            config: or("XDG_CONFIG_HOME", ".config"),
+            state: or("XDG_STATE_HOME", ".local/state"),
+            cache: or("XDG_CACHE_HOME", ".cache"),
+            home,
+        })
+    }
+
+    /// `$XDG_CONFIG_HOME/paseka/backup.toml`.
+    pub fn backup_toml(&self) -> PathBuf {
+        self.config.join("paseka/backup.toml")
+    }
+
+    /// `$XDG_CONFIG_HOME/paseka/backup.d`, the module manifests.
+    pub fn manifest_dir(&self) -> PathBuf {
+        self.config.join("paseka/backup.d")
+    }
+
+    /// `$XDG_CONFIG_HOME/paseka/backup.env`, the refused format of ADR-0115.
+    pub fn backup_env(&self) -> PathBuf {
+        self.config.join("paseka/backup.env")
+    }
+
+    /// `$HOME/.local/share/paseka-backup`, the default repository's and key's directory.
+    pub fn data(&self) -> PathBuf {
+        self.home.join(".local/share/paseka-backup")
+    }
+
+    /// `$HOME/.config/qb`, qb's directory in the core's manifest.
+    pub fn qb(&self) -> PathBuf {
+        self.home.join(".config/qb")
+    }
+}
+
+/// `path` as text for one output line: control characters escaped, other bytes lossy.
+pub fn shown(path: &Path) -> String {
+    escape_controls(&path.to_string_lossy())
+}
+
+/// `text` with its control characters escaped, so it stays on one line.
+pub fn escape_controls(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}

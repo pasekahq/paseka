@@ -1,0 +1,22 @@
+[package]
+name = "paseka-backup"
+description = "The backup of paseka's modules over restic: module manifests, repositories and SQLite snapshots (ADR-0118)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseka-contracts.workspace = true
+paseka-toml-subset = { path = "../toml-subset" }
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118)."
+contracts = []

@@ -15,6 +15,7 @@ members = [
   "crates/connector-mcp-example",
   "crates/hive-mcp",
   "crates/priv",
+  "crates/backup",
   "crates/infer",
   "crates/toml-subset",
   "xtask",
