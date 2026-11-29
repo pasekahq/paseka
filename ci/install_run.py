@@ -500,6 +500,20 @@ def refused(
     return lines[0]
 
 
+def path_without(directory: Path, names: tuple[str, ...], search: str) -> Path:
+    """``directory`` made with links to the first command of each name on the PATH ``search`` but
+    ``names``, a PATH that lacks them."""
+    directory.mkdir()
+    for entry_dir in search.split(os.pathsep):
+        if not os.path.isdir(entry_dir):
+            continue
+        for entry in os.scandir(entry_dir):
+            link = directory / entry.name
+            if entry.name not in names and not link.exists() and not link.is_symlink():
+                link.symlink_to(entry.path)
+    return directory
+
+
 def corrupted(release: Path, bad: Path, file: str) -> None:
     """A copy of ``release`` at ``bad`` with the last byte of ``file`` flipped."""
     shutil.copytree(release, bad)
