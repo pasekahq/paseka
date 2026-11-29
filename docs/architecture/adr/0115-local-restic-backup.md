@@ -82,7 +82,8 @@ Amends: ADR-0114 (`bootstrap.record` keeps the backup script beside the unit fil
    or a database elsewhere needs a drop-in with `ReadWritePaths=`. `paseka-backup.timer`: nightly
    at 04:30 with up to 15 minutes' delay, `Persistent=true`. `deploy/install.sh` installs both
    and prints the timer's enable line; it enables nothing. `deploy/bootstrap.sh` (ADR-0114)
-   enables the timer in its `full` profile, as every timer `install.sh` installs, and keeps
+   enables the timer in its `full` profile while `restic` and `sqlite3` are on `PATH`, root mode
+   installing their packages first, and keeps
    `~/.local/bin/paseka-backup` in `bootstrap.record` when `install.sh` installed it new, so
    `--uninstall` removes it with the unit files.
 8. Restore: `paseka-backup restore TARGET [SNAPSHOT]` restores into an absent or empty directory
