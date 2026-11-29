@@ -332,7 +332,9 @@ garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the ones
 `paseka-night.service` with its timer `paseka-night.timer`, the night gardener `paseka-engine night`
 (ADR-0078), the oneshot `paseka-uncertain.service` with its timer `paseka-uncertain.timer`, the
 uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
-its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101). They run as the account that owns the deployment,
+its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
+oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the local backup
+`paseka-backup backup` (ADR-0115). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
 
@@ -407,6 +409,15 @@ and the hive's config come from `$XDG_CONFIG_HOME/paseka/hive-watchdog.env` (`HI
 allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-watchdog.timer`
 starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](docs/runbooks/mvp-pilot-cutover.md)
 part 7.
+
+`paseka-backup.service` runs the script `paseka-backup backup` (`deploy/backup.sh`, installed by
+`deploy/install.sh`) once: it copies each SQLite database of the paseka state with `VACUUM INTO`
+and makes one restic snapshot of the paseka state, config and model directories and qb's
+directories into the local repository `~/.local/share/paseka-backup/`, then applies the retention.
+It needs the Ubuntu packages `restic` and `sqlite3`, reads `$XDG_CONFIG_HOME/paseka/backup.env`
+over its defaults, allows `AF_UNIX` only and has no `[Install]`; `paseka-backup.timer` starts it
+each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up and restoring:
+[docs/runbooks/backup-restore.md](docs/runbooks/backup-restore.md).
 
 ## Budgets
 
