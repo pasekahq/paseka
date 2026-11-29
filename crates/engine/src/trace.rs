@@ -89,7 +89,8 @@ impl Trace {
     }
 
     /// [`Trace::record`] whose journal line also sets each field of `journal`, or drops it when
-    /// its value is null; the trace line does not carry them.
+    /// its value is null, before [`events::project`] decides what it keeps; the trace line does
+    /// not carry them.
     pub fn record_with(&self, kind: &str, fields: Value, journal: &[(&str, Value)]) {
         let mut line = Map::new();
         line.insert("v".to_owned(), json!(VERSION));
@@ -102,19 +103,20 @@ impl Trace {
                 line.insert(key, value);
             }
         }
-        if let Some(path) = &self.events_file
-            && let Some(mut kept) = events::project(&line)
-        {
-            kept.insert("v".to_owned(), json!(events::VERSION));
-            kept.insert("paseka".to_owned(), json!(paseka_contracts::BUILD_VERSION));
+        if let Some(path) = &self.events_file {
+            let mut merged = line.clone();
+            merged.insert("v".to_owned(), json!(events::VERSION));
+            merged.insert("paseka".to_owned(), json!(paseka_contracts::BUILD_VERSION));
             for (key, value) in journal {
                 if value.is_null() {
-                    kept.remove(*key);
+                    merged.remove(*key);
                 } else {
-                    kept.insert((*key).to_owned(), value.clone());
+                    merged.insert((*key).to_owned(), value.clone());
                 }
             }
-            self.write(path, &Value::Object(kept), &EVENTS_WARNED, "events");
+            if let Some(kept) = events::project(&merged) {
+                self.write(path, &Value::Object(kept), &EVENTS_WARNED, "events");
+            }
         }
         if let Some(path) = &self.debug_file {
             self.write(path, &Value::Object(line), &TRACE_WARNED, "trace");
@@ -168,9 +170,7 @@ impl Trace {
     fn append(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _file = FILE.lock().unwrap_or_else(PoisonError::into_inner);
         if fs::metadata(path).is_ok_and(|m| m.len() >= self.max_bytes) {
-            let mut rotated = path.as_os_str().to_owned();
-            rotated.push(".1");
-            fs::rename(path, rotated)?;
+            fs::rename(path, rotated(path))?;
         }
         OpenOptions::new()
             .create(true)
@@ -179,6 +179,14 @@ impl Trace {
             .open(path)?
             .write_all(bytes)
     }
+}
+
+/// The file `path` is renamed to past [`MAX_BYTES`]: `<path>.1`.
+#[must_use]
+pub fn rotated(path: &Path) -> PathBuf {
+    let mut rotated = path.as_os_str().to_owned();
+    rotated.push(".1");
+    PathBuf::from(rotated)
 }
 
 /// The first 16 hex digits of the SHA-256 of a tool set's JSON.
@@ -286,10 +294,8 @@ mod tests {
         for i in 0..10 {
             trace.record("request", json!({"i": i}));
         }
-        let mut rotated = path.clone().into_os_string();
-        rotated.push(".1");
         let kept = lines(&path);
-        let older = lines(Path::new(&rotated));
+        let older = lines(&rotated(&path));
         assert!(!kept.is_empty() && !older.is_empty());
         assert_eq!(kept.last().unwrap()["i"], json!(9));
         assert!(fs::metadata(&path).unwrap().len() < 400);
@@ -301,6 +307,40 @@ mod tests {
         let trace = Trace::new(Some(missing.clone()), Some(missing), 1, 1).unwrap();
         trace.record("turn", json!({}));
         trace.turn_end(0, &Ended::Interrupted);
+    }
+
+    #[test]
+    fn a_journal_field_outside_its_fixed_set_is_dropped_on_write() {
+        let path = temp("override");
+        let trace = Trace::new(None, Some(path.clone()), 1, 1).unwrap();
+        trace.record_with(
+            "request",
+            json!({"ms": 2.0}),
+            &[("error", json!("free text")), ("note", json!(3))],
+        );
+        trace.record_with(
+            "turn_end",
+            json!({"steps": 1}),
+            &[
+                ("end", json!("not an end")),
+                ("paseka", json!("has spaces")),
+            ],
+        );
+        let keys = |line: &Value| {
+            let mut keys: Vec<String> = line.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        let got = lines(&path);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            keys(&got[0]),
+            ["at", "kind", "ms", "paseka", "session", "turn", "v"]
+        );
+        assert_eq!(
+            keys(&got[1]),
+            ["at", "kind", "session", "steps", "turn", "v"]
+        );
     }
 
     #[test]
