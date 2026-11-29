@@ -1,7 +1,7 @@
 # paseka
 
-[![CI](https://github.com/pasekahq/ulei/actions/workflows/ci.yml/badge.svg)](https://github.com/pasekahq/ulei/actions/workflows/ci.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/pasekahq/ulei/badge)](https://scorecard.dev/viewer/?uri=github.com/pasekahq/ulei)
+[![CI](https://github.com/pasekahq/paseka/actions/workflows/ci.yml/badge.svg)](https://github.com/pasekahq/paseka/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/pasekahq/paseka/badge)](https://scorecard.dev/viewer/?uri=github.com/pasekahq/paseka)
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
 `paseka` is the home of a personal agent ecosystem: the pieces around an AI assistant that
@@ -274,7 +274,7 @@ The owner's account on a fresh Ubuntu 24.04 host installs the newest release in 
 (`deploy/bootstrap.sh`, ADR-0114):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 ```
 
 It checks the archive against its `.sha256` line, has `deploy/install.sh --verify` check
@@ -298,7 +298,7 @@ which root mode below sets up; without its socket the account install says so in
 As root on a clean host, the same command sets up the owner's account first:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/pasekahq/ulei/main/deploy/bootstrap.sh | sudo sh -s -- --user <account>
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sudo sh -s -- --user <account>
 ```
 
 It creates the account with its home (or takes an existing one), turns its linger on, starts
@@ -333,7 +333,7 @@ Verify and install the release `<tag>`, as the account that owns the deployment,
 `<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
 
 ```sh
-gh release download <tag> --repo pasekahq/ulei --dir <download-dir>
+gh release download <tag> --repo pasekahq/paseka --dir <download-dir>
 (cd <download-dir> && sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256)
 mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.tar.gz -C <release-dir>
 (cd <release-dir> && sha256sum -c SHA256SUMS)   # compare with the release notes too
@@ -515,7 +515,7 @@ each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up a
 
 Outside contributions are welcome. The project is built by AI agents with human review; if you have spare tokens, help us finish it.
 
-- Find a task: [`help wanted`](https://github.com/pasekahq/ulei/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), [`good first issue`](https://github.com/pasekahq/ulei/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), [`token-heavy`](https://github.com/pasekahq/ulei/issues?q=is%3Aissue+is%3Aopen+label%3Atoken-heavy) (big tasks), or [`help wanted` across pasekahq](https://github.com/issues?q=is%3Aopen+is%3Aissue+org%3Apasekahq+label%3A%22help+wanted%22).
+- Find a task: [`help wanted`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22), [`good first issue`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22), [`token-heavy`](https://github.com/pasekahq/paseka/issues?q=is%3Aissue+is%3Aopen+label%3Atoken-heavy) (big tasks), or [`help wanted` across pasekahq](https://github.com/issues?q=is%3Aopen+is%3Aissue+org%3Apasekahq+label%3A%22help+wanted%22).
 - Every issue says where to start, how to check locally and when it is done; sizes are `size/S`, `size/M`, `size/L`.
 - Claim an issue by commenting on it or asking to be assigned (label `claimed`); a claim is released after 14 days without a PR. One issue — one PR.
 - Sign off every commit (DCO, `git commit -s`); there is no CLA. The license is AGPL-3.0-only. See [CONTRIBUTING.md](CONTRIBUTING.md).
