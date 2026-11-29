@@ -1,6 +1,6 @@
 //! `paseka-inbox`: everything that opens `events.sqlite3` (ADR-0007): the `serve` daemon and
-//! the `shadow` pass; and `status` and `reconcile`, which open no database and talk C1 to the
-//! daemon (ADR-0040 section 5, ADR-0099).
+//! the `shadow` pass; `status` and `reconcile`, which open no database and talk C1 to the
+//! daemon (ADR-0040 section 5, ADR-0099); and `doctor`, the post-install checks.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +19,7 @@ use paseka_core::c6::{CALL_TIMEOUT, CONNECT_TIMEOUT, Client};
 use paseka_core::cli::{flags, version};
 use paseka_core::config::string;
 use paseka_core::deliver::{self, Consumer, Pace};
+use paseka_core::doctor;
 use paseka_core::inbox::shadow::{self, Failure};
 use paseka_core::inbox::{Inbox, own_uid};
 use paseka_core::reconcile;
@@ -30,6 +31,7 @@ const USAGE: &str = "usage: paseka-inbox --version
 [--retry-delay-ms N]
        paseka-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
        paseka-inbox status [--config PATH]
+       paseka-inbox doctor [--config PATH]
        paseka-inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
 ";
 /// Exit status of a usage error or of a config `status` cannot use.
@@ -67,6 +69,10 @@ fn main() -> ExitCode {
         },
         Some("status") => match flags(args, ["--config"]) {
             Some([config]) => status(config.as_deref()),
+            None => usage(),
+        },
+        Some("doctor") => match flags(args, ["--config"]) {
+            Some([config]) => run_doctor(config.as_deref()),
             None => usage(),
         },
         Some("reconcile") => {
@@ -157,6 +163,24 @@ fn status(flag: Option<&Path>) -> ExitCode {
         return fail(&format!("stdout: {e}"));
     }
     if report.up {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// Prints the doctor's lines: exit 0 when every check is ok, else 1.
+fn run_doctor(flag: Option<&Path>) -> ExitCode {
+    let lines = doctor::run(flag);
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = lines
+        .iter()
+        .try_for_each(|line| writeln!(out, "{}", line.text))
+        .and_then(|()| out.flush())
+    {
+        return fail(&format!("stdout: {e}"));
+    }
+    if lines.iter().all(|line| line.ok) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

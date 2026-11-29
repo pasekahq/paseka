@@ -21,5 +21,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   payload nor the message of a C1 error. Its state file is written atomically and a failed send
   leaves it as it was. `paseka-tg uncertain` stays a thin wrapper of `alert::Alerter::run`, started
   by `paseka-uncertain.timer`.
+- `paseka-tg getme` reads only the Bot API client keys (`tg::load_bot`) and makes one `getMe`; it
+  prints `@<username>`, its stderr line carries the redacted error, never the token. `paseka
+  doctor` runs it for its bot check.
 - `uds` is the one client of the modules' Unix-socket HTTP wire; the C1 and C6 clients build on it.
 - Check: `python3 -m ci.broad_check` from the repository root.
