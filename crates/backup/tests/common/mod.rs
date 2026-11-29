@@ -100,17 +100,25 @@ impl Root {
 
     /// [`Root::run`] with the variables `env` added or replaced.
     pub(crate) fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        Command::new(BIN)
+        let mut command = self.command(args);
+        command
+            .envs(env.iter().copied())
+            .output()
+            .expect("run paseka-backup")
+    }
+
+    /// `paseka-backup ARGS` in this account's environment and nothing else, not yet run.
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
             .args(args)
             .env_clear()
             .env("HOME", &self.dirs.home)
             .env("XDG_CONFIG_HOME", &self.dirs.config)
             .env("XDG_STATE_HOME", &self.dirs.state)
             .env("XDG_CACHE_HOME", &self.dirs.cache)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
-            .envs(env.iter().copied())
-            .output()
-            .expect("run paseka-backup")
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()));
+        command
     }
 }
 

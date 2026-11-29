@@ -1,6 +1,7 @@
 //! `paseka-backup backup` (ADR-0118 sections 6, 8 and 11): the spool, restic and its password,
-//! the plan, the database copies, `manifest.json` and the stale spool files, the two lists, then
-//! per repository its init when it is a new local one and one `restic backup`.
+//! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
+//! and the stale spool files, the two lists, then per repository its init when it is a new local
+//! one and one `restic backup`.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -10,13 +11,15 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::config::{Config, Kind, NIGHTLY_TAG, Repository, Url};
-use crate::copy::{self, Copies, FINGERPRINTS};
-use crate::plan::{self, Plan};
+use crate::child::{self, Lines, Stderr};
+use crate::command::capture;
+use crate::config::{Config, Kind, NIGHTLY_TAG, Pre, Repository, Url};
+use crate::copy::{self, Copies, FINGERPRINTS, MIB};
+use crate::plan::{self, CommandState, Plan, shown_argv};
 use crate::restic::{Output, Restic, ended};
 use crate::spool::{LOCK, Spool, write_atomic};
 use crate::{Dirs, shown, sqlite};
@@ -55,6 +58,12 @@ impl<W: Write> Report<W> {
         let _ = self.out.flush();
         eprintln!("{line}");
         self.failures += 1;
+    }
+
+    /// One line a child printed, escaped and clipped, under `label`.
+    fn output(&mut self, label: &str, line: &[u8]) {
+        let line = child::clip(&crate::escape_controls(&String::from_utf8_lossy(line)));
+        self.line(format_args!("{label}: {line}"));
     }
 
     /// restic's error messages and its last other lines under `label`.
@@ -97,6 +106,9 @@ pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: i
         }
     };
 
+    for pre in config.manifests.iter().flat_map(|m| &m.pre) {
+        run_pre(&restic, pre, &mut report);
+    }
     let plan = plan::plan(config, dirs);
     for line in plan.skipped.iter().chain(&plan.unreadable) {
         report.line(line);
@@ -105,7 +117,10 @@ pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: i
         report.fail(line);
     }
     let phase = Instant::now();
-    let copies = match copy::copy_databases(&spool, &plan.databases, sqlite::QUICK_ABOVE) {
+    let reserve = plan.commands.iter().fold(0u64, |sum, c| {
+        sum.saturating_add(c.max_mb.saturating_mul(MIB))
+    });
+    let copies = match copy::copy_databases(&spool, &plan.databases, reserve, sqlite::QUICK_ABOVE) {
         Ok(copies) => copies,
         Err(line) => {
             report.fail(line);
@@ -122,6 +137,9 @@ pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: i
         "phase copies {} ms",
         phase.elapsed().as_millis()
     ));
+    for state in &plan.commands {
+        command_state(&restic, &spool, state, &mut report);
+    }
 
     let named = named(config, &plan, &copies);
     let listed = manifest(&spool, &named, &mut report);
@@ -166,6 +184,81 @@ pub fn backup(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: i
     }
     finish(started, &mut report);
     u8::from(report.failures > 0)
+}
+
+/// One `[[pre]]` (section 6 step 4): its stdout and stderr into the run's output, then a line of
+/// how it ended; a non-zero exit, a timeout or an exec error warns, or fails the run when `fatal`.
+fn run_pre(restic: &Restic, pre: &Pre, report: &mut Report<impl Write>) {
+    let shown = shown_argv(&pre.argv);
+    let started = Instant::now();
+    let mut command = restic.child(&pre.argv[0]);
+    command.args(&pre.argv[1..]);
+    let mut lines = Lines::default();
+    let ran = child::run(
+        command,
+        &Stderr::Merged,
+        Some(Duration::from_secs(pre.timeout_s)),
+        |block| {
+            lines.feed(block, |line| report.output("pre output", line));
+            true
+        },
+    );
+    lines.finish(|line| report.output("pre output", line));
+    let problem = match ran {
+        Ok(done) if done.timed_out => format!("timed out after {} s", pre.timeout_s),
+        Ok(done) if done.status.success() => {
+            report.line(format_args!(
+                "pre {shown}: exited 0 ({} ms)",
+                started.elapsed().as_millis()
+            ));
+            return;
+        }
+        Ok(done) => ended(done.status),
+        Err(e) => format!("cannot be run: {e}"),
+    };
+    if pre.fatal {
+        report.fail(format_args!("paseka-backup: pre: {shown}: {problem}"));
+    } else {
+        report.line(format_args!(
+            "warning: pre {shown}: {problem}; the run goes on with the data as it is"
+        ));
+    }
+}
+
+/// One due command state (section 6 step 7): its new output in the spool, or one failure line
+/// and its previous output kept.
+fn command_state(
+    restic: &Restic,
+    spool: &Spool,
+    state: &CommandState,
+    report: &mut Report<impl Write>,
+) {
+    let label = state.spool_name.to_string_lossy().into_owned();
+    let dest = spool.dir().join(&state.spool_name);
+    let started = Instant::now();
+    let mut command = restic.child(&state.argv[0]);
+    command.args(&state.argv[1..]);
+    let captured = capture(command, &dest, state.max_mb, state.timeout_s);
+    for line in &captured.stderr {
+        report.line(format_args!("command {label} stderr: {line}"));
+    }
+    match captured.bytes {
+        Ok(bytes) => report.line(format_args!(
+            "command {label} -> {}: {bytes} B ({} ms)",
+            shown(&dest),
+            started.elapsed().as_millis()
+        )),
+        Err(reason) => {
+            let kept = if dest.symlink_metadata().is_ok() {
+                "; the previous output is kept"
+            } else {
+                ""
+            };
+            report.fail(format_args!(
+                "paseka-backup: command: {label}: {reason}{kept}"
+            ));
+        }
+    }
 }
 
 /// Whether this is the first use of section 8: no password file, and every repository local
@@ -480,7 +573,7 @@ fn back_up(
         let mut init = restic.command(Some(&repository.url));
         init.arg("init");
         match restic.run(init) {
-            Ok(out) if out.status.is_some_and(|s| s.success()) => report.line(format_args!(
+            Ok(out) if out.status.success() => report.line(format_args!(
                 "init {name}: {} ({} ms)",
                 shown(path),
                 started.elapsed().as_millis()
@@ -489,8 +582,7 @@ fn back_up(
                 report.restic(&format!("init {name}"), &out);
                 report.fail(format_args!(
                     "paseka-backup: init: {name}: restic {}",
-                    out.status
-                        .map_or_else(|| "was not waited for".into(), ended)
+                    ended(out.status)
                 ));
                 return;
             }
@@ -531,7 +623,7 @@ fn back_up(
         started.elapsed().as_millis()
     ));
     let snapshot = out.snapshot_id().map(crate::escape_controls);
-    match (out.status.and_then(|s| s.code()), snapshot) {
+    match (out.status.code(), snapshot) {
         (Some(0), Some(_)) => {}
         (Some(0), None) => report.fail(format_args!(
             "paseka-backup: backup: {name}: restic exited 0 without a snapshot in its summary"
@@ -541,7 +633,7 @@ fn back_up(
         )),
         _ => report.fail(format_args!(
             "paseka-backup: backup: {name}: restic {}",
-            out.status.map_or_else(|| "was not waited for".into(), ended)
+            ended(out.status)
         )),
     }
 }
