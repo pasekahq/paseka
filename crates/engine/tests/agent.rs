@@ -9,6 +9,7 @@ mod fake_gateway;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,8 +20,8 @@ use fake_gateway::{
     route_info, search_step, stop, text, text_block, text_step, thinking, tool_step, turns, usage,
 };
 use paseka_engine::agent::{
-    Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_OVERLOADED_RETRIES, Outcome, Sleeper,
-    Template, text_message,
+    Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_STEP_RETRIES, Outcome, Sleeper, Template,
+    text_message,
 };
 use paseka_engine::gateway::{Client, Error};
 use paseka_engine::policy::{
@@ -583,7 +584,7 @@ fn overloaded_past_the_retry_bound_ends_with_the_gateway_error() {
         retry_after: Some(1),
         ..gateway_error(ErrorClass::Overloaded)
     };
-    let tries = MAX_OVERLOADED_RETRIES as usize + 1;
+    let tries = MAX_STEP_RETRIES as usize + 1;
     let mut script: Vec<Answer> = (0..tries)
         .map(|_| Answer::Events(vec![route(), error_event(overloaded.clone())]))
         .collect();
@@ -598,6 +599,215 @@ fn overloaded_past_the_retry_bound_ends_with_the_gateway_error() {
     }
     assert_eq!(turns(&fake).len(), tries);
     assert_eq!(run.sleeper.0.len(), tries - 1);
+}
+
+/// The `unavailable` error qb sends when the vendor's stream broke after some output.
+fn broken_stream() -> GatewayError {
+    GatewayError {
+        message: Some("vendor stream broke: Peer disconnected".into()),
+        ..gateway_error(ErrorClass::Unavailable)
+    }
+}
+
+/// A step whose vendor stream breaks after `events`.
+fn broken_step(events: Vec<c4g::StreamEvent>) -> Answer {
+    let mut all = vec![route()];
+    all.extend(events);
+    all.push(error_event(broken_stream()));
+    Answer::Events(all)
+}
+
+/// Whether `wait` is resend `attempt`'s backoff: 2 s doubled per attempt up to 60 s, plus up
+/// to half of that.
+fn is_backoff(wait: Duration, attempt: u32) -> bool {
+    let base = Duration::from_secs((2u64 << (attempt - 1)).min(60));
+    wait >= base && wait <= base + base / 2
+}
+
+#[test]
+fn a_step_whose_vendor_stream_broke_is_resent_and_answers_with_the_second_reply_only() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        broken_step(vec![
+            thinking("half-thought"),
+            text("Half an ans"),
+            usage(5),
+        ]),
+        text_step("The whole answer."),
+        text_step("unreachable"),
+    ]);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(
+        out.messages,
+        vec![text_message(Role::Assistant, "The whole answer.")]
+    );
+    assert_eq!(out.steps.len(), 1);
+    assert_eq!(turns(&fake), vec![expected_body(0, &[]); 2]);
+    assert_eq!(run.sleeper.0.len(), 1, "{:?}", run.sleeper.0);
+    assert!(is_backoff(run.sleeper.0[0], 1), "{:?}", run.sleeper.0);
+}
+
+/// A tool `count` that counts its runs.
+struct Count(Arc<AtomicUsize>);
+
+impl Tool for Count {
+    fn definition(&self) -> c4g::Tool {
+        c4g::Tool {
+            name: "count".into(),
+            description: String::new(),
+            input_schema: Map::new(),
+            native: None,
+        }
+    }
+
+    fn run(&self, _input: &Map<String, Value>, _ctx: Context<'_>) -> Output {
+        let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        Output::ok(format!("run {n}"))
+    }
+}
+
+#[test]
+fn a_broken_step_after_a_tool_step_is_resent_with_its_result_and_never_runs_a_tool_twice() {
+    let dir = Scratch::new();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call("c1", "count", json!({}))]),
+        broken_step(vec![text("Counting again"), call("c2", "count", json!({}))]),
+        text_step("Counted once."),
+        text_step("unreachable"),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.extra.push(Box::new(Count(Arc::clone(&runs))));
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(out.messages.len(), 3, "{out:?}");
+    assert_eq!(
+        results(&out.messages[1]),
+        [("c1".to_owned(), false, "run 1".to_owned())]
+    );
+    assert_eq!(
+        out.messages[2],
+        text_message(Role::Assistant, "Counted once.")
+    );
+    let sent = turns(&fake);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1], sent[2]);
+    assert_eq!(sent_messages(&fake, 2), out.messages[..2]);
+    assert_eq!(request(&sent[2]).request_id, request_id(1));
+    assert_eq!(run.sleeper.0.len(), 1, "{:?}", run.sleeper.0);
+}
+
+#[test]
+fn a_stream_broken_on_every_attempt_ends_with_the_unavailable_error_after_growing_waits() {
+    let dir = Scratch::new();
+    let tries = MAX_STEP_RETRIES as usize + 1;
+    let mut script: Vec<Answer> = (0..tries).map(|_| broken_step(vec![text("Hal")])).collect();
+    script.push(text_step("unreachable"));
+    let fake = FakeGateway::start(script);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    match &out.ended {
+        Ended::Gateway(error) => assert_eq!(error, &broken_stream()),
+        other => panic!("{other:?}"),
+    }
+    assert!(out.messages.is_empty(), "{out:?}");
+    assert_eq!(turns(&fake).len(), tries);
+    let waits = &run.sleeper.0;
+    assert_eq!(waits.len(), tries - 1, "{waits:?}");
+    for (attempt, wait) in (1..).zip(waits) {
+        assert!(is_backoff(*wait, attempt), "{waits:?}");
+    }
+    assert!(waits.windows(2).all(|w| w[0] < w[1]), "{waits:?}");
+}
+
+#[test]
+fn overloaded_without_retry_after_is_resent_after_the_backoff() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        Answer::Reject(503, gateway_error(ErrorClass::Overloaded)),
+        text_step("Fine."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(turns(&fake).len(), 2);
+    assert_eq!(run.sleeper.0.len(), 1);
+    assert!(is_backoff(run.sleeper.0[0], 1), "{:?}", run.sleeper.0);
+}
+
+#[test]
+fn errors_that_are_not_transient_are_not_resent() {
+    let errors = [
+        GatewayError {
+            message: Some("messages: roles must alternate".into()),
+            ..gateway_error(ErrorClass::BadRequest)
+        },
+        gateway_error(ErrorClass::QuotaExhausted),
+        gateway_error(ErrorClass::NoRoute),
+        gateway_error(ErrorClass::Cancelled),
+        GatewayError {
+            retryable: false,
+            ..broken_stream()
+        },
+    ];
+    for error in errors {
+        let dir = Scratch::new();
+        let fake = FakeGateway::start(vec![
+            broken_step_with(error.clone()),
+            text_step("unreachable"),
+        ]);
+        let mut run = Run::new(&dir.0);
+        let out = run.go(&fake);
+
+        match &out.ended {
+            Ended::Gateway(got) | Ended::QuotaExhausted { error: got, .. } => {
+                assert_eq!(got, &error);
+            }
+            other => panic!("{error:?}: {other:?}"),
+        }
+        assert_eq!(turns(&fake).len(), 1, "{error:?}");
+        assert!(run.sleeper.0.is_empty(), "{error:?}: {:?}", run.sleeper.0);
+    }
+}
+
+/// A step that streams some text, then fails with `error`.
+fn broken_step_with(error: GatewayError) -> Answer {
+    Answer::Events(vec![route(), text("Par"), error_event(error)])
+}
+
+#[test]
+fn an_interrupt_during_the_wait_after_a_broken_stream_ends_the_turn_without_a_resend() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        broken_step(vec![text("Half")]),
+        text_step("unreachable"),
+    ]);
+    let mut waits = InterruptMidWait::default();
+    let out = Run::new(&dir.0).go_waiting(&fake, &mut waits);
+
+    assert!(matches!(out.ended, Ended::Interrupted), "{out:?}");
+    assert!(out.messages.is_empty(), "{out:?}");
+    assert_eq!(waits.0.len(), 1);
+    let (asked, took) = waits.0[0];
+    assert!(is_backoff(asked, 1), "{asked:?}");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(turns(&fake).len(), 1);
 }
 
 #[test]

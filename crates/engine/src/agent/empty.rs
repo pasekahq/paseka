@@ -141,7 +141,7 @@ impl Guard {
         self.attempts.push(Attempt::of(step, reason));
         if self.retries < EMPTY_RETRY_BUDGET && !self.deterministic() {
             self.retries += 1;
-            return Recovery::Retry(backoff(self.retries));
+            return Recovery::Retry(jittered_backoff(self.retries, BACKOFF_BASE_SECS));
         }
         Recovery::GiveUp
     }
@@ -206,10 +206,10 @@ pub(super) fn visible(text: &str) -> bool {
     !py_strip(&think::strip_blocks(text)).is_empty()
 }
 
-/// The wait before retry `attempt` (from 1): 5 s doubled per attempt up to 60 s, plus up to
-/// half of that again at random.
-fn backoff(attempt: u32) -> Duration {
-    let delay = (BACKOFF_BASE_SECS * 2f64.powi(attempt.saturating_sub(1).min(62).cast_signed()))
+/// The wait before retry `attempt` (from 1): `base_secs` doubled per attempt up to 60 s, plus
+/// up to half of that again at random; the reference's `jittered_backoff` with `max_delay=60.0`.
+pub(super) fn jittered_backoff(attempt: u32, base_secs: f64) -> Duration {
+    let delay = (base_secs * 2f64.powi(attempt.saturating_sub(1).min(62).cast_signed()))
         .min(BACKOFF_MAX_SECS);
     let bits = RandomState::new().hash_one(attempt) >> 11;
     #[allow(clippy::cast_precision_loss, reason = "53 bits fit the mantissa")]
