@@ -29,7 +29,8 @@
 //! Python tree `hive-py/` (ADR-0068):
 //! - `hive-py/**/*.py` and `hive-py/**/*.toml` keep the bans above that are not Rust syntax;
 //! - `module.toml` names only contracts of `contracts/index.json`;
-//! - `requirements.lock` pins only admitted packages.
+//! - `requirements.lock` and `requirements-test.lock` pin only admitted packages, each with
+//!   license ids from `[licenses] allow` of `deny.toml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -456,12 +457,35 @@ fn check_python_tree(root: &Path, known: &BTreeSet<String>, errors: &mut Errors)
             ));
         }
     }
-    for (name, version) in &tree.packages {
-        if !pytree::ADMITTED.contains(&name.as_str()) {
-            errors.push(format!(
-                "{}/requirements.lock: `{name}=={version}` is not admitted; a package needs an ADR with `Affects: {}, dep:py:{name}` (ADR-0068 section 3.5)",
-                pytree::DIR,
-                pytree::DIR
+    let allow = match pytree::license_allow(root) {
+        Ok(allow) => Some(allow),
+        Err(e) => {
+            errors.push(e);
+            None
+        }
+    };
+    for (lock, pins, admitted) in [
+        ("requirements.lock", &tree.packages, pytree::ADMITTED),
+        (
+            "requirements-test.lock",
+            &tree.test_packages,
+            pytree::TEST_ADMITTED,
+        ),
+    ] {
+        let dir = pytree::DIR;
+        for p in pins {
+            let (name, version) = (&p.name, &p.version);
+            if !admitted.contains(&name.as_str()) {
+                errors.push(format!(
+                    "{dir}/{lock}: `{name}=={version}` is not admitted; a package needs an ADR with `Affects: {dir}, dep:py:{name}` (ADR-0068 section 3.5)"
+                ));
+            }
+        }
+        if let Some(allow) = &allow {
+            errors.extend(pytree::license_violations(
+                &format!("{dir}/{lock}"),
+                pins,
+                allow,
             ));
         }
     }
@@ -747,11 +771,17 @@ let f = std::fs::File::open(path)?;
 
     const MODULE: &str = "role = \"hive\"\ncontracts = [\"C1\"]\n";
     const LOCK: &str = "# runtime\ncronsim==2.7 --hash=sha256:00  # BSD-3-Clause\n";
+    const TEST_LOCK: &str = "pytest==8.4.2 \\\n    --hash=sha256:00  # MIT\n";
+    const DENY: &str = "[licenses]\nallow = [\"MIT\", \"Apache-2.0\", \"BSD-3-Clause\"]\n";
 
-    /// Errors of `check_python_tree` on a temporary tree holding `files` under `hive-py/`.
+    /// Errors of `check_python_tree` on a temporary tree holding `files` under `hive-py/`, over
+    /// the test lock `TEST_LOCK` (unless `files` holds one) and `DENY` as the root's `deny.toml`.
     fn python_tree(name: &str, files: &[(&str, &str)]) -> Errors {
         let root = std::env::temp_dir().join(format!("xtask-arch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("hive-py")).unwrap();
+        std::fs::write(root.join("deny.toml"), DENY).unwrap();
+        std::fs::write(root.join("hive-py/requirements-test.lock"), TEST_LOCK).unwrap();
         for (rel, text) in files {
             let path = root.join("hive-py").join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -843,6 +873,49 @@ let f = std::fs::File::open(path)?;
         assert!(
             errors[0].starts_with("hive-py/requirements.lock: `requests==2.32.3` is not admitted"),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn python_tree_test_lock_holds_only_admitted_packages() {
+        let errors = python_tree(
+            "test-admitted",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", LOCK),
+                (
+                    "requirements-test.lock",
+                    "pytest==8.4.2  # MIT\nrequests==2.32.3  # Apache-2.0\n",
+                ),
+            ],
+        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0]
+                .starts_with("hive-py/requirements-test.lock: `requests==2.32.3` is not admitted"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn python_tree_license_ids_must_be_allowed_by_deny_toml() {
+        let errors = python_tree(
+            "licenses",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", "cronsim==2.7  # GPL-3.0-only\n"),
+                (
+                    "requirements-test.lock",
+                    "pytest==8.4.2  # MIT\npackaging==25.0  # Apache-2.0 OR BSD-2-Clause\n",
+                ),
+            ],
+        );
+        assert_eq!(
+            errors,
+            [
+                "hive-py/requirements.lock:1: `cronsim==2.7`: license `GPL-3.0-only` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)",
+                "hive-py/requirements-test.lock:2: `packaging==25.0`: license `BSD-2-Clause` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)",
+            ]
         );
     }
 
