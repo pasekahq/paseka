@@ -1,7 +1,8 @@
 # The privileged helper paseka-priv (ADR-0073): a root daemon that runs only the commands of
 # /etc/paseka/priv.toml for the uids it lists, over /run/paseka-priv/priv.sock, and audits every call
-# to /var/log/paseka-priv/audit.jsonl and the journal. The engine keeps NoNewPrivileges and has no
-# sudo; its terminal runs `/usr/local/lib/paseka/paseka-priv run <id> [<arg>]` instead.
+# to /var/log/paseka-priv/audit.jsonl and the journal. An engine installed with its sandbox (drop-in
+# 05-sandbox.conf, ADR-0117) keeps NoNewPrivileges and has no sudo; its terminal runs
+# `/usr/local/lib/paseka/paseka-priv run <id> [<arg>]` instead. Without the sandbox it uses sudo.
 #
 # Install as root (docs/runbooks/mvp-pilot-cutover.md part 5.2): the binary as
 # /usr/local/lib/paseka/paseka-priv (root 0755; never a file in the paseka account's home, which that

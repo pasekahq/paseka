@@ -1,29 +1,38 @@
 #!/bin/sh
 # Installs a paseka release for the current account, without root (ADR-0042 section 10, ADR-0056
 # section 6, ADR-0070, ADR-0071 section 8, ADR-0075, ADR-0078,
-# ADR-0097, ADR-0101, ADR-0103, ADR-0115), or as root the engine's system unit (ADR-0069, ADR-0111).
-#   deploy/install.sh RELEASE_DIR
+# ADR-0097, ADR-0101, ADR-0103, ADR-0115), or as root the engine's system unit (ADR-0069, ADR-0111,
+# ADR-0117).
+#   deploy/install.sh [--sandbox] RELEASE_DIR
 #   deploy/install.sh --connector NAME --dir DIR RELEASE_DIR
 #   deploy/install.sh --verify RELEASE_DIR
-#   deploy/install.sh --system ACCOUNT [--params FILE] [--owner-full-access] [--root DIR]
+#   deploy/install.sh --system ACCOUNT [--sandbox [--params FILE] [--owner-full-access]] [--root DIR]
 # Before copying anything, all three check every file RELEASE_DIR/SHA256SUMS lists against it, and
 # that it lists every paseka binary and otherwise only the root helper paseka-priv and connector files
 # connectors/<name>/<file>; the third stops there and writes nothing. The first puts the binaries into $HOME/.local/bin (mode 0755) and the
 # user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
 # no connector and not paseka-priv, which the owner installs as root (ADR-0073), and the backup
-# script backup.sh beside this script as $HOME/.local/bin/paseka-backup (mode 0755). The class slices
+# script backup.sh beside this script as $HOME/.local/bin/paseka-backup (mode 0755). The engine's
+# user unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also puts
+# the sandbox drop-in systemd/paseka-engine.service.d/05-sandbox.conf into the unit's drop-in
+# directory, and without it it names 05-sandbox.conf and 10-deny-secrets.conf still there, which
+# keep the sandbox (or its user namespace) on. The class slices
 # hive-heads, hive-urgent and background get their caps appended (ADR-0103): CPUQuota a share of
 # the CPUs (nproc), and the IOPS caps shares of the [host.io] table of paseka.toml, without which
 # they get none; it says so, and whether the user manager has the io controller. Before it
 # replaces a slice of other bytes, it prints one line naming each Key=value of the installed file
 # that the new one lacks; it writes and removes no drop-in of a slice. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
-# The fourth, as root, fills the placeholders of systemd/system/paseka-engine.service, its gateway
-# proxy's two units and the drop-ins of systemd/system/paseka-engine.service.d for ACCOUNT and the
-# KEY=VALUE lines of FILE, and puts them into /etc/systemd/system (under DIR with --root, which
-# needs no root); a drop-in with a placeholder neither fills is skipped with one line, and
+# The fourth, as root, fills the placeholders of systemd/system/paseka-engine.service and its gateway
+# proxy's two units for ACCOUNT and puts them into /etc/systemd/system (under DIR with --root,
+# which needs no root). The engine's unit has no sandbox, so its tools may use sudo (ADR-0117);
+# only with --sandbox it also fills the drop-ins of systemd/system/paseka-engine.service.d, the
+# sandbox 05-sandbox.conf and the drop-ins 10 to 40 that narrow or widen it, for ACCOUNT and the
+# KEY=VALUE lines of FILE; a drop-in with a placeholder neither fills is skipped with one line, and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
-# foreign file of the drop-in directory stays.
+# foreign file of the drop-in directory stays, and a run without --sandbox names each drop-in of
+# the sandbox still in place; one that finds drop-ins 10 to 40 without 05 (a host installed
+# before ADR-0117) fails before any write, naming them.
 # The first keeps the record $HOME/.local/bin/paseka-install.record: the release's identity (the
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
 # rename after the last binary is in place, when a binary was written or no record exists. Before
@@ -40,8 +49,8 @@ fail() {
 }
 
 usage() {
-  echo "usage: deploy/install.sh [--connector NAME --dir DIR | --verify] RELEASE_DIR" >&2
-  echo "       deploy/install.sh --system ACCOUNT [--params FILE] [--owner-full-access] [--root DIR]" >&2
+  echo "usage: deploy/install.sh [--sandbox | --connector NAME --dir DIR | --verify] RELEASE_DIR" >&2
+  echo "       deploy/install.sh --system ACCOUNT [--sandbox [--params FILE] [--owner-full-access]] [--root DIR]" >&2
   exit 2
 }
 
@@ -325,13 +334,37 @@ system_install() {
   dropdir=$unitdir/paseka-engine.service.d
   optional=40-owner-full-access.conf
   changed=0
-  reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"
+  # Drop-ins 10 to 40 build on 05 (the bind of the paseka sockets under 40's tmpfs, for one): a
+  # host installed before ADR-0117 has them without 05, and a unit without the sandbox under them
+  # would be neither the sandbox nor a plain process. The owner chooses before anything is written.
+  if [ "$sandbox" -eq 0 ] && [ ! -e "$dropdir/05-sandbox.conf" ]; then
+    orphans=""
+    for template in "$source"/paseka-engine.service.d/*.conf; do
+      name=${template##*/}
+      if [ -e "$dropdir/$name" ]; then orphans="$orphans${orphans:+ }$name"; fi
+    done
+    if [ -n "$orphans" ]; then
+      fail system "$dropdir holds $orphans of the engine's sandbox without 05-sandbox.conf, which they build on (ADR-0117): run again with --sandbox (and --params, --owner-full-access as before) to keep the sandbox, or remove them to run the engine without it (docs/runbooks/mvp-pilot-cutover.md part 6.3); nothing was written"
+    fi
+  fi
+  reason=$(mkdir -p "$unitdir" 2>&1) || fail system "$reason"
+  if [ "$sandbox" -eq 1 ]; then
+    reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"
+  fi
   for unit in paseka-engine.service paseka-qb-proxy.socket paseka-qb-proxy.service; do
     render "$source/$unit" "$work/$unit" || fail system "$unit has placeholders no input fills: $missing"
     place "$work/$unit" "$unitdir/$unit" 0644 || fail system "$reason"
   done
   for template in "$source"/paseka-engine.service.d/*.conf; do
     name=${template##*/}
+    if [ "$sandbox" -eq 0 ]; then
+      if [ -e "$dropdir/$name" ]; then
+        echo "kept $dropdir/$name: a drop-in of the sandbox, which this run without --sandbox does not write; rm it to run the engine without the sandbox (docs/runbooks/mvp-pilot-cutover.md part 6.3)"
+      else
+        echo "skipped $name: only with --sandbox"
+      fi
+      continue
+    fi
     if [ "$name" = "$optional" ] && [ "$full" -eq 0 ]; then
       if [ -e "$dropdir/$name" ]; then
         echo "kept $dropdir/$name: without --owner-full-access, as this script removes nothing (docs/runbooks/mvp-pilot-cutover.md part 6.3)"
@@ -362,16 +395,19 @@ EOF
 here=$(dirname "$0")
 if [ "${1:-}" = --system ]; then
   [ "$#" -ge 2 ] || usage
-  account=$2 params="" full=0 root=""
+  account=$2 params="" full=0 sandbox=0 root=""
   shift 2
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --params) [ "$#" -ge 2 ] || usage; params=$2; shift 2 ;;
       --owner-full-access) full=1; shift ;;
+      --sandbox) sandbox=1; shift ;;
       --root) [ "$#" -ge 2 ] || usage; root=$2; shift 2 ;;
       *) usage ;;
     esac
   done
+  # --params and --owner-full-access only fill or widen the sandbox's drop-ins.
+  if [ "$sandbox" -eq 0 ] && { [ -n "$params" ] || [ "$full" -eq 1 ]; }; then usage; fi
   case "$root" in
     "" | /*) ;;
     *) root=$(pwd)/$root ;;
@@ -380,9 +416,10 @@ if [ "${1:-}" = --system ]; then
   exit 0
 fi
 
-connector="" dir="" connector_mode=0 dir_given=0 verify_mode=0
+connector="" dir="" connector_mode=0 dir_given=0 verify_mode=0 sandbox=0
 while [ "$#" -gt 1 ]; do
   case "$1" in
+    --sandbox) sandbox=1; shift ;;
     --connector) [ "$#" -gt 2 ] || usage; connector=$2; connector_mode=1; shift 2 ;;
     --dir) [ "$#" -gt 2 ] || usage; dir=$2; dir_given=1; shift 2 ;;
     --verify) verify_mode=1; shift ;;
@@ -391,6 +428,7 @@ while [ "$#" -gt 1 ]; do
 done
 if [ "$#" -ne 1 ] || [ "$connector_mode" -ne "$dir_given" ]; then usage; fi
 if [ "$verify_mode" -eq 1 ] && [ "$connector_mode" -eq 1 ]; then usage; fi
+if [ "$sandbox" -eq 1 ] && [ "$verify_mode$connector_mode" != 00 ]; then usage; fi
 case "$1" in
   -*) usage ;;
 esac
@@ -502,6 +540,8 @@ for unit in $units $slices; do
   [ -f "$here/systemd/$unit" ] || fail verify "$unit is missing in $here/systemd"
 done
 [ -f "$here/backup.sh" ] || fail verify "backup.sh is missing in $here"
+sandbox_dropin=$here/systemd/paseka-engine.service.d/05-sandbox.conf
+[ -f "$sandbox_dropin" ] || fail verify "paseka-engine.service.d/05-sandbox.conf is missing in $here/systemd"
 host_io "$config/paseka/paseka.toml"
 cpus=$(nproc 2>&1) || fail slices "nproc: $cpus"
 
@@ -544,6 +584,20 @@ reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
 for unit in $units; do
   place "$here/systemd/$unit" "$unitdir/$unit" 0644 || fail units "$reason"
 done
+# The engine's sandbox (ADR-0117): 05 only on request; this script removes no drop-in.
+dropdir=$unitdir/paseka-engine.service.d
+kept_sandbox=0
+if [ "$sandbox" -eq 1 ]; then
+  reason=$(mkdir -p "$dropdir" 2>&1) || fail units "$reason"
+  place "$sandbox_dropin" "$dropdir/05-sandbox.conf" 0644 || fail units "$reason"
+else
+  for name in 05-sandbox.conf 10-deny-secrets.conf; do
+    if [ -e "$dropdir/$name" ]; then
+      kept_sandbox=1
+      echo "kept $dropdir/$name: a drop-in of the engine's sandbox, which this run without --sandbox does not write; while it is there the engine's tools cannot use sudo; rm it to run the engine without the sandbox (docs/runbooks/mvp-pilot-cutover.md part 6.2)"
+    fi
+  done
+fi
 for slice in $slices; do
   made="$unitdir/.$slice.$$"
   reason=$(class_slice "$slice" "$made" 2>&1) || { rm -f "$made"; fail slices "$reason"; }
@@ -567,6 +621,13 @@ fi
 
 if [ ! -f "$config/paseka/paseka.toml" ]; then
   echo "write $config/paseka/paseka.toml before the first start (see docs/paseka.example.toml)"
+fi
+if [ "$sandbox" -eq 1 ]; then
+  echo "the engine's user unit runs in its sandbox $dropdir/05-sandbox.conf: its tools cannot use sudo (ADR-0117)"
+elif [ "$kept_sandbox" -eq 1 ]; then
+  echo "the engine's user unit keeps the sandbox drop-ins named above until they are removed (ADR-0117)"
+else
+  echo "the engine's user unit runs without a sandbox: its tools may use sudo where this account has it; --sandbox adds the sandbox drop-in (ADR-0117)"
 fi
 cat <<EOF
 next, as this account:
