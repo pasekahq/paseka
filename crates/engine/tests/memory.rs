@@ -36,6 +36,7 @@ impl Stores {
         let dir = Scratch::new();
         let brain = Brain {
             soul: dir.path("SOUL.md"),
+            name: None,
             index: dir.path("INDEX.md"),
             memory: dir.path("memories/MEMORY.md"),
             user: dir.path("memories/USER.md"),

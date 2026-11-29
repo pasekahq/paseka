@@ -134,6 +134,8 @@ impl std::error::Error for Error {
 pub struct Brain {
     /// SOUL.md, the identity.
     pub soul: PathBuf,
+    /// The assistant's name, stated after SOUL.md when set.
+    pub name: Option<String>,
     /// INDEX.md of the knowledge base, named by the prompt and not read.
     pub index: PathBuf,
     /// MEMORY.md, the agent's notes.
@@ -190,6 +192,7 @@ impl Host {
 pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String, Error> {
     let stable = [
         context::soul(&brain.soul)?,
+        brain.name.as_deref().map_or_else(String::new, name_line),
         brain.core.render(),
         index_pointer(&brain.index),
         TASK_COMPLETION_GUIDANCE.to_owned(),
@@ -247,6 +250,10 @@ fn host_info_value<'a>(prompt: &'a str, label: &str) -> &'a str {
                 .find_map(|line| line.strip_prefix(label)?.strip_prefix(':'))
         })
         .map_or("", py_strip)
+}
+
+fn name_line(name: &str) -> String {
+    format!("Your name is {name}.")
 }
 
 fn index_pointer(index: &Path) -> String {

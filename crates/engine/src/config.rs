@@ -220,6 +220,12 @@ pub const SOUL_FILE: Setting = Setting {
     env: "PASEKA_ENGINE_SOUL_FILE",
 };
 
+/// The assistant's name, which the system prompt states after SOUL.md; unset, it states none.
+pub const BOT_NAME: Setting = Setting {
+    key: "engine.bot_name",
+    env: "PASEKA_ENGINE_BOT_NAME",
+};
+
 /// INDEX.md of the knowledge base, which the system prompt points to.
 pub const INDEX_FILE: Setting = Setting {
     key: "engine.index_file",
