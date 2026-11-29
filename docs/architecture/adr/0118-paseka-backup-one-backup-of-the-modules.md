@@ -467,11 +467,35 @@ environment and the timer, with these changes:
   command state cannot work in this unit. A command state that needs root runs
   `paseka-priv run <id>` against a policy command with `stdout = "caller"` (section 12.1), which
   carries outputs of any size up to the state's `max_mb`. Running this unit without its sandbox so
-  that `sudo` works, as ADR-0117 does for the engine, is not chosen: it would drop the read-only
-  file system, the private `/tmp`, the address-family and system-call limits of a unit that reads
-  every module's secrets and talks to remote hosts, and give every set-uid program back to each
-  of its children and restic's, while a backup's root output is a short fixed list of commands
-  the owner's policy can name one by one.
+  that `sudo` works, as ADR-0117 does for the engine, is not chosen. On a host of case (a) it would
+  drop the read-only file system and the private `/tmp`; on a host of case (b) those are inert
+  anyway (ADR-0069) and the drop-in below clears them, but `NoNewPrivileges` is also implied by
+  the system-call filter, `RestrictAddressFamilies=`, `RestrictNamespaces=`,
+  `MemoryDenyWriteExecute=` and the other seccomp options (ADR-0117), which apply on both hosts.
+  `sudo` would need all of them gone from a unit that reads every module's secrets and talks to
+  remote hosts, and every set-uid program given back to each of its children and restic's, while
+  a backup's root output is a short fixed list of commands the owner's policy can name one by
+  one.
+- The socket of `paseka-priv` on both host states of ADR-0069. `paseka-priv.service` binds
+  `/run/paseka-priv/priv.sock` in its own mount namespace; the client `paseka-priv run` runs
+  inside this unit. This unit's sandbox is the one place that decides whether the client reaches
+  it:
+  - Case (a), unprivileged user namespaces unrestricted: the unit runs in its own user and mount
+    namespace, sees the host's `/run` read-only and connects by path; `connect()` to a socket on
+    a read-only mount is not refused (ADR-0073 section 9).
+  - Case (b), `kernel.apparmor_restrict_unprivileged_userns=1`: the user manager still puts a unit
+    with namespace options into an unprivileged user namespace, whose AppArmor profile
+    `unprivileged_userns` refuses `connect` to a socket bound in another mount namespace (ADR-0069
+    section 2). This unit then takes the treatment of the other clients of a system socket:
+    `deploy/systemd/system/client-no-userns.conf` as
+    `paseka-backup.service.d/90-system-engine.conf`, which clears `ProtectSystem`, `ProtectHome`,
+    `PrivateTmp` and `ReadWritePaths`, inert on that host in any case. `deploy/bootstrap.sh`
+    installs it by the same path and list as for the other clients: `paseka-backup` joins
+    `client_units`, which it applies when the engine is the system unit, the way a host of case
+    (b) runs (ADR-0069 section 2, ADR-0114 profile `system`). `docs/runbooks/backup-restore.md`
+    gives the same `install` line the other services' runbooks give for a host set up by hand.
+    The unit holds no namespace option beyond those four, so with the drop-in it runs without a
+    user namespace and connects, its seccomp options and `NoNewPrivileges` still on.
 
 #### 12.1 Root output through `paseka-priv`
 
@@ -492,13 +516,16 @@ it is) or `"caller"`; any other value is refused at load with `stdout must be "c
   signal, timeout and audit stay as ADR-0073 says.
 - The size limit is the caller's: `paseka-backup` reads the pipe of the command state and closes it
   past `max_mb`, which ends the root child with `EPIPE` or `SIGPIPE` as under `| head -c`; the
-  state fails and keeps its previous output (section 6 step 7). The earlier of the state's
-  `timeout_s` and the policy's `timeout_s` (at most 3600 s) ends a slow command.
+  state fails and keeps its previous output (section 6 step 7). At the state's `timeout_s`
+  `paseka-backup` ends the client; a `"caller"` command whose client went away runs until the
+  policy's `timeout_s` (at most 3600 s), so that timeout bounds it; step 11 may end such a command
+  when its client hangs up.
 - The descriptor is one the caller already holds open for writing, so the root child writes
   nowhere the caller could not.
-- The backup unit reaches `/run/paseka-priv/priv.sock` on its read-only `/run` as the engine does
-  (ADR-0073 section 9), with `AF_UNIX` among its address families; `SO_PEERCRED` gives the daemon
-  the account's own uid from outside the unit's user namespace, so `allowed_uids` names that uid.
+- The backup unit reaches `/run/paseka-priv/priv.sock` as section 12 decides for both host
+  states, with `AF_UNIX` among its address families; `SO_PEERCRED` gives the daemon the account's
+  own uid, from outside the unit's user namespace where it has one, so `allowed_uids` names that
+  uid.
 
 ### 13. Budgets
 
@@ -590,7 +617,7 @@ ADR-0115's script. Rust steps are proved in the Rust test lane (`python3 -m ci.b
 locally, CI jobs `test` and `architecture`), against a fake `restic` that the test writes as a
 POSIX sh script recording its argv and environment; the real restic runs only in job
 `systemd-units`. Step 11 changes only `crates/priv` and merges at any point before a manifest
-uses a `"caller"` command. The ADR gate counts only ADRs added in the same change, so steps 1 and 2 each
+uses a `"caller"` command; step 12 follows steps 5, 10 and 11. The ADR gate counts only ADRs added in the same change, so steps 1 and 2 each
 add a short ADR naming their new crate and dependencies and pointing at this record. The 55
 reference tests are 27 test functions plus 28 parametrised cases of three of them; each is carried
 over by meaning as listed, with synthetic fixtures.
@@ -608,6 +635,7 @@ over by meaning as listed, with synthetic fixtures.
 | 9. Release and install | `ci/release.sh`, `deploy/install.sh`, `deploy/backup.sh` (removed), `deploy/bootstrap.sh`, `ci/install_run.py`, `ci/bootstrap_run.py`, `ci/budgets.sh`, `.github/workflows/ci.yml`, AGENTS.md, README.md | (1) the release holds `paseka-backup`, static, answering `--version`; (2) `install.sh` installs it with the binaries, lists it in `--verify` and the install record, and no longer installs a script; (3) `bootstrap.sh` keeps no backup-script line and `--uninstall` removes the binary through the install record; (4) the size budget of section 13 | jobs `release` and `budgets` | none |
 | 10. Unit and round trip | `deploy/systemd/paseka-backup.service`, `deploy/systemd/paseka-backup.timer`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`, AGENTS.md, README.md | (1) the installed unit backs up synthetic paseka and qb state and a synthetic module manifest into a local repository and a second local one by `copy_from` while a WAL database is written, and its properties show section 12's values; (2) after the directories are deleted, `restore` gives every file its bytes and every database its rows and `integrity_check`, and `restore-test` passes and fails as section 10 says; (3) a second run reuses the unchanged copies, a database removed during the run is skipped; (4) three runs leave what the retention keeps, a `final-2026` snapshot kept; (5) the run's `VmHWM` within section 13 | job `systemd-units` | `test_wrapper_execs_under_idle_io_and_nice` |
 | 11. Root output through `paseka-priv` | `crates/priv/src/policy.rs`, `crates/priv/src/wire.rs`, `crates/priv/src/serve.rs`, `crates/priv/src/child.rs`, `crates/priv/src/client.rs`, `crates/priv/tests/serve.rs`, `crates/priv/AGENTS.md`, `ci/priv_run.py` | (1) the policy accepts `stdout = "capture"` and `"caller"` and refuses another value with its line; (2) `paseka-priv run` of a `"caller"` command writes a 64 MiB output into the client's stdout pipe byte for byte, with `stdout_bytes` 0 in the reply and `"stdout":"caller"` in the audit line; (3) a `"caller"` call without a descriptor, or with one that is not a writable pipe or file, is refused `bad_stdout` and the command does not run; (4) a reader that closes the pipe early ends the child by `EPIPE` or `SIGPIPE` within the timeout; (5) `paseka-priv serve`'s `VmHWM` after a 64 MiB `"caller"` call stays within its budget | Rust test lane; job `budgets` (`ci/priv_run.py`) | none: the reference ran `sudo`; the state's own behaviour is carried in step 5 |
+| 12. Root output from inside the installed unit on both host states | `deploy/bootstrap.sh` (`paseka-backup` in `client_units`), `ci/bootstrap_run.py`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`; `deploy/systemd/system/client-no-userns.conf` byte for byte as it is | (1) `deploy/bootstrap.sh --profile system` installs `client-no-userns.conf` as `paseka-backup.service.d/90-system-engine.conf` beside the other clients' and `--uninstall` removes it (`ci/bootstrap_run.py root`); (2) with `paseka-priv.service` installed as root on a synthetic policy holding one `"caller"` command of 20 MiB of synthetic output, the installed `paseka-backup.service` under `kernel.apparmor_restrict_unprivileged_userns=1` with that drop-in ends `Result=success` with the command state's spool file holding those bytes; (3) the same without the drop-in fails that state with the connect refusal in its line, the case the drop-in exists for; (4) under `kernel.apparmor_restrict_unprivileged_userns=0` without the drop-in the unit runs in its own mount namespace and ends `Result=success` with the same bytes | job `systemd-units`: the step sets each state with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` and `=0`, as its user namespace step already does for `=0` | none |
 
 Not carried: `test_profile_config_loads_with_expected_policy` and
 `test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the
