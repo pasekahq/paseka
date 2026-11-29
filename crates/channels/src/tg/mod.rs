@@ -13,7 +13,7 @@ mod sent;
 mod settings;
 
 pub use channel::{Channel, Dispatch, RunError};
-pub use follow::EMPTY_ANSWER;
+pub use follow::{EMPTY_ANSWER, TRANSIENT_FAILURE};
 pub use guest_gate::{
     Failure, GATE_TIMEOUT, GateWorker, GuestGate, GuestGateConfig, Route, Verdict, route,
 };

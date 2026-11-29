@@ -24,6 +24,17 @@ pub(super) const EMPTY_SENTINEL: &str = "(empty)";
 pub const EMPTY_ANSWER: &str = "⚠️ The model returned no response after processing tool results. \
      This can happen with some models — try again or rephrase your question.";
 
+/// What the owner sees instead of the line of a turn that failed with a transient gateway
+/// error (`unavailable`, `overloaded`) after the engine's resends of the step.
+pub const TRANSIENT_FAILURE: &str = "⚠️ Не получилось ответить: связь с моделью несколько раз \
+     подряд оборвалась. Это временный сбой на стороне провайдера — пришлите сообщение ещё раз \
+     через минуту.";
+
+/// The engine's failure line names the C4G class after this prefix (`Ended::Gateway`).
+const GATEWAY_ERROR: &str = "gateway error ";
+/// The classes of a transient gateway error, which the engine resends before it gives up.
+const TRANSIENT_CLASSES: [&str; 2] = ["unavailable", "overloaded"];
+
 /// A turn the engine accepted; its answers reply to `reply_to`.
 struct Followed {
     turn: String,
@@ -276,7 +287,18 @@ fn outcome_text(outcome: TurnOutcome, line: Option<&str>) -> Option<String> {
     }
 }
 
-/// The failed-run branch of the reference's empty-answer normalisation over the turn's line.
+/// Whether `line` names a transient gateway class: `gateway error <class>:`.
+fn transient(line: &str) -> bool {
+    line.split(GATEWAY_ERROR).skip(1).any(|rest| {
+        TRANSIENT_CLASSES.iter().any(|class| {
+            rest.strip_prefix(class)
+                .is_some_and(|after| after.starts_with(':'))
+        })
+    })
+}
+
+/// The failed-run branch of the reference's empty-answer normalisation over the turn's line;
+/// a transient gateway error gives [`TRANSIENT_FAILURE`].
 fn failure_text(error: &str) -> String {
     let lower = error.to_lowercase();
     if lower.contains("session storage") {
@@ -290,6 +312,9 @@ fn failure_text(error: &str) -> String {
              again in a moment."
         }
         .to_owned();
+    }
+    if transient(&lower) {
+        return TRANSIENT_FAILURE.to_owned();
     }
     let context = [
         "context",

@@ -31,8 +31,11 @@ use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 
 pub use dispatch::DEFAULT_CONCURRENT_TOOL_TIMEOUT;
 
-/// Most retries of one step that the gateway answered with `overloaded`.
-pub const MAX_OVERLOADED_RETRIES: u32 = 3;
+/// Most resends of one step after transient gateway errors: `overloaded`, and `unavailable`
+/// such as a vendor stream that broke mid-answer (the reference's `api_max_retries`).
+pub const MAX_STEP_RETRIES: u32 = 3;
+/// First wait before a step is resent after a transient error without `retry_after`.
+const TRANSIENT_BACKOFF_BASE_SECS: f64 = 2.0;
 /// Most nudges in a row after replies that stopped for tool use without a call.
 const MAX_DROPPED_TOOL_CALL_RETRIES: u32 = 3;
 /// The user message sent after a reply that stopped for tool use without a call.
@@ -123,7 +126,7 @@ pub enum Ended {
         /// The gateway's error.
         error: GatewayError,
     },
-    /// Another gateway error class, or `overloaded` past [`MAX_OVERLOADED_RETRIES`].
+    /// Another gateway error class, or a transient one past [`MAX_STEP_RETRIES`].
     Gateway(GatewayError),
     /// The connection failed, timed out, broke the wire format or was cut.
     Transport(Error),
@@ -837,9 +840,11 @@ impl Agent<'_> {
         }
     }
 
-    /// One step: the turn, retried while the gateway is overloaded, and sent once more at once
-    /// without its thinking blocks when the vendor refused one of their signatures; `unsigned`
-    /// then stays set so the turn's later requests leave them out as well.
+    /// One step: the turn, sent again up to [`MAX_STEP_RETRIES`] times after a transient
+    /// gateway error ([`transient_wait`]), and sent once more at once without its thinking
+    /// blocks when the vendor refused one of their signatures; `unsigned` then stays set so the
+    /// turn's later requests leave them out as well. A failed attempt's partial reply is
+    /// dropped: only a complete step reaches the conversation, so its tool calls never run.
     fn answer(
         &self,
         request: &TurnRequest,
@@ -909,19 +914,26 @@ impl Agent<'_> {
                 request = Cow::Owned(without_thinking(&request));
                 continue;
             }
-            match (error.class, error.retry_after) {
-                (ErrorClass::QuotaExhausted, _) => {
-                    return Err(Ended::QuotaExhausted {
-                        line: quota_line(&request.route, error.resets_at),
-                        error,
-                    });
-                }
-                (ErrorClass::Overloaded, Some(seconds)) if retries < MAX_OVERLOADED_RETRIES => {
-                    retries += 1;
-                    sleeper.sleep(Duration::from_secs(seconds), interrupt);
-                }
-                _ => return Err(Ended::Gateway(error)),
+            if error.class == ErrorClass::QuotaExhausted {
+                return Err(Ended::QuotaExhausted {
+                    line: quota_line(&request.route, error.resets_at),
+                    error,
+                });
             }
+            if retries == MAX_STEP_RETRIES {
+                return Err(Ended::Gateway(error));
+            }
+            let Some(wait) = transient_wait(&error, retries + 1) else {
+                return Err(Ended::Gateway(error));
+            };
+            retries += 1;
+            eprintln!(
+                "paseka-engine: step {} resent after {} ({retries}/{MAX_STEP_RETRIES}) in {} ms",
+                request.request_id,
+                error.class.as_str(),
+                wait.as_millis()
+            );
+            sleeper.sleep(wait, interrupt);
         }
     }
 
@@ -1043,6 +1055,27 @@ fn no_progress(before: &[Message], compression: &Compression) -> Option<usize> {
     let progress = messages.len() < before.len()
         || (after > 0 && after.saturating_mul(100) < tokens.saturating_mul(95));
     (!progress).then_some(after)
+}
+
+/// The wait before resend `attempt` (from 1) of a step the gateway failed with `error`, or
+/// `None` when the error is not transient. A `retry_after` is waited as given (`overloaded`
+/// always resends after it, as before); `overloaded` without it and `unavailable` (a vendor or
+/// qbd failure, such as a vendor stream that broke after some output) wait as the reference's
+/// `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s doubled per attempt up to
+/// 60 s, plus up to half of that again at random. Only errors qb marks `retryable` are
+/// transient; `quota_exhausted` has its own end, `context_too_long` its compaction,
+/// `bad_request` the thinking-signature resend, and `auth`, `cancelled` and `no_route` never
+/// succeed when sent again.
+fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
+    let retry_after = error.retry_after.map(Duration::from_secs);
+    match error.class {
+        ErrorClass::Overloaded if retry_after.is_some() => retry_after,
+        ErrorClass::Overloaded | ErrorClass::Unavailable if error.retryable => Some(
+            retry_after
+                .unwrap_or_else(|| empty::jittered_backoff(attempt, TRANSIENT_BACKOFF_BASE_SECS)),
+        ),
+        _ => None,
+    }
 }
 
 /// Whether `error` is the vendor refusing the signature of a thinking block the request
