@@ -1,0 +1,44 @@
+# paseka.toml of an owner install, written by deploy/bootstrap.sh from deploy/paseka.toml.in.
+# Every key is in docs/paseka.example.toml. A rerun with other answers rewrites this file and keeps
+# the previous one beside it as paseka.toml.bak.<UTC time>.
+
+[inbox]
+root = "@STATE@/inbox"
+socket = "@RUNTIME@/inbox.sock"
+deliver = true
+
+[engine]
+journal = "@STATE@/engine/journal.sqlite3"
+c6_socket = "@RUNTIME@/c6.sock"
+owner_session = "agent:main:telegram:dm:@OWNER_ID@"
+default_route = "main"
+service_unit = "paseka-engine.service"
+main_channel = "telegram"
+bot_name = "@BOT_NAME@"
+soul_file = "@STATE@/engine/brain/SOUL.md"
+index_file = "@STATE@/engine/brain/INDEX.md"
+memory_file = "@STATE@/engine/brain/memories/MEMORY.md"
+user_file = "@STATE@/engine/brain/memories/USER.md"
+skills_dir = "@STATE@/engine/brain/skills"
+terminal_output = "@STATE@/engine/terminal"
+
+[engine.compression]
+route = "main"
+
+[qb]
+socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
+
+[telegram]
+token_file = "@TOKEN_FILE@"
+owner_ids = "@OWNER_ID@"
+attachments_dir = "@STATE@/telegram/attachments"
+#full
+#full [memory]
+#full archive = "@STATE@/memory/memory.archive"
+#full socket = "@RUNTIME@/memory.sock"
+#full
+#full [garden]
+#full store = "@STATE@/garden/garden.sqlite3"
+#full socket = "@RUNTIME@/garden.sock"
+#full producer_key_file = "@STATE@/inbox/producer.key"
+#full core_file = "@STATE@/garden/core.md"

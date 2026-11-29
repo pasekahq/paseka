@@ -1,7 +1,8 @@
 //! The system prompt: the whole render of a synthetic brain, skills directory and repository
 //! against its golden file, the core tier with its overrides and its token ceiling, the skills
-//! index switched on and without a directory, the memory blocks over their limits, the cut of a
-//! long SOUL.md, the zone of the `Conversation started` line and the reuse of a stored prompt.
+//! index switched on and without a directory, the bot name line, the memory blocks over their
+//! limits, the cut of a long SOUL.md, the zone of the `Conversation started` line and the reuse of
+//! a stored prompt.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -84,6 +85,7 @@ fn setup() -> Setup {
     central_european_zone(&zoneinfo, "Fixture/Capital");
     let brain = Brain {
         soul: root.path("brain").join("SOUL.md"),
+        name: None,
         index: root.path("brain").join("INDEX.md"),
         memory: root.path("brain").join("memories").join("MEMORY.md"),
         user: root.path("brain").join("memories").join("USER.md"),
@@ -120,6 +122,21 @@ fn the_prompt_of_the_fixture_brain_matches_its_golden_file() {
     assert_eq!(
         prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap(),
         built
+    );
+}
+
+#[test]
+fn a_set_bot_name_adds_one_line_after_the_soul_and_nothing_else() {
+    let mut s = setup();
+    let without = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
+    s.brain.name = Some("Buzz".to_owned());
+    let with = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
+    let line = "\n\nYour name is Buzz.\n\n# Safeguards\n";
+    assert_eq!(with.matches(line).count(), 1, "{with}");
+    assert_eq!(
+        with.replacen(line, "\n\n# Safeguards\n", 1),
+        without,
+        "the name line is the only difference"
     );
 }
 
