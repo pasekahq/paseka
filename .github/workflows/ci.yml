@@ -416,7 +416,7 @@ jobs:
       # ADR-0114: the one-command owner installer on this release, a fake GitHub and systemctl.
       - name: Bootstrap installer on the artifact files
         timeout-minutes: 5
-        run: python3 ci/bootstrap_run.py "$RUNNER_TEMP/release" "$(mktemp -d)"
+        run: python3 ci/bootstrap_run.py account "$RUNNER_TEMP/release" "$(mktemp -d)"
       # ADR-0078: the night gardener on the released engine, garden and archive, scripted gateway.
       - name: Night gardener end to end on the artifact files
         timeout-minutes: 5
@@ -678,6 +678,12 @@ jobs:
         run: |
           python3 ci/units_run.py system \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
+      # ADR-0114: the installer's root mode with sudo on the fake GitHub: a throwaway account it
+      # creates with --profile system, an idempotent rerun, an uninstall keeping the account.
+      - name: Bootstrap installer as root, profile system
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)"
       # ADR-0103: the IO classes measured on this runner. Last, because it restarts the user
       # manager with the io controller delegated. It reports the probe reads of the urgent and
       # background classes under load and the disk's scheduler, and fails only when the capped

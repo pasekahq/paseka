@@ -1,6 +1,8 @@
 # paseka.toml of an owner install, written by deploy/bootstrap.sh from deploy/paseka.toml.in.
-# Every key is in docs/paseka.example.toml. A rerun with other answers rewrites this file and keeps
-# the previous one beside it as paseka.toml.bak.<UTC time>.
+# Every key is in docs/paseka.example.toml. A rerun keeps every section, key and value of this file,
+# rewrites only engine.bot_name, engine.owner_session, telegram.owner_ids and telegram.token_file
+# from its answers, adds the template's keys this file lacks, and keeps the previous file beside it
+# as paseka.toml.bak.<UTC time> when that changes a byte.
 
 [inbox]
 root = "@STATE@/inbox"
