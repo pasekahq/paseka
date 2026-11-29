@@ -72,8 +72,9 @@ Amends: ADR-0114 (`bootstrap.record` keeps the backup script beside the unit fil
    `-journal` files, and the staging directory; `restore` moves each copy back to its path. The
    staging needs free space for one copy of every database during the run.
 6. Retention: after a successful snapshot only, `restic forget --group-by host --prune` with
-   `PASEKA_BACKUP_KEEP`, by default 7 daily and 4 weekly snapshots. Grouping by host keeps the
-   policy across a change of the covered paths.
+   `PASEKA_BACKUP_KEEP`, by default 7 daily and 4 weekly snapshots: the newest of each day and
+   ISO week, and, while a bucket has counts left, also the oldest snapshot, as restic 0.16's
+   policy does. Grouping by host keeps the policy across a change of the covered paths.
 7. Units. `paseka-backup.service`: oneshot in `background.slice` with the idle IO class (ADR-0103),
    `ExecStart=%h/.local/bin/paseka-backup backup`, the sandbox of `paseka-night.service` with
    `AF_UNIX` only, writable only the repository's directory, `%S/paseka` (a read-only SQLite
@@ -92,8 +93,8 @@ Amends: ADR-0114 (`bootstrap.record` keeps the backup script beside the unit fil
    (usage exits 2); a missing restic, sqlite3 or flock is the line of that tool.
 10. CI: job `systemd-units` runs `ci/backup_run.py`: the installed service backs up synthetic
     paseka and qb directories while a WAL database is written, the directories are deleted and
-    restored and checked byte for byte and by `integrity_check` and rows, a second run is kept by
-    the retention, and the failure lines are checked.
+    restored and checked byte for byte and by `integrity_check` and rows, a second and a third
+    run leave the snapshots the retention keeps, and the failure lines are checked.
 
 ## Consequences
 

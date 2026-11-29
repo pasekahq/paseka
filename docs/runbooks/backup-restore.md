@@ -68,7 +68,8 @@ Roll back: `systemctl --user disable --now paseka-backup.timer`, then `rm -r
 ~/.local/bin/paseka-backup snapshots
 ```
 
-Expected: one line per snapshot with its ID, time, host and paths, at most 7 daily and 4 weekly.
+Expected: one line per snapshot with its ID, time, host and paths: the newest of each of the last
+7 days and 4 weeks, and the oldest while there are fewer than 7 days of snapshots.
 Take `<SNAPSHOT>` and `<PATHS>` from it.
 
 Roll back: nothing to undo.
