@@ -188,24 +188,22 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
   `garden: core profile over its budget, <n> facts left out`. Nothing is truncated inside an
   entry.
 - How it reaches the prompt: the engine reads `garden.core_file` when it builds a new session's
-  prompt, as a read-only block next to MEMORY and USER. This is the engine step of section 9:
-  `ulei-engine` reads no garden file today. Pointing `engine.user_file` at the core file instead
+  prompt, as a read-only block next to MEMORY and USER (ADR-0077). Pointing `engine.user_file` at the core file instead
   is refused: the agent edits the user file with `write_file` and `patch`, and every render
   would overwrite those edits.
 
 #### b. Passive pointers on every request
 
 - The garden serves `pointers` (C7) with no model call beyond the query embedding, no LLM, at
-  most three lines without fact text, behind the hybrid `PointerGate` (card 9).
+  most three lines without fact text, behind the hybrid `PointerGate`.
 - The caller is the engine, at the start of every owner turn: it sends the prompt to
   `pointers` with a deadline of 150 ms, and passes the lines in the turn's ephemeral context
   (the mechanism of C6 `SubmitTurnRequest.context`: sent with each request of the turn, never
   journaled); a late or failed answer starts the turn without pointers.
-- The engine side is not part of Garden v1. It ports the reference agent's memory provider
-  hooks (the per-turn prefetch, the static prompt block and the memory tools, around
-  `agent/memory_provider.py`), and the root AGENTS.md requires a port-map entry for every such
-  behaviour; none of the sprint's remaining work d1 to d7 touches the engine. Garden v1 ends at
-  the wire with the latency budget of section 7; section 9 names the engine step.
+- The engine side is ADR-0077: it ports the reference agent's memory provider hooks (the
+  per-turn prefetch, the static prompt block and the memory tools, around
+  `agent/memory_provider.py`). The garden's side ends at the wire with the latency budget of
+  section 7.
 - `pointers` publishes no miss (amending ADR-0046 section 5): a passive miss happens on most
   prompts and would put an inbox event into the owner session for each of them, so
   `garden_pointers` returns no miss and writes no outbox row.
@@ -215,10 +213,9 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
 - The path: the model calls the engine's built-in tool `garden_search`, whose input is C2
   `GardenSearchInput`; the engine calls C7 `search` on the garden socket and returns the facts
   as the tool result, `pinned`, `recheck_before_acting` and the provenance fields included.
-  `garden_propose` follows the same path to C7 `propose`. Both tools are the engine step of
-  section 9, beside the core block and the pointers.
-- Until then any wire client reaches `search`; the core's C2 facade (roadmap P1) forwards to the
-  same methods.
+  `garden_propose` follows the same path to C7 `propose`. Both tools are the engine's
+  (ADR-0077), beside the core block and the pointers.
+- Any C7 client of the daemon's own uid reaches `search` on the socket as well.
 - The dense side keeps a resident f32 matrix (`ulei_garden::matrix`, held by the helper's
   supervisor): one row per non-secret version with a vector of the helper's model that is
   current or closed after the matrix's last sync, with its fact id, its `model::Times` and its

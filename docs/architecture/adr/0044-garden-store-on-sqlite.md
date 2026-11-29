@@ -106,19 +106,21 @@ uses bundled SQLite through `rusqlite` (ADR-0007), compiled without FTS5 to save
 - Four columns (text, names, stems, translit) with the weights 1.0, 1.0, 0.75 and 0.25 in place
   of raw, lemma and translit with 1.0, 0.75 and 0.5, set on the synthetic eval.
 
-## Not decided here (left for the sprint)
+## Not decided here
 
 - Reconciliation (research item 2, Mem0): the store only closes versions of a named
   single-valued attribute and never replaces a later valid one (decision 2). ADD-only intake
-  with top-k reconciliation of a fact without an attribute is the edge's, in ADR-0046 section 2.
+  with top-k reconciliation of a fact without an attribute is the edge's, in ADR-0046 section 2,
+  and the night's judge of ADR-0096.
 - Entity and alias signal (research item 7): name and aliases are one bm25 column of
   `fact_fts`, so entity matches only raise lexical scores. A separate entity-match list for
-  RRF (prefix or normalised match over `entities`/`entity_aliases`) is for the sprint, with
-  the time signal.
-- icm (research item 8, Rust, FTS5 + sqlite-vec + RRF) is the read reference for the schema
-  and the fusion; this store was written without it, and the sprint compares the two and
-  ports what fits with attribution.
-- The feedback tool that updates `trust_score`, `retrieval_count` and `helpful_count`.
+  RRF (prefix or normalised match over `entities`/`entity_aliases`) is not built, nor is a time
+  signal (ADR-0045).
+- icm (research item 8, Rust, FTS5 + sqlite-vec + RRF) was read as the reference for the schema
+  and the fusion after this store was written; ADR-0045 records what was taken from it. No code
+  was copied.
+- The feedback tool that would update `trust_score`, `retrieval_count` and `helpful_count` is
+  not built; the columns keep their defaults.
 
 ## Consequences
 

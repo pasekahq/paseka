@@ -70,6 +70,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # --all-features: the feature-gated `paseka-web` helper and its tests (ADR-0015).
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # The garden's public docs link no private item (issue #360).
+      - name: Garden rustdoc without warnings
+        run: cargo doc -p paseka-garden --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   test:
     needs: changes
