@@ -416,8 +416,13 @@ fn new_answers_the_reset_banner_and_the_next_turn_carries_no_earlier_history() {
 #[test]
 fn stop_during_a_running_tool_kills_it_and_the_next_message_goes_on_in_the_session() {
     let mut stack = Stack::start();
-    let pid = stack.file("shell.pid");
-    let command = format!("echo $$ > {}; sleep 30", pid.display());
+    let (child_pid, shell_pid) = (stack.file("child.pid"), stack.file("shell.pid"));
+    // The shell's backgrounded child is in its process group; /stop must kill the group.
+    let command = format!(
+        "(sleep 30 & echo $! > {}; wait) & echo $$ > {}; wait",
+        child_pid.display(),
+        shell_pid.display()
+    );
     stack.gateway.script(Answer::Call(
         "terminal".into(),
         json!({ "command": command }),
@@ -425,10 +430,11 @@ fn stop_during_a_running_tool_kills_it_and_the_next_message_goes_on_in_the_sessi
     stack.gateway.script(Answer::Text(ANSWER.into()));
     sends(&stack, &[100, 101]);
     stack.bot.queue_updates(&[owner_text(5, "Запусти сборку")]);
-    let shell = pid_file(&pid);
+    let (child, shell) = (pid_file(&child_pid), pid_file(&shell_pid));
     stack.bot.queue_updates(&[owner_command(6, "/stop")]);
     // The tool sleeps 30 s; the reply comes within the 5 s bound of the wait.
     stack.bot.wait_sent(1);
+    assert!(dead(&child), "the backgrounded child {child}");
     assert!(dead(&shell), "the shell {shell}");
     stack.bot.queue_updates(&[owner_text(7, "Что случилось?")]);
     stack.bot.wait_sent(2);
