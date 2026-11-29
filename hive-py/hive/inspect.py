@@ -853,6 +853,9 @@ def resolve(cfg, c, rel):
         if not c['workdir']:
             raise FileError('the card has no workspace')
         base, parts = Path(c['workdir']), Path(rel).parts
+        if not base.is_dir():
+            raise FileError('the card\'s workspace no longer exists (the rotation removes those of finished cards); '
+                            'its reports are in the store: inspect the card')
     if not parts or Path(rel).is_absolute() or any(p in ('..', '.', '') for p in parts):
         raise FileError(f'{rel}: only a relative path inside the workspace')
     path = base
