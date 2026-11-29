@@ -22,8 +22,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The main thread blocks in `accept`: 0 wake-ups idle, checked by `ci/budgets.sh`.
 - Client exit codes: the child's (128 + signal when killed), 77 refused, 69 daemon unreachable,
   2 usage. The help text is what the model sees: keep it short.
-- Dependencies are `serde_json` and `rustix` (ADR-0073) and `paseka-contracts` for the build identity
-  alone (ADR-0109); a new one needs an ADR.
+- Dependencies are `serde_json` and `rustix` (ADR-0073), `paseka-contracts` for the build identity
+  alone (ADR-0109) and `paseka-toml-subset`, the reader of the policy's TOML (ADR-0119); a new one
+  needs an ADR. `policy.rs` holds the policy's checks, no TOML parsing.
 - Released static in `ci/release.sh`; `deploy/install.sh` checks its sum but never installs it.
   The owner installs it as root to `/usr/local/lib/paseka/paseka-priv` (runbook
   `docs/runbooks/mvp-pilot-cutover.md` part 5.2), never into the paseka account's home.
