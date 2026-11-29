@@ -16,6 +16,7 @@ members = [
   "crates/hive-mcp",
   "crates/priv",
   "crates/infer",
+  "crates/toml-subset",
   "xtask",
 ]
 

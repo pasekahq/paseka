@@ -1,0 +1,20 @@
+[package]
+name = "paseka-toml-subset"
+description = "The strict TOML subset of the owner's root and backup configuration files (ADR-0118 section 4.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0072).
+[package.metadata.paseka]
+class = "lib"
+role = "Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119)."
+contracts = []
+# Modules that may link this library; a new user needs an ADR (ADR-0072).
+users = ["paseka-priv"]

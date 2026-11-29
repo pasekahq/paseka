@@ -1,5 +1,5 @@
-//! The policy file (ADR-0073 section 2): `allowed_uids` and `[[command]]` tables in a strict TOML
-//! subset, and the checks before `serve` trusts it.
+//! The policy file (ADR-0073 section 2): `allowed_uids` and `[[command]]` tables in the TOML
+//! subset of `paseka-toml-subset`, and the checks before `serve` trusts it.
 //!
 //! ```toml
 //! allowed_uids = [1000]
@@ -16,6 +16,8 @@ use std::fmt;
 use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
+
+use paseka_toml_subset::{Entry, Value};
 
 /// The slot an argument value fills, within one `argv` item.
 pub const SLOT: &str = "{arg}";
@@ -183,59 +185,21 @@ pub fn check_owner(file: &Stat, dir: &Stat, owner: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// A value of the subset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Value {
-    Str(String),
-    Int(u64),
-    Strs(Vec<String>),
-    Ints(Vec<u64>),
-}
-
 /// Parses and checks the policy text; the error is the line number and why.
 ///
 /// # Errors
 /// The first refused line, or line 0 for a fault of the whole file.
 pub fn parse(text: &str) -> Result<Policy, (usize, String)> {
+    let doc = paseka_toml_subset::parse(text).map_err(|e| (e.line, e.reason))?;
     let mut uids: Option<Vec<u64>> = None;
-    let mut tables: Vec<(usize, Vec<(String, Value)>)> = Vec::new();
-    for (n, raw) in (1..).zip(text.lines()) {
-        let line = raw.trim_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    for Entry { key, value, line } in doc.root {
+        if key != "allowed_uids" {
+            return Err((line, format!("unknown key {key}")));
         }
-        if line.starts_with('[') {
-            if strip_comment(line) != "[[command]]" {
-                return Err((n, "the only table is [[command]]".into()));
-            }
-            tables.push((n, Vec::new()));
-            continue;
-        }
-        let (key, value) = line
-            .split_once('=')
-            .ok_or((n, "expected key = value".to_owned()))?;
-        let key = key.trim_matches([' ', '\t']);
-        let value = parse_value(value.trim_matches([' ', '\t'])).map_err(|e| (n, e.to_owned()))?;
-        match tables.last_mut() {
-            None => {
-                if key != "allowed_uids" {
-                    return Err((n, format!("unknown key {key}")));
-                }
-                if uids.is_some() {
-                    return Err((n, "duplicate key".into()));
-                }
-                match value {
-                    Value::Ints(v) => uids = Some(v),
-                    Value::Strs(v) if v.is_empty() => uids = Some(Vec::new()),
-                    _ => return Err((n, "allowed_uids must be a list of integers".into())),
-                }
-            }
-            Some((_, keys)) => {
-                if keys.iter().any(|(k, _)| k == key) {
-                    return Err((n, "duplicate key".into()));
-                }
-                keys.push((key.to_owned(), value));
-            }
+        match value {
+            Value::Ints(v) => uids = Some(v),
+            Value::Strs(v) if v.is_empty() => uids = Some(Vec::new()),
+            _ => return Err((line, "allowed_uids must be a list of integers".into())),
         }
     }
     let allowed_uids = uids
@@ -248,8 +212,12 @@ pub fn parse(text: &str) -> Result<Policy, (usize, String)> {
         return Err((0, "allowed_uids is empty".into()));
     }
     let mut commands: Vec<Command> = Vec::new();
-    for (n, keys) in tables {
-        let cmd = command(keys).map_err(|e| (n, e))?;
+    for table in doc.tables {
+        let n = table.line;
+        if table.name != "command" || !table.array {
+            return Err((n, "the only table is [[command]]".into()));
+        }
+        let cmd = command(table.entries).map_err(|e| (n, e))?;
         if commands.iter().any(|c| c.id == cmd.id) {
             return Err((n, format!("duplicate id {}", cmd.id)));
         }
@@ -264,13 +232,13 @@ pub fn parse(text: &str) -> Result<Policy, (usize, String)> {
     })
 }
 
-fn command(keys: Vec<(String, Value)>) -> Result<Command, String> {
+fn command(entries: Vec<Entry>) -> Result<Command, String> {
     let mut id = None;
     let mut argv = None;
     let mut arg = Vec::new();
     let mut timeout_s = DEFAULT_TIMEOUT_S;
     let mut max_output_bytes = DEFAULT_MAX_OUTPUT;
-    for (key, value) in keys {
+    for Entry { key, value, .. } in entries {
         match (key.as_str(), value) {
             ("id", Value::Str(s)) => id = Some(s),
             ("argv", Value::Strs(v)) => argv = Some(v),
@@ -346,104 +314,6 @@ fn placeholder(s: &str) -> Option<&str> {
     let name = &s[start + 1..start + len];
     (!name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
         .then(|| &s[start..=start + len])
-}
-
-/// `line` without a trailing comment, for a line that holds no string.
-fn strip_comment(line: &str) -> &str {
-    line.split('#')
-        .next()
-        .unwrap_or("")
-        .trim_matches([' ', '\t'])
-}
-
-fn parse_value(text: &str) -> Result<Value, &'static str> {
-    if text.starts_with('"') {
-        let (s, rest) = string(text)?;
-        trailing(rest)?;
-        return Ok(Value::Str(s));
-    }
-    if let Some(mut rest) = text.strip_prefix('[') {
-        let mut strs = Vec::new();
-        let mut ints = Vec::new();
-        loop {
-            rest = rest.trim_start_matches([' ', '\t']);
-            if let Some(after) = rest.strip_prefix(']') {
-                trailing(after)?;
-                break;
-            }
-            if rest.is_empty() {
-                return Err("unterminated list (lists are one line)");
-            }
-            if rest.starts_with('"') {
-                let (s, after) = string(rest)?;
-                strs.push(s);
-                rest = after;
-            } else {
-                let end = rest
-                    .find([',', ']', ' ', '\t'])
-                    .ok_or("unterminated list")?;
-                ints.push(integer(&rest[..end])?);
-                rest = &rest[end..];
-            }
-            rest = rest.trim_start_matches([' ', '\t']);
-            if let Some(after) = rest.strip_prefix(',') {
-                rest = after;
-            } else if rest.is_empty() {
-                return Err("unterminated list (lists are one line)");
-            } else if !rest.starts_with(']') {
-                return Err("expected , or ] in a list");
-            }
-        }
-        return match (strs.is_empty(), ints.is_empty()) {
-            (_, true) => Ok(Value::Strs(strs)),
-            (true, false) => Ok(Value::Ints(ints)),
-            (false, false) => Err("a list mixes strings and integers"),
-        };
-    }
-    let end = text.find([' ', '\t', '#']).unwrap_or(text.len());
-    let n = integer(&text[..end])?;
-    trailing(&text[end..])?;
-    Ok(Value::Int(n))
-}
-
-fn integer(text: &str) -> Result<u64, &'static str> {
-    let decimal = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    if !decimal {
-        return Err("unsupported value");
-    }
-    text.parse().map_err(|_| "integer out of range")
-}
-
-/// A basic string at the start of `text` (which starts with `"`) and the text after it.
-fn string(text: &str) -> Result<(String, &str), &'static str> {
-    let mut out = String::new();
-    let mut chars = text[1..].char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => return Ok((out, &text[1 + i + 1..])),
-            '\\' => match chars.next().map(|(_, e)| e) {
-                Some('t') => out.push('\t'),
-                Some('n') => out.push('\n'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                _ => return Err("unsupported escape (only \\t \\n \\\" \\\\)"),
-            },
-            c if c.is_control() => return Err("control character in a string"),
-            c => out.push(c),
-        }
-    }
-    Err("unterminated string")
-}
-
-fn trailing(rest: &str) -> Result<(), &'static str> {
-    let rest = rest.trim_matches([' ', '\t']);
-    if rest.is_empty() || rest.starts_with('#') {
-        Ok(())
-    } else {
-        Err("unexpected text after the value")
-    }
 }
 
 #[cfg(test)]
