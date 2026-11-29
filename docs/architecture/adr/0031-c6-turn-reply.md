@@ -145,10 +145,10 @@ notice and `_normalize_empty_agent_response`) are owner-facing texts of the chan
 
 ## Consequences
 
-- `ulei-engine serve` serves `turn_events` and appends `context` in the next change; until then
-  it answers `turn_events` `404 not_found` and a `submit_turn` with `context` `400 bad_request`,
-  as C6 0.3.1 did. Today it serves one connection at a time; a held answer needs a thread of its
-  own so it never delays another method.
+- `paseka-engine serve` serves `turn_events` by section 2 and appends a `submit_turn`'s
+  `context` by section 4; it answers an empty `context` `400 bad_request`. It answers every
+  other request on the accepting thread, and a held `turn_events` waits on a thread of its own,
+  so it never delays another method.
 - The agent loop gets a hook for `interim` and the server keeps each turn's events with its
   report; the budgets of `ulei-engine` (ADR-0010) bound the cost.
 - The channel's C6 client follows each turn it submitted with `turn_events` and renders by
