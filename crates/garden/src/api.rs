@@ -1139,7 +1139,7 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// [`ApiError::Invalid`] for a note over [`MAX_VERDICT_NOTE`] characters, [`ApiError::Refused`]
+    /// [`ApiError::Invalid`] for a note over `MAX_VERDICT_NOTE` characters, [`ApiError::Refused`]
     /// for a refused verdict ([`Bed::verdict`]); failures of the store. Nothing is written then.
     pub fn garden_places_verdict(
         &mut self,

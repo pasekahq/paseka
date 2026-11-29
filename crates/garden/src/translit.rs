@@ -1,6 +1,6 @@
 //! One ASCII spelling of a text, so that Latin and Cyrillic spellings of a name meet. Text is
 //! lowercased and split into tokens, maximal runs of letters and digits; each token maps letter
-//! by letter through [`LETTERS`], other Latin letters with diacritics fold to their base letter
+//! by letter through `LETTERS`, other Latin letters with diacritics fold to their base letter
 //! and combining marks drop. Any other character stays as it is.
 
 /// Cyrillic letters (Russian and Serbian) and the Latin letters with carons of Serbian, with
