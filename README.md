@@ -94,7 +94,7 @@ cargo run -p paseka-core --bin paseka -- contracts
 
 Release build and budgets: `ci/budgets.sh` measures the static musl binaries `paseka`,
 `paseka-inbox`, `paseka-engine`, `paseka-web` (and its `web-loopback-http` test build), `paseka-tg`,
-`paseka-garden`, `paseka-memory`, `paseka-connectors` and the garden's helper `paseka-garden-embed`, and that
+`paseka-garden`, `paseka-memory`, `paseka-connectors`, the backup `paseka-backup` and the garden's helper `paseka-garden-embed`, and that
 helper's glibc build with `onnx`, which is not released. The builds and the call are the last
 lines of [AGENTS.md, Commands](AGENTS.md#commands-all-must-pass-before-you-push).
 
@@ -258,7 +258,7 @@ code `exec_failed`, and the run takes it only as the line right after the Landlo
 
 The `release` job of every CI run builds the static `x86_64-unknown-linux-musl` binaries `paseka`,
 `paseka-inbox`, `paseka-engine`, `paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`,
-`paseka-priv`, `paseka-garden` and the garden's embedder helper `paseka-garden-embed` with the encoder
+`paseka-priv`, `paseka-backup`, `paseka-garden` and the garden's embedder helper `paseka-garden-embed` with the encoder
 engine (ADR-0075, ADR-0104), and the test connector
 `connectors/test/` (its binary `paseka-connector-test` and its `connector.json`, kept in
 `deploy/connectors/test/`), twice, the second time from a clean target directory at another path,
@@ -310,7 +310,7 @@ directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh 
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
 current `paseka.toml`, rewrites only the keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
-units it enabled, removes the binaries, the backup script, units and install record `install.sh` wrote, and keeps
+units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
@@ -429,8 +429,8 @@ garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the ones
 (ADR-0078), the oneshot `paseka-uncertain.service` with its timer `paseka-uncertain.timer`, the
 uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
 its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
-oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the local backup
-`paseka-backup backup` (ADR-0115). They run as the account that owns the deployment,
+oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
+`paseka-backup backup` (ADR-0118). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
 
@@ -517,12 +517,14 @@ allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-
 starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](docs/runbooks/mvp-pilot-cutover.md)
 part 7.
 
-`paseka-backup.service` runs the script `paseka-backup backup` (`deploy/backup.sh`, installed by
-`deploy/install.sh`) once: it copies each SQLite database of the paseka state with `VACUUM INTO`
-and makes one restic snapshot of the paseka state, config and model directories and qb's
-directories into the local repository `~/.local/share/paseka-backup/`, then applies the retention.
-It needs the Ubuntu packages `restic` and `sqlite3`, reads `$XDG_CONFIG_HOME/paseka/backup.env`
-over its defaults, allows `AF_UNIX` only and has no `[Install]`; `paseka-backup.timer` starts it
+`paseka-backup.service` runs the release binary `paseka-backup backup` once (ADR-0118): it reads
+`$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d/*.toml` beside it, the
+paseka state, config and model directories and qb's directories built in, copies each SQLite
+database it finds there with SQLite's online backup API into its spool, reusing an unchanged copy,
+and makes one restic snapshot per repository, by default the local repository
+`~/.local/share/paseka-backup/repo`, then applies the retention and checks the repository. It needs
+the Ubuntu package `restic` 0.16 or newer, refuses to run while a `backup.env` of ADR-0115 exists,
+allows `AF_UNIX` only and has no `[Install]`; `paseka-backup.timer` starts it
 each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up and restoring:
 [docs/runbooks/backup-restore.md](docs/runbooks/backup-restore.md).
 
@@ -539,6 +541,7 @@ each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up a
 | `paseka-tg` channel (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 2.5 MiB binary, ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, ≤ 128 KiB written per seedbed write and per processed record |
 | `paseka-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
+| `paseka-backup` (static) | ≤ 2 MiB binary |
 | `paseka-memory` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `put` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 10,000 items, ≤ 128 KiB written per stored `put` |
 | `paseka-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of 1 MB (1,000,000 bytes) and one of 2 MiB over the cap, ≤ 16 KiB written per run |
 | each future daemon | ≤ 2.5 MiB binary, ≤ 4 MiB RSS, 0 wake-ups when idle |

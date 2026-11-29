@@ -28,8 +28,8 @@
 # the template's keys it lacks; a paseka.toml of other bytes is kept as paseka.toml.bak.<UTC time>
 # before it is replaced. It then enables and starts the units of the profile with systemctl
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
-# disables those of another profile, and keeps the profile, what it enabled and the unit files,
-# drop-ins and backup script it installed new in bootstrap.record beside paseka.toml. Profile full
+# disables those of another profile, and keeps the profile, what it enabled and the unit files and
+# drop-ins it installed new in bootstrap.record beside paseka.toml. Profile full
 # leaves paseka-backup.timer out while restic or sqlite3 is not on PATH, in one line naming them and
 # the apt-get command, and enables it on the first run that finds both.
 # The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
@@ -62,8 +62,8 @@
 # the account uninstall. With profile full, after the checks of NAME's files and before the
 # questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
 # sqlite3 whose command is not on PATH.
-# --uninstall stops and disables the units of bootstrap.record, removes its unit files, drop-ins
-# and backup script, the binaries the install record names and that record, and keeps
+# --uninstall stops and disables the units of bootstrap.record, removes its unit files and
+# drop-ins, the binaries the install record names and that record, and keeps
 # paseka.toml, the token file and the state directory, naming them. As root it first disables and
 # removes the system units of the root record and NAME's qb gateway files it recorded, runs that
 # as NAME, then removes the recorded qbd files, group or membership and qb binary, turns linger
@@ -109,8 +109,9 @@ need() {
   command -v "$1" > /dev/null 2>&1 || fail tools "$1 is not installed (Ubuntu package $2)"
 }
 
-# Sets $missing to the commands among restic and sqlite3, which paseka-backup.timer runs and whose
-# Ubuntu packages have their names, that are not on PATH.
+# Sets $missing to the commands among restic, which paseka-backup.timer runs, and sqlite3, which the
+# backup runbook inspects a database with, that are not on PATH; their Ubuntu packages have their
+# names.
 backup_missing() {
   missing=""
   for cmd in restic sqlite3; do
@@ -355,15 +356,16 @@ merge() {
   ' "$1" "$2" "$2"
 }
 
-# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files,
-# drop-ins and backup script in $files.
+# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files
+# and drop-ins in $files. A record of an install before ADR-0118 names ADR-0115's backup script
+# $bindir/paseka-backup, which --uninstall removes; the install record holds the binary of that name.
 save_record() {
   {
     echo "profile $profile"
     if [ "$engine" = system ]; then echo "engine system"; fi
     for unit in $enabled; do echo "enabled $unit"; done
     printf '%s' "$files" | while IFS= read -r file; do
-      [ -z "$file" ] || echo "file $file"
+      [ -z "$file" ] || [ "$file" = "$bindir/paseka-backup" ] || echo "file $file"
     done
   } > "$work/record" || fail record "cannot write $work/record"
   put "$work/record" "$own" 0600
@@ -770,8 +772,7 @@ account_main() {
   if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' "$work/install.out"; then installed=1; changed=1; fi
   units_changed=0
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
-  sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" -e "s|^installed \\($bindir/paseka-backup\\)\$|\\1|p" \
-    "$work/install.out" > "$work/new-files"
+  sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
   while IFS= read -r file; do
     if ! listed "$file" "$files"; then files="$files$file$nl"; fi
   done < "$work/new-files"

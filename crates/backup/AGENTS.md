@@ -20,7 +20,7 @@ week; `src/init.rs` is `paseka-backup init`, the key and the missing repositorie
 `src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
 `manifest.json` to their source paths under the target and checks them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
-The release still installs ADR-0115's `deploy/backup.sh` as `paseka-backup`.
+`ci/release.sh` builds the binary static for musl and `deploy/install.sh` installs it with the others.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
