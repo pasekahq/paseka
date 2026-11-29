@@ -314,7 +314,12 @@ fn version_usage_and_unknown_commands() {
             vec![format!("paseka-backup {}", paseka_contracts::BUILD_VERSION)]
         )
     );
-    for args in [&[][..], &["backup"], &["plan", "extra"], &["--bogus"]] {
+    for args in [
+        &[][..],
+        &["backup", "extra"],
+        &["plan", "extra"],
+        &["--bogus"],
+    ] {
         let out = root.run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty() && stderr(&out).contains("paseka-backup plan"));

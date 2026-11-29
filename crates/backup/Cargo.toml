@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 paseka-contracts.workspace = true
 paseka-toml-subset = { path = "../toml-subset" }
+rusqlite = { workspace = true, features = ["backup"] }
+rustix = { workspace = true, features = ["fs", "process"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

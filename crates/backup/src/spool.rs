@@ -1,0 +1,96 @@
+//! The spool (ADR-0118 section 6 step 2): a directory of the account's own, mode 0700, not a
+//! symbolic link, held for the run by a non-blocking `flock` on its `.lock`.
+
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{FlockOperation, OFlags, flock, fstatvfs};
+use rustix::io::Errno;
+
+use crate::shown;
+
+/// The spool of one run; its lock is released when it is dropped.
+#[derive(Debug)]
+pub struct Spool {
+    dir: PathBuf,
+    lock: File,
+}
+
+impl Spool {
+    /// Makes `dir` the spool and takes its lock.
+    ///
+    /// # Errors
+    /// One line `paseka-backup: spool: <dir> <reason>`: the directory cannot be made, is a
+    /// symbolic link, not a directory or another account's, or another run holds its lock.
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let fail = |reason: String| format!("paseka-backup: spool: {} {reason}", shown(dir));
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).map_err(|e| fail(format!("cannot be made: {e}")))?;
+        }
+        match DirBuilder::new().mode(0o700).create(dir) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => {
+                return Err(fail(format!("cannot be made: {e}")));
+            }
+            _ => {}
+        }
+        let meta = dir
+            .symlink_metadata()
+            .map_err(|e| fail(format!("cannot be read: {e}")))?;
+        if meta.file_type().is_symlink() {
+            return Err(fail("is a symbolic link".into()));
+        }
+        if !meta.is_dir() {
+            return Err(fail("is not a directory".into()));
+        }
+        let uid = rustix::process::geteuid().as_raw();
+        if meta.uid() != uid {
+            return Err(fail(format!(
+                "belongs to uid {}, not to this account (uid {uid})",
+                meta.uid()
+            )));
+        }
+        if meta.mode() & 0o7777 != 0o700 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| fail(format!("cannot be set to mode 0700: {e}")))?;
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+            .open(dir.join(".lock"))
+            .map_err(|e| fail(format!("lock cannot be opened: {e}")))?;
+        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => Ok(Self {
+                dir: dir.to_owned(),
+                lock,
+            }),
+            Err(Errno::WOULDBLOCK) => Err(fail("is locked by another run".into())),
+            Err(e) => Err(fail(format!("cannot be locked: {e}"))),
+        }
+    }
+
+    /// The spool directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The bytes an unprivileged writer may still use on the spool's file system.
+    ///
+    /// # Errors
+    /// `fstatvfs` failed.
+    pub fn free_bytes(&self) -> std::io::Result<u64> {
+        let stat = fstatvfs(&self.lock)?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+}
+
+/// Puts the written file `tmp` in place of `dest`: fsync, rename, fsync of the directory.
+pub(crate) fn replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    File::open(tmp)?.sync_all()?;
+    fs::rename(tmp, dest)?;
+    File::open(dest.parent().unwrap_or(Path::new("/")))?.sync_all()
+}

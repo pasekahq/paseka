@@ -1,5 +1,5 @@
-//! `paseka-backup plan` (ADR-0118 sections 2 and 6 step 5): what a run would back up, from
-//! metadata and the first 16 bytes of files under `scan_sqlite`. It opens no database, runs
+//! `paseka-backup plan` and step 5 of a run (ADR-0118 sections 2 and 6): what a run backs up,
+//! from metadata and the first 16 bytes of files under `scan_sqlite`. It opens no database, runs
 //! nothing and writes nothing.
 
 use std::fs::{self, File};
@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, Kind, State, Url};
+use crate::config::{Check, Config, Kind, State, Url};
 use crate::pattern::{escape, excludes};
 use crate::{Dirs, escape_controls, shown};
 
@@ -23,6 +23,28 @@ pub struct Plan {
     pub lines: Vec<String>,
     /// One failure line per required state that is missing; the run would exit 1.
     pub missing: Vec<String>,
+    /// One line per optional state that is skipped, also in `lines`.
+    pub skipped: Vec<String>,
+    /// The databases a run copies, each once, in the order of the plan.
+    pub databases: Vec<Database>,
+    /// restic's exclude patterns: each present `dir` state's under its tree and each database's
+    /// live files.
+    pub excludes: Vec<String>,
+}
+
+/// A database a run copies into the spool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    /// The module of its state.
+    pub module: String,
+    /// The live database.
+    pub path: PathBuf,
+    /// `<module>/<name>`, or `<module>/.found/<path without its leading />` for a found one.
+    pub spool_name: PathBuf,
+    /// The check of its copy.
+    pub check: Check,
+    /// A declared state that is not optional; gone at copy time it is a missing state.
+    pub required: bool,
 }
 
 /// Where a `dir` state's tree is, or why it is not there.
@@ -110,15 +132,26 @@ struct Planner<'a> {
     plan: Plan,
     /// Every present `dir` state's excludes, prefixed with its tree.
     patterns: Vec<String>,
-    /// The paths of the `sqlite` states, which a scan does not find again.
+    /// The paths of the `sqlite` states and of the databases found so far, which a scan does not
+    /// find again.
     declared: Vec<PathBuf>,
     /// The directories a run writes into.
     written: Vec<PathBuf>,
 }
 
 impl Planner<'_> {
-    fn spool_path(&self, module: &str, name: &Path) -> PathBuf {
-        self.config.spool.join(module).join(name)
+    /// A database to copy, after its plan line: the excludes of its live files, indented by
+    /// `indent`, and the directory the unit writes it in.
+    fn database(&mut self, db: Database, indent: &str) {
+        for suffix in LIVE_SUFFIXES {
+            let pattern = format!("{}{suffix}", escape(&db.path));
+            self.plan
+                .lines
+                .push(format!("{indent}exclude {}", escape_controls(&pattern)));
+            self.plan.excludes.push(pattern);
+        }
+        self.written.extend(db.path.parent().map(Path::to_path_buf));
+        self.plan.databases.push(db);
     }
 
     /// One state; `root` is the resolved tree of a `dir` state.
@@ -136,7 +169,9 @@ impl Planner<'_> {
         let root = match status {
             Ok(root) => root,
             Err(reason) if state.optional => {
-                self.plan.lines.push(format!("skipped {what}: {reason}"));
+                let line = format!("skipped {what}: {reason}");
+                self.plan.lines.push(line.clone());
+                self.plan.skipped.push(line);
                 return;
             }
             Err(reason) => {
@@ -158,15 +193,22 @@ impl Planner<'_> {
             }
             Kind::File => self.plan.lines.push(what),
             Kind::Sqlite { check, name } => {
-                let copy = self.spool_path(&state.module, Path::new(name));
+                let spool_name = Path::new(&state.module).join(name);
                 self.plan.lines.push(format!(
                     "{what} -> {} (check {})",
-                    shown(&copy),
+                    shown(&self.config.spool.join(&spool_name)),
                     check.name()
                 ));
-                live_excludes(&state.path, "  ", &mut self.plan.lines);
-                self.written
-                    .extend(state.path.parent().map(Path::to_path_buf));
+                self.database(
+                    Database {
+                        module: state.module.clone(),
+                        path: state.path.clone(),
+                        spool_name,
+                        check: *check,
+                        required: !state.optional,
+                    },
+                    "  ",
+                );
             }
             Kind::Command {
                 argv,
@@ -181,7 +223,7 @@ impl Planner<'_> {
                     }
                     _ => format!(
                         "{what} -> {} (at most {max_mb} MiB, timeout {timeout_s} s): {}",
-                        shown(&self.spool_path(&state.module, Path::new(name))),
+                        shown(&self.config.spool.join(&state.module).join(name)),
                         shown_argv(argv)
                     ),
                 };
@@ -200,27 +242,35 @@ impl Planner<'_> {
         }
         let prefix = escape(root);
         for p in exclude {
-            out.push(format!(
-                "  exclude {}",
-                escape_controls(&format!("{prefix}/{p}"))
-            ));
+            let pattern = format!("{prefix}/{p}");
+            out.push(format!("  exclude {}", escape_controls(&pattern)));
+            self.plan.excludes.push(pattern);
         }
         if !scan {
             return;
         }
         let mut found = Vec::new();
         walk(root, &self.patterns, &self.declared, &mut found, out);
+        // A tree nested in another tree finds the same databases; each is copied once.
+        self.declared.extend(found.iter().cloned());
         for db in found {
             let inner = db.strip_prefix("/").unwrap_or(&db);
-            let copy = self.spool_path(&state.module, &Path::new(".found").join(inner));
-            let out = &mut self.plan.lines;
-            out.push(format!(
+            let spool_name = Path::new(&state.module).join(".found").join(inner);
+            self.plan.lines.push(format!(
                 "  sqlite found {} -> {} (check auto)",
                 shown(&db),
-                shown(&copy)
+                shown(&self.config.spool.join(&spool_name))
             ));
-            live_excludes(&db, "    ", out);
-            self.written.extend(db.parent().map(Path::to_path_buf));
+            self.database(
+                Database {
+                    module: state.module.clone(),
+                    path: db,
+                    spool_name,
+                    check: Check::Auto,
+                    required: false,
+                },
+                "    ",
+            );
         }
     }
 
@@ -271,15 +321,6 @@ impl Planner<'_> {
         for dir in read_write_paths(&self.written, dirs) {
             out.push(dropin_line(&dir));
         }
-    }
-}
-
-fn live_excludes(db: &Path, indent: &str, out: &mut Vec<String>) {
-    for suffix in LIVE_SUFFIXES {
-        out.push(format!(
-            "{indent}exclude {}{suffix}",
-            escape_controls(&escape(db))
-        ));
     }
 }
 
