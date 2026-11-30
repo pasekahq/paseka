@@ -236,6 +236,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let zone = settings.zone.clone();
     let owner_ids = settings.owner_ids.clone();
     let echo_transcripts = settings.stt_echo_transcripts;
+    let language = settings.language;
     let texts = SentTexts::new();
     let channel = Channel::start(settings, stop, Box::new(texts.clone()))
         .map_err(|e| format!("getMe: {e}"))?;
@@ -243,7 +244,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let outbound = Outbound::start(sender, texts).map_err(|e| format!("outbound thread: {e}"))?;
     let inbox = Inbox::start(engine.clone(), outbound.outbox(), &owner_ids)
         .map_err(|e| format!("inbox thread: {e}"))?;
-    let mut link = Link::start(engine, outbound.outbox(), zone, echo_transcripts)
+    let mut link = Link::start(engine, outbound.outbox(), zone, language, echo_transcripts)
         .map_err(|e| format!("engine thread: {e}"))?;
     let mut out = io::stdout().lock();
     writeln!(out, "paseka-tg ready")
