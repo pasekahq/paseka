@@ -24,7 +24,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 ## 1. Install
 
 The release holds `paseka-memory` and `deploy/install.sh` puts it and `paseka-memory.service` in place
-with the other binaries and units (README, "Release and install"):
+with the other binaries and units (docs/install.md):
 
 ```sh
 <PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>

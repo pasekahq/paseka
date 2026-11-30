@@ -210,15 +210,16 @@ jobs:
       - name: Unit tests of the docs-only CI selection
         timeout-minutes: 2
         run: python3 -m unittest ci.test_ci_selection
-      # README runs the scripts of deploy/ it names from a checkout (`deploy/bootstrap.sh
-      # --release-dir ...`): each must be mode 100755 in git, else Permission denied.
-      - name: README's deploy scripts are executable in git
+      # The README and docs/install.md run the scripts of deploy/ they name from a checkout
+      # (`deploy/bootstrap.sh --release-dir ...`): each must be mode 100755 in git, else
+      # Permission denied.
+      - name: Documented deploy scripts are executable in git
         run: |
           status=0
-          for f in $(grep -o 'deploy/[A-Za-z0-9_.-]*\.sh' README.md | sort -u); do
+          for f in $(grep -ho 'deploy/[A-Za-z0-9_.-]*\.sh' README.md docs/install.md | sort -u); do
             mode=$(git ls-files -s -- "$f" | cut -d ' ' -f 1)
             if [ "$mode" != 100755 ]; then
-              echo "::error file=$f,title=not executable::$f is mode ${mode:-untracked} in git; README runs it from a checkout: git update-index --chmod=+x $f"
+              echo "::error file=$f,title=not executable::$f is mode ${mode:-untracked} in git; the docs run it from a checkout: git update-index --chmod=+x $f"
               status=1
             fi
           done

@@ -1,0 +1,114 @@
+# systemd user units
+
+[`deploy/systemd/`](../deploy/systemd) holds the user units `paseka-inbox.service`,
+`paseka-engine.service`, `paseka-tg.service` (ADR-0042), `paseka-connectors.service`, the connector
+runner's `paseka-connectors serve` (ADR-0056), `paseka-memory.service`, the archive's
+`paseka-memory serve` (ADR-0070), `paseka-hive-mcp.service` (ADR-0071) and `paseka-garden.service`, the
+garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the oneshot
+`paseka-night.service` with its timer `paseka-night.timer`, the night gardener `paseka-engine night`
+(ADR-0078), the oneshot `paseka-uncertain.service` with its timer `paseka-uncertain.timer`, the
+uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
+its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
+oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
+`paseka-backup backup` (ADR-0118). They run as the account that owns the deployment,
+start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
+allow writes only to these directories, in the layout of ADR-0042 section 3:
+
+| Directory | Holds |
+|---|---|
+| `<state>/paseka/inbox` | `inbox.root` |
+| `<state>/paseka/engine` | `engine.journal`, `engine.terminal_output`, `engine.web_store`, `engine.no_ask_guard.log`, `engine.memory_file`, `engine.user_file`, `engine.skills_dir` |
+| `<state>/paseka/telegram` | `telegram.attachments_dir` |
+| `<state>/paseka/connectors` | `connectors.state`, `connectors.log` |
+| `<state>/paseka/memory` | `memory.archive` |
+| `<state>/paseka/garden` | `garden.store`, `garden.core_file` |
+| `<state>/paseka/night` | `night.state` |
+| `<runtime>/paseka` | `inbox.socket`, `engine.c6_socket`, `memory.socket`, `garden.socket` |
+| `<runtime>/paseka-connectors` | `connectors.run_dir` |
+
+`<state>` is `$XDG_STATE_HOME` (default `$HOME/.local/state`), `<runtime>` is `$XDG_RUNTIME_DIR`,
+and each unit reads `$XDG_CONFIG_HOME/paseka/paseka.toml` (default `$HOME/.config/paseka/paseka.toml`)
+through `PASEKA_CONFIG`. `deploy/install.sh` (see [Release and install](install.md))
+puts the binaries into `$HOME/.local/bin` and the units into `$XDG_CONFIG_HOME/systemd/user/`
+(default `$HOME/.config/systemd/user/`); then, as that account:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now paseka-engine.service paseka-inbox.service paseka-tg.service
+~/.local/bin/paseka status
+~/.local/bin/paseka doctor
+```
+
+A written path outside the table needs its directory in a drop-in
+(`systemctl --user edit <unit>`, `ReadWritePaths=<dir>`). The units' mount options need a host
+that lets the user manager create unprivileged user namespaces.
+
+`paseka-engine.service` is the exception (ADR-0117): by default it has no sandbox and runs as a
+plain process of the account, so the engine's tools read and write what the account can and run
+`sudo` where the account's sudoers allows it; paseka writes no sudoers rule. Its sandbox, the
+hardening of the other units with `NoNewPrivileges=yes`, `ProtectSystem=strict`, the system call
+filter and the writes limited to the table, is the drop-in
+[`paseka-engine.service.d/05-sandbox.conf`](../deploy/systemd/paseka-engine.service.d/05-sandbox.conf),
+which `deploy/install.sh --sandbox <release-dir>` (or `deploy/bootstrap.sh --sandbox`) adds; a run
+without `--sandbox` keeps an installed one and names it. With the sandbox root commands go through
+`paseka-priv` (`docs/runbooks/mvp-pilot-cutover.md` part 5). The engine's system unit has the same
+option: `deploy/install.sh --system <account> [--sandbox ...]` (part 6.3).
+
+`paseka-connectors.service` starts each run as a transient unit of the same manager through
+`systemd-run --user`, so it allows `AF_UNIX`, `AF_INET` and `AF_INET6` (the user bus, C10 on
+`memory.socket`, the broker's TCP connections). A stop sends SIGTERM to `serve` alone
+(`KillMode=mixed`), which stops its runs' units, writes their records and exits 0 within
+`TimeoutStopSec=30s`. Once `paseka.toml` has `[connectors]` and `memory.socket`:
+`systemctl --user enable --now paseka-connectors.service`.
+
+`paseka-memory.service` allows `AF_UNIX` only (its socket and the engine's C6 socket). It starts
+after the engine when both start, and without it too: a failed pull is no failure to start, and
+C10 `health` names it. Once `paseka.toml` has `[memory]`:
+`systemctl --user enable --now paseka-memory.service`, then restart the engine so its archive tools
+reach `memory.socket`. Setting it up and importing the old runtime's history:
+[docs/runbooks/memory-archive.md](runbooks/memory-archive.md).
+
+`paseka-garden.service` allows `AF_UNIX` only (its socket and the inbox's) and starts the embedder
+helper as its child, inside its limits. It starts without the embedder, its model and ONNX
+Runtime: `health` then answers `dense: off` and `search` is lexical. Once `paseka.toml` has
+`[garden]`: `systemctl --user enable --now paseka-garden.service`. Enabling it, adding the
+embedder and moving from a hand-made unit:
+[docs/runbooks/garden-service.md](runbooks/garden-service.md).
+
+`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts the
+seedbed and the history of the archive sources `night.sources` into the garden through the model
+on `night.route`, within `night.max_usd` a run, and exits. It allows `AF_UNIX` only (the gateway,
+the garden and the archive) and has no `[Install]`; `paseka-night.timer` starts it each night. Once
+`paseka.toml` has `[night]`, after a dry run: `systemctl --user enable --now paseka-night.timer`.
+[docs/runbooks/night-gardener.md](runbooks/night-gardener.md).
+
+`paseka-uncertain.service` runs `paseka-tg uncertain` once: it asks the owner inbox over C1 for its
+`uncertain` events and tells the owner through the bot when one is new, every 24 h while any stay,
+and when the inbox cannot be read; it keeps what it told in `<state>/paseka/uncertain`. It has no
+`[Install]`; `paseka-uncertain.timer` starts it every 10 minutes and is enabled with the inbox and
+the channel.
+
+`paseka-hive-watchdog.service` runs the hive's `hive.py watchdog` once: it sends the hive's overdue
+stall alerts through `paseka-tg notify`, checks the stall conditions of the hive config's
+`[watchdog]` and publishes an alert for each new one to the owner inbox. The interpreter, `hive.py`
+and the hive's config come from `$XDG_CONFIG_HOME/paseka/hive-watchdog.env` (`HIVE_CLI`,
+`HIVE_CONFIG`), and a drop-in names the directory of the hive's store in `ReadWritePaths=`. It
+allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-watchdog.timer`
+starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](runbooks/mvp-pilot-cutover.md)
+part 7.
+
+`paseka-backup.service` runs the release binary `paseka-backup backup` once (ADR-0118): it reads
+`$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d/*.toml` beside it, the
+paseka state, config and model directories and qb's directories built in, copies each SQLite
+database it finds there with SQLite's online backup API into its spool, reusing an unchanged copy,
+and makes one restic snapshot per repository, by default the local repository
+`~/.local/share/paseka-backup/repo`, or copies the snapshot of a repository's `copy_from` source,
+then applies the retention and checks the repository. It needs the Ubuntu package `restic` 0.16 or
+newer and refuses to run while a `backup.env` of ADR-0115 exists. The unit runs at `Nice=19`, idle
+IO and `SCHED_BATCH` within `MemoryHigh=2G`, `MemoryMax=3G`, `TasksMax=128` and 8 h, allows
+`AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` for remote repositories, writes only the default
+repository, the state directory and its cache directory plus the directories of the drop-in
+`paseka-backup.service.d/20-paths.conf` whose lines `paseka-backup plan` prints, and has no
+`[Install]`; `paseka-backup.timer` starts it each night: `systemctl --user enable --now
+paseka-backup.timer`. Setting it up and restoring:
+[docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
