@@ -37,6 +37,68 @@ pub enum Share {
     Off,
 }
 
+/// The default `feedback.endpoint`: the project's prototype intake (ADR-0137).
+pub const DEFAULT_ENDPOINT: &str = "https://secretary-pulse.tail6e5ce6.ts.net:10000/paseka-intake";
+
+/// `feedback.endpoint` when it is on: the intake's base URL and its host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// The base URL without a trailing `/`; routes `/v1/report` and `/v1/batch` follow it.
+    pub url: String,
+    /// Its host, for the owner's texts and the sent log.
+    pub host: String,
+}
+
+impl Endpoint {
+    /// The endpoint of `text`; `None` for `off` or empty.
+    ///
+    /// # Errors
+    /// Why `text` is refused: not `https://` (`http://` only for `127.0.0.1` and `localhost`, for
+    /// tests), with user information, a query, a fragment, white space or no host.
+    pub fn parse(text: &str) -> Result<Option<Self>, String> {
+        let text = text.trim();
+        if text.is_empty() || text == "off" {
+            return Ok(None);
+        }
+        if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("must not hold white space".to_owned());
+        }
+        if text.contains(['?', '#']) {
+            return Err("must have no query and no fragment".to_owned());
+        }
+        let (https, rest) = if let Some(rest) = text.strip_prefix("https://") {
+            (true, rest)
+        } else if let Some(rest) = text.strip_prefix("http://") {
+            (false, rest)
+        } else {
+            return Err("must be an https:// URL or off".to_owned());
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.contains('@') {
+            return Err("must hold no user name or password".to_owned());
+        }
+        let host = match authority.rsplit_once(':') {
+            Some((host, port)) if !port.contains(']') => {
+                if !port.is_empty() && !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("has a malformed port".to_owned());
+                }
+                host
+            }
+            _ => authority,
+        };
+        if host.is_empty() {
+            return Err("has no host".to_owned());
+        }
+        if !https && !["127.0.0.1", "localhost"].contains(&host) {
+            return Err("must be https:// (http:// only for 127.0.0.1 and localhost)".to_owned());
+        }
+        Ok(Some(Self {
+            url: text.trim_end_matches('/').to_owned(),
+            host: host.to_owned(),
+        }))
+    }
+}
+
 /// The settings every command runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -69,6 +131,10 @@ pub struct Settings {
     pub bug_route: String,
     /// `feedback.bug_window`.
     pub bug_window: u64,
+    /// `feedback.endpoint`; `None` when it is off: no upload, phase 1's file and issue link.
+    pub endpoint: Option<Endpoint>,
+    /// `feedback.issue_link`.
+    pub issue_link: bool,
     /// The names the owner chose: the MCP servers of `engine.mcp.<name>` and the route aliases of
     /// `engine.routes.<alias>` but paseka's own; the guard removes them by exact match.
     pub owner_names: Vec<String>,
@@ -97,6 +163,8 @@ impl Settings {
             c6_socket: None,
             bug_route: "compact".to_owned(),
             bug_window: 6,
+            endpoint: Endpoint::parse(DEFAULT_ENDPOINT).ok().flatten(),
+            issue_link: false,
             owner_names: Vec::new(),
         }
     }
@@ -206,6 +274,14 @@ impl Settings {
                     | "feedback.bug_drafts_per_day",
                     _,
                 ) => return Err(at(key, line, "must be a positive integer")),
+                ("feedback.endpoint", Value::String(v)) => {
+                    s.endpoint = Endpoint::parse(v).map_err(|e| at(key, line, &e))?;
+                }
+                ("feedback.endpoint", _) => {
+                    return Err(at(key, line, "must be an https:// URL or off"));
+                }
+                ("feedback.issue_link", Value::Bool(v)) => s.issue_link = *v,
+                ("feedback.issue_link", _) => return Err(at(key, line, "must be true or false")),
                 ("feedback.bug_offer", Value::String(v))
                     if ["draft", "ask", "off"].contains(&v.as_str()) => {}
                 ("feedback.bug_offer", _) => {
@@ -216,6 +292,16 @@ impl Settings {
             }
         }
         Ok(s)
+    }
+
+    /// The intake's host when `feedback.endpoint` is on.
+    pub fn intake_host(&self) -> Option<&str> {
+        self.endpoint.as_ref().map(|e| e.host.as_str())
+    }
+
+    /// Whether a report's public issue link is given: asked for, or the endpoint is off.
+    pub fn gives_issue_link(&self) -> bool {
+        self.issue_link || self.endpoint.is_none()
     }
 
     /// `<dir>/spool`, the marks.
@@ -270,5 +356,32 @@ mod tests {
         assert!(set.contains(&bare_emoji("❤\u{FE0F}")));
         assert!(set.contains(&bare_emoji("👍\u{1F3FD}")));
         assert_eq!(emoji(NEGATIVE).len(), 6);
+    }
+
+    #[test]
+    fn the_endpoint_is_https_without_credentials_query_or_fragment() {
+        let e = Endpoint::parse(DEFAULT_ENDPOINT).unwrap().unwrap();
+        assert_eq!(e.host, "secretary-pulse.tail6e5ce6.ts.net");
+        assert!(e.url.ends_with("/paseka-intake"));
+        let local = Endpoint::parse("http://127.0.0.1:8793/").unwrap().unwrap();
+        assert_eq!(
+            (local.url.as_str(), local.host.as_str()),
+            ("http://127.0.0.1:8793", "127.0.0.1")
+        );
+        assert!(Endpoint::parse("http://localhost:1").unwrap().is_some());
+        assert_eq!(Endpoint::parse("off"), Ok(None));
+        assert_eq!(Endpoint::parse(""), Ok(None));
+        for bad in [
+            "http://intake.example.org/x",
+            "https://user:pw@intake.example.org/x",
+            "https://intake.example.org/x?k=v",
+            "https://intake.example.org/x#f",
+            "ftp://intake.example.org",
+            "https://",
+            "https://intake.example.org:8a/x",
+            "https://intake example.org",
+        ] {
+            assert!(Endpoint::parse(bad).is_err(), "{bad}");
+        }
     }
 }

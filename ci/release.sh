@@ -25,7 +25,7 @@ set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
 BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
-  paseka-backup paseka-feedback paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
+  paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
   paseka-api)
 TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")

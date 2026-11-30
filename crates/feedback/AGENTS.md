@@ -7,15 +7,21 @@ transaction; `src/outward.rs` is the second allowlist, the only place that decid
 `src/batch.rs` builds the pending batch (C13), takes the owner's answer for one sha256, exports the
 approved bytes and keeps the sent log; `src/report.rs` drafts bug reports (C14) with
 `src/guard.rs`, the guards of ADR-0127 section 8.5, and builds the issue link of an approved
-report; `src/insights.rs` is the owner's local report; `src/text.rs` the batch's summary in the
+report; `src/upload.rs` sends an approved document to the project's intake `feedback.endpoint`
+through the binary `paseka-feedback-upload` (`src/bin/`, ADR-0137), the crate's one network code; `src/insights.rs` is the owner's local report; `src/text.rs` the batch's summary in the
 install language; `src/store.rs` the store and its lock.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Nothing leaves without the owner's yes to the exact bytes: `approve` takes a hash prefix of at
   least 8 hex digits of a `pending` document only, and rebuilds its stored bytes through
-  `outward.rs` before approving; `export` writes the approved bytes, never a rebuild. No code path
-  sends: the crate has no network code. `feedback.share = "auto"` is refused.
+  `outward.rs` before approving; `export` writes the approved bytes, never a rebuild. Only the
+  binary `paseka-feedback-upload` opens a connection (it opens no store and reads no config; the
+  library and `paseka-feedback` never use `ureq`, so they link no TLS), run only by
+  `src/upload.rs`, and only for a document in state `approved`, after
+  `batch::rebuilt` passes again, with exactly the approved bytes as the body and nothing that
+  identifies the host but `User-Agent: paseka-feedback/<build>`; no timer, unit or tool runs it,
+  only the owner's `upload` (or `/feedback send <hash>`). `feedback.share = "auto"` is refused.
 - A field, kind or name reaches a batch or a report's context only through `outward.rs`: tool
   names of paseka's own list, `mcp` or `other`; route aliases `main`, `compact`, `small` or
   `custom`; no text, id, path, URL or exact time.

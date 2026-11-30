@@ -1,0 +1,29 @@
+[package]
+name = "paseka-intake"
+description = "The project's intake of approved feedback: bug reports (C14) and statistics batches (C13) owners send by one HTTPS POST, stored for the developers only (ADR-0137)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-intake"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002). A class-2 module
+# run by the project, never installed on an owner's host (ADR-0137 section 3).
+[package.metadata.paseka]
+class = 2
+role = "The project's intake: approved bug reports (C14) and statistics batches (C13) by HTTPS POST behind a TLS front, stored for the developers, and their CLI (ADR-0137)."
+contracts = ["C13", "C14"]

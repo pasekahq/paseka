@@ -2,10 +2,14 @@
 //! `paseka-feedback` from its own directory, never from `PATH`, on a thread of their own so a
 //! draft never holds up the updates. The model takes no part: no turn starts, and the hash the
 //! owner sends back is what `paseka-feedback approve` checks against the bytes it showed.
+//! `/feedback send <hash>` approves, then uploads to the project's intake (ADR-0137); when that
+//! fails or the endpoint is off, the approved file comes to the chat as in phase 1.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
+
+use paseka_contracts::config::Language;
 
 use super::outbound::Outbox;
 use crate::ingress::FeedbackRequest;
@@ -45,8 +49,48 @@ fn cut(text: &str) -> String {
     out
 }
 
-/// The reply of `request`, sent to `chat_id` in reply to `message_id`.
-fn answer(outbox: &Outbox, chat_id: i64, message_id: i64, request: &FeedbackRequest) {
+/// What `paseka-feedback upload` says when `feedback.endpoint` is off.
+const ENDPOINT_OFF: &str = "feedback.endpoint is off";
+
+/// The reply after a failed upload: one line in `language` that the document did not reach the
+/// developers, that the file can be forwarded by hand and that the command tries again, then the
+/// text `export` printed. With the endpoint off (`why` is `None`) only `export`'s text, as in
+/// phase 1.
+fn undelivered(export_text: &str, why: Option<&str>, hash: &str, language: Language) -> String {
+    let Some(why) = why else {
+        return export_text.to_owned();
+    };
+    let why = why.strip_prefix("paseka-feedback: ").unwrap_or(why);
+    let line = match language {
+        Language::Ru => format!(
+            "Не удалось доставить разработчикам ({why}). Файл ниже можно переслать вручную; /feedback send {hash} попробует снова."
+        ),
+        Language::En => format!(
+            "Could not deliver it to the developers ({why}). You can forward the file below by hand; /feedback send {hash} tries again."
+        ),
+    };
+    if export_text.is_empty() {
+        line
+    } else {
+        format!("{line}\n{export_text}")
+    }
+}
+
+/// The path `export` printed on its first line, and the rest of its text.
+fn export_parts(out: &str) -> (String, String) {
+    let mut lines = out.lines();
+    let path = lines.next().unwrap_or_default().to_owned();
+    (path, lines.collect::<Vec<_>>().join("\n"))
+}
+
+/// The reply of `request`, sent to `chat_id` in reply to `message_id`, in `language`.
+fn answer(
+    outbox: &Outbox,
+    chat_id: i64,
+    message_id: i64,
+    request: &FeedbackRequest,
+    language: Language,
+) {
     let reply = |text: String| {
         if let Err(e) = outbox.plain(chat_id, Some(message_id), cut(&text), None) {
             eprintln!("paseka-tg: feedback reply to chat {chat_id} dropped: {e}");
@@ -69,13 +113,24 @@ fn answer(outbox: &Outbox, chat_id: i64, message_id: i64, request: &FeedbackRequ
         }
         FeedbackRequest::No(hash) => reply(run(&["reject", hash]).unwrap_or_else(failed)),
         FeedbackRequest::Send(hash) => {
-            let exported = run(&["approve", hash]).and_then(|_| run(&["export", hash]));
-            match exported {
+            if let Err(e) = run(&["approve", hash]) {
+                reply(failed(e));
+                return;
+            }
+            // `upload` prints its own thanks in the install language, with the issue link only
+            // when `feedback.issue_link` is on.
+            let why = match run(&["upload", hash]) {
                 Ok(out) => {
-                    let mut lines = out.lines();
-                    let path = lines.next().unwrap_or_default().to_owned();
-                    let rest: Vec<&str> = lines.collect();
-                    reply(rest.join("\n"));
+                    reply(out);
+                    return;
+                }
+                Err(e) if e.contains(ENDPOINT_OFF) => None,
+                Err(e) => Some(e),
+            };
+            match run(&["export", hash]) {
+                Ok(out) => {
+                    let (path, text) = export_parts(&out);
+                    reply(undelivered(&text, why.as_deref(), hash, language));
                     if !path.is_empty()
                         && let Err(e) = outbox.deliver(chat_id, None, format!("MEDIA:{path}"), true)
                     {
@@ -92,20 +147,59 @@ fn answer(outbox: &Outbox, chat_id: i64, message_id: i64, request: &FeedbackRequ
             }
         }
         FeedbackRequest::Usage => reply(
-            "/feedback: the pending statistics; /feedback send <hash>; /feedback no <hash>; \
-             /bug [what went wrong]; /insights [days]"
+            "/feedback: the pending statistics; /feedback send <hash>: send it to the Paseka \
+             developers (again after a failure); /feedback no <hash>; /bug [what went wrong]; \
+             /insights [days]"
                 .to_owned(),
         ),
     }
 }
 
-/// Answers `request` on a thread of its own.
-pub(super) fn spawn(outbox: &Outbox, chat_id: i64, message_id: i64, request: FeedbackRequest) {
+/// Answers `request` on a thread of its own, in `language`.
+pub(super) fn spawn(
+    outbox: &Outbox,
+    chat_id: i64,
+    message_id: i64,
+    request: FeedbackRequest,
+    language: Language,
+) {
     let outbox = outbox.clone();
     let spawned = thread::Builder::new()
         .name("feedback".to_owned())
-        .spawn(move || answer(&outbox, chat_id, message_id, &request));
+        .spawn(move || answer(&outbox, chat_id, message_id, &request, language));
     if let Err(e) = spawned {
         eprintln!("paseka-tg: feedback thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_upload_says_so_in_the_install_language_and_offers_the_retry() {
+        let out = "/state/out/paseka-report-2026-11-30-0123abcd.json\nforward this file to the developers";
+        let (path, text) = export_parts(out);
+        assert_eq!(path, "/state/out/paseka-report-2026-11-30-0123abcd.json");
+        assert_eq!(text, "forward this file to the developers");
+        let why = "paseka-feedback: the intake at intake.example.org answered 500: x";
+        let en = undelivered(&text, Some(why), "0123abcd", Language::En);
+        assert_eq!(
+            en,
+            "Could not deliver it to the developers (the intake at intake.example.org answered 500: x). \
+             You can forward the file below by hand; /feedback send 0123abcd tries again.\n\
+             forward this file to the developers"
+        );
+        let ru = undelivered(&text, Some(why), "0123abcd", Language::Ru);
+        assert!(
+            ru.starts_with("Не удалось доставить разработчикам ("),
+            "{ru}"
+        );
+        assert!(
+            ru.contains("/feedback send 0123abcd попробует снова"),
+            "{ru}"
+        );
+        // The endpoint off: phase 1's text alone.
+        assert_eq!(undelivered(&text, None, "0123abcd", Language::En), text);
     }
 }

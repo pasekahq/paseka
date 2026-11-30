@@ -36,8 +36,9 @@ pub fn counts(batch: &c13::Batch) -> Counts {
     c
 }
 
-/// The summary of `batch` with sha256 `sha256` and the commands of the answer.
-pub fn summary(batch: &c13::Batch, sha256: &str, language: Language) -> String {
+/// The summary of `batch` with sha256 `sha256` and the commands of the answer; `to` is the
+/// intake's host when `feedback.endpoint` is on (ADR-0137).
+pub fn summary(batch: &c13::Batch, sha256: &str, language: Language, to: Option<&str>) -> String {
     let c = counts(batch);
     let n = |k: &str| c.signals.get(k).copied().unwrap_or(0);
     let errors: u64 = c.errors.values().sum();
@@ -71,8 +72,14 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language) -> String {
             if n("bug") > 0 {
                 parts.push(format!("/bug {}", n("bug")));
             }
+            let ask = match to {
+                Some(host) => format!(
+                    "Отправить это на сервер разработчиков Пасеки ({host})? Его читают только разработчики; ничего не публикуется."
+                ),
+                None => "Отправить это разработчикам?".to_owned(),
+            };
             format!(
-                "За {period} (UTC): {}. Случаев: {}.\nОтправить это разработчикам? Здесь нет текстов, имён и ссылок; идентификатор установки {}.\nОтправить: /feedback send {short}\nНе отправлять: /feedback no {short}\nЧто внутри: paseka feedback preview --json\n",
+                "За {period} (UTC): {}. Случаев: {}.\n{ask} Здесь нет текстов, имён и ссылок; идентификатор установки {}.\nОтправить: /feedback send {short}\nНе отправлять: /feedback no {short}\nЧто внутри: paseka feedback preview --json\n",
                 parts.join(", "),
                 batch.cases.len() as u64 + batch.cases_dropped,
                 h.install_id,
@@ -92,12 +99,38 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language) -> String {
             if n("bug") > 0 {
                 parts.push(format!("/bug {}", n("bug")));
             }
+            let ask = match to {
+                Some(host) => format!(
+                    "Send this to the Paseka developers' server ({host})? Only the developers read it; nothing is public."
+                ),
+                None => "Send this to the developers?".to_owned(),
+            };
             format!(
-                "For {period} (UTC): {}. Cases: {}.\nSend this to the developers? No texts, names or links are in it; install id {}.\nSend: /feedback send {short}\nDon't send: /feedback no {short}\nWhat is inside: paseka feedback preview --json\n",
+                "For {period} (UTC): {}. Cases: {}.\n{ask} No texts, names or links are in it; install id {}.\nSend: /feedback send {short}\nDon't send: /feedback no {short}\nWhat is inside: paseka feedback preview --json\n",
                 parts.join(", "),
                 batch.cases.len() as u64 + batch.cases_dropped,
                 h.install_id,
             )
         }
+    }
+}
+
+/// The owner's line for a document the intake took as `id` (ADR-0137).
+pub fn delivered(id: &str, language: Language) -> String {
+    match language {
+        Language::Ru => format!("Отправлено разработчикам Пасеки, номер {id}. Спасибо!\n"),
+        Language::En => format!("Sent to the Paseka developers, number {id}. Thank you!\n"),
+    }
+}
+
+/// The owner's line with the link that opens a public issue from a report.
+pub fn issue_link(url: &str, language: Language) -> String {
+    match language {
+        Language::Ru => format!(
+            "Если хотите ещё и ПУБЛИЧНЫЙ issue на GitHub (его увидят все), откройте ссылку:\n{url}\n"
+        ),
+        Language::En => format!(
+            "To also open a PUBLIC GitHub issue (anyone can read it), open this link:\n{url}\n"
+        ),
     }
 }

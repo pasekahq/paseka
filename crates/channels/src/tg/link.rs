@@ -51,6 +51,7 @@ pub struct Link {
     outbox: Outbox,
     counts: Counts,
     stash: Option<Stash>,
+    language: Language,
 }
 
 impl Link {
@@ -86,6 +87,7 @@ impl Link {
             outbox,
             counts: Counts::default(),
             stash: None,
+            language,
         })
     }
 
@@ -171,7 +173,7 @@ impl Dispatch for Link {
                 request,
             } => {
                 self.counts.commands += 1;
-                super::feedback::spawn(&self.outbox, chat_id, message_id, request);
+                super::feedback::spawn(&self.outbox, chat_id, message_id, request, self.language);
             }
             Output::Notice {
                 chat_id,

@@ -1,0 +1,3 @@
+# feedback.issue_link is a boolean (ADR-0137).
+[feedback]
+issue_link = "yes"

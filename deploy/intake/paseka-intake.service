@@ -1,0 +1,45 @@
+# paseka-intake (ADR-0137): the PROJECT's intake of approved feedback, run by the project on its
+# own host, never installed on an owner's host (deploy/install.sh does not ship it). Plain HTTP on
+# loopback; TLS is the front's job (`tailscale funnel` or a reverse proxy, crates/intake/README.md).
+# Install as a user unit of the account that runs it:
+#   install -m 0755 paseka-intake ~/.local/bin/
+#   install -m 0644 paseka-intake.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now paseka-intake.service
+[Unit]
+Description=paseka intake of approved feedback
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/paseka-intake serve --listen 127.0.0.1:8793 --state %S/paseka-intake
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=60s
+# A refused command line exits 2 and stays stopped with its one stderr line.
+RestartPreventExitStatus=2
+StateDirectory=paseka-intake
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka-intake
+PrivateTmp=yes
+# The loopback listener only.
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# The daemon's own few MiB and sixteen connection threads of at most a 64 KiB body each.
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=default.target
