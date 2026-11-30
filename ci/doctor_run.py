@@ -7,7 +7,8 @@ config (``--profile system``), another account's proxy socket and the root helpe
 manager, as the real one, answers only with ``XDG_RUNTIME_DIR`` set (to a scratch one), writes a
 synthetic ``paseka.toml`` naming them and, under a scratch ``HOME``, the qb gateway config
 ``deploy/bootstrap.sh`` writes (``.config/qb/gateway.toml`` with login ``anthropic-1`` and its
-credential file), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
+credential file, plus qb's floats, a quoted key in a table name, dotted tables and an inline
+table, ADR-0136), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
 line naming route ``main`` ready and the login's credential present; the credential file moved
 away while the gateway still reads route ``main`` ``ready``, as on a fresh install before
 ``qb login`` (ADR-0121), which must give exactly the ``qb`` FAIL line saying the model is not
@@ -161,7 +162,14 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         f'[[logins]]\nname = "anthropic-1"\nkind = "oauth_anthropic"\ncredentials = "{credential}"\n'
         # qb's own floats (a spend cap, a price), which doctor reads (ADR-0136).
         'spend_cap = 10.0\ninput_price = 4.0\n\n'
-        '[[routes]]\nalias = "main"\nrole = "paseka"\ndifficulty = 1\n',
+        '[[routes]]\nalias = "main"\nrole = "paseka"\ndifficulty = 1\n\n'
+        # qb's other TOML forms: a quoted key in a table name, an inline table, a dotted
+        # array of tables and a dotted table, which doctor skips (ADR-0136 section 5).
+        '[prices."m"]\ninput = 3.0\ncache_read = 0.3\n\n'
+        '[fronts]\nmodels = { "m-2026" = "main" }\nlisten = "127.0.0.1:18080"\n\n'
+        '[[fronts.clients]]\nname = "client-a"\ntoken_file = "client-a.token"\n'
+        'routes = ["main"]\n\n'
+        '[fronts.messages]\nvendor = "vendor-a"\n',
         encoding="utf-8",
     )
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",

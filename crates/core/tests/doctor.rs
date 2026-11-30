@@ -602,6 +602,166 @@ fn qb_passes_with_a_gateway_config_holding_a_float_spend_cap_and_prices() {
     );
 }
 
+/// The skeleton of a live qb gateway config that qb serves with: quoted keys in table names,
+/// dotted tables, dotted arrays of tables and an inline table, besides floats (ADR-0136).
+const QB_LIVE_GATEWAY: &str = r#"
+socket = "/run/user/1000/qb-gateway/gateway.sock"
+qbd_socket = "/run/qb/qb.sock"
+qbd_bearer_file = "credentials/qbd-bearer"
+max_attempts = 3
+
+spend_file = "state/spend.json"
+
+audit_file = "state/audit.jsonl"
+
+[[logins]]
+name = "login-a"
+kind = "oauth_anthropic"
+api = "messages"
+credentials = "credentials/login-a.json"
+spend_cap = 25.5
+
+[[logins]]
+name = "login-b"
+kind = "oauth_anthropic"
+api = "messages"
+credentials = "credentials/login-b.json"
+spend_cap = 10.0
+
+[[logins]]
+name = "login-c"
+kind = "api_key"
+api = "messages"
+credentials = "credentials/login-c.json"
+spend_cap = 0.5
+
+[[routes]]
+alias = "main"
+role = "paseka"
+vendor = "vendor-a"
+model = "model-large"
+difficulty = 2
+expected_minutes = 5
+logins = ["login-a", "login-c"]
+
+[[routes]]
+alias = "compact"
+role = "paseka"
+vendor = "vendor-a"
+model = "model-small"
+difficulty = 1
+expected_minutes = 1
+logins = ["login-b"]
+
+[prices."model-huge"]
+input = 15.0
+output = 75.0
+cache_read = 1.5
+cache_write = 18.75
+
+[prices."model-large"]
+input = 3.0
+output = 15.0
+cache_read = 0.3
+cache_write = 3.75
+
+[prices."model-small"]
+input = 1.0
+output = 5.0
+cache_read = 0.1
+cache_write = 1.25
+
+[usage]
+file = "state/usage.jsonl"
+keep_days = 30
+
+[fronts]
+models = { "model-large-2026" = "main", "model-small-2026" = "compact" }
+listen = "127.0.0.1:18080"
+ping_interval_s = 15
+rotate_grace_s = 300
+grace_file = "state/grace.json"
+
+[[fronts.clients]]
+name = "client-a"
+token_file = "credentials/client-a.token"
+routes = ["main"]
+
+[[fronts.clients]]
+name = "client-b"
+token_file = "credentials/client-b.token"
+routes = ["main", "compact"]
+
+[fronts.messages]
+vendor = "vendor-a"
+
+[fronts.openai]
+vendor = "vendor-a"
+max_tokens = 8192
+"#;
+
+#[test]
+fn qb_reads_a_live_gateway_config_with_quoted_dotted_and_inline_tables() {
+    let dir = Scratch::new();
+    let path = dir.0.join("gateway.toml");
+    fs::write(&path, QB_LIVE_GATEWAY).expect("gateway.toml");
+    fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
+    let credential = dir.0.join("credentials/login-a.json");
+    fs::write(&credential, "{}").expect("credential");
+    let main = ["main".to_owned()];
+    assert_eq!(
+        doctor::gateway_credentials(&path, &main),
+        doctor::Credentials::Present(vec!["login-a".to_owned()])
+    );
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &main),
+        ok(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+            ready, credential of login login-a present"
+        )
+    );
+    // Route compact runs only on login-b, which has no credential file.
+    assert_eq!(
+        doctor::gateway_credentials(&path, &["main".to_owned(), "compact".to_owned()]),
+        doctor::Credentials::Missing(vec![(
+            "login-b".to_owned(),
+            dir.0.join("credentials/login-b.json")
+        )])
+    );
+
+    // Without login-a's credential the ready route main fails as before.
+    fs::remove_file(&credential).expect("remove credential");
+    let line = doctor::qb_signed_in(ready_main(), &path, &main);
+    assert!(!line.ok, "{}", line.text);
+    assert!(
+        line.text.contains(&format!(
+            "but the model is not connected: login login-a has no credential at {}, login \
+             login-c has no credential at {} (qb login not done)",
+            credential.display(),
+            dir.0.join("credentials/login-c.json").display()
+        )) && !line.text.contains("gateway config"),
+        "{}",
+        line.text
+    );
+
+    // A malformed [[logins]] in the same file is still reported with its line.
+    let broken = QB_LIVE_GATEWAY.replace(
+        "credentials = \"credentials/login-b.json\"",
+        "credentials = \"credentials/login-b.json",
+    );
+    fs::write(&path, broken).expect("gateway.toml");
+    let line = doctor::qb_signed_in(ready_main(), &path, &main);
+    assert!(
+        !line.ok
+            && line.text.contains(&format!(
+                "but gateway config {}: line 22: unterminated string",
+                path.display()
+            )),
+        "{}",
+        line.text
+    );
+}
+
 #[test]
 fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
     let dir = Scratch::new();
@@ -661,7 +821,11 @@ fn only_the_logins_a_turn_route_lists_count_and_a_bad_gateway_config_fails() {
             "[[logins]]\nname = \"a\"\n",
             "login a (line 1) has no credentials path",
         ),
-        ("socket_mode = 0o660\n", "line 1: "),
+        (
+            "[[logins]]\nname = \"a\"\ncredentials = \"a.json\n",
+            "line 3: unterminated string",
+        ),
+        ("a = 1\nb = { c = 1\n", "line 2: unterminated inline table"),
     ] {
         fs::write(&path, text).expect("gateway.toml");
         let line = doctor::qb_signed_in(ready_main(), &path, &main);

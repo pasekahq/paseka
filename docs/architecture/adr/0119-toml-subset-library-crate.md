@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: crates/toml-subset, crates/priv, dep:paseka-toml-subset, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md
-Amended by: ADR-0136 (`parse_with_floats` and `Value::Float` for the qb gateway config of `paseka doctor`; `parse` unchanged)
+Amended by: ADR-0136 (`parse_with_floats` and `Value::Float`, then `parse_lenient`, which reads every TOML form and keeps only the values of `Value`, for the qb gateway config of `paseka doctor`; `parse` unchanged)
 Relates to: ADR-0118 section 4.1 (the subset and its reader), ADR-0073 section 2 (the policy of `paseka-priv`), ADR-0072 (library crates)
 
 ## Context
