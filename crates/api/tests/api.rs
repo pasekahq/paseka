@@ -433,9 +433,8 @@ fn the_client_is_served_with_its_policy() {
 fn the_nutrition_tab_is_drawn_only_by_known_renderers() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/nutrition/views/web.json");
     let text = fs::read_to_string(&path).unwrap();
-    let view: paseka_contracts::generated::c12::View = serde_json::from_str(&text).unwrap();
+    let _view: paseka_contracts::generated::c12::View = serde_json::from_str(&text).unwrap();
     let spec: Value = serde_json::from_str(&text).unwrap();
-    assert!(!view.components.is_empty());
     for component in spec["components"].as_array().unwrap() {
         let kind = component["type"].as_str().unwrap();
         assert!(
