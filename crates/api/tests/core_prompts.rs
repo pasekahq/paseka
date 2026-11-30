@@ -136,7 +136,7 @@ fn sign_in(server: &Server) -> String {
 }
 
 #[test]
-fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_first() {
+fn the_routes_pass_the_core_prompts_through_the_engine() {
     let dir = Scratch::new("routes");
     let calls: Calls = Arc::default();
     let server = server(
@@ -149,7 +149,7 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
     let ask = |method: &str, target: &str, payload: &str| {
         server.handle(&request(method, target, &cookie, payload))
     };
-    let last = || calls.lock().unwrap().last().cloned().unwrap();
+    let sent = || calls.lock().unwrap().last().cloned().unwrap();
 
     assert_eq!(body(&ask("GET", "/api/session", ""))["core_prompts"], true);
     let list = ask("GET", "/api/core-prompts", "");
@@ -162,18 +162,18 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
         listed["prompts"][0]["pending"][0]["at_local"],
         "2027-01-15 05:13"
     );
-    assert_eq!(last(), ("core_prompts".to_owned(), json!({})));
+    assert_eq!(sent(), ("core_prompts".to_owned(), json!({})));
 
     let one = ask("GET", "/api/core-prompts/search", "");
     assert_eq!(body(&one)["versions"][1]["author"], "seed");
-    assert_eq!(last(), ("core_prompt".to_owned(), json!({"id": "search"})));
+    assert_eq!(sent(), ("core_prompt".to_owned(), json!({"id": "search"})));
 
     assert_eq!(
         ask("PUT", "/api/core-prompts/search", r#"{"text": "Mine."}"#).status,
         200
     );
     assert_eq!(
-        last(),
+        sent(),
         (
             "core_prompt_set".to_owned(),
             json!({"id": "search", "text": "Mine."})
@@ -184,7 +184,7 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
         200
     );
     assert_eq!(
-        last(),
+        sent(),
         ("core_prompt_restore".to_owned(), json!({"id": "search"}))
     );
     ask(
@@ -193,7 +193,7 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
         r#"{"version": 1}"#,
     );
     assert_eq!(
-        last(),
+        sent(),
         (
             "core_prompt_restore".to_owned(),
             json!({"id": "search", "version": 1})
@@ -205,7 +205,7 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
         r#"{"version": 3, "confirm": true}"#,
     );
     assert_eq!(
-        last(),
+        sent(),
         (
             "core_prompt_decide".to_owned(),
             json!({"id": "search", "version": 3, "confirm": true})
@@ -215,7 +215,22 @@ fn the_routes_pass_the_core_prompts_through_the_engine_and_refuse_bad_requests_f
     let missing = ask("GET", "/api/core-prompts/nope", "");
     assert_eq!(missing.status, 404);
     assert_eq!(body(&missing)["refusal"]["code"], "unknown_prompt");
+}
 
+#[test]
+fn bad_requests_are_refused_before_the_engine_is_asked() {
+    let dir = Scratch::new("bad");
+    let calls: Calls = Arc::default();
+    let server = server(
+        &dir,
+        Some(Box::new(Stand {
+            calls: Arc::clone(&calls),
+        })),
+    );
+    let cookie = sign_in(&server);
+    let ask = |method: &str, target: &str, payload: &str| {
+        server.handle(&request(method, target, &cookie, payload))
+    };
     let before = calls.lock().unwrap().len();
     for (method, target, payload, status) in [
         (

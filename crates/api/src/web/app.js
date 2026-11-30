@@ -603,6 +603,7 @@
 
   function renderAdvanced() {
     const main = page(t('adv_title'));
+    main.setAttribute('data-page', 'advanced');
     V.append(main, [warning(), h('p.lead', { text: t('adv_lead') })]);
     if (state.session && state.session.core_prompts) {
       const core = block(t('adv_core'), '.blk-core-prompts');
@@ -751,7 +752,7 @@
     const head = main.querySelector('.h1');
     V.append(main, [h('p.crumb', null, h('a', { href: '#/advanced', text: t('adv_back') })), warning()]);
     const status = h('p.form-status', { role: 'status' });
-    const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '12', spellcheck: 'false' });
+    const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '10', spellcheck: 'false' });
     const diffBox = h('div.diff-box');
     const proposals = h('div.proposals');
     const history = h('div.history-box');
@@ -817,13 +818,15 @@
       if (!window.confirm(t('adv_core_restore_confirm'))) return;
       act('POST', base + '/restore', {}, 'adv_restored');
     } });
+    main.setAttribute('data-page', 'core-prompt');
     V.append(main, [
-      older, off, proposals,
-      h('div.field', null, h('label.field-label', { for: area.id, text: t('adv_text') }), area),
-      h('div.form-actions', null, save, restore),
-      status,
-      h('section.blk', null, h('h2.h2', { text: t('adv_diff') }), diffBox),
-      h('section.blk', null, h('h2.h2', { text: t('adv_history') }), history),
+      h('div.cp-main', null, older, off,
+        h('div.field', null, h('label.field-label', { for: area.id, text: t('adv_text') }), area),
+        h('div.form-actions', null, save, restore),
+        status),
+      h('div.cp-side', null, proposals,
+        h('section.blk', null, h('h2.h2', { text: t('adv_diff') }), diffBox),
+        h('section.blk', null, h('h2.h2', { text: t('adv_history') }), history)),
     ]);
     api('GET', base).then(show, function (err) {
       if (err.status === 401) return;
