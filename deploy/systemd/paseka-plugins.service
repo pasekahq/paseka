@@ -19,7 +19,9 @@ RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s
 RestartPreventExitStatus=2
-StateDirectory=paseka/plugins
+# Its state, and the engine's skills directory of the owner template, where enable copies a
+# plugin's skills; made here so that it is writable even before the engine's first start.
+StateDirectory=paseka/plugins paseka/engine/brain/skills
 StateDirectoryMode=0700
 # Shared with paseka-engine.service and paseka-inbox.service, so a stop keeps their sockets.
 RuntimeDirectory=paseka
@@ -29,7 +31,7 @@ RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%S/paseka/plugins %t/paseka -%S/paseka/engine/brain/skills
+ReadWritePaths=%S/paseka/plugins %t/paseka %S/paseka/engine/brain/skills
 PrivateTmp=yes
 # The client socket and the MCP face on loopback; the plugins' programs get no network of
 # their own (Landlock, ADR-0128 section 5).
