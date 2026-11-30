@@ -1,4 +1,4 @@
-//! The uncertain alerter (ADR-0097 section 5, ADR-0134): one run reads the owner inbox's
+//! The uncertain alerter (ADR-0097 section 5, ADR-0135): one run reads the owner inbox's
 //! `uncertain` events over C1 and tells the owner through [`notify::notify`] of those the agent
 //! did not settle when they are new, every 24 h while any stay, and when the inbox cannot be
 //! read; its state file holds what was told. The inbox hands each `uncertain` event to the agent
@@ -213,7 +213,7 @@ fn decide(
 
 /// Whether `event` is told to the owner directly at `now`: the agent's own handoff of an
 /// `uncertain` event ended `uncertain`, or the agent left `event` unsettled [`AGENT_SECS`] after
-/// it was stored. Any other `uncertain` event is with the agent (ADR-0134).
+/// it was stored. Any other `uncertain` event is with the agent (ADR-0135).
 fn direct(event: &UncertainEvent, now: u64) -> bool {
     #[allow(
         clippy::cast_precision_loss,

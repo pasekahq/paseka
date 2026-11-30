@@ -1,7 +1,7 @@
 //! The uncertain alerter against a fake C1 inbox and the fake Bot API: the library with an
 //! injected time, and `paseka-tg uncertain` as the timer starts it. The listed events are older
 //! than [`AGENT_SECS`] unless a test says otherwise: an `uncertain` event the agent may still
-//! settle is not told (ADR-0134).
+//! settle is not told (ADR-0135).
 
 #[allow(
     dead_code,

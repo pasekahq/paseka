@@ -2,7 +2,7 @@
 //! The model text of an owner inbox event (ADR-0036 section 4): the prompt the engine runs for
 //! a claimed row, built byte for byte as the reference builds it, with policies of its own for the
 //! hive's reminder kinds (ADR-0101), the engine's job results (ADR-0102) and the inbox's handoff
-//! of an `uncertain` event (ADR-0134), which the reference does not have.
+//! of an `uncertain` event (ADR-0135), which the reference does not have.
 
 use paseka_contracts::generated::c1::EventTrust;
 use serde_json::{Map, Value};

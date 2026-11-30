@@ -6,7 +6,7 @@
 //! meanwhile; turns of different sessions run at the same time. `interrupt` stops the running
 //! turn at once; `inject` records an inbox event in the journal and starts its turn in the free
 //! owner session, which `inbox_turns` hands over to the channel and `report_delivery` settles in
-//! that record, offering a turn taken without a report again to the next request (ADR-0134);
+//! that record, offering a turn taken without a report again to the next request (ADR-0135);
 //! `set_route` stores the alias the session's later turns run on, with `global`
 //! also as the default route of every session that stores none (ADR-0094); `raw_sessions`
 //! pages through the journal's raw dialogue (ADR-0051); `job_results` and `jobs_done` hand the
@@ -53,7 +53,7 @@ pub const MAX_SOCKET_PATH: usize = 107;
 /// How long one connection may take, from `accept`, to send its whole request.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Most times one inbox turn is handed over to a channel: the first handover and the offers
-/// of it again to a channel that came back without reporting its delivery (ADR-0134).
+/// of it again to a channel that came back without reporting its delivery (ADR-0135).
 pub const MAX_HANDOVERS: u8 = 3;
 /// Most turns waiting in one session's queue (`_BUSY_QUEUE_MAX_PENDING`).
 pub const MAX_QUEUE: usize = 32;
@@ -287,7 +287,7 @@ impl Lanes {
     ///
     /// A channel asks again only once it read its last turn to the end and reported it, or
     /// when it is a new process: the old one is gone, and a turn it took unreported would
-    /// never reach the owner (ADR-0134).
+    /// never reach the owner (ADR-0135).
     fn inbox_answer(&mut self, owner: &str, ticket: u64) -> Option<InboxTurns> {
         if self.inbox_hold != Some(ticket) {
             return Some(InboxTurns { turn: None });
@@ -1017,7 +1017,7 @@ impl Server {
     /// Stores `report.delivery` when its turn is a handed-over inbox turn that has ended and
     /// has none yet: first in the turn's delivery record, committed before `deadline`, then on
     /// the turn's report. A failed write stores nothing. The turn is marked reported first, so
-    /// it is never offered again, also when the write fails (ADR-0134).
+    /// it is never offered again, also when the write fails (ADR-0135).
     fn report_delivery(&self, report: &DeliveryReport, deadline: Instant) -> Ack {
         let refused = |message: Option<&str>| Ack {
             ok: false,

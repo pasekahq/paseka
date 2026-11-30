@@ -18,7 +18,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   carry neither the text nor the token.
 - `alert` (ADR-0097 section 5) is the uncertain alerter: per run one C1 `uncertain` call and at
   most one `notify::notify`, never a C6 call or another C1 method; a notice carries neither a
-  payload nor the message of a C1 error. It is the last resort (ADR-0134): the inbox hands every
+  payload nor the message of a C1 error. It is the last resort (ADR-0135): the inbox hands every
   `uncertain` event to the agent, so a notice names only a handoff (`inbox:uncertain:`) that is
   `uncertain` itself and events still `uncertain` `AGENT_SECS` after they were stored, worded in
   `engine.language`. Its state file is written atomically and a failed send

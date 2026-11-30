@@ -421,7 +421,7 @@ class Harness:
                                   "--lease-ttl-ms", str(LEASE_TTL_MS),
                                   "--retry-delay-ms", str(RETRY_DELAY_MS),
                                   # The test counts the turns of its own events; the handoff of
-                                  # its uncertain ones to the agent would add turns (ADR-0134).
+                                  # its uncertain ones to the agent would add turns (ADR-0135).
                                   "--uncertain-handoff", "off"))
 
     def start_engine(self) -> None:

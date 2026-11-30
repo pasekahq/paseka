@@ -1,4 +1,4 @@
-# ADR-0134: An inbox turn taken without a report is handed over again, and an `uncertain` event goes to the agent before the owner
+# ADR-0135: An inbox turn taken without a report is handed over again, and an `uncertain` event goes to the agent before the owner
 
 Status: accepted
 Date: 2026-11-30

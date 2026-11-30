@@ -3,7 +3,7 @@
 //! 1 to 3 and 7): the single consumer of a root, taking each claimable event into the engine's
 //! owner session over C6 and settling it from the turn's report. After a C1 `pull` it also
 //! publishes the engine's ended background jobs as `job_result` events (ADR-0102), and it hands
-//! each event that ended `uncertain` to the agent as an event of its own (ADR-0134).
+//! each event that ended `uncertain` to the agent as an event of its own (ADR-0135).
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -50,7 +50,7 @@ pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
 pub const JOB_EVENT_PREFIX: &str = "engine:job:";
 /// The prefix of the id of the event that hands an `uncertain` event to the agent, before the
-/// uncertain event's id (ADR-0134). An `uncertain` event with this prefix is never handed on.
+/// uncertain event's id (ADR-0135). An `uncertain` event with this prefix is never handed on.
 pub const UNCERTAIN_EVENT_PREFIX: &str = "inbox:uncertain:";
 /// Uncertain events read at once for the handoff: C1's largest `uncertain` limit.
 pub const HANDOFF_LIMIT: u32 = 100;
@@ -72,7 +72,7 @@ pub struct Pace {
     pub lease_ttl: f64,
     /// Seconds a `retry` puts an event back before it is claimable again.
     pub retry_delay: f64,
-    /// Whether each `uncertain` event is handed to the agent (ADR-0134); only the delivery kill
+    /// Whether each `uncertain` event is handed to the agent (ADR-0135); only the delivery kill
     /// test, which counts the turns of its own events, turns it off.
     pub handoff: bool,
 }
@@ -335,7 +335,7 @@ impl Consumer {
 
     /// Hands each `uncertain` event to the agent once ([`Consumer::hand_off_all`]); writes
     /// [`HANDOFF_FAILED`] once when that starts failing. A failure never stops the step: the
-    /// alerter's direct path still names the events (ADR-0097 section 5, ADR-0134).
+    /// alerter's direct path still names the events (ADR-0097 section 5, ADR-0135).
     fn hand_off(&mut self) {
         let failed = self.hand_off_all().is_err();
         if failed && !self.handoff_failed {
