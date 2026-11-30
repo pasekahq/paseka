@@ -326,8 +326,9 @@ def test_a_store_without_the_index_still_gives_the_batch(world):
     assert w['conn'].execute("SELECT 1 FROM sqlite_master WHERE name='cards_finished'").fetchone()
 
 
-def test_cli_prints_the_summary(world, capsys):
+def test_cli_prints_the_summary(world, capsys, monkeypatch):
     w = world
+    monkeypatch.setattr(rotation.time, 'time', lambda: NOON)
     w['card']('h_quiet', cls='series_run', finished=NOON - 2 * 86400, report='RESULT: done')
     argv = ['--db', str(w['db']), '--cards', str(w['cards']), '--log', str(w['log']), '--tz', TZ, '--batch', '5']
     assert rotation.main(argv) == 0

@@ -9,6 +9,7 @@ mod inbox;
 mod link;
 mod media;
 mod outbound;
+mod provider;
 mod sent;
 mod settings;
 
@@ -20,5 +21,8 @@ pub use guest_gate::{
 pub use inbox::Inbox;
 pub use link::{Counts, ENGINE_FAILED, Link, spawn_vital};
 pub use outbound::{Closed, Outbound, Outbox};
+pub use provider::{
+    AUTH_FAILURE, CONNECTION_FAILURE, POLICY_FAILURE, PROVIDER_FAILURE, RATE_LIMIT_FAILURE,
+};
 pub use sent::SentTexts;
 pub use settings::{AlertSettings, Settings, SettingsError, Transport, load_bot};
