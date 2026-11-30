@@ -245,8 +245,8 @@ fn parse_with_floats_refuses_malformed_and_unsupported_floats() {
         ("inf", "floats are not supported"),
         ("-inf", "floats are not supported"),
         ("nan", "floats are not supported"),
-        ("[1.5]", "only strings or only integers"),
-        ("[1, 2.5]", "only strings or only integers"),
+        ("[1.5]", "an array holds only strings or only integers"),
+        ("[1, 2.5]", "an array holds only strings or only integers"),
     ];
     for &(token, reason) in cases {
         let text = format!("a = 1\nb = {token}\n");
