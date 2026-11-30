@@ -15,6 +15,20 @@ pub struct Ack {
     pub message: Option<String>,
 }
 
+/// The model's story of a bug report, before the guards of `paseka-feedback`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BugStory {
+    /// A short title.
+    pub title: String,
+    /// What the owner wanted.
+    pub expected: String,
+    /// What happened instead.
+    pub actual: String,
+    /// The steps that led there.
+    pub steps: Vec<String>,
+}
+
 /// What the channel did with an inbox turn's answer (ADR-0036 sections 6 and 7): `sent` sent and confirmed for every part, `send_failed` a send not confirmed, `silent` a silence marker, `silent_done` the marker `NO_REPLY_DONE`, `no_answer` the turn did not consume its event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Delivery {
@@ -58,6 +72,65 @@ pub struct DeliveryReport {
     pub turn: TurnId,
     /// What the channel did.
     pub delivery: Delivery,
+}
+
+/// The answer of `draft_bug_report`: the story, or `error` when the model could not draft one; the window it read; and the exact values the guard removes for this run only (the owner's MCP server names and route aliases), written nowhere.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftBugReport {
+    /// See [`BugStory`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<BugStory>,
+    /// `vendor/model` or the route of the drafter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drafted_by: Option<String>,
+    /// The messages the drafter read, oldest first.
+    pub window: Vec<WindowMessage>,
+    /// Names to remove by exact match.
+    pub exact: Vec<String>,
+    /// Why there is no story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The language of the story.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DraftBugReportRequestLanguage {
+    /// `ru`.
+    #[serde(rename = "ru")]
+    Ru,
+    /// `en`.
+    #[serde(rename = "en")]
+    En,
+}
+
+impl DraftBugReportRequestLanguage {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ru => "ru",
+            Self::En => "en",
+        }
+    }
+}
+
+/// Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0133). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftBugReportRequest {
+    /// The engine journal's number of the session, as the event journal's lines carry it.
+    pub session: u64,
+    /// The owner's own words about what went wrong; may be empty.
+    pub description: String,
+    /// Messages before the turn to read, at most 20; default 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+    /// The route alias of the request; default `compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// The language of the story.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<DraftBugReportRequestLanguage>,
 }
 
 /// No arguments.
@@ -698,4 +771,35 @@ impl TurnState {
             Self::Unknown => "unknown",
         }
     }
+}
+
+/// Who wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WindowMessageFrom {
+    /// `owner`.
+    #[serde(rename = "owner")]
+    Owner,
+    /// `bot`.
+    #[serde(rename = "bot")]
+    Bot,
+}
+
+impl WindowMessageFrom {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Bot => "bot",
+        }
+    }
+}
+
+/// One message the drafter read, for the owner to pick and for the quote guard.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowMessage {
+    /// Who wrote it.
+    pub from: WindowMessageFrom,
+    /// Its text, cut to 2,000 characters.
+    pub text: String,
 }

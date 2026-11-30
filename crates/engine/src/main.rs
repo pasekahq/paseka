@@ -610,6 +610,30 @@ impl Runner for Turns {
         }
     }
 
+    fn draft_bug_report(
+        &self,
+        request: &paseka_engine::wire::c6::DraftBugReportRequest,
+    ) -> paseka_engine::wire::c6::DraftBugReport {
+        let paths = self
+            .config
+            .path(config::JOURNAL, env(config::JOURNAL.env))
+            .and_then(|db| {
+                self.config
+                    .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+                    .map(|socket| (db, socket))
+            });
+        match paths {
+            Ok((db, socket)) => paseka_engine::feedback::draft_bug_report(&db, &socket, request),
+            Err(e) => paseka_engine::wire::c6::DraftBugReport {
+                story: None,
+                drafted_by: None,
+                window: Vec::new(),
+                exact: Vec::new(),
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
     fn lists_route(&self, alias: &str) -> Result<bool, String> {
         let socket = self
             .config

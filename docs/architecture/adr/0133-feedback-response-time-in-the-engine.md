@@ -34,7 +34,18 @@ collect` read those fields when they appear. This records how the engine and `pa
    `/feedback no <hash>` (`reject`) and `/insights [days]` by running `paseka-feedback` from its own
    directory on a thread of its own, never as a turn; its unit gets `paseka/feedback` as a state
    directory. A `/bug` attaches to the newest turn before it (the reply-to target is a gap).
-6. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
+6. C6 `draft_bug_report` (ADR-0127 section 8.3): `paseka-feedback draft` asks the engine over
+   its C6 Unix socket (`engine.c6_socket`; local IPC, no network) with the case's journal session,
+   the owner's words, `feedback.bug_window` and `feedback.bug_route`. The engine reads that
+   session's last messages from its journal (the window is the session's last `window + 1`
+   messages with text, at most 2,000 characters each and 24,000 in all, not cut at the turn),
+   wraps them as a record of data, and sends one request with no tools and at most 800 output
+   tokens, retried once; the answer must hold a JSON story, else the report is "not drafted". It
+   journals nothing and sends nothing to the channel. The window comes back for the quote guard;
+   the guard's exact names are the owner's MCP servers and route aliases, which `paseka-feedback`
+   reads from `paseka.toml` itself (the host's secret values are a gap until the stash hands them
+   over). Offered drafts, edits and [Add messages] are gaps of phase 1.
+7. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
    new fields and kinds, numbers and booleans only.
 
 ## Consequences
