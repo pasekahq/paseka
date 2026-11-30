@@ -39,6 +39,13 @@ route = "main"
 [qb]
 socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
 
+# The product plugins' host paseka-plugins (ADR-0128); its packages are in plugins.dir's default,
+# where deploy/install.sh puts them.
+[plugins]
+state = "@STATE@/plugins"
+socket = "@RUNTIME@/plugins.sock"
+env_file = "@STATE@/plugins/mcp.env"
+
 [telegram]
 token_file = "@TOKEN_FILE@"
 owner_ids = "@OWNER_ID@"
