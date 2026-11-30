@@ -1,6 +1,9 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
-//! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, and the
-//! owner's settings and prompt overrides.
+//! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
+//! owner's settings and prompt overrides, and the core's settings with its one evening summary
+//! (`evening`, ADR-0139).
+
+pub mod evening;
 
 use std::collections::HashMap;
 use std::fs;
@@ -1041,6 +1044,12 @@ impl Host {
                     .filter(|_| setting.dated)
                     .map(|(_, from, _)| from.clone()),
                 options: setting.options.clone(),
+                option_labels: setting.option_labels.as_ref().map(|labels| {
+                    match (&labels.ru, lang) {
+                        (Some(ru), "ru") => ru.clone(),
+                        _ => labels.en.clone(),
+                    }
+                }),
                 unit: setting.unit.clone(),
             });
         }

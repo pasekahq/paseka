@@ -690,6 +690,23 @@ fn guard(path: &Path, item: Guarded, uid: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// `packet`, the six C1 fields without `mac`, signed with the producer key of `root` and with
+/// its `mac` added: what a producer that may not write the store sends to `publish` (the plugin
+/// host's evening summary, ADR-0139). The root and the key are only read and must be owner-only.
+///
+/// # Errors
+/// A guarded path refusal, [`Error::KeyLength`], an I/O error or [`Error::InvalidPacket`].
+pub fn signed_packet(root: &Path, mut packet: Map<String, Value>) -> Result<Value, Error> {
+    let uid = own_uid()?;
+    guard(root, Guarded::Root, uid)?;
+    let mut mac = read_key(&root.join(KEY_FILE), uid)?;
+    let signed = packet::signed_bytes(&Value::Object(packet.clone()))?;
+    mac.update(&signed);
+    let tag = lower_hex(&mac.finalize().into_bytes());
+    packet.insert("mac".to_owned(), Value::String(tag));
+    Ok(Value::Object(packet))
+}
+
 /// Writes 32 random bytes to a new key file with mode 0600 and fsyncs it; an existing name
 /// is left alone. `create_new` is `O_CREAT | O_EXCL`, which also fails on a symlink.
 fn create_key(path: &Path) -> Result<(), Error> {

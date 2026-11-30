@@ -5,6 +5,22 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.1
+- Additive (ADR-0139): `Setting.option_labels` (`OptionLabels`: `en` and optional `ru`, one label
+  per value of `options`; TOML `option_labels_en`/`option_labels_ru`) and
+  `SettingEntry.option_labels`, the labels in the asked language, so a client shows an `enum`
+  value in the owner's language and sends the value. `Manifest.evening` (`EveningBlock`: a `read`
+  `tool` and a `text`), the plugin's block of the core's one evening summary. `ClientOp` values
+  `core_settings` and `core_settings_set` (with `key` and `value`), the core's own settings as
+  `SettingEntry`, the first being `summary_time`, the time of that summary.
+
+## C1 1.8.0
+- `Kind` gains `evening_summary` (additive, ADR-0139): the owner's one evening summary, published
+  by the plugin host at the core setting `summary_time` with id `core:evening:<day>`; its payload
+  is a JSON object with `source` `core`, the logical `day`, `lang` and `blocks`, one per enabled
+  plugin with an `[evening]` block (`plugin`, `title`, `text`, its read tool's `result` or why it
+  is `unavailable`). The inbox gives it a policy of its own: one message, once a day.
+
 ## C9 0.28.0
 - Keys `api.models_edit` (`boolean`), `api.qbd_socket` and `api.qbd_bearer_file` (`string`;
   additive, ADR-0130 section 9): whether the dashboard's page "Models and subscriptions" may switch

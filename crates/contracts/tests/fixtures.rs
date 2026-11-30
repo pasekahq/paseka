@@ -103,6 +103,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::GetResponse>("c1/valid/GetResponse.unknown.json");
     roundtrip::<c::Health>("c1/valid/Health.ok.json");
     roundtrip::<c::HealthRequest>("c1/valid/HealthRequest.empty.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.evening_summary.json");
     roundtrip::<c::Kind>("c1/valid/Kind.job_result.json");
     roundtrip::<c::Kind>("c1/valid/Kind.quota_dead.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_due.json");
@@ -574,13 +575,16 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.call.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.core_settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.toggle.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.ok.json");
+    roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
+    roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
     roundtrip::<c::PromptEntry>("c12/valid/PromptEntry.basic.json");
     roundtrip::<c::PromptText>("c12/valid/PromptText.basic.json");
@@ -591,6 +595,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Response>("c12/valid/Response.ok.json");
     roundtrip::<c::Response>("c12/valid/Response.refusal.json");
     roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.dated.json");
+    roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.enum_labels.json");
     roundtrip::<c::Stat>("c12/valid/Stat.met.json");
     roundtrip::<c::Stat>("c12/valid/Stat.no_target.json");
     roundtrip::<c::Stat>("c12/valid/Stat.unknown.json");

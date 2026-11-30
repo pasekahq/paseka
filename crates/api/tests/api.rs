@@ -78,6 +78,10 @@ fn answers(request: &Value) -> Value {
             json!({"ok": true, "result": {"value": null, "target": {"min": 1800, "max": 2200},
             "state": "unknown", "unit": "kcal"}})
         }
+        "core_settings" => json!({"ok": true, "result": [{"key": "summary_time", "type": "time",
+            "value": "21:30", "default": "21:30", "label": "Вечерняя сводка в", "dated": false}]}),
+        "core_settings_set" => json!({"ok": true, "result": {"key": "summary_time", "type": "time",
+            "value": request["value"], "default": "21:30", "label": "Вечерняя сводка в", "dated": false}}),
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
@@ -313,6 +317,47 @@ fn view_call_and_toggle_pass_through_unchanged() {
             json!({"op": "view", "plugin": "nutrition", "view": "web", "lang": "en"}),
             json!({"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": args, "lang": "ru"}),
             json!({"op": "toggle", "plugin": "nutrition", "enabled": false, "lang": "ru"}),
+        ]
+    );
+}
+
+#[test]
+fn the_core_settings_pass_through_to_the_host() {
+    let bed = bed("core-settings", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+
+    let list = bed
+        .server
+        .handle(&request("GET", "/api/core-settings", &c, ""));
+    assert_eq!(list.status, 200);
+    assert_eq!(body(&list)[0]["key"], "summary_time");
+    assert_eq!(body(&list)[0]["value"], "21:30");
+
+    let set = bed.server.handle(&request(
+        "POST",
+        "/api/core-settings",
+        &c,
+        r#"{"key": "summary_time", "value": "21:45"}"#,
+    ));
+    assert_eq!(set.status, 200);
+    assert_eq!(body(&set)["value"], "21:45");
+
+    // A value that is not text never reaches the host.
+    let wrong = bed.server.handle(&request(
+        "POST",
+        "/api/core-settings",
+        &c,
+        r#"{"key": "summary_time", "value": 2145}"#,
+    ));
+    assert_eq!(wrong.status, 400);
+
+    let seen = bed.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op": "core_settings", "lang": "ru"}),
+            json!({"op": "core_settings_set", "key": "summary_time", "value": "21:45", "lang": "ru"}),
         ]
     );
 }

@@ -1,0 +1,10 @@
+{
+  "key": "energy_target_mode",
+  "type": "enum",
+  "value": "fixed",
+  "default": "fixed",
+  "label": "Цель по энергии",
+  "dated": false,
+  "options": ["fixed"],
+  "option_labels": ["Фиксированный диапазон"]
+}

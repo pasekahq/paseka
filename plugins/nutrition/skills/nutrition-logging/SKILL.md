@@ -96,16 +96,19 @@ not a final figure.
   today by default; past days keep their old targets.
 - **Only values the owner names.** Never invent a target or derive one; when the owner asks for
   advice, give it and ask before storing. Confirm in one line what was stored, with the date.
-- The same tool sets the reminder times the owner asks for: `ask_time` ("спрашивай, что я ел, в
-  13:00") and `summary_time` (the evening summary), `HH:MM`, an empty text turns one off.
+- The same tool sets the ask time the owner asks for: `ask_time` ("спрашивай, что я ел, в
+  13:00"), `HH:MM`, an empty text turns it off. The evening summary is not this plugin's: its
+  time is the core's, set in the dashboard under Settings → Time.
 
 ## Reminders / Напоминания
 
-The host turns each time the owner set into a daily hive reminder. When it falls due you get the
-reminder with its text. For the evening summary (its card names `nutrition_day`) claim it, call
-`nutrition_day` and send the day's totals against the targets in two or three lines with the
-reminder's words (`reminder send --text`); the ask reminder goes as it is. Unclaimed, the hive
-sends the text by itself.
+The host turns the ask time into a daily hive reminder. When it falls due you get the reminder
+with its text; it goes as it is. Unclaimed, the hive sends the text by itself.
+
+The evening summary is the core's, one a day (ADR-0139): at its time you get one
+`evening_summary` event whose blocks hold this plugin's `nutrition_day` result for the day. Send
+the day's totals against the targets from that block, as its policy says; do not call
+`nutrition_day` again for it and never send a second summary.
 
 ## Not this plugin
 

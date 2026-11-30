@@ -35,7 +35,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
-  job belongs to), ADR-0102. `tests/model_text.rs` pins them.
+  job belongs to), ADR-0102; the core's `evening_summary` its own (one message, the blocks in order, once a day),
+  ADR-0139. `tests/model_text.rs` pins them.
 - C1 `pull` (ADR-0102) carries no content: it sets a flag and wakes the delivery loop, whose next step takes the
   engine's ended jobs over C6 `job_results`, publishes each as a `job_result` signed with the root's producer key
   (`Inbox::publish_own`) and confirms them with C6 `jobs_done`. Without a `pull` the loop never calls those methods,
@@ -81,11 +82,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   from `engine.timezone` and `engine.day_start` (`plugins/zone.rs`, a copy of the channels' TZif
   reader). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
-  every value checked before any is stored); the client socket serves C12 `ClientRequest`. With
-  `hive_mcp.hive_command` and `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled
-  plugin whose time is set as one hive reminder series (`plugins/series.rs`: the hive's CLI by
-  argv, a cleared environment, 60 s, only `create` and `stop`; the table `series` of the registry;
-  ADR-0129 section 9, amendment of 2026-11-30). `tests/plugins.rs` runs it with the real `paseka-plugin-nutrition` and the
+  every value checked before any is stored); the client socket serves C12 `ClientRequest`, the
+  core's own settings (`core_settings`) among them. With `hive_mcp.hive_command` and
+  `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled plugin whose time is set as one
+  hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
+  only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of
+  2026-11-30). Once a logical day at the core setting `summary_time` it publishes one C1
+  `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
+  key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
+  (`plugins/host/evening.rs`, ADR-0139). `tests/plugins.rs` runs it with the real
+  `paseka-plugin-nutrition` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

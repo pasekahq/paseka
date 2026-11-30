@@ -547,16 +547,26 @@
       h('p.small.muted', { text: t('set_language_note', { l: state.session ? state.session.language : '' }) }))]);
     main.appendChild(look);
 
-    // Time: from paseka.toml, read-only.
+    // Time: the zone and the day's start from paseka.toml, read-only; the time of the one evening
+    // summary, a core setting kept by the plugin host (ADR-0139), editable here.
     const s = state.settings || {};
     const time = block(t('set_core'));
+    const summary = h('div.core-settings', null, h('p.muted', { text: t('loading') }));
     V.append(time, [
       h('dl.kvs', null,
         h('dt', { text: t('set_timezone') }), h('dd', { text: s.timezone || t('set_unset_tz') }),
         h('dt', { text: t('set_day_start') }), h('dd', null, s.day_start || t('set_unset_day'), h('span.small.muted', { text: ' ' + t('set_day_start_note') }))),
       h('p.small.muted', { text: t('set_readonly') }),
+      summary,
     ]);
     main.appendChild(time);
+    api('GET', '/api/core-settings').then(function (entries) {
+      V.clear(summary);
+      V.append(summary, [
+        V.settingsForm('core', Array.isArray(entries) ? entries : [], { api: api, today: logicalToday(), path: '/api/core-settings' }),
+        h('p.small.muted', { text: t('set_summary_note') }),
+      ]);
+    }, function () { V.clear(summary); });
 
     hostDown(main);
 
