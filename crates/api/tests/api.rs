@@ -492,6 +492,36 @@ fn the_settings_search_finds_the_evening_summary() {
 }
 
 #[test]
+fn a_tab_change_asks_for_settings_and_plugins_at_once() {
+    // Through the tunnel every request costs a round trip (~80 ms); the settings and the plugins
+    // do not depend on each other, so a tab change and the first load ask for them together
+    // instead of one after the other.
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    assert!(
+        app.contains("Promise.all([refreshSettings(), loadPlugins()])"),
+        "no joint refresh of the settings and the plugins"
+    );
+    assert!(
+        !app.contains("refreshSettings().then(loadPlugins)"),
+        "a tab change asks for the settings, then for the plugins"
+    );
+    let boot = app
+        .split("function boot() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the boot function");
+    assert!(
+        !boot.contains(".then(loadPlugins)"),
+        "the first load asks for the plugins after the settings: {boot}"
+    );
+    assert!(
+        boot.contains("Promise.all([settingsReq(), loadPlugins()])"),
+        "the first load does not ask for the settings and the plugins together: {boot}"
+    );
+}
+
+#[test]
 fn the_client_converts_no_epoch() {
     // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
     // section 4); a Date of Unix seconds would show them in the browser's zone.
