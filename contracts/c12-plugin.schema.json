@@ -211,9 +211,40 @@
             "minLength": 1
           }
         },
+        "option_labels": {
+          "$ref": "#/$defs/OptionLabels"
+        },
         "unit": {
           "type": "string",
           "description": "The unit shown beside it, such as `g` or `kcal`."
+        }
+      }
+    },
+    "OptionLabels": {
+      "type": "object",
+      "description": "The owner-language labels of an `enum` setting's values, one per value of `options` in its order; TOML writes them as `option_labels_en` and `option_labels_ru`. A client shows the label and sends the value; a value without a label is shown as itself.",
+      "required": [
+        "en"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "en": {
+          "type": "array",
+          "description": "English.",
+          "items": {
+            "type": "string",
+            "description": "A label.",
+            "minLength": 1
+          }
+        },
+        "ru": {
+          "type": "array",
+          "description": "Russian; English when absent.",
+          "items": {
+            "type": "string",
+            "description": "A label.",
+            "minLength": 1
+          }
         }
       }
     },
@@ -252,6 +283,22 @@
         "quiet_hours": {
           "type": "boolean",
           "description": "Whether it respects the owner's quiet hours; always true for an owner-facing one."
+        }
+      }
+    },
+    "EveningBlock": {
+      "type": "object",
+      "description": "The plugin's block of the core's one evening summary (`[evening]`, ADR-0139): at the core setting `summary_time` the host calls this `read` tool with `{\"day\": <the logical day>}` and puts its result, with `text` and the plugin's title, into the one `evening_summary` event of the owner inbox. A plugin sends no evening message of its own.",
+      "required": [
+        "tool"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "text": {
+          "$ref": "#/$defs/Text"
         }
       }
     },
@@ -421,7 +468,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -494,6 +541,9 @@
           "items": {
             "$ref": "#/$defs/Schedule"
           }
+        },
+        "evening": {
+          "$ref": "#/$defs/EveningBlock"
         },
         "input": {
           "type": "array",
@@ -1039,7 +1089,7 @@
     },
     "ClientOp": {
       "type": "string",
-      "description": "A client socket operation (one request per connection).",
+      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139), such as `summary_time`, the time of the one evening summary.",
       "enum": [
         "plugins",
         "toggle",
@@ -1051,7 +1101,9 @@
         "prompt",
         "prompt_set",
         "prompt_restore",
-        "waiting"
+        "waiting",
+        "core_settings",
+        "core_settings_set"
       ]
     },
     "Lang": {
@@ -1095,12 +1147,12 @@
         },
         "key": {
           "type": "string",
-          "description": "`settings_set`: the setting's key.",
+          "description": "`settings_set`, `core_settings_set`: the setting's key.",
           "minLength": 1
         },
         "value": {
           "type": "string",
-          "description": "`settings_set`: the new value as text."
+          "description": "`settings_set`, `core_settings_set`: the new value as text."
         },
         "valid_from": {
           "$ref": "#/$defs/Day"
@@ -1237,6 +1289,14 @@
           "items": {
             "type": "string",
             "description": "A value."
+          }
+        },
+        "option_labels": {
+          "type": "array",
+          "description": "An `enum` setting's value labels in the asked language, one per value of `options` in its order; absent when the plugin gives none.",
+          "items": {
+            "type": "string",
+            "description": "A label."
           }
         },
         "unit": {

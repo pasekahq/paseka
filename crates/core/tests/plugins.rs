@@ -3,7 +3,9 @@
 //! the client's faces give the same totals; off hides the tools, answers `off` and keeps the
 //! data; on again shows it; the day starts at `engine.day_start`; `core.day_closed` delivered
 //! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The
-//! last test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
+//! evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
+//! their labels. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
+//! to it.
 //! Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
@@ -19,8 +21,10 @@ use std::time::{Duration, Instant};
 use paseka_contracts::generated::c12::{
     ClientOp, ClientRequest, Event, Face, RefusalCode, ViewKind,
 };
+use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::{Host, Settings, client};
+use paseka_core::serve;
 use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
@@ -128,6 +132,7 @@ fn install(tag: &str) -> (Scratch, Settings) {
         launcher,
         bin_dir: bin_dir(),
         hive: None,
+        inbox: None,
     };
     (scratch, settings)
 }
@@ -321,6 +326,190 @@ fn core_day_closed_delivered_twice_leaves_one_summary() {
     assert_eq!(host.deliver_due(t), 1);
     assert_eq!(host.deliver_due(t), 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 2);
+}
+
+/// The packet of the inbox event `id` in the store of `root` and the number of its events.
+fn inbox_event(root: &Path, id: &str) -> (Option<Value>, i64) {
+    let conn = rusqlite::Connection::open(root.join("events.sqlite3")).unwrap();
+    let packet: Option<Vec<u8>> = conn
+        .query_row("SELECT packet FROM events WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .ok();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    (packet.map(|p| serde_json::from_slice(&p).unwrap()), n)
+}
+
+#[test]
+fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
+    let (scratch, mut settings) = install("evening");
+    let inbox_root = scratch.0.join("inbox");
+    let inbox_socket = scratch.0.join("run/inbox.sock");
+    fs::create_dir_all(scratch.0.join("run")).unwrap();
+    let store = Inbox::open(&inbox_root).unwrap();
+    let listener = serve::bind(&inbox_socket).unwrap();
+    let uid = inbox::own_uid().unwrap();
+    thread::spawn(move || {
+        let mut server = serve::Server::new(store, uid, Duration::from_secs(5));
+        server.run(&listener)
+    });
+    settings.inbox = Some((inbox_root.clone(), inbox_socket));
+    let host = Host::open(settings).unwrap();
+
+    // The nutrition plugin has no evening summary of its own any more: no `summary_time`
+    // setting, no `evening-summary` schedule; its block is the `[evening]` of the core's.
+    let package = host.package("nutrition").unwrap();
+    assert!(
+        !package
+            .manifest
+            .schedule
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == "evening-summary")
+    );
+    assert_eq!(
+        package.manifest.evening.as_ref().map(|e| e.tool.as_str()),
+        Some("nutrition_day")
+    );
+    let keys: Vec<String> = host
+        .settings_of("nutrition", "ru")
+        .unwrap()
+        .into_iter()
+        .map(|s| s.key)
+        .collect();
+    assert!(keys.contains(&"ask_time".to_owned()), "{keys:?}");
+    assert!(!keys.contains(&"summary_time".to_owned()), "{keys:?}");
+
+    // The core's own setting: empty (off) by default, HH:MM or empty.
+    let core = host.core_settings("ru");
+    assert_eq!(core.len(), 1);
+    assert_eq!(core[0].key, "summary_time");
+    assert_eq!(core[0].value, "");
+    assert_eq!(host.summary_at(now()), None);
+    assert!(
+        core[0].label.starts_with("Вечерняя сводка в"),
+        "{}",
+        core[0].label
+    );
+    assert_eq!(
+        host.set_core_setting("summary_time", "25:00", "en")
+            .unwrap_err()
+            .code,
+        RefusalCode::Invalid
+    );
+    assert_eq!(
+        host.set_core_setting("other", "10:00", "en")
+            .unwrap_err()
+            .code,
+        RefusalCode::NotFound
+    );
+    assert_eq!(
+        host.set_core_setting("summary_time", "21:45", "en")
+            .unwrap()
+            .value,
+        "21:45"
+    );
+
+    // No plugin on: nothing to send, so no summary that day.
+    let t = now();
+    let at = host.summary_at(t).unwrap();
+    let day = host.day_of(at);
+    assert_eq!(host.evening(at - 60), Some(at));
+    assert_eq!(
+        host.evening(at + 60),
+        Some(host.summary_at(host.next_boundary(t) + 60).unwrap())
+    );
+    assert_eq!(
+        inbox_event(&inbox_root, &format!("core:evening:{day}")).1,
+        0
+    );
+
+    // A new day on the host (its record cleared) with nutrition on and a meal.
+    let host2_settings = host.settings().clone();
+    drop(host);
+    let registry = rusqlite::Connection::open(host2_settings.state.join("host.sqlite")).unwrap();
+    registry
+        .execute("DELETE FROM core_state WHERE key = 'last_summary_day'", [])
+        .unwrap();
+    let host = Host::open(host2_settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
+        .unwrap();
+    let today = host
+        .call(
+            "nutrition",
+            "nutrition_day",
+            args(json!({"day": day})),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    assert_eq!(host.evening(at - 60), Some(at));
+    assert_eq!(
+        inbox_event(&inbox_root, &format!("core:evening:{day}")).1,
+        0
+    );
+
+    // At its time: one event of kind `evening_summary` with the food block.
+    let next = host.evening(at + 60).unwrap();
+    assert!(next > at + 86_000, "{next} {at}");
+    let (packet, n) = inbox_event(&inbox_root, &format!("core:evening:{day}"));
+    assert_eq!(n, 1);
+    let packet = packet.unwrap();
+    assert_eq!(packet["kind"], json!("evening_summary"));
+    let payload: Value = serde_json::from_str(packet["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["day"], json!(day));
+    let blocks = payload["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 1, "{payload}");
+    assert_eq!(blocks[0]["plugin"], json!("nutrition"));
+    assert_eq!(blocks[0]["title"], json!("Nutrition and macros"));
+    assert_eq!(
+        blocks[0]["text"],
+        json!("Food today: the totals against your targets.")
+    );
+    assert_eq!(energy(&blocks[0]["result"]), energy(&today));
+    assert_ne!(energy(&today), Value::Null);
+
+    // Once a day: later the same day, and after a restart, nothing more is sent.
+    host.evening(at + 120);
+    let settings = host.settings().clone();
+    drop(host);
+    let host = Host::open(settings).unwrap();
+    host.evening(at + 180);
+    assert_eq!(
+        inbox_event(&inbox_root, &format!("core:evening:{day}")).1,
+        1
+    );
+
+    // Empty turns it off.
+    host.set_core_setting("summary_time", "", "en").unwrap();
+    assert_eq!(host.evening(at + 240), None);
+}
+
+#[test]
+fn enum_values_carry_labels_in_the_asked_language() {
+    let (_scratch, settings) = install("labels");
+    let host = Host::open(settings).unwrap();
+    let mode = |lang: &str| {
+        host.settings_of("nutrition", lang)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.key == "energy_target_mode")
+            .unwrap()
+    };
+    let ru = mode("ru");
+    assert_eq!(ru.options, Some(vec!["fixed".to_owned()]));
+    assert_eq!(
+        ru.option_labels,
+        Some(vec!["Фиксированный диапазон".to_owned()])
+    );
+    assert_eq!(
+        mode("en").option_labels,
+        Some(vec!["Fixed range".to_owned()])
+    );
 }
 
 #[test]
@@ -693,7 +882,8 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         assert!(ask.contains(want), "{want} not in {ask}");
     }
 
-    // The agent sets the targets and the summary time the owner named in the chat.
+    // The agent sets the targets the owner named in the chat. The evening summary is the core's
+    // (ADR-0139), not a schedule of the plugin: nutrition has no `summary_time` to set.
     let init = post(
         port,
         &token,
@@ -711,9 +901,19 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         3,
         "tools/call",
         &json!({"name": "plugin_settings", "arguments": {"plugin": "nutrition", "set": {
-            "energy_kcal_range": "2000-2200", "protein_g_min": 140, "summary_time": "21:30"}}}),
+            "energy_kcal_range": "2000-2200", "protein_g_min": 140}}}),
     );
     assert_eq!(set["isError"], json!(false), "{set}");
+    let summary = rpc(
+        port,
+        &token,
+        &session,
+        6,
+        "tools/call",
+        &json!({"name": "plugin_settings", "arguments": {"plugin": "nutrition", "set": {
+            "summary_time": "21:30"}}}),
+    );
+    assert_eq!(summary["isError"], json!(true), "{summary}");
     // A wrong value is refused and stores nothing, not even the valid one beside it.
     let wrong = rpc(
         port,
@@ -745,8 +945,6 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     );
     assert_eq!(stats["protein_g"]["target"]["min"], json!(140.0), "{stats}");
     assert_eq!(stats["fibre_g"]["target"]["min"], json!(25.0), "{stats}");
-    let summary = hive_line(&log, &["create", "--cron=30 21 * * *"]);
-    assert!(summary.contains("nutrition_day"), "{summary}");
 
     // A changed time stops the old series and makes a new one.
     let card = format!("h_{:08}", 1);
@@ -767,7 +965,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let text = fs::read_to_string(&log).unwrap_or_default();
-            if text.lines().filter(|l| l.starts_with("stop")).count() == 3 {
+            if text.lines().filter(|l| l.starts_with("stop")).count() == 2 {
                 break text.lines().count();
             }
             assert!(Instant::now() < until, "not every series stopped:\n{text}");

@@ -78,6 +78,10 @@ fn answers(request: &Value) -> Value {
             json!({"ok": true, "result": {"value": null, "target": {"min": 1800, "max": 2200},
             "state": "unknown", "unit": "kcal"}})
         }
+        "core_settings" => json!({"ok": true, "result": [{"key": "summary_time", "type": "time",
+            "value": "21:30", "default": "21:30", "label": "Вечерняя сводка в", "dated": false}]}),
+        "core_settings_set" => json!({"ok": true, "result": {"key": "summary_time", "type": "time",
+            "value": request["value"], "default": "21:30", "label": "Вечерняя сводка в", "dated": false}}),
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
@@ -318,6 +322,47 @@ fn view_call_and_toggle_pass_through_unchanged() {
 }
 
 #[test]
+fn the_core_settings_pass_through_to_the_host() {
+    let bed = bed("core-settings", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+
+    let list = bed
+        .server
+        .handle(&request("GET", "/api/core-settings", &c, ""));
+    assert_eq!(list.status, 200);
+    assert_eq!(body(&list)[0]["key"], "summary_time");
+    assert_eq!(body(&list)[0]["value"], "21:30");
+
+    let set = bed.server.handle(&request(
+        "POST",
+        "/api/core-settings",
+        &c,
+        r#"{"key": "summary_time", "value": "21:45"}"#,
+    ));
+    assert_eq!(set.status, 200);
+    assert_eq!(body(&set)["value"], "21:45");
+
+    // A value that is not text never reaches the host.
+    let wrong = bed.server.handle(&request(
+        "POST",
+        "/api/core-settings",
+        &c,
+        r#"{"key": "summary_time", "value": 2145}"#,
+    ));
+    assert_eq!(wrong.status, 400);
+
+    let seen = bed.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            json!({"op": "core_settings", "lang": "ru"}),
+            json!({"op": "core_settings_set", "key": "summary_time", "value": "21:45", "lang": "ru"}),
+        ]
+    );
+}
+
+#[test]
 fn the_refusal_off_is_passed_through() {
     let bed = bed("off", true);
     let cookie = sign_in(&bed);
@@ -411,14 +456,39 @@ fn a_plugins_settings_form_has_one_place() {
     );
     assert!(renderer.contains("'#/settings/plugins/'"), "{renderer}");
     let app = text("/app.js");
+    // The core's own form (the evening summary's time, ADR-0139) on Settings → General is not a
+    // plugin's form.
     assert_eq!(
-        app.matches("V.settingsForm(").count(),
+        app.matches("V.settingsForm(").count() - app.matches("V.settingsForm('core'").count(),
         2,
         "the plugin's page and the search draw the form, nothing else"
+    );
+    assert_eq!(
+        app.matches("V.settingsForm('core'").count(),
+        1,
+        "one core form"
     );
     for route in ["'plugins' && parts[2]", "renderSettingsPlugins()", "a.gear"] {
         assert!(app.contains(route), "app.js lacks {route}");
     }
+}
+
+#[test]
+fn the_settings_search_finds_the_evening_summary() {
+    // ADR-0130 section 10 with ADR-0139: the summary's time lives on Settings → General, so the
+    // search index of the general settings carries a row for it.
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let index = app
+        .split("function generalSettings() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the index of the general settings");
+    assert!(index.contains("t('set_summary_time')"), "{index}");
+    let (_, asset) = paseka_api::assets::find("/i18n.js").unwrap();
+    let i18n = String::from_utf8_lossy(asset.bytes).into_owned();
+    assert_eq!(i18n.matches("set_summary_time:").count(), 2, "ru and en");
+    assert_eq!(i18n.matches("set_summary_words:").count(), 2, "ru and en");
 }
 
 #[test]

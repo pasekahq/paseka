@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.1.0";
+pub const CONTRACT: &str = "0.1.1";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -152,6 +152,17 @@ impl Package {
             if tools[..i].iter().any(|t| t.name == tool.name) {
                 return Err(format!("{}: tool {} twice", path.display(), tool.name));
             }
+        }
+        if let Some(evening) = &manifest.evening
+            && !tools
+                .iter()
+                .any(|t| t.name == evening.tool && t.kind == ToolKind::Read)
+        {
+            return Err(format!(
+                "{}: [evening] tool {} is not a read tool of the plugin",
+                path.display(),
+                evening.tool
+            ));
         }
         Ok(Self {
             dir: dir.to_path_buf(),

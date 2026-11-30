@@ -1,6 +1,7 @@
 //! The product plugins' host `paseka-plugins` (ADR-0126, ADR-0129): packages in `plugins.dir`,
 //! the registry, one program run per operation under the connectors' launcher, the MCP face for
-//! the engine, the client socket for `paseka-api`, the outbox of events and the core events.
+//! the engine, the client socket for `paseka-api`, the outbox of events, the core events and the
+//! one evening summary (ADR-0139).
 
 pub mod client;
 pub mod host;
@@ -50,6 +51,9 @@ pub struct Settings {
     /// `hive_mcp.hive_command` and `hive_mcp.hive_config`: the hive's CLI that carries the
     /// plugins' `[[schedule]]` as series; none makes no series.
     pub hive: Option<series::HiveCli>,
+    /// `inbox.root` and `inbox.socket`: where the evening summary is published (ADR-0139); none
+    /// when either key is unset, and then no summary is sent.
+    pub inbox: Option<(PathBuf, PathBuf)>,
 }
 
 fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
@@ -132,6 +136,19 @@ impl Settings {
             optional(config, "hive_mcp.hive_command")?.as_deref(),
             optional(config, "hive_mcp.hive_config")?.as_deref(),
         )?;
+        let inbox = match (
+            optional(config, "inbox.root")?,
+            optional(config, "inbox.socket")?,
+        ) {
+            (Some(root), Some(socket)) => {
+                let (root, socket) = (PathBuf::from(root), PathBuf::from(socket));
+                if !root.is_absolute() || !socket.is_absolute() {
+                    return Err("inbox.root and inbox.socket must be absolute paths".to_owned());
+                }
+                Some((root, socket))
+            }
+            _ => None,
+        };
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)
@@ -149,6 +166,7 @@ impl Settings {
             launcher: launcher.to_path_buf(),
             bin_dir,
             hive,
+            inbox,
         })
     }
 }

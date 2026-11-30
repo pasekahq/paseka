@@ -1,5 +1,5 @@
 id = "plugin.nutrition.reminders"
-title = "The ask and the evening summary at their times, none in quiet hours or when off"
+title = "The ask at its time, none in quiet hours or when off; the food block in the core's one evening summary"
 tags = ["plugin", "plugin:nutrition"]
 needs = "installed"
 target = ["container", "vm"]
@@ -12,3 +12,5 @@ timeout_s = 600
 # (a series per set time, none while empty or off, a changed time stops the old series), and the
 # hive's delivery at the due time in `hive-py/tests/hive/test_reminder.py`. Quiet hours are not a
 # core setting yet (ADR-0126 section 6): the owner's own times are the only window.
+# The evening summary is the core's (ADR-0139): its food block is checked by
+# `crates/core/tests/plugins.rs::the_evening_summary_is_one_inbox_event_a_day_with_the_food_block`.

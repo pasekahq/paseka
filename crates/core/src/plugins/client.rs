@@ -194,6 +194,12 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             to_value(&host.set_prompt(plugin()?, id, None)?)
         }
         ClientOp::Waiting => to_value(&host.waiting(lang)),
+        ClientOp::CoreSettings => to_value(&host.core_settings(lang)),
+        ClientOp::CoreSettingsSet => {
+            let key = need(request.key.as_deref(), "key")?;
+            let value = need(request.value.as_deref(), "value")?;
+            to_value(&host.set_core_setting(key, value, lang)?)
+        }
     }
 }
 

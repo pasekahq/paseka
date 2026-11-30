@@ -204,3 +204,7 @@ a target named in the chat could not be stored.
   both write the same dated rows, so a target set in the chat is the web's value.
 - Tests: `crates/core/tests/plugins.rs::the_schedules_become_hive_series_and_the_agent_sets_the_targets`
   (the daemon with a scripted hive CLI) and the unit tests of `plugins/series.rs`.
+- **The evening summary is the core's (ADR-0139).** Nutrition's `summary_time` setting and its
+  `evening-summary` schedule are removed: one summary a day at the core setting `summary_time`
+  carries each enabled plugin's `[evening]` block, published by the host to the owner inbox, not
+  a hive series per plugin.
