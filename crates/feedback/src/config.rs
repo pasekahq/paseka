@@ -40,7 +40,8 @@ pub enum Share {
 /// The settings every command runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// `feedback.dir`: the store, its lock, the spool and the exported files.
+    /// The store's directory, `$XDG_STATE_HOME/paseka/feedback`: the store, its lock, the spool
+    /// and the exported files.
     pub dir: PathBuf,
     /// `engine.events_file`: the engine's event journal; none when unset.
     pub events: Option<PathBuf>,
@@ -107,7 +108,7 @@ impl Settings {
         Self::from_config(&config, default_dir)
     }
 
-    /// The settings of a decoded `config`, with `default_dir` where `feedback.dir` is unset.
+    /// The settings of a decoded `config`, with the store in `default_dir`.
     pub fn from_config(config: &Config, default_dir: PathBuf) -> Result<Self, String> {
         let at = |key: &str, line: usize, what: &str| {
             format!("config {} line {line}: {key} {what}", config.path.display())
@@ -131,10 +132,6 @@ impl Settings {
             let key = entry.key.as_str();
             let line = entry.line;
             match (key, &entry.value) {
-                ("feedback.dir", Value::String(v)) if Path::new(v).is_absolute() => {
-                    s.dir = PathBuf::from(v);
-                }
-                ("feedback.dir", _) => return Err(at(key, line, "must be an absolute path")),
                 ("feedback.collect", Value::Bool(v)) => s.collect = *v,
                 ("feedback.share", Value::String(v)) => {
                     s.share = match v.as_str() {
@@ -154,9 +151,6 @@ impl Settings {
                     s.retry_window_s =
                         seconds(v).ok_or_else(|| at(key, line, "must be seconds"))?;
                 }
-                ("feedback.bug_offer_delay", v) => {
-                    seconds(v).ok_or_else(|| at(key, line, "must be seconds"))?;
-                }
                 ("feedback.slow_first_ms", Value::Integer(v)) if *v > 0 => {
                     s.slow_first_ms = v.unsigned_abs();
                 }
@@ -174,8 +168,6 @@ impl Settings {
                     | "feedback.bug_drafts_per_day",
                     _,
                 ) => return Err(at(key, line, "must be a positive integer")),
-                ("feedback.ask_every", Value::String(v)) if v == "day" || v == "week" => {}
-                ("feedback.ask_every", _) => return Err(at(key, line, "must be one of day, week")),
                 ("feedback.bug_offer", Value::String(v))
                     if ["draft", "ask", "off"].contains(&v.as_str()) => {}
                 ("feedback.bug_offer", _) => {

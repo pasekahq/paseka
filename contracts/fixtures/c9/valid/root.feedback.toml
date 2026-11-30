@@ -5,4 +5,3 @@ retry_window = 90
 slow_first_ms = 20000
 negative_reactions = "👎"
 bug_offer = "ask"
-bug_offer_delay = "10min"

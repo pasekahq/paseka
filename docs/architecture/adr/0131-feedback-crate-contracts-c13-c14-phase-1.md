@@ -22,8 +22,8 @@ commands, the outward projection, the guards of bug reports, the two new contrac
    (the scrub of section 8.5; the engine already links it). No network code, no async, no daemon:
    every command is one short process. `paseka feedback <command>` runs it from the directory of
    `paseka`, as `paseka report` runs the engine.
-2. **The store** is `feedback.dir` (default `$XDG_STATE_HOME/paseka/feedback`, which is
-   `@STATE@/feedback` of the install template): `feedback.sqlite` in WAL mode, mode 0600, under the
+2. **The store** is `$XDG_STATE_HOME/paseka/feedback` (`@STATE@/feedback` of the install
+   template): `feedback.sqlite` in WAL mode, mode 0600, under the
    lock file `feedback.lock` (an exclusive `flock` that every writer holds: `collect`, `digest`,
    `draft`, `approve`, `reject`, `export`, `forget`); the spool `spool/` of marks; `out/` of
    exported documents. Tables: `meta` (the install id and its birth), `cursor` (the journal file's
@@ -82,6 +82,11 @@ commands, the outward projection, the guards of bug reports, the two new contrac
     build, opt-level `z`) is left for later.
 
 ## Left out of this step, and why
+
+- The C9 keys of later phases (`ask_every`, `endpoint`, `agent_notes`, `night_labels`,
+  `bug_offer_delay`) and a key for the store's directory: every binary that reads `paseka.toml`
+  links the key catalogue, and `paseka-tg` sits within a page of its size budget; the keys come
+  with the phases that read them.
 
 - The timers `paseka-feedback-collect.timer` and `paseka-feedback-digest.timer`: `digest`,
   `draft`, `cases` and `insights` run `collect` first, so phase 1 works by hand and from the

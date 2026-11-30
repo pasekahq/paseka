@@ -860,10 +860,6 @@
       "description": "Feedback and anonymous statistics, `paseka-feedback` (ADR-0127, ADR-0131): nothing leaves the host without the owner's yes to the exact bytes.",
       "additionalProperties": false,
       "properties": {
-        "dir": {
-          "type": "string",
-          "description": "The feedback store's directory: `feedback.sqlite`, its lock, the spool of marks and the exported files. Default `$XDG_STATE_HOME/paseka/feedback`."
-        },
         "collect": {
           "type": "boolean",
           "description": "Whether `paseka-feedback collect` collects at all; default true."
@@ -873,18 +869,9 @@
           "enum": ["ask", "off"],
           "description": "`ask` (the default): every non-empty batch is offered and leaves only after the owner's yes to its sha256; `off`: nothing is offered. `auto` is reserved and refused in the alpha and the beta (ADR-0127 section 7.1)."
         },
-        "ask_every": {
-          "type": "string",
-          "enum": ["day", "week"],
-          "description": "How often the digest asks: `day` (the default) or `week`."
-        },
         "ask_at": {
           "type": "string",
           "description": "The local time of the digest, `HH:MM`; default `20:00`."
-        },
-        "endpoint": {
-          "type": "string",
-          "description": "The intake's URL (phase 2); empty by default, and phase 1 sends nothing."
         },
         "retry_window": {
           "type": ["integer", "string"],
@@ -906,14 +893,6 @@
           "type": "string",
           "description": "The emoji that count as `reaction_positive`, separated by spaces; default 👍 ❤ 🔥 👏 🙏 💯."
         },
-        "agent_notes": {
-          "type": "boolean",
-          "description": "The engine tool `feedback_note` (phase 3); default false."
-        },
-        "night_labels": {
-          "type": "boolean",
-          "description": "The night gardener's outcome and topic labels (phase 3); default false."
-        },
         "bug_offer": {
           "type": "string",
           "enum": ["draft", "ask", "off"],
@@ -934,10 +913,6 @@
         "bug_offers_per_day": {
           "type": "integer",
           "description": "Offered drafts per day; default 2."
-        },
-        "bug_offer_delay": {
-          "type": ["integer", "string"],
-          "description": "Seconds, or a duration such as `15min`, of quiet after the owner's last message before an offered report; default 900."
         }
       }
     }

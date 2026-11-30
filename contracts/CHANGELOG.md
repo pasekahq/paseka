@@ -23,12 +23,13 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   and no id). Route aliases leave as `main`, `compact`, `small` or `custom`.
 
 ## C9 0.24.0
-- Section `[feedback]` (additive, ADR-0127 section 13, ADR-0131): `dir`, `collect`, `share`
-  (`ask` or `off`; `auto` is reserved and refused), `ask_every` (`day`, `week`), `ask_at`, `endpoint`, `retry_window`,
-  `slow_first_ms`, `slow_total_ms`, `negative_reactions`, `positive_reactions`, `agent_notes`,
-  `night_labels`, `bug_offer` (`draft`, `ask`, `off`), `bug_route`, `bug_window`,
-  `bug_drafts_per_day`, `bug_offers_per_day` and `bug_offer_delay`, read by `paseka-feedback`.
-  The emoji sets are strings of emoji separated by spaces, since the subset has no arrays.
+- Section `[feedback]` (additive, ADR-0127 section 13, ADR-0131): `collect`, `share` (`ask` or
+  `off`; `auto` is reserved and refused), `ask_at`, `retry_window`, `slow_first_ms`,
+  `slow_total_ms`, `negative_reactions`, `positive_reactions`, `bug_offer` (`draft`, `ask`,
+  `off`), `bug_route`, `bug_window`, `bug_drafts_per_day` and `bug_offers_per_day`, read by
+  `paseka-feedback`. The emoji sets are strings of emoji separated by spaces, since the subset has
+  no arrays. The keys of later phases (`ask_every`, `endpoint`, `agent_notes`, `night_labels`,
+  `bug_offer_delay`) come with them.
 
 ## C9 0.23.0
 - Section `stash` with the keys `dir` and `form_url` (`string`; additive, ADR-0128): the directory
