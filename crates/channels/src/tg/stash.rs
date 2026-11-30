@@ -274,6 +274,10 @@ enum Text {
 }
 
 impl Text {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a table of fixed texts, one arm each"
+    )]
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Self::Link => (
