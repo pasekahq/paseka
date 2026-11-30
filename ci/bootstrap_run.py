@@ -41,8 +41,9 @@ and exit 1, and after one turn (qbd marks the login ``auth_dead``) ``FAIL qb`` w
 ``unavailable`` naming ``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway reloaded; an idempotent rerun skipping the login; an uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
-with the installer's modes, its user units without the engine's and the gateway with the kept
-credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
+with the installer's modes, its user units without the engine's, the clients' drop-ins
+``90-system-engine.conf``, ``paseka-backup``'s among them, with the bytes of
+``client-no-userns.conf``, the gateway with the kept credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
 drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; the system engine stopped giving ``paseka doctor``'s ``FAIL
 units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
 listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
@@ -104,8 +105,9 @@ DENY = "-/srv/paseka-synthetic-secret"
 CLIENT_DROPINS = tuple(
     f"{unit}.service.d/90-system-engine.conf"
     for unit in ("paseka-inbox", "paseka-tg", "paseka-memory", "paseka-garden", "paseka-night",
-                 "paseka-uncertain")
+                 "paseka-uncertain", "paseka-backup")
 )
+CLIENT_SOURCE = ROOT / "deploy/systemd/system/client-no-userns.conf"
 QB_BIN = Path("/usr/local/bin/qb")
 QB_ETC = Path("/etc/qb")
 QB_GROUP = "qb-clients"
@@ -1105,6 +1107,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         wrong = sorted(p for p, m in modes.items() if listed.get(p, "- -").split()[1] != m)
         if wrong:
             raise Failure(f"missing or of another mode than the installer's: {wrong[:5]}")
+        client = CLIENT_SOURCE.read_text(encoding="utf-8")
+        unlike = [d for d in CLIENT_DROPINS
+                  if root_read(f"{home}/.config/systemd/user/{d}") != client]
+        if unlike:
+            raise Failure(f"not the bytes of {CLIENT_SOURCE.name}: {unlike}")
         units = as_account("systemctl", "--user", "is-enabled", *MINIMAL).stdout.split()
         if units != ["disabled", "enabled", "enabled"]:
             raise Failure(f"systemctl --user is-enabled {MINIMAL}: {units}")
@@ -1127,7 +1134,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         found.update(installed_files())
         return (f"from a pipe, --profile system on {ACCOUNT} (uid {uid}): bot_name Buzz of --bot-name, linger on, "
                 f"user@{uid}.service active, {len(listed)} entries of the home its own, binaries "
-                "0755, units and drop-ins 0644, paseka.toml, the token and the qb files 0600; user "
+                f"0755, units and drop-ins 0644, the {len(CLIENT_DROPINS)} clients' "
+                "90-system-engine.conf, paseka-backup's among them, the bytes of "
+                f"{CLIENT_SOURCE.name}; paseka.toml, the token and the qb files 0600; user "
                 f"units {dict(zip(MINIMAL, units))}, qb-gateway.service active with the kept "
                 f"credential; system units with drop-ins {dropins} accepted by systemd-analyze "
                 "verify, paseka-engine.service enabled")
