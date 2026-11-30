@@ -488,13 +488,13 @@ fn an_uncertain_event_the_agent_has_is_told_only_once_it_stays_unsettled_6_h() {
     let still = bed
         .run(stored + AGENT_SECS - 1, fresh(), 2)
         .expect("still with the agent");
-    let stale = bed.run(stored + AGENT_SECS, fresh(), 3).expect("stale");
-
     assert_eq!((handed.receipt, still.receipt), (None, None));
     assert!(
         !bed.state().exists(),
         "a run without a notice wrote the state"
     );
+    let stale = bed.run(stored + AGENT_SECS, fresh(), 3).expect("stale");
+
     assert!(sent_one(&stale), "{stale:?}");
     let notices = bed.notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
