@@ -2,7 +2,8 @@
 //!
 //! `--version` and `contracts` are answered here; `inbox ...`, `status ...` and `doctor ...` run
 //! the `paseka-inbox` binary next to this one (ADR-0007, ADR-0040), so this binary links no
-//! `SQLite`, and `report ...` runs `paseka-engine report ...` (ADR-0116).
+//! `SQLite`, `report ...` runs `paseka-engine report ...` (ADR-0116) and `feedback ...` runs
+//! `paseka-feedback ...` (ADR-0127, ADR-0131).
 
 #![forbid(unsafe_code)]
 
@@ -12,12 +13,14 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str =
     "usage: paseka [--version | contracts | inbox ARGS... | status [--config PATH] \
-| doctor [--config PATH] | report export [--config PATH] [--out PATH] | --help]
+| doctor [--config PATH] | report export [--config PATH] [--out PATH] | feedback ARGS... | --help]
   status   the daemons, the owner session and the gateway routes, one line each
   doctor   after an install: kernel, systemd, units, sockets, qb health and the bot token,
            one ok or FAIL line each; exit 0 only when every check is ok
   report   export the engine's event journal, which holds no conversation text, into one
            file to send by hand; nothing is sent
+  feedback cases, insights, a batch or bug report to approve by its hash and export
+           (`paseka feedback --help`); nothing leaves without your yes
 ";
 
 fn main() -> ExitCode {
@@ -34,6 +37,7 @@ fn main() -> ExitCode {
         Some("inbox") => return forward("paseka-inbox", 2),
         Some("status" | "doctor") => return forward("paseka-inbox", 1),
         Some("report") => return forward("paseka-engine", 1),
+        Some("feedback") => return forward("paseka-feedback", 2),
         Some(_) => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
             return ExitCode::from(2);

@@ -547,3 +547,21 @@ fn c11_fixtures_match_the_types() {
     refused::<c::Request>("c11/invalid/Request.extra_key.json");
     refused::<c::RunRecord>("c11/invalid/RunRecord.extra_key_value.json");
 }
+
+#[test]
+fn c13_fixtures_match_the_types() {
+    use paseka_contracts::generated::c13 as c;
+    roundtrip::<c::Batch>("c13/valid/Batch.empty_day.json");
+    roundtrip::<c::Batch>("c13/valid/Batch.full.json");
+    roundtrip::<c::Case>("c13/valid/Case.failed.json");
+    refused::<c::Batch>("c13/invalid/Batch.extra_text.json");
+    refused::<c::Header>("c13/invalid/Header.extra_chat_id.json");
+}
+
+#[test]
+fn c14_fixtures_match_the_types() {
+    use paseka_contracts::generated::c14 as c;
+    roundtrip::<c::Report>("c14/valid/Report.drafted.json");
+    roundtrip::<c::Report>("c14/valid/Report.not_drafted.json");
+    refused::<c::Report>("c14/invalid/Report.extra_chat_id.json");
+}

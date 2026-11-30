@@ -1,0 +1,3 @@
+# The feedback section has no upload URL key; phase 2 names it endpoint.
+[feedback]
+upload_url = "https://example.invalid/intake"

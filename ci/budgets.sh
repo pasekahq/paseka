@@ -134,13 +134,15 @@
 #                                in 10 s idle                              (default 0)
 # The `paseka-backup` section follows ADR-0118 section 13:
 #   PASEKA_BACKUP_MAX_BINARY_BYTES static release binary size                (default 2048 KiB)
+# The `paseka-feedback` section follows ADR-0127 section 12 and ADR-0131:
+#   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 1536 KiB)
 # Each section ends with one `::notice` annotation of its figures and budgets, which the public
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-feedback]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
-#   paseka-hive-mcp, paseka-priv and paseka-backup
+#   paseka-hive-mcp, paseka-priv, paseka-backup and paseka-feedback
 #   default to siblings of paseka;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
@@ -590,4 +592,13 @@ echo "binary: $backup $size bytes (budget $backup_max_bytes)"
 if [ "$size" -gt "$backup_max_bytes" ]; then echo "::error::paseka-backup binary size $size > $backup_max_bytes"; fail=1; fi
 if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-backup is dynamically linked, expected static"; fail=1; fi
 notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
+
+feedback="${15:-$(dirname "$bin")/paseka-feedback}"
+feedback_max_bytes="${PASEKA_FEEDBACK_MAX_BINARY_BYTES:-1572864}"
+
+size=$(stat -c %s "$feedback")
+echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
+if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
+if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
+notice paseka-feedback "binary $size B (budget $feedback_max_bytes B)"
 exit "$fail"

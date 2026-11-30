@@ -1,0 +1,3 @@
+# The share mode is one of ask, off and auto.
+[feedback]
+share = "always"

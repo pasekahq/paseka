@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Static x86_64-unknown-linux-musl release of the shipped binaries and connectors (ADR-0042
 # section 10, ADR-0056 section 6, ADR-0070, ADR-0071 section 8), the root helper paseka-priv included
-# (ADR-0073), the backup paseka-backup (ADR-0118) and the garden's embedder helper
+# (ADR-0073), the backup paseka-backup (ADR-0118), the feedback paseka-feedback (ADR-0131) and the garden's embedder helper
 # paseka-garden-embed with the encoder engine (`native`, ADR-0075, ADR-0104).
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
 # Builds into ./target with the reproducibility settings of section 10, copies the binaries into
@@ -23,7 +23,7 @@ set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
 BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
-  paseka-backup paseka-garden paseka-garden-embed)
+  paseka-backup paseka-feedback paseka-garden paseka-garden-embed)
 TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
 FILES=("${EXECUTABLES[@]}" "$TEST/connector.json")
@@ -112,6 +112,7 @@ build() (
   cargo_release -p paseka-hive-mcp --bin paseka-hive-mcp
   cargo_release -p paseka-priv
   cargo_release -p paseka-backup
+  cargo_release -p paseka-feedback
   cargo_release -p paseka-garden --bin paseka-garden
   cargo_release -p paseka-garden-embed --features native
   for name in "${BINS[@]}"; do

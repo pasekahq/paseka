@@ -1,0 +1,20 @@
+{
+  "n": 2,
+  "group": "implicit",
+  "signals": [
+    "turn_failed"
+  ],
+  "date": "2026-11-29",
+  "hour_utc": 0,
+  "route": "compact",
+  "steps": 1,
+  "requests": 2,
+  "tokens_in": 0,
+  "tokens_out": 0,
+  "compactions": 0,
+  "end": "error",
+  "error": "gateway_unavailable",
+  "tools": [],
+  "input_len": "xs",
+  "images": 9
+}

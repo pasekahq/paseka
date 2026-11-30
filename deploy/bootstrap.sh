@@ -731,7 +731,7 @@ account_main() {
     cp "$work/rendered" "$work/paseka.toml" || fail config "cannot copy $work/rendered"
   fi
   reason=$(mkdir -p "$confdir" "$statedir/engine/brain/memories" "$statedir/engine/brain/skills" \
-    "$statedir/inbox" "$statedir/telegram/attachments" 2>&1) || fail write "$reason"
+    "$statedir/inbox" "$statedir/telegram/attachments" "$statedir/feedback" 2>&1) || fail write "$reason"
   changed=0
   backup=""
   if [ -f "$toml" ] && ! cmp -s "$work/paseka.toml" "$toml"; then
