@@ -133,4 +133,23 @@ mod tests {
         assert!(find("/").is_some_and(|(_, a)| a.path == "/index.html"));
         assert_ne!(etag(0), etag(1));
     }
+
+    /// The read-only note of Settings → Models is for the owner: plain words, no config key
+    /// (ADR-0130 section 9).
+    #[test]
+    fn the_read_only_note_of_the_models_page_names_no_config_key() {
+        let i18n = find("/i18n.js").map(|(_, a)| a.bytes).unwrap_or_default();
+        let i18n = String::from_utf8_lossy(i18n);
+        let notes: Vec<&str> = i18n
+            .lines()
+            .filter(|line| line.trim_start().starts_with("mod_why_read_only:"))
+            .collect();
+        assert_eq!(notes.len(), 2, "one note per language");
+        for note in notes {
+            assert!(
+                !note.contains("models_edit") && !note.contains("= false"),
+                "a config key in the owner's note: {note}"
+            );
+        }
+    }
 }
