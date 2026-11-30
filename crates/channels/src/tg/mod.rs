@@ -1,6 +1,6 @@
 //! The `paseka-tg` daemon: settings from `paseka.toml`, the channel's lifecycle, the delivery to
 //! the owner (ADR-0032) with the files of final replies (ADR-0052) and the owner's inbox turns
-//! (ADR-0036).
+//! (ADR-0036), and the owner's stash of secrets (ADR-0128).
 
 mod channel;
 mod follow;
@@ -12,6 +12,7 @@ mod outbound;
 mod provider;
 mod sent;
 mod settings;
+mod stash;
 
 pub use channel::{Channel, Dispatch, RunError};
 pub use follow::{EMPTY_ANSWER, TRANSIENT_FAILURE};
@@ -24,3 +25,4 @@ pub use outbound::{Closed, Outbound, Outbox};
 pub use provider::FailureReply;
 pub use sent::SentTexts;
 pub use settings::{AlertSettings, Settings, SettingsError, Transport, load_bot};
+pub use stash::{DEFAULT_FORM_URL, Reply, Stash, StashSettings};

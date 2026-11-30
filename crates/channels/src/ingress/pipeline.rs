@@ -6,8 +6,10 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use serde_json::Value;
+
 use super::coalesce::{Coalescer, Timing};
-use super::command::Command;
+use super::command::{Command, StashRequest};
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::forward_label;
 use super::localtime::Zone;
@@ -78,6 +80,16 @@ pub enum Output {
         message_id: i64,
         /// The command.
         command: Command,
+    },
+    /// Answer an owner request of the stash in `paseka-tg` itself (ADR-0128): never a turn, never
+    /// recorded or journaled.
+    Stash {
+        /// Chat to reply in.
+        chat_id: i64,
+        /// The request's message.
+        message_id: i64,
+        /// The request.
+        request: StashRequest,
     },
     /// Tell the owner something at once (a failed download).
     Notice {
@@ -249,6 +261,22 @@ impl Ingress {
         now: Instant,
         out: &mut Vec<Output>,
     ) {
+        if let Some(field) = msg.other.get("web_app_data") {
+            // The stash form's payload (ADR-0128): answered by the stash alone, never recorded,
+            // coalesced or turned; an edit of it is dropped.
+            if !edited {
+                let data = field
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                out.push(Output::Stash {
+                    chat_id: msg.chat.id,
+                    message_id: msg.message_id,
+                    request: StashRequest::Form(data.to_owned()),
+                });
+            }
+            return;
+        }
         if let Some(texts) = self.ports.texts.as_ref() {
             let plain = message_plain_text(msg);
             if !plain.trim().is_empty() {
@@ -334,7 +362,20 @@ impl Ingress {
     }
 
     fn on_command(&mut self, msg: &Message, update_id: i64, out: &mut Vec<Output>) {
-        let command = Command::parse(&message_plain_text(msg));
+        let text = message_plain_text(msg);
+        if let Some(request) = StashRequest::parse(&text) {
+            // A pending coalesced turn goes out first, keeping the order.
+            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
+                out.push(Output::Turn(self.turn(pending)));
+            }
+            out.push(Output::Stash {
+                chat_id: msg.chat.id,
+                message_id: msg.message_id,
+                request,
+            });
+            return;
+        }
+        let command = Command::parse(&text);
         let mut event = self.build(msg, MessageKind::Command, update_id);
         event.text = clean_command_text(&event.text, self.config.bot_username.as_deref());
         // A pending coalesced turn goes out before the command, keeping the order.

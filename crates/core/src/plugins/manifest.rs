@@ -1,4 +1,4 @@
-//! Packages in `plugins.dir` (ADR-0126 section 2, ADR-0128 section 1): `plugin.toml` read with
+//! Packages in `plugins.dir` (ADR-0126 section 2, ADR-0129 section 1): `plugin.toml` read with
 //! the strict TOML subset into C12's `Manifest`, the schemas and views the package ships and its
 //! sha256.
 

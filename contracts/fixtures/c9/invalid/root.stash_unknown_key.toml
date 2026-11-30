@@ -1,0 +1,3 @@
+[stash]
+dir = "/srv/example/state/paseka/telegram/stash"
+value = "a secret never stands in the config"

@@ -591,6 +591,13 @@ pub const REDACT_SECRETS: Setting = Setting {
     env: "PASEKA_SECURITY_REDACT_SECRETS",
 };
 
+/// The directory of the owner's secrets the tools read (ADR-0128); unset, `paseka/telegram/stash`
+/// under `XDG_STATE_HOME`, else under `$HOME/.local/state`, as `paseka-tg` resolves it.
+pub const STASH_DIR: Setting = Setting {
+    key: "stash.dir",
+    env: "PASEKA_STASH_DIR",
+};
+
 /// Why the settings could not be resolved.
 #[derive(Debug)]
 pub enum Error {

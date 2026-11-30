@@ -1,4 +1,4 @@
-//! The registry `<plugins.state>/host.sqlite` (ADR-0128 section 4): installed plugins, their
+//! The registry `<plugins.state>/host.sqlite` (ADR-0129 section 4): installed plugins, their
 //! flags, settings, prompt overrides, audit lines, the event outbox and its deliveries. Only the
 //! process holding `host.lock` opens it.
 

@@ -1,0 +1,544 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paseka.invalid/contracts/c14-bug-report.schema.json",
+  "title": "Bug report",
+  "description": "C14 (draft): a bug report of `paseka-feedback` (ADR-0127 section 8, ADR-0131): one case told in words for a developer to reproduce. The `story` is the owner's model's draft after the guards, `owner_words` the owner's own description, `context` assembled by code, `messages` only those the owner picked. It leaves only after the owner approved exactly these bytes by their sha256; it is untrusted text for whoever reads it.",
+  "$defs": {
+    "Build": {
+      "type": "string",
+      "description": "The build identity of ADR-0109.",
+      "pattern": "^[A-Za-z0-9._+-]{1,128}$"
+    },
+    "Case": {
+      "type": "object",
+      "description": "A turn that got at least one signal, with its shape and nothing of its content (ADR-0127 section 6.4).",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "description": "The case's number within its document, from 1; never a journal session or turn number.",
+          "minimum": 1
+        },
+        "group": {
+          "$ref": "#/$defs/Group"
+        },
+        "signals": {
+          "type": "array",
+          "description": "Its signal names, sorted, each once.",
+          "items": {
+            "$ref": "#/$defs/Signal"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "date": {
+          "$ref": "#/$defs/Date",
+          "description": "The turn's UTC date."
+        },
+        "hour_utc": {
+          "type": "integer",
+          "description": "The turn's UTC hour.",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "route": {
+          "$ref": "#/$defs/RouteAlias"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Token",
+          "description": "The vendor of the turn's last request."
+        },
+        "model": {
+          "$ref": "#/$defs/Token",
+          "description": "The model of the turn's last request."
+        },
+        "steps": {
+          "type": "integer",
+          "description": "Model steps of the turn.",
+          "minimum": 0
+        },
+        "requests": {
+          "type": "integer",
+          "description": "Requests of the turn.",
+          "minimum": 0
+        },
+        "tokens_in": {
+          "type": "integer",
+          "description": "Input tokens of the turn's requests.",
+          "minimum": 0
+        },
+        "tokens_out": {
+          "type": "integer",
+          "description": "Output tokens of the turn's requests.",
+          "minimum": 0
+        },
+        "compactions": {
+          "type": "integer",
+          "description": "Compactions during the turn.",
+          "minimum": 0
+        },
+        "end": {
+          "$ref": "#/$defs/End"
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorClass",
+          "description": "The class of the error that ended the turn."
+        },
+        "tools": {
+          "type": "array",
+          "description": "The turn's tool calls in order, at most 64.",
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "maxItems": 64
+        },
+        "queue_ms": {
+          "type": "integer",
+          "description": "From the channel's receipt of the owner's message to the turn's start.",
+          "minimum": 0
+        },
+        "stt_ms": {
+          "type": "integer",
+          "description": "Speech to text of a voice note.",
+          "minimum": 0
+        },
+        "first_visible_ms": {
+          "type": "integer",
+          "description": "From receipt to the first event the owner saw.",
+          "minimum": 0
+        },
+        "total_ms": {
+          "type": "integer",
+          "description": "From receipt to the final reply.",
+          "minimum": 0
+        },
+        "input_len": {
+          "$ref": "#/$defs/LengthBucket",
+          "description": "The owner's message length."
+        },
+        "reply_len": {
+          "$ref": "#/$defs/LengthBucket",
+          "description": "The reply's length."
+        },
+        "images": {
+          "type": "integer",
+          "description": "Images attached to the message, 9 for 9 or more.",
+          "minimum": 0,
+          "maximum": 9
+        }
+      },
+      "required": [
+        "n",
+        "group",
+        "signals",
+        "date",
+        "hour_utc",
+        "route",
+        "steps",
+        "requests",
+        "tokens_in",
+        "tokens_out",
+        "compactions",
+        "tools",
+        "images"
+      ],
+      "additionalProperties": false
+    },
+    "Context": {
+      "type": "object",
+      "description": "The technical context, assembled by code, never by the model.",
+      "properties": {
+        "case": {
+          "$ref": "#/$defs/Case"
+        },
+        "journal": {
+          "type": "array",
+          "description": "The turn's journal lines and those of the two turns before it, projected through `outward.rs`: kinds and fields of the event journal only, tool names and route aliases mapped, at most 200.",
+          "items": {
+            "type": "object",
+            "description": "One projected journal line."
+          },
+          "maxItems": 200
+        },
+        "errors": {
+          "type": "array",
+          "description": "Per failed request or tool, its class and its scrubbed message.",
+          "items": {
+            "$ref": "#/$defs/ErrorDetail"
+          },
+          "maxItems": 32
+        }
+      },
+      "required": [
+        "case",
+        "journal",
+        "errors"
+      ],
+      "additionalProperties": false
+    },
+    "Date": {
+      "type": "string",
+      "description": "A UTC date `YYYY-MM-DD`.",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "End": {
+      "type": "string",
+      "description": "How the turn ended: `completed` (the model stopped), `max_steps`, `halted` or `error`.",
+      "enum": [
+        "completed",
+        "max_steps",
+        "halted",
+        "error"
+      ]
+    },
+    "ErrorClass": {
+      "type": "string",
+      "description": "The class of an error, the engine journal's `events::ERROR_CLASSES`; no error text.",
+      "enum": [
+        "timeout",
+        "gateway_unavailable",
+        "quota",
+        "overloaded",
+        "context_too_long",
+        "refused",
+        "cancelled",
+        "interrupted",
+        "malformed"
+      ]
+    },
+    "ErrorDetail": {
+      "type": "object",
+      "description": "One error of the turn.",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "A request or a tool.",
+          "enum": [
+            "request",
+            "tool"
+          ]
+        },
+        "class": {
+          "$ref": "#/$defs/ErrorClass"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "message": {
+          "type": "string",
+          "description": "The error text, scrubbed and cut to 300 characters; absent without one.",
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "Group": {
+      "type": "string",
+      "description": "The strongest group of a case's signals: `explicit` (the owner said so: `bug`, `reaction_negative`, `stopped`), `model` (`agent_note`), else `implicit`.",
+      "enum": [
+        "explicit",
+        "model",
+        "implicit"
+      ]
+    },
+    "Header": {
+      "type": "object",
+      "description": "Who and when.",
+      "properties": {
+        "report_id": {
+          "$ref": "#/$defs/Hex128",
+          "description": "The report's own random id."
+        },
+        "install_id": {
+          "$ref": "#/$defs/Hex128",
+          "description": "The install id, only when the owner shares statistics too."
+        },
+        "paseka": {
+          "$ref": "#/$defs/Build"
+        },
+        "language": {
+          "$ref": "#/$defs/Language"
+        },
+        "date": {
+          "$ref": "#/$defs/Date",
+          "description": "The UTC day the report was made."
+        }
+      },
+      "required": [
+        "report_id",
+        "paseka",
+        "language",
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "Hex128": {
+      "type": "string",
+      "description": "128 random bits as 32 lowercase hex digits, never derived from the host, the account or a token.",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "Language": {
+      "type": "string",
+      "description": "The install language, `engine.language`.",
+      "enum": [
+        "ru",
+        "en"
+      ]
+    },
+    "LengthBucket": {
+      "type": "string",
+      "description": "A text length in characters as a bucket: `xs` < 20, `s` < 100, `m` < 500, `l` < 2000, `xl` otherwise.",
+      "enum": [
+        "xs",
+        "s",
+        "m",
+        "l",
+        "xl"
+      ]
+    },
+    "Message": {
+      "type": "object",
+      "description": "A message the owner picked, whole, cut at 2,000 characters, scrubbed.",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Who wrote it.",
+          "enum": [
+            "owner",
+            "bot"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Its text.",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "from",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "RedactionClass": {
+      "type": "string",
+      "description": "What a removal was: a secret shape, an email, a phone number, a URL, an IP address, a path, a run of four or more digits, an exact name or secret value of this host, a mention, markup, or a quote of an unpicked message.",
+      "enum": [
+        "secret",
+        "email",
+        "phone",
+        "url",
+        "ip",
+        "path",
+        "digits",
+        "name",
+        "mention",
+        "markup",
+        "quote"
+      ]
+    },
+    "RedactionCount": {
+      "type": "object",
+      "description": "Removals of one class.",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/RedactionClass"
+        },
+        "count": {
+          "type": "integer",
+          "description": "Removals.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "class",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "Report": {
+      "type": "object",
+      "description": "One bug report: a story the owner's model drafted, the owner's own words and the technical context code assembled, sent only after the owner approved exactly these bytes (ADR-0127 section 8). At most 64 KiB.",
+      "properties": {
+        "contract": {
+          "type": "string",
+          "description": "Always `C14`.",
+          "enum": [
+            "C14"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "description": "The contract version the report was built with.",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "header": {
+          "$ref": "#/$defs/Header"
+        },
+        "story": {
+          "$ref": "#/$defs/Story"
+        },
+        "context": {
+          "$ref": "#/$defs/Context"
+        },
+        "messages": {
+          "type": "array",
+          "description": "Dialogue messages the owner picked, none by default.",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "maxItems": 6
+        }
+      },
+      "required": [
+        "contract",
+        "version",
+        "header",
+        "story",
+        "context",
+        "messages"
+      ],
+      "additionalProperties": false
+    },
+    "RouteAlias": {
+      "type": "string",
+      "description": "The turn's route alias when paseka's template names it (`main`, `compact`, `small`), else `custom`.",
+      "enum": [
+        "main",
+        "compact",
+        "small",
+        "custom"
+      ]
+    },
+    "Signal": {
+      "type": "string",
+      "description": "A signal of ADR-0127 section 2. `reaction_positive` is only counted and makes no case.",
+      "enum": [
+        "bug",
+        "reaction_negative",
+        "reaction_positive",
+        "stopped",
+        "turn_failed",
+        "rephrased",
+        "reset_after_reply",
+        "edited_after_reply",
+        "tools_failed",
+        "slow",
+        "card_not_done",
+        "reminder_missed",
+        "delivery_uncertain",
+        "agent_note"
+      ]
+    },
+    "Story": {
+      "type": "object",
+      "description": "The words of the report, each field plain text after the guards of ADR-0127 section 8.5.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "At most 120 characters.",
+          "maxLength": 120
+        },
+        "expected": {
+          "type": "string",
+          "description": "What the owner wanted, at most 600 characters.",
+          "maxLength": 600
+        },
+        "actual": {
+          "type": "string",
+          "description": "What happened instead, at most 600 characters.",
+          "maxLength": 600
+        },
+        "steps": {
+          "type": "array",
+          "description": "The steps that led there, at most 8 of at most 200 characters.",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "maxItems": 8
+        },
+        "owner_words": {
+          "type": "string",
+          "description": "The owner's own description, scrubbed; empty when none.",
+          "maxLength": 1000
+        },
+        "drafted_by": {
+          "type": "string",
+          "description": "`vendor/model` of the drafter, or `none` when no model drafted the story.",
+          "pattern": "^(none|[A-Za-z0-9._:+@-]{1,64}/[A-Za-z0-9._:/+@-]{1,128})$"
+        },
+        "redactions": {
+          "type": "array",
+          "description": "What the guards removed, per class.",
+          "items": {
+            "$ref": "#/$defs/RedactionCount"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "`addresses_reader`: the story gives orders to its reader; `not_drafted`: the model could not draft it.",
+          "items": {
+            "$ref": "#/$defs/Warning"
+          },
+          "maxItems": 2
+        }
+      },
+      "required": [
+        "title",
+        "expected",
+        "actual",
+        "steps",
+        "owner_words",
+        "drafted_by",
+        "redactions",
+        "warnings"
+      ],
+      "additionalProperties": false
+    },
+    "Token": {
+      "type": "string",
+      "description": "A vendor or model id: 1 to 128 ASCII letters, digits and `._-:/+@`.",
+      "pattern": "^[A-Za-z0-9._:/+@-]{1,128}$"
+    },
+    "ToolCall": {
+      "type": "object",
+      "description": "One tool call of a case's turn, in order.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "ms": {
+          "type": "integer",
+          "description": "Its duration in milliseconds.",
+          "minimum": 0
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Whether it failed."
+        }
+      },
+      "required": [
+        "name",
+        "ms",
+        "is_error"
+      ],
+      "additionalProperties": false
+    },
+    "ToolName": {
+      "type": "string",
+      "description": "One of paseka's own tool names compiled into `paseka-feedback`, `mcp` for any tool of an MCP server, `other` for any other name.",
+      "pattern": "^(?!.*__)[a-z][a-z0-9_]{0,63}$"
+    },
+    "Warning": {
+      "type": "string",
+      "description": "A warning the preview shows.",
+      "enum": [
+        "addresses_reader",
+        "not_drafted"
+      ]
+    }
+  }
+}

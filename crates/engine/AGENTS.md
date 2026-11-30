@@ -32,9 +32,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner-designed addition, not a port.
 - Synchronous: no async runtime, no background threads or timers when idle.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
+- The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
+  port: `secrets_list` lists names and comments, never values; `Registry::execute` and
+  `Registry::detach` resolve `{{secret:NAME}}` in `terminal` (into `${PASEKA_SECRET_<i>}` and the
+  command's environment), `write_file` and `patch` only when the tool runs, so arguments, journal
+  and transcripts keep the reference, refuse an unknown name before anything runs, and replace
+  every stored value in every tool result by its reference. The engine only reads the store
+  (`paseka-stash`, `stash.dir`); `paseka-tg` writes it. Tests: `tests/stash.rs`.
 - Sort through `crate::sort`, not the slice sorts or a collected `BTreeSet` or JSON `Map`:
   each such call site links its own copy of the sort (ADR-0027).
-- TLS lives only in the `paseka-web` helper (ADR-0015, ADR-0021): `ureq` is used only in
+- TLS lives only in the `paseka-web` helper (ADR-0015, ADR-0021); `ring` reaches `paseka-engine`
+  only through `paseka-stash` for AES-256-GCM (ADR-0128): `ureq` is used only in
   `src/bin/paseka-web.rs`, and the helper's logic in `src/web*` compiles only with the `web`
   feature. `paseka-engine` never gets the feature. The helper's tests in `tests/web.rs` and the
   end-to-end run of `serve` in `tests/e2e.rs` need `--all-features` and use the fake Exa

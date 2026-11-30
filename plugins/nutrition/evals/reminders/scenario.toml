@@ -6,4 +6,4 @@ target = ["container", "vm"]
 model = "none"
 seed = 20261137
 timeout_s = 600
-# gated: the host creates no hive series yet (ADR-0128 section 9)
+# gated: the host creates no hive series yet (ADR-0129 section 9)

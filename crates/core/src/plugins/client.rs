@@ -1,4 +1,4 @@
-//! The clients' face (ADR-0128 section 6): `plugins.socket`, one C12 `ClientRequest` line in and
+//! The clients' face (ADR-0129 section 6): `plugins.socket`, one C12 `ClientRequest` line in and
 //! one `ClientResponse` line out per connection, 1 MiB each way, 30 s; and the console's client.
 
 use std::fs;

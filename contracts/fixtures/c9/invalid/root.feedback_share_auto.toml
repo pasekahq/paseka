@@ -1,0 +1,3 @@
+# share = "auto" is reserved and refused in the alpha and the beta (ADR-0127 section 7.1).
+[feedback]
+share = "auto"

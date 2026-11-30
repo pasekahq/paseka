@@ -1,4 +1,4 @@
-//! One run of a plugin's program (ADR-0128 section 5): the launcher `paseka-plugins exec` with
+//! One run of a plugin's program (ADR-0129 section 5): the launcher `paseka-plugins exec` with
 //! the connectors' Landlock rules, one `Request` line on stdin, the program's `Call` lines relayed
 //! and its `Response` line, all within the run's deadline.
 

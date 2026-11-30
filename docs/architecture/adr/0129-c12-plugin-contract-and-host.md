@@ -1,4 +1,4 @@
-# ADR-0128: C12 product plugin contract 0.1.0 and the host `paseka-plugins`
+# ADR-0129: C12 product plugin contract 0.1.0 and the host `paseka-plugins`
 
 Status: proposed
 Date: 2026-11-30
@@ -10,7 +10,7 @@ Relates to: ADR-0126 (product plugins, proposed: this record implements its phas
 ADR-0126 decides what a product plugin is and asks, for its phase 1, for the contract C12, the
 host binary `paseka-plugins` of `paseka-core` and the first plugin. Phase 2 (`paseka-api`, its own
 ADR) reaches plugins only through the host's client socket, so that socket is part of this
-record too. This record fixes the shapes and the host's behaviour; ADR-0129 is the first plugin.
+record too. This record fixes the shapes and the host's behaviour; ADR-0133 is the first plugin.
 
 ## Decision
 

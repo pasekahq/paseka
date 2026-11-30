@@ -22,6 +22,7 @@ mod session_search;
 pub(crate) mod shlex;
 mod skills;
 mod spill;
+mod stash;
 mod terminal;
 mod tracker;
 mod v4a;
@@ -59,6 +60,7 @@ pub use spill::{
     Budget, DEFAULT_MCP_RESULT_SIZE_CHARS, DEFAULT_PREVIEW_SIZE_CHARS, DEFAULT_RESULT_SIZE_CHARS,
     DEFAULT_TURN_BUDGET_CHARS, JobSpill, SPILLOVER_SUBDIR,
 };
+pub use stash::{ENV_PREFIX, MIN_REDACTED_BYTES, MIN_REDACTED_LINE_BYTES, Stash, StashList};
 pub use terminal::{
     DEFAULT_TIMEOUT_SECS, Interrupt, KILL_GRACE, MAX_OUTPUT_CHARS, MAX_TIMEOUT_SECS,
     SPILL_CAP_CHARS, ServiceUnit, UnitError,
@@ -103,6 +105,8 @@ pub const ARCHIVE_READ: &str = "archive_read";
 pub const SET_MODEL: &str = "set_model";
 /// Name of the tool setting an emoji reaction on an owner message of the channel.
 pub const REACT_TO_MESSAGE: &str = "react_to_message";
+/// Name of the tool listing the owner's stored secrets without their values (ADR-0128).
+pub const SECRETS_LIST: &str = "secrets_list";
 
 /// The result of a call whose turn was interrupted before it ran.
 pub(crate) const INTERRUPTED_BEFORE_RUN: &str = "interrupted before the tool ran";
@@ -281,6 +285,9 @@ pub struct Registry {
     spillover: Option<PathBuf>,
     /// The thresholds of saving results to files before a window scales them.
     budget: Budget,
+    /// The owner's stash: `{{secret:NAME}}` resolved in the calls, values redacted in every
+    /// result (ADR-0128); none by default.
+    stash: Stash,
 }
 
 impl Registry {
@@ -342,7 +349,15 @@ impl Registry {
             tracker,
             spillover: Some(spill::spillover_dir(spill_dir)),
             budget: Budget::default(),
+            stash: Stash::default(),
         }
+    }
+
+    /// Resolves `{{secret:NAME}}` in the calls of `terminal`, `write_file` and `patch` from
+    /// `secrets` and replaces its values in every tool result by their references, from now on
+    /// (ADR-0128).
+    pub fn use_stash(&mut self, stash: Stash) {
+        self.stash = stash;
     }
 
     /// Saves the results too large for the context to files under `spill_dir` from now on.
@@ -399,7 +414,9 @@ impl Registry {
     }
 
     /// Runs the tool `name`; an unknown or empty name or an interrupted handle is an `is_error`
-    /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it.
+    /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it, with
+    /// the references to the owner's secrets resolved, and its result has their values replaced
+    /// by the references (ADR-0128); a call naming an unknown secret runs nothing.
     pub fn execute(&self, name: &str, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
         let Some((_, tool)) = self.entries.iter().find(|(d, _)| d.name == name) else {
             return Output {
@@ -414,16 +431,29 @@ impl Registry {
             };
         }
         self.notify_other_tool_call(name);
-        tool.run(input, ctx)
+        match self.stash.resolve(name, input) {
+            Ok(input) => self.stash.redact(tool.run(&input, ctx)),
+            Err(refused) => refused,
+        }
     }
 
     /// The call of the tool `name` as [`Detached`] work, counted as dispatched, when that tool
     /// may go on as a background job; `None` for any other tool or an unknown name.
     pub fn detach(&self, name: &str, input: &Map<String, Value>, cwd: &Path) -> Option<Detached> {
         let (_, tool) = self.entries.iter().find(|(d, _)| d.name == name)?;
-        let detached = tool.detach(input, cwd)?;
+        let detached: Detached = match self.stash.resolve(name, input) {
+            Ok(resolved) => tool.detach(&resolved, cwd)?,
+            Err(refused) => {
+                // Only a tool that detaches gives its refusal as a job's result.
+                let _ = tool.detach(input, cwd)?;
+                Box::new(move |_: &Interrupt| refused)
+            }
+        };
         self.notify_other_tool_call(name);
-        Some(detached)
+        let stash = self.stash.clone();
+        let redacted: Detached =
+            Box::new(move |interrupt: &Interrupt| stash.redact(detached(interrupt)));
+        Some(redacted)
     }
 
     /// Where a background job started from this registry saves its result.

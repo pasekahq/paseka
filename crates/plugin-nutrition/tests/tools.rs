@@ -1,7 +1,7 @@
 //! The nutrition program on a scratch store with the package of this repository: migrate and
 //! seed, the seven values and unknown never summed as zero, duplicates, corrections in place,
 //! product versions, the day boundary, dated targets and the closing of a day (ADR-0126 sections
-//! 11 and 12, ADR-0129). Fictional data only.
+//! 11 and 12, ADR-0133). Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 

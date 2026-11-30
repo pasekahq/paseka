@@ -1,4 +1,4 @@
-//! The logical day of a meal (ADR-0129 section 5): local wall time from the host's offset, the
+//! The logical day of a meal (ADR-0133 section 5): local wall time from the host's offset, the
 //! day boundary `day_start`, dates as `YYYY-MM-DD`.
 
 /// When a meal was eaten.

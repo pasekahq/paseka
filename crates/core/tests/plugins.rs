@@ -1,5 +1,5 @@
 //! The plugins' host with the real `paseka-plugin-nutrition` and the scripted
-//! `paseka-plugin-fake` (ADR-0128): enable migrates, seeds and copies the skills; the agent's and
+//! `paseka-plugin-fake` (ADR-0129): enable migrates, seeds and copies the skills; the agent's and
 //! the client's faces give the same totals; off hides the tools, answers `off` and keeps the
 //! data; on again shows it; the day starts at `engine.day_start`; `core.day_closed` delivered
 //! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The

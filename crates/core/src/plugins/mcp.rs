@@ -1,4 +1,4 @@
-//! The engine's face (ADR-0128 section 6): MCP Streamable HTTP on `plugins.listen` with the
+//! The engine's face (ADR-0129 section 6): MCP Streamable HTTP on `plugins.listen` with the
 //! `Host`, `Origin` and bearer checks of `paseka-hive-mcp` (ADR-0071), listing the `agent` tools
 //! of the enabled plugins and calling them through the host. The bearer lives in
 //! `plugins.env_file` as `Authorization=Bearer <token>`, the file the engine's
