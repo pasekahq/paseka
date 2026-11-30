@@ -64,6 +64,25 @@ directory of an rclone remote, needs its directory in the drop-in
 directories only and does not read an installed drop-in, so write the drop-in whole from the lines
 of the latest `plan`, then `systemctl --user daemon-reload`.
 
+A command state that needs root runs `/usr/local/lib/paseka/paseka-priv run <ID>` against a policy
+command with `stdout = "caller"` (ADR-0118 section 12.1; `docs/runbooks/secretary-backup-switch.md`
+step 6 adds one). On a host of ADR-0069 case (b), whose engine runs as the system unit
+(`docs/runbooks/mvp-pilot-cutover.md` 6.3), the unit reaches the helper's socket only without its
+user namespace: give it the clients' drop-in, unless `deploy/bootstrap.sh --profile system` already
+did:
+
+```sh
+d=<CONFIG_HOME>/systemd/user/paseka-backup.service.d
+install -d -m 0755 "$d"
+install -m 0644 <PASEKA_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$d/90-system-engine.conf"
+systemctl --user daemon-reload
+```
+
+Without it such a state fails with the line `command <module>/<name> stderr: paseka-priv: daemon
+unavailable at /run/paseka-priv/priv.sock: Permission denied (os error 13)`. Under this drop-in the
+unit's file system is not read-only and `20-paths.conf` has no effect. On a host of case (a) the
+unit connects by path without it.
+
 With an `sftp:` or `rclone:` repository, create the repositories by hand once; for sftp this also
 records the host's key in `~/.ssh/known_hosts`, which the unit cannot write:
 
@@ -95,7 +114,7 @@ Pass: all hold. Fail: `Result=exit-code` with one line `paseka-backup: <step>: <
 failure in the journal. `restic` as the step means the package is missing or older than 0.16; a
 copy that fails on a read-only file system names the drop-in, whose line `plan` prints.
 
-Roll back: `systemctl --user disable --now paseka-backup.timer`, remove the drop-in, then `rm -r
+Roll back: `systemctl --user disable --now paseka-backup.timer`, remove the drop-ins, then `rm -r
 ~/.local/share/paseka-backup <CACHE_HOME>/paseka-backup` to drop the local repository and its key.
 
 ## 2. Check a snapshot against the live files
@@ -172,8 +191,8 @@ Roll back: start what was stopped, as in step 7.
 Expected: restic's restore and its verification; one line `moved
 <RESTORE_DIR><SPOOL>/<copy> -> <RESTORE_DIR><source path>: integrity_check ok` for each database
 copy the snapshot's `manifest.json` lists, so each database lies at its own path under
-`<RESTORE_DIR>`; one line `kept <RESTORE_DIR><SPOOL>/<file>: command output of <label>` for each
-command state's output, which stays in the restored spool for its module's own import; `restore:
+`<RESTORE_DIR>`; one line `kept <RESTORE_DIR><SPOOL>/<file>: <kind> output of <source>`, `<kind>`
+being `command` and `<source>` the state's `path`, for each command state's output, which stays in the restored spool for its module's own import; `restore:
 <n> of <n> databases moved and checked`; and `restore <REPO>: snapshot <SNAPSHOT> into
 <RESTORE_DIR>, 0 failures`, exit 0.
 
