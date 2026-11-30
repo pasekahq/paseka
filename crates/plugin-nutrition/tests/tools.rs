@@ -355,6 +355,41 @@ fn a_past_day_is_judged_by_the_targets_it_had() {
 }
 
 #[test]
+fn the_day_has_fat_and_carbs_stats_with_their_targets() {
+    let mut store = Store::new("kbzhu");
+    store
+        .settings
+        .insert("carbs_g_range".to_owned(), json!("50-60"));
+    store
+        .settings
+        .insert("fat_g_range".to_owned(), json!("10-30"));
+    let free = |words: &str, fat: f64, carbs: f64| {
+        json!({"words": words, "force": true, "items": [{"description": words, "values": {
+            "energy_kcal": 300, "protein_g": 5, "fat_g": fat, "carbs_g": carbs, "sat_fat_g": 1,
+            "free_sugar_g": 2, "fibre_g": 3}}]})
+    };
+    store.ok("nutrition_log", free("a pie", 12.0, 40.0));
+    store.ok("nutrition_log", free("a bun", 8.0, 25.0));
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/stats/fat_g/value"), json!(20.0));
+    assert_eq!(value(&day, "/stats/fat_g/unit"), json!("g"));
+    assert_eq!(value(&day, "/stats/fat_g/target/min"), json!(10.0));
+    assert_eq!(value(&day, "/stats/fat_g/target/max"), json!(30.0));
+    assert_eq!(value(&day, "/stats/fat_g/state"), json!("met"));
+    assert_eq!(value(&day, "/stats/carbs_g/value"), json!(65.0));
+    assert_eq!(value(&day, "/stats/carbs_g/unit"), json!("g"));
+    assert_eq!(value(&day, "/stats/carbs_g/target/min"), json!(50.0));
+    assert_eq!(value(&day, "/stats/carbs_g/target/max"), json!(60.0));
+    assert_eq!(value(&day, "/stats/carbs_g/state"), json!("over"));
+    assert_eq!(value(&day, "/targets/carbs_g/max"), json!(60.0));
+    store.settings.remove("carbs_g_range");
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/stats/carbs_g/value"), json!(65.0));
+    assert_eq!(value(&day, "/stats/carbs_g/target"), Value::Null);
+    assert_eq!(value(&day, "/stats/carbs_g/state"), json!("unknown"));
+}
+
+#[test]
 fn closing_a_day_twice_with_one_event_leaves_one_summary() {
     let store = Store::new("close");
     store.ok(
