@@ -3,6 +3,7 @@
 healthy hive none, a repeat only after its cooldown; an alert nobody claims or whose claim falls silent is sent once as
 it is with its receipt recorded and the secretary told, a withdrawn one never, and a failed send is retried and not
 delivered."""
+import datetime
 import fcntl
 import json
 import sys
@@ -13,7 +14,9 @@ from fake_delivery import FakeAdapter
 from test_delivery_adapter import c1, paseka_keys  # noqa: F401
 from test_hive import env, mk, mk_series  # noqa: F401
 from test_reminder import cli, receipt, tg_answers, tg_calls
-from hive import api, delivery, store, watchdog
+from test_inspect import proc, unit
+from test_liveness import manager
+from hive import api, delivery, heads, store, watchdog
 
 START = 100000.0
 FAKE_SOURCE = Path(__file__).resolve().parent / 'fake_source.py'
@@ -31,7 +34,8 @@ class Hive:
         self.now[0] = at
         cfg = dict(cfg or self.cfg, watchdog=watchdog.config({'watchdog': self.section}))
         return watchdog.Watchdog(cfg, conn or self.conn, limits_fetcher=lambda c: dict(self.limits),
-                                 clock=lambda: self.now[0], sleep=lambda s: None).run()
+                                 clock=lambda: self.now[0], sleep=lambda s: None, cgroup_root=self.tmp / 'cg',
+                                 proc_root=self.tmp / 'proc').run()
 
     def events(self, kind):
         return [(e.id, json.loads(e.payload)) for e in self.adapter.events if e.kind == kind]
@@ -110,7 +114,7 @@ def vendor_cooling_down(h):
     cooldown(h.conn, until=START + 1800)
     return (START, 'vendor_cooldown:claude', {'vendor': 'claude', 'failures': 3, 'until': START + 1800},
             'Hive watchdog: vendor claude is cooling down after 3 provider failures; no head of it starts for another '
-            '30 min.')
+            '30 min; once the cause is fixed, lift it with `hive.py cooldown clear claude --reason TEXT`.')
 
 
 def qb_near_its_limit(h):
@@ -400,3 +404,171 @@ def test_cli_runs_one_pass_and_prints_its_summary(hive, capsys):
 def test_watchdog_table_is_checked(table, error):
     with pytest.raises(ValueError, match=error):
         watchdog.config({'watchdog': table})
+
+
+# ── a head still waiting on a finished pull request or workflow run ──────────
+
+POLL = 'until s=$(gh pr checks 421 -R org/repo --json name,bucket) && echo "$s" | grep -qv pending; do sleep 60; done'
+WATCH = 'gh run watch 77 --repo org/repo'
+
+
+def iso(at):
+    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def head_waiting_on(h, command, gh_answer, gh_exit=0):
+    """A running card whose worker head (unit synthetic-run-7) waits on the unit synthetic-poll, whose process has run
+    `command` for 1400 s; gh_command prints `gh_answer`. Returns the card."""
+    cid = running(h.conn, 'synthetic card waiting on CI')
+    h.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,pid,unit,started_at)
+                      VALUES(?,1,'worker','claude','claude-small','medium',1,'p','running',500,'synthetic-run-7',?)""",
+                   (cid, START - 3000))
+    manager(h.tmp / 'cg')
+    proc(h.tmp, 500, 1, ['python', '-m', 'hive.runner'], 3000)
+    proc(h.tmp, 501, 500, ['vendor-cli', '--print'], 2990)
+    proc(h.tmp, 502, 501, ['/bin/bash', '-c', 'while systemctl --user is-active -q synthetic-poll; do sleep 30; done'],
+         1500)
+    unit(h.tmp, 'synthetic-run-7', [500, 501, 502])
+    proc(h.tmp, 600, 1, ['/bin/bash', '-c', command], 1400)
+    unit(h.tmp, 'synthetic-poll', [600])
+    h.section['gh_command'] = h.source('gh', json.dumps(gh_answer), gh_exit)
+    return cid
+
+
+def pull_request(completed_at, pending=False):
+    checks = [{'__typename': 'CheckRun', 'name': 'build', 'status': 'COMPLETED', 'conclusion': 'SUCCESS',
+               'startedAt': iso(completed_at - 300), 'completedAt': iso(completed_at - 60)},
+              {'__typename': 'CheckRun', 'name': 'docs', 'status': 'COMPLETED', 'conclusion': 'SKIPPED',
+               'startedAt': iso(completed_at - 300), 'completedAt': iso(completed_at)}]
+    if pending:
+        checks.append({'__typename': 'CheckRun', 'name': 'e2e', 'status': 'IN_PROGRESS', 'conclusion': '',
+                       'startedAt': iso(completed_at - 300), 'completedAt': '0001-01-01T00:00:00Z'})
+    return {'number': 421, 'url': 'https://example.invalid/pull/421', 'state': 'OPEN', 'mergeStateStatus': 'CLEAN',
+            'statusCheckRollup': checks, 'mergedAt': None, 'closedAt': None}
+
+
+def test_a_unit_still_polling_a_pull_request_whose_checks_passed_11_min_ago_alerts_once(hive):
+    cid = head_waiting_on(hive, POLL, pull_request(START - 660))
+    summary = hive.run(START)
+    assert summary['errors'] == []
+    [fired] = summary['fired']
+    assert fired['key'] == f'wait_on_finished:{cid}:pr:421'
+    [(_, payload)] = hive.events('watchdog_alert')
+    assert payload['facts'] == {'card': cid, 'kind': 'pr', 'id': 421, 'repo': 'org/repo', 'unit': 'synthetic-poll',
+                                'command': f'/bin/bash -c {POLL}', 'waiting_s': 1400, 'outcome': 'green',
+                                'finished_at': START - 660}
+    assert payload['text'] == (f'Hive watchdog: card {cid} has waited 23 min on PR #421 (unit synthetic-poll: '
+                               f'`/bin/bash -c {POLL}`), whose checks all passed 11 min ago.')
+    [argv] = hive.calls('gh')
+    assert argv[:3] == ['pr', 'view', '421'] and argv[-2:] == ['--repo', 'org/repo']
+    assert 'mergedAt' in argv[4] and 'closedAt' in argv[4]
+    assert hive.run(START + 300)['fired'] == []
+
+
+def test_checks_finished_5_min_ago_are_no_alert_yet(hive):
+    head_waiting_on(hive, POLL, pull_request(START - 300))
+    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': []}
+
+
+def test_a_pending_pull_request_is_a_legitimate_wait_and_silences_wait_nudge_repeat(hive):
+    cid = head_waiting_on(hive, POLL, pull_request(START - 3600, pending=True))
+    nudge(hive.conn, cid, 600, 600, 600)
+    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': []}
+    assert len(hive.calls('gh')) == 1  # one lookup serves both conditions
+
+
+def test_a_merged_pull_request_alerts(hive):
+    cid = head_waiting_on(hive, POLL, dict(pull_request(START - 7200), state='MERGED', mergedAt=iso(START - 900),
+                                           closedAt=iso(START - 900)))
+    [fired] = hive.run(START)['fired']
+    assert fired['key'] == f'wait_on_finished:{cid}:pr:421'
+    assert hive.events('watchdog_alert')[0][1]['text'].endswith('which was merged 15 min ago.')
+
+
+def test_a_unit_still_watching_a_completed_workflow_run_alerts(hive):
+    cid = head_waiting_on(hive, WATCH, {'name': 'CI', 'status': 'completed', 'conclusion': 'failure',
+                                        'url': 'https://example.invalid/runs/77', 'headBranch': 'fix',
+                                        'createdAt': iso(START - 2000), 'updatedAt': iso(START - 720)})
+    [fired] = hive.run(START)['fired']
+    assert fired['key'] == f'wait_on_finished:{cid}:run:77'
+    [(_, payload)] = hive.events('watchdog_alert')
+    assert payload['facts']['outcome'] == 'failure'
+    assert payload['text'] == (f'Hive watchdog: card {cid} has waited 23 min on workflow run 77 (unit synthetic-poll: '
+                               f'`/bin/bash -c {WATCH}`), which completed (failure) 12 min ago.')
+    assert hive.calls('gh')[0][:3] == ['run', 'view', '77']
+
+
+def test_a_failed_gh_lookup_is_a_source_error_and_the_rest_still_fires(hive):
+    cid = head_waiting_on(hive, POLL, {}, gh_exit=1)
+    nudge(hive.conn, cid, 600, 600, 600)
+    cooldown(hive.conn)
+    summary = hive.run(START)
+    assert [e.split(':')[0] for e in summary['errors']] == ['wait_on_finished']
+    assert {f['condition'] for f in summary['fired']} == {'vendor_cooldown', 'wait_nudge_repeat'}
+
+
+# ── an expired or refused login ──────────────────────────────────────────────
+
+AUTH_LINE = ('Failed to authenticate: this login reached its time limit and cannot be renewed; '
+             'sign in again (Bearer sk-ant-abcdefghijklmnopqrstuvwxyz0123)')
+
+
+def finished_run(h, cid, vendor, run_dir, exit_code, failure, ended_at):
+    return h.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,handled,run_dir,
+                             started_at,ended_at,exit_code,provider_failure)
+                             VALUES(?,1,'worker',?,'m','medium',1,'p','exited',1,?,?,?,?,?)""",
+                          (cid, vendor, str(run_dir), ended_at - 60, ended_at, exit_code, failure)).lastrowid
+
+
+def refused_login(h):
+    cid = running(h.conn, 'synthetic card refused at login')
+    run_dir = h.tmp / 'run-auth'
+    run_dir.mkdir()
+    (run_dir / 'head.log').write_text(
+        json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 's'}) + '\n'
+        + json.dumps({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': AUTH_LINE,
+                      'error': 'authentication_failed', 'session_id': 's'}) + '\n')
+    rid = finished_run(h, cid, 'claude', run_dir, 1, 'http_401', START - 30)
+    return cid, rid
+
+
+def test_an_expired_login_alerts_at_its_first_failure_with_the_excerpt(hive):
+    cid, rid = refused_login(hive)
+    [fired] = hive.run(START)['fired']
+    assert fired['key'] == 'vendor_auth:claude'
+    [(_, payload)] = hive.events('watchdog_alert')
+    excerpt = ('Failed to authenticate: this login reached its time limit and cannot be renewed; sign in again '
+               '(Bearer [REDACTED])')
+    assert payload['facts'] == {'vendor': 'claude', 'run': rid, 'card': cid, 'ended_at': START - 30, 'excerpt': excerpt}
+    assert payload['text'] == (f'Hive watchdog: vendor claude failed to log in (HTTP 401) at run {rid} of card {cid}: '
+                               f'«{excerpt}». Its heads fail until the login is renewed; then lift the pause with '
+                               '`hive.py cooldown clear claude --reason TEXT`.')
+    assert hive.run(START + 300)['fired'] == []
+
+
+def test_a_later_successful_run_of_the_vendor_ends_the_auth_alert(hive):
+    cid, _ = refused_login(hive)
+    finished_run(hive, cid, 'claude', hive.tmp, 0, None, START - 10)
+    other = running(hive.conn, 'synthetic card of another vendor')
+    finished_run(hive, other, 'codex', hive.tmp, 0, None, START - 5)
+    assert hive.run(START)['fired'] == []
+
+
+def test_a_401_older_than_the_window_of_newest_runs_does_not_alert(hive):
+    cid, _ = refused_login(hive)
+    other = running(hive.conn, 'synthetic card of another vendor')
+    for n in range(watchdog.AUTH_RUNS):  # newer runs of another vendor, none decisive for claude
+        finished_run(hive, other, 'codex', hive.tmp, 1, None, START - 20 + n / 1000)
+    assert hive.run(START)['fired'] == []
+    hive.conn.execute("DELETE FROM runs WHERE id=(SELECT max(id) FROM runs)")
+    assert [f['key'] for f in hive.run(START + 60)['fired']] == ['vendor_auth:claude']
+
+
+def test_a_codex_401_quotes_its_log_line():
+    run = {'vendor': 'codex', 'run_dir': None, 'error': 'stream error: HTTP 401 unauthorized'}
+    assert watchdog.auth_excerpt(run) == 'stream error: HTTP 401 unauthorized'
+
+
+@pytest.mark.parametrize('line', [AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}'])
+def test_a_refused_login_is_classified_http_401(line):
+    assert heads.provider_failure('exited', 1, line, 0, is_error=True) == 'http_401'

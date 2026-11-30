@@ -11,14 +11,21 @@ Panels and external/script executors keep their existing contracts.
   --replay-user-messages`; input UUIDs correlate with replayed user messages.
   Queued input stays in the same process and session. Only a matching replay records
   `steer_live`; stdin remains open while queued input is outstanding.
-- Neither a pipe write nor a heartbeat proves receipt. A missing acknowledgement
-  after `live_steer_grace_s` (default 90 seconds, `LIVE_STEER_GRACE_S`), protocol refusal, EOF, or a legacy
-  run without a live channel uses stop/handoff. `steer_restart` records why.
+- Neither a pipe write nor a heartbeat proves receipt. Protocol refusal, EOF, a legacy run without a live
+  channel, a run still `starting`, or a steer the runner has not taken within `live_steer_grace_s` (default
+  90 seconds, `LIVE_STEER_GRACE_S`) uses stop/handoff; for Codex, so does a missing `turn/steer` answer.
+  `steer_restart` records why.
+- A Claude head replays queued input only when its running tool call returns or its turn ends, so a head in
+  one long foreground command (a poll loop) stays silent for longer than the grace and is not dead. Once the
+  runner has written the whole steer line into the head's stdin it journals `steer_queued` (run, steer,
+  vendor, session): the CLI of the same process and session holds it. Past the grace the dispatcher does not
+  stop such a run; it waits for the replay (`steer_live`). A head that exits without replaying hands the
+  steer to the next round, as a live failure does.
 - Set `live_input = false` in a vendor section to use legacy one-shot runs. Existing
   active runs retain their original transport and fall back when steered. No schema
   migration or termination of other running cards is needed when deploying.
 
-`hive.py show CARD` and the JSON API expose `pending-live`, `delivered-live`, or
+`hive.py show CARD` and the JSON API expose `pending-live`, `queued-live`, `delivered-live`, or
 `restarted` during delivery. The final report must still quote every clarification;
 its `acknowledged`/`unacknowledged` status is separate from `method`, which retains
 `delivered-live`/`restarted`, and `reason`, which explains a fallback. Crash recovery

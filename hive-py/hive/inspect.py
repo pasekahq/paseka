@@ -189,7 +189,7 @@ class Probe:
 
     def pull(self, number, repo, cwd):
         """The pull request's state and checks through `gh pr view`; {'error': ...} when it cannot be read."""
-        argv = ['pr', 'view', str(number), '--json', 'number,url,state,mergeStateStatus,statusCheckRollup']
+        argv = ['pr', 'view', str(number), '--json', 'number,url,state,mergeStateStatus,statusCheckRollup,mergedAt,closedAt']
         return gh_json(self, argv + (['--repo', repo] if repo else []), cwd)
 
     def workflow_run(self, run_id, repo, cwd):
@@ -270,7 +270,8 @@ def named_units(probe, procs, own):
 
 
 def pulls(procs):
-    """[(number, repo or None, cwd, cmdline, age_s)] of the pull requests the command lines wait on or name."""
+    """[(number, repo or None, cwd, cmdline, age_s, unit or None)] of the pull requests the command lines wait on or
+    name."""
     seen, out = set(), []
     for p in procs:
         line = p['scan']
@@ -281,7 +282,7 @@ def pulls(procs):
                 number, r = (int(m.group(1)), repo) if m.lastindex == 1 else (int(m.group(2)), m.group(1))
                 if (number, r) not in seen:
                     seen.add((number, r))
-                    out.append((number, r, p['cwd'], p['cmdline'], p['age_s']))
+                    out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
     return out
 
 
@@ -289,8 +290,10 @@ def checks_summary(view):
     """Counts of the pull request's checks by outcome, and the names of the failed and pending ones."""
     if 'error' in view:
         return view
-    counts, failed, pending = {}, [], []
+    counts, failed, pending, completed = {}, [], [], []
     for c in view.get('statusCheckRollup') or []:
+        if iso_ts(c.get('completedAt')) is not None:
+            completed.append(iso_ts(c['completedAt']))
         status = (c.get('status') or c.get('state') or '').upper()
         conclusion = (c.get('conclusion') or '').upper()
         name = c.get('name') or c.get('context') or '?'
@@ -305,7 +308,9 @@ def checks_summary(view):
             pending.append(name)
     return {'number': view.get('number'), 'url': view.get('url'), 'state': view.get('state'),
             'merge_state': view.get('mergeStateStatus'), 'checks': counts, 'failed': failed[:20],
-            'pending': pending[:20]}
+            'pending': pending[:20], 'merged_at': view.get('mergedAt'), 'closed_at': view.get('closedAt'),
+            # when the last check completed, once none is pending
+            'checks_completed_at': max(completed) if completed and counts and not pending else None}
 
 
 def unit_view(probe, unit, runner_pid=None):
@@ -313,6 +318,47 @@ def unit_view(probe, unit, runner_pid=None):
     procs = tree(probe, pids)
     return {'unit': unit, 'cgroup': populated is not None, 'populated': populated, 'processes': len(procs),
             'commands': commands(procs, runner_pid)}, procs
+
+
+def head_waits(probe, r, executor, looked=0):
+    """One active run's head seen from outside: its unit's processes and commands (none for an external `executor`),
+    the other units their command lines name, and the pull requests and workflow runs the processes of both wait on,
+    each with its state through `gh` and the unit whose process names it, at most MAX_PULLS lookups counting `looked`.
+    Returns (entry fields, looked); `pulse` and the watchdog both read heads through it."""
+    entry, procs = {}, []
+    if r['vendor'] == executor:
+        entry['external'] = executor
+    elif r['unit']:
+        view, procs = unit_view(probe, r['unit'], r['pid'])
+        entry.update(view)
+        procs = [dict(p, unit=r['unit']) for p in procs]
+    linked = []
+    for name in named_units(probe, procs, r['unit']):
+        view, sub = unit_view(probe, name)
+        linked.append(view)
+        procs = procs + [dict(p, unit=name) for p in sub]
+    entry['linked_units'] = linked
+    waits = []
+    for number, repo, cwd, line, age, unit in pulls(procs):
+        if looked >= MAX_PULLS:
+            break
+        looked += 1
+        waits.append(dict(checks_summary(probe.pull(number, repo, cwd)), pr=number, repo=repo,
+                          waiting_s=age, command=line, unit=unit))
+    entry['pull_requests'] = waits
+    runs_seen, wf = set(), []
+    for p in procs:
+        repo = REPO_FLAG.search(p['scan'])
+        for m in RUN_WATCH.finditer(p['scan']):
+            key = (int(m.group(1)), repo.group(1) if repo else None)
+            if key in runs_seen or looked >= MAX_PULLS:
+                continue
+            runs_seen.add(key)
+            looked += 1
+            wf.append(dict(probe.workflow_run(key[0], key[1], p['cwd']), run=key[0], repo=key[1],
+                           waiting_s=p['age_s'], command=p['cmdline'], unit=p['unit']))
+    entry['workflow_runs'] = wf
+    return entry, looked
 
 
 def pulse(conn, card, probe, now):
@@ -326,38 +372,8 @@ def pulse(conn, card, probe, now):
                  'effort': r['effort'], 'status': r['status'], 'unit': r['unit'], 'pid': r['pid'],
                  'started_at': r['started_at'], 'running_s': round(now - r['started_at'], 1),
                  'heartbeat_age_s': round(now - r['heartbeat_at'], 1) if r['heartbeat_at'] else None}
-        procs = []
-        if r['vendor'] == card['executor']:
-            entry['external'] = card['executor']
-        elif r['unit']:
-            view, procs = unit_view(probe, r['unit'], r['pid'])
-            entry.update(view)
-        linked = []
-        for name in named_units(probe, procs, r['unit']):
-            view, sub = unit_view(probe, name)
-            linked.append(view)
-            procs = procs + sub
-        entry['linked_units'] = linked
-        waits = []
-        for number, repo, cwd, line, age in pulls(procs):
-            if looked >= MAX_PULLS:
-                break
-            looked += 1
-            waits.append(dict(checks_summary(probe.pull(number, repo, cwd)), pr=number, repo=repo,
-                              waiting_s=age, command=line))
-        entry['pull_requests'] = waits
-        runs_seen, wf = set(), []
-        for p in procs:
-            repo = REPO_FLAG.search(p['scan'])
-            for m in RUN_WATCH.finditer(p['scan']):
-                key = (int(m.group(1)), repo.group(1) if repo else None)
-                if key in runs_seen or looked >= MAX_PULLS:
-                    continue
-                runs_seen.add(key)
-                looked += 1
-                wf.append(dict(probe.workflow_run(key[0], key[1], p['cwd']), run=key[0], repo=key[1],
-                               waiting_s=p['age_s'], command=p['cmdline']))
-        entry['workflow_runs'] = wf
+        found, looked = head_waits(probe, r, card['executor'], looked)
+        entry.update(found)
         entry['waiting_on'] = waiting_on(entry)
         entry.update(recent_actions(r['run_dir'], r['vendor']))
         heads.append(entry)

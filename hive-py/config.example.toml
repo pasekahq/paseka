@@ -106,6 +106,8 @@ bridge_window_s = 600      # journal lines this recent count
 nudge_repeats = 3          # this many wait_nudge events in a row on one card and pid
 command_timeout_s = 30     # one run of escalations_command or journal_command
 lock_wait_s = 150          # wait this long for the dispatcher's lock before the fallback sends without it
+finished_wait_s = 600      # a head still waits on a PR or workflow run that finished this long ago
+gh_command = ["gh"]        # reads those PRs and runs: `pr view N --json ...`, `run view N --json ...`
 
 [watchdog.cooldown_s]
 queue_stalled = 3600
@@ -114,6 +116,8 @@ qb_limit = 21600
 series_superseded = 86400
 escalation_unread = 86400
 bridge_token_refused = 3600
+vendor_auth = 3600
+wait_on_finished = 3600
 
 # A failed worker round waits base_s doubled per consecutive retry, capped at max_s.
 # A judge rework is not a failure and takes no backoff: its next round starts on the next tick.
