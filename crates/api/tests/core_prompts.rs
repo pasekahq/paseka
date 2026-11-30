@@ -89,6 +89,7 @@ fn server(dir: &Scratch, engine: Option<Box<dyn Engine>>) -> Server {
         day_start: None,
         hive: None,
         engine: None,
+        qb: None,
     };
     Server::with(settings, Box::new(Socket::new(&socket)), Box::new(|| NOW)).with_engine(engine)
 }
