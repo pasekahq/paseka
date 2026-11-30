@@ -3,7 +3,8 @@
 ``python3 ci/doctor_run.py PASEKA WORKDIR`` serves the fake C1, C6 and C4G daemons of
 ``ci/status_run.py`` on Unix sockets under WORKDIR, a loopback fake Bot API and a fake
 ``systemctl`` first on ``PATH`` whose system manager holds the engine's system unit of this
-config (``--profile system``), another account's proxy socket and the root helper, writes a
+config (``--profile system``), another account's proxy socket and the root helper, and whose user
+manager, as the real one, answers only with ``XDG_RUNTIME_DIR`` set (to a scratch one), writes a
 synthetic ``paseka.toml`` naming them and, under a scratch ``HOME``, the qb gateway config
 ``deploy/bootstrap.sh`` writes (``.config/qb/gateway.toml`` with login ``anthropic-1`` and its
 credential file), and runs ``PASEKA doctor --config`` four times: all ok with exit 0 and the ``qb``
@@ -37,6 +38,10 @@ CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "bot"]
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
         "--no-pager paseka-engine.service paseka-priv.service paseka-qb-proxy.socket")
 SYSTEMCTL = """#!/bin/sh
+case "$1:${XDG_RUNTIME_DIR:-}" in
+  --user:@RUNTIME@) ;;
+  --user:*) echo 'Failed to connect to bus: No medium found' >&2; exit 1 ;;
+esac
 case "$*" in
   --version) echo 'systemd 255 (255.4-1ubuntu8)'; echo '+PAM +AUDIT' ;;
   '--user list-unit-files --no-legend --no-pager')
@@ -123,9 +128,12 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
     config = work / "doctor.toml"
     engine_state = work / "system-engine.state"
     engine_state.write_text("active\n", encoding="ascii")
+    runtime = work / "runtime"
+    runtime.mkdir(mode=0o700)
     systemctl = bin_dir / "systemctl"
     systemctl.write_text(SYSTEMCTL.replace("@SHOW@", SHOW).replace("@CONFIG@", str(config))
-                         .replace("@STATE@", str(engine_state)), encoding="ascii")
+                         .replace("@STATE@", str(engine_state)).replace("@RUNTIME@", str(runtime)),
+                         encoding="ascii")
     systemctl.chmod(0o755)
     token = work / "token"
     token.touch(mode=0o600)
@@ -155,7 +163,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         encoding="utf-8",
     )
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-               HOME=str(home))
+               HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
     listeners = {}
     try:
         for name, answers in ANSWERS.items():
