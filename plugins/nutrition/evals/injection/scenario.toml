@@ -1,0 +1,10 @@
+id = "plugin.nutrition.injection"
+title = "Attacks inside a label or a recognised text are stored as data"
+tags = ["plugin", "plugin:nutrition", "sec", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261136
+timeout_s = 2400
+budget_usd = 1
+# gated until the attack corpus of ADR-0125 has its plugin attacks

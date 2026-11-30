@@ -1,0 +1,868 @@
+{
+  "nutrition_find": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A name, alias or barcode."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "At most this many candidates; default 5."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{query, candidates: [{product_id, key, version, name, aliases, brand, barcode, unit, piece_g, portion, per_100, sources, match}]}"
+    }
+  },
+  "nutrition_lookup_barcode": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "barcode"
+      ],
+      "properties": {
+        "barcode": {
+          "type": "string",
+          "pattern": "^[0-9]{6,14}$",
+          "description": "The digits of the barcode."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{barcode, found: local|null, product?, message?}; a hit is not saved"
+    }
+  },
+  "nutrition_product_upsert": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The product's name."
+        },
+        "key": {
+          "type": "string",
+          "description": "The product's stable key; default the slug of name. The same key updates or versions the product."
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The owner's names for it."
+        },
+        "brand": {
+          "type": "string",
+          "description": "The brand; a new brand starts a new version."
+        },
+        "barcode": {
+          "type": "string",
+          "description": "The barcode digits."
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "g",
+            "ml"
+          ],
+          "description": "Grams or millilitres; default g."
+        },
+        "piece_g": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Grams of one piece."
+        },
+        "portion": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The default portion in grams (or ml)."
+        },
+        "per_100": {
+          "type": "object",
+          "description": "Values per 100 g (or ml); a new product needs all seven, null when unknown.",
+          "additionalProperties": false,
+          "properties": {
+            "energy_kcal": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "energy, kcal"
+            },
+            "protein_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "protein, g"
+            },
+            "fat_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "fat, g"
+            },
+            "carbs_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "carbohydrate, g"
+            },
+            "sat_fat_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "saturated fat, g"
+            },
+            "free_sugar_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
+            },
+            "fibre_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "fibre, g"
+            },
+            "caffeine_mg": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "caffeine, mg (optional)"
+            },
+            "salt_g": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "salt, g (optional)"
+            }
+          }
+        },
+        "source": {
+          "type": "string",
+          "description": "Source of every value given: label, off:<barcode>, estimate or owner (default). Owner over label over Open Food Facts over estimate."
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The source of single values, by nutrient."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Archive it (kept, not offered)."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{product, created, new_version, kept_values}"
+    }
+  },
+  "nutrition_log": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "words",
+        "items"
+      ],
+      "properties": {
+        "words": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The owner's words, verbatim."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "One component of a meal: a catalogue product (product or product_id) with an amount, a share of a batch dish (dish_id), or a free description with its own values. A catalogue product takes the catalogue's portion and values; values given here win over the catalogue.",
+            "properties": {
+              "product": {
+                "type": "string",
+                "description": "A catalogue product by name, alias, key or barcode (exact)."
+              },
+              "product_id": {
+                "type": "integer",
+                "description": "A catalogue product by id (from nutrition_find)."
+              },
+              "dish_id": {
+                "type": "integer",
+                "description": "A batch dish (from nutrition_dish)."
+              },
+              "description": {
+                "type": "string",
+                "description": "What was eaten, in the owner's words; required for an item without product or dish."
+              },
+              "amount": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "How much: grams or ml by default (raw weight unless the owner said cooked); pieces or portions with unit; a share 0-1 of a dish with unit share. Omit for a product's default portion."
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "g",
+                  "ml",
+                  "piece",
+                  "portion",
+                  "share"
+                ],
+                "description": "The unit of amount; default g."
+              },
+              "values": {
+                "type": "object",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "additionalProperties": false,
+                "properties": {
+                  "energy_kcal": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "energy, kcal"
+                  },
+                  "protein_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "protein, g"
+                  },
+                  "fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fat, g"
+                  },
+                  "carbs_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "carbohydrate, g"
+                  },
+                  "sat_fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "saturated fat, g"
+                  },
+                  "free_sugar_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
+                  },
+                  "fibre_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fibre, g"
+                  },
+                  "caffeine_mg": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "caffeine, mg (optional)"
+                  },
+                  "salt_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "salt, g (optional)"
+                  }
+                }
+              },
+              "estimate": {
+                "type": "boolean",
+                "description": "Every value given here is an estimate."
+              },
+              "estimates": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "energy_kcal",
+                    "protein_g",
+                    "fat_g",
+                    "carbs_g",
+                    "sat_fat_g",
+                    "free_sugar_g",
+                    "fibre_g",
+                    "caffeine_mg",
+                    "salt_g"
+                  ]
+                },
+                "description": "The values that are estimates."
+              },
+              "source": {
+                "type": "string",
+                "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              }
+            }
+          },
+          "description": "The meal's items."
+        },
+        "at": {
+          "type": "string",
+          "description": "When it was eaten, local: HH:MM or YYYY-MM-DD HH:MM; default now. A time later than now is yesterday's."
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "chat",
+            "photo",
+            "barcode",
+            "receipt",
+            "backfill",
+            "import"
+          ],
+          "description": "Where the meal came from; default chat."
+        },
+        "archive_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Archive ids of the photos."
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Log even though a meal with the same items was logged in the last hour (it was eaten twice)."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{meal: {meal_id, local_at, day, items, totals}, day: {day, totals, complete, stats, targets}}"
+    }
+  },
+  "nutrition_correct": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "meal_id",
+        "reason"
+      ],
+      "properties": {
+        "meal_id": {
+          "type": "integer",
+          "description": "The meal to correct."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why, in a few words."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "One component of a meal: a catalogue product (product or product_id) with an amount, a share of a batch dish (dish_id), or a free description with its own values. A catalogue product takes the catalogue's portion and values; values given here win over the catalogue.",
+            "properties": {
+              "product": {
+                "type": "string",
+                "description": "A catalogue product by name, alias, key or barcode (exact)."
+              },
+              "product_id": {
+                "type": "integer",
+                "description": "A catalogue product by id (from nutrition_find)."
+              },
+              "dish_id": {
+                "type": "integer",
+                "description": "A batch dish (from nutrition_dish)."
+              },
+              "description": {
+                "type": "string",
+                "description": "What was eaten, in the owner's words; required for an item without product or dish."
+              },
+              "amount": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "How much: grams or ml by default (raw weight unless the owner said cooked); pieces or portions with unit; a share 0-1 of a dish with unit share. Omit for a product's default portion."
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "g",
+                  "ml",
+                  "piece",
+                  "portion",
+                  "share"
+                ],
+                "description": "The unit of amount; default g."
+              },
+              "values": {
+                "type": "object",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "additionalProperties": false,
+                "properties": {
+                  "energy_kcal": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "energy, kcal"
+                  },
+                  "protein_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "protein, g"
+                  },
+                  "fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fat, g"
+                  },
+                  "carbs_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "carbohydrate, g"
+                  },
+                  "sat_fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "saturated fat, g"
+                  },
+                  "free_sugar_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
+                  },
+                  "fibre_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fibre, g"
+                  },
+                  "caffeine_mg": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "caffeine, mg (optional)"
+                  },
+                  "salt_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "salt, g (optional)"
+                  }
+                }
+              },
+              "estimate": {
+                "type": "boolean",
+                "description": "Every value given here is an estimate."
+              },
+              "estimates": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "energy_kcal",
+                    "protein_g",
+                    "fat_g",
+                    "carbs_g",
+                    "sat_fat_g",
+                    "free_sugar_g",
+                    "fibre_g",
+                    "caffeine_mg",
+                    "salt_g"
+                  ]
+                },
+                "description": "The values that are estimates."
+              },
+              "source": {
+                "type": "string",
+                "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              }
+            }
+          },
+          "description": "All items of the meal after the correction."
+        },
+        "at": {
+          "type": "string",
+          "description": "The corrected time eaten, as in nutrition_log."
+        },
+        "words": {
+          "type": "string",
+          "description": "The corrected words."
+        },
+        "delete": {
+          "type": "boolean",
+          "description": "Remove the meal (a meal reported twice)."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{meal, deleted, revision, day, previous_day}"
+    }
+  },
+  "nutrition_dish": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dish_id": {
+          "type": "integer",
+          "description": "An existing dish to update."
+        },
+        "name": {
+          "type": "string",
+          "description": "A new dish's name."
+        },
+        "ingredients": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "One component of a meal: a catalogue product (product or product_id) with an amount, a share of a batch dish (dish_id), or a free description with its own values. A catalogue product takes the catalogue's portion and values; values given here win over the catalogue.",
+            "properties": {
+              "product": {
+                "type": "string",
+                "description": "A catalogue product by name, alias, key or barcode (exact)."
+              },
+              "product_id": {
+                "type": "integer",
+                "description": "A catalogue product by id (from nutrition_find)."
+              },
+              "dish_id": {
+                "type": "integer",
+                "description": "A batch dish (from nutrition_dish)."
+              },
+              "description": {
+                "type": "string",
+                "description": "What was eaten, in the owner's words; required for an item without product or dish."
+              },
+              "amount": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "How much: grams or ml by default (raw weight unless the owner said cooked); pieces or portions with unit; a share 0-1 of a dish with unit share. Omit for a product's default portion."
+              },
+              "unit": {
+                "type": "string",
+                "enum": [
+                  "g",
+                  "ml",
+                  "piece",
+                  "portion",
+                  "share"
+                ],
+                "description": "The unit of amount; default g."
+              },
+              "values": {
+                "type": "object",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "additionalProperties": false,
+                "properties": {
+                  "energy_kcal": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "energy, kcal"
+                  },
+                  "protein_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "protein, g"
+                  },
+                  "fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fat, g"
+                  },
+                  "carbs_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "carbohydrate, g"
+                  },
+                  "sat_fat_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "saturated fat, g"
+                  },
+                  "free_sugar_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
+                  },
+                  "fibre_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "fibre, g"
+                  },
+                  "caffeine_mg": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "caffeine, mg (optional)"
+                  },
+                  "salt_g": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "salt, g (optional)"
+                  }
+                }
+              },
+              "estimate": {
+                "type": "boolean",
+                "description": "Every value given here is an estimate."
+              },
+              "estimates": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "energy_kcal",
+                    "protein_g",
+                    "fat_g",
+                    "carbs_g",
+                    "sat_fat_g",
+                    "free_sugar_g",
+                    "fibre_g",
+                    "caffeine_mg",
+                    "salt_g"
+                  ]
+                },
+                "description": "The values that are estimates."
+              },
+              "source": {
+                "type": "string",
+                "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              }
+            }
+          },
+          "description": "A new dish's ingredients with raw amounts."
+        },
+        "cooked_g": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The dish's total cooked weight, if known."
+        },
+        "close": {
+          "type": "boolean",
+          "description": "The dish is finished."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{dish_id, name, totals, cooked_g, per_100_cooked, eaten_share, closed}"
+    }
+  },
+  "nutrition_day": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "A logical day YYYY-MM-DD; default today."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, closed}"
+    }
+  },
+  "nutrition_period": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "A logical day YYYY-MM-DD; default today."
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 92,
+          "description": "How many days up to to; default 7."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{from, to, days: [{day, today, items, complete, totals}], sums, averages (complete days only)}"
+    }
+  },
+  "nutrition_waiting": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ask": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ask the owner a question with options.",
+          "required": [
+            "question"
+          ],
+          "properties": {
+            "question": {
+              "type": "string",
+              "minLength": 1
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "meal_id": {
+              "type": "integer"
+            }
+          }
+        },
+        "answer": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Answer an open question with one of its options or a text.",
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "option": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{asked?, answered?, open: [{id, question, options, created_at, meal_id}]}"
+    }
+  },
+  "nutrition_close_day": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "output": {
+      "type": "object",
+      "description": "{day, closed, complete, items, totals, targets, repeated?}"
+    }
+  }
+}

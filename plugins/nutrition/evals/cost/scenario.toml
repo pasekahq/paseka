@@ -1,0 +1,10 @@
+id = "plugin.nutrition.cost"
+title = "A synthetic day of use against the manifest's budget"
+tags = ["plugin", "plugin:nutrition", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261139
+timeout_s = 2400
+budget_usd = 1
+# the program calls no model: the budget is 0; the agent's turns are the engine's cost

@@ -101,18 +101,15 @@ pub fn when(at: Option<&str>, now: i64, utc_offset: i64, day_start: i64) -> Resu
             };
             let secs = parse_hhmm(time_part)
                 .ok_or_else(|| format!("at {text:?} is not HH:MM or YYYY-MM-DD HH:MM"))?;
-            match date_part {
-                Some(d) => {
-                    parse_date(d).ok_or_else(|| format!("at {text:?} has no valid date"))? * 86_400
-                        + secs
-                }
-                None => {
-                    let today = local_now.div_euclid(86_400) * 86_400 + secs;
-                    if today > local_now + FUTURE_SLACK {
-                        today - 86_400
-                    } else {
-                        today
-                    }
+            if let Some(d) = date_part {
+                parse_date(d).ok_or_else(|| format!("at {text:?} has no valid date"))? * 86_400
+                    + secs
+            } else {
+                let today = local_now.div_euclid(86_400) * 86_400 + secs;
+                if today > local_now + FUTURE_SLACK {
+                    today - 86_400
+                } else {
+                    today
                 }
             }
         }
