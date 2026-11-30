@@ -445,7 +445,7 @@ impl Registry {
             Ok(resolved) => tool.detach(&resolved, cwd)?,
             Err(refused) => {
                 // Only a tool that detaches gives its refusal as a job's result.
-                tool.detach(input, cwd)?;
+                let _ = tool.detach(input, cwd)?;
                 Box::new(move |_: &Interrupt| refused)
             }
         };

@@ -47,8 +47,8 @@ fn mode(path: &Path) -> u32 {
 fn an_absent_store_is_empty_and_reading_makes_nothing() {
     let scratch = Scratch::new("absent");
     let store = Store::new(scratch.0.join("stash"));
-    assert!(store.list().unwrap().is_empty());
-    assert!(store.values().unwrap().is_empty());
+    assert_eq!(store.list().unwrap(), Vec::<Entry>::new());
+    assert_eq!(store.values().unwrap(), Vec::<(String, String)>::new());
     assert_eq!(store.get("x").unwrap(), None);
     assert!(!scratch.0.join("stash").exists());
     assert!(!store.delete("x").unwrap());
