@@ -196,7 +196,7 @@ impl Ingress {
                     self.on_message(message, update.update_id, edited, now, &mut out);
                 }
             }
-            Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now),
+            Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now, &mut out),
             // A button press: the guest gate's were offered to the gate first; none is a turn.
             Some(UpdateKind::Callback(_)) | None => self.stats.skipped_updates += 1,
         }
@@ -244,7 +244,12 @@ impl Ingress {
         turn
     }
 
-    fn on_reaction(&mut self, reaction: &MessageReactionUpdated, now: Instant) {
+    fn on_reaction(
+        &mut self,
+        reaction: &MessageReactionUpdated,
+        now: Instant,
+        out: &mut Vec<Output>,
+    ) {
         // Only the owner's private chat is served; a reaction elsewhere must not wake the agent
         // into a group.
         if reaction.chat.kind != "private" {
@@ -267,6 +272,20 @@ impl Ingress {
             .as_ref()
             .and_then(|t| t.text_of(reaction.chat.id, reaction.message_id));
         let record = ReactionRecord::new(reaction, ts, text);
+        // A reaction on the bot's own message is also a feedback mark (ADR-0127 section 2,
+        // ADR-0134); the wake-up below goes on as before.
+        if matches!(record.text, Some((_, Author::Bot))) {
+            for emoji in &record.emojis {
+                out.push(Output::Feedback {
+                    chat_id: reaction.chat.id,
+                    message_id: reaction.message_id,
+                    request: FeedbackRequest::Reaction {
+                        emoji: emoji.clone(),
+                        at_ms: reaction.date.saturating_mul(1000),
+                    },
+                });
+            }
+        }
         if record.wakes() && self.wake.is_none() {
             self.wake = Some((now + self.config.reactions.wake_delay, record.chat_id));
         }
