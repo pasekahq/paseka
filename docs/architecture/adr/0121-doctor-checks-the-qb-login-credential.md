@@ -53,6 +53,8 @@ installer made.
   `spend_cap`, `[[routes.chain]]`) fails the check naming its line, although qb accepts it. The
   installer's template stays inside the subset; widening the subset needs its own ADR (ADR-0119).
   Amended 2026-11-30 by ADR-0136: doctor reads the file with `parse_with_floats`, so a float
-  `spend_cap` or price no longer fails the check; the other forms still do.
+  `spend_cap` or price no longer fails the check; the other forms still do. Amended again
+  2026-11-30 by ADR-0136 section 5: doctor reads it with `parse_lenient`, so no TOML form qb
+  accepts fails the check; only the logins and routes it reads count.
 - A credential file that exists but that the vendor rejects still reads `ready` until the first
   turn, as before: doctor does not read the secret.
