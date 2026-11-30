@@ -305,7 +305,7 @@ pub fn done_today(snapshot: &Value, today: &str, day_of: &dyn Fn(i64) -> String)
             (day_of(at) == today).then(|| (at, card.clone()))
         })
         .collect();
-    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list.sort_by_key(|a| std::cmp::Reverse(a.0));
     Value::Array(
         list.into_iter()
             .take(MAX_HOME)
@@ -327,7 +327,7 @@ pub fn next(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value 
             (until > now && until - now <= HORIZON_S).then_some((until, card))
         })
         .collect();
-    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list.sort_by_key(|a| a.0);
     Value::Array(
         list.into_iter()
             .take(MAX_HOME)
@@ -461,7 +461,7 @@ mod tests {
             argv: vec!["/bin/sh".into(), script.display().to_string()],
             config: PathBuf::from("/etc/hive.toml"),
         };
-        let board = Cli::new(cli.clone());
+        let board = Cli::new(cli);
         assert_eq!(board.snapshot().unwrap()["config"], "/etc/hive.toml");
         let failing = HiveCli {
             argv: vec![

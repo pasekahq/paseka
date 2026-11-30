@@ -37,7 +37,7 @@ pub struct Server {
     clock: Box<Clock>,
     zone: Zone,
     board: Option<Box<dyn Board>>,
-    server_name: Option<String>,
+    host_name: Option<String>,
     connections: AtomicUsize,
 }
 
@@ -57,7 +57,7 @@ impl Server {
                 .hive
                 .clone()
                 .map(|cli| Box::new(board::Cli::new(cli)) as Box<dyn Board>),
-            server_name: std::fs::read_to_string("/proc/sys/kernel/hostname")
+            host_name: std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|n| n.trim().to_owned())
                 .filter(|n| !n.is_empty()),
@@ -461,7 +461,7 @@ impl Server {
             "writable": false,
             "version": BUILD_VERSION,
             "server": {
-                "name": self.server_name,
+                "name": self.host_name,
                 "address": self.settings.url,
             },
         })
