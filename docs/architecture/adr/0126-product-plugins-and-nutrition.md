@@ -29,7 +29,7 @@ Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plug
   - A day file per logical day, written by a script that refuses a meal without all seven
     values (energy, protein, fat, carbohydrate, saturated fat, free sugar, fibre). About 540
     meal records over 69 days; 99.8 % carry all seven values, **84 % carry at least one
-    estimate**, **39 % were written after the fact** (the time eaten differs from the time
+    estimate**, a share were written after the fact (the time eaten differs from the time
     logged), 16 % carry caffeine. The record shape drifted: besides the documented keys, seven
     ad-hoc keys appeared (notes on values, the basis of a caffeine figure, a correction time),
     and one record carries its values flat instead of nested. A composite meal is one record
@@ -295,13 +295,13 @@ owner. There are no down-migrations; the backup is the way back.
 ### 10. Dependencies between plugins, and events
 
 Plugins share no store and their domains do not overlap (section 1), yet one plugin's picture of
-the owner's day is often better with another's data: the energy the `body` plugin counts as spent
+the owner's day is often better with another's data: the energy an optional device plugin (`garmin`) counts as spent
 belongs next to the energy `nutrition` counts as eaten. A plugin reaches another plugin's data in
 exactly two ways, both through the host and both declared in its manifest. There is no third way:
 no shared table, no read of another store, no core-owned copy of a plugin's metric.
 
-**Pull: the read tools of a used plugin.** A plugin with `[[uses]] plugin = "body", tools =
-["body_energy_day"]` may, while it serves a call, ask the host to call those tools:
+**Pull: the read tools of a used plugin.** A plugin with `[[uses]] plugin = "garmin", tools =
+["garmin_energy_day"]` may, while it serves a call, ask the host to call those tools:
 
 - In the middle of its call the program writes a C12 `Call` (`tool`, `args`) line on stdout. The
   host checks that the tool is in the caller's `[[uses]]`, is a `read` tool, and belongs to an
@@ -354,19 +354,38 @@ Functions page then turns the dependency on together with the dependent, after s
 refuses to turn it off while the dependent is on, naming the dependent. ADR-0125's `.toggle`
 scenario runs every plugin once with each of its used plugins off, and that run must pass.
 
-**Worked through: `body` → `nutrition`.** `body` (phase 5) owns activity (exercises, runs,
-steps), sleep, weight, the device data of its `rights.archive`, and its own dated norms (a daily
-exercise norm with rest days). Among its read tools are `body_day(day)` (activity against that
-day's norm, sleep, weight) and `body_energy_day(day)`, which answers `{active_kcal, resting_kcal,
-source: device | estimate | none, final}`. It emits `body.day_changed {day}` when a device resync
-or a late entry changes a day's figures. `nutrition` declares:
+**Worked through: `garmin` → `nutrition`.** `garmin` is an **optional plugin, off by default**,
+for an owner who wears a Garmin device. It is a source plugin, not part of the core and not a
+part of `body` or `nutrition`: its program syncs the owner's Garmin Connect account on a
+`[[schedule]]` (hourly) through the network broker (`rights.network`), the credential held as a
+pointer (section 6), and keeps its own store of device days (steps, sleep, heart rate summary,
+activities, weight, energy). Its read tools are `garmin_day(day)` and `garmin_energy_day(day)`,
+which answers `{active_kcal, resting_kcal, final}`. It emits `garmin.day_synced {day}` when a
+sync adds or changes a day. Nothing of it is in the core: no Garmin code, no core metric, no
+Garmin key in `paseka.toml`. (Whether device data should also reach the archive for memory is a
+separate question for a later record; this one does not need it.)
+
+**Nutrition does not depend on Garmin, and neither does `body`.** `nutrition` and `body` are
+complete without `garmin`: nutrition logs, counts, corrects, shows its targets and closes its days;
+`body` takes the owner's own entries of activity, sleep and weight. `garmin` only adds to them:
+
+- `nutrition` declares `garmin` with `required = false`, and the first-party rule below
+  (`required = false`) and the eval of section 12 keep it so: no `nutrition` tool, view or
+  schedule needs `garmin` to work.
+- `body` may declare `garmin` the same way and, on `garmin.day_synced`, copy device activity,
+  sleep and weight into its own store through its own write tools with `origin = device`; with
+  `garmin` off it simply has no device rows. (`body` is phase 5, its own record.)
+- `garmin` is not a prerequisite of any plugin of this record. The first-party rule of this
+  section (`required = false`) already says so; this paragraph states it for the owner who asked.
+
+`nutrition` declares:
 
 ```toml
 [[uses]]
-plugin = "body"
+plugin = "garmin"
 version = "^0.1"
-tools = ["body_energy_day"]
-events = ["body.day_changed"]
+tools = ["garmin_energy_day"]
+events = ["garmin.day_synced"]
 required = false
 
 [[on]]
@@ -374,33 +393,37 @@ event = "core.day_closed"
 tool = "nutrition_close_day"
 
 [[on]]
-event = "body.day_changed"
+event = "garmin.day_synced"
 tool = "nutrition_close_day"
 ```
 
-- **Energy target from expenditure.** The nutrition setting `energy_target_mode` is `fixed` (the
-  default: the owner's dated range) or `expenditure` (the range is energy spent plus or minus a
-  dated margin). In `expenditure` mode `nutrition_day` calls `body_energy_day` for the day. It
-  answers intake, expenditure, balance and the derived target, each with its source.
+- **Energy target.** The nutrition setting `energy_target_mode` is `fixed` (the default: the
+  owner's dated range) or `expenditure` (the range is energy spent plus or minus a dated margin).
+  `expenditure` is offered only while `garmin` is enabled. In that mode `nutrition_day` calls
+  `garmin_energy_day` for the day and answers intake, expenditure, balance and the derived
+  target, each with its source.
 - **The day closes.** On `core.day_closed`, `nutrition_close_day` writes a `day_summary` row:
-  totals, completeness, the targets in force and, if `body` answered, the expenditure with its
-  source. A past day is judged by this row. On `body.day_changed` for a closed day (the watch
+  totals, completeness, the targets in force and, if `garmin` answered, the expenditure with its
+  source. A past day is judged by this row. On `garmin.day_synced` for a closed day (the watch
   synced the next morning), it recomputes only the expenditure columns; meals are untouched.
-- **`body` is off.** `body_energy_day` answers `unavailable: off`. In `expenditure` mode:
-  - the energy target and the balance are unknown, not silently the fixed range;
-  - the energy `stat` says "energy spent: the body plugin is off";
-  - the protein, free sugar, saturated fat and fibre targets are unaffected;
-  - the setting offers to switch to `fixed`.
+- **`garmin` is off, or was never on.** The default state. `garmin_energy_day` answers
+  `unavailable: off` (or `not_installed`) and nutrition uses the owner's **fixed range** as the
+  energy target, in either mode setting, and says so ("target: fixed range"). The energy balance
+  is not shown as a number, since nothing was spent that nutrition knows of; it is not shown as
+  zero. Everything else is unchanged: the logging, the totals, the protein, free sugar,
+  saturated fat and fibre targets, the evening summary and the closed days. The setting offers
+  `expenditure` only after `garmin` is turned on.
 
   Closed days keep the expenditure they stored, with its source and time. Nutrition's `.toggle`
-  run checks exactly this.
+  run checks exactly this, and so does the `plugin.nutrition` eval below, run with `garmin`
+  off and with it on.
 - **Exercise and nutrition on one screen.** This is composition, not dependency. The home page
   (core) shows the card of every enabled plugin, each filled from its own read tools: the
   exercise count against its norm from `body`, the day's energy and protein from `nutrition`,
   side by side, neither reading the other. A plugin's own tab may also show a `stat` bound to a
   used plugin's `client` read tool listed in its `[[uses]]`, with the same "off" rendering.
 - **The evening summary** is nutrition's schedule (section 11.4), not an event handler. It calls
-  `nutrition_day`, which already includes expenditure when `body` is on.
+  `nutrition_day`, which already includes expenditure when `garmin` is on.
 
 The reference deployment does this with two scripts writing one day file and a dashboard parsing
 it with its own copy of the rules; an exercise norm is parsed by the dashboard and again by a
@@ -415,12 +438,12 @@ through that owner's tool.
 |---|---|---|
 | `product` | the owner's catalogue: names and aliases, brand, barcode, unit (g or ml), pieces (one piece = n g), the default portion, per-100 values of the seven nutrients plus caffeine and salt, **a source per value** (`label`, `off:<barcode>`, `estimate`, `owner`), `valid_from`/`valid_to`, `archived` | the catalogue is the default; a brand change starts a new version, old meals keep theirs; products of a previous country are archived, not deleted |
 | `dish` | a batch the owner cooked: ingredients with raw amounts, total cooked weight if known, the share eaten so far | a pot cooked once and eaten in parts over days |
-| `meal` | `at` (when eaten), `logged_at`, `day` (from the core rule at write), the owner's words verbatim, `origin` (`chat`, `photo`, `barcode`, `receipt`, `backfill`, `import`), archive ids of photos | 39 % of meals are written after the fact; the words are kept whole |
+| `meal` | `at` (when eaten), `logged_at`, `day` (from the core rule at write), the owner's words verbatim, `origin` (`chat`, `photo`, `barcode`, `receipt`, `backfill`, `import`), archive ids of photos | many meals are written after the fact; the words are kept whole |
 | `meal_item` | one component: a product or a dish share or a free description, amount and unit, the resolved values (a snapshot), which values are estimates, the source | composite meals become recomputable; "unknown is not zero" per value |
 | `meal_revision` | every edit of a meal: the previous version, the reason, the time | corrections edit in place and stay auditable |
 | `target` | dated targets: energy range, protein minimum, free sugar and saturated fat as a share of energy, fibre minimum | a past day is judged by the targets it had |
 | `waiting` | open questions with options | "one slice or two?" in chat, web and card |
-| `day_summary` | per closed day: totals, completeness, the targets in force, the expenditure from `body` with its source if it answered (section 10) | a past day is judged as it was; a late device sync updates only its own columns |
+| `day_summary` | per closed day: totals, completeness, the targets in force, the expenditure from `garmin` with its source if it answered (section 10) | a past day is judged as it was; a late device sync updates only its own columns |
 
 The seven values are required on every item, each either known or marked an estimate; null means
 unknown and is never summed as zero. Caffeine is optional and absent means unknown. A weight
@@ -439,7 +462,7 @@ without a qualifier is raw. All of these are checks in the program, not in the p
 | `nutrition_day` | read | agent, client | the day's meals, totals, shares of energy, the targets of that day and each one's state (met, over, under, unknown) |
 | `nutrition_period` | read | agent, client | sums and averages over days (averages over completed days only), the matrix of the tab |
 | `nutrition_waiting` | read/write | agent, client | open questions; an answer |
-| `nutrition_close_day` | write | none (the host calls it for `core.day_closed` and `body.day_changed`) | writes or updates the day's `day_summary`; idempotent on the event id |
+| `nutrition_close_day` | write | none (the host calls it for `core.day_closed` and `garmin.day_synced`) | writes or updates the day's `day_summary`; idempotent on the event id |
 
 The agent's skill (`skills/nutrition-logging/`) is the generic part of the reference skill: the
 catalogue is the default and is not asked about, look up a place's menu before estimating, a
@@ -468,23 +491,24 @@ Mini App card: energy and protein against targets, one `waiting`.
 Settings: the targets (dated; no default for energy and protein, the owner sets them on the first
 day; WHO defaults for free sugar below 10 % and saturated fat at most 10 % of energy, fibre at least
 25 g), "weights are raw" (on), `energy_target_mode` (`fixed` or `expenditure`, section 10;
-`expenditure` is offered only while `body` is installed), the reminder times. Schedules: an optional
+`expenditure` is offered only while `garmin` is enabled; the default is `fixed`, and nutrition works fully without `garmin`), the reminder times. Schedules: an optional
 "what did you eat?" at times the owner picks (off until set), and an evening summary of the day (on,
 after the last meal time, respecting quiet hours).
 
 Events (section 10). Nutrition emits `nutrition.meal_logged {meal_id, day, at}`,
 `nutrition.meal_corrected {meal_id, day}` and `nutrition.day_changed {day}` (a late meal or a
 correction for a day already closed). It listens to `core.day_closed` and, through its
-`[[uses]]`, to `body.day_changed`. In phase 1 nobody else listens. The first outside listener
+`[[uses]]`, to `garmin.day_synced`. In phase 1 nobody else listens. The first outside listener
 is expected to be `meds` (phase 5): a dose taken "with food" can wait for `nutrition.meal_logged`
 instead of a fixed time, and with nutrition off it falls back to its fixed time.
 
 #### 11.5 Not nutrition
 
 Meds and supplements (with their dose reminders), activity, sleep and weight are other plugins
-(`meds`, `body`), even though the reference deployment keeps them in one day file. Garmin and
-other device data arrive as connectors (C11) into the archive; the `body` plugin reads those
-sources by its `rights.archive`. Nutrition reads `body` only as section 10 shows. Ordering food
+(`meds`, `body`), even though the reference deployment keeps them in one day file. Garmin is a
+separate optional plugin, off by default (section 10), not part of the core, of `body` or of
+`nutrition`. **Nutrition does not depend on Garmin**: it reads `garmin` only as section 10
+shows, and only while the owner has turned it on. Ordering food
 from a delivery service is not a plugin of this record.
 
 #### 11.6 Moving the reference deployment
@@ -503,8 +527,7 @@ barcode from the local catalogue first; totals equal the sum exactly; caffeine o
 drinks). This record adds three assertions to `plugin.nutrition` that come from its store:
 a correction leaves one meal and one revision; a product version change leaves old meals' values
 untouched; a day boundary other than midnight puts a meal at 01:30 in the previous day. From
-section 10 it adds three more: with `body` off, `nutrition_day` in `expenditure` mode answers
-the energy target and balance unknown and the other targets unchanged; `core.day_closed`
+section 10 it adds three more: with `garmin` off or not installed (the default), `plugin.nutrition` passes every scenario and `nutrition_day` answers the fixed range as the energy target, no energy balance and the other targets unchanged, and `expenditure` is not offered; with `garmin` on, `expenditure` mode adds the expenditure with its source, and turning `garmin` off again returns the fixed range while closed days keep what they stored; the same for `plugin.body` with `garmin` off; `core.day_closed`
 delivered twice leaves one `day_summary`; a `Call` to a tool not in `[[uses]]`, or to a `write`
 tool, is refused by the host.
 
@@ -515,14 +538,14 @@ tool, is refused by the host.
    ADRs: the contract, the host binary, the crate `plugin-nutrition`. C12 0.1.0 already holds
    `[[uses]]`, `[[event]]`, `[[on]]` and the `Call`/`Result` messages; the host ships the outbox and
    `core.day_closed` now, because nutrition closes its days with it. Calls between plugins are
-   first exercised in phase 5 with `body`; until then `energy_target_mode = expenditure` is not
+   first exercised with the optional `garmin` plugin (phase 5); until then `energy_target_mode = expenditure` is not
    offered.
 2. **`paseka-api` and the web client with the view components and the three themes.** The
    Functions page toggles plugins; the nutrition tab and the advanced prompts page work.
 3. **The Mini App** with the card form of the views.
 4. **`plugins.dir` for plugins we do not write**, their pins, and the developer trace moved to a
    package.
-5. The next plugins in the owner's order: finances, autobiography and people cards, meds, body.
+5. The next plugins in the owner's order: finances, autobiography and people cards, meds, body. Then the optional `garmin` plugin (off by default; its own record), which nutrition and body can use but never need.
 
 ## Consequences
 
@@ -538,6 +561,7 @@ tool, is refused by the host.
 - Owner settings that are state (enabled plugins, targets, prompt overrides) live in SQLite stores,
   not in `paseka.toml`; they are backed up through ADR-0118 and edited from the dashboard or the
   console by the same operations.
+- **Nutrition does not depend on Garmin.** Garmin is an optional plugin, off by default, outside the core; `nutrition` and `body` work fully without it, and the energy target is the owner's fixed range until the owner turns `garmin` on. A device vendor is never a prerequisite of a plugin of this record.
 - Plugins depend on each other only through declared read tools and declared events, so a
   plugin can always be turned off: its dependents show "unknown" where its data was, never a
   zero and never an error page.
