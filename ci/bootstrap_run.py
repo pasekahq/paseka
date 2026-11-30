@@ -38,16 +38,23 @@ gateway, its ``qb login`` taking a scripted paste and writing the credential 060
 then, with the credential moved away and no turn sent (a fresh install before ``qb login``: qb
 reads the route ``ready``), ``FAIL qb`` saying the model is not connected and naming ``qb login``
 and exit 1, and after one turn (qbd marks the login ``auth_dead``) ``FAIL qb`` with the route
-``unavailable`` naming ``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway reloaded; an idempotent rerun skipping the login; an uninstall removing
+``unavailable`` naming ``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway
+reloaded; without the credential, a run without a terminal and a run on a pseudo-terminal whose
+``qb login`` (a fake ``qb`` that exits 1 there) fails, each exiting 0 with the root summary line
+last after one line saying the model is not signed in with the same root command, which, run as
+root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
+an idempotent rerun skipping the login; an uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
-``--profile system`` ``bot_name`` the name ``--bot-name`` passes, the account's linger on and its manager up, every file of its home its own
+``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
+naming profile ``minimal`` or the engine's user unit, ``bot_name`` the name ``--bot-name`` passes,
+the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's, the clients' drop-ins
 ``90-system-engine.conf``, ``paseka-backup``'s among them, with the bytes of
 ``client-no-userns.conf``, the gateway with the kept credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
 drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; the system engine stopped giving ``paseka doctor``'s ``FAIL
 units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
 listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
-rerun; an uninstall removing the system units, qb, the
+rerun naming profile ``system``; an uninstall removing the system units, qb, the
 account install and the linger it turned on while keeping the account, its home, ``paseka.toml``,
 the token, the state and the qb credentials; a second uninstall doing nothing.
 
@@ -726,13 +733,31 @@ def qb_pin(qb: Path) -> tuple[str, str, dict[str, bytes]]:
     return pin["version"], artifact, routes
 
 
+def paste(seen: str, typed: int) -> bytes | None:
+    """The sign-in's paste, once, when the authorize URL with its state is printed whole."""
+    found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
+    return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 0 and found else None
+
+
 def default_name_then_paste(seen: str, typed: int) -> bytes | None:
     """Enter at the bot name prompt, which keeps the language's default, then the sign-in's
-    paste once the authorize URL with its state is printed whole."""
+    paste."""
     if typed == 0:
         return b"\n" if f"[{RU_NAME}]: " in seen else None
-    found = re.search(r"[?&]state=([A-Za-z0-9_-]+)\s", seen)
-    return f"{QB_CODE}#{found.group(1)}\n".encode() if typed == 1 and found else None
+    return paste(seen, typed - 1)
+
+
+def login_command(done: subprocess.CompletedProcess[str], start: str) -> str:
+    """The root command of the one line starting with ``start`` that says the model is not
+    signed in, after which the root summary line is the last line."""
+    lines = [x for x in done.stdout.splitlines() if x.strip()]
+    said = [i for i, x in enumerate(lines) if "the model is not signed in" in x]
+    if len(said) != 1 or not lines[said[0]].startswith(start) or "run as root: " not in lines[said[0]]:
+        raise Failure(f"want one line starting {start!r} saying the model is not signed in with a "
+                      f"root command: {lines[-8:]}")
+    if said[0] > len(lines) - 2 or not lines[-1].startswith(f"installed for the account {ACCOUNT}, "):
+        raise Failure(f"the root summary line is not the last line after it: {lines[-3:]}")
+    return lines[said[0]].split("run as root: ", 1)[1]
 
 
 # One C4G turn on the gateway socket argv[1], as the engine sends it; prints the answer's status
@@ -979,6 +1004,22 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "the fake vendor and wrote the credential 0600; no output holds the code, a token or "
                 "the bearer")
 
+    def signed_in() -> list[str]:
+        """paseka doctor's lines as the account once its qb line is ok with route main ready and
+        the login's credential present; a Failure after 10 s."""
+        uid, home = account()
+        socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
+        present = f", credential of login {QB_LOGIN} present"
+        lines: list[str] = []
+        for _ in range(20):
+            lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
+            if any(x.startswith("ok qb: health ") and socket in x and ", route main ready" in x
+                   and x.endswith(present) for x in lines):
+                return lines
+            time.sleep(0.5)
+        raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket} with "
+                      f"route main ready and the credential present: {lines}")
+
     def doctor() -> str:
         """``ok qb`` with route main ready and the login's credential present once signed in;
         with the credential moved away and no turn sent, the fresh install's state before
@@ -990,18 +1031,6 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         uid, home = account()
         socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
         cred = qb_paths(home)["cred"]
-        present = f", credential of login {QB_LOGIN} present"
-
-        def signed_in() -> list[str]:
-            lines: list[str] = []
-            for _ in range(20):
-                lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
-                if any(x.startswith("ok qb: health ") and socket in x and ", route main ready" in x
-                       and x.endswith(present) for x in lines):
-                    return lines
-                time.sleep(0.5)
-            raise Failure(f"paseka doctor as {ACCOUNT} prints no ok qb line at {socket} with "
-                          f"route main ready and the credential present: {lines}")
 
         def qb_fail(done: subprocess.CompletedProcess[str], *words: str) -> str:
             lines = done.stdout.splitlines()
@@ -1042,6 +1071,52 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 + " | the credential back and the gateway reloaded, exit 0: "
                 + next(x for x in after if x.startswith("ok qb: ")))
 
+    def skipped_login() -> str:
+        """Without the credential, after a turn left route main unavailable: a run without a
+        terminal, and one on a pseudo-terminal whose qb login exits 1, each end with exit 0 and
+        the root summary line after one line saying the model is not signed in with the same
+        root command; that command, run as root without XDG_RUNTIME_DIR on a pseudo-terminal
+        that types the paste, signs the account's gateway in and reloads it: doctor's qb line is
+        ok again."""
+        uid, home = account()
+        cred = qb_paths(home)["cred"]
+        away, real = f"{cred}.login-away", f"{QB_BIN}.real"
+        grants = len(Vendor.grants)
+        if sudo("mv", cred, away).returncode != 0:
+            raise Failure(f"sudo mv {cred} failed")
+        try:
+            as_account("python3", "-c", TURN, f"/run/user/{uid}/qb-gateway/gateway.sock")
+            plain = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+            ok(plain)
+            command = login_command(plain, "no terminal for qb login: ")
+            fake = f'#!/bin/sh\ncase "${{1:-}}" in login) exit 1 ;; esac\nexec {real} "$@"\n'
+            if sudo("sh", "-c", f'mv "$1" "$2" && cat > "$1" && chmod 0755 "$1"', "sh",
+                    str(QB_BIN), real, stdin=fake.encode()).returncode != 0:
+                raise Failure(f"cannot put a qb whose login exits 1 at {QB_BIN}")
+            skipped = sudo_tty("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release),
+                               "--lang", "ru", "--token-file", str(token_file), "--owner-id", OWNER,
+                               "--bot-name", RU_NAME, answer=lambda seen, typed: None, cwd=cwd)
+            ok(skipped)
+            again = login_command(skipped, "warning: qb login exited 1: ")
+            if again != command:
+                raise Failure(f"the failed login's command {again!r} is not the no-terminal one {command!r}")
+            if sudo("mv", real, str(QB_BIN)).returncode != 0:
+                raise Failure(f"sudo mv {real} {QB_BIN} failed")
+            sudo_tty("env", "-u", "XDG_RUNTIME_DIR", "sh", "-c", command, answer=paste, cwd=cwd)
+            if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
+                raise Failure(f"after {command!r} the fake vendor got {Vendor.grants[grants:]}")
+            ready = next(x for x in signed_in() if x.startswith("ok qb: "))
+        finally:
+            if Path(real).exists():
+                sudo("mv", real, str(QB_BIN))
+            if sudo("test", "-e", cred).returncode == 0:
+                sudo("rm", "-f", away)
+            else:
+                sudo("mv", away, cred)
+        return (f"without the credential, exit 0 with and without a terminal, the summary line "
+                f"last, the same root command: {command!r}; run as root without XDG_RUNTIME_DIR it "
+                f"signed in and reloaded the gateway: {ready}")
+
     def qb_again() -> str:
         _, home = account()
         before = installed_files()
@@ -1080,6 +1155,17 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--sandbox", "--deny", DENY,
                     *github, *answers, stdin=SCRIPT.read_bytes(), cwd=cwd)
         ok(done)
+        unit = SYSTEM_DIR / "paseka-engine.service"
+        lines = done.stdout.splitlines()
+        misleading = [x for x in lines if "profile minimal" in x or x.startswith("the engine's user unit ")]
+        if misleading:
+            raise Failure(f"profile system printed {misleading}")
+        for start in (f"installed for the account {ACCOUNT}, profile system with the engine's system "
+                      f"unit {unit}, ", f"the engine runs from the system unit {unit}"):
+            if not any(x.startswith(start) for x in lines):
+                raise Failure(f"the output lacks a line starting {start!r}: {done.stdout[-1500:]}")
+        if not any(re.match(r"installed paseka \S+, profile system, bot Buzz ", x) for x in lines):
+            raise Failure(f"the account install does not name profile system: {done.stdout[-1500:]}")
         uid, home = account()
         paths = qb_paths(home)
         if 'bot_name = "Buzz"' not in root_read(f"{home}/.config/paseka/paseka.toml").splitlines():
@@ -1180,9 +1266,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
         ok(done)
         for line in ("nothing changed in /etc/systemd/system", "nothing changed: ",
-                     "systemctl as root: no call"):
+                     "the units of profile system are as they were", "systemctl as root: no call"):
             if line not in done.stdout:
                 raise Failure(f"the rerun does not say {line!r}: {done.stdout[-1500:]}")
+        if "profile minimal" in done.stdout:
+            raise Failure(f"the rerun of profile system names profile minimal: {done.stdout[-1500:]}")
         after = installed_files()
         diff = sorted(k for k in found.keys() | after.keys() if found.get(k) != after.get(k))
         if diff:
@@ -1237,6 +1325,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if results[-1] and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
             results += [
                 notices.check(qb_fold, "paseka doctor", doctor),
+                notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
                 notices.check(qb_fold, "uninstall", qb_uninstall),
             ]
