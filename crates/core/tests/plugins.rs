@@ -208,7 +208,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     let entry = host.disable("nutrition", "en").unwrap();
     assert!(!entry.enabled);
     assert!(!scratch.0.join("skills/plugin-nutrition").exists());
-    assert!(host.agent_tools().is_empty());
+    assert_eq!(host.agent_tools().len(), 0);
     let off = host
         .call("nutrition", "nutrition_day", Map::new(), Face::Agent, "en")
         .unwrap_err();
