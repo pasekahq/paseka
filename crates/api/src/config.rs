@@ -117,14 +117,13 @@ pub fn authority(url: &str) -> &str {
 
 /// `$XDG_RUNTIME_DIR/paseka/plugins.sock`, or under `/run/user/<uid>` without the variable.
 fn default_socket(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    let runtime = match env("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let uid = std::fs::metadata("/proc/self")
-                .map_err(|e| format!("plugins.socket is unset and XDG_RUNTIME_DIR too: {e}"))?
-                .uid();
-            PathBuf::from(format!("/run/user/{uid}"))
-        }
+    let runtime = if let Some(dir) = env("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        let uid = std::fs::metadata("/proc/self")
+            .map_err(|e| format!("plugins.socket is unset and XDG_RUNTIME_DIR too: {e}"))?
+            .uid();
+        PathBuf::from(format!("/run/user/{uid}"))
     };
     Ok(runtime.join("paseka/plugins.sock"))
 }
