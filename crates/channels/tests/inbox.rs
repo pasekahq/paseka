@@ -20,7 +20,7 @@ use paseka_channels::bot_api::{Client as BotClient, Config, Sender};
 use paseka_channels::c6::Client;
 use paseka_channels::render::{SendOptions, plan_reply};
 use paseka_channels::tg::{Inbox, Outbound, SentTexts};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
 use support::fake_clock::FakeClock;
@@ -415,4 +415,57 @@ fn an_internal_error_on_the_hold_is_taken_again_two_seconds_later() {
     assert!(at[1] - at[0] >= RETRY, "{:?}", at[1] - at[0]);
     h.finish();
     assert_eq!(engine.holds(), vec![json!({ "session": KEY }); 2]);
+}
+
+#[test]
+fn a_restart_mid_read_sends_the_turn_the_engine_hands_over_again_once() {
+    let bot = FakeBotApi::start();
+    bot.script(
+        "sendMessage",
+        fake_bot_api::ok(json!({ "message_id": 600 })),
+    );
+    let mut config = Config::new("123456:TEST", Some(&bot.base_url()));
+    config.read_timeout = CALL_TIMEOUT;
+    let clock = Arc::new(FakeClock::new(Duration::ZERO));
+    let sender = Sender::new(BotClient::new(config), clock as Arc<_>);
+    let outbound = Outbound::start(Arc::new(sender), SentTexts::new()).expect("outbound");
+    let socket = Socket::new("inbox-restart");
+    let mid_read = Gate::new();
+    let engine = FakeC6::start_with(
+        &socket.0,
+        vec![
+            ("inbox_turns", handed("t-0")),
+            ("turn_events", page("t-0", "running", &[start()])),
+            ("turn_events", Answer::Held(mid_read.clone())),
+            // The engine hands the unreported turn over again to the restarted process.
+            ("inbox_turns", handed("t-0")),
+            ("turn_events", answered(0, "Фикс смёржен", "completed")),
+            ("report_delivery", ok(json!({ "ok": true }))),
+        ],
+    );
+    let client = || Client::new(&socket.0, CALL_TIMEOUT, CALL_TIMEOUT).expect("client");
+
+    let stopped = Inbox::start(client(), outbound.outbox(), &[OWNER]).expect("inbox");
+    engine.wait_for(2);
+    stopped.finish().expect("stopped mid-read");
+    assert_eq!(reports(&engine), []);
+    let restarted = Inbox::start(client(), outbound.outbox(), &[OWNER]).expect("inbox");
+    engine.wait_holds(3);
+    restarted.finish().expect("restarted inbox finished");
+    mid_read.open(Answer::Close);
+    outbound.finish().expect("outbound finished");
+
+    assert_eq!(methods(&bot.requests()), ["sendMessage"]);
+    assert_eq!(reports(&engine), expected(&["sent"]));
+    let reads: Vec<Value> = engine
+        .calls()
+        .into_iter()
+        .filter(|(method, _)| method == "turn_events")
+        .map(|(_, body)| body["after"].clone())
+        .collect();
+    assert_eq!(
+        reads,
+        [json!(0), json!(1), json!(0)],
+        "read again from the start"
+    );
 }
