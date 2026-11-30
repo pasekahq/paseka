@@ -83,7 +83,7 @@ fn bot_api(replies: i64) -> FakeBotApi {
     fake
 }
 
-fn owner_message(id: i64, fields: Value) -> Value {
+fn owner_message(id: i64, fields: &Value) -> Value {
     let mut message = json!({
         "message_id": id,
         "date": 1_790_000_000,
@@ -105,7 +105,7 @@ fn command(id: i64, text: &str) -> Value {
         .count();
     owner_message(
         id,
-        json!({
+        &json!({
             "text": text,
             "entities": [{ "type": "bot_command", "offset": 0, "length": length }],
         }),
@@ -115,7 +115,7 @@ fn command(id: i64, text: &str) -> Value {
 fn form(id: i64, payload: &str) -> Value {
     owner_message(
         id,
-        json!({ "web_app_data": { "data": payload, "button_text": "🔐 Add a secret" } }),
+        &json!({ "web_app_data": { "data": payload, "button_text": "🔐 Add a secret" } }),
     )
 }
 
