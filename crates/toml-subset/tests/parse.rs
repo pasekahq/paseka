@@ -1,7 +1,7 @@
 //! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`, and its floats
-//! through `parse_with_floats` (ADR-0136).
+//! through `parse_with_floats` and every TOML form through `parse_lenient` (ADR-0136).
 
-use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_with_floats};
+use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_lenient, parse_with_floats};
 
 fn entry(key: &str, value: Value, line: usize) -> Entry {
     Entry {
@@ -252,5 +252,279 @@ fn parse_with_floats_refuses_malformed_and_unsupported_floats() {
         let text = format!("a = 1\nb = {token}\n");
         let e = parse_with_floats(&text).expect_err(token);
         assert_eq!((e.line, e.reason.as_str()), (2, reason), "{token}");
+    }
+}
+
+/// The forms of qb's gateway config (its `docs/config.md`): quoted and dotted table names,
+/// arrays of tables under a table, an inline table, an octal mode, a chain of inline tables.
+const QB_GATEWAY: &str = r#"# gateway
+socket = "/run/q/gateway.sock"
+socket_mode = 0o660
+max_attempts = 3
+
+[[logins]]
+name = "login-a"
+kind = "oauth_anthropic"
+credentials = 'creds/login-a.json'
+spend_cap = 10.0
+
+[[routes]]
+alias = "chat"
+role = "paseka"
+difficulty = 2
+expected_minutes = 5
+logins = ["login-a"]
+
+[[routes]]
+alias = "relay"
+chain = [
+  { vendor = "v1", model = "m-1" },  # first
+  { vendor = "v2", model = "m-2", effort = "high" },
+]
+
+[[routes]]
+alias = "steps"
+
+[[routes.chain]]
+vendor = "v3"
+
+[prices."model-a"]
+input = 4.0
+cache_write = 5e0
+
+[prices.'model.b']
+input = 1.5
+
+[usage]
+file = "/var/q/usage.jsonl"
+keep_days = 30
+
+[fronts]
+models = { "model-x-2026" = "chat", "gpt-x" = "chat" }
+listen = "127.0.0.1:9000"
+ping_interval_s = 15
+
+[[fronts.clients]]
+name = "client-a"
+token_file = "/var/q/a.token"
+routes = ["chat"]
+
+[[fronts.clients]]
+name = "client-b"
+token_file = "/var/q/b.token"
+routes = ["chat", "relay"]
+
+[fronts.messages]
+vendor = "v1"
+
+[fronts.openai]
+vendor = "v2"
+max_tokens = 4096
+"#;
+
+#[test]
+fn parse_lenient_reads_every_form_of_a_qb_gateway_config() {
+    let doc = parse_lenient(QB_GATEWAY).expect("parses");
+    assert_eq!(
+        doc.root,
+        vec![
+            entry("socket", Value::Str("/run/q/gateway.sock".into()), 2),
+            entry("max_attempts", Value::Int(3), 4),
+        ]
+    );
+    let names: Vec<(&str, bool, usize)> = doc
+        .tables
+        .iter()
+        .map(|t| (t.name.as_str(), t.array, t.line))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("logins", true, 6),
+            ("routes", true, 12),
+            ("routes", true, 19),
+            ("routes", true, 26),
+            ("routes.chain", true, 29),
+            ("prices.model-a", false, 32),
+            ("prices.\"model.b\"", false, 36),
+            ("usage", false, 39),
+            ("fronts", false, 43),
+            ("fronts.clients", true, 48),
+            ("fronts.clients", true, 53),
+            ("fronts.messages", false, 58),
+            ("fronts.openai", false, 61),
+        ]
+    );
+    assert_eq!(
+        doc.tables[0].entries[..3],
+        [
+            entry("name", Value::Str("login-a".into()), 7),
+            entry("kind", Value::Str("oauth_anthropic".into()), 8),
+            entry("credentials", Value::Str("creds/login-a.json".into()), 9),
+        ]
+    );
+    assert_eq!(
+        bits(&doc.tables[0].entries[3].value),
+        Some(10.0_f64.to_bits())
+    );
+    assert_eq!(
+        doc.tables[1].entries[4],
+        entry("logins", strs(&["login-a"]), 17)
+    );
+    // The chain of inline tables is skipped; the route keeps its alias.
+    assert_eq!(
+        doc.tables[2].entries,
+        vec![entry("alias", Value::Str("relay".into()), 20)]
+    );
+    assert_eq!(
+        doc.tables[4].entries,
+        vec![entry("vendor", Value::Str("v3".into()), 30)]
+    );
+    assert_eq!(
+        bits(&doc.tables[5].entries[1].value),
+        Some(5.0_f64.to_bits())
+    );
+    // The inline table `models` is skipped; the keys around it are read.
+    let fronts: Vec<&str> = doc.tables[8]
+        .entries
+        .iter()
+        .map(|e| e.key.as_str())
+        .collect();
+    assert_eq!(fronts, ["listen", "ping_interval_s"]);
+    assert_eq!(
+        doc.tables[10].entries[2],
+        entry("routes", strs(&["chat", "relay"]), 56)
+    );
+    assert_eq!(
+        doc.tables[12].entries[1],
+        entry("max_tokens", Value::Int(4096), 63)
+    );
+
+    // The strict readers refuse the same text on its first form outside the subset.
+    let e = parse_with_floats(QB_GATEWAY).expect_err("octal");
+    assert_eq!(e.line, 3);
+    let e = parse(QB_GATEWAY).expect_err("octal");
+    assert_eq!(e.line, 3);
+}
+
+#[test]
+fn parse_lenient_reads_each_string_and_key_form() {
+    let text = "\"quoted key\" = 'C:\\path'\n\
+                a.b . \"c\" = \"t\\u00e9\\U0001F600\\b\\f\\r\\e\\\\\"\n\
+                tab = \"x\ty\"\n\
+                multi = \"\"\"\n  one\n  two \\\n    three\"\"\"\n\
+                raw = '''\nno \\escape ''here'''''\n\
+                quotes = \"\"\"a \"\"b\"\"\"\"\"\n\
+                \n\
+                [ 'x' . y ]\n\
+                k = 1\n";
+    let doc = parse_lenient(text).expect("parses");
+    assert_eq!(
+        doc.root,
+        vec![
+            entry("\"quoted key\"", Value::Str("C:\\path".into()), 1),
+            entry(
+                "a.b.c",
+                Value::Str("t\u{e9}\u{1F600}\u{8}\u{c}\r\u{1b}\\".into()),
+                2
+            ),
+            entry("tab", Value::Str("x\ty".into()), 3),
+            entry("multi", Value::Str("  one\n  two three".into()), 4),
+            entry("raw", Value::Str("no \\escape ''here''".into()), 8),
+            entry("quotes", Value::Str("a \"\"b\"\"".into()), 10),
+        ]
+    );
+    assert_eq!(
+        doc.tables,
+        vec![Table {
+            name: "x.y".into(),
+            array: false,
+            line: 12,
+            entries: vec![entry("k", Value::Int(1), 13)],
+        }]
+    );
+}
+
+#[test]
+fn parse_lenient_skips_each_value_outside_value_to_its_end() {
+    for skipped in [
+        "{ a = 1, b.c = \"}\", d = { e = [1, 2] } }",
+        "{\n  a = 1,  # x\n  b = 2,\n}",
+        "{}",
+        "[[1, 2], [\"a\"]]",
+        "[1, \"a\"]",
+        "[1.5, 2.5]",
+        "[true]",
+        "[{ a = 1 }, { b = '}' }]",
+        "-1",
+        "+7",
+        "1_000",
+        "0x1F",
+        "0o660",
+        "0b101",
+        "inf",
+        "-nan",
+        "1979-05-27",
+        "1979-05-27T07:32:00Z",
+        "1979-05-27 07:32:00.5-07:00",
+        "07:32:00",
+    ] {
+        let text = format!("a = {skipped}  # after\nb = \"kept\"\n[t]\nc = 1\n");
+        let doc = parse_lenient(&text).unwrap_or_else(|e| panic!("{skipped:?}: {e:?}"));
+        let kept = 1 + skipped.matches('\n').count();
+        assert_eq!(
+            doc.root,
+            vec![entry("b", Value::Str("kept".into()), kept + 1)],
+            "{skipped:?}"
+        );
+        assert_eq!(
+            doc.tables[0].entries,
+            vec![entry("c", Value::Int(1), kept + 3)],
+            "{skipped:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_lenient_still_refuses_text_that_is_no_toml() {
+    let cases: &[(&str, usize, &str)] = &[
+        (
+            "[[logins]]\nname = \"a\"\ncredentials = \"x.json\n",
+            3,
+            "unterminated string",
+        ),
+        ("a = 1\nb = 'x\n", 2, "unterminated string"),
+        (
+            "a = 1\nb = \"\"\"x\n\n",
+            2,
+            "unterminated multi-line string",
+        ),
+        ("a = 1\nb = { c = 1\n", 2, "unterminated inline table"),
+        (
+            "a = 1\nb = { c = 1 d = 2 }\n",
+            2,
+            "expected , or } in an inline table",
+        ),
+        ("a = 1\nb = [\n  [1],\n", 2, "unterminated array"),
+        ("a = 1\nb = \"\\q\"\n", 2, "unsupported escape"),
+        ("a = 1\nb = \"\\u12\"\n", 2, "malformed unicode escape"),
+        ("a = 1\nb = \"\\uD800\"\n", 2, "malformed unicode escape"),
+        ("a = 1\nb = yes\n", 2, "unsupported value"),
+        ("a = 1\nb = 007\n", 2, "leading zero"),
+        ("a = 1\nb = 1.\n", 2, "malformed float"),
+        ("a = 1\nb = 1\nb = 2\n", 3, "duplicate key b"),
+        ("a = 1\nb = 1\n\"b\" = 2\n", 3, "duplicate key b"),
+        ("[p.\"m\"]\n[p.m]\n", 2, "table [p.m] given twice"),
+        ("a = 1\n[t\n", 2, "expected ]"),
+        ("a = 1\n[a.]\n", 2, "expected a bare key"),
+        ("a = 1\nb = \"x\" y\n", 2, "unexpected text after the value"),
+    ];
+    for &(text, line, reason) in cases {
+        let e = parse_lenient(text).expect_err(text);
+        assert_eq!(
+            (e.line, e.reason.contains(reason)),
+            (line, true),
+            "{text:?}: {e:?}"
+        );
     }
 }
