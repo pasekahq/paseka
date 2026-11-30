@@ -1,7 +1,8 @@
 # AGENTS.md — `paseka-core`
 
-Owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), the `paseka` binary
-and the source connectors' runner `paseka-connectors` (C10 client, C11).
+Owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), the `paseka` binary,
+the source connectors' runner `paseka-connectors` (C10 client, C11) and the product plugins' host
+`paseka-plugins` (C12).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -64,5 +65,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   which reads no clock: the daemon passes the time in, so the schedule's tests need no waiting.
   The daemon sleeps until the nearest due time or a run's end, one run per connector across
   processes through the `flock` of `<connectors.state>/<name>/lock`, at most four at once.
+- `paseka-plugins` (module `plugins`, ADR-0129) is the one writer of `<plugins.state>/host.sqlite`
+  (an exclusive `flock` of `host.lock`; the console's `list`, `enable` and `disable` go over the
+  client socket while the daemon runs). It runs a plugin's program only through its launcher
+  `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules
+  (`connectors::confine`): the store directory writable, the program file executable, the package
+  readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on
+  `PATH`; one run per call, the plugin's lock held, killed at 30 s. The day of every request comes
+  from `engine.timezone` and `engine.day_start` (`plugins/zone.rs`, a copy of the channels' TZif
+  reader). Its MCP face lists only the `agent` tools of enabled plugins; the client socket serves
+  C12 `ClientRequest`. `tests/plugins.rs` runs it with the real `paseka-plugin-nutrition` and the
+  scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

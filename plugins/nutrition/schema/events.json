@@ -1,0 +1,5 @@
+{
+  "meal_logged": {"type": "object", "required": ["meal_id", "day", "at"], "additionalProperties": false, "properties": {"meal_id": {"type": "integer"}, "day": {"type": "string"}, "at": {"type": "integer"}}},
+  "meal_corrected": {"type": "object", "required": ["meal_id", "day"], "additionalProperties": false, "properties": {"meal_id": {"type": "integer"}, "day": {"type": "string"}}},
+  "day_changed": {"type": "object", "required": ["day"], "additionalProperties": false, "properties": {"day": {"type": "string"}}}
+}

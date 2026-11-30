@@ -1,0 +1,1354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://paseka.invalid/contracts/c12-plugin.schema.json",
+  "title": "Product plugin",
+  "description": "C12 (draft): a product plugin (ADR-0126, ADR-0129). A package in `plugins.dir/<name>/` holds `plugin.toml`, whose JSON form is `Manifest`, and the views `views/web.json` and `views/card.json` (`View`). The host `paseka-plugins` runs the plugin's program once per operation: one `Request` line on stdin, then the program writes `Call` lines (each answered by one `CallResult` line on stdin) and ends with one `Response` line on stdout. The host serves the `agent` tools to the engine over MCP and the `client` tools, views, settings and prompts to clients over its Unix socket (`ClientRequest`, `ClientResponse`).",
+  "x-wire": {
+    "request": "the host writes one `Request` as one UTF-8 JSON line on stdin",
+    "lines": "the program writes `Call` lines and then one `Response` line on stdout; stdin stays open for the `CallResult` lines and is closed after the `Response`",
+    "stderr": "free text for the host's log, at most 64 KiB kept",
+    "max_line_bytes": 1048576,
+    "deadline": "30 s per run, a relayed call included; the host kills the program at the deadline"
+  },
+  "x-client-socket": {
+    "transport": "a Unix stream socket at `plugins.socket`, mode 0600; one `ClientRequest` line in, one `ClientResponse` line out, then the host closes",
+    "max_bytes": 1048576,
+    "deadline": "30 s"
+  },
+  "$defs": {
+    "PluginName": {
+      "type": "string",
+      "description": "A plugin's name: the directory name of its package, the namespace of its tools, settings, store and series.",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+    },
+    "ToolName": {
+      "type": "string",
+      "description": "A tool's name, `<plugin>_<operation>` by convention; unique among the tools of every installed plugin.",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "EventName": {
+      "type": "string",
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}$"
+    },
+    "Day": {
+      "type": "string",
+      "description": "A logical day `YYYY-MM-DD`: the day of the owner's time zone `engine.timezone` that began at `engine.day_start`.",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "Text": {
+      "type": "object",
+      "description": "A text per install language. TOML writes it as `<key>_en` and `<key>_ru`; `en` is required, `ru` falls back to it.",
+      "required": [
+        "en"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "en": {
+          "type": "string",
+          "description": "English.",
+          "minLength": 1
+        },
+        "ru": {
+          "type": "string",
+          "description": "Russian.",
+          "minLength": 1
+        }
+      }
+    },
+    "PluginClass": {
+      "type": "string",
+      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page.",
+      "enum": [
+        "product",
+        "developer"
+      ]
+    },
+    "ToolKind": {
+      "type": "string",
+      "description": "`read` changes nothing; `write` may change the plugin's store.",
+      "enum": [
+        "read",
+        "write"
+      ]
+    },
+    "Face": {
+      "type": "string",
+      "description": "Who may call a tool: `agent` (the engine over MCP) or `client` (`paseka-api` over the host's client socket).",
+      "enum": [
+        "agent",
+        "client"
+      ]
+    },
+    "Tool": {
+      "type": "object",
+      "description": "One operation the plugin's program serves (`[[tool]]`).",
+      "required": [
+        "name",
+        "kind",
+        "faces",
+        "description",
+        "input"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind"
+        },
+        "faces": {
+          "type": "array",
+          "description": "Its faces; empty for a tool only the host calls, such as an `[[on]]` listener.",
+          "items": {
+            "$ref": "#/$defs/Face"
+          },
+          "uniqueItems": true
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "input": {
+          "type": "string",
+          "description": "The JSON Schema of its `args`: `<file>#<JSON pointer>` relative to the package, such as `schema/tools.json#/nutrition_log/input`.",
+          "minLength": 1
+        },
+        "output": {
+          "type": "string",
+          "description": "The JSON Schema of its `result`, in the same form; documentation for clients and evals.",
+          "minLength": 1
+        }
+      }
+    },
+    "Rights": {
+      "type": "object",
+      "description": "What the plugin may reach beyond its own store (`[rights]`).",
+      "additionalProperties": false,
+      "properties": {
+        "network": {
+          "type": "array",
+          "description": "`host:port` entries the broker may connect for it.",
+          "items": {
+            "type": "string",
+            "description": "`host:port`.",
+            "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"
+          }
+        },
+        "archive": {
+          "type": "array",
+          "description": "C10 sources it may read.",
+          "items": {
+            "type": "string",
+            "description": "A source name.",
+            "minLength": 1
+          }
+        },
+        "garden": {
+          "type": "array",
+          "description": "Fact kinds it may propose to the garden.",
+          "items": {
+            "type": "string",
+            "description": "A fact kind.",
+            "minLength": 1
+          }
+        },
+        "hive": {
+          "type": "boolean",
+          "description": "Whether the host creates hive series for its `[[schedule]]`."
+        }
+      }
+    },
+    "SettingType": {
+      "type": "string",
+      "description": "The type of a setting's value: `int`, `decimal` (a number), `bool`, `time` (`HH:MM`), `enum` (one of `options`) or `range` (`<min>-<max>`, either side may be empty).",
+      "enum": [
+        "int",
+        "decimal",
+        "bool",
+        "time",
+        "enum",
+        "range"
+      ]
+    },
+    "Setting": {
+      "type": "object",
+      "description": "One typed owner setting (`[[setting]]`); every value is held as its text.",
+      "required": [
+        "key",
+        "type",
+        "default",
+        "label",
+        "dated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Its key, unique in the plugin.",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType"
+        },
+        "default": {
+          "type": "string",
+          "description": "The default as text; empty for none (the owner sets it)."
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "dated": {
+          "type": "boolean",
+          "description": "Whether its history matters (a target): a new value has a `valid_from` day and old days keep the value they had."
+        },
+        "options": {
+          "type": "array",
+          "description": "The values of an `enum` setting.",
+          "items": {
+            "type": "string",
+            "description": "A value.",
+            "minLength": 1
+          }
+        },
+        "unit": {
+          "type": "string",
+          "description": "The unit shown beside it, such as `g` or `kcal`."
+        }
+      }
+    },
+    "Schedule": {
+      "type": "object",
+      "description": "A reminder or periodic job (`[[schedule]]`), created as a hive series tagged `plugin:<name>`.",
+      "required": [
+        "id",
+        "quiet_hours"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Its id, unique in the plugin.",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "cron": {
+          "type": "string",
+          "description": "A five-field cron expression in the owner's time zone."
+        },
+        "every": {
+          "type": "string",
+          "description": "An interval such as `1d`."
+        },
+        "at_setting": {
+          "type": "string",
+          "description": "The `time` setting whose value is the time of day; the schedule is off while it is empty."
+        },
+        "text": {
+          "$ref": "#/$defs/Text"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "quiet_hours": {
+          "type": "boolean",
+          "description": "Whether it respects the owner's quiet hours; always true for an owner-facing one."
+        }
+      }
+    },
+    "InputKind": {
+      "type": "string",
+      "description": "A kind of owner input.",
+      "enum": [
+        "photo",
+        "barcode",
+        "receipt",
+        "text",
+        "voice"
+      ]
+    },
+    "Input": {
+      "type": "object",
+      "description": "What the plugin claims from the owner's messages (`[[input]]`), for the routing skill.",
+      "required": [
+        "kind",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/InputKind"
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        }
+      }
+    },
+    "Prompt": {
+      "type": "object",
+      "description": "A factory prompt the owner may override (`[[prompt]]`).",
+      "required": [
+        "id",
+        "file",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Its id, unique in the plugin.",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "file": {
+          "type": "string",
+          "description": "Its file relative to the package, under `prompts/`.",
+          "pattern": "^prompts/[A-Za-z0-9_.-]+\\.md$"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "The sha256 of the factory text, hex.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "evals": {
+          "type": "array",
+          "description": "The eval scenarios that cover it.",
+          "items": {
+            "type": "string",
+            "description": "A scenario id.",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "Budget": {
+      "type": "object",
+      "description": "Model calls of normal use per day (`[budget]`, ADR-0125 `.cost`).",
+      "required": [
+        "model_calls_per_day",
+        "usd_cents_per_day"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_calls_per_day": {
+          "type": "integer",
+          "description": "Model calls the program makes per day, at most.",
+          "minimum": 0
+        },
+        "usd_cents_per_day": {
+          "type": "integer",
+          "description": "The upper bound of their cost per day, in US cents.",
+          "minimum": 0
+        }
+      }
+    },
+    "Uses": {
+      "type": "object",
+      "description": "Another plugin this one depends on (`[[uses]]`).",
+      "required": [
+        "plugin",
+        "version",
+        "required"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "version": {
+          "type": "string",
+          "description": "A semver range of the used plugin, such as `^0.1`.",
+          "minLength": 1
+        },
+        "tools": {
+          "type": "array",
+          "description": "The used plugin's `read` tools it may call.",
+          "items": {
+            "$ref": "#/$defs/ToolName"
+          }
+        },
+        "events": {
+          "type": "array",
+          "description": "The used plugin's events it listens to.",
+          "items": {
+            "$ref": "#/$defs/EventName"
+          }
+        },
+        "required": {
+          "type": "boolean",
+          "description": "False for every first-party plugin: it works while the used one is off."
+        }
+      }
+    },
+    "EventDecl": {
+      "type": "object",
+      "description": "An event the plugin emits (`[[event]]`).",
+      "required": [
+        "name",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/EventName"
+        },
+        "payload": {
+          "type": "string",
+          "description": "The JSON Schema of its payload, in the form of `Tool.input`."
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        }
+      }
+    },
+    "Listener": {
+      "type": "object",
+      "description": "An event the plugin listens to (`[[on]]`): the host calls `tool` with it.",
+      "required": [
+        "event",
+        "tool"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/EventName"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        }
+      }
+    },
+    "Manifest": {
+      "type": "object",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "required": [
+        "name",
+        "version",
+        "contract",
+        "class",
+        "default_enabled",
+        "title",
+        "summary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "version": {
+          "type": "string",
+          "description": "The plugin's semver.",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "contract": {
+          "type": "string",
+          "description": "The C12 version it speaks; the host refuses another major (another minor while 0.x).",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "class": {
+          "$ref": "#/$defs/PluginClass"
+        },
+        "default_enabled": {
+          "type": "boolean",
+          "description": "False for every plugin: the owner turns it on."
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "summary": {
+          "$ref": "#/$defs/Text"
+        },
+        "program": {
+          "type": "string",
+          "description": "The binary name, found beside the host's own binary; absent for a plugin without logic.",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "evals": {
+          "type": "string",
+          "description": "The evals directory relative to the package."
+        },
+        "rights": {
+          "$ref": "#/$defs/Rights"
+        },
+        "budget": {
+          "$ref": "#/$defs/Budget"
+        },
+        "tool": {
+          "type": "array",
+          "description": "Its tools.",
+          "items": {
+            "$ref": "#/$defs/Tool"
+          }
+        },
+        "setting": {
+          "type": "array",
+          "description": "Its settings.",
+          "items": {
+            "$ref": "#/$defs/Setting"
+          }
+        },
+        "schedule": {
+          "type": "array",
+          "description": "Its schedules.",
+          "items": {
+            "$ref": "#/$defs/Schedule"
+          }
+        },
+        "input": {
+          "type": "array",
+          "description": "Its inputs.",
+          "items": {
+            "$ref": "#/$defs/Input"
+          }
+        },
+        "prompt": {
+          "type": "array",
+          "description": "Its prompts.",
+          "items": {
+            "$ref": "#/$defs/Prompt"
+          }
+        },
+        "uses": {
+          "type": "array",
+          "description": "The plugins it uses.",
+          "items": {
+            "$ref": "#/$defs/Uses"
+          }
+        },
+        "event": {
+          "type": "array",
+          "description": "The events it emits.",
+          "items": {
+            "$ref": "#/$defs/EventDecl"
+          }
+        },
+        "on": {
+          "type": "array",
+          "description": "The events it listens to.",
+          "items": {
+            "$ref": "#/$defs/Listener"
+          }
+        }
+      }
+    },
+    "Op": {
+      "type": "string",
+      "description": "What a request asks: `call` a tool, `migrate` the store forward to the package's last migration, `seed` it once from `seed/`.",
+      "enum": [
+        "call",
+        "migrate",
+        "seed"
+      ]
+    },
+    "Context": {
+      "type": "object",
+      "description": "What the host passes with every request: the logical day and the owner's clock and language.",
+      "required": [
+        "day",
+        "now",
+        "tz",
+        "utc_offset",
+        "day_start",
+        "lang"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "now": {
+          "type": "integer",
+          "description": "The host's time, Unix seconds.",
+          "minimum": 0
+        },
+        "tz": {
+          "type": "string",
+          "description": "The owner's IANA time zone, `engine.timezone`; empty for the host's local time."
+        },
+        "utc_offset": {
+          "type": "integer",
+          "description": "The zone's offset from UTC at `now`, seconds."
+        },
+        "day_start": {
+          "type": "string",
+          "description": "`engine.day_start`, `HH:MM`.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "lang": {
+          "type": "string",
+          "description": "The language of the answer's texts.",
+          "enum": [
+            "ru",
+            "en"
+          ]
+        }
+      }
+    },
+    "Request": {
+      "type": "object",
+      "description": "The one line the host writes on the program's stdin per run (`x-wire`).",
+      "required": [
+        "type",
+        "id",
+        "op",
+        "context",
+        "package",
+        "store",
+        "settings",
+        "face",
+        "may_call"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Always `request`.",
+          "enum": [
+            "request"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "description": "The host's id of this run.",
+          "minLength": 1
+        },
+        "op": {
+          "$ref": "#/$defs/Op"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "args": {
+          "type": "object",
+          "description": "`call`: the tool's arguments as its input schema describes them; the host has checked the shape of the face, the program checks the rest."
+        },
+        "context": {
+          "$ref": "#/$defs/Context"
+        },
+        "package": {
+          "type": "string",
+          "description": "The package directory, read-only.",
+          "minLength": 1
+        },
+        "store": {
+          "type": "string",
+          "description": "The plugin's state directory; its store is `store.sqlite` in it.",
+          "minLength": 1
+        },
+        "settings": {
+          "type": "object",
+          "description": "The owner's current settings, key to text; a dated one is its value on `context.day`."
+        },
+        "dated": {
+          "type": "array",
+          "description": "The history of each dated setting, oldest first.",
+          "items": {
+            "$ref": "#/$defs/DatedValue"
+          }
+        },
+        "face": {
+          "type": "string",
+          "description": "Who made the call: `agent`, `client`, `host` (an event, a schedule, migrate, seed) or `plugin` (a `Call` of another plugin).",
+          "enum": [
+            "agent",
+            "client",
+            "host",
+            "plugin"
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/Event"
+        },
+        "on_behalf_of": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "may_call": {
+          "type": "boolean",
+          "description": "Whether the program may write `Call` lines in this run; false inside a relayed call (depth one)."
+        }
+      }
+    },
+    "DatedValue": {
+      "type": "object",
+      "description": "One value of a dated setting and the day it took effect.",
+      "required": [
+        "key",
+        "valid_from",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The setting's key.",
+          "minLength": 1
+        },
+        "valid_from": {
+          "$ref": "#/$defs/Day"
+        },
+        "value": {
+          "type": "string",
+          "description": "The value as text."
+        }
+      }
+    },
+    "RefusalCode": {
+      "type": "string",
+      "description": "Why something was refused. Host: `unknown_plugin`, `off`, `not_installed`, `version`, `unknown_tool`, `face`, `not_allowed` (outside `[[uses]]`, a `write` tool, depth), `timeout`, `unavailable`, `internal`. Program: `invalid` (a check of the input), `not_found`, `duplicate`, `conflict`.",
+      "enum": [
+        "unknown_plugin",
+        "off",
+        "not_installed",
+        "version",
+        "unknown_tool",
+        "face",
+        "not_allowed",
+        "timeout",
+        "unavailable",
+        "internal",
+        "invalid",
+        "not_found",
+        "duplicate",
+        "conflict"
+      ]
+    },
+    "Refusal": {
+      "type": "object",
+      "description": "A refusal with its reason; what the agent and the client see instead of a traceback.",
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/RefusalCode"
+        },
+        "message": {
+          "type": "string",
+          "description": "One line for the reader, without secrets or the owner's records.",
+          "minLength": 1
+        }
+      }
+    },
+    "EventOut": {
+      "type": "object",
+      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`.",
+      "required": [
+        "name",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/EventName"
+        },
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "payload": {
+          "type": "object",
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record."
+        }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "description": "An event as the host delivers it to a listener: from its outbox, at least once and in order per emitter.",
+      "required": [
+        "id",
+        "name",
+        "emitter",
+        "at",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The outbox id, the listener's idempotency key.",
+          "minLength": 1
+        },
+        "name": {
+          "$ref": "#/$defs/EventName"
+        },
+        "emitter": {
+          "type": "string",
+          "description": "The emitting plugin, or `core`.",
+          "minLength": 1
+        },
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "at": {
+          "type": "integer",
+          "description": "When it was emitted, Unix seconds.",
+          "minimum": 0
+        },
+        "payload": {
+          "type": "object",
+          "description": "Its payload."
+        }
+      }
+    },
+    "Response": {
+      "type": "object",
+      "description": "The program's last stdout line of a run. `ok` with `result` (and `events`) after the program has committed its store; otherwise `refusal`.",
+      "required": [
+        "type",
+        "ok"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Always `response`.",
+          "enum": [
+            "response"
+          ]
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the operation succeeded."
+        },
+        "result": {
+          "description": "The tool's answer, as its output schema describes it."
+        },
+        "refusal": {
+          "$ref": "#/$defs/Refusal"
+        },
+        "events": {
+          "type": "array",
+          "description": "Events to deliver.",
+          "items": {
+            "$ref": "#/$defs/EventOut"
+          }
+        }
+      }
+    },
+    "Call": {
+      "type": "object",
+      "description": "A stdout line before the `Response`: the program asks the host to run a `read` tool of a plugin in its `[[uses]]` (depth one). The host answers with one `CallResult` line on stdin.",
+      "required": [
+        "type",
+        "tool",
+        "args"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Always `call`.",
+          "enum": [
+            "call"
+          ]
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "args": {
+          "type": "object",
+          "description": "The tool's arguments."
+        }
+      }
+    },
+    "CallResult": {
+      "type": "object",
+      "description": "The host's answer to a `Call`, one line on the program's stdin.",
+      "required": [
+        "type",
+        "tool",
+        "ok"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Always `result`.",
+          "enum": [
+            "result"
+          ]
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the call succeeded."
+        },
+        "result": {
+          "description": "The tool's answer."
+        },
+        "refusal": {
+          "$ref": "#/$defs/Refusal"
+        }
+      }
+    },
+    "ComponentType": {
+      "type": "string",
+      "description": "The fixed component set; a theme styles each, a plugin cannot add one (it proposes it to C12).",
+      "enum": [
+        "stat",
+        "ledger",
+        "matrix",
+        "series",
+        "list",
+        "waiting",
+        "form",
+        "catalogue",
+        "settings"
+      ]
+    },
+    "ViewKind": {
+      "type": "string",
+      "description": "`web` is the tab, `card` the Mini App card (at most three `stat` and one `waiting`).",
+      "enum": [
+        "web",
+        "card"
+      ]
+    },
+    "Component": {
+      "type": "object",
+      "description": "One component of a view, bound to a `client` tool of the plugin (or of a plugin in its `[[uses]]`, named by `plugin`).",
+      "required": [
+        "type",
+        "id",
+        "title"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ComponentType"
+        },
+        "id": {
+          "type": "string",
+          "description": "Its id, unique in the view.",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "title": {
+          "$ref": "#/$defs/Text"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "args": {
+          "type": "object",
+          "description": "The tool's arguments; the strings `$day` and `$today` are replaced by the client."
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "metric": {
+          "type": "string",
+          "description": "The key of the tool's answer this component shows, such as `energy_kcal`."
+        },
+        "metrics": {
+          "type": "array",
+          "description": "The keys a `matrix` or `series` shows.",
+          "items": {
+            "type": "string",
+            "description": "A key.",
+            "minLength": 1
+          }
+        },
+        "unit": {
+          "type": "string",
+          "description": "The unit shown."
+        },
+        "write_tool": {
+          "$ref": "#/$defs/ToolName"
+        }
+      }
+    },
+    "View": {
+      "type": "object",
+      "description": "A view spec (`views/web.json` or `views/card.json`): ordered components; the client renders, the plugin computes.",
+      "required": [
+        "view",
+        "components"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "view": {
+          "$ref": "#/$defs/ViewKind"
+        },
+        "components": {
+          "type": "array",
+          "description": "The components in order.",
+          "items": {
+            "$ref": "#/$defs/Component"
+          }
+        }
+      }
+    },
+    "StatState": {
+      "type": "string",
+      "description": "A value against its target: `met`, `over`, `under`, or `unknown` (no value, or no target).",
+      "enum": [
+        "met",
+        "over",
+        "under",
+        "unknown"
+      ]
+    },
+    "Stat": {
+      "type": "object",
+      "description": "What a `stat` component shows, inside a tool's answer: unknown is `null`, never 0.",
+      "required": [
+        "value",
+        "target",
+        "state",
+        "unit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The value; null when unknown."
+        },
+        "target": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The target in force; null when there is none.",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "type": "number",
+              "description": "Lower bound."
+            },
+            "max": {
+              "type": "number",
+              "description": "Upper bound."
+            }
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/StatState"
+        },
+        "unit": {
+          "type": "string",
+          "description": "The unit."
+        }
+      }
+    },
+    "ClientOp": {
+      "type": "string",
+      "description": "A client socket operation (one request per connection).",
+      "enum": [
+        "plugins",
+        "toggle",
+        "view",
+        "call",
+        "settings",
+        "settings_set",
+        "prompts",
+        "prompt",
+        "prompt_set",
+        "prompt_restore",
+        "waiting"
+      ]
+    },
+    "Lang": {
+      "type": "string",
+      "description": "An install language.",
+      "enum": [
+        "ru",
+        "en"
+      ]
+    },
+    "ClientRequest": {
+      "type": "object",
+      "description": "One JSON line a client (`paseka-api`) writes to `plugins.socket`; the host answers one `ClientResponse` line and closes. Each op takes the fields its row names.",
+      "required": [
+        "op"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/ClientOp"
+        },
+        "lang": {
+          "$ref": "#/$defs/Lang"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "`toggle`: the new state."
+        },
+        "view": {
+          "$ref": "#/$defs/ViewKind"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        },
+        "args": {
+          "type": "object",
+          "description": "`call`: the tool's arguments, with `$day` and `$today` already replaced."
+        },
+        "key": {
+          "type": "string",
+          "description": "`settings_set`: the setting's key.",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "description": "`settings_set`: the new value as text."
+        },
+        "valid_from": {
+          "$ref": "#/$defs/Day"
+        },
+        "id": {
+          "type": "string",
+          "description": "`prompt`, `prompt_set`, `prompt_restore`: the prompt id.",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "description": "`prompt_set`: the owner's text."
+        }
+      }
+    },
+    "ClientResponse": {
+      "type": "object",
+      "description": "The host's answer on the client socket: `ok` with `result`, or `refusal`.",
+      "required": [
+        "ok"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Whether the operation succeeded."
+        },
+        "result": {
+          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list."
+        },
+        "refusal": {
+          "$ref": "#/$defs/Refusal"
+        }
+      }
+    },
+    "PluginEntry": {
+      "type": "object",
+      "description": "An installed plugin as the Functions page shows it.",
+      "required": [
+        "name",
+        "version",
+        "class",
+        "enabled",
+        "title",
+        "summary",
+        "has_program",
+        "tabs",
+        "settings_count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "version": {
+          "type": "string",
+          "description": "Its version."
+        },
+        "class": {
+          "$ref": "#/$defs/PluginClass"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether it is on."
+        },
+        "title": {
+          "type": "string",
+          "description": "The checkbox text in the asked language."
+        },
+        "summary": {
+          "type": "string",
+          "description": "What turning it on makes the bot do, in the asked language."
+        },
+        "has_program": {
+          "type": "boolean",
+          "description": "Whether it has a program."
+        },
+        "tabs": {
+          "type": "array",
+          "description": "Its views: `web` when it has a tab, `card` when it has a card.",
+          "items": {
+            "$ref": "#/$defs/ViewKind"
+          }
+        },
+        "settings_count": {
+          "type": "integer",
+          "description": "Its settings.",
+          "minimum": 0
+        }
+      }
+    },
+    "SettingEntry": {
+      "type": "object",
+      "description": "A setting with its current value.",
+      "required": [
+        "key",
+        "type",
+        "value",
+        "default",
+        "label",
+        "dated"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Its key."
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType"
+        },
+        "value": {
+          "type": "string",
+          "description": "The current value as text; empty when unset."
+        },
+        "default": {
+          "type": "string",
+          "description": "The default as text."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its label in the asked language."
+        },
+        "dated": {
+          "type": "boolean",
+          "description": "Whether it is dated."
+        },
+        "valid_from": {
+          "$ref": "#/$defs/Day"
+        },
+        "options": {
+          "type": "array",
+          "description": "An `enum` setting's values.",
+          "items": {
+            "type": "string",
+            "description": "A value."
+          }
+        },
+        "unit": {
+          "type": "string",
+          "description": "Its unit."
+        }
+      }
+    },
+    "PromptEntry": {
+      "type": "object",
+      "description": "A prompt of an installed plugin.",
+      "required": [
+        "plugin",
+        "id",
+        "title",
+        "factory_sha256",
+        "overridden",
+        "made_against_older_factory"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "id": {
+          "type": "string",
+          "description": "Its id."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title in the asked language; the id when it has none."
+        },
+        "factory_sha256": {
+          "type": "string",
+          "description": "The sha256 of the factory text."
+        },
+        "overridden": {
+          "type": "boolean",
+          "description": "Whether the owner's override is in force."
+        },
+        "made_against_older_factory": {
+          "type": "boolean",
+          "description": "Whether the override was made against another factory text."
+        }
+      }
+    },
+    "PromptText": {
+      "type": "object",
+      "description": "A prompt's texts.",
+      "required": [
+        "factory_text",
+        "text",
+        "overridden",
+        "factory_sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "factory_text": {
+          "type": "string",
+          "description": "The factory text."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text in force: the override, or the factory text."
+        },
+        "overridden": {
+          "type": "boolean",
+          "description": "Whether an override is in force."
+        },
+        "factory_sha256": {
+          "type": "string",
+          "description": "The sha256 of the factory text."
+        }
+      }
+    },
+    "WaitingEntry": {
+      "type": "object",
+      "description": "An open question of an enabled plugin.",
+      "required": [
+        "plugin",
+        "id",
+        "question",
+        "options",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "id": {
+          "type": "string",
+          "description": "The plugin's id of the question."
+        },
+        "question": {
+          "type": "string",
+          "description": "The question in the owner's language."
+        },
+        "options": {
+          "type": "array",
+          "description": "Its answers to choose from; empty for a free answer.",
+          "items": {
+            "type": "string",
+            "description": "An option."
+          }
+        },
+        "created_at": {
+          "type": "integer",
+          "description": "When it was asked, Unix seconds.",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

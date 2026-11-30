@@ -1,0 +1,44 @@
+{
+  "view": "card",
+  "components": [
+    {
+      "type": "stat",
+      "id": "energy",
+      "title": {
+        "en": "Energy",
+        "ru": "Энергия"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$today"
+      },
+      "metric": "energy_kcal",
+      "unit": "kcal"
+    },
+    {
+      "type": "stat",
+      "id": "protein",
+      "title": {
+        "en": "Protein",
+        "ru": "Белок"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$today"
+      },
+      "metric": "protein_g",
+      "unit": "g"
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "nutrition_waiting",
+      "args": {},
+      "write_tool": "nutrition_waiting"
+    }
+  ]
+}

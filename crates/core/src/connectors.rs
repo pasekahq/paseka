@@ -37,6 +37,7 @@ use paseka_contracts::generated::c11::{
 pub use cursor::reset;
 pub use daemon::{Wake, say, serve, stop_on_signals, sync_every};
 pub use manifest::{Connector, Discovery, discover, enabled, is_name};
+pub(crate) use sandbox::confine;
 pub use unit::{Launch, REFUSED_EXIT, exec, refusal_line};
 
 use crate::serve::now;

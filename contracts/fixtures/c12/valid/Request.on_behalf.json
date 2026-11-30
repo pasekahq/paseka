@@ -1,0 +1,23 @@
+{
+  "type": "request",
+  "id": "r-4",
+  "op": "call",
+  "tool": "other_day",
+  "args": {
+    "day": "2026-01-14"
+  },
+  "context": {
+    "day": "2026-01-14",
+    "now": 1768440600,
+    "tz": "Etc/UTC",
+    "utc_offset": 0,
+    "day_start": "02:00",
+    "lang": "en"
+  },
+  "package": "/srv/example/plugins/other",
+  "store": "/srv/example/state/plugins/other",
+  "settings": {},
+  "face": "plugin",
+  "on_behalf_of": "example",
+  "may_call": false
+}

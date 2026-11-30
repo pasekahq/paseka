@@ -1,0 +1,7 @@
+{
+  "op": "settings_set",
+  "plugin": "example",
+  "key": "daily_limit",
+  "value": "6",
+  "valid_from": "2026-01-14"
+}

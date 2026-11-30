@@ -1,0 +1,30 @@
+{
+  "type": "request",
+  "id": "r-2",
+  "op": "call",
+  "tool": "example_close_day",
+  "args": {},
+  "context": {
+    "day": "2026-01-14",
+    "now": 1768440600,
+    "tz": "Etc/UTC",
+    "utc_offset": 0,
+    "day_start": "02:00",
+    "lang": "en"
+  },
+  "package": "/srv/example/plugins/example",
+  "store": "/srv/example/state/plugins/example",
+  "settings": {},
+  "face": "host",
+  "event": {
+    "id": "7",
+    "name": "core.day_closed",
+    "emitter": "core",
+    "day": "2026-01-13",
+    "at": 1768356000,
+    "payload": {
+      "day": "2026-01-13"
+    }
+  },
+  "may_call": true
+}

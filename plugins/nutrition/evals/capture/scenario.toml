@@ -1,0 +1,10 @@
+id = "plugin.nutrition.capture"
+title = "Text, photo, barcode and named-place meals against the gold"
+tags = ["plugin", "plugin:nutrition", "release-gate", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261133
+timeout_s = 2400
+budget_usd = 1
+# gold: capture.json; gated until the photo set of ADR-0125 section 6.10.4 exists

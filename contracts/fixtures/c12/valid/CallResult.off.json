@@ -1,0 +1,9 @@
+{
+  "type": "result",
+  "tool": "other_day",
+  "ok": false,
+  "refusal": {
+    "code": "off",
+    "message": "unavailable: off"
+  }
+}

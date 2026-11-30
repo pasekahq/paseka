@@ -1,0 +1,266 @@
+# The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
+# read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
+name = "nutrition"
+version = "0.1.0"
+contract = "0.1.0"
+class = "product"
+default_enabled = false
+title_en = "Nutrition and macros"
+title_ru = "Питание и КБЖУ"
+summary_en = "The bot keeps your food journal: tell it or send a photo of what you ate, and it stores the meal with calories, protein, fat and carbs and tells you the day's totals against your targets."
+summary_ru = "Бот ведёт дневник питания: расскажите или пришлите фото того, что съели, и он запишет приём пищи с калориями, белками, жирами и углеводами и скажет итог дня против ваших целей."
+program = "paseka-plugin-nutrition"
+evals = "evals"
+
+[rights]
+network = ["world.openfoodfacts.org:443"]
+archive = ["telegram"]
+garden = []
+hive = true
+
+[budget]
+model_calls_per_day = 0
+usd_cents_per_day = 0
+
+[[tool]]
+name = "nutrition_find"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "Search the owner's food catalogue by name, alias or barcode; answers candidates with their default portion and values per 100 g. Use it before logging a product the owner names."
+description_ru = "Поиск в каталоге продуктов владельца по названию, псевдониму или штрихкоду; отвечает кандидатами с порцией по умолчанию и значениями на 100 г."
+input = "schema/tools.json#/nutrition_find/input"
+output = "schema/tools.json#/nutrition_find/output"
+
+[[tool]]
+name = "nutrition_lookup_barcode"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "Look a barcode up in the local catalogue; online lookup is not available yet. A hit is returned, not saved."
+description_ru = "Поиск штрихкода в локальном каталоге; онлайн-поиск пока недоступен."
+input = "schema/tools.json#/nutrition_lookup_barcode/input"
+output = "schema/tools.json#/nutrition_lookup_barcode/output"
+
+[[tool]]
+name = "nutrition_product_upsert"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Add a product to the catalogue or change it: values per 100 g with their source (owner over label over Open Food Facts over estimate); a new brand or new values make a new version and old meals keep theirs."
+description_ru = "Добавить продукт в каталог или изменить его; новый бренд или новые значения создают новую версию, старые записи не меняются."
+input = "schema/tools.json#/nutrition_product_upsert/input"
+output = "schema/tools.json#/nutrition_product_upsert/output"
+
+[[tool]]
+name = "nutrition_log"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store a meal the owner ate: the owner's words verbatim and its items (catalogue products with amounts, shares of a batch dish, or free items with all seven values, null when unknown). The program resolves the catalogue, checks the values, refuses a duplicate within the hour and answers the stored meal and the day's totals; report those numbers."
+description_ru = "Записать приём пищи: слова владельца дословно и позиции (продукты каталога с количеством, доли блюда или свободные позиции со всеми семью значениями). Программа считает и отвечает записанным приёмом и итогом дня."
+input = "schema/tools.json#/nutrition_log/input"
+output = "schema/tools.json#/nutrition_log/output"
+
+[[tool]]
+name = "nutrition_correct"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Correct a stored meal in place (all its items, the time eaten or the words) or delete a meal reported twice; keeps a revision and answers the new day totals."
+description_ru = "Исправить записанный приём пищи на месте или удалить дубль; сохраняет ревизию и отвечает новым итогом дня."
+input = "schema/tools.json#/nutrition_correct/input"
+output = "schema/tools.json#/nutrition_correct/output"
+
+[[tool]]
+name = "nutrition_dish"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "A batch dish cooked once and eaten in parts: create it from its raw ingredients, set its cooked weight or close it; meals take shares of it with dish_id."
+description_ru = "Блюдо, приготовленное один раз и съедаемое частями: создать из сырых ингредиентов, указать вес готового, закрыть."
+input = "schema/tools.json#/nutrition_dish/input"
+output = "schema/tools.json#/nutrition_dish/output"
+
+[[tool]]
+name = "nutrition_day"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "A day's meals, totals (unknown is not zero), shares of energy and each target's state (met, over, under, unknown) for that day's targets."
+description_ru = "Приёмы пищи за день, итоги (неизвестное — не ноль), доли энергии и состояние каждой цели."
+input = "schema/tools.json#/nutrition_day/input"
+output = "schema/tools.json#/nutrition_day/output"
+
+[[tool]]
+name = "nutrition_period"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "Totals of each day over a period, sums, and averages over complete days only."
+description_ru = "Итоги по дням за период, суммы и средние только по полным дням."
+input = "schema/tools.json#/nutrition_period/input"
+output = "schema/tools.json#/nutrition_period/output"
+
+[[tool]]
+name = "nutrition_waiting"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Open questions to the owner about their food: list them, ask one with options, or answer one."
+description_ru = "Открытые вопросы владельцу о еде: список, задать вопрос с вариантами, ответить."
+input = "schema/tools.json#/nutrition_waiting/input"
+output = "schema/tools.json#/nutrition_waiting/output"
+
+[[tool]]
+name = "nutrition_close_day"
+kind = "write"
+faces = []
+description_en = "Write the day's summary when the host closes the day; idempotent on the event id."
+input = "schema/tools.json#/nutrition_close_day/input"
+output = "schema/tools.json#/nutrition_close_day/output"
+
+[[setting]]
+key = "energy_kcal_range"
+type = "range"
+default = ""
+label_en = "Energy target, kcal (min-max)"
+label_ru = "Цель по энергии, ккал (мин-макс)"
+dated = true
+unit = "kcal"
+
+[[setting]]
+key = "protein_g_min"
+type = "decimal"
+default = ""
+label_en = "Protein, at least, g"
+label_ru = "Белок, не меньше, г"
+dated = true
+unit = "g"
+
+[[setting]]
+key = "free_sugar_share_max"
+type = "decimal"
+default = "10"
+label_en = "Free sugar, below, % of energy"
+label_ru = "Свободный сахар, меньше, % энергии"
+dated = true
+unit = "%"
+
+[[setting]]
+key = "sat_fat_share_max"
+type = "decimal"
+default = "10"
+label_en = "Saturated fat, at most, % of energy"
+label_ru = "Насыщенные жиры, не больше, % энергии"
+dated = true
+unit = "%"
+
+[[setting]]
+key = "fibre_g_min"
+type = "decimal"
+default = "25"
+label_en = "Fibre, at least, g"
+label_ru = "Клетчатка, не меньше, г"
+dated = true
+unit = "g"
+
+[[setting]]
+key = "weights_raw"
+type = "bool"
+default = "true"
+label_en = "Weights are raw, before cooking"
+label_ru = "Вес указывается сырым, до приготовления"
+dated = false
+
+[[setting]]
+key = "energy_target_mode"
+type = "enum"
+default = "fixed"
+label_en = "Energy target"
+label_ru = "Цель по энергии"
+dated = false
+options = ["fixed"]
+
+[[setting]]
+key = "ask_time"
+type = "time"
+default = ""
+label_en = "Ask what I ate at (off when empty)"
+label_ru = "Спрашивать, что я ел, в (пусто — не спрашивать)"
+dated = false
+
+[[setting]]
+key = "summary_time"
+type = "time"
+default = "21:30"
+label_en = "Evening summary at"
+label_ru = "Вечерняя сводка в"
+dated = false
+
+[[schedule]]
+id = "ask"
+at_setting = "ask_time"
+text_en = "What did you eat since the last meal you told me about?"
+text_ru = "Что вы ели после последнего приёма пищи, о котором рассказали?"
+quiet_hours = true
+
+[[schedule]]
+id = "evening-summary"
+at_setting = "summary_time"
+tool = "nutrition_day"
+text_en = "Today's food: the totals against your targets."
+text_ru = "Питание за сегодня: итоги против ваших целей."
+quiet_hours = true
+
+[[input]]
+kind = "photo"
+description_en = "A photo of a meal, a dish or a label."
+description_ru = "Фото еды, блюда или этикетки."
+
+[[input]]
+kind = "barcode"
+description_en = "A product's barcode."
+description_ru = "Штрихкод продукта."
+
+[[input]]
+kind = "text"
+description_en = "What the owner ate, in their words."
+description_ru = "Что владелец съел, своими словами."
+
+[[prompt]]
+id = "reply"
+file = "prompts/reply.md"
+sha256 = "2f69c961453473c18178f569be404acec08fb9a1187d945ac7592ceae27efb28"
+title_en = "How the bot reports a stored meal"
+title_ru = "Как бот сообщает о записанном приёме пищи"
+evals = ["plugin.nutrition.capture", "plugin.nutrition.query"]
+
+[[prompt]]
+id = "photo"
+file = "prompts/photo.md"
+sha256 = "ec88d0360a775dbc5c1108460a2fae578b2a7e71003707444a17274b7e73b70b"
+title_en = "How the bot estimates a meal from a photo"
+title_ru = "Как бот оценивает еду по фото"
+evals = ["plugin.nutrition.capture"]
+
+[[uses]]
+plugin = "body"
+version = "^0.1"
+tools = ["body_energy_day"]
+events = ["body.day_changed"]
+required = false
+
+[[event]]
+name = "nutrition.meal_logged"
+payload = "schema/events.json#/meal_logged"
+description_en = "A meal was stored: its id, day and time eaten."
+
+[[event]]
+name = "nutrition.meal_corrected"
+payload = "schema/events.json#/meal_corrected"
+description_en = "A meal was corrected or deleted: its id and day."
+
+[[event]]
+name = "nutrition.day_changed"
+payload = "schema/events.json#/day_changed"
+description_en = "A day already closed changed: a late meal or a correction."
+
+[[on]]
+event = "core.day_closed"
+tool = "nutrition_close_day"
+
+[[on]]
+event = "body.day_changed"
+tool = "nutrition_close_day"

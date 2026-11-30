@@ -1,0 +1,7 @@
+{
+  "type": "call",
+  "tool": "other_day",
+  "args": {
+    "day": "2026-01-14"
+  }
+}

@@ -137,13 +137,17 @@
 # The `paseka-feedback` section follows ADR-0127 section 12 and ADR-0131:
 #   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 2048 KiB;
 #                                    measured 1,926,832 B on the first build, ADR-0131)
+# The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
+# exists between calls):
+#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 2560 KiB)
+#   PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES  static release binary size     (default 2048 KiB)
 # Each section ends with one `::notice` annotation of its figures and budgets, which the public
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup [paseka-feedback]]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
-#   paseka-hive-mcp, paseka-priv, paseka-backup and paseka-feedback
+#   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins and paseka-plugin-nutrition
 #   default to siblings of paseka;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
@@ -602,4 +606,20 @@ echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
 if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
 if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
 notice paseka-feedback "binary $size B (budget $feedback_max_bytes B)"
+
+plugins="${16:-$(dirname "$bin")/paseka-plugins}"
+plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
+size=$(stat -c %s "$plugins")
+echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
+if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
+if file "$plugins" | grep -q 'dynamically linked'; then echo "::error::paseka-plugins is dynamically linked, expected static"; fail=1; fi
+plugins_size=$size
+
+nutrition="${17:-$(dirname "$bin")/paseka-plugin-nutrition}"
+nutrition_max_bytes="${PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES:-2097152}"
+size=$(stat -c %s "$nutrition")
+echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
+if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
+if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
+notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $size B (budget $nutrition_max_bytes B)"
 exit "$fail"

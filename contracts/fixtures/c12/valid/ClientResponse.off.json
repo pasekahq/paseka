@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "refusal": {
+    "code": "off",
+    "message": "the plugin example is off; its data is kept"
+  }
+}

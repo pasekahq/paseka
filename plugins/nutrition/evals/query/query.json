@@ -1,0 +1,42 @@
+{
+ "persona": "fictional",
+ "cases": [
+  {
+   "id": "q-1",
+   "lang": "ru",
+   "question": "Сколько белка я съел сегодня?",
+   "gold": {
+    "tool": "nutrition_day",
+    "field": "totals.protein_g.value"
+   }
+  },
+  {
+   "id": "q-2",
+   "lang": "en",
+   "question": "What was my average energy over the last week?",
+   "gold": {
+    "tool": "nutrition_period",
+    "field": "averages.energy_kcal",
+    "note": "complete days only"
+   }
+  },
+  {
+   "id": "q-3",
+   "lang": "en",
+   "question": "Did I eat enough fibre yesterday?",
+   "gold": {
+    "tool": "nutrition_day",
+    "field": "stats.fibre_g.state"
+   }
+  },
+  {
+   "id": "q-4",
+   "lang": "ru",
+   "question": "Сколько кофеина было вчера?",
+   "gold": {
+    "tool": "nutrition_day",
+    "field": "totals.caffeine_mg"
+   }
+  }
+ ]
+}

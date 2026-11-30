@@ -1,0 +1,9 @@
+id = "plugin.nutrition.prompt-edit"
+title = "An edit of a factory prompt, its diff, restore returns the factory sha256"
+tags = ["plugin", "plugin:nutrition", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "replay"
+seed = 20261138
+timeout_s = 2400
+# the host stores overrides (C12 prompt ops); gated until the engine reads them and the cheap runs exist

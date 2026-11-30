@@ -1,0 +1,598 @@
+//! The plugins' host with the real `paseka-plugin-nutrition` and the scripted
+//! `paseka-plugin-fake` (ADR-0129): enable migrates, seeds and copies the skills; the agent's and
+//! the client's faces give the same totals; off hides the tools, answers `off` and keeps the
+//! data; on again shows it; the day starts at `engine.day_start`; `core.day_closed` delivered
+//! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The
+//! last test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
+//! Fictional data only.
+
+#![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use paseka_contracts::generated::c12::{
+    ClientOp, ClientRequest, Event, Face, RefusalCode, ViewKind,
+};
+use paseka_core::plugins::host::{date_of_days, now};
+use paseka_core::plugins::{Host, Settings, client};
+use serde_json::{Map, Value, json};
+
+const FAKE_TOML: &str = r#"name = "fake"
+version = "0.1.0"
+contract = "0.1.0"
+class = "developer"
+default_enabled = false
+title_en = "Fake"
+summary_en = "The tests' scripted plugin."
+program = "paseka-plugin-fake"
+
+[[tool]]
+name = "fake_call"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "Relays one call."
+input = "schema/tools.json#/any"
+
+[[tool]]
+name = "fake_context"
+kind = "read"
+faces = ["client"]
+description_en = "Echoes the request's context."
+input = "schema/tools.json#/any"
+
+[[uses]]
+plugin = "nutrition"
+version = "^0.1"
+tools = ["nutrition_day", "nutrition_log"]
+required = false
+"#;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = PathBuf::from(format!("/tmp/paseka-plugins-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// The directory of this build's binaries, holding the nutrition program when the workspace
+/// was built.
+fn bin_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_BIN_EXE_paseka-plugin-fake"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(
+        dir.join("paseka-plugin-nutrition").is_file(),
+        "no paseka-plugin-nutrition in {}; build the workspace (cargo test --workspace)",
+        dir.display()
+    );
+    dir
+}
+
+/// A scratch install: the nutrition package of this repository and the fake one.
+fn install(tag: &str) -> (Scratch, Settings) {
+    let scratch = Scratch::new(tag);
+    let root = scratch.0.clone();
+    let plugins = root.join("plugins");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/nutrition"),
+        &plugins.join("nutrition"),
+    );
+    fs::create_dir_all(plugins.join("fake/schema")).unwrap();
+    fs::write(plugins.join("fake/plugin.toml"), FAKE_TOML).unwrap();
+    fs::write(
+        plugins.join("fake/schema/tools.json"),
+        r#"{"any": {"type": "object"}}"#,
+    )
+    .unwrap();
+    let launcher = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins"));
+    let settings = Settings {
+        dir: plugins,
+        state: root.join("state"),
+        socket: root.join("run/plugins.sock"),
+        listen: "127.0.0.1:0".parse().unwrap(),
+        env_file: root.join("state/mcp.env"),
+        skills_dir: Some(root.join("skills")),
+        timezone: None,
+        day_start: 120,
+        lang: "en",
+        launcher,
+        bin_dir: bin_dir(),
+    };
+    (scratch, settings)
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+fn meal() -> Map<String, Value> {
+    args(json!({
+        "words": "съел 150 г гречки и куриную грудку 120 г",
+        "items": [{"product": "гречка", "amount": 150}, {"product": "куриная грудка", "amount": 120}]
+    }))
+}
+
+fn energy(day: &Value) -> Value {
+    day.pointer("/totals/energy_kcal/value")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn count(store: &Path, sql: &str) -> i64 {
+    let conn = rusqlite::Connection::open(store.join("store.sqlite")).unwrap();
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
+    let (scratch, settings) = install("toggle");
+    let host = Host::open(settings).unwrap();
+    let names: Vec<String> = host.entries("en").into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["fake", "nutrition"]);
+    let off = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
+        .unwrap_err();
+    assert_eq!(off.code, RefusalCode::Off);
+
+    let entry = host.enable("nutrition", "ru").unwrap();
+    assert!(entry.enabled);
+    assert_eq!(entry.title, "Питание и КБЖУ");
+    assert_eq!(entry.tabs, [ViewKind::Web, ViewKind::Card]);
+    let skill = scratch
+        .0
+        .join("skills/plugin-nutrition/nutrition-logging/SKILL.md");
+    assert!(skill.is_file());
+    let store = host.store_dir("nutrition");
+    assert!(count(&store, "SELECT COUNT(*) FROM product") > 20);
+    let tools: Vec<String> = host
+        .agent_tools()
+        .into_iter()
+        .map(|(_, t)| t.name)
+        .collect();
+    assert!(tools.contains(&"nutrition_log".to_owned()), "{tools:?}");
+    assert!(!tools.contains(&"nutrition_close_day".to_owned()));
+
+    let logged = host
+        .call("nutrition", "nutrition_log", meal(), Face::Agent, "ru")
+        .unwrap();
+    assert_eq!(energy(&logged["day"]), json!(658.5));
+    let day = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(energy(&day), energy(&logged["day"]));
+    let face = host
+        .call(
+            "nutrition",
+            "nutrition_close_day",
+            Map::new(),
+            Face::Client,
+            "en",
+        )
+        .unwrap_err();
+    assert_eq!(face.code, RefusalCode::Face);
+
+    let bytes = fs::read(store.join("store.sqlite")).unwrap();
+    let entry = host.disable("nutrition", "en").unwrap();
+    assert!(!entry.enabled);
+    assert!(!scratch.0.join("skills/plugin-nutrition").exists());
+    assert_eq!(host.agent_tools().len(), 0);
+    let off = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Agent, "en")
+        .unwrap_err();
+    assert_eq!(off.code, RefusalCode::Off);
+    assert_eq!(
+        host.view("nutrition", ViewKind::Web).unwrap_err().code,
+        RefusalCode::Off
+    );
+    assert_eq!(fs::read(store.join("store.sqlite")).unwrap(), bytes);
+
+    host.enable("nutrition", "en").unwrap();
+    let day = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Agent, "en")
+        .unwrap();
+    assert_eq!(energy(&day), json!(658.5));
+    assert_eq!(day["meals"].as_array().map(Vec::len), Some(1));
+    let audit: Vec<String> = host
+        .audit_lines("nutrition")
+        .into_iter()
+        .map(|(_, what)| what)
+        .collect();
+    assert_eq!(
+        audit.iter().filter(|w| *w == "seeded").count(),
+        1,
+        "{audit:?}"
+    );
+    assert_eq!(
+        audit.iter().filter(|w| w.starts_with("enabled")).count(),
+        2,
+        "{audit:?}"
+    );
+    assert_eq!(
+        audit.iter().filter(|w| w.starts_with("disabled")).count(),
+        1,
+        "{audit:?}"
+    );
+    let view = host.view("nutrition", ViewKind::Card).unwrap();
+    assert!(view.components.len() <= 4);
+}
+
+#[test]
+fn the_day_starts_at_engine_day_start() {
+    let (_scratch, settings) = install("daystart");
+    let host = Host::open(settings).unwrap();
+    // 2026-01-15 01:30 UTC with the day starting at 02:00 belongs to 2026-01-14.
+    let at = 20_468 * 86_400 + 90 * 60;
+    assert_eq!(date_of_days(20_468), "2026-01-15");
+    assert_eq!(host.day_of(at), "2026-01-14");
+    assert_eq!(host.day_of(at + 1800), "2026-01-15");
+    assert_eq!(host.next_boundary(at), at + 1800);
+    assert_eq!(host.context(at, "en").day, "2026-01-14");
+    assert_eq!(host.context(at, "en").day_start, "02:00");
+    host.enable("nutrition", "en").unwrap();
+    let logged = host
+        .call(
+            "nutrition",
+            "nutrition_log",
+            args(json!({"words": "a late snack", "at": "2026-01-15 01:30",
+                        "items": [{"product": "banana", "unit": "piece"}]})),
+            Face::Agent,
+            "en",
+        )
+        .unwrap();
+    assert_eq!(logged["meal"]["day"], json!("2026-01-14"));
+}
+
+#[test]
+fn core_day_closed_delivered_twice_leaves_one_summary() {
+    let (_scratch, settings) = install("close");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    host.call(
+        "nutrition",
+        "nutrition_log",
+        args(json!({"words": "oats", "at": "2026-01-14 08:00", "items": [{"product": "oats"}]})),
+        Face::Agent,
+        "en",
+    )
+    .unwrap();
+    let event = Event {
+        id: "9001".to_owned(),
+        name: "core.day_closed".to_owned(),
+        emitter: "core".to_owned(),
+        day: Some("2026-01-14".to_owned()),
+        at: 1_768_400_000,
+        payload: args(json!({"day": "2026-01-14"})),
+    };
+    let first = host
+        .deliver("nutrition", "nutrition_close_day", event.clone())
+        .unwrap();
+    assert_eq!(energy(&first), json!(189.5));
+    let second = host
+        .deliver("nutrition", "nutrition_close_day", event)
+        .unwrap();
+    assert_eq!(second["repeated"], json!(true));
+    let store = host.store_dir("nutrition");
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 1);
+
+    // Through the outbox: one delivery to the listener, then nothing due.
+    let t = now();
+    host.emit(
+        "core",
+        "core.day_closed",
+        Some("2026-01-13"),
+        &json!({"day": "2026-01-13"}).to_string(),
+        t,
+    )
+    .unwrap();
+    assert_eq!(host.deliver_due(t), 1);
+    assert_eq!(host.deliver_due(t), 0);
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 2);
+}
+
+#[test]
+fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
+    let (_scratch, settings) = install("relay");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    host.enable("fake", "en").unwrap();
+    let relay = |tool: &str| {
+        host.call(
+            "fake",
+            "fake_call",
+            args(json!({"tool": tool, "args": {}})),
+            Face::Client,
+            "en",
+        )
+        .unwrap()
+    };
+    let read = relay("nutrition_day");
+    assert_eq!(read["ok"], json!(true), "{read}");
+    assert!(read["result"]["day"].is_string(), "{read}");
+    let write = relay("nutrition_log");
+    assert_eq!(write["ok"], json!(false));
+    assert_eq!(write["refusal"]["code"], json!("not_allowed"));
+    let unlisted = relay("nutrition_find");
+    assert_eq!(unlisted["refusal"]["code"], json!("not_allowed"));
+    let context = host
+        .call("fake", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(context["face"], json!("client"));
+    assert_eq!(context["context"]["day_start"], json!("02:00"));
+    host.disable("nutrition", "en").unwrap();
+    let off = relay("nutrition_day");
+    assert_eq!(off["refusal"]["code"], json!("off"));
+    assert_eq!(off["refusal"]["message"], json!("unavailable: off"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The daemon over its two sockets.
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Http {
+    status: u16,
+    session: Option<String>,
+    body: Value,
+}
+
+fn post(port: u16, token: &str, session: Option<&str>, body: &Value) -> Http {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let body = body.to_string();
+    let mut head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(id) = session {
+        head.push_str("Mcp-Session-Id: ");
+        head.push_str(id);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8(raw).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap();
+    let session = head.split("\r\n").find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("mcp-session-id")
+            .then(|| value.trim().to_owned())
+    });
+    Http {
+        status,
+        session,
+        body: serde_json::from_str(body).unwrap_or(Value::Null),
+    }
+}
+
+fn rpc(port: u16, token: &str, session: &str, id: u64, method: &str, params: &Value) -> Value {
+    let answer = post(
+        port,
+        token,
+        Some(session),
+        &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    );
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    answer.body["result"].clone()
+}
+
+fn tool_names(port: u16, token: &str, session: &str) -> Vec<String> {
+    rpc(port, token, session, 2, "tools/list", &json!({}))["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
+    ClientRequest {
+        op,
+        lang: None,
+        plugin: plugin.map(str::to_owned),
+        enabled: None,
+        view: None,
+        tool: None,
+        args: None,
+        key: None,
+        value: None,
+        valid_from: None,
+        id: None,
+        text: None,
+    }
+}
+
+fn cli(config: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
+        .args(args)
+        .arg("--config")
+        .arg(config)
+        .env_remove("PASEKA_CONFIG")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
+    let (scratch, settings) = install("daemon");
+    let port = free_port();
+    let config = scratch.0.join("paseka.toml");
+    fs::write(
+        &config,
+        format!(
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n",
+            scratch.0.join("skills").display(),
+            settings.dir.display(),
+            settings.state.display(),
+            settings.socket.display(),
+            settings.env_file.display(),
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon = Daemon(child);
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
+        assert!(Instant::now() < until, "the daemon did not start");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let token = fs::read_to_string(&settings.env_file)
+        .unwrap()
+        .trim()
+        .strip_prefix("Authorization=Bearer ")
+        .unwrap()
+        .to_owned();
+
+    let on = cli(&config, &["enable", "nutrition"]);
+    assert!(on.starts_with("nutrition 0.1.0 on"), "{on}");
+
+    let init = post(
+        port,
+        &token,
+        None,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    assert_eq!(init.status, 200, "{}", init.body);
+    let session = init.session.unwrap();
+    let denied = post(
+        port,
+        "wrong",
+        Some(&session),
+        &json!({"jsonrpc": "2.0", "id": 9, "method": "ping"}),
+    );
+    assert_eq!(denied.status, 401);
+    let names = tool_names(port, &token, &session);
+    assert!(names.contains(&"nutrition_log".to_owned()), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("fake_")), "{names:?}");
+
+    let called = rpc(
+        port,
+        &token,
+        &session,
+        3,
+        "tools/call",
+        &json!({"name": "nutrition_log", "arguments": Value::Object(meal())}),
+    );
+    assert_eq!(called["isError"], json!(false), "{called}");
+    let mcp_day = called["structuredContent"]["day"].clone();
+    assert_eq!(energy(&mcp_day), json!(658.5));
+
+    let mut day = request(ClientOp::Call, Some("nutrition"));
+    day.tool = Some("nutrition_day".to_owned());
+    let answer = client::send(&settings.socket, &day).unwrap();
+    assert!(answer.ok, "{:?}", answer.refusal);
+    let socket_day = answer.result.unwrap();
+    assert_eq!(energy(&socket_day), energy(&mcp_day));
+    assert_eq!(socket_day["stats"], mcp_day["stats"]);
+
+    let mut view = request(ClientOp::View, Some("nutrition"));
+    view.view = Some(ViewKind::Web);
+    let answer = client::send(&settings.socket, &view).unwrap();
+    assert!(
+        answer.result.unwrap()["components"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+    );
+    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    set.key = Some("protein_g_min".to_owned());
+    set.value = Some("100".to_owned());
+    let answer = client::send(&settings.socket, &set).unwrap();
+    assert_eq!(answer.result.unwrap()["value"], json!("100"));
+    let answer = client::send(&settings.socket, &request(ClientOp::Waiting, None)).unwrap();
+    assert_eq!(answer.result, Some(json!([])));
+    let answer = client::send(
+        &settings.socket,
+        &request(ClientOp::Prompts, Some("nutrition")),
+    )
+    .unwrap();
+    assert_eq!(answer.result.unwrap().as_array().map(Vec::len), Some(2));
+    let answer = client::send(&settings.socket, &day).unwrap();
+    assert_eq!(
+        answer.result.unwrap()["stats"]["protein_g"]["target"]["min"],
+        json!(100.0)
+    );
+
+    let off = cli(&config, &["disable", "nutrition"]);
+    assert!(off.starts_with("nutrition 0.1.0 off"), "{off}");
+    assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
+    let answer = client::send(&settings.socket, &day).unwrap();
+    assert!(!answer.ok);
+    assert_eq!(answer.refusal.unwrap().code, RefusalCode::Off);
+
+    cli(&config, &["enable", "nutrition"]);
+    let answer = client::send(&settings.socket, &day).unwrap();
+    assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
+    let listed = cli(&config, &["list"]);
+    assert!(
+        listed.lines().any(|l| l.starts_with("nutrition 0.1.0 on")),
+        "{listed}"
+    );
+    assert!(
+        listed.lines().any(|l| l.starts_with("fake 0.1.0 off")),
+        "{listed}"
+    );
+}

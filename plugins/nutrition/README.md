@@ -1,0 +1,20 @@
+# nutrition — Питание и КБЖУ
+
+The first product plugin of paseka (ADR-0126 section 11, ADR-0133). The program
+`paseka-plugin-nutrition` (crate `crates/plugin-nutrition`) keeps the owner's food journal: a
+catalogue with versions, meals with their items, dishes cooked once and eaten in parts, dated
+targets, waiting questions and closed days. Every number is computed by the program; the agent
+and the clients only show it.
+
+- `plugin.toml`: the manifest (C12 `Manifest`).
+- `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
+  schemas (`tools.json`) and the events' payloads (`events.json`).
+- `skills/nutrition-logging/`: the agent's skill, copied into the engine's skills directory under
+  `plugin-nutrition` while the plugin is on.
+- `prompts/`: factory prompts the owner may override.
+- `views/`: the web tab and the Mini App card (C12 `View`).
+- `seed/products.json`: a small generic catalogue; every value an estimate.
+- `evals/`: the scenarios of ADR-0125 section 6.10.
+
+Turn it on with `paseka plugin enable nutrition`; turn it off with `paseka plugin disable
+nutrition` (the data is kept).

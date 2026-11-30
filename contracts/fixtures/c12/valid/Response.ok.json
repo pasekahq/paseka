@@ -1,0 +1,18 @@
+{
+  "type": "response",
+  "ok": true,
+  "result": {
+    "entry": 1,
+    "total": 3.5
+  },
+  "events": [
+    {
+      "name": "example.added",
+      "day": "2026-01-14",
+      "payload": {
+        "entry": 1,
+        "day": "2026-01-14"
+      }
+    }
+  ]
+}

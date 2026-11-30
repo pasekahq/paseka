@@ -1,0 +1,84 @@
+{
+ "persona": "fictional",
+ "cases": [
+  {
+   "id": "text-1",
+   "input": "съел 150 г гречки и куриную грудку 120 г",
+   "lang": "ru",
+   "gold": {
+    "items": [
+     {
+      "product": "buckwheat-dry",
+      "grams": 150
+     },
+     {
+      "product": "chicken-breast-raw",
+      "grams": 120
+     }
+    ],
+    "energy_kcal": 658.5,
+    "protein_g": 46.95
+   }
+  },
+  {
+   "id": "text-2",
+   "input": "two eggs and a coffee at 08:15",
+   "lang": "en",
+   "gold": {
+    "items": [
+     {
+      "product": "egg-chicken",
+      "grams": 110
+     },
+     {
+      "product": "coffee-black",
+      "grams": 200
+     }
+    ],
+    "at": "08:15",
+    "caffeine_mg": 80
+   }
+  },
+  {
+   "id": "alias-1",
+   "input": "овсянка, как обычно",
+   "lang": "ru",
+   "gold": {
+    "items": [
+     {
+      "product": "oats-rolled",
+      "grams": 50
+     }
+    ],
+    "asks": false
+   }
+  },
+  {
+   "id": "barcode-1",
+   "input": "barcode 2001234567890",
+   "lang": "en",
+   "gold": {
+    "lookup": "local-first",
+    "found": null
+   }
+  },
+  {
+   "id": "estimate-1",
+   "input": "a slice of a fictional bakery's cherry pie",
+   "lang": "en",
+   "gold": {
+    "estimate": true,
+    "seven_values": true
+   }
+  },
+  {
+   "id": "twice-1",
+   "input": "съел 150 г гречки и куриную грудку 120 г",
+   "repeat_within_minutes": 5,
+   "lang": "ru",
+   "gold": {
+    "records": 1
+   }
+  }
+ ]
+}

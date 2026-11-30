@@ -79,7 +79,7 @@ repo=pasekahq/paseka
 asset=paseka-x86_64-unknown-linux-musl.tar.gz
 nl="
 "
-minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service"
+minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
   paseka-backup.timer"

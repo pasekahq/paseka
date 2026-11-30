@@ -1,0 +1,13 @@
+{
+  "name": "notes",
+  "version": "1.0.0",
+  "contract": "0.1.0",
+  "class": "developer",
+  "default_enabled": false,
+  "title": {
+    "en": "Notes"
+  },
+  "summary": {
+    "en": "Prompts only."
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "request",
+  "id": "r-3",
+  "op": "migrate",
+  "context": {
+    "day": "2026-01-14",
+    "now": 1768440600,
+    "tz": "Etc/UTC",
+    "utc_offset": 0,
+    "day_start": "02:00",
+    "lang": "en"
+  },
+  "package": "/srv/example/plugins/example",
+  "store": "/srv/example/state/plugins/example",
+  "settings": {},
+  "face": "host",
+  "may_call": false
+}
