@@ -1,0 +1,167 @@
+# ADR-0129: C12 product plugin contract 0.1.0 and the host `paseka-plugins`
+
+Status: proposed
+Date: 2026-11-30
+Affects: contract:C12, contract:C9, crates/core, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/architecture/module-map.md
+Relates to: ADR-0126 (product plugins, proposed: this record implements its phase 1 host side), ADR-0125 section 6.10 (the plugin eval contract), ADR-0056 and ADR-0064 (the connectors' launcher), ADR-0071 (typed tools over MCP), ADR-0108 (one SQLite writer per file), ADR-0119 (the strict TOML subset)
+
+## Context
+
+ADR-0126 decides what a product plugin is and asks, for its phase 1, for the contract C12, the
+host binary `paseka-plugins` of `paseka-core` and the first plugin. Phase 2 (`paseka-api`, its own
+ADR) reaches plugins only through the host's client socket, so that socket is part of this
+record too. This record fixes the shapes and the host's behaviour; ADR-0133 is the first plugin.
+
+## Decision
+
+### 1. C12 "Product plugin" 0.1.0
+
+`contracts/c12-plugin.schema.json` holds only `$defs`:
+
+- the manifest: `Manifest` with `Tool`, `Rights`, `Setting`, `Schedule`, `Input`, `Prompt`,
+  `Budget`, `Uses`, `EventDecl`, `Listener`. `plugin.toml` is read with `paseka-toml-subset`
+  (ADR-0119): top-level keys, `[rights]`, `[budget]` and the arrays of tables `[[tool]]`,
+  `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`
+  under the same names in JSON. The subset has no nested tables, so a text per language is
+  written `<key>_en` and `<key>_ru` and becomes the `Text` object `<key>`. The subset has no
+  floats, so a setting's `default` is text and the budget is in cents. A tool's `input` and
+  `output` are `<file>#<JSON pointer>` into the package; the host serves `input` to MCP as the
+  tool's `inputSchema`.
+- the program's wire: `Request` (with the host's `Context`: `day`, `now`, `tz`, `utc_offset`,
+  `day_start`, `lang`), `Call`, `CallResult`, `Response` with `Refusal` and `EventOut`, and the
+  delivered `Event`. Ops are `call`, `migrate` and `seed`.
+- the view spec: `View`, `Component` (the fixed set of ADR-0126 section 7) and `Stat`, whose
+  `value` is `null` when unknown.
+- the client socket: `ClientRequest`, `ClientResponse` and the result shapes `PluginEntry`,
+  `SettingEntry`, `PromptEntry`, `PromptText`, `WaitingEntry`.
+
+The host refuses a manifest whose `contract` has another major version (another minor while
+`0.x`).
+
+### 2. C9 0.23.0
+
+`engine.day_start` (`HH:MM`, default `00:00`) and the section `[plugins]`: `dir` (default
+`$XDG_DATA_HOME/paseka/plugins`), `state` (default `$XDG_STATE_HOME/paseka/plugins`), `socket`
+(default `$XDG_RUNTIME_DIR/paseka/plugins.sock`), `listen` (default `127.0.0.1:8741`) and
+`env_file` (default `<state>/mcp.env`). Which plugins are on is the host's state, never a key.
+
+### 3. The binary
+
+`paseka-plugins` is a binary of `paseka-core` beside `paseka-connectors`; it adds no dependency to
+the crate. `serve` is the daemon; `list`, `enable NAME` and `disable NAME` are the console's
+operations, and `paseka plugin list|enable|disable` runs them from the sibling binary as `paseka
+inbox` does. `exec` is the launcher of one program run (section 5). The daemon holds an exclusive
+`flock` on `<state>/host.lock`, so the registry has one writer (ADR-0108): while it runs, the
+console sends `toggle` over the client socket; while it does not, the console takes the lock and
+does the same operation itself.
+
+### 4. The registry `<state>/host.sqlite`
+
+Tables `plugin` (name, version, package sha256, enabled, schema version, seeded), `setting`
+(plugin, key, valid_from, value; a row per dated value), `prompt_override` (plugin, id, text,
+the factory sha256 it was made against), `audit` (time, plugin, what), `outbox` (id, emitter,
+name, day, payload, time) and `delivery` (outbox id, listener, attempts, next attempt, done), and
+`core_state` (the last closed day). The package sha256 is the sha256 of the sorted list of its
+files' relative paths and sha256s; a change is audited.
+
+### 5. One run per operation, under the connectors' launcher
+
+The host runs the program once per operation: the launcher `paseka-plugins exec` with the argv
+of the connectors' `Launch` (ADR-0056 section 5.2): the plugin's name, its store directory
+`<state>/<name>` as the one writable path, the program file as the executable path and the
+package as a read grant. It restricts itself with the connectors' Landlock rules
+(`connectors::sandbox`, reused, ABI 3 or later required) and, from ABI 4, handles TCP connect
+with no port allowed, then replaces itself with the program with the environment `HOME`,
+`TMPDIR` (the store directory), `PATH` and `LANG`. The program is found beside the host's own
+binary, never on `PATH`. One `Request` line goes on stdin; the program's `Call` lines are
+relayed (section 7) and its `Response` line ends the run. A run is killed at 30 s, a line over 1
+MiB fails it, and stderr is kept to 64 KiB for the log. Runs of one plugin hold that plugin's
+lock, so its store has one writer.
+
+Not applied yet (phase-1 gaps): the connectors run their programs in a transient systemd unit
+with a seccomp filter and a network broker. Plugin runs are children of the host and inherit the
+host unit's `SystemCallFilter=`, `NoNewPrivileges=` and `RestrictAddressFamilies=`, but get no
+filter of their own and no broker: a plugin has no network in phase 1, so `[rights] network` is
+recorded and not granted. The broker for plugins comes with the first plugin that needs it.
+
+### 6. The faces
+
+- **The engine.** `serve` listens on `plugins.listen` with MCP Streamable HTTP (protocol
+  2025-11-25 and older, the `Host`, `Origin` and bearer checks of `paseka-hive-mcp`, ADR-0071).
+  The bearer is the value of `Authorization=Bearer <token>` in `plugins.env_file`, which the host
+  writes with a random token, mode 0600, when the file is missing. The engine reaches it as
+  `[engine.mcp.plugins]` with that `url` and that `env_file`, as `deploy/paseka.toml.in`
+  writes. `tools/list` lists the `agent` tools of the enabled plugins with their input schemas;
+  the engine lists tools when a run starts, so a toggle takes effect at the next turn. A refusal
+  is the tool error `<code>: <message>`.
+- **The clients.** `serve` listens on `plugins.socket` (mode 0600), one `ClientRequest` line in,
+  one `ClientResponse` line out, 1 MiB each way, 30 s. Ops: `plugins`, `toggle`, `view`, `call`
+  (only `client` tools), `settings`, `settings_set`, `prompts`, `prompt`, `prompt_set`,
+  `prompt_restore`, `waiting` (each enabled plugin's `<name>_waiting` tool with `{}`).
+
+The engine registers the tools as `mcp__plugins__<tool>` (its prefix for every MCP server).
+
+Every request the host passes carries the day: the local date of `now - day_start` in
+`engine.timezone` (the host's `/etc/localtime` when unset), read from the zone database.
+
+### 7. Calls between plugins
+
+A program may write `Call` lines while `may_call` is true. The host answers `not_allowed` for a
+tool outside the caller's `[[uses]] tools` or a `write` tool, `unavailable` with `off`,
+`not_installed` or `version` for a used plugin that is off, missing or out of the range, and
+otherwise runs the tool in that plugin's own run with `face = "plugin"`, `on_behalf_of` and
+`may_call = false` (depth one). A cycle in `[[uses]]` is refused when a plugin is enabled.
+
+### 8. Events
+
+The host takes `events` only from a successful `Response`, only names the plugin declares, and
+writes them to `outbox` with their deliveries to every enabled listener (`[[on]]`, and for another
+plugin's event only when the listener lists it under `[[uses]] events`). It delivers after each
+run and on a timer: one listener call per delivery, in outbox order per emitter, retried after
+1, 2, 4, ... minutes up to an hour and dropped after a day with one audit line. The listener's
+request carries `event` with the outbox id. The host emits `core.day_closed {day}` once per day at
+`engine.day_start` (and on start for the last ended day when it was missed), and
+`core.plugin_enabled` and `core.plugin_disabled {plugin}`. Nothing is queued for a disabled
+listener.
+
+### 9. Enable and disable
+
+Enable: read and check the manifest, record the package sha256, refuse a `[[uses]]` cycle, run
+`migrate`, run `seed` once (when the package has `seed/`), copy each `skills/<skill>/` into
+`<engine.skills_dir>/plugin-<name>/<skill>/`, set the flag, audit, emit `core.plugin_enabled`.
+Disable: clear the flag, remove `<engine.skills_dir>/plugin-<name>/`, audit, emit
+`core.plugin_disabled`; the store is kept byte for byte, and the tools vanish from MCP and the
+client socket answers `off`. A failed migration leaves the plugin as it was, with the reason.
+
+Not done yet (phase-1 gaps): `[[schedule]]` becomes no hive series, because the core has no
+clean client of the hive (series are made through the hive's CLI behind `paseka-hive-mcp`, a
+module the core may not call). The schedules are kept in the manifest and listed; the series
+come with the hive's own socket. The package sha256 is recorded and audited, not checked
+against the release's `SHA256SUMS` (the installer checks the release before it copies the
+package). The plugins' stores are backed up with the rest of `@STATE@`, not by a manifest of
+their own. The owner's prompt overrides are stored and served on the client socket
+(`prompts`, `prompt`, `prompt_set`, `prompt_restore`), but the engine still reads the skill as
+shipped: wiring an override into the turn comes with the advanced page (phase 2). The package's
+`evals/` carry `scenario.toml` and fictional gold without `run.py`, since this repository holds
+Python only in `ci/` and `hive-py/`; the mechanical assertions run as Rust tests
+(`crates/core/tests/plugins.rs`, `crates/plugin-nutrition/tests/tools.rs`). The budgets of phase 1
+are the two binaries' sizes; an idle host's wake-ups and RSS get their driver with phase 2.
+
+### 10. Install
+
+`ci/release.sh` releases `paseka-plugins`, every first-party plugin's program and the tree
+`plugins/<name>/` beside them; `deploy/install.sh` installs the binaries and copies the packages
+into `$XDG_DATA_HOME/paseka/plugins`; the user unit `paseka-plugins.service` (`paseka.slice`,
+started before the engine) is enabled in profiles `minimal` and `full`. A plugin is off until the
+owner turns it on: `paseka plugin enable nutrition`. The owner template `deploy/paseka.toml.in`
+names `plugins.state`, `plugins.socket` and `plugins.env_file` and the engine's
+`[engine.mcp.plugins]`; `paseka doctor` needs no change, since it checks every enabled paseka unit
+and every socket key the config names, `plugins.socket` among them.
+
+## Consequences
+
+- The engine's config grows by one MCP server; the engine itself does not change.
+- `paseka-api` (ADR-0126 phase 2) needs nothing but the client socket and C12.
+- An idle host is one process with three listening sockets and a timer at the next day boundary or
+  retry; no plugin process exists between calls.
+- Seccomp per run, the broker and the hive series are named gaps of phase 1.

@@ -22,6 +22,8 @@ c6_socket = "/run/example/c6.sock"
 owner_session = "owner:example"
 default_route = "main"
 timezone = "Etc/UTC"
+# The owner's day boundary in that zone: earlier records belong to the previous day; default 00:00.
+day_start = "02:00"
 soul_file = "/srv/example/brain/SOUL.md"
 # The assistant's name, stated in the system prompt after SOUL.md; unset, the prompt names none.
 bot_name = "Example"
@@ -306,6 +308,16 @@ hive_config = "/srv/example/hive/config.toml"
 actor = "secretary"
 timeout = 120
 hold = false
+
+# paseka-plugins: the product plugins' host (ADR-0126, ADR-0129). Which plugins are on is its state;
+# `paseka plugin enable <name>` turns one on. The engine reaches its tools as
+# `[engine.mcp.plugins]` with `url = "http://<listen>/mcp"` and `env_file` the same file.
+[plugins]
+dir = "/srv/example/plugins"
+state = "/srv/example/state/plugins"
+socket = "/run/example/plugins.sock"
+listen = "127.0.0.1:8741"
+env_file = "/srv/example/state/plugins/mcp.env"
 
 # The host's disk for the class slices deploy/install.sh writes (ADR-0103): no daemon reads it.
 # The slices' IOPS caps are shares of these capacities; without the table they get none.

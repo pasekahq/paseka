@@ -1,0 +1,10 @@
+# The plugins' host and the owner's day boundary.
+[engine]
+day_start = "02:00"
+
+[plugins]
+dir = "/srv/example/plugins"
+state = "/srv/example/state/plugins"
+socket = "/run/example/plugins.sock"
+listen = "127.0.0.1:8741"
+env_file = "/srv/example/state/plugins/mcp.env"

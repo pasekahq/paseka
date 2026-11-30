@@ -1,0 +1,3 @@
+# The day boundary is a time of day as text.
+[engine]
+day_start = 2

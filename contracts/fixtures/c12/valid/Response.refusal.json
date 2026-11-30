@@ -1,0 +1,8 @@
+{
+  "type": "response",
+  "ok": false,
+  "refusal": {
+    "code": "invalid",
+    "message": "item 1: protein_g is missing and not marked an estimate"
+  }
+}

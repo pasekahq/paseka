@@ -549,6 +549,39 @@ fn c11_fixtures_match_the_types() {
 }
 
 #[test]
+fn c12_fixtures_match_the_types() {
+    use paseka_contracts::generated::c12 as c;
+    roundtrip::<c::Call>("c12/valid/Call.basic.json");
+    roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
+    roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.call.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.settings_set.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.toggle.json");
+    roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
+    roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.ok.json");
+    roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
+    roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
+    roundtrip::<c::PromptEntry>("c12/valid/PromptEntry.basic.json");
+    roundtrip::<c::PromptText>("c12/valid/PromptText.basic.json");
+    roundtrip::<c::Request>("c12/valid/Request.call.json");
+    roundtrip::<c::Request>("c12/valid/Request.event.json");
+    roundtrip::<c::Request>("c12/valid/Request.migrate.json");
+    roundtrip::<c::Request>("c12/valid/Request.on_behalf.json");
+    roundtrip::<c::Response>("c12/valid/Response.ok.json");
+    roundtrip::<c::Response>("c12/valid/Response.refusal.json");
+    roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.dated.json");
+    roundtrip::<c::Stat>("c12/valid/Stat.met.json");
+    roundtrip::<c::Stat>("c12/valid/Stat.no_target.json");
+    roundtrip::<c::Stat>("c12/valid/Stat.unknown.json");
+    roundtrip::<c::View>("c12/valid/View.web.json");
+    roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
+    refused::<c::ClientRequest>("c12/invalid/ClientRequest.extra_user.json");
+    refused::<c::Manifest>("c12/invalid/Manifest.extra_key.json");
+}
+
+#[test]
 fn c13_fixtures_match_the_types() {
     use paseka_contracts::generated::c13 as c;
     roundtrip::<c::Batch>("c13/valid/Batch.empty_day.json");

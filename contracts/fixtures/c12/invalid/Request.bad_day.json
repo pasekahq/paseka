@@ -1,0 +1,18 @@
+{
+  "type": "request",
+  "id": "r-1",
+  "op": "call",
+  "context": {
+    "day": "14.01.2026",
+    "now": 1768440600,
+    "tz": "Etc/UTC",
+    "utc_offset": 0,
+    "day_start": "02:00",
+    "lang": "en"
+  },
+  "package": "/p",
+  "store": "/s",
+  "settings": {},
+  "face": "agent",
+  "may_call": true
+}

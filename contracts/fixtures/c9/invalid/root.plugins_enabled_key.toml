@@ -1,0 +1,4 @@
+# Which plugins are on is the host's state, not a key of paseka.toml.
+[plugins]
+dir = "/srv/example/plugins"
+enabled = "nutrition"

@@ -1,0 +1,9 @@
+id = "plugin.nutrition.zeros"
+title = "No invented, lost or foreign record; totals equal the sum exactly"
+tags = ["plugin", "plugin:nutrition", "zero", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261135
+timeout_s = 600
+# crates/plugin-nutrition/tests/tools.rs: totals equal the sum, unknown never zero, a duplicate refused

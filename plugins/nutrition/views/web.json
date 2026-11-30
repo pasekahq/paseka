@@ -1,0 +1,154 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "stat",
+      "id": "energy",
+      "title": {
+        "en": "Energy",
+        "ru": "Энергия"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "energy_kcal",
+      "unit": "kcal"
+    },
+    {
+      "type": "stat",
+      "id": "protein",
+      "title": {
+        "en": "Protein",
+        "ru": "Белок"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "protein_g",
+      "unit": "g"
+    },
+    {
+      "type": "stat",
+      "id": "free-sugar",
+      "title": {
+        "en": "Free sugar, % of energy",
+        "ru": "Свободный сахар, % энергии"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "free_sugar_share",
+      "unit": "%"
+    },
+    {
+      "type": "stat",
+      "id": "sat-fat",
+      "title": {
+        "en": "Saturated fat, % of energy",
+        "ru": "Насыщенные жиры, % энергии"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "sat_fat_share",
+      "unit": "%"
+    },
+    {
+      "type": "stat",
+      "id": "fibre",
+      "title": {
+        "en": "Fibre",
+        "ru": "Клетчатка"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "fibre_g",
+      "unit": "g"
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "nutrition_waiting",
+      "args": {},
+      "write_tool": "nutrition_waiting"
+    },
+    {
+      "type": "ledger",
+      "id": "meals",
+      "title": {
+        "en": "Meals",
+        "ru": "Приёмы пищи"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "write_tool": "nutrition_correct"
+    },
+    {
+      "type": "matrix",
+      "id": "week",
+      "title": {
+        "en": "Week",
+        "ru": "Неделя"
+      },
+      "tool": "nutrition_period",
+      "args": {
+        "to": "$today",
+        "days": 7
+      },
+      "metrics": [
+        "energy_kcal",
+        "protein_g",
+        "fibre_g",
+        "caffeine_mg"
+      ]
+    },
+    {
+      "type": "series",
+      "id": "month",
+      "title": {
+        "en": "Energy and protein, 30 days",
+        "ru": "Энергия и белок, 30 дней"
+      },
+      "tool": "nutrition_period",
+      "args": {
+        "to": "$today",
+        "days": 30
+      },
+      "metrics": [
+        "energy_kcal",
+        "protein_g"
+      ]
+    },
+    {
+      "type": "catalogue",
+      "id": "catalogue",
+      "title": {
+        "en": "Catalogue",
+        "ru": "Каталог"
+      },
+      "tool": "nutrition_find",
+      "args": {},
+      "write_tool": "nutrition_product_upsert"
+    },
+    {
+      "type": "settings",
+      "id": "settings",
+      "title": {
+        "en": "Targets and reminders",
+        "ru": "Цели и напоминания"
+      }
+    }
+  ]
+}

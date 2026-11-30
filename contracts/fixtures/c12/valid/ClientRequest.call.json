@@ -1,0 +1,9 @@
+{
+  "op": "call",
+  "plugin": "example",
+  "tool": "example_add",
+  "args": {
+    "amount": 1
+  },
+  "lang": "ru"
+}

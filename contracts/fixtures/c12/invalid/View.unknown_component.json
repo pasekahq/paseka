@@ -1,0 +1,12 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "chart",
+      "id": "x",
+      "title": {
+        "en": "X"
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+id = "plugin.nutrition.reminders"
+title = "The ask and the evening summary at their times, none in quiet hours or when off"
+tags = ["plugin", "plugin:nutrition", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261137
+timeout_s = 600
+# gated: the host creates no hive series yet (ADR-0129 section 9)

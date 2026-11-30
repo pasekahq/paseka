@@ -1,0 +1,1221 @@
+//! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
+//! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, and the
+//! owner's settings and prompt overrides.
+
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use paseka_contracts::generated::c12::{
+    Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
+    PluginEntry, PromptEntry, PromptText, Refusal, RefusalCode, Request, RequestFace, RequestType,
+    Response, SettingEntry, SettingType, View, ViewKind, WaitingEntry,
+};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use super::Settings;
+use super::manifest::{self, Package, hex, text_in};
+use super::registry::Registry;
+use super::run::{self, DEADLINE, Program, refusal, refused_call};
+use super::zone::{Zone, civil_from_days};
+
+/// The `core_state` key of the last day `core.day_closed` was emitted for.
+const LAST_CLOSED: &str = "last_closed_day";
+/// A failed delivery is dropped after this many seconds.
+const DELIVERY_LIFETIME: i64 = 86_400;
+/// The longest wait between two attempts of one delivery.
+const MAX_BACKOFF: i64 = 3_600;
+
+/// The host: its settings, the owner's zone, the registry and one lock per plugin.
+#[derive(Debug)]
+pub struct Host {
+    settings: Settings,
+    zone: Zone,
+    registry: Mutex<Registry>,
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    runs: AtomicU64,
+    wake: (Mutex<bool>, Condvar),
+}
+
+/// The current Unix time in seconds.
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// `YYYY-MM-DD` of a day count since 1970-01-01.
+pub fn date_of_days(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn internal(message: impl Into<String>) -> Refusal {
+    refusal(RefusalCode::Internal, message)
+}
+
+/// Whether `value` is a valid value of a setting of `ty` (the empty text unsets it).
+pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let number = |v: &str| v.trim().parse::<f64>().is_ok_and(f64::is_finite);
+    match ty {
+        SettingType::Int => value.parse::<i64>().is_ok(),
+        SettingType::Decimal => number(value),
+        SettingType::Bool => value == "true" || value == "false",
+        SettingType::Time => parse_hhmm(value).is_some(),
+        SettingType::Enum => options.iter().any(|o| o == value),
+        SettingType::Range => value.split_once('-').is_some_and(|(lo, hi)| {
+            (lo.is_empty() || number(lo))
+                && (hi.is_empty() || number(hi))
+                && !(lo.is_empty() && hi.is_empty())
+        }),
+    }
+}
+
+/// Minutes after midnight of `HH:MM`.
+pub fn parse_hhmm(text: &str) -> Option<u32> {
+    let (h, m) = text.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Whether `version` (`x.y.z`) is in the range `range`: `^x.y` (or `^x.y.z`), `x.y.z`, or `*`.
+pub fn in_range(version: &str, range: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> { v.split('.').filter_map(|p| p.parse().ok()).collect() };
+    let have = parts(version);
+    if range == "*" {
+        return true;
+    }
+    if let Some(caret) = range.strip_prefix('^') {
+        let want = parts(caret);
+        return match (want.first(), have.first()) {
+            (Some(0), Some(0)) => want.get(1) == have.get(1) && have >= want,
+            (Some(w), Some(h)) => w == h && have >= want,
+            _ => false,
+        };
+    }
+    parts(range) == have
+}
+
+impl Host {
+    /// Opens the host of `settings`: its state directory (0700), its registry and the owner's
+    /// zone (UTC, said on stderr, when the zone cannot be read).
+    ///
+    /// # Errors
+    /// The state directory or the registry cannot be made.
+    pub fn open(settings: Settings) -> Result<Self, String> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&settings.state)
+            .map_err(|e| format!("{}: {e}", settings.state.display()))?;
+        let registry = Registry::open(&settings.state.join("host.sqlite"))?;
+        let dirs: Vec<&Path> = super::zone::ZONEINFO_DIRS.iter().map(Path::new).collect();
+        let zone = match settings.timezone.as_deref() {
+            Some(name) => Zone::named(name, &dirs),
+            None => Zone::from_file(Path::new("/etc/localtime")),
+        }
+        .unwrap_or_else(|e| {
+            eprintln!("paseka-plugins: time zone: {e}; using UTC");
+            Zone::utc()
+        });
+        Ok(Self {
+            settings,
+            zone,
+            registry: Mutex::new(registry),
+            locks: Mutex::new(HashMap::new()),
+            runs: AtomicU64::new(0),
+            wake: (Mutex::new(false), Condvar::new()),
+        })
+    }
+
+    /// The host's settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The logical day of Unix time `t`: the local date of `t - engine.day_start`.
+    pub fn day_of(&self, t: i64) -> String {
+        let local = t + self.zone.offset_at(t) - i64::from(self.settings.day_start) * 60;
+        date_of_days(local.div_euclid(86_400))
+    }
+
+    /// The first Unix time after `t` at which the logical day changes.
+    pub fn next_boundary(&self, t: i64) -> i64 {
+        let offset = self.zone.offset_at(t);
+        let start = i64::from(self.settings.day_start) * 60;
+        let local = t + offset - start;
+        (local.div_euclid(86_400) + 1) * 86_400 - offset + start
+    }
+
+    /// The context of a request at `now` in `lang`.
+    pub fn context(&self, now: i64, lang: &str) -> Context {
+        let start = self.settings.day_start;
+        Context {
+            day: self.day_of(now),
+            now: u64::try_from(now).unwrap_or(0),
+            tz: self.settings.timezone.clone().unwrap_or_default(),
+            utc_offset: self.zone.offset_at(now),
+            day_start: format!("{:02}:{:02}", start / 60, start % 60),
+            lang: if lang == "ru" {
+                ContextLang::Ru
+            } else {
+                ContextLang::En
+            },
+        }
+    }
+
+    /// The installed packages, each fault said on stderr.
+    pub fn packages(&self) -> Vec<Package> {
+        let (packages, faults) = manifest::discover(&self.settings.dir);
+        for fault in faults {
+            eprintln!("paseka-plugins: {fault}");
+        }
+        packages
+    }
+
+    /// The installed package `name`.
+    ///
+    /// # Errors
+    /// `unknown_plugin` when no valid package has that name.
+    pub fn package(&self, name: &str) -> Result<Package, Refusal> {
+        if !manifest::is_name(name) {
+            return Err(refusal(RefusalCode::UnknownPlugin, "not a plugin name"));
+        }
+        let dir = self.settings.dir.join(name);
+        if !dir.join(manifest::MANIFEST).is_file() {
+            return Err(refusal(
+                RefusalCode::UnknownPlugin,
+                format!("no plugin {name} is installed"),
+            ));
+        }
+        Package::load(&dir).map_err(|e| refusal(RefusalCode::UnknownPlugin, e))
+    }
+
+    /// Whether `name` is on; a registry error counts as off.
+    pub fn enabled(&self, name: &str) -> bool {
+        lock(&self.registry).enabled(name).unwrap_or(false)
+    }
+
+    /// The store directory of `name`.
+    pub fn store_dir(&self, name: &str) -> PathBuf {
+        self.settings.state.join(name)
+    }
+
+    /// Wakes the daemon's loop: an event waits or a day boundary moved.
+    pub fn notify(&self) {
+        let (flag, cond) = &self.wake;
+        *lock(flag) = true;
+        cond.notify_all();
+    }
+
+    /// Waits until [`Host::notify`] or `timeout`, whichever is first.
+    pub fn wait(&self, timeout: std::time::Duration) {
+        let (flag, cond) = &self.wake;
+        let guard = lock(flag);
+        let (mut guard, _) = cond
+            .wait_timeout_while(guard, timeout, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+    }
+
+    /// The entry of `package` in `lang`.
+    pub fn entry(&self, package: &Package, lang: &str) -> PluginEntry {
+        let m = &package.manifest;
+        let tabs = [ViewKind::Web, ViewKind::Card]
+            .into_iter()
+            .filter(|kind| {
+                package
+                    .dir
+                    .join("views")
+                    .join(format!("{}.json", kind.as_str()))
+                    .is_file()
+            })
+            .collect();
+        PluginEntry {
+            name: m.name.clone(),
+            version: m.version.clone(),
+            class: m.class,
+            enabled: self.enabled(&m.name),
+            title: text_in(&m.title, lang),
+            summary: text_in(&m.summary, lang),
+            has_program: m.program.is_some(),
+            tabs,
+            settings_count: u64::try_from(m.setting.as_ref().map_or(0, Vec::len)).unwrap_or(0),
+        }
+    }
+
+    /// Every installed plugin's entry in `lang`.
+    pub fn entries(&self, lang: &str) -> Vec<PluginEntry> {
+        self.packages()
+            .iter()
+            .map(|p| self.entry(p, lang))
+            .collect()
+    }
+
+    /// The `agent` tools of the enabled plugins with their packages.
+    pub fn agent_tools(&self) -> Vec<(Package, paseka_contracts::generated::c12::Tool)> {
+        let mut out = Vec::new();
+        for package in self.packages() {
+            if !self.enabled(package.name()) {
+                continue;
+            }
+            for tool in package.tools() {
+                if tool.faces.contains(&Face::Agent) {
+                    out.push((package.clone(), tool.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The enabled plugin serving `tool`.
+    pub fn owner_of(&self, tool: &str) -> Option<Package> {
+        self.packages()
+            .into_iter()
+            .find(|p| p.tool(tool).is_some() && self.enabled(p.name()))
+    }
+
+    /// Calls `tool` of `plugin` through `face` with `args` in `lang`; answers its result.
+    ///
+    /// # Errors
+    /// `unknown_plugin`, `off`, `unknown_tool`, `face`, a run's refusal or the program's own.
+    pub fn call(
+        &self,
+        plugin: &str,
+        tool: &str,
+        args: Map<String, Value>,
+        face: Face,
+        lang: &str,
+    ) -> Result<Value, Refusal> {
+        let package = self.package(plugin)?;
+        if !self.enabled(plugin) {
+            return Err(refusal(
+                RefusalCode::Off,
+                format!("the plugin {plugin} is off; its data is kept"),
+            ));
+        }
+        let Some(spec) = package.tool(tool) else {
+            return Err(refusal(
+                RefusalCode::UnknownTool,
+                format!("{plugin} has no tool {tool}"),
+            ));
+        };
+        if !spec.faces.contains(&face) {
+            return Err(refusal(
+                RefusalCode::Face,
+                format!("{tool} is not served to the {}", face.as_str()),
+            ));
+        }
+        let request_face = match face {
+            Face::Agent => RequestFace::Agent,
+            Face::Client => RequestFace::Client,
+        };
+        let deadline = Instant::now() + DEADLINE;
+        let response = self.invoke(
+            &package,
+            Op::Call,
+            Some(tool),
+            args,
+            request_face,
+            None,
+            None,
+            lang,
+            deadline,
+        )?;
+        self.notify();
+        answer(response)
+    }
+
+    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` row) and answers its result;
+    /// the listener's tool is idempotent on the event's id.
+    ///
+    /// # Errors
+    /// The listener is off or missing, or its run refused.
+    pub fn deliver(&self, listener: &str, tool: &str, event: Event) -> Result<Value, Refusal> {
+        let package = self.package(listener)?;
+        if !self.enabled(listener) {
+            return Err(refusal(RefusalCode::Off, format!("{listener} is off")));
+        }
+        let response = self.invoke(
+            &package,
+            Op::Call,
+            Some(tool),
+            Map::new(),
+            RequestFace::Host,
+            Some(event),
+            None,
+            self.lang(),
+            Instant::now() + DEADLINE,
+        )?;
+        answer(response)
+    }
+
+    fn lang(&self) -> &str {
+        self.settings.lang
+    }
+
+    /// One run of `package`'s program: the request, the relay, and the events of a successful
+    /// response into the outbox.
+    #[allow(clippy::too_many_arguments)]
+    fn invoke(
+        &self,
+        package: &Package,
+        op: Op,
+        tool: Option<&str>,
+        args: Map<String, Value>,
+        face: RequestFace,
+        event: Option<Event>,
+        on_behalf_of: Option<&str>,
+        lang: &str,
+        deadline: Instant,
+    ) -> Result<Response, Refusal> {
+        let name = package.name().to_owned();
+        let Some(program_name) = package.manifest.program.clone() else {
+            return Err(refusal(
+                RefusalCode::Unavailable,
+                format!("{name} has no program"),
+            ));
+        };
+        let program_path = self.settings.bin_dir.join(&program_name);
+        let store = self.store_dir(&name);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&store)
+            .map_err(|e| internal(format!("{}: {e}", store.display())))?;
+        let now = now();
+        let context = self.context(now, lang);
+        let (settings, dated) = self.request_settings(package, &context.day);
+        let seq = self.runs.fetch_add(1, Ordering::Relaxed);
+        let may_call = on_behalf_of.is_none();
+        let request = Request {
+            r#type: RequestType::Request,
+            id: format!("{name}-{now}-{seq}"),
+            op,
+            tool: tool.map(str::to_owned),
+            args: (op == Op::Call).then_some(args),
+            context,
+            package: package.dir.display().to_string(),
+            store: store.display().to_string(),
+            settings,
+            dated: Some(dated),
+            face,
+            event,
+            on_behalf_of: on_behalf_of.map(str::to_owned),
+            may_call,
+        };
+        let program = Program {
+            launcher: &self.settings.launcher,
+            name: &name,
+            program: &program_path,
+            package: &package.dir,
+            store: &store,
+        };
+        let one = self.plugin_lock(&name);
+        let response = {
+            let _held = lock(&one);
+            let mut relay = |call: &Call| self.relay(package, call, lang, deadline);
+            run::run(&program, &request, deadline, &mut relay)?
+        };
+        if response.ok {
+            self.take_events(package, &response, now);
+        }
+        Ok(response)
+    }
+
+    fn plugin_lock(&self, name: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            lock(&self.locks)
+                .entry(name.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    /// The settings of `package` on `day` (key to text) and the history of its dated ones.
+    fn request_settings(
+        &self,
+        package: &Package,
+        day: &str,
+    ) -> (Map<String, Value>, Vec<DatedValue>) {
+        let rows = lock(&self.registry)
+            .settings(package.name())
+            .unwrap_or_default();
+        let mut values = Map::new();
+        let mut dated = Vec::new();
+        for setting in package.manifest.setting.as_deref().unwrap_or_default() {
+            let mine: Vec<&(String, String, String)> =
+                rows.iter().filter(|(k, _, _)| *k == setting.key).collect();
+            let current = mine
+                .iter()
+                .rfind(|(_, from, _)| from.as_str() <= day)
+                .map_or_else(|| setting.default.clone(), |(_, _, v)| v.clone());
+            values.insert(setting.key.clone(), Value::String(current));
+            if setting.dated {
+                for (key, from, value) in mine {
+                    dated.push(DatedValue {
+                        key: key.clone(),
+                        valid_from: from.clone(),
+                        value: value.clone(),
+                    });
+                }
+            }
+        }
+        (values, dated)
+    }
+
+    /// The answer to a `Call` of `caller` (ADR-0129 section 7).
+    fn relay(&self, caller: &Package, call: &Call, lang: &str, deadline: Instant) -> CallResult {
+        let tool = call.tool.as_str();
+        let uses = caller.manifest.uses.as_deref().unwrap_or_default();
+        let Some(wanted) = uses.iter().find(|u| {
+            u.tools
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|t| t == tool)
+        }) else {
+            return refused_call(
+                tool,
+                refusal(
+                    RefusalCode::NotAllowed,
+                    format!("{tool} is not in the [[uses]] of {}", caller.name()),
+                ),
+            );
+        };
+        let Ok(package) = self.package(&wanted.plugin) else {
+            return refused_call(
+                tool,
+                refusal(RefusalCode::NotInstalled, "unavailable: not_installed"),
+            );
+        };
+        if !self.enabled(&wanted.plugin) {
+            return refused_call(tool, refusal(RefusalCode::Off, "unavailable: off"));
+        }
+        if !in_range(&package.manifest.version, &wanted.version) {
+            return refused_call(
+                tool,
+                refusal(
+                    RefusalCode::Version,
+                    format!(
+                        "unavailable: version {} is not {}",
+                        package.manifest.version, wanted.version
+                    ),
+                ),
+            );
+        }
+        match package.tool(tool) {
+            None => {
+                return refused_call(
+                    tool,
+                    refusal(
+                        RefusalCode::UnknownTool,
+                        format!("{} has no tool {tool}", wanted.plugin),
+                    ),
+                );
+            }
+            Some(_) if package.writes(tool) => {
+                return refused_call(
+                    tool,
+                    refusal(
+                        RefusalCode::NotAllowed,
+                        format!("{tool} is a write tool; writes never cross plugins"),
+                    ),
+                );
+            }
+            Some(_) => {}
+        }
+        let outcome = self.invoke(
+            &package,
+            Op::Call,
+            Some(tool),
+            call.args.clone(),
+            RequestFace::Plugin,
+            None,
+            Some(caller.name()),
+            lang,
+            deadline,
+        );
+        match outcome.and_then(answer) {
+            Ok(result) => CallResult {
+                r#type: CallResultType::Result,
+                tool: tool.to_owned(),
+                ok: true,
+                result: Some(result),
+                refusal: None,
+            },
+            Err(refusal) => refused_call(tool, refusal),
+        }
+    }
+
+    /// The `(listener, tool)` pairs that take event `name` of `emitter` now.
+    fn listeners(&self, emitter: &str, name: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for package in self.packages() {
+            if !self.enabled(package.name()) {
+                continue;
+            }
+            let listens = |event: &str| {
+                emitter == "core"
+                    || emitter == package.name()
+                    || package
+                        .manifest
+                        .uses
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|u| {
+                            u.plugin == emitter
+                                && u.events
+                                    .as_deref()
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .any(|e| e == event)
+                        })
+            };
+            for on in package.manifest.on.as_deref().unwrap_or_default() {
+                if on.event == name && listens(name) {
+                    out.push((package.name().to_owned(), on.tool.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Writes the declared events of a successful response to the outbox.
+    fn take_events(&self, package: &Package, response: &Response, now: i64) {
+        let declared = package.manifest.event.as_deref().unwrap_or_default();
+        for event in response.events.as_deref().unwrap_or_default() {
+            if !declared.iter().any(|d| d.name == event.name) {
+                eprintln!(
+                    "paseka-plugins: {}: dropped undeclared event {}",
+                    package.name(),
+                    event.name
+                );
+                continue;
+            }
+            let payload = Value::Object(event.payload.clone()).to_string();
+            if let Err(e) = self.emit(
+                package.name(),
+                &event.name,
+                event.day.as_deref(),
+                &payload,
+                now,
+            ) {
+                eprintln!("paseka-plugins: {e}");
+            }
+        }
+    }
+
+    /// Writes one event with its deliveries to the outbox; returns its id.
+    ///
+    /// # Errors
+    /// A registry error.
+    pub fn emit(
+        &self,
+        emitter: &str,
+        name: &str,
+        day: Option<&str>,
+        payload: &str,
+        at: i64,
+    ) -> Result<i64, String> {
+        let listeners = self.listeners(emitter, name);
+        let id = lock(&self.registry).emit(emitter, name, day, payload, at, &listeners)?;
+        self.notify();
+        Ok(id)
+    }
+
+    /// Runs the deliveries due at `now`; answers how many succeeded.
+    pub fn deliver_due(&self, now: i64) -> usize {
+        let due = match lock(&self.registry).due(now) {
+            Ok(due) => due,
+            Err(e) => {
+                eprintln!("paseka-plugins: {e}");
+                return 0;
+            }
+        };
+        let mut done = 0;
+        for d in due {
+            let payload =
+                serde_json::from_str::<Map<String, Value>>(&d.payload).unwrap_or_default();
+            let event = Event {
+                id: d.outbox_id.to_string(),
+                name: d.name.clone(),
+                emitter: d.emitter.clone(),
+                day: d.day.clone(),
+                at: u64::try_from(d.at).unwrap_or(0),
+                payload,
+            };
+            let outcome = if self.enabled(&d.listener) {
+                self.deliver(&d.listener, &d.tool, event).map(|_| ())
+            } else {
+                Ok(())
+            };
+            let registry = lock(&self.registry);
+            let next = match &outcome {
+                Err(_) if now - d.at < DELIVERY_LIFETIME => {
+                    let shift = u32::try_from(d.attempts.clamp(0, 6)).unwrap_or(6);
+                    Some(now + (60_i64 << shift).min(MAX_BACKOFF))
+                }
+                _ => None,
+            };
+            if let Err(refused) = &outcome {
+                let what = if next.is_none() {
+                    format!(
+                        "dropped event {} {} after a day: {}",
+                        d.outbox_id, d.name, refused.message
+                    )
+                } else {
+                    format!(
+                        "delivery of event {} {} failed: {}",
+                        d.outbox_id, d.name, refused.message
+                    )
+                };
+                let _ = registry.audit(now, &d.listener, &what);
+            } else {
+                done += 1;
+            }
+            if let Err(e) = registry.delivered(d.outbox_id, &d.listener, next) {
+                eprintln!("paseka-plugins: {e}");
+            }
+        }
+        done
+    }
+
+    /// The next time a delivery is due.
+    pub fn next_due(&self) -> Option<i64> {
+        lock(&self.registry).next_due().ok().flatten()
+    }
+
+    /// Emits `core.day_closed` for the day that ended before `now` unless it was emitted; on the
+    /// first start only records that day.
+    ///
+    /// # Errors
+    /// A registry error.
+    pub fn close_days(&self, now: i64) -> Result<(), String> {
+        let ended = self.day_of(self.next_boundary(now) - 86_400 - 1);
+        let last = lock(&self.registry).state(LAST_CLOSED)?;
+        match last {
+            Some(last) if last.as_str() >= ended.as_str() => return Ok(()),
+            Some(_) => {
+                let payload = json!({ "day": ended }).to_string();
+                self.emit("core", "core.day_closed", Some(&ended), &payload, now)?;
+            }
+            None => {}
+        }
+        lock(&self.registry).set_state(LAST_CLOSED, &ended)
+    }
+
+    fn audit(&self, plugin: &str, what: &str) {
+        if let Err(e) = lock(&self.registry).audit(now(), plugin, what) {
+            eprintln!("paseka-plugins: {e}");
+        }
+    }
+
+    /// The audit lines of `plugin`.
+    pub fn audit_lines(&self, plugin: &str) -> Vec<(i64, String)> {
+        lock(&self.registry).audit_lines(plugin).unwrap_or_default()
+    }
+
+    /// Refuses `package` when its `[[uses]]` close a cycle among the installed packages.
+    fn check_cycles(&self, package: &Package) -> Result<(), Refusal> {
+        let packages = self.packages();
+        let uses_of = |name: &str| -> Vec<String> {
+            let found = if name == package.name() {
+                Some(package)
+            } else {
+                packages.iter().find(|p| p.name() == name)
+            };
+            found
+                .and_then(|p| p.manifest.uses.as_ref())
+                .map(|u| u.iter().map(|u| u.plugin.clone()).collect())
+                .unwrap_or_default()
+        };
+        let mut stack = uses_of(package.name());
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(next) = stack.pop() {
+            if next == package.name() {
+                return Err(refusal(
+                    RefusalCode::Invalid,
+                    format!("the [[uses]] of {} close a cycle", package.name()),
+                ));
+            }
+            if seen.contains(&next) {
+                continue;
+            }
+            stack.extend(uses_of(&next));
+            seen.push(next);
+        }
+        Ok(())
+    }
+
+    /// Turns `name` on (ADR-0129 section 9) and answers its entry in `lang`.
+    ///
+    /// # Errors
+    /// The package is missing or invalid, its uses close a cycle, or its migration or seed
+    /// failed; the plugin then stays as it was.
+    pub fn enable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
+        let package = self.package(name)?;
+        self.check_cycles(&package)?;
+        let sha = package.sha256().map_err(internal)?;
+        let before = lock(&self.registry).plugin(name).map_err(internal)?;
+        let was_on = before.as_ref().is_some_and(|row| row.enabled);
+        let version = &package.manifest.version;
+        if before.is_none() {
+            lock(&self.registry)
+                .set_plugin(name, version, &sha, false)
+                .map_err(internal)?;
+        }
+        if package.manifest.program.is_some() {
+            let deadline = Instant::now() + DEADLINE;
+            self.invoke(
+                &package,
+                Op::Migrate,
+                None,
+                Map::new(),
+                RequestFace::Host,
+                None,
+                None,
+                lang,
+                deadline,
+            )
+            .and_then(answer)
+            .map_err(|r| {
+                self.audit(name, &format!("migration failed: {}", r.message));
+                refusal(r.code, format!("migration failed: {}", r.message))
+            })?;
+            let seeded = before.as_ref().is_some_and(|row| row.seeded);
+            if !seeded && package.dir.join("seed").is_dir() {
+                let deadline = Instant::now() + DEADLINE;
+                self.invoke(
+                    &package,
+                    Op::Seed,
+                    None,
+                    Map::new(),
+                    RequestFace::Host,
+                    None,
+                    None,
+                    lang,
+                    deadline,
+                )
+                .and_then(answer)
+                .map_err(|r| refusal(r.code, format!("seed failed: {}", r.message)))?;
+                lock(&self.registry).set_seeded(name).map_err(internal)?;
+                self.audit(name, "seeded");
+            }
+        }
+        self.install_skills(&package).map_err(internal)?;
+        lock(&self.registry)
+            .set_plugin(name, version, &sha, true)
+            .map_err(internal)?;
+        if before.as_ref().is_some_and(|row| row.sha256 != sha) {
+            self.audit(name, &format!("package changed to {version} {sha}"));
+        }
+        if !was_on {
+            self.audit(name, &format!("enabled {version} {sha}"));
+            let payload = json!({ "plugin": name }).to_string();
+            self.emit("core", "core.plugin_enabled", None, &payload, now())
+                .map_err(internal)?;
+        }
+        Ok(self.entry(&package, lang))
+    }
+
+    /// Turns `name` off and answers its entry in `lang`; its store is kept.
+    ///
+    /// # Errors
+    /// The package is missing, or the registry failed.
+    pub fn disable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
+        let package = self.package(name)?;
+        let before = lock(&self.registry).plugin(name).map_err(internal)?;
+        if let Some(row) = before.filter(|row| row.enabled) {
+            lock(&self.registry)
+                .set_plugin(name, &row.version, &row.sha256, false)
+                .map_err(internal)?;
+            lock(&self.registry)
+                .drop_deliveries(name)
+                .map_err(internal)?;
+            self.remove_skills(name).map_err(internal)?;
+            self.audit(name, &format!("disabled {}", row.version));
+            let payload = json!({ "plugin": name }).to_string();
+            self.emit("core", "core.plugin_disabled", None, &payload, now())
+                .map_err(internal)?;
+        }
+        Ok(self.entry(&package, lang))
+    }
+
+    /// `name` on or off.
+    ///
+    /// # Errors
+    /// As [`Host::enable`] and [`Host::disable`].
+    pub fn toggle(&self, name: &str, on: bool, lang: &str) -> Result<PluginEntry, Refusal> {
+        if on {
+            self.enable(name, lang)
+        } else {
+            self.disable(name, lang)
+        }
+    }
+
+    fn skills_target(&self, name: &str) -> Option<PathBuf> {
+        self.settings
+            .skills_dir
+            .as_ref()
+            .map(|dir| dir.join(format!("plugin-{name}")))
+    }
+
+    fn install_skills(&self, package: &Package) -> Result<(), String> {
+        let source = package.dir.join("skills");
+        let Some(target) = self.skills_target(package.name()) else {
+            return Ok(());
+        };
+        if !source.is_dir() {
+            return Ok(());
+        }
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+        copy_tree(&source, &target)
+    }
+
+    fn remove_skills(&self, name: &str) -> Result<(), String> {
+        match self.skills_target(name) {
+            Some(target) if target.exists() => {
+                fs::remove_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The view `kind` of `plugin`.
+    ///
+    /// # Errors
+    /// `unknown_plugin`, `off`, `not_found` when the package has no such view.
+    pub fn view(&self, plugin: &str, kind: ViewKind) -> Result<View, Refusal> {
+        let package = self.package(plugin)?;
+        if !self.enabled(plugin) {
+            return Err(refusal(
+                RefusalCode::Off,
+                format!("the plugin {plugin} is off; its data is kept"),
+            ));
+        }
+        package.view(kind).map_err(internal)?.ok_or_else(|| {
+            refusal(
+                RefusalCode::NotFound,
+                format!("{plugin} has no {} view", kind.as_str()),
+            )
+        })
+    }
+
+    /// The settings of `plugin` in `lang` with their values in force today.
+    ///
+    /// # Errors
+    /// `unknown_plugin`.
+    pub fn settings_of(&self, plugin: &str, lang: &str) -> Result<Vec<SettingEntry>, Refusal> {
+        let package = self.package(plugin)?;
+        let today = self.day_of(now());
+        let rows = lock(&self.registry).settings(plugin).map_err(internal)?;
+        let mut out = Vec::new();
+        for setting in package.manifest.setting.as_deref().unwrap_or_default() {
+            let current = rows
+                .iter()
+                .rfind(|(k, from, _)| *k == setting.key && from.as_str() <= today.as_str());
+            out.push(SettingEntry {
+                key: setting.key.clone(),
+                r#type: setting.r#type,
+                value: current.map_or_else(|| setting.default.clone(), |(_, _, v)| v.clone()),
+                default: setting.default.clone(),
+                label: text_in(&setting.label, lang),
+                dated: setting.dated,
+                valid_from: current
+                    .filter(|_| setting.dated)
+                    .map(|(_, from, _)| from.clone()),
+                options: setting.options.clone(),
+                unit: setting.unit.clone(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Sets `plugin`'s `key` to `value` (from `valid_from` on, today by default, when dated) and
+    /// answers the setting.
+    ///
+    /// # Errors
+    /// `unknown_plugin`, `not_found` for an unknown key, `invalid` for a value of another type.
+    pub fn set_setting(
+        &self,
+        plugin: &str,
+        key: &str,
+        value: &str,
+        valid_from: Option<&str>,
+        lang: &str,
+    ) -> Result<SettingEntry, Refusal> {
+        let package = self.package(plugin)?;
+        let Some(setting) = package
+            .manifest
+            .setting
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.key == key)
+        else {
+            return Err(refusal(
+                RefusalCode::NotFound,
+                format!("{plugin} has no setting {key}"),
+            ));
+        };
+        let options = setting.options.clone().unwrap_or_default();
+        if !valid_setting(setting.r#type, &options, value) {
+            return Err(refusal(
+                RefusalCode::Invalid,
+                format!("{key} must be a {} value", setting.r#type.as_str()),
+            ));
+        }
+        let today = self.day_of(now());
+        let from = valid_from.unwrap_or(&today);
+        if from.len() != 10 || from.as_bytes().get(4) != Some(&b'-') {
+            return Err(refusal(
+                RefusalCode::Invalid,
+                "valid_from must be YYYY-MM-DD",
+            ));
+        }
+        lock(&self.registry)
+            .set_setting(plugin, key, from, value, setting.dated)
+            .map_err(internal)?;
+        self.audit(plugin, &format!("setting {key} = {value:?} from {from}"));
+        self.settings_of(plugin, lang)?
+            .into_iter()
+            .find(|s| s.key == key)
+            .ok_or_else(|| internal("the setting vanished"))
+    }
+
+    /// The prompts of `plugin`, or of every installed plugin, in `lang`.
+    ///
+    /// # Errors
+    /// `unknown_plugin`.
+    pub fn prompts(&self, plugin: Option<&str>, lang: &str) -> Result<Vec<PromptEntry>, Refusal> {
+        let packages = match plugin {
+            Some(name) => vec![self.package(name)?],
+            None => self.packages(),
+        };
+        let mut out = Vec::new();
+        for package in &packages {
+            for prompt in package.manifest.prompt.as_deref().unwrap_or_default() {
+                let (_, sha) = factory(package, &prompt.id)?;
+                let over = lock(&self.registry)
+                    .prompt_override(package.name(), &prompt.id)
+                    .map_err(internal)?;
+                out.push(PromptEntry {
+                    plugin: package.name().to_owned(),
+                    id: prompt.id.clone(),
+                    title: prompt
+                        .title
+                        .as_ref()
+                        .map_or_else(|| prompt.id.clone(), |t| text_in(t, lang)),
+                    factory_sha256: sha.clone(),
+                    overridden: over.is_some(),
+                    made_against_older_factory: over.is_some_and(|(_, against)| against != sha),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The texts of `plugin`'s prompt `id`.
+    ///
+    /// # Errors
+    /// `unknown_plugin`, `not_found`.
+    pub fn prompt(&self, plugin: &str, id: &str) -> Result<PromptText, Refusal> {
+        let package = self.package(plugin)?;
+        let (factory, sha) = factory(&package, id)?;
+        let over = lock(&self.registry)
+            .prompt_override(plugin, id)
+            .map_err(internal)?;
+        Ok(PromptText {
+            text: over
+                .as_ref()
+                .map_or_else(|| factory.clone(), |(t, _)| t.clone()),
+            overridden: over.is_some(),
+            factory_text: factory,
+            factory_sha256: sha,
+        })
+    }
+
+    /// Stores the owner's text of a prompt, or removes it (`None`), and answers the texts.
+    ///
+    /// # Errors
+    /// As [`Host::prompt`].
+    pub fn set_prompt(
+        &self,
+        plugin: &str,
+        id: &str,
+        text: Option<&str>,
+    ) -> Result<PromptText, Refusal> {
+        let package = self.package(plugin)?;
+        let (_, sha) = factory(&package, id)?;
+        lock(&self.registry)
+            .set_prompt_override(plugin, id, text.map(|t| (t, sha.as_str())))
+            .map_err(internal)?;
+        self.audit(
+            plugin,
+            &if text.is_some() {
+                format!("prompt {id} edited")
+            } else {
+                format!("prompt {id} restored")
+            },
+        );
+        self.prompt(plugin, id)
+    }
+
+    /// The open questions of every enabled plugin with a `<name>_waiting` client tool.
+    pub fn waiting(&self, lang: &str) -> Vec<WaitingEntry> {
+        let mut out = Vec::new();
+        for package in self.packages() {
+            let tool = format!("{}_waiting", package.name());
+            if !self.enabled(package.name()) || package.tool(&tool).is_none() {
+                continue;
+            }
+            let result = match self.call(package.name(), &tool, Map::new(), Face::Client, lang) {
+                Ok(result) => result,
+                Err(e) => {
+                    eprintln!("paseka-plugins: {tool}: {}", e.message);
+                    continue;
+                }
+            };
+            let open = result
+                .get("open")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for item in open {
+                let text = |key: &str| {
+                    item.get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let id = match item.get("id") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => continue,
+                };
+                out.push(WaitingEntry {
+                    plugin: package.name().to_owned(),
+                    id,
+                    question: text("question"),
+                    options: item
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    created_at: item.get("created_at").and_then(Value::as_u64).unwrap_or(0),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// The factory text of `package`'s prompt `id` and its sha256.
+fn factory(package: &Package, id: &str) -> Result<(String, String), Refusal> {
+    let Some(prompt) = package
+        .manifest
+        .prompt
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find(|p| p.id == id)
+    else {
+        return Err(refusal(
+            RefusalCode::NotFound,
+            format!("{} has no prompt {id}", package.name()),
+        ));
+    };
+    let text = package.prompt_text(&prompt.file).map_err(internal)?;
+    let sha = hex(&Sha256::digest(text.as_bytes()));
+    Ok((text, sha))
+}
+
+/// The result of a successful response, the refusal of a failed one.
+fn answer(response: Response) -> Result<Value, Refusal> {
+    if response.ok {
+        Ok(response.result.unwrap_or(Value::Null))
+    } else {
+        Err(response
+            .refusal
+            .unwrap_or_else(|| internal("the program refused without a reason")))
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let entries = fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_values_are_checked_by_type() {
+        let none: Vec<String> = Vec::new();
+        assert!(valid_setting(SettingType::Int, &none, "25"));
+        assert!(!valid_setting(SettingType::Int, &none, "2.5"));
+        assert!(valid_setting(SettingType::Decimal, &none, "2.5"));
+        assert!(valid_setting(SettingType::Range, &none, "1800-2200"));
+        assert!(valid_setting(SettingType::Range, &none, "-2200"));
+        assert!(!valid_setting(SettingType::Range, &none, "-"));
+        assert!(valid_setting(SettingType::Time, &none, "21:30"));
+        assert!(!valid_setting(SettingType::Time, &none, "24:00"));
+        assert!(valid_setting(SettingType::Bool, &none, "true"));
+        let options = vec!["fixed".to_owned()];
+        assert!(valid_setting(SettingType::Enum, &options, "fixed"));
+        assert!(!valid_setting(SettingType::Enum, &options, "expenditure"));
+        assert!(valid_setting(SettingType::Int, &none, ""));
+    }
+
+    #[test]
+    fn version_ranges() {
+        assert!(in_range("0.1.3", "^0.1"));
+        assert!(!in_range("0.2.0", "^0.1"));
+        assert!(in_range("1.4.0", "^1.2"));
+        assert!(!in_range("1.1.0", "^1.2"));
+        assert!(in_range("0.1.0", "0.1.0") && in_range("9.9.9", "*"));
+    }
+
+    #[test]
+    fn dates_of_day_counts() {
+        assert_eq!(date_of_days(0), "1970-01-01");
+        assert_eq!(date_of_days(20_467), "2026-01-14");
+    }
+}
