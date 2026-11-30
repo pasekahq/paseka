@@ -112,6 +112,9 @@ pub struct User {
     /// Username without `@`.
     #[serde(default)]
     pub username: Option<String>,
+    /// IETF language tag of the user's Telegram client, such as `ru` or `en-GB`.
+    #[serde(default)]
+    pub language_code: Option<String>,
 }
 
 impl User {

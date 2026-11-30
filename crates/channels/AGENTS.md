@@ -27,7 +27,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The stash (`tg::stash`, ADR-0128) is an owner-designed addition, not a port: `/secret`,
   `/secrets`, `/secret_delete` and every owner message with `web_app_data` become
   `Output::Stash` in the ingress, before any other handling, and `Link` answers them on the loop
-  thread through `paseka-stash`, never through C6 or C1. Such a message is never coalesced,
+  thread through `paseka-stash`, never through C6 or C1; only after a save, a replacement or a
+  deletion it queues an internal turn (a system event with the secret's name and comment, never
+  its value) on C6. The replies are in `engine.language`, else in the owner's Telegram client's
+  language. Such a message is never coalesced,
   recorded as owner text or logged with its data; a log line names at most a secret's name.
   Replies are plain text (`Outbox::plain`) with the reply keyboard of the form button or its
   removal. Tests: `tests/stash.rs`.

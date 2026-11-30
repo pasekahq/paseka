@@ -104,9 +104,12 @@ catches the stored values as they are. Level 1 trusts the bot fully, as the owne
 ### 6. The Telegram channel
 
 In the owner's private chat only, answered by `paseka-tg` itself, never sent to the engine, the
-inbox or a journal:
+inbox or a journal (but for the system event below). The replies are in the install language
+`engine.language`; when the file does not set it, in the language of the owner's Telegram client
+(`from.language_code`, Russian for `ru`, else English), since an install made before the key
+existed has none:
 
-- `/secret`: a link and a reply in the install language with a `ReplyKeyboardMarkup` of one
+- `/secret`: a link and a reply in that language with a `ReplyKeyboardMarkup` of one
   button `{"text": "🔐 …", "web_app": {"url": <form URL>}}`, `one_time_keyboard` and
   `resize_keyboard` true.
 - A message with `web_app_data`: handled before any other message kind. Opened and stored, the
@@ -116,6 +119,12 @@ inbox or a journal:
   message is never coalesced, recorded as owner text or logged with its data; a log line names at
   most the secret's name.
 - `/secrets`: names and comments. `/secret_delete NAME`: deletes one.
+- After a secret is saved, replaced or deleted, and after the owner's reply, `paseka-tg` submits
+  an internal turn (a system event, as the reaction wake-up is) to the owner's session: "the
+  owner saved the secret NAME with the comment C; use `{{secret:NAME}}`; answer `NO_REPLY` if
+  there is nothing to say" (or "deleted"). So the assistant knows of the secret at once without
+  the owner retelling it, and it decides whether to say anything. The event carries the name and
+  the comment only, never the value or the payload (the owner's decision, 2026-11-30).
 
 Replies are plain text without a parse mode. `paseka-tg` registers no bot commands
 (`setMyCommands`), so none is added.

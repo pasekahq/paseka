@@ -1,7 +1,8 @@
 //! Stash level 1 in `paseka-tg` (ADR-0128), an owner-designed addition, not a port: `/secret`
 //! makes a one-time form link and answers with a reply keyboard whose button opens the form
 //! page; the page's `web_app_data` payload is opened here and stored; `/secrets` lists the names
-//! and comments and `/secret_delete NAME` deletes one. Nothing of this reaches the engine, and a
+//! and comments and `/secret_delete NAME` deletes one. Of all this only a system event naming a
+//! saved or deleted secret and its comment reaches the engine, never a payload or a value, and a
 //! log line never names a payload or a value.
 
 use std::path::PathBuf;
@@ -28,13 +29,17 @@ pub struct StashSettings {
     pub form_url: String,
 }
 
-/// What the owner gets back: a plain text and, for a button or its removal, a `reply_markup`.
+/// What the owner gets back: a plain text and, for a button or its removal, a `reply_markup`;
+/// and, after a secret was saved, replaced or deleted, the system event for the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     /// The text, sent without a parse mode.
     pub text: String,
     /// The reply keyboard to show or remove.
     pub markup: Option<Value>,
+    /// The prompt of an internal turn telling the assistant the secret's name and comment, never
+    /// its value, so it knows of the secret without the owner retelling it.
+    pub event: Option<String>,
 }
 
 /// The pending links and the store; it lives on the channel's loop thread.
@@ -43,22 +48,31 @@ pub struct Stash {
     forms: Forms,
     store: Option<Store>,
     form_url: String,
+    install: Option<Language>,
     language: Language,
 }
 
 impl Stash {
-    /// The stash of `settings`, answering in `language`.
-    pub fn new(settings: StashSettings, language: Language) -> Self {
+    /// The stash of `settings`, answering in the install language `install` when
+    /// `engine.language` sets one, else in the owner's.
+    pub fn new(settings: StashSettings, install: Option<Language>) -> Self {
         Self {
             forms: Forms::new(),
             store: settings.dir.map(Store::new),
             form_url: settings.form_url,
-            language,
+            install,
+            language: install.unwrap_or(Language::En),
         }
     }
 
-    /// Answers `request`, received at `now`.
-    pub fn answer(&mut self, request: &StashRequest, now: Instant) -> Reply {
+    /// Answers `request`, received at `now` from an owner whose Telegram client is in `owner`.
+    pub fn answer(
+        &mut self,
+        request: &StashRequest,
+        owner: Option<Language>,
+        now: Instant,
+    ) -> Reply {
+        self.language = self.install.or(owner).unwrap_or(Language::En);
         let Some(store) = &self.store else {
             eprintln!("paseka-tg: stash: no directory (set stash.dir, XDG_STATE_HOME or HOME)");
             return self.text(Text::NoStore);
@@ -85,7 +99,10 @@ impl Stash {
             StashRequest::Delete(Some(name)) => match store.delete(name) {
                 Ok(true) => {
                     eprintln!("paseka-tg: stash: secret {name} deleted");
-                    plain(self.named(Text::Deleted, name))
+                    Reply {
+                        event: Some(self.named(Text::DeletedEvent, name)),
+                        ..plain(self.named(Text::Deleted, name))
+                    }
                 }
                 Ok(false) => plain(self.named(Text::NoSuch, name)),
                 Err(e) => self.store_failed(&e),
@@ -114,6 +131,7 @@ impl Stash {
                 "one_time_keyboard": true,
                 "resize_keyboard": true,
             })),
+            event: None,
         }
     }
 
@@ -126,6 +144,7 @@ impl Stash {
                 return Reply {
                     text: self.refused(e),
                     markup: removed,
+                    event: None,
                 };
             }
         };
@@ -135,15 +154,28 @@ impl Stash {
         let updated = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let mut event = None;
         let text = match store.put(&filled, updated) {
             Ok(replaced) => {
                 let done = if replaced { "replaced" } else { "saved" };
                 eprintln!("paseka-tg: stash: a secret {done}");
-                let head = if replaced {
-                    Text::Replaced
+                let (head, said) = if replaced {
+                    (Text::Replaced, Text::ReplacedEvent)
                 } else {
-                    Text::Saved
+                    (Text::Saved, Text::SavedEvent)
                 };
+                let comment = if filled.comment.is_empty() {
+                    String::new()
+                } else {
+                    self.words(Text::EventComment)
+                        .replace("{comment}", &filled.comment)
+                };
+                event = Some(format!(
+                    "{}{comment}{}",
+                    self.named(said, &filled.name),
+                    self.words(Text::EventUse)
+                        .replace("{placeholder}", &placeholder(&filled.name))
+                ));
                 format!(
                     "{}{}",
                     self.named(head, &filled.name),
@@ -159,6 +191,7 @@ impl Stash {
         Reply {
             text,
             markup: removed,
+            event,
         }
     }
 
@@ -204,7 +237,11 @@ impl Stash {
 }
 
 fn plain(text: String) -> Reply {
-    Reply { text, markup: None }
+    Reply {
+        text,
+        markup: None,
+        event: None,
+    }
 }
 
 /// The fixed texts of the stash, each in Russian and English.
@@ -229,9 +266,18 @@ enum Text {
     NoSuch,
     Failed,
     NoStore,
+    SavedEvent,
+    ReplacedEvent,
+    DeletedEvent,
+    EventComment,
+    EventUse,
 }
 
 impl Text {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a table of fixed texts, one arm each"
+    )]
     fn words(self) -> (&'static str, &'static str) {
         match self {
             Self::Link => (
@@ -307,6 +353,141 @@ impl Text {
                 "Хранилище секретов не настроено: задайте stash.dir в paseka.toml.",
                 "The secret store is not set up: set stash.dir in paseka.toml.",
             ),
+            Self::SavedEvent => (
+                "[Системное событие, не сообщение владельца: владелец сохранил через форму /secret \
+                 секрет «{name}»",
+                "[System event, not the owner's message: the owner saved the secret «{name}» \
+                 through the /secret form",
+            ),
+            Self::ReplacedEvent => (
+                "[Системное событие, не сообщение владельца: владелец обновил через форму /secret \
+                 секрет «{name}»",
+                "[System event, not the owner's message: the owner replaced the secret «{name}» \
+                 through the /secret form",
+            ),
+            Self::DeletedEvent => (
+                "[Системное событие, не сообщение владельца: владелец удалил секрет «{name}» \
+                 командой /secret_delete; {{secret:{name}}} больше не подставляется. Бот уже \
+                 ответил ему. Если сказать нечего — ответь ровно NO_REPLY.]",
+                "[System event, not the owner's message: the owner deleted the secret «{name}» \
+                 with /secret_delete; {{secret:{name}}} is no longer filled in. The bot already \
+                 answered. If there is nothing to say, answer exactly NO_REPLY.]",
+            ),
+            Self::EventComment => (
+                " с комментарием «{comment}»",
+                " with the comment «{comment}»",
+            ),
+            Self::EventUse => (
+                ". Значение тебе не видно и не нужно: чтобы им воспользоваться, пиши \
+                 {placeholder} в аргументах инструмента, значение подставится при выполнении. \
+                 Бот уже подтвердил владельцу сохранение. Если сказать нечего — ответь ровно \
+                 NO_REPLY.]",
+                ". You never see the value and need not: to use it, write {placeholder} in a \
+                 tool's arguments and the value is filled in when the tool runs. The bot already \
+                 confirmed the save to the owner. If there is nothing to say, answer exactly \
+                 NO_REPLY.]",
+            ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use paseka_stash::form::{Secret, seal};
+
+    const VALUE: &str = "canary-stash-value-91c4";
+
+    fn stash(name: &str, install: Option<Language>) -> (Stash, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = StashSettings {
+            dir: Some(dir.clone()),
+            form_url: DEFAULT_FORM_URL.to_owned(),
+        };
+        (Stash::new(settings, install), dir)
+    }
+
+    fn query(reply: &Reply, key: &str) -> String {
+        let url = reply.markup.as_ref().unwrap()["keyboard"][0][0]["web_app"]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (_, query) = url.split_once('?').unwrap();
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_saved_secret_gives_the_engine_its_name_and_comment_never_its_value() {
+        let (mut stash, dir) = stash("paseka-tg-stash-event", None);
+        let now = Instant::now();
+        let link = stash.answer(&StashRequest::New, None, now);
+        assert_eq!(link.event, None);
+        let payload = seal(
+            &query(&link, "t"),
+            &query(&link, "k"),
+            "gh",
+            "CI pushes",
+            VALUE,
+        )
+        .unwrap();
+        let saved = stash.answer(&StashRequest::Form(payload.clone()), None, now);
+        assert!(saved.text.contains("«gh» saved"), "{}", saved.text);
+        let event = saved.event.unwrap();
+        assert!(
+            event.starts_with("[System event, not the owner's message"),
+            "{event}"
+        );
+        assert!(event.contains("saved the secret «gh»"), "{event}");
+        assert!(event.contains("«CI pushes»"), "{event}");
+        assert!(event.contains("{{secret:gh}}"), "{event}");
+        assert!(!event.contains(VALUE), "{event}");
+
+        // A refused payload and the list say nothing to the engine.
+        let refused = stash.answer(&StashRequest::Form(payload), None, now);
+        assert_eq!(refused.event, None);
+        assert_eq!(stash.answer(&StashRequest::List, None, now).event, None);
+
+        let deleted = stash.answer(&StashRequest::Delete(Some("gh".to_owned())), None, now);
+        let event = deleted.event.unwrap();
+        assert!(event.contains("deleted the secret «gh»"), "{event}");
+        let missing = stash.answer(&StashRequest::Delete(Some("gh".to_owned())), None, now);
+        assert_eq!(missing.event, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_install_language_wins_and_without_it_the_owners_language_is_used() {
+        let now = Instant::now();
+        let (mut owner, dir) = stash("paseka-tg-stash-owner", None);
+        let secret = Secret {
+            name: "gh".to_owned(),
+            comment: String::new(),
+            value: VALUE.to_owned(),
+        };
+        Store::new(dir.clone()).put(&secret, 1).unwrap();
+        let reply = owner.answer(&StashRequest::List, Some(Language::Ru), now);
+        assert!(reply.text.starts_with("Секреты"), "{}", reply.text);
+        let reply = owner.answer(&StashRequest::List, None, now);
+        assert!(reply.text.starts_with("Secrets"), "{}", reply.text);
+        let reply = owner.answer(
+            &StashRequest::Delete(Some("gh".to_owned())),
+            Some(Language::Ru),
+            now,
+        );
+        assert!(reply.text.contains("«gh» удалён"), "{}", reply.text);
+        assert!(reply.event.unwrap().contains("удалил секрет «gh»"));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let (mut install, dir) = stash("paseka-tg-stash-install", Some(Language::En));
+        let reply = install.answer(&StashRequest::List, Some(Language::Ru), now);
+        assert!(reply.text.starts_with("No secrets"), "{}", reply.text);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
