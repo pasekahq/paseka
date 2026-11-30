@@ -1,9 +1,14 @@
 id = "plugin.nutrition.reminders"
 title = "The ask and the evening summary at their times, none in quiet hours or when off"
-tags = ["plugin", "plugin:nutrition", "gated"]
+tags = ["plugin", "plugin:nutrition"]
 needs = "installed"
 target = ["container", "vm"]
 model = "none"
 seed = 20261137
 timeout_s = 600
-# gated: the host creates no hive series yet (ADR-0129 section 9)
+# Ungated 2026-11-30: the host makes each schedule a hive reminder series (ADR-0129 section 9,
+# amendment). The mechanical assertions run in CI as the Rust test
+# `crates/core/tests/plugins.rs::the_schedules_become_hive_series_and_the_agent_sets_the_targets`
+# (a series per set time, none while empty or off, a changed time stops the old series), and the
+# hive's delivery at the due time in `hive-py/tests/hive/test_reminder.py`. Quiet hours are not a
+# core setting yet (ADR-0126 section 6): the owner's own times are the only window.

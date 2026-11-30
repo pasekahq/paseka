@@ -53,7 +53,7 @@ output = "schema/tools.json#/nutrition_product_upsert/output"
 name = "nutrition_log"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Store a meal the owner ate: the owner's words verbatim and its items (catalogue products with amounts, shares of a batch dish, or free items with all seven values, null when unknown). The program resolves the catalogue, checks the values, refuses a duplicate within the hour and answers the stored meal and the day's totals; report those numbers."
+description_en = "Store a meal the owner ate: the owner's words verbatim and its items (catalogue products with amounts, shares of a batch dish, or free items with all seven values, null when unknown). The program resolves the catalogue, checks the values, refuses a duplicate within the hour and answers the stored meal and the day's totals; report those numbers. A catalogue item without an amount is logged as its usual portion or one piece and the program opens a question about it (asked): add that question to your reply in one line with its options."
 description_ru = "Записать приём пищи: слова владельца дословно и позиции (продукты каталога с количеством, доли блюда или свободные позиции со всеми семью значениями). Программа считает и отвечает записанным приёмом и итогом дня."
 input = "schema/tools.json#/nutrition_log/input"
 output = "schema/tools.json#/nutrition_log/output"
@@ -98,8 +98,8 @@ output = "schema/tools.json#/nutrition_period/output"
 name = "nutrition_waiting"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Open questions to the owner about their food: list them, ask one with options, or answer one."
-description_ru = "Открытые вопросы владельцу о еде: список, задать вопрос с вариантами, ответить."
+description_en = "Open questions to the owner about their food («Ждёт вас» on the dashboard): list them, ask one with options when a record is unclear, or answer one with the owner's reply from the chat. The first answer, from the chat or the web, counts; a later one is refused as already answered. An answer naming grams to a question the program opened corrects the meal itself (applied)."
+description_ru = "Открытые вопросы владельцу о еде («Ждёт вас» в дашборде): список, задать вопрос с вариантами, ответить словами владельца из чата. Засчитывается первый ответ — из чата или из веба; ответ с граммами на вопрос программы сам исправляет запись."
 input = "schema/tools.json#/nutrition_waiting/input"
 output = "schema/tools.json#/nutrition_waiting/output"
 
@@ -202,9 +202,9 @@ dated = false
 [[setting]]
 key = "summary_time"
 type = "time"
-default = "21:30"
-label_en = "Evening summary at"
-label_ru = "Вечерняя сводка в"
+default = ""
+label_en = "Evening summary at (off when empty)"
+label_ru = "Вечерняя сводка в (пусто — не присылать)"
 dated = false
 
 [[schedule]]

@@ -22,10 +22,14 @@ use super::Settings;
 use super::manifest::{self, Package, hex, text_in};
 use super::registry::Registry;
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
+use super::series::{self, Wanted};
 use super::zone::{Zone, civil_from_days};
 
 /// The `core_state` key of the last day `core.day_closed` was emitted for.
 const LAST_CLOSED: &str = "last_closed_day";
+/// The host's own `agent` tool: an enabled plugin's settings, read and set as the owner asks in
+/// the chat (ADR-0129 section 6, amendment of 2026-11-30).
+pub const SETTINGS_TOOL: &str = "plugin_settings";
 /// A failed delivery is dropped after this many seconds.
 const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
@@ -862,11 +866,105 @@ impl Host {
     /// # Errors
     /// As [`Host::enable`] and [`Host::disable`].
     pub fn toggle(&self, name: &str, on: bool, lang: &str) -> Result<PluginEntry, Refusal> {
-        if on {
+        let entry = if on {
             self.enable(name, lang)
         } else {
             self.disable(name, lang)
+        };
+        // The plugin's schedules start or stop with it: the daemon's loop brings the series in line.
+        self.notify();
+        entry
+    }
+
+    /// The schedules of the enabled plugins that should be hive series now: each `[[schedule]]`
+    /// with a `cron`, and each with an `at_setting` whose value today is a time (ADR-0129
+    /// section 9). A schedule with only `every` makes none yet.
+    pub fn wanted_series(&self) -> Vec<Wanted> {
+        let lang = self.settings.lang;
+        let mut out = Vec::new();
+        for package in self.packages() {
+            let name = package.name();
+            if !self.enabled(name) {
+                continue;
+            }
+            let values = self.settings_of(name, lang).unwrap_or_default();
+            let title = text_in(&package.manifest.title, lang);
+            for schedule in package.manifest.schedule.as_deref().unwrap_or_default() {
+                let cron = match (&schedule.at_setting, &schedule.cron) {
+                    (Some(key), _) => values
+                        .iter()
+                        .find(|s| s.key == *key)
+                        .and_then(|s| parse_hhmm(&s.value))
+                        .map(series::daily),
+                    (None, Some(cron)) => Some(cron.clone()),
+                    (None, None) => None,
+                };
+                let Some(cron) = cron else {
+                    continue;
+                };
+                let text = schedule
+                    .text
+                    .as_ref()
+                    .map_or_else(|| schedule.id.clone(), |t| text_in(t, lang));
+                out.push(Wanted {
+                    plugin: name.to_owned(),
+                    schedule: schedule.id.clone(),
+                    cron,
+                    title: format!("{title}: {text}"),
+                    text,
+                    tool: schedule.tool.clone(),
+                });
+            }
         }
+        out
+    }
+
+    /// Brings the hive series in line with [`Host::wanted_series`]: stops each series whose
+    /// schedule is off or changed, then makes each one missing; answers how many changed. Without
+    /// `hive_mcp` it does nothing.
+    ///
+    /// # Errors
+    /// The hive's CLI or the registry failed; what was done before stays recorded, and the next
+    /// call goes on from there.
+    pub fn sync_series(&self) -> Result<usize, String> {
+        let Some(cli) = self.settings.hive.as_ref() else {
+            return Ok(0);
+        };
+        let wanted = self.wanted_series();
+        let mut changed = 0;
+        let rows = lock(&self.registry).series()?;
+        for row in rows {
+            let keep = wanted.iter().any(|w| {
+                w.plugin == row.plugin && w.schedule == row.schedule && w.cron == row.cron
+            });
+            if keep {
+                continue;
+            }
+            series::stop(cli, &row.card)?;
+            lock(&self.registry).drop_series(&row.plugin, &row.schedule)?;
+            self.audit(
+                &row.plugin,
+                &format!("schedule {} stopped: series {}", row.schedule, row.card),
+            );
+            changed += 1;
+        }
+        let rows = lock(&self.registry).series()?;
+        for w in wanted {
+            if rows
+                .iter()
+                .any(|r| r.plugin == w.plugin && r.schedule == w.schedule)
+            {
+                continue;
+            }
+            let card = series::create(cli, &w, self.settings.timezone.as_deref(), now())?;
+            lock(&self.registry).set_series(&w.plugin, &w.schedule, &w.cron, &card)?;
+            self.audit(
+                &w.plugin,
+                &format!("schedule {} at {:?}: series {card}", w.schedule, w.cron),
+            );
+            changed += 1;
+        }
+        Ok(changed)
     }
 
     fn skills_target(&self, name: &str) -> Option<PathBuf> {
@@ -995,10 +1093,82 @@ impl Host {
             .set_setting(plugin, key, from, value, setting.dated)
             .map_err(internal)?;
         self.audit(plugin, &format!("setting {key} = {value:?} from {from}"));
+        // A schedule's time may have changed: the daemon's loop brings the series in line.
+        self.notify();
         self.settings_of(plugin, lang)?
             .into_iter()
             .find(|s| s.key == key)
             .ok_or_else(|| internal("the setting vanished"))
+    }
+
+    /// The tool [`SETTINGS_TOOL`]: the settings of the enabled plugin `args.plugin` with their
+    /// values in force today, after the values of `args.set` (key to text, number or bool) are
+    /// stored, the dated ones from `args.valid_from` (today by default). Every value is checked
+    /// before any is stored.
+    ///
+    /// # Errors
+    /// `invalid` arguments, `unknown_plugin`, `off`, `not_found` for an unknown key, `invalid` for
+    /// a value of another type.
+    pub fn agent_settings(&self, args: &Map<String, Value>, lang: &str) -> Result<Value, Refusal> {
+        let bad = |m: &str| refusal(RefusalCode::Invalid, m);
+        let plugin = args
+            .get("plugin")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("plugin names an enabled plugin"))?;
+        let package = self.package(plugin)?;
+        if !self.enabled(plugin) {
+            return Err(refusal(
+                RefusalCode::Off,
+                format!("the plugin {plugin} is off; its data is kept"),
+            ));
+        }
+        let valid_from = match args.get("valid_from") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(day)) => Some(day.as_str()),
+            Some(_) => return Err(bad("valid_from is YYYY-MM-DD")),
+        };
+        let mut values = Vec::new();
+        match args.get("set") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(set)) => {
+                for (key, value) in set {
+                    let text = match value {
+                        Value::String(text) => text.trim().to_owned(),
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        _ => return Err(bad("a setting's value is a text, a number or a bool")),
+                    };
+                    let Some(setting) = package
+                        .manifest
+                        .setting
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|s| s.key == *key)
+                    else {
+                        return Err(refusal(
+                            RefusalCode::NotFound,
+                            format!("{plugin} has no setting {key}"),
+                        ));
+                    };
+                    let options = setting.options.clone().unwrap_or_default();
+                    if !valid_setting(setting.r#type, &options, &text) {
+                        return Err(refusal(
+                            RefusalCode::Invalid,
+                            format!("{key} must be a {} value", setting.r#type.as_str()),
+                        ));
+                    }
+                    values.push((key.clone(), text));
+                }
+            }
+            Some(_) => return Err(bad("set maps setting keys to values")),
+        }
+        for (key, text) in &values {
+            self.set_setting(plugin, key, text, valid_from, lang)?;
+        }
+        let changed: Vec<&String> = values.iter().map(|(key, _)| key).collect();
+        let settings = self.settings_of(plugin, lang)?;
+        Ok(json!({"plugin": plugin, "changed": changed, "settings": settings}))
     }
 
     /// The prompts of `plugin`, or of every installed plugin, in `lang`.
