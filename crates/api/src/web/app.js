@@ -280,11 +280,14 @@
     const status = h('p.small.muted.board-status', { role: 'status' });
     const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
     V.append(main, [status, grid]);
+    let again = null;
     const draw = function () {
       if (route()[0] !== 'board') return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
         status.textContent = t('board_updated', { t: V.timeOf(board.now_local) });
+        // The server answered with its last snapshot and is reading a newer one: ask again soon.
+        if (board.refreshing && !again) again = window.setTimeout(function () { again = null; draw(); }, 2000);
         (board.columns || []).forEach(function (col) {
           const cards = (col.cards || []).map(function (card) { return boardCard(card, col.key); });
           const list = h('ul.bcol-list');

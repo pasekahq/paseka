@@ -635,6 +635,7 @@ fn the_agents_board_and_home_read_the_hive() {
         .map(|c| c["key"].as_str().unwrap())
         .collect();
     assert_eq!(keys, ["queue", "working", "waiting", "check", "done"]);
+    assert_eq!(board["refreshing"], false);
     assert_eq!(board["columns"][0]["cards"][0]["id"], "h_0000000d");
     let working = &board["columns"][1]["cards"][0];
     assert_eq!(working["title"], "Пишет отчёт");
