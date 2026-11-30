@@ -85,6 +85,54 @@ impl StashRequest {
     }
 }
 
+/// An owner request of the feedback block (ADR-0127, ADR-0134). `paseka-tg` answers it itself by
+/// running `paseka-feedback`: it never reaches the engine as a turn, and no tool of the model can
+/// make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackRequest {
+    /// `/bug [words]`: mark the last turn and draft a bug report of it.
+    Bug(Option<String>),
+    /// `/feedback`: build the pending statistics batch and show its summary.
+    Digest,
+    /// `/feedback send HASH`: approve the batch or report with this hash and export it.
+    Send(String),
+    /// `/feedback no HASH`: reject it.
+    No(String),
+    /// `/feedback` with other words: its usage.
+    Usage,
+    /// `/insights [days]`: the owner's own report.
+    Insights(Option<u64>),
+}
+
+impl FeedbackRequest {
+    /// Parses `/bug`, `/feedback` and `/insights` (each also as `/name@bot`); `None` for other
+    /// text.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim_start();
+        let (head, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let name = command_name(head.strip_prefix('/')?).to_lowercase();
+        let args = args.trim();
+        let hex = |h: &str| {
+            (h.len() >= 8 && h.len() <= 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| h.to_ascii_lowercase())
+        };
+        match name.as_str() {
+            "bug" => Some(Self::Bug((!args.is_empty()).then(|| args.to_owned()))),
+            "insights" => Some(Self::Insights(args.parse().ok())),
+            "feedback" => {
+                let words: Vec<&str> = args.split_whitespace().collect();
+                Some(match words.as_slice() {
+                    [] => Self::Digest,
+                    ["send" | "yes", h] => hex(h).map_or(Self::Usage, Self::Send),
+                    ["no" | "reject", h] => hex(h).map_or(Self::Usage, Self::No),
+                    _ => Self::Usage,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Flags of `/model` the reference parser consumes; only `--global` changes the reply here.
 const MODEL_FLAGS: [&str; 4] = ["global", "session", "refresh", "once"];
 
@@ -375,5 +423,31 @@ fn context_display(n: u64) -> String {
         format!("{}K", n / 1_000)
     } else {
         n.to_string()
+    }
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::FeedbackRequest as F;
+
+    #[test]
+    fn feedback_commands_parse() {
+        assert_eq!(F::parse("/bug"), Some(F::Bug(None)));
+        assert_eq!(
+            F::parse("/bug@some_bot it forgot my list"),
+            Some(F::Bug(Some("it forgot my list".to_owned())))
+        );
+        assert_eq!(F::parse("/feedback"), Some(F::Digest));
+        assert_eq!(
+            F::parse("/feedback send 0A1B2C3D"),
+            Some(F::Send("0a1b2c3d".to_owned()))
+        );
+        assert_eq!(
+            F::parse("/feedback no 0a1b2c3d4e"),
+            Some(F::No("0a1b2c3d4e".to_owned()))
+        );
+        assert_eq!(F::parse("/feedback send xyz"), Some(F::Usage));
+        assert_eq!(F::parse("/insights 30"), Some(F::Insights(Some(30))));
+        assert_eq!(F::parse("/new"), None);
     }
 }

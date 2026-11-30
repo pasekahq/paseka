@@ -23,6 +23,7 @@
 pub mod batch;
 pub mod collect;
 pub mod config;
+pub mod engine;
 pub mod guard;
 pub mod insights;
 pub mod journal;

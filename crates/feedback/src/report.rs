@@ -236,6 +236,40 @@ pub fn draft(
             |r| r.get(0),
         )
         .map_err(sql)?;
+    let mut input = input.clone();
+    if input.story.is_none()
+        && drafts_today.unsigned_abs() < settings.bug_drafts_per_day
+        && let Some(socket) = &settings.c6_socket
+    {
+        let comment: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT comment FROM \"case\" WHERE turn = ?1",
+                [turn_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?
+            .flatten();
+        let words = input.words.clone().or(comment).unwrap_or_default();
+        match crate::engine::draft(socket, session.unsigned_abs(), &words, settings) {
+            Ok(drafted) => {
+                if let Some(story) = drafted.story {
+                    let mut value = serde_json::to_value(&story).map_err(|e| e.to_string())?;
+                    value["drafted_by"] = Value::from(drafted.drafted_by.unwrap_or_default());
+                    input.story = Some(value);
+                } else if let Some(e) = drafted.error {
+                    eprintln!("paseka-feedback: the model could not draft the report: {e}");
+                }
+                input.window.extend(drafted.window.iter().map(|m| {
+                    serde_json::json!({"from": m.from.as_str(), "text": m.text, "picked": false})
+                }));
+                input.exact.extend(drafted.exact);
+            }
+            Err(e) => eprintln!("paseka-feedback: the engine drafted nothing: {e}"),
+        }
+    }
+    input.exact.extend(settings.owner_names.iter().cloned());
     let story_input = input
         .story
         .as_ref()

@@ -21,8 +21,8 @@ mod update;
 
 pub use coalesce::Timing;
 pub use command::{
-    Command, Engine, EngineError, EngineStatus, Interrupted, NewSession, RouteSwitch, StashRequest,
-    run_command,
+    Command, Engine, EngineError, EngineStatus, FeedbackRequest, Interrupted, NewSession,
+    RouteSwitch, StashRequest, run_command,
 };
 pub use event::{MessageKind, ReplyContext};
 pub use localtime::{LocalTime, ZONEINFO_DIRS, Zone, ZoneError};

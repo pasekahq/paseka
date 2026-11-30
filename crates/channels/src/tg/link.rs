@@ -165,6 +165,14 @@ impl Dispatch for Link {
                     self.queue(chat_id, Job::Turn(system_event(chat_id, event)));
                 }
             }
+            Output::Feedback {
+                chat_id,
+                message_id,
+                request,
+            } => {
+                self.counts.commands += 1;
+                super::feedback::spawn(&self.outbox, chat_id, message_id, request);
+            }
             Output::Notice {
                 chat_id,
                 reply_to,

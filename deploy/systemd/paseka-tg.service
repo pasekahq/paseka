@@ -17,13 +17,14 @@ RestartSec=5s
 RestartSteps=5
 RestartMaxDelaySec=60s
 RestartPreventExitStatus=2
-StateDirectory=paseka/telegram
+# paseka/feedback: /bug and /feedback run paseka-feedback, which writes its store there (ADR-0134).
+StateDirectory=paseka/telegram paseka/feedback
 StateDirectoryMode=0700
 
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%S/paseka/telegram
+ReadWritePaths=%S/paseka/telegram %S/paseka/feedback
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service

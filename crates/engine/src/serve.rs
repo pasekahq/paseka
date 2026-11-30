@@ -28,12 +28,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c6::{
-    Ack, Delivery, DeliveryReport, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
-    InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
-    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
-    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SubmitTurnRequest,
-    SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId,
-    TurnOutcome, TurnReport, TurnState,
+    Ack, Delivery, DeliveryReport, DraftBugReport, DraftBugReportRequest, Empty,
+    Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
+    InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
+    RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped, RouteSet, SessionStatus,
+    SetRouteRequest, StatusRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent,
+    TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -81,6 +81,18 @@ pub trait Runner: Send + Sync {
     /// The gateway could not be reached or answered off its contract.
     fn lists_route(&self, _alias: &str) -> Result<bool, String> {
         Ok(true)
+    }
+
+    /// The story of a bug report of `request.session` (C6 `draft_bug_report`, ADR-0134): not a
+    /// turn. A runner without a journal and a gateway answers with `error`.
+    fn draft_bug_report(&self, _request: &DraftBugReportRequest) -> DraftBugReport {
+        DraftBugReport {
+            story: None,
+            drafted_by: None,
+            window: Vec::new(),
+            exact: Vec::new(),
+            error: Some("this runtime drafts no bug reports".to_owned()),
+        }
     }
 }
 
@@ -198,6 +210,7 @@ pub fn is_route_alias(text: &str) -> bool {
 /// A C6 method the server serves.
 #[derive(Debug, Clone, Copy)]
 enum Method {
+    DraftBugReport,
     InboxTurns,
     Inject,
     Interrupt,
@@ -753,6 +766,11 @@ impl Server {
                 }
                 serde_json::to_vec(&self.interrupt(&request.session))
             }
+            Method::DraftBugReport => {
+                let request: DraftBugReportRequest =
+                    serde_json::from_value(input).map_err(|_| invalid_body())?;
+                serde_json::to_vec(&self.runner.draft_bug_report(&request))
+            }
             Method::IsIdle => {
                 let Empty {} = serde_json::from_value(input).map_err(|_| invalid_body())?;
                 serde_json::to_vec(&self.is_idle(deadline)?)
@@ -1238,6 +1256,8 @@ impl Server {
                 context: None,
                 images: None,
                 message_id: None,
+                received_at: None,
+                stt_ms: None,
             },
             sender: Sender::Event,
         };
@@ -1693,6 +1713,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         return Err(error(ErrorCode::BadRequest, "malformed request line"));
     }
     let method = match target.strip_prefix("/v1/").filter(|_| verb == "POST") {
+        Some("draft_bug_report") => Method::DraftBugReport,
         Some("inbox_turns") => Method::InboxTurns,
         Some("inject") => Method::Inject,
         Some("interrupt") => Method::Interrupt,
