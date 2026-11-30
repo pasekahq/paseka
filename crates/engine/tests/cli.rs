@@ -3170,7 +3170,11 @@ fn report_export_names_no_mcp_server_and_no_route_alias_of_the_owner() {
             "is_error": false}),
         json!({"v": 1, "at": 2.5, "kind": "tool", "name": "read_file", "is_error": false}),
     ];
-    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut text = String::new();
+    for line in &lines {
+        text.push_str(&line.to_string());
+        text.push('\n');
+    }
     fs::write(&events, text).unwrap();
     let config = write_config(
         &dir.0,
