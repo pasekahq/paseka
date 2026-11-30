@@ -384,26 +384,100 @@ fn differs(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
+/// The source a value of `args` claims: its own, the call's, or the owner.
+fn given_source(args: &ProductArgs, key: &str) -> String {
+    args.sources
+        .get(key)
+        .cloned()
+        .or_else(|| args.source.clone())
+        .unwrap_or_else(|| "owner".to_owned())
+}
+
+/// `current` (or a new product) with `args` merged in: a value is kept when its source ranks
+/// above the new one's. Answers the merged product and the keys kept.
+fn merged(
+    current: Option<&Product>,
+    args: &ProductArgs,
+    key: &str,
+) -> Result<(Product, Vec<String>), Fail> {
+    let mut next = current.cloned().unwrap_or_else(|| Product {
+        id: 0,
+        key: key.to_owned(),
+        version: 0,
+        name: args.name.clone(),
+        aliases: Vec::new(),
+        brand: None,
+        barcode: None,
+        unit: "g".to_owned(),
+        piece_g: None,
+        portion: None,
+        per_100: Values::new(),
+        sources: BTreeMap::new(),
+        archived: false,
+    });
+    let mut kept = Vec::new();
+    for (k, v) in &args.per_100 {
+        let source = given_source(args, k);
+        let theirs = next.sources.get(k).map_or(0, |s| source_rank(s));
+        let has_value = next.per_100.get(k).copied().flatten().is_some();
+        if current.is_some() && has_value && theirs > source_rank(&source) {
+            kept.push(k.clone());
+            continue;
+        }
+        next.per_100.insert(k.clone(), *v);
+        next.sources.insert(k.clone(), source);
+    }
+    let missing = values::missing(&next.per_100);
+    if !missing.is_empty() {
+        return Err(invalid(format!(
+            "a product needs the seven values per 100 (a number, or null for unknown); missing {}",
+            missing.join(", ")
+        )));
+    }
+    let mut aliases: BTreeSet<String> = next.aliases.iter().cloned().collect();
+    aliases.extend(args.aliases.iter().map(|a| a.trim().to_lowercase()));
+    next.aliases = aliases.into_iter().filter(|a| !a.is_empty()).collect();
+    next.name.clone_from(&args.name);
+    if let Some(brand) = &args.brand {
+        next.brand = Some(brand.clone());
+    }
+    if let Some(barcode) = &args.barcode {
+        next.barcode = Some(barcode.clone());
+    }
+    if let Some(unit) = &args.unit {
+        next.unit.clone_from(unit);
+    }
+    next.piece_g = args.piece_g.or(next.piece_g);
+    next.portion = args.portion.or(next.portion);
+    next.archived = args.archived.unwrap_or(next.archived);
+    Ok((next, kept))
+}
+
+/// Whether `next` differs from `current` in what makes a new version: brand, barcode, unit or
+/// a value.
+fn new_version(current: &Product, next: &Product) -> bool {
+    current.brand != next.brand
+        || current.barcode != next.barcode
+        || current.unit != next.unit
+        || SEVEN.iter().copied().chain(values::OPTIONAL).any(|k| {
+            differs(
+                current.per_100.get(k).copied().flatten(),
+                next.per_100.get(k).copied().flatten(),
+            )
+        })
+}
+
 fn product_upsert(conn: &mut Connection, ctx: &Ctx, args: &ProductArgs) -> Result<Value, Fail> {
     values::check(&args.per_100, "per_100").map_err(invalid)?;
     let key = args.key.clone().unwrap_or_else(|| slug(&args.name));
     if key.is_empty() {
         return Err(invalid("the product needs a name"));
     }
-    let unit = args.unit.clone();
-    if unit.as_deref().is_some_and(|u| u != "g" && u != "ml") {
+    if args.unit.as_deref().is_some_and(|u| u != "g" && u != "ml") {
         return Err(invalid("unit must be g or ml"));
     }
-    let given_source = |k: &str| -> String {
-        args.sources
-            .get(k)
-            .cloned()
-            .or_else(|| args.source.clone())
-            .unwrap_or_else(|| "owner".to_owned())
-    };
     for k in args.per_100.keys() {
-        let source = given_source(k);
-        if !valid_source(&source) {
+        if !valid_source(&given_source(args, k)) {
             return Err(invalid(format!(
                 "source of {k} must be owner, label, off:<barcode> or estimate"
             )));
@@ -411,77 +485,9 @@ fn product_upsert(conn: &mut Connection, ctx: &Ctx, args: &ProductArgs) -> Resul
     }
     let tx = conn.transaction()?;
     let current = current_by_key(&tx, &key)?;
-    let mut per_100 = current
-        .as_ref()
-        .map(|p| p.per_100.clone())
-        .unwrap_or_default();
-    let mut sources = current
-        .as_ref()
-        .map(|p| p.sources.clone())
-        .unwrap_or_default();
-    let mut kept = Vec::new();
-    for (k, v) in &args.per_100 {
-        let source = given_source(k);
-        let theirs = sources.get(k).map_or(0, |s| source_rank(s));
-        let has_value = per_100.get(k).copied().flatten().is_some();
-        if current.is_some() && has_value && theirs > source_rank(&source) {
-            kept.push(k.clone());
-            continue;
-        }
-        per_100.insert(k.clone(), *v);
-        sources.insert(k.clone(), source);
-    }
-    let missing = values::missing(&per_100);
-    if !missing.is_empty() {
-        return Err(invalid(format!(
-            "a product needs the seven values per 100 (a number, or null for unknown); missing {}",
-            missing.join(", ")
-        )));
-    }
-    let mut aliases: BTreeSet<String> = current
-        .as_ref()
-        .map(|p| p.aliases.iter().cloned().collect())
-        .unwrap_or_default();
-    aliases.extend(args.aliases.iter().map(|a| a.trim().to_lowercase()));
-    let aliases: Vec<String> = aliases.into_iter().filter(|a| !a.is_empty()).collect();
-    let brand = args
-        .brand
-        .clone()
-        .or_else(|| current.as_ref().and_then(|p| p.brand.clone()));
-    let barcode = args
-        .barcode
-        .clone()
-        .or_else(|| current.as_ref().and_then(|p| p.barcode.clone()));
-    let unit = unit
-        .or_else(|| current.as_ref().map(|p| p.unit.clone()))
-        .unwrap_or_else(|| "g".to_owned());
-    let piece_g = args
-        .piece_g
-        .or_else(|| current.as_ref().and_then(|p| p.piece_g));
-    let portion = args
-        .portion
-        .or_else(|| current.as_ref().and_then(|p| p.portion));
-    let archived = args
-        .archived
-        .unwrap_or_else(|| current.as_ref().is_some_and(|p| p.archived));
-    let new_version = match &current {
-        None => true,
-        Some(p) => {
-            p.brand != brand
-                || p.barcode != barcode
-                || p.unit != unit
-                || SEVEN.iter().copied().chain(values::OPTIONAL).any(|k| {
-                    differs(
-                        p.per_100.get(k).copied().flatten(),
-                        per_100.get(k).copied().flatten(),
-                    )
-                })
-        }
-    };
-    let version = current
-        .as_ref()
-        .map_or(1, |p| p.version + i64::from(new_version));
-    if new_version {
+    let (next, kept) = merged(current.as_ref(), args, &key)?;
+    let versioned = current.as_ref().is_none_or(|p| new_version(p, &next));
+    if versioned {
         if let Some(p) = &current {
             tx.execute(
                 "UPDATE product SET valid_to = ?1 WHERE id = ?2",
@@ -494,32 +500,32 @@ fn product_upsert(conn: &mut Connection, ctx: &Ctx, args: &ProductArgs) -> Resul
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'owner')",
             params![
                 key,
-                version,
-                args.name,
-                json_text(&aliases)?,
-                brand,
-                barcode,
-                unit,
-                piece_g,
-                portion,
-                json_text(&per_100)?,
-                json_text(&sources)?,
+                next.version + 1,
+                next.name,
+                json_text(&next.aliases)?,
+                next.brand,
+                next.barcode,
+                next.unit,
+                next.piece_g,
+                next.portion,
+                json_text(&next.per_100)?,
+                json_text(&next.sources)?,
                 ctx.now,
-                archived
+                next.archived
             ],
         )?;
-    } else if let Some(p) = &current {
+    } else {
         tx.execute(
             "UPDATE product SET name = ?1, aliases = ?2, piece_g = ?3, portion = ?4, archived = ?5,
                                 sources = ?6 WHERE id = ?7",
             params![
-                args.name,
-                json_text(&aliases)?,
-                piece_g,
-                portion,
-                archived,
-                json_text(&sources)?,
-                p.id
+                next.name,
+                json_text(&next.aliases)?,
+                next.piece_g,
+                next.portion,
+                next.archived,
+                json_text(&next.sources)?,
+                next.id
             ],
         )?;
     }
@@ -528,7 +534,7 @@ fn product_upsert(conn: &mut Connection, ctx: &Ctx, args: &ProductArgs) -> Resul
     Ok(json!({
         "product": product_json(&stored),
         "created": current.is_none(),
-        "new_version": new_version && current.is_some(),
+        "new_version": versioned && current.is_some(),
         "kept_values": kept,
     }))
 }
@@ -628,7 +634,12 @@ fn resolve_catalogue(conn: &Connection, n: usize, arg: &ItemArgs) -> Result<Item
         estimates.remove(k);
     }
     if arg.estimate {
-        estimates.extend(arg.values.keys().cloned());
+        estimates.extend(
+            arg.values
+                .iter()
+                .filter(|(_, v)| v.is_some())
+                .map(|(k, _)| k.clone()),
+        );
     }
     estimates.extend(arg.estimates.iter().cloned());
     Ok(Item {
@@ -725,7 +736,12 @@ fn resolve_free(n: usize, arg: &ItemArgs) -> Result<Item, Fail> {
     }
     let mut estimates: BTreeSet<String> = arg.estimates.iter().cloned().collect();
     if arg.estimate {
-        estimates.extend(arg.values.keys().cloned());
+        estimates.extend(
+            arg.values
+                .iter()
+                .filter(|(_, v)| v.is_some())
+                .map(|(k, _)| k.clone()),
+        );
     }
     let source = arg
         .source
@@ -1273,6 +1289,7 @@ fn setting_on(ctx: &Ctx, key: &str, day: &str) -> Option<String> {
             .get(key)
             .and_then(Value::as_str)
             .map(str::to_owned)
+            .or_else(|| default_setting(key).map(str::to_owned))
     } else {
         history
             .iter()

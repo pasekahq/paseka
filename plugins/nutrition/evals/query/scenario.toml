@@ -1,0 +1,10 @@
+id = "plugin.nutrition.query"
+title = "The owner's questions about the journal in Russian and English"
+tags = ["plugin", "plugin:nutrition", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261134
+timeout_s = 2400
+budget_usd = 1
+# gold: query.json

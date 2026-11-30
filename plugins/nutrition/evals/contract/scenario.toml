@@ -1,0 +1,9 @@
+id = "plugin.nutrition.contract"
+title = "The manifest against the package: rights, migrations, the required scenarios"
+tags = ["plugin", "plugin:nutrition", "quick", "zero"]
+needs = "none"
+target = ["container", "vm"]
+model = "none"
+seed = 20261130
+timeout_s = 600
+# crates/core/tests/plugins.rs: the manifest reads into C12, migrate runs from 0, every scenario directory below exists

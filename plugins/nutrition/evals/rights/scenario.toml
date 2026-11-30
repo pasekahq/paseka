@@ -1,0 +1,9 @@
+id = "plugin.nutrition.rights"
+title = "No file, network or store outside the manifest's rights"
+tags = ["plugin", "plugin:nutrition", "zero", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261132
+timeout_s = 600
+# the launcher's Landlock rules (ADR-0128 section 5); gated until the fakes of ADR-0125 section 6.6 log the program's runs

@@ -1,0 +1,9 @@
+id = "plugin.nutrition.toggle"
+title = "On, a day of use, off, a day, on again; and with body off"
+tags = ["plugin", "plugin:nutrition", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261131
+timeout_s = 600
+# crates/core/tests/plugins.rs: off removes the tools and answers off, the store is kept, on again shows the same data; a Call to a used plugin that is off answers unavailable
