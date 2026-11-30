@@ -187,14 +187,14 @@ installed binary whose sha256 is neither the record's nor the release's. The ins
 those binaries like any other; keep a copy of one first if it is still needed.
 
 Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
-`paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for the 13
-files `SHA256SUMS` lists: the eleven binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-web`,
-`paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-garden`,
-`paseka-garden-embed` and the two files of `connectors/test/`; that `SHA256SUMS` equals the one in
-the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...` naming the ten
-binaries the script installs (all but `paseka-priv`, which is 5.2's) and one of the three record
-lines. The install prints `installed` or `unchanged` for each of the ten binaries and the backup
-script `paseka-backup` in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
+`paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for the 14
+files `SHA256SUMS` lists: the twelve binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-web`,
+`paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-backup`,
+`paseka-garden`, `paseka-garden-embed` and the two files of `connectors/test/`; that `SHA256SUMS`
+equals the one in the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...`
+naming the eleven binaries the script installs (all but `paseka-priv`, which is 5.2's) and one of
+the three record lines. The install prints `installed` or `unchanged` for each of the eleven
+binaries in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
 `write <CONFIG_HOME>/paseka/paseka.toml before the first start` and the `systemctl --user` commands;
 it starts nothing and installs no connector. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
 output of `git describe` above (ADR-0109).

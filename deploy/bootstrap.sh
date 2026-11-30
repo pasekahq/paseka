@@ -36,7 +36,8 @@
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
 # --system-engine, once root installed the engine's system unit, leaves the engine's user unit out
-# and installs the user drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3. A run that
+# and installs the clients' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3 and
+# docs/runbooks/backup-restore.md. A run that
 # changes nothing calls no systemctl and says so. It never prints the token. Without a qb gateway
 # socket it says that root mode sets qb up.
 # As root, --user NAME creates the account with its home or takes an existing one, turns its linger
@@ -79,8 +80,10 @@ minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
   paseka-backup.timer"
-# The user units that reach the system engine's socket (runbook part 6.3).
-client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain"
+# The user units that reach a system unit's socket: the engine's (runbook part 6.3) and, for the
+# backup's root command states, paseka-priv's (ADR-0118 section 12).
+client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain
+  paseka-backup"
 asked="engine.bot_name engine.owner_session telegram.owner_ids telegram.token_file"
 system_unit=/etc/systemd/system/paseka-engine.service
 rootdir=/var/lib/paseka
@@ -357,8 +360,8 @@ merge() {
 }
 
 # Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files
-# and drop-ins in $files. A record of an install before ADR-0118 names ADR-0115's backup script
-# $bindir/paseka-backup, which --uninstall removes; the install record holds the binary of that name.
+# and drop-ins in $files. It never writes $bindir/paseka-backup, which read_record accepts: the
+# install record holds that binary.
 save_record() {
   {
     echo "profile $profile"

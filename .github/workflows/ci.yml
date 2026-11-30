@@ -673,7 +673,8 @@ jobs:
               paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service) threshold=58 ;;
               # AF_UNIX only.
               paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
-              # The sandbox of paseka-tg.service with AF_NETLINK beside its families (ADR-0118 section 12).
+              # Measured 5.8 on ubuntu-24.04, systemd 255.4: the sandbox of paseka-tg.service with
+              # AF_NETLINK beside its families (ADR-0118 section 12).
               paseka-backup.service) threshold=59 ;;
               paseka-hive-mcp.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
@@ -803,7 +804,21 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
-          python3 ci/backup_run.py "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
+          python3 ci/backup_run.py round-trip "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
+      # ADR-0118 section 12: paseka-priv.service installed as root on a synthetic policy of one
+      # stdout = "caller" command of 20 MiB; the installed paseka-backup.service streams it into its
+      # spool through paseka-priv run. The script sets each host state of ADR-0069 with
+      # sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 and =0: under =1 with the
+      # clients' drop-in 90-system-engine.conf it succeeds, without it the state fails with the
+      # refused connect; under =0 without it the unit runs in its own mount namespace and succeeds.
+      # A runner that refuses =1 says so in the notice. It sets the sysctl back and removes what it
+      # installed.
+      - name: Backup root output through paseka-priv on both host states
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          python3 ci/backup_run.py host-states \
+            "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)" "$RUNNER_TEMP/release"
       # ADR-0069 section 2, ADR-0111, ADR-0117: the engine's system unit with its qb gateway proxy
       # and its drop-ins, installed for the runner's account by deploy/install.sh --system with sudo:
       # systemd-analyze verify and the manager's lists with the drop-ins of --sandbox, then the unit

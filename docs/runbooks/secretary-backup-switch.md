@@ -225,7 +225,8 @@ timeout_s = 1800
 stdout = "caller"
 ```
 
-`argv[0]` is absolute; `timeout_s` is at most 3600 and bounds a command whose client went away;
+`argv` is the program and the fixed arguments that followed `sudo -n` on the old state's line,
+`argv[0]` absolute; `timeout_s` is at most 3600 and bounds a command whose client went away;
 `max_output_bytes` caps only its stderr, `max_mb` of the state its stdout. Then:
 
 ```sh
@@ -249,7 +250,9 @@ install -m 0644 <PASEKA_CHECKOUT>/deploy/systemd/system/client-no-userns.conf "$
 systemctl --user daemon-reload
 ```
 
-On a host of case (a) the unit connects by path without it.
+Under `90-system-engine.conf` the drop-in `20-paths.conf` of step 5 has no effect: its empty
+`ReadWritePaths=` clears that list and `ProtectSystem=no` leaves the file system writable. On a host
+of case (a) the unit connects by path without it.
 
 Fail: `paseka-priv: refused: ...` names the policy line or the uid. Roll back: remove the command
 from the policy and restart the helper; `rm "$d/90-system-engine.conf"` when step 6 added it. The
