@@ -402,19 +402,26 @@ After the install and `systemctl --user enable --now` of the units (see
 [systemd user units](#systemd-user-units)), `paseka doctor [--config PATH]` checks the host in one
 run and prints one line per check, `ok <check>: <observed>` or `FAIL <check>: <observed>, <what to
 do>`: the kernel is at least 6.2 (`uname -r`), systemd at least 253 (`systemctl --version`), every
-enabled paseka user unit is active (`systemctl --user`, naming the others), and so is every
+enabled paseka user unit is active (`systemctl --user`, naming the others; with `XDG_RUNTIME_DIR`
+unset, as `su - <account>` leaves it, through `/run/user/<uid>` when the account owns it, else
+`FAIL units` naming that missing directory, the account's user manager not running, and
+`loginctl enable-linger`), and so is every
 enabled paseka system unit of this install: `--profile system`'s engine and qb proxy socket,
 whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead one is `system
 <unit> (inactive)` with its `systemctl status` and `journalctl -u`), every socket `paseka.toml`
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
 refused`), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
-are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names `qb login`), and
+are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the login command
+below), and
 a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `deploy/bootstrap.sh`
 writes) that can serve them has its credential file: qb reads a login that was never signed in
 `ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
 route main ready, but the model is not connected: login anthropic-1 has no credential at <path>
-(qb login not done), sign the gateway in: ...` (doctor only looks the file up, never reads it;
+(qb login not done), sign the gateway in (...), run as this account: stty -echo; qb login --config
+$HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user
+reload qb-gateway.service; stty echo`, a command to paste as printed into any shell of the account,
+`su - <account>` included (doctor only looks the file up, never reads it;
 without that gateway config the line says the credential was not checked; ADR-0121), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.

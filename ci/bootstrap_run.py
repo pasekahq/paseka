@@ -35,11 +35,13 @@ before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` o
 Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
 ``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
-then, with the credential moved away and no turn sent (a fresh install before ``qb login``: qb
-reads the route ``ready``), ``FAIL qb`` saying the model is not connected and naming ``qb login``
-and exit 1, and after one turn (qbd marks the login ``auth_dead``) ``FAIL qb`` with the route
-``unavailable`` naming ``qb login`` and exit 1, and ``ok qb`` again once it is back and the gateway
-reloaded; without the credential, a run without a terminal and a run on a pseudo-terminal whose
+and in a login shell of the account without ``XDG_RUNTIME_DIR`` (as ``su - <account>`` leaves it)
+every line ``ok`` with exit 0, then, in that shell, with the credential moved away and no turn sent
+(a fresh install before ``qb login``: qb reads the route ``ready``), ``FAIL qb`` saying the model is
+not connected and naming ``qb login`` and exit 1, and after one turn (qbd marks the login
+``auth_dead``) ``FAIL qb`` with the route ``unavailable`` naming ``qb login`` and exit 1, and
+``ok qb`` again once the command that line prints, pasted into that shell on a pseudo-terminal
+that types the sign-in's paste, has signed the gateway in and reloaded it; without the credential, a run without a terminal and a run on a pseudo-terminal whose
 ``qb login`` (a fake ``qb`` that exits 1 there) fails, each exiting 0 with the root summary line
 last after one line saying the model is not signed in with the same root command, which, run as
 root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
@@ -833,6 +835,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return sudo("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}",
                     f"XDG_RUNTIME_DIR=/run/user/{uid}", "PATH=/usr/bin:/bin", *command)
 
+    def su_shell(command: str) -> subprocess.CompletedProcess[str]:
+        """``command`` in a login shell of the account as ``su - <account>`` gives it: the
+        account's own environment without ``XDG_RUNTIME_DIR``."""
+        return sudo("runuser", "-l", ACCOUNT, "-c", f"unset XDG_RUNTIME_DIR; {command}")
+
     def qb_absent() -> list[str]:
         """The qb files, units and group that are there."""
         left = [str(p) for p in (QB_BIN, QB_ETC, *(SYSTEM_DIR / u for u in QBD_UNITS)) if p.exists()]
@@ -1021,54 +1028,66 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                       f"route main ready and the credential present: {lines}")
 
     def doctor() -> str:
-        """``ok qb`` with route main ready and the login's credential present once signed in;
+        """``ok qb`` with route main ready and the login's credential present once signed in, and
+        every line ok in a login shell of the account without XDG_RUNTIME_DIR; in that shell,
         with the credential moved away and no turn sent, the fresh install's state before
         ``qb login``, qb 0.2.0 still reads route main ``ready`` and doctor fails the qb check
         saying the model is not connected and naming ``qb login`` (ADR-0121); after one turn
         qbd marks the login auth_dead and the route reads ``unavailable``, still naming
-        ``qb login``; the credential back and the gateway reloaded, as that todo says, ok
-        again."""
+        ``qb login``; the command that line prints, pasted into that shell with the sign-in's
+        paste typed, signs the gateway in and reloads it: ok again."""
         uid, home = account()
         socket = f"/run/user/{uid}/qb-gateway/gateway.sock"
         cred = qb_paths(home)["cred"]
+        run_doctor = f"{home}/.local/bin/paseka doctor"
+        grants = len(Vendor.grants)
 
         def qb_fail(done: subprocess.CompletedProcess[str], *words: str) -> str:
             lines = done.stdout.splitlines()
             failed = [x for x in lines if x.startswith("FAIL qb: ")]
             if done.returncode != 1 or not failed or \
                     "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0] or \
+                    "run as this account: " not in failed[0] or \
                     not all(word in failed[0] for word in words):
                 raise Failure(f"paseka doctor exited {done.returncode} without a FAIL qb line "
                               f"naming {words} and qb login: {lines}")
             return failed[0]
 
         before = signed_in()
+        su = su_shell(run_doctor)
+        unset = su.stdout.splitlines()
+        if su.returncode != 0 or [x.split(" ", 1)[0] for x in unset] != ["ok"] * 6:
+            raise Failure(f"paseka doctor in a login shell of {ACCOUNT} without XDG_RUNTIME_DIR "
+                          f"exited {su.returncode} with {unset} {su.stderr.strip()}")
         away = f"{cred}.doctor-away"
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
         try:
-            fresh = qb_fail(as_account(f"{home}/.local/bin/paseka", "doctor"),
-                            ", route main ready",
+            fresh = qb_fail(su_shell(run_doctor), ", route main ready",
                             f"but the model is not connected: login {QB_LOGIN} has no "
                             f"credential at {cred} (qb login not done)")
             turn = as_account("python3", "-c", TURN, socket)
             try:
-                dead = qb_fail(as_account(f"{home}/.local/bin/paseka", "doctor"),
-                               "route main is unavailable")
+                dead = qb_fail(su_shell(run_doctor), "route main is unavailable")
             except Failure as e:
                 raise Failure(f"after a turn answered {turn.stdout.strip()[:400]!r}: {e}") from e
+            command = dead.split("run as this account: ", 1)[1]
+            sudo_tty("runuser", "-l", ACCOUNT, "-c", f"unset XDG_RUNTIME_DIR; {command}",
+                     answer=paste, cwd=cwd)
+            if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
+                raise Failure(f"after {command!r} the fake vendor got {Vendor.grants[grants:]}")
+            after = signed_in()
         finally:
-            if sudo("mv", away, cred).returncode != 0:
-                raise Failure(f"sudo mv {away} {cred} failed")
-        reloaded = as_account("systemctl", "--user", "reload", "qb-gateway.service")
-        if reloaded.returncode != 0:
-            raise Failure(f"systemctl --user reload qb-gateway.service: {reloaded.stderr.strip()}")
-        after = signed_in()
+            if sudo("test", "-e", cred).returncode == 0:
+                sudo("rm", "-f", away)
+            else:
+                sudo("mv", away, cred)
         return (f"paseka doctor as {ACCOUNT}: " + "; ".join(before)
-                + f" | without the credential and no turn sent, as a fresh install before qb "
-                f"login, exit 1: {fresh}"
+                + " | in a login shell without XDG_RUNTIME_DIR, exit 0: " + "; ".join(unset)
+                + f" | there without the credential and no turn sent, as a fresh install before "
+                f"qb login, exit 1: {fresh}"
                 + f" | after one turn, exit 1: {dead}"
-                + " | the credential back and the gateway reloaded, exit 0: "
+                + f" | {command!r} pasted there with the sign-in's paste, exit 0: "
                 + next(x for x in after if x.startswith("ok qb: ")))
 
     def skipped_login() -> str:
