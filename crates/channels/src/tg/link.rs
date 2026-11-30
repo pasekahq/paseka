@@ -12,16 +12,14 @@ use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
+use paseka_contracts::config::Language;
+
 use super::channel::Dispatch;
 use super::follow::Followers;
 use super::outbound::{Closed, Outbox};
+use super::provider::FailureReply;
 use crate::c6::{self, ChatSession};
 use crate::ingress::{Command, Engine, Output, Turn, Zone, run_command};
-
-/// What the owner sees when the engine cannot take a turn or run a command: the reference's
-/// answer to a failed agent run, without the raw error.
-pub const ENGINE_FAILED: &str =
-    "Sorry, I encountered an unexpected error.\nTry again or use /reset to start a fresh session.";
 
 /// Outputs by kind that reached [`Link`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,8 +52,8 @@ pub struct Link {
 
 impl Link {
     /// Starts the engine thread over `client`; replies and notices go out through `outbox`,
-    /// with the dates of `/status` in `zone`, and voice transcripts are echoed when
-    /// `echo_transcripts` holds.
+    /// with the dates of `/status` in `zone` and the failure replies in `language`, and voice
+    /// transcripts are echoed when `echo_transcripts` holds.
     ///
     /// # Errors
     /// The thread could not be spawned.
@@ -63,17 +61,19 @@ impl Link {
         client: c6::Client,
         outbox: Outbox,
         zone: Zone,
+        language: Language,
         echo_transcripts: bool,
     ) -> io::Result<Self> {
         let (jobs, inbox) = mpsc::channel();
         let worker = Worker {
-            followers: Followers::new(client.clone(), outbox.clone()),
+            followers: Followers::new(client.clone(), outbox.clone(), language),
             sessions: Sessions {
                 client,
                 chats: HashMap::new(),
             },
             outbox: outbox.clone(),
             zone,
+            engine_failed: FailureReply::EngineUnreachable.text(language),
             echo_transcripts,
         };
         let worker = spawn_vital("engine", move || worker.run(&inbox))?;
@@ -146,6 +146,7 @@ struct Worker {
     sessions: Sessions,
     outbox: Outbox,
     zone: Zone,
+    engine_failed: &'static str,
     echo_transcripts: bool,
 }
 
@@ -196,7 +197,12 @@ impl Worker {
             Ok(id) => self.followers.follow(turn.chat_id, turn.message_id, id),
             Err(e) => {
                 failed(turn.chat_id, &e.message, failure.as_ref());
-                deliver(&self.outbox, turn.chat_id, turn.message_id, ENGINE_FAILED);
+                deliver(
+                    &self.outbox,
+                    turn.chat_id,
+                    turn.message_id,
+                    self.engine_failed,
+                );
                 return;
             }
         };
@@ -205,7 +211,12 @@ impl Worker {
                 "paseka-tg: reader of chat {} not started: {e}",
                 turn.chat_id
             );
-            deliver(&self.outbox, turn.chat_id, turn.message_id, ENGINE_FAILED);
+            deliver(
+                &self.outbox,
+                turn.chat_id,
+                turn.message_id,
+                self.engine_failed,
+            );
         }
     }
 
@@ -219,11 +230,11 @@ impl Worker {
             (Ok(text), None | Some(c6::Error::Remote { .. })) => text,
             (Ok(_), Some(e)) => {
                 failed(chat_id, &e.to_string(), failure.as_ref());
-                ENGINE_FAILED.to_owned()
+                self.engine_failed.to_owned()
             }
             (Err(e), _) => {
                 failed(chat_id, &e.message, failure.as_ref());
-                ENGINE_FAILED.to_owned()
+                self.engine_failed.to_owned()
             }
         };
         deliver(&self.outbox, chat_id, Some(message_id), text);
