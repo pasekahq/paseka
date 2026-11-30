@@ -222,7 +222,7 @@ impl Server {
             // The core's own settings kept by the plugin host, such as the time of the one
             // evening summary (ADR-0139).
             ("GET", ["core-settings"]) => self.ask("core_settings", &[("lang", json!(lang))]),
-            ("POST", ["core-settings"]) => self.core_setting_set(body(), lang),
+            ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -490,15 +490,9 @@ impl Server {
         self.ask("settings_set", &fields)
     }
 
-    fn core_setting_set(&self, body: Option<Value>, lang: &str) -> Response {
-        let key = body
-            .as_ref()
-            .and_then(|b| b.get("key"))
-            .and_then(Value::as_str);
-        let value = body
-            .as_ref()
-            .and_then(|b| b.get("value"))
-            .and_then(Value::as_str);
+    fn core_setting_set(&self, body: Option<&Value>, lang: &str) -> Response {
+        let key = body.and_then(|b| b.get("key")).and_then(Value::as_str);
+        let value = body.and_then(|b| b.get("value")).and_then(Value::as_str);
         let (Some(key), Some(value)) = (key, value) else {
             return refusal(
                 400,
