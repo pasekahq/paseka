@@ -36,6 +36,10 @@
   hive.py watchdog          one run of the stall watchdog (its timer's oneshot): sends the overdue alerts, makes an
                  alert of each stall condition past its cooldown, publishes them; prints a JSON summary,
                  exit 1 after a source named in [watchdog] failed
+  hive.py cooldown list [--json]   the active provider (vendor) and executor cooldowns: kind, name, until, failures
+                 or reason
+  hive.py cooldown clear NAME --reason TEXT [--by ACTOR]   lift the active cooldowns of vendor or executor NAME once
+                 its cause is fixed; journals cooldown_cleared; exit 2 when none is active
   hive.py assign CARD (EXECUTOR | --none) [--on-unavailable wait|fallback] [--by ACTOR]
                  set or remove the worker executor (a [vendors.*] name) of a created, queued or waiting card
   hive.py tag CARD (TAG | --none) [--by ACTOR]   set or clear the user tag qb binds to a login; not on a final card
@@ -376,6 +380,14 @@ def main(argv=None):
             v.add_argument('--text', help='the text to send instead of the original')
         if verb == 'withdraw':
             v.add_argument('--reason', required=True)
+    cd = sub.add_parser('cooldown', help='list or clear the provider and executor cooldowns')
+    cverbs = cd.add_subparsers(dest='verb', required=True)
+    v = cverbs.add_parser('list', help='the active cooldowns')
+    v.add_argument('--json', action='store_true')
+    v = cverbs.add_parser('clear', help='lift the active cooldowns of a vendor or executor')
+    v.add_argument('name')
+    v.add_argument('--reason', required=True, help='why the pause can end (the cause that was fixed)')
+    v.add_argument('--by', default='secretary')
     sub.add_parser('watchdog', help='one run of the stall watchdog; JSON summary, exit 1 when a source failed')
     sub.add_parser('tick')
     d = sub.add_parser('daemon')
@@ -708,7 +720,8 @@ def main(argv=None):
         then = 'a new worker head gets it in the same workspace'
         closed = store.is_final(card)
         why = {'pending': f'not delivered yet: {then}',
-               'pending-live': f"not delivered yet: worker run {st['run']} has not seen it; live delivery pending, restart only if input is unavailable",
+               'pending-live': f"not delivered yet: worker run {st['run']} has not seen it; live delivery pending, restart only if its live input fails",
+               'queued-live': f"queued in the live input of worker run {st['run']}; its head reads it when its running tool call returns",
                'delivered-live': f"delivered-live to worker run {st['run']}; waiting for its report acknowledgement",
                'restarted': f"restarted: handed off to worker run {st['run']}; {st['reason']}",
                'stopping': f"not delivered yet: worker run {st['run']} has not seen it; the dispatcher stops that run on its next tick and {then}",
@@ -718,6 +731,24 @@ def main(argv=None):
                                  + (f"the card is {card['state']}" if closed else 'the next worker round must quote it or the card blocks'),
                'undelivered': 'not delivered: the card is closed'}[st['delivery']]
         print(f"{a.card} steer {sid} recorded, {why}. `hive.py show {a.card}` prints its delivery")
+        return 0
+
+    if a.cmd == 'cooldown':
+        if a.verb == 'list':
+            active = dispatcher.cooldowns(conn, time.time())
+            if a.json:
+                print(json.dumps(active, ensure_ascii=False))
+            for c in [] if a.json else active:
+                why = f"{c['failures']} failures" if c['failures'] is not None else c['reason'] or ''
+                print(f"{c['kind']} {c['name']} until {ts(c['until'], tz)} ({why})")
+            return 0
+        try:
+            data = dispatcher.Dispatcher(cfg, conn).clear_cooldown(a.name, a.reason, a.by)
+        except api.CardError as e:
+            print(f'hive: {e}', file=sys.stderr)
+            return 2
+        kinds = ', '.join(k.split(':', 1)[0] for k in data['keys'])
+        print(f"cooldown of {a.name} cleared ({kinds}, was until {ts(data['until'], tz)}, by {a.by})")
         return 0
 
     if a.cmd == 'watchdog':

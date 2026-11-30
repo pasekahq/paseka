@@ -1329,6 +1329,22 @@ class Dispatcher:
         return self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='steer_stop' AND json_extract(data, '$.run')=?",
                                  (r['card_id'], r['id'])).fetchone() is not None
 
+    def steer_waits(self, r, unseen, live, failed):
+        """Whether the run may still take its unseen steers live: each is within live_steer_grace_s, or the runner
+        queued it whole in the running head CLI's input, where a Claude head holds it until its tool call returns
+        (a long foreground command is no dead channel). A live failure, a run without a live channel or still
+        `starting`, a stop already sent, or a steer the runner did not queue within the grace is not waited for."""
+        if not live or failed or self.stopped_for_steer(r):
+            return False
+        grace = self.cfg.get('live_steer_grace_s', LIVE_STEER_GRACE_S)
+        now = self.clock()
+        late = [e['id'] for e in self.conn.execute(
+            f"SELECT id, at FROM events WHERE id IN ({','.join('?' * len(unseen))})", unseen) if now - e['at'] >= grace]
+        if not late:
+            return True
+        queued = store.queued_steers(self.conn, r['id']) if r['status'] == 'running' else set()
+        return all(s in queued for s in late)
+
     def stop_for_steers(self):
         """Give live runners time to acknowledge input, then restart unavailable/unresponsive heads.
         Legacy one-shot runners have no input channel. Repeated stops recover lost signals."""
@@ -1341,9 +1357,7 @@ class Dispatcher:
                 continue
             live = store.run_live_input(r)
             failed = store.live_failure(self.conn, r['id'])
-            sent_at = self.conn.execute('SELECT at FROM events WHERE id=?', (unseen[0],)).fetchone()['at']
-            grace = self.cfg.get('live_steer_grace_s', LIVE_STEER_GRACE_S)
-            if live and not failed and not self.stopped_for_steer(r) and self.clock() - sent_at < grace:
+            if self.steer_waits(r, unseen, live, failed):
                 continue
             with store.tx(self.conn):
                 cur = self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
@@ -1353,9 +1367,8 @@ class Dispatcher:
                 unseen = [s['id'] for s in store.unseen_steers(self.conn, r['id'])]
                 if not unseen:
                     continue
-                # The oldest pending steer may have changed while acquiring the lock.
-                sent_at = self.conn.execute('SELECT at FROM events WHERE id=?', (unseen[0],)).fetchone()['at']
-                if live and not failed and not self.stopped_for_steer(cur) and self.clock() - sent_at < grace:
+                # The pending steers may have changed while acquiring the lock.
+                if self.steer_waits(cur, unseen, live, failed):
                     continue
                 if not self.stopped_for_steer(cur):
                     if cur['status'] == 'starting':  # the runner's claim of this run now loses: no head starts
@@ -1391,6 +1404,26 @@ class Dispatcher:
                     continue
                 n += wait_nudge.nudge(self.conn, section, r, command, now) is not None
         return n
+
+    def clear_cooldown(self, name, reason, actor='secretary'):
+        """Under the dispatch lock: lift the active provider and executor cooldowns of `name` (a vendor or an external
+        executor) and journal one `cooldown_cleared` event, card-less like the meta rows it changes. Returns the
+        event's data; CardError for a blank reason or no active cooldown, writing nothing."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise api.CardError('a reason is required to clear a cooldown')
+        with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with store.tx(self.conn):
+                found = [c for c in cooldowns(self.conn, self.clock()) if c['name'] == name]
+                if not found:
+                    raise api.CardError(f'no active cooldown of {name}')
+                for c in found:
+                    store.meta_delete(self.conn, c['key'])
+                failures = [c['failures'] for c in found if c['failures'] is not None]
+                data = {'name': name, 'keys': [c['key'] for c in found], 'until': max(c['until'] for c in found),
+                        'failures': failures[0] if failures else None, 'reason': reason}
+                store.event(self.conn, None, 'cooldown_cleared', data, actor=actor)
+        return data
 
     def cancel(self, card_id, reason='', actor='secretary', migrate=False, expected_version=None, steward_check=False, keep_card=None, keep_version=None):
         """Cancel under the dispatch lock, then stop and wait for every head.
@@ -2293,6 +2326,23 @@ class Dispatcher:
                 payload['text_truncated'] = len(run['report']) > 8000
         self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], json.dumps(payload, ensure_ascii=False),
                                               o['source_ts']))
+
+
+COOLDOWN_KINDS = (('provider', 'provider_cooldown:'), ('executor', 'executor_cooldown:'))
+
+
+def cooldowns(conn, now):
+    """The active (`until` after `now`) provider cooldowns (record_provider_failure) and executor cooldowns
+    (start_cooldown), by kind then name: {kind, name, key, until, failures, reason}."""
+    out = []
+    for kind, prefix in COOLDOWN_KINDS:
+        for row in conn.execute('SELECT key, value FROM meta WHERE key>=? AND key<? ORDER BY key',
+                                (prefix, prefix[:-1] + ';')):
+            value = json.loads(row['value'])
+            if value['until'] > now:
+                out.append({'kind': kind, 'name': row['key'][len(prefix):], 'key': row['key'], 'until': value['until'],
+                            'failures': value.get('failures'), 'reason': value.get('reason')})
+    return out
 
 
 def observe(conn, cfg, now=None):

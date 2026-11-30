@@ -274,6 +274,11 @@ def parse_usage(vendor, log_text, run_dir):
     return tin, tout, detail, text
 
 
+# A refused or expired login (the watchdog's vendor_auth reads the run's log with it too).
+HTTP_401 = (r'\b(?:HTTP[/ ]?401|status(?:[ _]code)?["\s:]+401|unauthorized|authentication failed'
+            r'|failed to authenticate|authentication_failed)\b')
+
+
 def provider_failure(status, code, log_text, tokens_out, stopped=False, is_error=False):
     """Classify failed head output for a same-round vendor retry."""
     if stopped or (status == 'exited' and code == 0 and not is_error):
@@ -281,7 +286,7 @@ def provider_failure(status, code, log_text, tokens_out, stopped=False, is_error
     patterns = (
         ('http_429', r'\b(?:HTTP[/ ]?429|status(?:[ _]code)?["\s:]+429|too many requests)\b'),
         ('usage_limit', r'\b(?:usage limit|rate limit|quota (?:exceeded|exhausted)|limit (?:exceeded|reached)|hit your limit|out of credits)\b'),
-        ('http_401', r'\b(?:HTTP[/ ]?401|status(?:[ _]code)?["\s:]+401|unauthorized|authentication failed)\b'),
+        ('http_401', HTTP_401),
         ('http_5xx', r'\b(?:HTTP[/ ]?5\d\d|status(?:[ _]code)?["\s:]+5\d\d|5\d\d internal server error|server error)\b'),
         ('network', r'\b(?:network error|fetch failed|connection (?:failed|refused|reset|timed out)|DNS error|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b'),
     )

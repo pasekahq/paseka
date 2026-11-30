@@ -593,6 +593,13 @@ def live_steers(conn, run_id):
         "AND kind='steer_live' AND json_extract(data, '$.run')=? ORDER BY id", (run_id, run_id))]
 
 
+def queued_steers(conn, run_id):
+    """The steers the runner wrote whole into the head CLI's input queue (a Claude head replays them later)."""
+    return {json.loads(e['data'])['steer'] for e in conn.execute(
+        "SELECT data FROM events WHERE card_id=(SELECT card_id FROM runs WHERE id=?) "
+        "AND kind='steer_queued' AND json_extract(data, '$.run')=?", (run_id, run_id))}
+
+
 def live_failure(conn, run_id):
     row = conn.execute("SELECT data FROM events WHERE card_id=(SELECT card_id FROM runs WHERE id=?) "
                        "AND kind='steer_live_failed' AND json_extract(data, '$.run')=? ORDER BY id DESC LIMIT 1",

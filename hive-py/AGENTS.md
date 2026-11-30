@@ -180,6 +180,19 @@ The secretary reaches the verbs through `paseka-hive-mcp`'s `hive_reminder` and 
 `reminder` (ADR-0101). The kinds `reminder_due`, `reminder_fallback` and `watchdog_alert` need the `paseka` delivery
 adapter: the `drop` adapter's older inbox library refuses them, and then only the fallback reaches the owner.
 
+## Cooldowns
+
+A vendor's provider failures open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
+`[provider_cooldown] base_s` doubling up to `max_s`; a run of the vendor that exits 0 deletes it), and an external
+executor's refused login `executor_cooldown:<name>` (`Dispatcher.start_cooldown`, its `cooldown_s`). While one is
+active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `admit_external` holds the executor's
+sends; both are read on every tick, so a card waits no longer than the key. `hive.py cooldown list [--json]` prints the
+active ones (kind, name, until, failures or reason; `dispatcher.cooldowns`). `hive.py cooldown clear NAME --reason TEXT
+[--by ACTOR]` (`Dispatcher.clear_cooldown`), under the dispatcher's lock file, deletes both keys of NAME that are
+active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
+card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
+line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
+
 ## Watchdog
 
 `hive.py watchdog` (`watchdog.Watchdog.run`, ADR-0101) is one run of the stall watchdog, a oneshot outside the
@@ -190,13 +203,23 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    past that (a dispatcher stuck in a tick);
 2. checks each condition and makes one alert per de-duplication key that holds and is past its condition's
    `cooldown_s`: `queue_stalled` (cards that may launch waited `stall_s`, 900, while the dispatcher has not ticked or
-   no head started for as long), `vendor_cooldown:<vendor>`, `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
+   no head started for as long), `vendor_cooldown:<vendor>` (its text names `hive.py cooldown clear`, Cooldowns,
+   above), `vendor_auth:<vendor>` (among the newest `watchdog.AUTH_RUNS`, 200, runs read by primary key, the
+   vendor's newest decisive run is a handled one with provider failure `http_401`, a refused or expired login, and
+   not one that exited 0; the text quotes the failure, redacted and cut to 300
+   characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
+   `heads.HTTP_401`; it fires at the first run after the first such failure), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
    limit by `heads.weekly_left`, of `qb_providers` or all), `series_superseded:<series>` (the last `superseded_runs`,
    3, ended instances cancelled as superseded), `escalation_unread:<id>` (`escalations_command`'s JSON list of
    `{"id", "created_at", "read"}`, unread `escalation_age_s`, 1800), `bridge_token_refused` (a line of
    `journal_command --unit=<bridge_unit> --since=@T --output=json --no-pager --quiet` within `bridge_window_s`
-   matching `bridge_pattern`) and `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row
-   on one pid of a running card; once per card and pid);
+   matching `bridge_pattern`), `wait_on_finished:<card>:pr:<n>` or `:run:<id>` (a running card's active worker head,
+   or a unit its command lines name, has run a command `finished_wait_s`, 600, or longer that waits on a pull request
+   merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago; read
+   through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
+   `inspect.MAX_PULLS` lookups per card; a failed lookup is this condition's error) and
+   `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running card
+   whose head waits on no pull request or workflow run that is still pending; once per card and pid);
 3. publishes its own unpublished outbox rows through the delivery adapter.
 
 An alert is a reminder card of the actor `watchdog` (class `system`, title `watchdog: <condition>`, idempotency key
@@ -266,6 +289,8 @@ it last saw outside `done`/`cancelled`. That is enough only while hive code keep
 - Any change to a `done` or `cancelled` card writes an event on that card in the same transaction. So does any
   change or removal of a link, on its `card_id`, and any change to a run that has ended and been handled.
 - A new card, link, run, gate or event needs no event of its own.
+- An event without a card (`card_id` NULL) records a change of hive-wide state outside the board; the one kind is
+  `cooldown_cleared` (Cooldowns, above).
 
 `tests/hive/journal_watch.py` checks this on every store connection of every test. It adds TEMP triggers to the
 connection and wraps `store.tx`; writes made by test code that arranges a board are skipped. A change that breaks
