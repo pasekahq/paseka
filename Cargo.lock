@@ -738,6 +738,7 @@ name = "paseka-channels"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "paseka-stash",
  "rustix",
  "serde",
  "serde_json",
@@ -793,6 +794,7 @@ name = "paseka-engine"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "paseka-stash",
  "regex-lite",
  "ring",
  "rusqlite",
@@ -887,6 +889,14 @@ version = "0.0.1"
 dependencies = [
  "paseka-contracts",
  "rustix",
+ "serde_json",
+]
+
+[[package]]
+name = "paseka-stash"
+version = "0.0.1"
+dependencies = [
+ "ring",
  "serde_json",
 ]
 

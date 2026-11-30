@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.23.0
+- Section `stash` with the keys `dir` and `form_url` (`string`; additive, ADR-0128): the directory
+  of the owner's secrets that `paseka-tg` writes and `paseka-engine` reads, and the URL of the
+  static form page the button of `/secret` opens. Both are optional; no key holds a secret.
+
 ## C9 0.22.0
 - Key `engine.language` (`string`, `ru` or `en`; additive, ADR-0114): the install language the
   owner installer `deploy/bootstrap.sh` writes and a rerun offers as its default. Unset, it is

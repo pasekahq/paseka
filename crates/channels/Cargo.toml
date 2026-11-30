@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 paseka-contracts.workspace = true
+# The owner's secrets: the one-time form and the store (ADR-0128).
+paseka-stash = { path = "../stash" }
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
