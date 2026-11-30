@@ -13,6 +13,7 @@ use paseka_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState}
 
 use super::link::ENGINE_FAILED;
 use super::outbound::{Closed, Outbox};
+use super::provider;
 use crate::c6::{self, Event, session_key};
 use crate::render::is_intentional_silence;
 use crate::uds::Cancel;
@@ -33,7 +34,9 @@ pub const TRANSIENT_FAILURE: &str = "⚠️ Не получилось ответ
 /// The engine's failure line names the C4G class after this prefix (`Ended::Gateway`).
 const GATEWAY_ERROR: &str = "gateway error ";
 /// The classes of a transient gateway error, which the engine resends before it gives up.
-const TRANSIENT_CLASSES: [&str; 2] = ["unavailable", "overloaded"];
+const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
+/// The class of a gateway whose route has no usable login.
+const AUTH_CLASSES: &[&str] = &["auth"];
 
 /// A turn the engine accepted; its answers reply to `reply_to`.
 struct Followed {
@@ -194,6 +197,8 @@ impl Follow {
                 }
                 let answer = if text == EMPTY_SENTINEL {
                     EMPTY_ANSWER
+                } else if provider::looks_like_error(text) {
+                    provider::reply(text)
                 } else {
                     text
                 };
@@ -279,7 +284,9 @@ pub(super) fn read_turn(
 fn outcome_text(outcome: TurnOutcome, line: Option<&str>) -> Option<String> {
     match outcome {
         TurnOutcome::QuotaExhausted => line.map(str::to_owned),
-        TurnOutcome::Failed | TurnOutcome::ContextExhausted => line.map(failure_text),
+        TurnOutcome::Failed | TurnOutcome::ContextExhausted => {
+            line.map(|line| failure_text(line).to_owned())
+        }
         TurnOutcome::Completed
         | TurnOutcome::MaxSteps
         | TurnOutcome::Halted
@@ -287,19 +294,21 @@ fn outcome_text(outcome: TurnOutcome, line: Option<&str>) -> Option<String> {
     }
 }
 
-/// Whether `line` names a transient gateway class: `gateway error <class>:`.
-fn transient(line: &str) -> bool {
+/// Whether `line` names one of `classes` as its gateway class: `gateway error <class>:`.
+fn gateway_class(line: &str, classes: &[&str]) -> bool {
     line.split(GATEWAY_ERROR).skip(1).any(|rest| {
-        TRANSIENT_CLASSES.iter().any(|class| {
+        classes.iter().any(|class| {
             rest.strip_prefix(class)
                 .is_some_and(|after| after.starts_with(':'))
         })
     })
 }
 
-/// The failed-run branch of the reference's empty-answer normalisation over the turn's line;
-/// a transient gateway error gives [`TRANSIENT_FAILURE`].
-fn failure_text(error: &str) -> String {
+/// The failed-run branch of the reference's empty-answer normalisation over the turn's line,
+/// with no raw line in the chat: a transient gateway error gives [`TRANSIENT_FAILURE`], the
+/// gateway's `auth` class the auth reply, and a line no other branch takes its provider
+/// category reply.
+fn failure_text(error: &str) -> &'static str {
     let lower = error.to_lowercase();
     if lower.contains("session storage") {
         return if lower.contains("disk") {
@@ -310,11 +319,15 @@ fn failure_text(error: &str) -> String {
             "⚠️ Session storage was temporarily unavailable, so this turn was stopped to protect \
              your conversation history. Your message should already be saved — please send it \
              again in a moment."
-        }
-        .to_owned();
+        };
     }
-    if transient(&lower) {
-        return TRANSIENT_FAILURE.to_owned();
+    if gateway_class(&lower, TRANSIENT_CLASSES) {
+        return TRANSIENT_FAILURE;
+    }
+    // The class is the gateway's own verdict; a login error naming a token must not read as
+    // a context overflow below.
+    if gateway_class(&lower, AUTH_CLASSES) {
+        return provider::AUTH_FAILURE;
     }
     let context = [
         "context",
@@ -326,9 +339,7 @@ fn failure_text(error: &str) -> String {
     ];
     if context.iter().any(|p| lower.contains(p)) {
         return "⚠️ Session too large for the model's context window.\n\
-                Use /compact to compress the conversation, or /reset to start fresh."
-            .to_owned();
+                Use /compact to compress the conversation, or /reset to start fresh.";
     }
-    let head: String = error.chars().take(300).collect();
-    format!("The request failed: {head}\nTry again or use /reset to start a fresh session.")
+    provider::reply(error)
 }

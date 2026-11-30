@@ -42,6 +42,7 @@ use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
 use crate::journal::{self, Journal, Writer};
 use crate::policy::Sender;
+use crate::tools::redact::{Flags, Redactor};
 use crate::tools::{Interrupt, Reaction};
 
 /// Longest socket path in bytes: `sun_path` holds 108 bytes with the trailing NUL.
@@ -386,7 +387,10 @@ impl Running {
 
     /// The report and events of the turn ended with `ending` at `ended`: `final` with a
     /// non-empty answer (`_process_message_background` sends no empty response), then `end`.
+    /// The answer and the line pass the forced secret redaction of
+    /// `_sanitize_gateway_final_response`.
     fn end(self, ending: Ending, ended: f64) -> Kept {
+        let line = ending.line.as_deref().map(redacted);
         let mut events = self.events;
         let next = |events: &Vec<TurnEvent>| events.len() as u64 + 1;
         for reaction in ending.reactions {
@@ -398,13 +402,13 @@ impl Running {
         }
         if let Some(text) = ending.answer.filter(|text| !text.is_empty()) {
             events.push(TurnEvent {
-                text: Some(text),
+                text: Some(redacted(&text)),
                 ..event(next(&events), TurnEventType::Final)
             });
         }
         events.push(TurnEvent {
             outcome: Some(ending.outcome),
-            line: ending.line.clone(),
+            line: line.clone(),
             ..event(next(&events), TurnEventType::End)
         });
         Kept {
@@ -413,7 +417,7 @@ impl Running {
                 state: TurnState::Ended,
                 outcome: Some(ending.outcome),
                 ended: Some(ended),
-                line: ending.line,
+                line,
                 resets_at: ending.resets_at,
                 tools_ran: ending.tools_ran,
                 delivery: None,
@@ -1418,6 +1422,17 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
         resets_at: None,
         tools_ran: None,
     }
+}
+
+/// `text` with every secret shape masked whatever `security.redact_secrets` says.
+fn redacted(text: &str) -> String {
+    let force = Flags {
+        force: true,
+        ..Flags::default()
+    };
+    Redactor { enabled: true }
+        .sensitive_text(text, force)
+        .into_owned()
 }
 
 /// Waits without a timer until the turn of `request` has a page for `ticket` and takes it.
