@@ -508,7 +508,9 @@ fn spool_free_space_below_the_copies_stops_the_run_before_any_copy() {
         .strip_prefix(&prefix)
         .and_then(|rest| rest.strip_suffix(&suffix))
         .unwrap_or_else(|| panic!("{err}"));
-    assert!(mib.parse::<u64>().expect("MiB") <= free >> 20);
+    // Other tests free space on the same file system meanwhile, so the run's own reading may
+    // exceed `free`; it must still be below what the copies need.
+    assert!(mib.parse::<u64>().expect("MiB") < need.div_ceil(1 << 20));
     assert_eq!(stdout(&out), Vec::<String>::new());
     assert!(!spool.join("example").exists(), "no copy");
 }
