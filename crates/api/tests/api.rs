@@ -522,7 +522,11 @@ fn the_nutrition_tab_shows_kbzhu_fat_and_carbs_included() {
         .filter(|c| c["type"] == "stat")
         .filter_map(|c| c["metric"].as_str())
         .collect();
-    assert_eq!(stats[..4], ["energy_kcal", "protein_g", "fat_g", "carbs_g"], "{stats:?}");
+    assert_eq!(
+        stats[..4],
+        ["energy_kcal", "protein_g", "fat_g", "carbs_g"],
+        "{stats:?}"
+    );
     let metrics = |id: &str| -> Vec<String> {
         let component = components.iter().find(|c| c["id"] == id).unwrap();
         component["metrics"]

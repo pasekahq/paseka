@@ -1370,7 +1370,7 @@ fn targets_json(targets: &BTreeMap<&'static str, Target>) -> Value {
     Value::Object(map)
 }
 
-/// The stats of totals against `targets`: energy, protein, fat and carbs (KBZhU), fibre,
+/// The stats of totals against `targets`: energy, protein, fat, carbs, fibre,
 /// caffeine, the shares.
 fn stats(totals: &BTreeMap<String, Total>, targets: &BTreeMap<&'static str, Target>) -> Value {
     let none = Total {
