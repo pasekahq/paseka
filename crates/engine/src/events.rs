@@ -17,8 +17,9 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::Ended;
 use crate::gateway::Error;
+use crate::mcp::TOOL_NAME_PREFIX;
 use crate::tools::realpath;
-use crate::trace;
+use crate::{compress, night, trace};
 
 /// Version of the journal's line format.
 pub const VERSION: u64 = 1;
@@ -45,6 +46,18 @@ const TRIGGERS: &[&str] = &["threshold", "context_too_long", "proactive_prune"];
 /// Longest [`Field::Token`].
 const TOKEN_CHARS: usize = 128;
 
+/// The route aliases paseka itself names: the one route of the install template
+/// (`deploy/paseka.toml.in`, `deploy/qb/gateway.toml.in`) and the engine's default routes of
+/// compaction and the night gardener. Any other alias is the owner's and leaves as
+/// [`CUSTOM_ROUTE`].
+const PASEKA_ROUTES: &[&str] = &["main", compress::DEFAULT_ROUTE, night::DEFAULT_ROUTE];
+
+/// What an owner's own route alias becomes.
+const CUSTOM_ROUTE: &str = "custom";
+
+/// What the name of a tool of an MCP server becomes: the server's name is the owner's.
+const MCP_TOOL: &str = "mcp";
+
 /// How a field's value must look to be kept.
 #[derive(Clone, Copy)]
 enum Field {
@@ -53,11 +66,17 @@ enum Field {
     /// A string of 1 to [`TOKEN_CHARS`] ASCII letters, digits and `._-:/+@`: a route alias, a
     /// vendor, a model id, a tool name, a build version.
     Token,
+    /// A [`Field::Token`] naming a tool; a tool of an MCP server (`mcp__<server>__<tool>`) is kept
+    /// as [`MCP_TOOL`].
+    ToolName,
+    /// A [`Field::Token`] naming a route alias; one paseka does not name ([`PASEKA_ROUTES`]) is
+    /// kept as [`CUSTOM_ROUTE`].
+    RouteAlias,
     OneOf(&'static [&'static str]),
     Object(&'static [(&'static str, Field)]),
 }
 
-use Field::{Bool, Number, Object, OneOf, Token};
+use Field::{Bool, Number, Object, OneOf, RouteAlias, Token, ToolName};
 
 /// The fields every kind keeps.
 const COMMON: &[(&str, Field)] = &[
@@ -73,7 +92,7 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
     (
         "turn",
         &[
-            ("route", Token),
+            ("route", RouteAlias),
             ("caller_context_chars", Number),
             ("input_chars", Number),
             ("images", Number),
@@ -113,7 +132,7 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
     (
         "tool",
         &[
-            ("name", Token),
+            ("name", ToolName),
             ("start", Number),
             ("end", Number),
             ("ms", Number),
@@ -151,6 +170,24 @@ impl Field {
             Number => value.is_number(),
             Bool => value.is_boolean(),
             Token => value.as_str().is_some_and(is_token),
+            ToolName => {
+                let name = value.as_str().filter(|s| is_token(s))?;
+                let name = if name.starts_with(TOOL_NAME_PREFIX) {
+                    MCP_TOOL
+                } else {
+                    name
+                };
+                return Some(json!(name));
+            }
+            RouteAlias => {
+                let alias = value.as_str().filter(|s| is_token(s))?;
+                let alias = if PASEKA_ROUTES.contains(&alias) {
+                    alias
+                } else {
+                    CUSTOM_ROUTE
+                };
+                return Some(json!(alias));
+            }
             OneOf(set) => value.as_str().is_some_and(|s| set.contains(&s)),
             Object(fields) => {
                 let kept = keep(value.as_object()?, fields);
@@ -432,6 +469,34 @@ mod tests {
         );
         assert_eq!(project(&object(json!({"kind": "secret", "v": 1}))), None);
         assert_eq!(project(&object(json!({"v": 1}))), None);
+    }
+
+    #[test]
+    fn an_mcp_tool_and_an_owner_route_alias_leave_without_their_names() {
+        let tool = |name: &str| object(json!({"kind": "tool", "name": name, "ms": 5}));
+        assert_eq!(
+            Value::Object(project(&tool("mcp__acme-bank__list_accounts")).unwrap()),
+            json!({"kind": "tool", "name": "mcp", "ms": 5})
+        );
+        assert_eq!(
+            Value::Object(project(&tool("read_file")).unwrap()),
+            json!({"kind": "tool", "name": "read_file", "ms": 5})
+        );
+        let turn = |route: &str| object(json!({"kind": "turn", "route": route}));
+        assert_eq!(
+            Value::Object(project(&turn("vlads-private-route")).unwrap()),
+            json!({"kind": "turn", "route": "custom"})
+        );
+        for alias in ["main", "compact", "small"] {
+            assert_eq!(
+                Value::Object(project(&turn(alias)).unwrap()),
+                json!({"kind": "turn", "route": alias})
+            );
+        }
+        assert_eq!(
+            Value::Object(project(&turn("has spaces")).unwrap()),
+            json!({"kind": "turn"})
+        );
     }
 
     #[test]
