@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 
+use serde_json::Value;
+
 use super::media::{self, Media};
 use super::sent::SentTexts;
 use crate::bot_api::{self, Client, Clock, Config, ErrorKind, Sender, TextMessage};
@@ -45,6 +47,11 @@ struct Delivery {
     once: Option<mpsc::Sender<bool>>,
     /// Not a text: set `text` as the bot's emoji reaction on this message (ADR-0088).
     react: Option<i64>,
+    /// Send `text` as one plain message with `markup` (ADR-0128), without the send plan, the
+    /// `MEDIA:` files or the delivery retry.
+    plain: bool,
+    /// The `reply_markup` of a plain message.
+    markup: Option<Value>,
 }
 
 enum Typing {
@@ -86,6 +93,8 @@ impl Outbox {
                 notify,
                 once: None,
                 react: None,
+                plain: false,
+                markup: None,
             })
             .map_err(|_| Closed)
     }
@@ -110,6 +119,35 @@ impl Outbox {
                 notify: false,
                 once: None,
                 react: Some(message_id),
+                plain: false,
+                markup: None,
+            })
+            .map_err(|_| Closed)
+    }
+
+    /// Sends `text` to `chat_id` as one plain message replying to `reply_to`, with `markup`, when
+    /// given, as its `reply_markup` (a reply keyboard or its removal), after the deliveries queued
+    /// before it; a failure is one stderr line (ADR-0128).
+    ///
+    /// # Errors
+    /// [`Closed`] when the delivery thread is gone.
+    pub fn plain(
+        &self,
+        chat_id: i64,
+        reply_to: Option<i64>,
+        text: impl Into<String>,
+        markup: Option<Value>,
+    ) -> Result<(), Closed> {
+        self.deliveries
+            .send(Delivery {
+                chat_id,
+                reply_to,
+                text: text.into(),
+                notify: true,
+                once: None,
+                react: None,
+                plain: true,
+                markup,
             })
             .map_err(|_| Closed)
     }
@@ -145,6 +183,8 @@ impl Outbox {
                 notify,
                 once: Some(done),
                 react: None,
+                plain: false,
+                markup: None,
             })
             .map_err(|_| Closed)?;
         sent.recv().map_err(|_| Closed)
@@ -221,6 +261,10 @@ impl Outbound {
                 for job in inbox {
                     if let Some(message_id) = job.react {
                         worker.react(job.chat_id, message_id, &job.text);
+                        continue;
+                    }
+                    if job.plain {
+                        worker.send_plain(job.chat_id, job.reply_to, job.text, job.markup);
                         continue;
                     }
                     match job.once {
@@ -417,6 +461,20 @@ impl Worker {
         }
     }
 
+    /// One plain `sendMessage` of `text` with `markup`, through the sender's own attempts; a
+    /// failure is one stderr line that names neither the text nor the markup.
+    fn send_plain(&self, chat_id: i64, reply_to: Option<i64>, text: String, markup: Option<Value>) {
+        let message = TextMessage {
+            reply_to,
+            reply_markup: markup,
+            ..TextMessage::plain(chat_id, text)
+        };
+        match self.sender.send_message(&message) {
+            Ok(sent) => self.texts.record(chat_id, sent.message_id, &message.text),
+            Err(err) => eprintln!("paseka-tg: message to chat {chat_id} failed: {err}"),
+        }
+    }
+
     /// [`Self::deliver_text`] of `text` without its `MEDIA:` tags, then the files of a final
     /// reply (`notify`); an interim text sends none.
     fn deliver(&self, chat_id: i64, reply_to: Option<i64>, text: &str, notify: bool) {
@@ -537,6 +595,7 @@ fn text_message(chat_id: i64, message: &OutgoingText) -> TextMessage {
         parse_mode: message.parse_mode.map(|mode| mode.as_str().to_owned()),
         reply_to: message.reply_to,
         disable_notification: message.disable_notification,
+        reply_markup: None,
     }
 }
 

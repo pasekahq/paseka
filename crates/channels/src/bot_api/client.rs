@@ -162,6 +162,9 @@ impl Client {
         if message.disable_notification {
             params["disable_notification"] = json!(true);
         }
+        if let Some(markup) = &message.reply_markup {
+            params["reply_markup"] = markup.clone();
+        }
         let result = self.call("sendMessage", &params, None)?;
         self.sent(&result)
     }

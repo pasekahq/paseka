@@ -24,5 +24,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `paseka-tg getme` reads only the Bot API client keys (`tg::load_bot`) and makes one `getMe`; it
   prints `@<username>`, its stderr line carries the redacted error, never the token. `paseka
   doctor` runs it for its bot check.
+- The stash (`tg::stash`, ADR-0128) is an owner-designed addition, not a port: `/secret`,
+  `/secrets`, `/secret_delete` and every owner message with `web_app_data` become
+  `Output::Stash` in the ingress, before any other handling, and `Link` answers them on the loop
+  thread through `paseka-stash`, never through C6 or C1. Such a message is never coalesced,
+  recorded as owner text or logged with its data; a log line names at most a secret's name.
+  Replies are plain text (`Outbox::plain`) with the reply keyboard of the form button or its
+  removal. Tests: `tests/stash.rs`.
 - `uds` is the one client of the modules' Unix-socket HTTP wire; the C1 and C6 clients build on it.
 - Check: `python3 -m ci.broad_check` from the repository root.

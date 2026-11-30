@@ -10,6 +10,7 @@ use std::time::Duration;
 use paseka_contracts::config::{Config as File, Language, Value};
 
 use super::guest_gate::{GATE_TIMEOUT, GuestGateConfig};
+use super::stash::{DEFAULT_FORM_URL, StashSettings};
 use crate::bot_api::Config;
 use crate::ingress::{ReactionConfig, ZONEINFO_DIRS, Zone};
 use crate::stt::SttConfig;
@@ -52,6 +53,8 @@ pub struct Settings {
     pub guest_gate: Option<GuestGateConfig>,
     /// The language of the channel's own failure replies (`engine.language`).
     pub language: Language,
+    /// The owner's stash of secrets (`[stash]`, ADR-0128).
+    pub stash: StashSettings,
 }
 
 /// The keys a direct notice needs (ADR-0097): the Bot API client and the owner ids, without the
@@ -209,6 +212,7 @@ impl Reader<'_> {
         let reactions = self.reactions()?;
         let guest_gate = self.guest_gate()?;
         let language = self.0.language().map_err(|e| fail(e.to_string()))?;
+        let stash = self.stash()?;
         // Last, so a config that fails a check leaves nothing behind.
         let attachments_dir = self.attachments_dir()?;
         Ok(Settings {
@@ -226,7 +230,33 @@ impl Reader<'_> {
             reactions,
             guest_gate,
             language,
+            stash,
         })
+    }
+
+    /// `stash.dir`, else the default under `XDG_STATE_HOME` or `HOME`, and `stash.form_url`, an
+    /// `https://` URL as Telegram requires of a Mini App, else [`DEFAULT_FORM_URL`].
+    fn stash(&self) -> Result<StashSettings, SettingsError> {
+        const URL: &str = "stash.form_url";
+        let form_url = match self.text(URL)? {
+            Some(url)
+                if !url.starts_with("https://")
+                    || url.len() <= "https://".len()
+                    || url.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+            {
+                return Err(fail(format!("{URL} must be an https:// URL")));
+            }
+            Some(url) => url,
+            None => DEFAULT_FORM_URL.to_owned(),
+        };
+        let dir = match self.text("stash.dir")? {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => paseka_stash::default_dir(
+                std::env::var_os("XDG_STATE_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
+        };
+        Ok(StashSettings { dir, form_url })
     }
 
     fn transport(&self) -> Result<Transport, SettingsError> {

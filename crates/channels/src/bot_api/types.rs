@@ -54,6 +54,8 @@ pub struct TextMessage {
     pub reply_to: Option<i64>,
     /// Deliver without a notification sound.
     pub disable_notification: bool,
+    /// `reply_markup`: a keyboard to show or remove; `None` sends none.
+    pub reply_markup: Option<Value>,
 }
 
 impl TextMessage {
@@ -65,6 +67,7 @@ impl TextMessage {
             parse_mode: None,
             reply_to: None,
             disable_notification: false,
+            reply_markup: None,
         }
     }
 }

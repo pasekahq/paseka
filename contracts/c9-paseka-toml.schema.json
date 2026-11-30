@@ -839,6 +839,21 @@
           }
         }
       }
+    },
+    "stash": {
+      "type": "object",
+      "description": "Stash level 1, the owner's secrets (ADR-0128): `paseka-tg` writes them from its one-time form, `paseka-engine` reads them for `{{secret:NAME}}`. No key holds a secret.",
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "type": "string",
+          "description": "The directory of the store (mode 0700) with its key file and `secrets.json`; unset, `paseka/telegram/stash` under `$XDG_STATE_HOME`, else under `$HOME/.local/state`."
+        },
+        "form_url": {
+          "type": "string",
+          "description": "The `https://` URL of the static form page the button of `/secret` opens; unset, `https://pasekahq.github.io/paseka/stash/`."
+        }
+      }
     }
   },
   "$defs": {

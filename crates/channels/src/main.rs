@@ -22,7 +22,7 @@ use paseka_channels::bot_api::{Sender, Stop, SystemClock};
 use paseka_channels::c6;
 use paseka_channels::notify::{self, MAX_TEXT_BYTES};
 use paseka_channels::tg::{
-    AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Transport, load_bot,
+    AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Stash, Transport, load_bot,
 };
 use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -237,6 +237,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let owner_ids = settings.owner_ids.clone();
     let echo_transcripts = settings.stt_echo_transcripts;
     let language = settings.language;
+    let stash = Stash::new(settings.stash.clone(), language);
     let texts = SentTexts::new();
     let channel = Channel::start(settings, stop, Box::new(texts.clone()))
         .map_err(|e| format!("getMe: {e}"))?;
@@ -245,7 +246,8 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let inbox = Inbox::start(engine.clone(), outbound.outbox(), &owner_ids)
         .map_err(|e| format!("inbox thread: {e}"))?;
     let mut link = Link::start(engine, outbound.outbox(), zone, language, echo_transcripts)
-        .map_err(|e| format!("engine thread: {e}"))?;
+        .map_err(|e| format!("engine thread: {e}"))?
+        .with_stash(stash);
     let mut out = io::stdout().lock();
     writeln!(out, "paseka-tg ready")
         .and_then(|()| out.flush())

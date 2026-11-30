@@ -313,3 +313,11 @@ hold = false
 device = "/dev/vdz"
 read_iops = 300
 write_iops = 300
+
+# Stash level 1, the owner's secrets (ADR-0128): paseka-tg writes them from its one-time form,
+# paseka-engine reads them for {{secret:NAME}}. Both keys are optional; no key holds a secret.
+[stash]
+# Unset: paseka/telegram/stash under $XDG_STATE_HOME, else under $HOME/.local/state.
+dir = "/srv/example/state/paseka/telegram/stash"
+# The static form page the button of /secret opens; unset, the project's GitHub Pages copy.
+form_url = "https://pasekahq.github.io/paseka/stash/"
