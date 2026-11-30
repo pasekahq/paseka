@@ -121,6 +121,11 @@ fn backup_toml_tables_and_keys() {
             2,
             "literal strings are not supported",
         ),
+        (
+            "[retention]\nkeep_daily = 7.0\n",
+            2,
+            "floats are not supported",
+        ),
     ];
     for &(text, n, reason) in cases {
         backup_toml_refused(text, n, reason);

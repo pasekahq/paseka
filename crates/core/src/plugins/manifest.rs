@@ -64,6 +64,8 @@ fn json_of(value: &TomlValue) -> Value {
         TomlValue::Bool(b) => Value::Bool(*b),
         TomlValue::Strs(items) => Value::Array(items.iter().cloned().map(Value::String).collect()),
         TomlValue::Ints(items) => Value::Array(items.iter().map(|n| Value::from(*n)).collect()),
+        // `paseka_toml_subset::parse` refuses floats: a manifest holds none.
+        TomlValue::Float(n) => Value::from(*n),
     }
 }
 

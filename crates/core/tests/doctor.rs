@@ -575,6 +575,34 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
 }
 
 #[test]
+fn qb_passes_with_a_gateway_config_holding_a_float_spend_cap_and_prices() {
+    let dir = Scratch::new();
+    let path = dir.0.join("gateway.toml");
+    let credential = dir.0.join("anthropic-1.json");
+    fs::write(&credential, "{}").expect("credential");
+    fs::write(
+        &path,
+        "socket = \"/run/q.sock\"\n\n[[logins]]\nname = \"anthropic-1\"\n\
+         kind = \"oauth_anthropic\"\ncredentials = \"anthropic-1.json\"\nspend_cap = 10.0\n\n\
+         [[models]]\nname = \"m\"\ninput = 4.0\noutput = 2e1\ncache_read = 0.2\n\n\
+         [[routes]]\nalias = \"main\"\nrole = \"paseka\"\ndifficulty = 1\n",
+    )
+    .expect("gateway.toml");
+    let main = ["main".to_owned()];
+    assert_eq!(
+        doctor::gateway_credentials(&path, &main),
+        doctor::Credentials::Present(vec!["anthropic-1".to_owned()])
+    );
+    assert_eq!(
+        doctor::qb_signed_in(ready_main(), &path, &main),
+        ok(
+            "ok qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
+            ready, credential of login anthropic-1 present"
+        )
+    );
+}
+
+#[test]
 fn qb_keeps_the_routes_verdict_without_a_gateway_config() {
     let dir = Scratch::new();
     let path = dir.0.join("absent/gateway.toml");

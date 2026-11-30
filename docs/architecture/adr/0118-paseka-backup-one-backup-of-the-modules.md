@@ -109,6 +109,10 @@ and a second copy of the reader would drift.
 
 Every error is one line `paseka-backup: config: <file> line <n>: <reason>`.
 
+Amended 2026-11-30 by ADR-0136: the crate's second entry point `parse_with_floats` also reads
+floats, for the qb gateway config of `paseka doctor` only; these files are read with `parse` and
+keep refusing floats.
+
 #### 4.2 `backup.toml`
 
 Top level: only the tables below. Another table is refused with `unknown table [<name>];
