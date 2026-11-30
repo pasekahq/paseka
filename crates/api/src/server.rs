@@ -576,10 +576,11 @@ impl Server {
             );
         };
         match board.snapshot() {
-            Ok(snapshot) => Response::json(
-                200,
-                &board::columns(&snapshot, self.now(), &|t| self.local_time(t)),
-            ),
+            Ok(snapshot) => {
+                let mut answer = board::columns(&snapshot, self.now(), &|t| self.local_time(t));
+                answer["refreshing"] = json!(board.refreshing());
+                Response::json(200, &answer)
+            }
             Err(e) => {
                 eprintln!("paseka-api: board: {e}");
                 refusal(503, "unavailable", "the hive's board cannot be read now")

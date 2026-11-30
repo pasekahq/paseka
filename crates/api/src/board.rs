@@ -4,6 +4,11 @@
 //! shows of it: the agents' board in five columns, and Home's "done today" and "next" (held cards
 //! and the next start of the owner's series from the board's `series`).
 //!
+//! A snapshot older than [`FRESH`] is still served at once while one run refreshes it in the
+//! background (stale-while-revalidate); only a request without a snapshot younger than
+//! [`STALE_MAX`] waits for the CLI, whose run takes 0.3 s on an idle host and seconds on a busy
+//! one (before, the board page waited for it on nearly every open and poll).
+//!
 //! The hive decides where a card stands (`hive-py`, `api.board`); this module only splits the
 //! hive's columns `in_progress` and `waiting` by the card's state and wait cause, and writes each
 //! time as the install's wall time, so the client converts no epoch (ADR-0130 section 4).
@@ -11,7 +16,7 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +24,9 @@ use serde_json::{Map, Value, json};
 
 /// How long one snapshot is served before the CLI runs again.
 pub const FRESH: Duration = Duration::from_secs(15);
+/// The oldest snapshot served while a background run refreshes it; an older one is refreshed
+/// before the answer, so a failing CLI shows as a failure, not as an old board.
+pub const STALE_MAX: Duration = Duration::from_secs(10 * 60);
 /// The longest one CLI run may take before it is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 /// The most bytes of stdout read.
@@ -53,39 +61,109 @@ pub trait Board: Send + Sync {
     /// # Errors
     /// One line saying why there is no snapshot.
     fn snapshot(&self) -> Result<Value, String>;
+
+    /// Whether a newer snapshot is being read now, so the client asks again soon.
+    fn refreshing(&self) -> bool {
+        false
+    }
 }
 
-/// The board of the hive's CLI, one run per [`FRESH`] at most.
+/// The board of the hive's CLI, one run per [`FRESH`] at most, one run at a time.
 pub struct Cli {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     cli: HiveCli,
+    fresh: Duration,
+    stale_max: Duration,
+    /// The last snapshot and when its run ended.
     cache: Mutex<Option<(Instant, Value)>>,
+    /// Held for the whole of a run: one run at a time.
+    run: Mutex<()>,
+    /// Whether a background run is going.
+    refreshing: Mutex<bool>,
 }
 
 impl Cli {
     /// The board of `cli`.
     pub fn new(cli: HiveCli) -> Self {
+        Self::with_ages(cli, FRESH, STALE_MAX)
+    }
+
+    /// The board of `cli` with its snapshot fresh for `fresh` and served stale until `stale_max`.
+    pub fn with_ages(cli: HiveCli, fresh: Duration, stale_max: Duration) -> Self {
         Self {
-            cli,
-            cache: Mutex::new(None),
+            inner: Arc::new(Inner {
+                cli,
+                fresh,
+                stale_max,
+                cache: Mutex::new(None),
+                run: Mutex::new(()),
+                refreshing: Mutex::new(false),
+            }),
         }
     }
 }
 
-impl Board for Cli {
-    fn snapshot(&self) -> Result<Value, String> {
-        // One run at a time: a request that finds a run going waits for its snapshot.
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| "the board's cache is poisoned".to_owned())?;
-        if let Some((at, value)) = cache.as_ref()
-            && at.elapsed() < FRESH
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Inner {
+    /// The cached snapshot and its age.
+    fn cached(&self) -> Option<(Duration, Value)> {
+        lock(&self.cache)
+            .as_ref()
+            .map(|(at, value)| (at.elapsed(), value.clone()))
+    }
+
+    /// One run of the CLI that stores its snapshot; a request that finds a run going waits for
+    /// it and takes its snapshot when it is fresh.
+    fn refresh(&self) -> Result<Value, String> {
+        let _run = lock(&self.run);
+        if let Some((age, value)) = self.cached()
+            && age < self.fresh
         {
-            return Ok(value.clone());
+            return Ok(value);
         }
         let value = run(&self.cli)?;
-        *cache = Some((Instant::now(), value.clone()));
+        *lock(&self.cache) = Some((Instant::now(), value.clone()));
         Ok(value)
+    }
+}
+
+/// Starts one background run of `inner`, which clears `refreshing` when it ends; whether it
+/// started.
+fn background(inner: Arc<Inner>) -> bool {
+    thread::Builder::new()
+        .name("board-refresh".into())
+        .spawn(move || {
+            if let Err(e) = inner.refresh() {
+                eprintln!("paseka-api: board: background refresh: {e}");
+            }
+            *lock(&inner.refreshing) = false;
+        })
+        .is_ok()
+}
+
+impl Board for Cli {
+    fn snapshot(&self) -> Result<Value, String> {
+        match self.inner.cached() {
+            Some((age, value)) if age < self.inner.fresh => Ok(value),
+            Some((age, value)) if age < self.inner.stale_max => {
+                let mut refreshing = lock(&self.inner.refreshing);
+                if !*refreshing {
+                    *refreshing = background(Arc::clone(&self.inner));
+                }
+                Ok(value)
+            }
+            _ => self.inner.refresh(),
+        }
+    }
+
+    fn refreshing(&self) -> bool {
+        *lock(&self.inner.refreshing)
     }
 }
 
@@ -364,6 +442,76 @@ pub fn next(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hive CLI that counts its runs, takes `delay` seconds and prints `{"n": <run>}`.
+    fn counting_cli(name: &str, delay: &str) -> HiveCli {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-api-board-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("hive.sh");
+        let count = dir.join("runs");
+        std::fs::write(
+            &script,
+            format!(
+                "n=$(( $(cat {c} 2>/dev/null || echo 0) + 1 )); echo $n > {c}; sleep {delay}; \
+                 printf '{{\"n\": %s}}' $n\n",
+                c = count.display()
+            ),
+        )
+        .unwrap();
+        HiveCli {
+            argv: vec!["/bin/sh".into(), script.display().to_string()],
+            config: dir.join("hive.toml"),
+        }
+    }
+
+    fn settle(board: &Cli) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while board.refreshing() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!board.refreshing(), "the background run did not end");
+    }
+
+    #[test]
+    fn a_stale_board_is_served_at_once_and_refreshed_behind() {
+        let board = Cli::with_ages(
+            counting_cli("swr", "1"),
+            Duration::ZERO,
+            Duration::from_secs(600),
+        );
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        let started = Instant::now();
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "a stale snapshot waited for the CLI: {:?}",
+            started.elapsed()
+        );
+        assert!(board.refreshing());
+        // A second request while the run goes starts no other run.
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        settle(&board);
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 2}));
+        settle(&board);
+    }
+
+    #[test]
+    fn a_board_older_than_stale_max_waits_for_a_run() {
+        let board = Cli::with_ages(counting_cli("old", "0"), Duration::ZERO, Duration::ZERO);
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 2}));
+        assert!(!board.refreshing());
+    }
+
+    #[test]
+    fn a_fresh_board_runs_the_cli_once() {
+        let board = Cli::new(counting_cli("fresh", "0"));
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        assert!(!board.refreshing());
+    }
 
     fn local(t: i64) -> String {
         format!("T{t}")
