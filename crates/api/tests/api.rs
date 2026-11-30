@@ -463,7 +463,11 @@ fn a_plugins_settings_form_has_one_place() {
         2,
         "the plugin's page and the search draw the form, nothing else"
     );
-    assert_eq!(app.matches("V.settingsForm('core'").count(), 1, "one core form");
+    assert_eq!(
+        app.matches("V.settingsForm('core'").count(),
+        1,
+        "one core form"
+    );
     for route in ["'plugins' && parts[2]", "renderSettingsPlugins()", "a.gear"] {
         assert!(app.contains(route), "app.js lacks {route}");
     }
