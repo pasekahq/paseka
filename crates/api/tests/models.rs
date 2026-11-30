@@ -234,6 +234,7 @@ fn fake_qbd(path: &Path) -> Arc<Mutex<Vec<Seen>>> {
             };
             let authorized =
                 request.header("authorization") == Some(format!("Bearer {BEARER}").as_str());
+            let roles = request.target == "/v1/roles";
             kept.lock().unwrap().push(request);
             if !authorized {
                 reply(
@@ -241,6 +242,25 @@ fn fake_qbd(path: &Path) -> Arc<Mutex<Vec<Seen>>> {
                     401,
                     None,
                     &json!({"error": "unauthorized", "message": "unknown client"}),
+                );
+                continue;
+            }
+            if roles {
+                // Step 3 is on qbd's ladder, but no route names it, so the gateway's
+                // ladder answer leaves it out.
+                reply(
+                    &mut stream,
+                    200,
+                    None,
+                    &json!({"roles": [{"name": "owner", "ladder": [
+                        {"difficulty": 1, "candidates": [
+                            {"vendor": "sub-a", "model": "model-large", "effort": "high", "tier": 1},
+                            {"vendor": "key-b", "model": "model-large", "tier": 3}]},
+                        {"difficulty": 2, "candidates": [
+                            {"vendor": "sub-a", "model": "model-small", "tier": 1}]},
+                        {"difficulty": 3, "candidates": [
+                            {"vendor": "sub-a", "model": "model-tiny", "effort": "low", "tier": 1}]}],
+                        "reserves": []}]}),
                 );
                 continue;
             }
@@ -412,12 +432,15 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     );
     assert_eq!(chat["uses"], json!(["conversation"]));
     assert_eq!(chat["logins"], json!(["sub-login"]));
-    assert_eq!(chat["models"], json!(["model-large", "model-small"]));
+    assert_eq!(
+        chat["models"],
+        json!(["model-large", "model-small", "model-tiny"])
+    );
     assert_eq!(route(&page, "compact")["uses"], json!(["compression"]));
     let deep = route(&page, "deep");
     assert_eq!(
         (&deep["kind"], &deep["step"], &deep["steps"]),
-        (&json!("ladder"), &json!(1), &json!([1, 2]))
+        (&json!("ladder"), &json!(1), &json!([1, 2, 3]))
     );
     let quick = route(&page, "quick");
     assert_eq!(quick["state"], "exhausted");
@@ -433,6 +456,11 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     assert_eq!(ladder["role"], "owner");
     assert_eq!(ladder["steps"][0]["candidates"][0]["effort"], "high");
     assert_eq!(ladder["steps"][1]["candidates"][0]["state"], "exhausted");
+    // A step no route names is on the page from qbd's ladder, without a state.
+    assert_eq!(ladder["steps"][2]["step"], 3);
+    assert_eq!(ladder["steps"][2]["routes"], json!([]));
+    assert_eq!(ladder["steps"][2]["candidates"][0]["model"], "model-tiny");
+    assert_eq!(ladder["steps"][2]["candidates"][0]["state"], Value::Null);
 
     let sub = login(&page, "sub-login");
     assert_eq!(
@@ -472,8 +500,8 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
         );
     }
     let asked = bed.qbd.lock().unwrap();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].target, "/v1/state");
+    let targets: Vec<&str> = asked.iter().map(|s| s.target.as_str()).collect();
+    assert_eq!(targets, ["/v1/roles", "/v1/state"]);
     assert!(puts(&bed).is_empty(), "a read wrote the gateway's config");
 }
 
@@ -532,6 +560,15 @@ fn a_switch_is_qbs_own_config_edit_with_the_pages_hash() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].body["routes"][0]["difficulty"], 2);
     assert_eq!(sent[1].body["routes"][2]["model"], "model-small");
+
+    // A step only qbd's ladder has (no route names it) can be chosen too, so a switch can
+    // always go back.
+    let sha = bed.gateway.lock().unwrap().sha256.clone();
+    let tiny = put("quick", json!({"sha256": sha, "step": 3}));
+    assert_eq!(tiny.status, 200, "{:?}", body(&tiny));
+    let sent = puts(&bed);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].body["routes"][1]["difficulty"], 3);
     let sha = bed.gateway.lock().unwrap().sha256.clone();
 
     for (alias, ask, status, code) in [
@@ -565,7 +602,7 @@ fn a_switch_is_qbs_own_config_edit_with_the_pages_hash() {
         assert_eq!(answer.status, status, "{alias}: {:?}", body(&answer));
         assert_eq!(body(&answer)["refusal"]["code"], code, "{alias}");
     }
-    assert_eq!(puts(&bed).len(), 2, "a refused switch reached qb");
+    assert_eq!(puts(&bed).len(), 3, "a refused switch reached qb");
 }
 
 #[test]

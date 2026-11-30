@@ -252,6 +252,26 @@ fn spend(qb: &Qb) -> Result<SpendAnswer, Failed> {
 
 /// qbd's state, `None` without `api.qbd_bearer_file`.
 fn qbd_state(qb: &Qb) -> Option<Result<StateResponse, Failed>> {
+    Some(qbd_get(qb, "/v1/state")?.and_then(|body| {
+        serde_json::from_value::<StateResponse>(body).map_err(|_| Failed::Malformed)
+    }))
+}
+
+/// The roles qbd runs, every step of every ladder; `None` without `api.qbd_bearer_file` or when
+/// qbd does not answer them (the page then offers only the steps a route names).
+fn qbd_roles(qb: &Qb) -> Option<RolesResponse> {
+    match qbd_get(qb, "/v1/roles")? {
+        Ok(body) => serde_json::from_value(body).ok(),
+        Err(e) => {
+            eprintln!("paseka-api: models: qbd's roles: {}", e.text());
+            None
+        }
+    }
+}
+
+/// The 200 body of `GET target` on qbd with the bearer of `api.qbd_bearer_file`; `None` without
+/// that key.
+fn qbd_get(qb: &Qb, target: &str) -> Option<Result<Value, Failed>> {
     let file = qb.qbd_bearer_file.as_ref()?;
     let bearer = match std::fs::read_to_string(file) {
         Ok(text) if !text.trim().is_empty() => text.trim().to_owned(),
@@ -267,12 +287,10 @@ fn qbd_state(qb: &Qb) -> Option<Result<StateResponse, Failed>> {
     Some(
         get(
             &qb.qbd,
-            "/v1/state",
+            target,
             &[("Authorization", authorization.as_str())],
         )
-        .and_then(|(body, _)| {
-            serde_json::from_value::<StateResponse>(body).map_err(|_| Failed::Malformed)
-        }),
+        .map(|(body, _)| body),
     )
 }
 
@@ -349,11 +367,14 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
         }
     };
     let config = config.ok();
-    let ladders = config.as_ref().map(|c| ladders(qb, c)).unwrap_or_default();
-    let ladder_values: Vec<Value> = ladders
-        .iter()
-        .map(|answer| ladder_value(answer, local))
-        .collect();
+    let ladders = config.as_ref().map_or(
+        Ladders {
+            answers: Vec::new(),
+            roles: None,
+        },
+        |c| ladders(qb, c),
+    );
+    let ladder_values = ladders.values(local);
     let routes = match &config {
         Some(config) => config
             .routes
@@ -396,16 +417,112 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
     }))
 }
 
-/// The ladders of the roles the config's ladder routes name, in the order of their first route.
-fn ladders(qb: &Qb, config: &ConfigRoutes) -> Vec<LadderAnswer> {
+/// The ladders of the roles the config's ladder routes name: the gateway's answers (the steps a
+/// route names, with their states) and qbd's roles (every step), when qbd is read.
+struct Ladders {
+    answers: Vec<LadderAnswer>,
+    roles: Option<RolesResponse>,
+}
+
+impl Ladders {
+    /// Every step of `role`: those of the gateway's answer and of qbd's ladder, sorted.
+    fn steps(&self, role: &str) -> Vec<u64> {
+        let mut steps = BTreeSet::new();
+        for answer in self.answers.iter().filter(|a| a.role == role) {
+            steps.extend(answer.steps.iter().map(|s| s.difficulty));
+        }
+        for config in self.roles.iter().flat_map(|r| &r.roles) {
+            if config.name == role {
+                steps.extend(config.ladder.iter().map(|s| s.difficulty));
+            }
+        }
+        steps.into_iter().collect()
+    }
+
+    /// The models every step of every ladder names for `vendor`.
+    fn models(&self, vendor: &str) -> Vec<String> {
+        let answered = self
+            .answers
+            .iter()
+            .flat_map(|l| &l.steps)
+            .flat_map(|s| &s.candidates)
+            .filter(|c| c.vendor == vendor)
+            .map(|c| c.model.clone());
+        let run = self
+            .roles
+            .iter()
+            .flat_map(|r| &r.roles)
+            .flat_map(|r| &r.ladder)
+            .flat_map(|s| &s.candidates)
+            .filter(|c| c.vendor == vendor)
+            .map(|c| c.model.clone());
+        answered.chain(run).collect()
+    }
+
+    /// The page's ladders: each role's steps sorted, a step no route names with its candidates
+    /// from qbd, without a state and with no route.
+    fn values(&self, local: &dyn Fn(u64) -> String) -> Vec<Value> {
+        self.answers
+            .iter()
+            .map(|answer| {
+                let mut steps: BTreeMap<u64, Value> = answer
+                    .steps
+                    .iter()
+                    .map(|step| {
+                        let candidates: Vec<Value> = step
+                            .candidates
+                            .iter()
+                            .map(|c| {
+                                let mut entry = Map::new();
+                                entry.insert("vendor".into(), json!(c.vendor));
+                                entry.insert("model".into(), json!(c.model));
+                                entry.insert("effort".into(), json!(c.effort));
+                                entry.insert("tier".into(), json!(c.tier));
+                                entry.insert("state".into(), json!(c.state.as_str()));
+                                if let Some(at) = c.resets_at {
+                                    entry.insert("resets_local".into(), json!(local(at)));
+                                }
+                                Value::Object(entry)
+                            })
+                            .collect();
+                        let value = json!({"step": step.difficulty, "routes": step.routes,
+                            "candidates": candidates});
+                        (step.difficulty, value)
+                    })
+                    .collect();
+                let run = self.roles.iter().flat_map(|r| &r.roles);
+                for config in run.filter(|r| r.name == answer.role) {
+                    for step in &config.ladder {
+                        steps.entry(step.difficulty).or_insert_with(|| {
+                            let candidates: Vec<Value> = step
+                                .candidates
+                                .iter()
+                                .map(|c| {
+                                    json!({"vendor": c.vendor, "model": c.model,
+                                    "effort": c.effort, "tier": c.tier, "state": null})
+                                })
+                                .collect();
+                            json!({"step": step.difficulty, "routes": [], "candidates": candidates})
+                        });
+                    }
+                }
+                json!({"role": answer.role, "steps": steps.into_values().collect::<Vec<_>>()})
+            })
+            .collect()
+    }
+}
+
+/// The ladders of the roles the config's ladder routes name, in the order of their first route,
+/// with qbd's roles when qbd is read.
+fn ladders(qb: &Qb, config: &ConfigRoutes) -> Ladders {
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+    let mut answers = Vec::new();
     for route in config.routes.iter().filter(|r| kind(r) == "ladder") {
         if !seen.insert(route.role.clone()) {
             continue;
         }
         match ladder(qb, &route.role) {
-            Ok(answer) => out.push(answer),
+            Ok(answer) => answers.push(answer),
             Err(e) => eprintln!(
                 "paseka-api: models: the ladder of {}: {}",
                 route.role,
@@ -413,29 +530,8 @@ fn ladders(qb: &Qb, config: &ConfigRoutes) -> Vec<LadderAnswer> {
             ),
         }
     }
-    out
-}
-
-fn ladder_value(answer: &LadderAnswer, local: &dyn Fn(u64) -> String) -> Value {
-    json!({
-        "role": answer.role,
-        "steps": answer.steps.iter().map(|step| json!({
-            "step": step.difficulty,
-            "routes": step.routes,
-            "candidates": step.candidates.iter().map(|c| {
-                let mut entry = Map::new();
-                entry.insert("vendor".into(), json!(c.vendor));
-                entry.insert("model".into(), json!(c.model));
-                entry.insert("effort".into(), json!(c.effort));
-                entry.insert("tier".into(), json!(c.tier));
-                entry.insert("state".into(), json!(c.state.as_str()));
-                if let Some(at) = c.resets_at {
-                    entry.insert("resets_local".into(), json!(local(at)));
-                }
-                Value::Object(entry)
-            }).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-    })
+    let roles = if seen.is_empty() { None } else { qbd_roles(qb) };
+    Ladders { answers, roles }
 }
 
 /// What the install uses `alias` for, in [`ROUTE_KEYS`] order.
@@ -449,7 +545,7 @@ fn uses_of(qb: &Qb, alias: &str) -> Vec<&'static str> {
 
 /// The models a pinned route of `vendor` may switch to: every model the gateway's routes and
 /// ladders name for that vendor, sorted.
-fn choices(config: &ConfigRoutes, ladders: &[LadderAnswer], vendor: &str) -> Vec<String> {
+fn choices(config: &ConfigRoutes, ladders: &Ladders, vendor: &str) -> Vec<String> {
     let mut models = BTreeSet::new();
     for route in &config.routes {
         if route.vendor.as_deref() == Some(vendor)
@@ -463,15 +559,7 @@ fn choices(config: &ConfigRoutes, ladders: &[LadderAnswer], vendor: &str) -> Vec
             }
         }
     }
-    for candidate in ladders
-        .iter()
-        .flat_map(|l| &l.steps)
-        .flat_map(|s| &s.candidates)
-    {
-        if candidate.vendor == vendor {
-            models.insert(candidate.model.clone());
-        }
-    }
+    models.extend(ladders.models(vendor));
     models.into_iter().collect()
 }
 
@@ -480,7 +568,7 @@ fn route_value(
     config: &ConfigRoutes,
     route: &ConfigRoute,
     route_states: &BTreeMap<String, Value>,
-    ladders: &[LadderAnswer],
+    ladders: &Ladders,
 ) -> Value {
     let mut entry = Map::new();
     let kind = kind(route);
@@ -516,11 +604,7 @@ fn route_value(
             entry.insert("editable".into(), json!(false));
         }
         "ladder" => {
-            let steps: Vec<u64> = ladders
-                .iter()
-                .find(|l| l.role == route.role)
-                .map(|l| l.steps.iter().map(|s| s.difficulty).collect())
-                .unwrap_or_default();
+            let steps = ladders.steps(&route.role);
             entry.insert("step".into(), json!(route.difficulty));
             entry.insert("steps".into(), json!(steps));
             entry.insert("editable".into(), json!(qb.edit && steps.len() > 1));
@@ -692,11 +776,15 @@ fn edit(
                 .get("step")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| Refused::new(400, "invalid", "the body must name the step"))?;
-            let ladder = ladder(qb, &route.role).map_err(|e| {
-                eprintln!("paseka-api: models: the ladder: {}", e.text());
-                Refused::new(503, "unavailable", "the role's ladder cannot be read now")
-            })?;
-            if !ladder.steps.iter().any(|s| s.difficulty == step) {
+            let steps = ladders(qb, config).steps(&route.role);
+            if steps.is_empty() {
+                return Err(Refused::new(
+                    503,
+                    "unavailable",
+                    "the role's ladder cannot be read now",
+                ));
+            }
+            if !steps.contains(&step) {
                 return Err(Refused::new(
                     400,
                     "invalid",

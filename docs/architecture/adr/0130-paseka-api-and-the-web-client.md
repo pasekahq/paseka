@@ -206,10 +206,12 @@ C4G (the gateway) and C4 (qbd), both already vendored at the pin.
   `GET /v1/model/config/routes` (the `[[routes]]` items and which logins are `api_key` ones),
   `GET /v1/model/routes` (each route's state), `GET /v1/model/ladder?role=` of each role a ladder
   route names (its steps and candidates, model and effort) and `GET /v1/model/spend`; with
-  `api.qbd_bearer_file`, qbd's `GET /v1/state` at `api.qbd_socket` (default `/run/qb/qb.sock`) with
-  that bearer, for each login's status and windows. The config routes need the gateway's own
+  `api.qbd_bearer_file`, qbd's `GET /v1/state` and `GET /v1/roles` at `api.qbd_socket` (default
+  `/run/qb/qb.sock`) with that bearer, for each login's status and windows and for every step of a
+  role's ladder: the gateway's ladder answer holds only the steps a route names, so without qbd's
+  roles a route moved off a step could not be moved back. The config routes need the gateway's own
   uid, which the dashboard shares on a one-account install; another account gets the states
-  only, read-only. One request reads at most six answers, each within 10 s and 2 MiB; nothing is
+  only, read-only. One request reads a handful of answers (one ladder per role), each within 10 s and 2 MiB; nothing is
   cached and no timer runs.
 - `GET /api/models` answers the routes in the config's order with what the install uses each
   for (the route keys `engine.default_route`, `engine.compression.route`,
@@ -224,7 +226,7 @@ C4G (the gateway) and C4 (qbd), both already vendored at the pin.
   `{"sha256", "step"}` (a ladder route) switches one route as qb's own config edit: the daemon
   reads the config again, refuses `409` `changed` when its hash is not the page's, checks the
   model against the pin's vendor's models, the effort against C4G's efforts and the step against
-  the role's ladder (`400` `invalid`), and sends `PUT /v1/model/config/routes` with every item
+  the role's steps (the gateway's and qbd's) (`400` `invalid`), and sends `PUT /v1/model/config/routes` with every item
   unchanged but that one and `If-Match` of the read; qb validates, backs the file up, writes it
   and reloads (qb's `412` is `409` `changed`, its `400` is `400` `refused` with its words). A chain
   route and a ladder's candidates (qbd's roles) are not switched here. The daemon never writes a
