@@ -153,7 +153,10 @@ are the two binaries' sizes; an idle host's wake-ups and RSS get their driver wi
 `plugins/<name>/` beside them; `deploy/install.sh` installs the binaries and copies the packages
 into `$XDG_DATA_HOME/paseka/plugins`; the user unit `paseka-plugins.service` (`paseka.slice`,
 started before the engine) is enabled in profiles `minimal` and `full`. A plugin is off until the
-owner turns it on: `paseka plugin enable nutrition`.
+owner turns it on: `paseka plugin enable nutrition`. The owner template `deploy/paseka.toml.in`
+names `plugins.state`, `plugins.socket` and `plugins.env_file` and the engine's
+`[engine.mcp.plugins]`; `paseka doctor` needs no change, since it checks every enabled paseka unit
+and every socket key the config names, `plugins.socket` among them.
 
 ## Consequences
 
