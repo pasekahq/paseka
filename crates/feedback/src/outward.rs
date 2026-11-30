@@ -42,6 +42,7 @@ pub const PASEKA_TOOLS: &[&str] = &[
     "hive_cancel",
     "hive_command",
     "hive_config",
+    "hive_cooldown_clear",
     "hive_create",
     "hive_file",
     "hive_health",

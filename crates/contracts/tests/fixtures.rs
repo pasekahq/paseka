@@ -142,6 +142,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::CardStatus>("c2/valid/CardStatus.reported.json");
     roundtrip::<c::GardenSearchOutput>("c2/valid/GardenSearchOutput.one.json");
     roundtrip::<c::HiveCancelInput>("c2/valid/HiveCancelInput.reason.json");
+    roundtrip::<c::HiveCooldownClearInput>("c2/valid/HiveCooldownClearInput.vendor.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.accept_review.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.basic.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.recheck.json");
@@ -166,6 +167,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveResolveInput>("c2/valid/HiveResolveInput.rework.json");
     roundtrip::<c::HiveSteerInput>("c2/valid/HiveSteerInput.note.json");
     roundtrip::<c::InboxAckInput>("c2/valid/InboxAckInput.success.json");
+    refused::<c::HiveCooldownClearInput>("c2/invalid/HiveCooldownClearInput.extra_by.json");
     refused::<c::HiveCreateInput>("c2/invalid/HiveCreateInput.extra_deliver.json");
     refused::<c::HiveCreateInput>("c2/invalid/HiveCreateInput.extra_script.json");
     refused::<c::HiveReminderInput>("c2/invalid/HiveReminderInput.extra_by.json");

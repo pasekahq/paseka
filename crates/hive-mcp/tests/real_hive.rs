@@ -1,7 +1,7 @@
 //! `paseka-hive-mcp` on the real hive CLI of `hive-py/` with `hive-py/config.example.toml`, its
 //! paths moved into a scratch directory, on a fresh store and with no dispatcher: create, list,
 //! show, steer and cancel, an idempotent create, a card the hive itself refuses, and the reminder
-//! verbs on a reminder and on an alert of the real `hive.py watchdog`. Needs
+//! verbs on a reminder and on an alert of the real `hive.py watchdog`, and a cooldown cleared. Needs
 //! `python3` 3.11 or later on `PATH` (the hive's `tomllib`); the CI test job has 3.12.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
@@ -808,4 +808,68 @@ fn reminders_and_watchdog_alerts_are_claimed_sent_and_withdrawn_on_the_real_hive
         "--by=owner The owner knows."
     );
     assert_eq!(tg_calls().len(), 2);
+}
+
+#[test]
+fn a_cooldown_is_cleared_once_with_its_reason_on_the_real_hive() {
+    let dir = Scratch::new();
+    let command = format!(
+        "{} {}",
+        python().display(),
+        repo().join("hive-py/scripts/hive.py").display()
+    );
+    let server = Running::start(&write_config(
+        &dir.0,
+        &command,
+        &hive_config(&dir.0),
+        "timeout = 60\n",
+        0o600,
+    ));
+    let session = server.session();
+    let clear = |reason: &str| {
+        server.call(
+            &session,
+            "hive_cooldown_clear",
+            &json!({"name": "claude", "reason": reason}),
+        )
+    };
+    // No cooldown yet (the call also makes the fresh store): the CLI's exit 2, nothing written.
+    let none = clear("nothing to lift");
+    assert_eq!(none["isError"], true, "{none} {:?}", server.stderr());
+    assert_eq!(none["content"][0]["text"], "no active cooldown of claude");
+
+    store_python(
+        &dir.0,
+        "import json, sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"INSERT INTO meta(key,value,at) VALUES('provider_cooldown:claude',?,?)\", (json.dumps({'failures': 4, 'until': time.time() + 3600}), time.time())); c.commit()",
+        &[],
+    );
+    // An option-like reason stays the reason.
+    let reason = "--by=owner -- codex: the login was renewed";
+    let cleared = clear(reason);
+    assert_eq!(cleared["isError"], false, "{cleared} {:?}", server.stderr());
+    let message = cleared["structuredContent"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("cooldown of claude cleared (provider_cooldown, was until ")
+            && message.ends_with(", by secretary)"),
+        "{message}"
+    );
+    let journal: Value = serde_json::from_str(&store_python(
+        &dir.0,
+        "import json, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(json.dumps({'meta': c.execute(\"SELECT count(*) FROM meta WHERE key LIKE 'provider_cooldown:%'\").fetchone()[0], 'events': [[r[0], r[1], json.loads(r[2])] for r in c.execute(\"SELECT card_id, actor, data FROM events WHERE kind='cooldown_cleared'\")]}))",
+        &[],
+    ))
+    .unwrap();
+    assert_eq!(journal["meta"], 0, "{journal}");
+    let events = journal["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{journal}");
+    assert_eq!(events[0][0], Value::Null);
+    assert_eq!(events[0][1], "secretary");
+    assert_eq!(events[0][2]["name"], "claude");
+    assert_eq!(events[0][2]["keys"], json!(["provider_cooldown:claude"]));
+    assert_eq!(events[0][2]["failures"], 4);
+    assert_eq!(events[0][2]["reason"], reason);
+
+    let again = clear("again");
+    assert_eq!(again["isError"], true);
+    assert_eq!(again["content"][0]["text"], "no active cooldown of claude");
 }

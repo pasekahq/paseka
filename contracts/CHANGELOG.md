@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.8.0
+- New tool `hive_cooldown_clear` (additive, ADR-0071 amendment): `HiveCooldownClearInput` (`name`,
+  a vendor or external executor name `^[a-z0-9][a-z0-9_-]*$` of 1 to 64 characters, and `reason`,
+  1 to 1000 characters, not blank) answered by `Ack`. It runs `hive.py cooldown clear` with the
+  server's actor as `--by`: the active provider and executor cooldowns of that name end and the
+  hive journals `cooldown_cleared`.
+
 ## C9 0.26.0
 - Section `[api]` with keys `api.listen` and `api.url` (`string`; additive, ADR-0130): the
   address of the clients' HTTP backend `paseka-api`, default `127.0.0.1:8760`, and the address the

@@ -234,6 +234,7 @@ fn the_engine_registers_and_calls_the_five_hive_tools() {
             "mcp__hive__hive_cancel",
             "mcp__hive__hive_resolve",
             "mcp__hive__hive_reminder",
+            "mcp__hive__hive_cooldown_clear",
             "mcp__hive__hive_inspect",
             "mcp__hive__hive_health",
             "mcp__hive__hive_file"

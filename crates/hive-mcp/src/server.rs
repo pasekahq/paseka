@@ -249,7 +249,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "paseka-hive-mcp", "version": BUILD_VERSION},
-            "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), and claim, send or withdraw a due reminder or watchdog alert (hive_reminder).",
+            "instructions": "The hive's tools: delegate work as a card (hive_create), follow it (hive_list, hive_show), steer it (hive_steer), cancel it (hive_cancel) or decide its dispute (hive_resolve), claim, send or withdraw a due reminder or watchdog alert (hive_reminder), and lift a vendor's or executor's cooldown once its cause is fixed (hive_cooldown_clear).",
         });
         Response::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
     }

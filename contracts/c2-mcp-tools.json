@@ -40,6 +40,11 @@
       "output": "#/$defs/Ack"
     },
     {
+      "name": "hive_cooldown_clear",
+      "input": "#/$defs/HiveCooldownClearInput",
+      "output": "#/$defs/Ack"
+    },
+    {
       "name": "hive_inspect",
       "input": "#/$defs/CardRef",
       "output": "#/$defs/HiveInspectOutput"
@@ -533,6 +538,31 @@
       "required": [
         "card_id",
         "action"
+      ],
+      "additionalProperties": false
+    },
+    "HiveCooldownClearInput": {
+      "type": "object",
+      "description": "Lift the hive's pause of a vendor or an external executor (its provider or executor cooldown) once the cause is fixed, such as a renewed login; the next tick may start the cards that waited for it.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The vendor or executor whose cooldown ends, as the hive names it, e.g. `claude`.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_-]*$"
+        },
+        "reason": {
+          "type": "string",
+          "description": "What was fixed, kept in the hive's journal. Not blank.",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
       ],
       "additionalProperties": false
     },

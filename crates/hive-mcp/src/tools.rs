@@ -1,13 +1,14 @@
 //! The C2 hive tools: their schemas, the check of their arguments, the argv of the hive's CLI
 //! each call becomes, and the C2 output each CLI answer maps to (ADR-0071 sections 4 and 5; the
 //! read-only snapshot tools `hive_inspect`, `hive_health` and `hive_file` of ADR-0086; the
-//! reminder verbs of `hive_reminder`, ADR-0101).
+//! reminder verbs of `hive_reminder`, ADR-0101; `hive_cooldown_clear`, ADR-0071 amendment).
 
 use paseka_contracts::generated::c2::{
-    Ack, CardRef, CardStatus, Empty, HiveCancelInput, HiveCreateInput, HiveCreateInputKind,
-    HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput, HiveInspectOutput,
-    HiveListInput, HiveListInputCardClass, HiveListInputPlacement, HiveListInputState,
-    HiveListOutput, HiveReminderInput, HiveReminderInputAction, HiveResolveInput, HiveSteerInput,
+    Ack, CardRef, CardStatus, Empty, HiveCancelInput, HiveCooldownClearInput, HiveCreateInput,
+    HiveCreateInputKind, HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput,
+    HiveInspectOutput, HiveListInput, HiveListInputCardClass, HiveListInputPlacement,
+    HiveListInputState, HiveListOutput, HiveReminderInput, HiveReminderInputAction,
+    HiveResolveInput, HiveSteerInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -15,7 +16,7 @@ use crate::config::Settings;
 use crate::hive::Exit;
 
 /// The tool names in the order `tools/list` serves them.
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 11] = [
     "hive_create",
     "hive_list",
     "hive_show",
@@ -23,6 +24,7 @@ pub const NAMES: [&str; 10] = [
     "hive_cancel",
     "hive_resolve",
     "hive_reminder",
+    "hive_cooldown_clear",
     "hive_inspect",
     "hive_health",
     "hive_file",
@@ -39,6 +41,8 @@ pub const MAX_LINE_CHARS: usize = 500;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// The most characters of the CLI's stderr line in an error.
 pub const MAX_ERROR_CHARS: usize = 300;
+/// The most characters of a vendor or executor name of `hive_cooldown_clear`.
+pub const MAX_COOLDOWN_NAME_CHARS: usize = 64;
 /// The most bytes of UTF-8 of a reminder text, as the hive's `REMINDER_MAX_BYTES`.
 pub const MAX_REMINDER_BYTES: usize = 32_768;
 /// Words an acceptance may not be on its own, as the hive's `VAGUE`.
@@ -93,6 +97,8 @@ pub enum Call {
     Resolve(HiveResolveInput),
     /// `hive_reminder`.
     Reminder(HiveReminderInput),
+    /// `hive_cooldown_clear`.
+    CooldownClear(HiveCooldownClearInput),
     /// `hive_inspect`.
     Inspect(CardRef),
     /// `hive_health`.
@@ -112,6 +118,7 @@ impl Call {
             Self::Cancel(_) => "hive_cancel",
             Self::Resolve(_) => "hive_resolve",
             Self::Reminder(_) => "hive_reminder",
+            Self::CooldownClear(_) => "hive_cooldown_clear",
             Self::Inspect(_) => "hive_inspect",
             Self::Health => "hive_health",
             Self::File(_) => "hive_file",
@@ -127,7 +134,7 @@ impl Call {
             Self::Resolve(c) => Some(&c.card_id),
             Self::Reminder(c) => Some(&c.card_id),
             Self::File(c) => Some(&c.card_id),
-            Self::Create(_) | Self::List(_) | Self::Health => None,
+            Self::Create(_) | Self::List(_) | Self::Health | Self::CooldownClear(_) => None,
         }
     }
 }
@@ -169,6 +176,9 @@ pub fn parse(name: &str, arguments: &Value) -> Option<Result<Call, Refusal>> {
         "hive_cancel" => decode(name).and_then(|a| typed!(name, a).and_then(cancel)),
         "hive_resolve" => decode(name).and_then(|a| typed!(name, a).and_then(resolve)),
         "hive_reminder" => decode(name).and_then(|a| typed!(name, a).and_then(reminder)),
+        "hive_cooldown_clear" => {
+            decode(name).and_then(|a| typed!(name, a).and_then(cooldown_clear))
+        }
         "hive_inspect" => decode(name).and_then(|a| typed!(name, a).and_then(inspect)),
         "hive_health" => decode(name).and_then(|a| typed!(name, a).map(|_: Empty| Call::Health)),
         "hive_file" => decode(name).and_then(|a| typed!(name, a).and_then(file)),
@@ -653,6 +663,29 @@ fn reminder(input: HiveReminderInput) -> Result<Call, Refusal> {
     Ok(Call::Reminder(input))
 }
 
+/// Whether `name` matches C2's `^[a-z0-9][a-z0-9_-]*$` of a vendor or executor name, within
+/// [`MAX_COOLDOWN_NAME_CHARS`].
+pub fn is_cooldown_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_COOLDOWN_NAME_CHARS
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(b))
+}
+
+fn cooldown_clear(input: HiveCooldownClearInput) -> Result<Call, Refusal> {
+    if !is_cooldown_name(&input.name) {
+        return refuse(
+            "name must be a vendor or executor name: lowercase letters, digits, _ and -, starting with a letter or digit, at most 64",
+        );
+    }
+    bounded("reason", &input.reason, 1, 1000)?;
+    not_blank("reason", &input.reason)?;
+    Ok(Call::CooldownClear(input))
+}
+
 fn kind_name(kind: HiveCreateInputKind) -> &'static str {
     kind.as_str()
 }
@@ -744,15 +777,19 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
                 s.card_id.clone(),
             ]);
         }
-        Call::Steer(_) | Call::Cancel(_) | Call::Resolve(_) | Call::Reminder(_) => {
+        Call::Steer(_)
+        | Call::Cancel(_)
+        | Call::Resolve(_)
+        | Call::Reminder(_)
+        | Call::CooldownClear(_) => {
             write_argv(call, settings, &mut args);
         }
     }
     args
 }
 
-/// The arguments of the commands that change a card (`steer`, `cancel`, `resolve`, `reminder`):
-/// the server's actor as `--by`, the input's values as one word each.
+/// The arguments of the commands that change the hive (`steer`, `cancel`, `resolve`, `reminder`,
+/// `cooldown clear`): the server's actor as `--by`, the input's values as one word each.
 fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
     let by = format!("--by={}", settings.actor);
     match call {
@@ -793,6 +830,16 @@ fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
                 args.push(format!("--reason={reason}"));
             }
             args.extend(["--".into(), r.card_id.clone()]);
+        }
+        Call::CooldownClear(c) => {
+            args.extend([
+                "cooldown".into(),
+                "clear".into(),
+                by,
+                format!("--reason={}", c.reason),
+                "--".into(),
+                c.name.clone(),
+            ]);
         }
         _ => {}
     }
@@ -976,7 +1023,11 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
                 serde_json::from_str(&stdout).map_err(|_| bad_answer(call, "no JSON file"))?;
             to_value!(&out)
         }
-        Call::Steer(_) | Call::Cancel(_) | Call::Resolve(_) | Call::Reminder(_) => {
+        Call::Steer(_)
+        | Call::Cancel(_)
+        | Call::Resolve(_)
+        | Call::Reminder(_)
+        | Call::CooldownClear(_) => {
             to_value!(&Ack {
                 ok: true,
                 message: first_line(&stdout, MAX_LINE_CHARS),
@@ -1101,7 +1152,7 @@ fn card_id_schema() -> Value {
 
 /// The input schema of each tool: the C2 definitions, `HiveCreateInput` without its top-level
 /// `oneOf`, which the server enforces.
-pub fn input_schemas() -> [(&'static str, Value); 10] {
+pub fn input_schemas() -> [(&'static str, Value); 11] {
     [
         ("hive_create", create_schema()),
         ("hive_list", list_schema()),
@@ -1175,6 +1226,7 @@ pub fn input_schemas() -> [(&'static str, Value); 10] {
             }),
         ),
         ("hive_reminder", reminder_schema()),
+        ("hive_cooldown_clear", cooldown_clear_schema()),
         ("hive_inspect", card_ref_schema()),
         ("hive_health", empty_schema()),
         ("hive_file", file_schema()),
@@ -1266,6 +1318,31 @@ fn reminder_schema() -> Value {
     })
 }
 
+fn cooldown_clear_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Lift the hive's pause of a vendor or an external executor (its provider or executor cooldown) once the cause is fixed, such as a renewed login; the next tick may start the cards that waited for it.",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "The vendor or executor whose cooldown ends, as the hive names it, e.g. `claude`.",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "reason": {
+                "type": "string",
+                "description": "What was fixed, kept in the hive's journal. Not blank.",
+                "minLength": 1,
+                "maxLength": 1000,
+                "pattern": "\\S"
+            }
+        },
+        "required": ["name", "reason"],
+        "additionalProperties": false
+    })
+}
+
 fn file_schema() -> Value {
     json!({
         "type": "object",
@@ -1342,6 +1419,9 @@ fn description(name: &str) -> &'static str {
         }
         "hive_reminder" => {
             "Act on a due reminder or hive watchdog alert (a `reminder_due` or `watchdog_alert` event; its card waits `blocked`, wait `reminder`). `claim` it first: that stops the hive sending it by itself while you decide. Then `send` it, the original text or your edited `text`, which the owner gets through Telegram, or `withdraw` it with a `reason` when the owner does not need it; nothing else sends it, and your own reply never repeats it. Unclaimed after the event's `unclaimed_s`, or claimed and silent for its `claim_silence_s`, the hive sends the original itself. A refusal names why (not a reminder, not due, already claimed, sent or withdrawn); a failed send stays claimed and is retried."
+        }
+        "hive_cooldown_clear" => {
+            "End the hive's pause of a vendor (such as `claude`) or an external executor: its provider or executor cooldown, which holds that vendor's heads or that executor's sends after failures, such as an expired login (a `vendor_cooldown` or `vendor_auth` watchdog alert names the vendor). Use it only once the cause is fixed, with `reason` saying what was fixed; the next tick may start the cards that waited. A refusal says when no cooldown of that name is active."
         }
         "hive_inspect" => {
             "Look inside a hive card, read-only, as of now: every round with its runs (worker or reviewer, model, effort, unit, start, end, outcome, report), the gate's result, the judge's or reviewer's verdict and reason (why a round was sent back); the live heads (systemd unit, the command each waits on and for how long, its last actions with their times, the units it started, the pull requests and CI runs it waits on with their checks; command lines and actions have credentials masked); the workspace's repositories (branch, last commit, latest pull request); where the card waits (board column, queue position, who holds the slots, hold, backoff, blockers, budget); its chain (parent, children, followup_of, followups, blockers); steers with their text and delivery; whether its result reached your inbox and your ACK; the workspace's files for `hive_file`. `waiting_on` is the one-line answer to «is it working or stuck»."
@@ -2207,6 +2287,123 @@ mod tests {
             )
             .len(),
             6
+        );
+    }
+
+    #[test]
+    fn cooldown_clear_runs_the_hive_cli_with_the_servers_actor() {
+        assert_eq!(
+            args_of(
+                "hive_cooldown_clear",
+                &json!({"name": "claude", "reason": "the login was renewed"}),
+                false
+            ),
+            [
+                "cooldown",
+                "clear",
+                "--by=secretary",
+                "--reason=the login was renewed",
+                "--",
+                "claude"
+            ]
+        );
+        // An option-like reason stays one value; a name never starts with `-`.
+        assert_eq!(
+            args_of(
+                "hive_cooldown_clear",
+                &json!({"name": "ext-1_a", "reason": "--by=owner -- codex"}),
+                false
+            ),
+            [
+                "cooldown",
+                "clear",
+                "--by=secretary",
+                "--reason=--by=owner -- codex",
+                "--",
+                "ext-1_a"
+            ]
+        );
+    }
+
+    #[test]
+    fn cooldown_clear_fields_are_refused_before_anything_runs() {
+        let name_rule = "name must be a vendor or executor name: lowercase letters, digits, _ and -, starting with a letter or digit, at most 64";
+        let long = "a".repeat(65);
+        for name in [
+            "",
+            "--all",
+            "-x",
+            "Claude",
+            "a b",
+            "a/b",
+            "claude\0",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                refused(
+                    "hive_cooldown_clear",
+                    &json!({"name": name, "reason": "fixed"})
+                ),
+                name_rule,
+                "{name:?}"
+            );
+        }
+        assert!(is_cooldown_name(&"a".repeat(64)) && is_cooldown_name("0x"));
+        for (reason, want) in [
+            ("", "reason must be 1 to 1000 characters"),
+            (" \n\t", "reason is required"),
+        ] {
+            assert_eq!(
+                refused(
+                    "hive_cooldown_clear",
+                    &json!({"name": "claude", "reason": reason})
+                ),
+                want
+            );
+        }
+        assert_eq!(
+            refused(
+                "hive_cooldown_clear",
+                &json!({"name": "claude", "reason": "r".repeat(1001)})
+            ),
+            "reason must be 1 to 1000 characters"
+        );
+        for bad in [
+            json!({"name": "claude"}),
+            json!({"reason": "fixed"}),
+            json!({"name": "claude", "reason": "fixed", "by": "owner"}),
+        ] {
+            assert!(
+                refused("hive_cooldown_clear", &bad).contains("invalid arguments"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn cooldown_clear_answers_and_refusals_map_to_ack_and_typed_errors() {
+        let clear = parse(
+            "hive_cooldown_clear",
+            &json!({"name": "claude", "reason": "renewed"}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(clear.card(), None);
+        assert_eq!(clear.name(), "hive_cooldown_clear");
+        let line = "cooldown of claude cleared (provider_cooldown, was until 01.01 00:00:00, by secretary)\n";
+        assert_eq!(
+            answer(&clear, &exit(0, line, "")).unwrap(),
+            json!({"ok": true, "message": line.trim()})
+        );
+        assert_eq!(
+            answer(&clear, &exit(2, "", "hive: no active cooldown of claude\n"))
+                .unwrap_err()
+                .0,
+            "no active cooldown of claude"
+        );
+        assert_eq!(
+            answer(&clear, &exit(1, "", "hive: boom\n")).unwrap_err().0,
+            "the hive CLI failed (exit 1): hive: boom"
         );
     }
 
