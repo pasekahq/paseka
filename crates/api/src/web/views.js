@@ -183,8 +183,11 @@ window.PasekaViews = (function () {
   function totalsLine(totals) {
     const out = [];
     Object.keys(totals).forEach(function (key) {
-      const v = totals[key];
-      if (v !== null && typeof v === 'object') return;
+      let v = totals[key];
+      if (v !== null && typeof v === 'object') {
+        if (!('value' in v)) return;
+        v = v.value;
+      }
       const m = metricLabel(key);
       out.push(h('span.kv', null, h('span.kv-k', { text: m.label + ' ' }), valueNode(v, m.unit)));
     });
@@ -233,13 +236,20 @@ window.PasekaViews = (function () {
     if (Array.isArray(comp.metrics) && comp.metrics.length) return comp.metrics;
     if (comp.metric) return [comp.metric];
     const first = days[0] || {};
-    return Object.keys(first).filter(function (k) { return k !== 'day' && typeof first[k] !== 'object'; });
+    const source = first.totals && typeof first.totals === 'object' ? first.totals : first;
+    return Object.keys(source).filter(function (k) { return k !== 'day' && (source[k] === null || typeof source[k] !== 'object'); });
   }
 
+  // A row's value of `metric`: at the row or in its `totals` (C12: the keys of each row's
+  // `totals`); a `{value}` or `{sum}` object gives that number.
   function cellValue(row, metric) {
-    const v = row[metric];
-    if (v && typeof v === 'object' && 'value' in v) return v.value;
-    if (v === undefined && row.values) return row.values[metric];
+    let v = row[metric];
+    if (v === undefined && row.totals && typeof row.totals === 'object') v = row.totals[metric];
+    if (v === undefined && row.values) v = row.values[metric];
+    if (v && typeof v === 'object') {
+      if ('value' in v) return v.value;
+      if ('sum' in v) return v.sum;
+    }
     return v;
   }
 
@@ -364,7 +374,7 @@ window.PasekaViews = (function () {
       const entries = rows(result, ['waiting', 'questions', 'items']);
       if (!entries.length) { box.appendChild(h('p.empty', { text: t('home_waiting_none') })); return; }
       box.appendChild(waitingList(entries, function (entry, option) {
-        return ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool || comp.tool, { id: entry.id, answer: option });
+        return ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool || comp.tool, { answer: { id: entry.id, option: option } });
       }));
     });
   };
@@ -494,9 +504,6 @@ window.PasekaViews = (function () {
         function (err) { status.textContent = t('component_failed', { m: err.message }); });
     });
     append(box, [form, status, results]);
-    if (comp.tool) {
-      return ctx.call(comp, { query: '' }).then(function (result) { show(rows(result, LIST_KEYS)); }, function () { /* searching still works */ });
-    }
     return null;
   };
 

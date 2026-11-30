@@ -305,7 +305,7 @@ fn view_call_and_toggle_pass_through_unchanged() {
         vec![
             json!({"op": "view", "plugin": "nutrition", "view": "web", "lang": "en"}),
             json!({"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": args, "lang": "ru"}),
-            json!({"op": "toggle", "plugin": "nutrition", "enabled": false}),
+            json!({"op": "toggle", "plugin": "nutrition", "enabled": false, "lang": "ru"}),
         ]
     );
 }

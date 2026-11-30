@@ -8,7 +8,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
-| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130). | C9 | `paseka-contracts` | serde_json, sha2 |
+| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130). | C9, C12 | `paseka-contracts` | serde_json, sha2 |
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
@@ -99,7 +99,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C9 | 0.24.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
-| C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-core`, `paseka-plugin-nutrition` |
+| C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-nutrition` |
 
 ## Class-1 products (ecosystem.lock)
 

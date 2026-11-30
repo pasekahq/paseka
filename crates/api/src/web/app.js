@@ -254,17 +254,10 @@
     });
   }
 
-  // A waiting question answered from Home: the `write_tool` of the plugin's `waiting` component.
+  // A waiting question answered from Home: one call of the plugin's `<plugin>_waiting` tool
+  // with `{answer: {id, option}}` (C12, the host's `waiting` op).
   function answerWaiting(entry, option) {
-    return api('GET', '/api/plugins/' + encodeURIComponent(entry.plugin) + '/view/web').then(function (spec) {
-      const comp = (spec.components || []).find(function (c) { return c.type === 'waiting'; });
-      if (!comp || !(comp.write_tool || comp.tool)) {
-        const err = new Error(entry.plugin);
-        err.code = 'no_answer_tool';
-        throw err;
-      }
-      return callTool(comp.plugin || entry.plugin, comp.write_tool || comp.tool, { id: entry.id, answer: option });
-    }).then(function (result) {
+    return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } }).then(function (result) {
       state.waitingCount = Math.max(0, (state.waitingCount || 1) - 1);
       renderNav();
       return result;

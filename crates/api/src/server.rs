@@ -181,7 +181,11 @@ impl Server {
                 {
                     Some(enabled) => self.ask(
                         "toggle",
-                        &[("plugin", json!(name)), ("enabled", json!(enabled))],
+                        &[
+                            ("plugin", json!(name)),
+                            ("enabled", json!(enabled)),
+                            ("lang", json!(lang)),
+                        ],
                     ),
                     None => refusal(400, "invalid", "the body must be {\"enabled\": true|false}"),
                 }
@@ -221,16 +225,27 @@ impl Server {
             ("POST", ["plugins", name, "settings"]) if plugin_name(name) => {
                 self.settings_set(name, body())
             }
+            (_, ["prompts", ..]) => self.prompts(request, parts, lang),
+            _ => refusal(404, "not_found", "no such endpoint"),
+        }
+    }
+
+    /// The advanced page's prompts: list, text, edit and restore through the host.
+    fn prompts(&self, request: &Request, parts: &[&str], lang: &str) -> Response {
+        match (request.method.as_str(), parts) {
             ("GET", ["prompts"]) => match request.param("plugin") {
-                Some(name) if plugin_name(name) => self.ask("prompts", &[("plugin", json!(name))]),
+                Some(name) if plugin_name(name) => {
+                    self.ask("prompts", &[("plugin", json!(name)), ("lang", json!(lang))])
+                }
                 Some(_) => refusal(404, "unknown_plugin", "no such plugin"),
-                None => self.ask("prompts", &[]),
+                None => self.ask("prompts", &[("lang", json!(lang))]),
             },
             ("GET", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
                 self.ask("prompt", &[("plugin", json!(name)), ("id", json!(id))])
             }
             ("PUT", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
-                match body()
+                match serde_json::from_slice::<Value>(&request.body)
+                    .ok()
                     .as_ref()
                     .and_then(|b| b.get("text"))
                     .and_then(Value::as_str)
@@ -313,7 +328,7 @@ impl Server {
     }
 
     fn ask(&self, op: &str, fields: &[(&str, Value)]) -> Response {
-        match self.host.ask(&host::request(op, fields)) {
+        match host::request(op, fields).and_then(|request| self.host.ask(&request)) {
             Ok(result) => Response::json(200, &result),
             Err(refused) => Response::json(refused.status(), &refused.body()),
         }
@@ -358,9 +373,8 @@ impl Server {
     }
 
     fn home(&self, lang: &str) -> Value {
-        let (waiting, waiting_refusal) = match self
-            .host
-            .ask(&host::request("waiting", &[("lang", json!(lang))]))
+        let (waiting, waiting_refusal) = match host::request("waiting", &[("lang", json!(lang))])
+            .and_then(|request| self.host.ask(&request))
         {
             Ok(list) => (list, Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),

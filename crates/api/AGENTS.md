@@ -27,6 +27,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   price or a payment.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`. No HTTP
   framework, async runtime or TLS crate; a new one needs an ADR.
-- The C12 client types: `host.rs` builds and reads the requests as JSON values (`op` and its
-  fields) so results pass through unchanged; the field names are C12's.
+- The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the
+  wrong kind is refused `invalid` before the host is asked) and reads each answer as a
+  `ClientResponse`, whose `result` stays a JSON value so it passes through unchanged.
 - Check: `python3 -m ci.broad_check` from the repository root; `node --check` on the JS files.
