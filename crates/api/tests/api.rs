@@ -111,6 +111,7 @@ fn bed_with(name: &str, host_up: bool, day_start: Option<&str>) -> Bed {
         language: "ru",
         timezone: Some("Europe/Belgrade".into()),
         day_start: day_start.map(str::to_owned),
+        hive: None,
     };
     let clock = Arc::new(AtomicU64::new(NOW));
     let read = Arc::clone(&clock);
@@ -542,4 +543,108 @@ fn the_nutrition_tab_shows_kbzhu_fat_and_carbs_included() {
             assert!(have.iter().any(|m| m == key), "{id} has no {key}: {have:?}");
         }
     }
+}
+
+/// A hive board that answers `snapshot` with its value, or fails with its text.
+struct FakeBoard(Result<Value, String>);
+
+impl paseka_api::board::Board for FakeBoard {
+    fn snapshot(&self) -> Result<Value, String> {
+        self.0.clone()
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // NOW is far below 2^52
+fn hive_snapshot() -> Value {
+    let now = NOW as f64;
+    json!({"now": now, "done_window_s": 172_800, "archive": [], "columns": {
+        "in_progress": [{"id": "h_0000000b", "title": "Пишет отчёт", "state": "running",
+            "card_class": "owner_task", "step": 3, "round": 1, "created_at": now - 7200.0,
+            "updated_at": now - 600.0}],
+        "waiting": [
+            {"id": "h_0000000c", "title": "Позвонить в банк", "state": "created", "card_class": "owner_task",
+             "created_at": now - 86_400.0, "badge": "external", "cause": "hold", "reason": null,
+             "cards": [], "until": now + 86_400.0, "waiting_since": now - 86_400.0},
+            {"id": "h_0000000d", "title": "В очереди", "state": "queued", "card_class": "owner_task",
+             "created_at": now - 60.0, "badge": "slot", "cause": "queue", "reason": null,
+             "cards": [], "until": null, "waiting_since": now - 60.0}],
+        "done": [
+            {"id": "h_0000000e", "title": "Сверил счета", "state": "done", "card_class": "owner_task",
+             "created_at": now - 7200.0, "finished_at": now - 3600.0},
+            {"id": "h_0000000f", "title": "Позавчера", "state": "done", "card_class": "owner_task",
+             "created_at": now - 200_000.0, "finished_at": now - 172_000.0}]}})
+}
+
+#[test]
+fn the_agents_board_and_home_read_the_hive() {
+    let mut bed = bed("board", true);
+    bed.server = bed
+        .server
+        .with_board(Some(Box::new(FakeBoard(Ok(hive_snapshot())))));
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let session = body(&bed.server.handle(&request("GET", "/api/session", &c, "")));
+    assert_eq!(session["board"], true);
+
+    let answer = bed.server.handle(&request("GET", "/api/board", &c, ""));
+    assert_eq!(answer.status, 200, "{:?}", body(&answer));
+    let board = body(&answer);
+    let keys: Vec<&str> = board["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["queue", "working", "waiting", "check", "done"]);
+    assert_eq!(board["columns"][0]["cards"][0]["id"], "h_0000000d");
+    let working = &board["columns"][1]["cards"][0];
+    assert_eq!(working["title"], "Пишет отчёт");
+    assert_eq!(working["for_s"], 600);
+    let held = &board["columns"][2]["cards"][0];
+    assert_eq!(held["wait"]["cause"], "hold");
+    let tomorrow = if belgrade() {
+        "2027-01-16 09:00"
+    } else {
+        "2027-01-16 08:00"
+    };
+    assert_eq!(held["wait"]["until_local"], tomorrow);
+    assert_eq!(board["columns"][4]["count"], 2);
+
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+    assert_eq!(
+        home["done"],
+        json!([{"id": "h_0000000e", "title": "Сверил счета", "kind": "card"}])
+    );
+    assert!(home["done_reason"].is_null());
+    assert_eq!(home["next"][0]["title"], "Позвонить в банк");
+    assert_eq!(home["next"][0]["at_local"], tomorrow);
+    assert!(home["next_reason"].is_null());
+    // The client converts no epoch: every time the board gives is a wall time or a duration.
+    assert!(!board.to_string().contains("created_at"));
+}
+
+#[test]
+fn a_hive_that_cannot_be_read_is_unavailable_and_none_is_not_configured() {
+    let mut bed = bed("boarddown", true);
+    bed.server = bed
+        .server
+        .with_board(Some(Box::new(FakeBoard(Err("locked".into())))));
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let answer = bed.server.handle(&request("GET", "/api/board", &c, ""));
+    assert_eq!(answer.status, 503);
+    assert_eq!(body(&answer)["refusal"]["code"], "unavailable");
+    let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
+    assert!(home["done"].is_null() && home["done_reason"] == "unavailable");
+    assert!(home["next"].is_null() && home["next_reason"] == "unavailable");
+    assert_eq!(home["waiting"][0]["id"], "w1");
+
+    let plain = bed_with("boardnone", true, None);
+    let cookie = sign_in(&plain);
+    let c = [("cookie", cookie.as_str())];
+    let answer = plain.server.handle(&request("GET", "/api/board", &c, ""));
+    assert_eq!(answer.status, 404);
+    assert_eq!(body(&answer)["refusal"]["code"], "not_configured");
+    let session = body(&plain.server.handle(&request("GET", "/api/session", &c, "")));
+    assert_eq!(session["board"], false);
 }

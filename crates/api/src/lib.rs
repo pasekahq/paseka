@@ -4,6 +4,7 @@
 //! unchanged. It computes nothing a plugin computes.
 
 pub mod assets;
+pub mod board;
 pub mod config;
 pub mod host;
 pub mod http;

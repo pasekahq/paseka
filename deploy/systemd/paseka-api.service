@@ -1,7 +1,9 @@
 # paseka dashboard and clients' API (user unit, ADR-0042, ADR-0130): the web dashboard and its API
 # on api.listen (loopback by default), the plugins through the plugin host's socket
 # plugins.socket. Writes only its sessions under %S/paseka/api; `paseka-api login`, run by the
-# account, writes its one-time login links there too.
+# account, writes its one-time login links there too. With [hive_mcp] set it runs the hive's CLI
+# `board --json` read-only; a hive whose store needs its directory writable for a reader (SQLite
+# WAL) names it in a drop-in ReadWritePaths=, as paseka-hive-mcp.service does.
 [Unit]
 Description=paseka dashboard and clients' API
 StartLimitIntervalSec=0
@@ -39,8 +41,9 @@ RestrictSUIDSGID=yes
 MemoryDenyWriteExecute=yes
 UMask=0077
 # The daemon's own 2 MiB and eight connection threads, each holding at most a 1 MiB request
-# and a 1 MiB answer of the host.
-MemoryMax=64M
+# and a 1 MiB answer of the host, and with a hive one run of its CLI `board --json` at a time
+# (an interpreter of some 30 MiB, its board read up to 4 MiB).
+MemoryMax=128M
 TasksMax=32
 
 [Install]

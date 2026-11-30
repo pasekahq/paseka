@@ -82,14 +82,15 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | Method and path | Host `op` or source |
 |---|---|
 | `POST /api/login`, `POST /api/logout` | section 3 |
-| `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6) |
-| `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` are `null` with a reason (below) |
+| `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6), whether the agents' board exists (`board`, section 8) |
+| `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` from the hive's board (section 8), else `null` with a reason |
+| `GET /api/board` | the hive's board in five columns (section 8) |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
 | `POST /api/plugins/<name>/call/<tool>` | `call`, the body the tool's `args` |
 | `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
-| `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, and `today` |
+| `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, `today`, and `server`: the host name of `/proc/sys/kernel/hostname` and `api.url` |
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore` |
 
 - A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
@@ -97,10 +98,10 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   `403` (`face`), `400` (`invalid`), `503` (`unavailable`), `502` (`internal`). The host not
   answering is `503` `unavailable`. The client shows each refusal as such: `off` is the
   "turned off, data kept" screen, not an error page.
-- "Done today" and "next" are not served: the inbox's delivered events and the hive's series
-  are not yet readable by a client without giving `paseka-api` the inbox's or the hive's paths.
-  `GET /api/home` says so (`"done": null, "done_reason": "not_available"`), and the page says
-  "not shown yet" instead of an empty list that would read as "nothing done".
+- "Done today" and "next" come from the hive's board when `[hive_mcp]` names the hive (section
+  8). Without a hive `GET /api/home` says so (`"done": null, "done_reason": "not_available"`)
+  and the page leaves the block out instead of an empty list that would read as "nothing done";
+  a hive that cannot be read now is `"unavailable"` and the page says so in plain words.
 - The daemon computes nothing a plugin computes. It substitutes no argument (the client
   replaces `$day` and `$today`) and caches no answer.
 - Days and times are the install's, never the browser's: the owner's day and a plugin's times
@@ -121,7 +122,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/advanced`,
+- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/advanced`,
   `#/advanced/<plugin>/<id>`, `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
@@ -132,7 +133,15 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   theme only sets the look. UI strings are Russian and English, the install language by default,
   switchable on the Settings page for this browser.
 - The layout works from 360 px. Nothing in it names a tariff, a price or a payment; the
-  "server and model" part names the version and the owner's own model login (qb).
+  "server" part shows only live facts of this install (host name, address, version) and no
+  general text.
+- One screen (the owner, 2026-11-30): a page fits one screen and long lists fold; only a page
+  that is itself a list scrolls. A plugin tab puts its `stat`s in one row and the other
+  components in two columns on a screen 1000 px or wider (`waiting`, `ledger`, `list`,
+  `catalogue`, `form` in the first, the rest in the second, by component type, never by
+  plugin); every block but a stat folds under its title, `settings` and `form` start folded,
+  and the browser remembers each block's state; a `ledger` shows its last four records and a
+  "show more" button; a `series` draws its metrics as small charts side by side.
 
 ### 6. Prompts
 
@@ -153,6 +162,36 @@ that the check is not available yet; it becomes live when the host gains the op.
   among them tool answers of 256 KiB, at most 4 MiB, the row of every daemon (ADR-0053); median
   spawn to the ready line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of
   this size fits the `lite` profile's 4 GiB beside the others (ADR-0091).
+
+### 8. The agents' board (amendment, 2026-11-30)
+
+The owner retires the old personal dashboard for this one, so its board of the hive's cards
+moves here as the tab "Agents board".
+
+- Source: the hive's own CLI `board --json` (`hive-py`, `api.board`), run as
+  `hive_mcp.hive_command board --json` with `HIVE_CONFIG=hive_mcp.hive_config`, the two C9 keys
+  `paseka-hive-mcp` reads, so no new key: one argv vector, never a shell, the environment
+  cleared to `PATH`, `HOME`, `LANG` and `XDG_RUNTIME_DIR`, killed after 20 s, stdout read up
+  to 4 MiB. The daemon reads; it never creates, steers or cancels a card. One run at a time; a
+  snapshot serves 15 s, so a page that refreshes every 30 s and Home together run the CLI at
+  most four times a minute. Without `[hive_mcp]` there is no board (`/api/board` is `404`
+  `not_configured`, `session.board` is `false`, the tab is not shown).
+- Columns: the hive decides where a card stands; the daemon only splits the hive's
+  `in_progress` by state (`check` and `review` are "checking", the rest "in progress") and its
+  `waiting` by cause (`queue` is "queued", every other cause "waiting"), keeps the hive's order,
+  and keeps the newest 40 of `done` (the hive's two days). A card carries its title, state,
+  step, round and parent, how long it has been in its column (`for_s`, from `waiting_since` or
+  the last update), what it waits for (the hive's cause, reason, the cards it waits on and the
+  time of a hold or retry, a hold more than a year ahead shown as open-ended), and for a done
+  card when it finished and how long it took. Every time is the install's wall time
+  (`*_local`), so the client converts no epoch (section 4).
+- Home: "done today" is the owner's cards (not the hive's `system` or `series_run` ones) the
+  board's `done` finished on the owner's logical day, newest first; "next" is the owner's cards
+  the hive holds until a time within 14 days, soonest first. At most 12 each.
+- The unit's `MemoryMax` grows from 64 MiB to 128 MiB for the CLI's interpreter, which runs in
+  the unit's cgroup; a hive whose SQLite store needs its directory writable for a reader names
+  it in a drop-in `ReadWritePaths=`, as `paseka-hive-mcp.service` does. The budgets of
+  section 7 run without a hive and do not change.
 
 ## Consequences
 

@@ -35,7 +35,7 @@ body { line-height: var(--cell); }
 /* The page: squares, the red margin line, the edge of the paper. */
 .main {
   position: relative;
-  max-width: 1080px;
+  max-width: 1560px;
   padding: var(--cell) var(--cell) calc(var(--cell) * 2) calc(var(--mw) + 14px);
   background-color: var(--paper);
   background-image:
@@ -138,7 +138,7 @@ textarea { background: transparent; border: 1.5px solid var(--ink); border-radiu
 @media (min-width: 1000px) {
   .shell {
     display: grid; justify-content: center;
-    grid-template-columns: minmax(0, 1080px) 176px;
+    grid-template-columns: minmax(0, 1560px) 176px;
     grid-template-areas: "top top" "main nav" "foot foot";
     grid-template-rows: auto 1fr auto;
     align-items: start;
@@ -160,6 +160,11 @@ textarea { background: transparent; border: 1.5px solid var(--ink); border-radiu
   .tab[aria-current="page"] { transform: translateX(12px); border-width: 1.5px; border-left: 0; }
   @keyframes tab-in { from { transform: translateX(-160px); } to { transform: translateX(0); } }
   .home { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: calc(var(--mw) + 24px); }
+}
+
+@media (min-width: 1200px) {
+  .home { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 48px; }
+  .home-side > .blk { margin-top: 0; }
 }
 
 @media (max-width: 600px) {
