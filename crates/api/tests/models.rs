@@ -453,7 +453,7 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     assert_eq!(page["logins_reason"], Value::Null);
 
     let text = String::from_utf8(answer.body.clone()).unwrap();
-    for secret in [
+    for (position, secret) in [
         "sk-",
         "credentials",
         "/scratch",
@@ -461,10 +461,14 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
         "token",
         "bearer",
         "usd",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The message names the forbidden item by position only, never its text.
         assert!(
             !text.to_lowercase().contains(&secret.to_lowercase()),
-            "{secret} in {text}"
+            "forbidden item {position} of the list is in the page's answer"
         );
     }
     let asked = bed.qbd.lock().unwrap();
