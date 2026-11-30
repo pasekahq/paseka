@@ -14,6 +14,9 @@ regex-lite.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# ADR-0137: the uploader binary paseka-feedback-upload only (src/bin/); the ADR-0015 stack of
+# paseka-channels. The library and paseka-feedback do not use it, so they link no TLS.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [lints]
 workspace = true

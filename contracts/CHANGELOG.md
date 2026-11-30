@@ -32,6 +32,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   for the guard, or `error`). It is not a turn: one request with an empty tool list (ADR-0127
   section 8.3, ADR-0134).
 
+## C9 0.27.0
+- Keys `feedback.endpoint` (`string`) and `feedback.issue_link` (`boolean`; additive, ADR-0137):
+  the project's intake that `paseka-feedback upload` posts an approved batch or report to, default
+  the project's prototype intake, `off` or empty for phase 1's file; and whether a report's
+  successful upload also gives the public GitHub issue link, default false.
+
 ## C9 0.26.0
 - Section `[api]` with keys `api.listen` and `api.url` (`string`; additive, ADR-0130): the
   address of the clients' HTTP backend `paseka-api`, default `127.0.0.1:8760`, and the address the

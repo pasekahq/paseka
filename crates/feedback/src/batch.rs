@@ -380,6 +380,10 @@ pub fn answer(store: &mut Store, prefix: &str, answer: Answer, now_ms: i64) -> R
             .unwrap_or_default();
         return Err(format!("no document has the hash {}{shown}", prefix.trim()));
     };
+    // A retry of `/feedback send <hash>`: the yes was given; `upload` checks the bytes again.
+    if doc.state == "approved" && answer == Answer::Approve {
+        return Ok(doc);
+    }
     match doc.state.as_str() {
         "pending" => {}
         "replaced" => {
@@ -446,8 +450,10 @@ fn doc_id(doc: &Doc) -> String {
 }
 
 /// Writes the approved document whose sha256 starts with `prefix`, else the newest approved
-/// one, to `out` (by default `<dir>/out/<kind>-<date>-<8 hex>.json`), records it in the sent log
-/// and returns the document and the path.
+/// one, to `out` (by default `<dir>/out/<kind>-<date>-<8 hex>.json`) and returns the document and
+/// the path. With `feedback.endpoint` off the file is how it leaves, so it is recorded in the sent
+/// log and the document becomes `sent` (phase 1); with an endpoint the document stays `approved`
+/// until `upload` delivers it (ADR-0137).
 pub fn export(
     store: &mut Store,
     settings: &Settings,
@@ -489,6 +495,9 @@ pub fn export(
         ))
     };
     write_file(&path, &doc.bytes)?;
+    if doc.state == "approved" && settings.endpoint.is_some() {
+        return Ok((doc, path));
+    }
     if doc.state == "approved" {
         let tx = store.conn.transaction().map_err(sql)?;
         tx.execute(
@@ -519,14 +528,67 @@ pub fn export(
     ))
 }
 
-/// One line per document that left: time, kind, id, size, sha256.
+/// The approved documents not sent yet, oldest first.
+pub fn approved(conn: &Connection) -> Result<Vec<Doc>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {DOC_COLUMNS} FROM doc WHERE state = 'approved' ORDER BY created_ms, id"
+        ))
+        .map_err(sql)?;
+    stmt.query_map([], doc_of)
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)
+}
+
+/// Records that the intake at `host` took `doc` as `intake_id`: the sent log, and the document
+/// becomes `sent`.
+pub fn record_upload(
+    store: &mut Store,
+    doc: &Doc,
+    host: &str,
+    intake_id: &str,
+    now_ms: i64,
+) -> Result<(), String> {
+    let tx = store.conn.transaction().map_err(sql)?;
+    tx.execute(
+        "INSERT INTO sent(at_ms, kind, doc_id, size, sha256, bytes, answer)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            now_ms,
+            doc.kind,
+            doc_id(doc),
+            doc.bytes.len() as i64,
+            doc.sha256,
+            doc.bytes,
+            format!("{host} {intake_id}"),
+        ],
+    )
+    .map_err(sql)?;
+    tx.execute(
+        "UPDATE doc SET state = 'sent', decided_ms = ?2 WHERE id = ?1",
+        params![doc.id, now_ms],
+    )
+    .map_err(sql)?;
+    tx.commit().map_err(sql)
+}
+
+/// One line per document that left: time, kind, id, size, sha256, and where it went: the
+/// intake's host and id, or a file.
 pub fn sent(conn: &Connection) -> Result<Vec<String>, String> {
     let mut stmt = conn
-        .prepare("SELECT at_ms, kind, doc_id, size, sha256 FROM sent ORDER BY at_ms, id")
+        .prepare("SELECT at_ms, kind, doc_id, size, sha256, answer FROM sent ORDER BY at_ms, id")
         .map_err(sql)?;
     stmt.query_map([], |r| {
+        let to = match r.get::<_, Option<String>>(5)? {
+            Some(answer) => match answer.split_once(' ') {
+                Some((host, id)) => format!("sent to {host} as {id}"),
+                None => format!("sent to {answer}"),
+            },
+            None => "exported to a file".to_owned(),
+        };
         Ok(format!(
-            "{}  {}  {}  {} B  sha256 {}",
+            "{}  {}  {}  {} B  sha256 {}  {to}",
             time::stamp(r.get(0)?),
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
