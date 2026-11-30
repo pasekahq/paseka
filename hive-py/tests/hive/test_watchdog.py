@@ -554,6 +554,16 @@ def test_a_later_successful_run_of_the_vendor_ends_the_auth_alert(hive):
     assert hive.run(START)['fired'] == []
 
 
+def test_a_401_older_than_the_window_of_newest_runs_does_not_alert(hive):
+    cid, _ = refused_login(hive)
+    other = running(hive.conn, 'synthetic card of another vendor')
+    for n in range(watchdog.AUTH_RUNS):  # newer runs of another vendor, none decisive for claude
+        finished_run(hive, other, 'codex', hive.tmp, 1, None, START - 20 + n / 1000)
+    assert hive.run(START)['fired'] == []
+    hive.conn.execute("DELETE FROM runs WHERE id=(SELECT max(id) FROM runs)")
+    assert [f['key'] for f in hive.run(START + 60)['fired']] == ['vendor_auth:claude']
+
+
 def test_a_codex_401_quotes_its_log_line():
     run = {'vendor': 'codex', 'run_dir': None, 'error': 'stream error: HTTP 401 unauthorized'}
     assert watchdog.auth_excerpt(run) == 'stream error: HTTP 401 unauthorized'

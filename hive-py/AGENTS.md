@@ -204,8 +204,9 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
 2. checks each condition and makes one alert per de-duplication key that holds and is past its condition's
    `cooldown_s`: `queue_stalled` (cards that may launch waited `stall_s`, 900, while the dispatcher has not ticked or
    no head started for as long), `vendor_cooldown:<vendor>` (its text names `hive.py cooldown clear`, Cooldowns,
-   above), `vendor_auth:<vendor>` (the vendor's latest handled run with provider failure `http_401`, a refused or
-   expired login, that no later run of it followed with exit 0; the text quotes the failure, redacted and cut to 300
+   above), `vendor_auth:<vendor>` (among the newest `watchdog.AUTH_RUNS`, 200, runs read by primary key, the
+   vendor's newest decisive run is a handled one with provider failure `http_401`, a refused or expired login, and
+   not one that exited 0; the text quotes the failure, redacted and cut to 300
    characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
    `heads.HTTP_401`; it fires at the first run after the first such failure), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
    limit by `heads.weekly_left`, of `qb_providers` or all), `series_superseded:<series>` (the last `superseded_runs`,
