@@ -708,7 +708,8 @@ def main(argv=None):
         then = 'a new worker head gets it in the same workspace'
         closed = store.is_final(card)
         why = {'pending': f'not delivered yet: {then}',
-               'pending-live': f"not delivered yet: worker run {st['run']} has not seen it; live delivery pending, restart only if input is unavailable",
+               'pending-live': f"not delivered yet: worker run {st['run']} has not seen it; live delivery pending, restart only if its live input fails",
+               'queued-live': f"queued in the live input of worker run {st['run']}; its head reads it when its running tool call returns",
                'delivered-live': f"delivered-live to worker run {st['run']}; waiting for its report acknowledgement",
                'restarted': f"restarted: handed off to worker run {st['run']}; {st['reason']}",
                'stopping': f"not delivered yet: worker run {st['run']} has not seen it; the dispatcher stops that run on its next tick and {then}",

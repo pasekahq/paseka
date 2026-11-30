@@ -78,6 +78,8 @@ for line in sys.stdin:
             continue
         if '[silent]' in prompt:
             continue
+        if '[slow-replay]' in prompt and not codex:
+            time.sleep(3)  # one long foreground tool call: the CLI replays queued input only when it returns
         text = params['input'][0]['text'] if codex else msg['message']['content']
         if codex:
             assert params['expectedTurnId'] == turn and params['threadId'] == thread

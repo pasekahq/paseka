@@ -62,8 +62,8 @@ def test_live_delivery_preserves_run_process_memory_and_acknowledges_report(env,
         assert workers(c)[0]['tokens_in'] == 12 and workers(c)[0]['tokens_out'] == 4
 
 
-@pytest.mark.parametrize('vendor', ['codex', 'claude'])
-@pytest.mark.parametrize('failure', ['reject', 'silent', 'dead'])
+@pytest.mark.parametrize('vendor, failure', [('codex', 'reject'), ('codex', 'silent'), ('codex', 'dead'),
+                                             ('claude', 'dead')])
 def test_unaccepted_input_falls_back_and_exposes_restart(env, live, vendor, failure):
     cfg, conn, d = env
     enable(cfg, vendor)
@@ -81,6 +81,78 @@ def test_unaccepted_input_falls_back_and_exposes_restart(env, live, vendor, fail
     assert c['steers'][0]['method'] == 'restarted' and c['steers'][0]['reason']
     assert c['steers'][0]['delivery'] == 'acknowledged'
     assert 'required clarification' in workers(c)[1]['report']
+
+
+def test_busy_claude_head_replaying_after_the_grace_is_not_stopped(env, live):
+    """A Claude head inside one long tool call replays a queued steer only when the call returns: the runner's
+    steer_queued keeps the dispatcher from stopping it after live_steer_grace_s, and the same head takes the steer."""
+    cfg, conn, d = env
+    enable(cfg, 'claude')
+    cfg['live_steer_grace_s'] = 1  # the fake head replays after 3 s
+    cid = mk(conn, '[ok] [slow-replay] busy head', assignee='claude', executors=heads.executors(cfg))
+    d.tick()
+    wait_for(lambda: (live.ws(cid) / 'live-ready.json').exists())
+    memory = json.loads((live.ws(cid) / 'live-ready.json').read_text())
+    rid = run_of(conn, cid, 1)['id']
+    sid = api.steer(conn, cid, 'clarification during a long tool call', actor='owner')
+    [queued] = wait_for(lambda: events_of(conn, cid, 'steer_queued'))
+    assert queued['actor'] == 'runner'
+    assert (queued['data']['run'], queued['data']['steer'], queued['data']['vendor']) == (rid, sid, 'claude')
+    assert queued['data']['session'] == memory['session']
+    assert deliveries(conn, cid) == [('queued-live', rid)]
+    assert run_until(d, conn, cid) == 'done'
+    c = api.get(conn, cid)
+    assert not events_of(conn, cid, 'steer_stop') and not events_of(conn, cid, 'steer_restart')
+    assert [e['data']['steer'] for e in events_of(conn, cid, 'steer_live')] == [sid]
+    [worker] = workers(c)
+    assert (worker['id'], worker['status'], worker['exit_code']) == (rid, 'exited', 0)
+    assert f"pid={memory['pid']} memory={memory['memory']}" in worker['report']
+    assert c['steers'][0]['method'] == 'delivered-live' and c['steers'][0]['delivery'] == 'acknowledged'
+
+
+def test_claude_head_holding_a_queued_steer_is_not_stopped_after_the_grace(env, live):
+    """A Claude CLI that took the whole steer line but has not replayed it yet is waited for, not killed."""
+    cfg, conn, d = env
+    enable(cfg, 'claude')
+    cfg['live_steer_grace_s'] = .25
+    cid = mk(conn, '[ok] [silent] holds input', assignee='claude', executors=heads.executors(cfg))
+    d.tick()
+    wait_for(lambda: (live.ws(cid) / 'live-ready.json').exists())
+    rid = run_of(conn, cid, 1)['id']
+    api.steer(conn, cid, 'read me after your tool call', actor='owner')
+    wait_for(lambda: events_of(conn, cid, 'steer_queued'))
+    for _ in range(5):
+        time.sleep(.25)
+        d.tick()
+    assert not events_of(conn, cid, 'steer_stop') and run_of(conn, cid, 1)['status'] == 'running'
+    d.cancel(cid, actor='secretary', reason='end the protocol peer')
+    live.finish(rid)
+
+
+def test_queued_steer_waits_past_the_grace_and_an_unqueued_one_is_stopped(env):
+    cfg, conn, d = env
+    enable(cfg, 'claude')
+    d.spawn = lambda *args: None
+    killed = []
+    d.kill = lambda r: killed.append(r['id'])
+    cid = mk(conn, '[ok] long tool call', assignee='claude', executors=heads.executors(cfg))
+    d.tick()
+    rid = run_of(conn, cid, 1)['id']
+    conn.execute("UPDATE runs SET status='running' WHERE id=?", (rid,))
+    first = api.steer(conn, cid, 'queued by the runner', actor='owner')
+    sent = conn.execute('SELECT at FROM events WHERE id=?', (first,)).fetchone()['at']
+    with store.tx(conn):
+        store.event(conn, cid, 'steer_queued', {'run': rid, 'steer': first, 'vendor': 'claude', 'session': 's'},
+                    actor='runner')
+    now = [sent + 600]
+    d.clock = lambda: now[0]
+    assert d.stop_for_steers() == 0 and not killed
+    second = api.steer(conn, cid, 'never taken by the runner', actor='owner')
+    conn.execute('UPDATE events SET at=? WHERE id=?', (sent + 600 - 1, second))
+    assert d.stop_for_steers() == 0 and not killed
+    now[0] = sent + 600 + 3
+    assert d.stop_for_steers() == 1 and killed == [rid]
+    assert events_of(conn, cid, 'steer_restart')[0]['data']['steers'] == [first, second]
 
 
 @pytest.mark.parametrize('denied', [[], ['write'], ['network'], ['browser']])

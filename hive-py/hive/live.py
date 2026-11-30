@@ -113,6 +113,16 @@ class Session:
                     'run': self.row['id'], 'steer': steer, 'vendor': self.job['vendor'],
                     'session': self.thread, 'receipt': receipt}, actor='runner')
 
+    def queued(self, steer):
+        """Journal that the whole steer line reached the head's own CLI, which holds it in its input queue in the same
+        process and session until its running tool call returns or its turn ends; the replay is the receipt. The
+        dispatcher waits for that replay past live_steer_grace_s instead of stopping a busy head."""
+        with store.tx(self.conn):
+            if self.conn.execute(ACTIVE_RUN_SQL, (self.row['id'],)).fetchone():
+                store.event(self.conn, self.row['card_id'], 'steer_queued', {
+                    'run': self.row['id'], 'steer': steer, 'vendor': self.job['vendor'], 'session': self.thread},
+                    actor='runner')
+
     def observe(self, msg):
         if self.job['vendor'] == 'claude':
             # Task/subagent events can share the stream (and even session_id).
@@ -196,6 +206,7 @@ class Session:
                 self.pending[key] = s['id']
                 self.done = False
                 self.user_message(text, key)
+                self.queued(s['id'])
             else:
                 result = self.rpc('turn/steer', {'threadId': self.thread, 'expectedTurnId': self.turn,
                                                'input': [{'type': 'text', 'text': text}]})

@@ -784,7 +784,8 @@ def fresh_report(conn, run_id):
 
 def steer_deliveries(conn, card_id):
     """Each steer of the card, oldest first, with `run` (the worker run concerned) and `delivery`:
-    pending (the next worker round gets it), pending-live (runner input pending), delivered-live
+    pending (the next worker round gets it), pending-live (runner input pending), queued-live (the runner wrote it
+    into the live head CLI's input queue; the head reads it when its tool call returns), delivered-live
     (vendor acknowledged input), stopping (fallback stop), restarted (new head's prompt), handed_off
     (in an active worker's initial prompt), acknowledged (a worker report quotes
     it verbatim in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
@@ -827,7 +828,7 @@ def steer_deliveries(conn, card_id):
         if delivery == 'handed_off' and method:
             delivery = method
         elif delivery == 'stopping' and active['id'] not in stopping and store.run_live_input(active):
-            delivery = 'pending-live'
+            delivery = 'queued-live' if s['id'] in store.queued_steers(conn, active['id']) else 'pending-live'
         out.append(dict(s, delivery=delivery, run=run, method=method, reason=reason))
     return out
 
