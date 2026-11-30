@@ -2851,8 +2851,8 @@ fn a_delivery_that_cannot_be_written_to_its_record_is_refused_and_stored_nowhere
     assert_eq!(report(&turn).delivery, None);
     assert_eq!(recorded(), None);
     // A channel that reported is never handed the turn again, so it is never sent twice.
-    let held = hold_pair(&server);
-    waiting(&held);
+    let again = hold_pair(&server);
+    waiting(&again);
 
     alter(&dir, "DROP TRIGGER refuse;");
     assert!(deliver(&turn).ok);
