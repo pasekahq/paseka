@@ -117,4 +117,4 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Product | Repository | Version | Pin | Contract |
 |---|---|---|---|---|
-| qb | https://github.com/pasekahq/quota-balancer | 0.2.0 | `a6442c57ea82` | C4, C4G |
+| qb | https://github.com/pasekahq/quota-balancer | 0.3.0 | `914727080152` | C4, C4G |
