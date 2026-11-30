@@ -156,6 +156,7 @@
     const count = state.waitingCount ? h('span.tab-count', { text: String(state.waitingCount), 'aria-label': t('home_waiting_count', { n: state.waitingCount }) }) : null;
     const core = h('div.nav-group.nav-core', null,
       navLink('#/', [h('span.tab-label', { text: t('nav_home') }), count], '.tab-fixed', at === ''),
+      state.session.board ? navLink('#/board', h('span.tab-label', { text: t('nav_board') }), '.tab-fixed', at === 'board') : null,
       navLink('#/functions', h('span.tab-label', { text: t('nav_functions') }), '.tab-fixed', at === 'functions'));
     const tabs = h('div.nav-group.nav-plugins', { 'aria-label': t('nav_tabs') });
     (state.plugins || []).filter(function (p) { return p.class !== 'developer' && hasTab(p); }).forEach(function (p) {
@@ -196,6 +197,7 @@
   function page(title, lead) {
     const main = document.getElementById('main');
     V.clear(main);
+    main.removeAttribute('data-page');
     const head = h('header.page-head', null, h('h1.h1', { text: title }), lead ? h('p.lead', { text: lead }) : null);
     main.appendChild(head);
     return main;
@@ -213,6 +215,98 @@
     return V.dayLabel(logicalToday());
   }
 
+  // One line of Home's "done today" or "next": the wall time the API wrote, then the title.
+  function homeItem(x) {
+    const at = x.at_local ? whenText(x.at_local) : '';
+    return h('li', null, at ? h('span.li-time', { text: at }) : null, h('span.li-text', { text: I.text(x.text || x.title || '') }));
+  }
+
+  // `YYYY-MM-DD HH:MM` of the install as "HH:MM" today, else "Mon, 1, HH:MM".
+  function whenText(local) {
+    const day = String(local).slice(0, 10);
+    const time = V.timeOf(local);
+    if (day === logicalToday()) return time;
+    return V.dayLabel(day, true) + (time ? ', ' + time : '');
+  }
+
+  // Seconds as "2 h 15 min", "3 d 4 h", "under a minute".
+  function duration(seconds) {
+    const n = Math.max(0, Math.floor(Number(seconds) || 0));
+    const d = Math.floor(n / 86400);
+    const hours = Math.floor((n % 86400) / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    if (d) return t('dur_d', { n: d }) + (hours ? ' ' + t('dur_h', { n: hours }) : '');
+    if (hours) return t('dur_h', { n: hours }) + (m ? ' ' + t('dur_min', { n: m }) : '');
+    if (m) return t('dur_min', { n: m });
+    return t('dur_now');
+  }
+
+  // ---------- the agents' board ----------
+
+  function waitText(wait) {
+    if (!wait) return '';
+    const c = wait.cause;
+    if (c === 'hold') return wait.until_local ? t('wait_hold', { t: whenText(wait.until_local) }) : t('wait_hold_open');
+    if (c === 'retry') return wait.until_local ? t('wait_retry', { t: whenText(wait.until_local) }) : t('wait_retry_open');
+    if (c === 'queue') return t('board_doing_queue');
+    const key = 'wait_' + c;
+    const known = t(key);
+    return known === key ? t('wait_other', { c: c }) : known;
+  }
+
+  function boardCard(card, key) {
+    const doing = key === 'waiting' ? waitText(card.wait)
+      : key === 'check' ? t(card.state === 'review' ? 'board_doing_review' : 'board_doing_check')
+        : t('board_doing_' + (key === 'working' ? 'running' : key));
+    const reason = card.wait && card.wait.reason ? card.wait.reason : '';
+    const waitsFor = card.wait && Array.isArray(card.wait.cards) && card.wait.cards.length ? card.wait.cards.join(', ') : '';
+    let time = '';
+    if (key === 'done') time = [card.finished_local ? t('board_finished', { t: whenText(card.finished_local) }) : '', card.took_s !== undefined ? t('board_took', { d: duration(card.took_s) }) : ''].filter(Boolean).join(', ');
+    else if (card.for_s !== undefined) time = t(key === 'waiting' || key === 'queue' ? 'board_waits' : 'board_for', { d: duration(card.for_s) });
+    const meta = [card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
+    return h('li.bcard.bcard-' + key, { 'data-card': card.id },
+      h('p.bcard-title', { text: card.title || card.id }),
+      h('p.bcard-doing', { text: doing }),
+      reason ? h('p.bcard-reason.small.muted', { text: reason, title: reason }) : null,
+      waitsFor ? h('p.bcard-reason.small.muted', { text: waitsFor }) : null,
+      time ? h('p.bcard-time.small', { text: time }) : null,
+      h('p.bcard-meta.small.muted', { text: meta }));
+  }
+
+  let boardTimer = null;
+
+  function renderBoard() {
+    const main = page(t('board_title'));
+    const status = h('p.small.muted.board-status', { role: 'status' });
+    const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
+    V.append(main, [status, grid]);
+    const draw = function () {
+      if (route()[0] !== 'board') return;
+      api('GET', '/api/board').then(function (board) {
+        V.clear(grid);
+        status.textContent = t('board_updated', { t: V.timeOf(board.now_local) });
+        (board.columns || []).forEach(function (col) {
+          const cards = (col.cards || []).map(function (card) { return boardCard(card, col.key); });
+          const list = h('ul.bcol-list');
+          const body = cards.length ? V.fold(list, cards, col.key === 'done' ? 8 : 30) : h('p.empty.small', { text: t('board_empty') });
+          grid.appendChild(h('section.bcol.bcol-' + col.key, { 'aria-label': t('board_col_' + col.key) },
+            h('h2.bcol-head', null, h('span', { text: t('board_col_' + col.key) }), h('span.bcol-count', { text: String(col.count) })),
+            body));
+        });
+      }, function (err) {
+        if (err.status === 401) return;
+        V.clear(grid);
+        grid.appendChild(h('p.notice', { text: err.code === 'not_configured' ? t('board_not_configured') : t('board_unavailable') }));
+      });
+    };
+    draw();
+    if (boardTimer) window.clearInterval(boardTimer);
+    boardTimer = window.setInterval(function () {
+      if (route()[0] !== 'board') { window.clearInterval(boardTimer); boardTimer = null; return; }
+      if (!document.hidden) draw();
+    }, 30000);
+  }
+
   function renderHome() {
     const main = page(capitalize(homeDate()));
     const waiting = block(t('home_waiting'), '.blk-waiting');
@@ -220,7 +314,8 @@
     waiting.appendChild(list);
     const done = block(t('home_done'), '.blk-done');
     const next = block(t('home_next'), '.blk-next');
-    V.append(main, [h('div.home', null, waiting, h('div.home-side', null, done, next))]);
+    const side = h('div.home-side', null, done, next);
+    V.append(main, [h('div.home', null, waiting, side)]);
     api('GET', '/api/home').then(function (home) {
       V.clear(list);
       if (home.waiting_refusal) {
@@ -238,13 +333,21 @@
           ]);
         }
       }
-      [[done, home.done, home.done_reason], [next, home.next, home.next_reason]].forEach(function (triple) {
-        if (Array.isArray(triple[1])) {
-          triple[0].appendChild(triple[1].length ? h('ul.plain-list', null, triple[1].map(function (x) { return h('li', { text: I.text(x.text || x.title || x) }); })) : h('p.empty', { text: t('empty_list') }));
+      [[done, home.done, home.done_reason, 'home_done_none'], [next, home.next, home.next_reason, 'home_next_none']].forEach(function (four) {
+        const box = four[0];
+        const list = four[1];
+        if (Array.isArray(list)) {
+          box.appendChild(list.length ? V.fold(h('ul.plain-list.home-list'), list.map(homeItem), 5) : h('p.empty', { text: t(four[3]) }));
+        } else if (four[2] === 'unavailable') {
+          box.appendChild(h('p.muted', { text: t('home_unavailable') }));
         } else {
-          triple[0].appendChild(h('p.muted.not-available', { text: t('home_not_available') }));
+          // Nothing gives this list on this install: the block is left out.
+          box.hidden = true;
         }
       });
+      if (state.session.board && (Array.isArray(home.done) || Array.isArray(home.next))) {
+        next.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
+      }
     }, function (err) {
       if (err.status === 401) return;
       V.clear(list);
@@ -399,6 +502,7 @@
 
   function renderSettings() {
     const main = page(t('set_title'));
+    main.setAttribute('data-page', 'settings');
     // Look: theme and language, this browser's preferences.
     const look = block(t('set_look'));
     const themes = h('fieldset.choice', null, h('legend.field-label', { text: t('set_theme') }), THEMES.map(function (name) {
@@ -433,7 +537,7 @@
     // Plugin settings through the host.
     const plugs = (state.plugins || []).filter(function (p) { return p.enabled && p.settings_count > 0; });
     if (plugs.length) {
-      const b = block(t('set_plugins'));
+      const b = block(t('set_plugins'), '.blk-plugins');
       const today = logicalToday();
       plugs.forEach(function (p) {
         const box = h('div.plugin-settings', null, h('h3.h3', { text: p.title }), h('p.muted', { text: t('loading') }));
@@ -450,14 +554,16 @@
     }
     hostDown(main);
 
-    // Server and model: the owner's own server; no plan, no price.
+    // The server: what this install really is; no plan, no price.
+    const srv = s.server || {};
     const server = block(t('set_server'));
     V.append(server, [
-      h('p', { text: t('set_server_text') }),
-      h('p', { text: t('set_model') }),
-      h('p', { text: t('set_backup') }),
-      h('p.small.muted', null, t('version', { v: s.version || (state.session && state.session.version) || '' }), '. ',
-        h('a', { href: 'https://github.com/pasekahq/paseka', rel: 'noopener noreferrer', text: t('set_source') })),
+      h('dl.kvs', null,
+        srv.name ? [h('dt', { text: t('set_server_name') }), h('dd', { text: srv.name })] : null,
+        srv.address ? [h('dt', { text: t('set_server_address') }), h('dd', { text: srv.address })] : null,
+        h('dt', { text: t('set_server_version') }),
+        h('dd', null, s.version || (state.session && state.session.version) || '', ' · ',
+          h('a', { href: 'https://github.com/pasekahq/paseka', rel: 'noopener noreferrer', text: t('set_source') }))),
     ]);
     main.appendChild(server);
 
@@ -634,6 +740,7 @@
     switch (parts[0] || '') {
       case '': renderHome(); break;
       case 'functions': renderFunctions(); break;
+      case 'board': if (state.session.board) renderBoard(); else renderHome(); break;
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings': renderSettings(); break;
       case 'advanced':

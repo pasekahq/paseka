@@ -123,6 +123,30 @@ window.PasekaViews = (function () {
   const TEXT_KEYS = ['words', 'text', 'title', 'name', 'question', 'description', 'label'];
   const LIST_KEYS = ['items', 'entries', 'records', 'products', 'list', 'results', 'candidates'];
 
+  // `ul` with `items`; `keep` of them shown and the rest behind a "show more" button: the
+  // last `keep` when `latest`, else the first. A page fits one screen; long lists fold.
+  function fold(ul, items, keep, latest) {
+    const hidden = function (k) { return latest ? k < items.length - keep : k >= keep; };
+    items.forEach(function (li, k) { if (hidden(k)) li.hidden = true; ul.appendChild(li); });
+    if (items.length <= keep) return ul;
+    const more = t('view_more', { n: items.length - keep });
+    const button = h('button.linkish.fold', { type: 'button', text: more, 'aria-expanded': 'false' });
+    button.addEventListener('click', function () {
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      items.forEach(function (li, k) { if (hidden(k)) li.hidden = !open; });
+      button.setAttribute('aria-expanded', open ? 'true' : 'false');
+      button.textContent = open ? t('view_less') : more;
+    });
+    return latest ? h('div.fold-box', null, button, ul) : h('div.fold-box', null, ul, button);
+  }
+
+  // A unit as the language writes it: `kcal` is «ккал» in Russian.
+  function unitText(unit) {
+    if (!unit) return '';
+    const known = t('unit_' + unit);
+    return known === 'unit_' + unit ? unit : known;
+  }
+
   // ---------- the components ----------
 
   const RENDERERS = {};
@@ -152,7 +176,7 @@ window.PasekaViews = (function () {
   RENDERERS.stat = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
       const stat = pickStat(result, comp.metric) || { value: null, target: null, state: 'unknown', unit: comp.unit || '' };
-      const unit = stat.unit || comp.unit || '';
+      const unit = unitText(stat.unit || comp.unit || '');
       const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
       const known = stat.value !== null && stat.value !== undefined;
       box.classList.add('state-' + state);
@@ -188,9 +212,13 @@ window.PasekaViews = (function () {
     return list;
   }
 
-  function totalsLine(totals) {
+  // The totals as `label value unit` spans; `main` keeps only the KBZhU keys when the totals
+  // hold any of them (a record's head line), the rest is in its items.
+  function totalsLine(totals, main) {
     const out = [];
-    orderedKeys(totals).forEach(function (key) {
+    let keys = orderedKeys(totals);
+    if (main && keys.some(function (k) { return KEY_ORDER.indexOf(k) >= 0; })) keys = keys.filter(function (k) { return KEY_ORDER.indexOf(k) >= 0; });
+    keys.forEach(function (key) {
       let v = totals[key];
       if (v !== null && typeof v === 'object') {
         if (!('value' in v)) return;
@@ -207,23 +235,24 @@ window.PasekaViews = (function () {
       const records = rows(result, ['meals', 'records', 'entries', 'items']);
       if (!records.length) { box.appendChild(h('p.empty', { text: t('empty_ledger') })); return; }
       const list = h('ol.ledger');
+      const lis = [];
       records.forEach(function (rec) {
         const at = timeOf(rec.local_at || rec.time || rec.at);
         const head = [
           h('span.rec-time', { text: at }),
           h('span.rec-text', { text: textOf(rec, TEXT_KEYS) }),
-          rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals)) : null,
+          rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals, true)) : null,
         ];
         const items = Array.isArray(rec.items) ? rec.items : [];
         if (items.length) {
-          list.appendChild(h('li.rec', null,
+          lis.push(h('li.rec', null,
             h('details.rec-details', null, h('summary.rec-head', null, head),
               h('p.rec-items-title', { text: t('ledger_items') }), itemsBlock(items))));
         } else {
-          list.appendChild(h('li.rec', null, h('div.rec-head', null, head)));
+          lis.push(h('li.rec', null, h('div.rec-head', null, head)));
         }
       });
-      box.appendChild(list);
+      box.appendChild(fold(list, lis, 3, true));
       const totals = result && !Array.isArray(result) && result.totals && typeof result.totals === 'object' ? result.totals : null;
       if (totals) {
         const flat = {};
@@ -293,13 +322,15 @@ window.PasekaViews = (function () {
     return ctx.call(comp).then(function (result) {
       const days = dayRows(result);
       if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
+      const grid = h('div.series-grid');
+      box.appendChild(grid);
       metricsOf(comp, days).forEach(function (metric) {
         const l = metricLabel(metric);
         const values = days.map(function (row) { const v = cellValue(row, metric); return v === null || v === undefined ? null : Number(v); });
         const known = values.filter(function (v) { return v !== null && Number.isFinite(v); });
         const max = known.length ? Math.max.apply(null, known.concat([0])) : 0;
         const width = 300;
-        const height = 80;
+        const height = 48;
         const step = width / days.length;
         const svg = s('svg', { viewBox: '0 0 ' + width + ' ' + (height + 2), class: 'series-chart', role: 'img', 'aria-label': l.label, preserveAspectRatio: 'none' });
         values.forEach(function (v, i) {
@@ -315,7 +346,7 @@ window.PasekaViews = (function () {
           svg.appendChild(rect);
         });
         svg.appendChild(s('line', { x1: 0, y1: height + 1, x2: width, y2: height + 1, class: 'series-axis' }));
-        box.appendChild(h('figure.series', null,
+        grid.appendChild(h('figure.series', null,
           h('figcaption.series-title', null, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null,
             known.length ? h('span.series-max', { text: ' (max ' + num(max) + ')' }) : null),
           svg,
@@ -550,7 +581,7 @@ window.PasekaViews = (function () {
         },
       });
       list.appendChild(h('div.field.setting', null,
-        h('label.field-label', { for: input.id }, I.text(entry.label) || entry.key, entry.unit ? h('span.unit', { text: ', ' + entry.unit }) : null),
+        h('label.field-label', { for: input.id }, I.text(entry.label) || entry.key, entry.unit && I.text(entry.label).indexOf(unitText(entry.unit)) < 0 ? h('span.unit', { text: ', ' + unitText(entry.unit) }) : null),
         h('div.setting-row', null, input, input2 ? h('span.range-dash', { text: '–' }) : null, input2, save, note),
         entry.dated && entry.valid_from ? h('p.small.muted', { text: t('settings_from', { d: dayLabel(entry.valid_from) }) }) : null));
     });
@@ -569,8 +600,29 @@ window.PasekaViews = (function () {
   function renderComponent(comp, ctx) {
     const known = Object.prototype.hasOwnProperty.call(RENDERERS, comp.type);
     const box = h('div.comp-body');
-    const section = h('section.comp.comp-' + (known ? comp.type : 'unknown'), { id: 'c-' + comp.id, 'aria-labelledby': 'c-' + comp.id + '-t' },
-      h('h2.comp-title', { id: 'c-' + comp.id + '-t', text: I.text(comp.title) }), box);
+    const title = h('h2.comp-title', { id: 'c-' + comp.id + '-t' });
+    const section = h('section.comp.comp-' + (known ? comp.type : 'unknown'), { id: 'c-' + comp.id, 'aria-labelledby': 'c-' + comp.id + '-t' }, title, box);
+    if (comp.type === 'stat') {
+      title.textContent = I.text(comp.title);
+    } else {
+      // Every block but a stat folds under its title; settings and forms start folded.
+      const key = 'paseka.fold.' + (comp.plugin || ctx.plugin) + '.' + comp.id;
+      let saved = null;
+      try { saved = window.localStorage.getItem(key); } catch (e) { saved = null; }
+      const open = saved ? saved === 'open' : FOLDED.indexOf(comp.type) < 0;
+      box.id = 'c-' + comp.id + '-b';
+      const toggle = h('button.comp-toggle', { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': box.id, text: I.text(comp.title) });
+      box.hidden = !open;
+      section.classList.toggle('is-folded', !open);
+      toggle.addEventListener('click', function () {
+        const now = toggle.getAttribute('aria-expanded') !== 'true';
+        toggle.setAttribute('aria-expanded', now ? 'true' : 'false');
+        box.hidden = !now;
+        section.classList.toggle('is-folded', !now);
+        try { window.localStorage.setItem(key, now ? 'open' : 'closed'); } catch (e) { /* private mode */ }
+      });
+      title.appendChild(toggle);
+    }
     if (!known) {
       box.appendChild(h('p.empty', { text: t('component_unknown', { t: comp.type }) }));
       return section;
@@ -592,20 +644,26 @@ window.PasekaViews = (function () {
     return section;
   }
 
-  // Draws `spec` into `root`; consecutive `stat` components share one row.
+  // Draws `spec` into `root`. The components a tab lays out in its first column; the rest go to the second. Stats stand
+  // in one row above both, so a tab uses the screen's width and fits one screen.
+  const FIRST_COLUMN = ['waiting', 'ledger', 'list', 'catalogue', 'form'];
+  // The components shown folded until the owner opens them (each remembered in this browser).
+  const FOLDED = ['settings', 'form'];
+
   function renderView(root, spec, ctx) {
     clear(root);
-    let group = null;
+    const stats = h('div.stats');
+    const first = h('div.view-col.view-col-1');
+    const second = h('div.view-col.view-col-2');
     (spec.components || []).forEach(function (comp) {
       const node = renderComponent(comp, ctx);
-      if (comp.type === 'stat') {
-        if (!group) { group = h('div.stats'); root.appendChild(group); }
-        group.appendChild(node);
-      } else {
-        group = null;
-        root.appendChild(node);
-      }
+      if (comp.type === 'stat') stats.appendChild(node);
+      else (FIRST_COLUMN.indexOf(comp.type) >= 0 ? first : second).appendChild(node);
     });
+    append(root, [
+      stats.childNodes.length ? stats : null,
+      h('div.view-grid', null, first.childNodes.length ? first : null, second.childNodes.length ? second : null),
+    ]);
   }
 
   // Whether a spec uses the selected day.
@@ -619,6 +677,7 @@ window.PasekaViews = (function () {
     clear: clear,
     append: append,
     renderView: renderView,
+    fold: fold,
     usesDay: usesDay,
     waitingList: waitingList,
     settingsForm: settingsForm,
