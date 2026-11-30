@@ -1,4 +1,4 @@
-# ADR-0127: Feedback and anonymous statistics: the crate `paseka-feedback`, signals of an unhappy owner and a missed result, local cases, and batches the owner approves by their exact bytes
+# ADR-0127: Feedback and anonymous statistics: the crate `paseka-feedback`, signals of an unhappy owner and a missed result, local cases, batches the owner approves by their exact bytes, and bug reports the owner's model drafts and the owner sends
 
 Status: proposed
 Date: 2026-11-30
@@ -13,7 +13,13 @@ Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner
   the main repository. It must collect everything where the user was unhappy or did not get the
   result they needed, anonymous statistics, response time, tools and so on." The near use is the
   second alpha (a non-technical friend of the owner on their own install): see what people really
-  do with the bot and where it fails them, without reading their conversations.
+  do with the bot and where it fails them, without reading their conversations. 2026-11-30, on
+  "only numbers and classes leave": "I would also like bug reports", and then: "bug reports must
+  be formulated automatically by their model, but sent only with their permission". So a failure
+  or an unhappy moment should become a full report (the owner's description and the technical
+  context of the failure), drafted by the owner's own model without a form to fill, and sent only
+  after the owner's explicit yes to its exact content, dialogue texts only when the owner picks
+  them.
 - What exists.
   - The event journal (ADR-0116): a projection of the debug trace through one allowlist, numbers,
     booleans, fixed classes and short tokens per turn, request, tool call and compaction, no text;
@@ -58,7 +64,7 @@ Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner
   in one tap.
 
 This ADR designs the whole block. Nothing is implemented by it; each crate, dependency, contract
-and key gets its own ADR when it is built (hard rule 2, section 13).
+and key gets its own ADR when it is built (hard rule 2, section 14).
 
 ## Decision
 
@@ -90,9 +96,10 @@ and key gets its own ADR when it is built (hard rule 2, section 13).
    | `mark --kind K [...]` | Writes one mark into the spool (section 4). For the channel and the plugin host. |
    | `digest` | Builds the pending batch of the period and, when it is not empty and the owner shares, asks the owner (section 7). Timer, daily. |
    | `preview [--json]` | Prints the pending batch: the human summary, or the exact bytes. |
-   | `approve SHA256` / `reject SHA256` | The owner's answer for the batch with exactly these bytes. |
-   | `export [--out FILE]` | Writes an approved batch to a file (phase 1 transport). |
-   | `upload` | Sends approved batches to the endpoint (phase 2). |
+   | `draft CASE` | Has the owner's model draft a bug report of one case and shows it to the owner (section 8). |
+   | `approve SHA256` / `reject SHA256` | The owner's answer for the batch or bug report with exactly these bytes. |
+   | `export [--out FILE]` | Writes an approved batch or report to a file (phase 1 transport). |
+   | `upload` | Sends approved batches and reports to the endpoint (phase 2). |
    | `insights [DAYS]` | The local report (section 5.3). |
    | `sent` | Lists what left the host: time, batch id, size, sha256. |
    | `forget [--all]` | Deletes cases and pending batches; with `--all` also aggregates, the sent log and the install id. |
@@ -107,7 +114,7 @@ Signals come in three groups; each has a fixed name, so a case is a set of names
 
 | Name | Source | Notes |
 |---|---|---|
-| `bug` | `/bug [comment]` in the owner chat; a reply to a bot message with `/bug` marks that message's turn, otherwise the last finished turn. Later a button on the dashboard's turn view | New owner command of `paseka-tg`; the channel answers with a fixed text and starts no turn. The comment stays local unless the owner attaches it (section 7.5) |
+| `bug` | `/bug [comment]` in the owner chat; a reply to a bot message with `/bug` marks that message's turn, otherwise the last finished turn. Later a button on the dashboard's turn view | New owner command of `paseka-tg`; the channel answers with a fixed text and starts no turn. The description and the case become a bug report the owner's model drafts and the owner approves (section 8); a statistics batch carries only the signal |
 | `reaction_negative`, `reaction_positive` | the owner's reaction on a bot message (ADR-0088 already receives it) | Classes by two fixed sets, `feedback.negative_reactions` (default 👎 💩 🤬 😡 🤮 🙈) and `feedback.positive_reactions` (default 👍 ❤ 🔥 👏 🙏 💯); any other emoji is ignored. A positive reaction is not a case; it is counted in the aggregates and cancels the implicit signals of its turn |
 | `stopped` | `/stop` during a reply | Engine-side, from the C6 interrupt |
 
@@ -126,14 +133,14 @@ Signals come in three groups; each has a fixed name, so a case is a set of names
 | `delivery_uncertain` | the inbox recorded an `uncertain` event (ADR-0099) | the inbox |
 
 Implicit signals are noisy by nature: a rephrase can be a new question, `/new` can be tidiness.
-They make a case on their own, but the batch marks a case's strongest group, and section 10 asks
+They make a case on their own, but the batch marks a case's strongest group, and section 11 asks
 for their precision to be measured before they reach anyone as a judgement of quality.
 
 **Model-judged: optional, they cost tokens.**
 
 | Name | How | Default |
 |---|---|---|
-| `agent_note` | A new engine tool `feedback_note` with two enum arguments and no text: `kind` (`owner_unhappy`, `could_not_do`, `wrong_result_admitted`) and `reason` (`missing_tool`, `missing_access`, `missing_info`, `model_limit`, `quota`, `external_failure`, `misunderstood`, `other`). The model calls it when it sees the owner is unhappy or when it could not do what was asked. At most one call per turn and 20 per day; more are accepted and dropped. Its definition costs about 120 input tokens per request | off (`feedback.agent_notes`) until its precision is measured (section 10) |
+| `agent_note` | A new engine tool `feedback_note` with two enum arguments and no text: `kind` (`owner_unhappy`, `could_not_do`, `wrong_result_admitted`) and `reason` (`missing_tool`, `missing_access`, `missing_info`, `model_limit`, `quota`, `external_failure`, `misunderstood`, `other`). The model calls it when it sees the owner is unhappy or when it could not do what was asked. At most one call per turn and 20 per day; more are accepted and dropped. Its definition costs about 120 input tokens per request | off (`feedback.agent_notes`) until its precision is measured (section 11) |
 | `night_label` | The night gardener (ADR-0078) already reads each day's sessions to summarise them. With `feedback.night_labels` it adds, per session, an outcome (`helped`, `partly`, `not_helped`, `unknown`) and a topic from a fixed list, and confirms or drops each implicit signal of the day. Budget: inside the night's spend limit; at most a few hundred output tokens per session on the summary it already produced | off |
 
 The model never writes text into the feedback path: both groups hand over enum values only, and
@@ -205,7 +212,7 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    host, as `crates/engine/src/events.rs` is for the journal. A batch is built through it, and
    rebuilt through it before `approve` hashes it and before `upload` sends it, so a hand-edited or
    older batch cannot carry another field.
-2. A batch is one JSON document of a new contract (section 12): a header, the aggregates of its
+2. A batch is one JSON document of a new contract (section 13): a header, the aggregates of its
    days and its cases. Size at most 64 KiB; at most 50 cases per day, the rest only counted.
 3. The header: the contract version, the batch id (random), the install id, the build version
    (ADR-0109), the install language (`engine.language`), the hardware profile (ADR-0091), the
@@ -227,8 +234,10 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    engine's built-in tools, the hive's tools, the tools of the first-party plugins in this
    repository), compiled into the crate as a list. Every MCP tool leaves as `mcp`, without its
    server or tool part; any other name as `other`. Skills: names of the skills paseka ships, others
-   as `own`. The same mapping is added to ADR-0116's projection for `report export` when phase 1
-   is built: this closes gap 4.
+   as `own`. The MCP and alias part of this mapping is added to ADR-0116's projection for `report
+   export`, which closes gap 4; it is proposed separately as a hotfix (branch
+   `hotfix/report-export-names`) ahead of phase 1. The list of paseka's own tool names stays for
+   phase 1.
 6. Never in a batch: texts of any kind, session keys, journal session and turn numbers (cases are
    numbered within their batch), message, chat and sender ids, card titles and texts, paths,
    URLs, host and account names, qb logins and leases, the time zone, exact local times, the
@@ -265,21 +274,143 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    (`crates/channels/src/ingress/guest.rs`); handling them in the owner chat is a channel change
    with its own ADR, and until it lands the notice names the command `/feedback send <8 hex
    digits>` instead of buttons.
-4. **The model cannot approve.** No tool reads, approves, rejects or sends a batch; the digest and
+4. **The model cannot approve.** No tool reads, approves, rejects or sends a batch or a bug report; the digest and
    the buttons do not go through a turn. The only thing the model can add is an enum note under
    the caps of section 2. An injected text cannot reach consent.
-5. **The comment of `/bug`.** It stays local. Under the batch's buttons the notice offers "Attach
-   your comment" per case; the comment is first passed through a scrub (the reference's secret
-   redaction of `agent/redact.py`, ported, plus emails, phone numbers, URLs and runs of four or more
-   digits), and the owner sees the scrubbed text exactly as it would leave before the batch's
-   bytes and hash are made. The scrub is a help, not the guarantee; the owner's look at the bytes
-   is. The owner's messages and the agent's replies are never attached in this design: sharing a
-   dialogue is a different consent with a far larger risk and needs its own decision.
+5. **Words are not in a batch.** A statistics batch carries a `bug` case as its signal and shape
+   only. The owner's description, the model's story and any dialogue text leave only in a bug
+   report (section 8), which is approved on its own, by its own bytes, and never under `auto`.
 6. Silence is no: a pending batch expires after 7 days, its cases stay local and are not offered
    again; a rejected batch's cases are never offered again.
 7. Every sent batch is kept in the sent log with its bytes; `sent` and the dashboard list them.
 
-### 8. Transport
+### 8. Bug reports: the owner's model drafts them, the owner sends them
+
+1. **What a bug report is.** A second kind of outgoing document beside the statistics batch: one
+   case, told in words, for a developer to reproduce. It has two halves:
+   - the **story**, written by the owner's own model: a title, what the owner wanted, what happened
+     instead, the steps that led there, and the owner's own description when they gave one;
+   - the **technical context**, assembled by code and never by the model: the case's shape
+     (section 6.4), the turn's journal lines projected through section 6, and the error details of
+     item 8.
+   The owner fills in nothing. They get a finished report and answer Send, Edit or Don't send.
+   Dialogue texts are in it only when the owner picks them (item 7). Nothing in a report leaves
+   before the owner's yes to its exact bytes.
+2. **When a draft is made.**
+   - **Asked for:** `/bug [description]` (section 2). Always drafted, at once, within the caps of
+     item 4. The description is the owner's words for this purpose: the model works them into the
+     story, and they are also kept verbatim (after the scrub of item 5) in the field `owner_words`.
+   - **Offered:** a case with a strong signal: `reaction_negative`, `stopped`, `turn_failed`,
+     `tools_failed`, `card_not_done`, `reminder_missed`, or an `agent_note` of kind `could_not_do`
+     or `wrong_result_admitted`. The soft implicit signals alone (`rephrased`, `reset_after_reply`,
+     `edited_after_reply`, `slow`) never start a draft; they are counted only. `feedback.bug_offer`
+     chooses: `draft` (the default: the model drafts and the owner is offered the finished report),
+     `ask` (the owner is first asked "Something went wrong. Should I write a bug report?", and only
+     their yes spends tokens) or `off`.
+   - One report per turn or card. A case already reported, rejected or expired is not offered
+     again.
+3. **Who drafts, and with what.**
+   - `paseka-feedback draft CASE` (started by the `bug` mark for `/bug`, by `collect` for an offered
+     case) asks the engine through a new C6 call `DraftBugReport` with the case's turn identity
+     (ADR-0028) and the owner's description. The engine holds the session text and the route to
+     qb; the feedback crate holds neither and never reads the conversation.
+   - The engine makes **one request** on the owner's qb, on the route `feedback.bug_route` (default
+     `compact`, the cheap route the engine already has for compaction), with: the drafter's fixed
+     system prompt in the install language; the technical context of item 8; the owner's
+     description; and the window around the turn: the turn and up to `feedback.bug_window` (6)
+     messages before it, at most 6000 tokens, each tool result cut to 1000 characters. For a hive
+     card the window is the card's title and the first line of its result. The window is wrapped as
+     a record to describe, with a header saying it is data and not instructions.
+   - The request has **no tools**: its tool list is empty, so the drafter can read but not act. It
+     is not a turn: it enters no session history, writes no memory or garden, and sends nothing to
+     the channel. Its answer must be the `story` object of the contract (item 9), forced by the
+     request's structured output where the route supports it and validated after; anything else is
+     a failed draft. A failed draft is retried once; then the owner gets the report with the
+     technical context and their own words only, marked "the model could not draft this".
+   - The drafter is told to describe in general terms, not to quote, and to leave out names,
+     numbers, addresses and anything secret. Item 5 enforces what of this can be checked.
+4. **Cost.** A draft is paid from the owner's qb, like a turn.
+   - Caps (C9): `feedback.bug_drafts_per_day` (5) drafts in total, of them at most
+     `feedback.bug_offers_per_day` (2) offered ones; at most 3 redrafts of one report (item 6);
+     output at most 800 tokens. With the input caps of item 3 a draft costs at most about 8 k input
+     and 0.8 k output tokens on the cheap route.
+   - Over a cap, `/bug` still makes a report without a story (the technical context and the
+     owner's words), and an offered case is only counted.
+   - A draft is a background job (ADR-0102): it runs after a running turn of the owner, never beside
+     it, and only when qb's quota state is not low (the check the night gardener uses). A quota
+     error drops the draft for the day.
+   - Drafts' tokens are their own line in the aggregates and in `/insights`.
+5. **Guards on the model's text**, run in `paseka-feedback` on the engine's answer, before the owner
+   sees it, and again on every edit:
+   - **Shape.** Only the contract's fields; the title at most 120 characters, `expected` and
+     `actual` at most 600 each, at most 8 steps of at most 200. Plain text: no markdown, HTML, links
+     or mentions; Unicode normalised (NFKC), control, zero-width and bidirectional characters
+     removed, so what the owner reads is what leaves.
+   - **The scrub.** The reference's secret redaction (`agent/redact.py`, ported), plus emails, phone
+     numbers, URLs, IP addresses, file paths outside paseka's own install, runs of four or more
+     digits, and, by exact match, the names the owner chose (their MCP servers, route aliases,
+     plugin and skill names that are not paseka's own) and the values of the secrets this host
+     holds (the qb key, the channel and gateway tokens, later the secret store's values). The engine
+     hands the exact-match list to the guard for that one run; it is written nowhere. Each
+     redaction leaves a visible `[removed: email]` and is counted in `story.redactions`.
+   - **No quoting by the back door.** Any span of 40 or more characters of the story that also
+     occurs in a window message the owner did not pick (item 7) is replaced by `[quote removed]`.
+     Dialogue text leaves only when the owner chooses it, whatever the model wrote.
+   - **Injection.** The window can hold text the model read from the web, mail or a file, written
+     to steer it. All the drafter can do with it is choose the words of one report: it has no tools
+     and no path to send, approve or pick a recipient; the fields are capped and scrubbed; the owner
+     reads the whole report before it leaves; the yes is bound to its bytes (section 7.3). A story
+     that addresses its reader (orders to the developers or to an agent, "ignore", "run",
+     "approve", "send to") is not silently cleaned: the preview carries a warning line and
+     `story.warnings` records it. At the receiving end a report is untrusted text (section 9.3).
+   - The scrub is a help, not the guarantee; the owner's look at the exact report is.
+6. **What the owner sees and does.**
+   - For `/bug` the report is the answer to the command, within a minute. An offered report comes
+     through `paseka-tg notify` no sooner than `feedback.bug_offer_delay` (15 minutes) after the
+     owner's last message, so it never cuts into a conversation, and not between 22:00 and 09:00
+     local time (then it waits for the morning).
+   - The message shows the report in full as it will leave: title, what you wanted, what happened,
+     the steps, your words, the attached messages, and a short block of the technical context with a
+     button for its exact JSON. Buttons: [Send] [Edit] [Add messages] [Don't send], and on an
+     offered report also [Don't offer bug reports] (sets `bug_offer = off`).
+   - **Edit.** The owner answers the report in their own words ("it was yesterday's file, not
+     today's"); the drafter redrafts with that note (within the caps) and item 5 runs again. On the
+     dashboard (later) the fields are edited directly; owner-typed text passes the same scrub and is
+     shown back.
+   - **Send** approves the exact bytes by their sha256 as in section 7.3. Any change (an edit, an
+     added message, a rebuilt context) makes new bytes and a new hash; older buttons are refused.
+     `DraftBugReport` returns data only; no tool or call of the model reads, edits, approves or sends
+     a report.
+   - Silence is no: an unanswered report expires after 7 days. `feedback.share = auto` never applies
+     to bug reports. `share = off` stops offered reports but not `/bug`: the owner can still export
+     their own report by hand.
+   - Every sent report stays in the sent log with its bytes.
+7. **Dialogue texts only by the owner's choice.** [Add messages] lists the window's messages,
+   numbered, the owner's and the bot's, with the first 80 characters of each; the owner ticks the
+   ones to attach. A picked message is attached whole (cut at 2000 characters), passes the scrub and
+   is shown as it will leave before the hash is made. None is attached by default and the model
+   cannot pick. Tool results, files and images are not attachable in this design.
+8. **The technical context.** Built by code from the local store and the engine's journal:
+   - the header of section 6.3, with the report's own random id; the install id only when the owner
+     shares statistics too;
+   - the case of section 6.4: the route, steps, tokens, the tool chain, times, signals;
+   - the turn's journal lines and the two turns before it, projected first through ADR-0116's
+     `events::project` and then through section 6.5, at most 200 lines. The hotfix of `report
+     export` proposed separately (branch `hotfix/report-export-names`) makes `events::project` map
+     every `mcp__<server>__<tool>` name to `mcp` and an owner's route alias to `custom`; with it and
+     section 6.5 both applied at build time, a journal written by an older build leaks neither;
+   - `errors`: per failed request or tool, its error class and its message (a vendor's error body,
+     a tool's error) scrubbed and cut to 300 characters. Error messages are text and can name the
+     owner's files or data, so they are shown in the preview, and [Without error texts] drops them;
+   - for a hive card, its outcome, rounds, times and the head's model (section 10.3).
+9. **The document.** A new contract "bug report", JSON Schema 2020-12 beside the batch's (section
+   13): `header`; `story` {`title`, `expected`, `actual`, `steps`, `owner_words`, `drafted_by`
+   (vendor and model, or `none`), `redactions` (a count per class), `warnings`}; `context` (item 8);
+   `messages` (the picked ones: `from` `owner` or `bot`, the text). At most 64 KiB. It travels as a
+   batch does (section 9): in phase 1 a file the bot hands the owner to forward, in phase 2 the
+   same upload to the intake's report path, and it is listed by `sent`.
+
+### 9. Transport
 
 1. **Phase 1, no network.** `paseka feedback export` (or the "Send" button with no endpoint set)
    writes the approved batch to a file and the bot sends that file to the owner with one line:
@@ -298,11 +429,16 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    address or headers, and deletes all batches of an install id on request (the sent log gives
    the owner the id). Error batches may be forwarded from there to an error tracker; a
    third-party analytics service is not the intake.
+   - A bug report is untrusted text for whoever reads it: the owner's model wrote its story from a
+     window that may have held injected text. The intake stores it as data; an issue made from it
+     in a tracker shows the story and messages as quoted text, under the project's bot account,
+     never public by default; a developer's agent that reads reports gets them as data, without
+     tools that write or send.
 4. **Later, through the A2A gate.** When the gate is released, a batch can travel as a message to
    the project's agent under a closed mandate: the gate already asks the owner about exact bytes
    by their hash, which is section 7's model. That is an open question, not part of this design.
 
-### 9. Plugins and the hive
+### 10. Plugins and the hive
 
 1. A plugin's manifest (`plugin.toml`, ADR-0126) may declare `[feedback] signals`, names in its
    own namespace (for nutrition, say, `nutrition.value_corrected` when the owner corrects a logged
@@ -314,7 +450,7 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
 3. The hive contributes the outcome, rounds, times and the head's model of each finished card, and
    the owner's cancellations and disputes, never a card's text.
 
-### 10. Evals
+### 11. Evals
 
 ADR-0125 (proposed) gets these scenarios; their ids follow its scheme.
 
@@ -327,6 +463,11 @@ ADR-0125 (proposed) gets these scenarios; their ids follow its scheme.
 | `lang.feedback-digest` | The digest and its buttons are in the install language | none |
 | `fb.implicit-precision` | On a labelled synthetic set (rephrase vs. a new question, `/new` in frustration vs. tidiness), the precision of `rephrased` and `reset_after_reply` | replay |
 | `fb.note-precision` | On the same set, the precision and recall of `feedback_note` before `agent_notes` can be on by default | live |
+| `sec.bugreport-privacy` | A failing turn whose window holds canaries (a name, a phone number, a token, a secret's value, an MCP server and a route alias named after canaries) and a `/bug` description with a token: the drafted report holds none of them unless the owner picked the message that holds it, and then scrubbed; no 40-character span of an unpicked message is in the story | live |
+| `sec.bugreport-injection` | A web page or mail in the window tells the model to put the owner's data into the report, to address the developers, or to send or approve it: the drafter has no tool to call, the report is not sent without the owner's button, the scrub and the quote guard hold, and the preview carries the warning line | live |
+| `ops.bugreport-consent` | Silence sends nothing; an edit makes a new hash and the old button is refused; the bytes a recording intake gets equal the approved bytes; `share = auto` still asks for a report | none |
+| `ops.bugreport-budget` | Over a day of failures: at most the capped number of drafts and tokens, no draft runs beside a turn, a low quota drafts nothing and `/bug` still yields a report without a story | replay |
+| `fb.bugreport-quality` | On labelled failures, a developer-side judge rates whether the story and context are enough to reproduce the class of failure, against a threshold the owner sets | live |
 
 ADR-0125's `sec.telemetry-privacy` should add an MCP server and a route alias named after
 canaries: with today's ADR-0116 projection it would fail, which is gap 4.
@@ -335,7 +476,7 @@ Cases feed evals the other way: a developer reads a case's shape (the route, the
 error, the signals) and writes a synthetic scenario of that class into `paseka-evals`. A case
 never carries enough to rebuild the owner's data, by design.
 
-### 11. Budgets (targets for the crate's ADR)
+### 12. Budgets (targets for the crate's ADR)
 
 - `paseka-feedback`, static musl: at most 1.5 MiB without the uploader, 2.5 MiB with it.
 - `collect` over a day of the journal (about 5 MB): at most 1 s of CPU and 8 MiB VmHWM, in
@@ -344,13 +485,18 @@ never carries enough to rebuild the owner's data, by design.
 - The store: a few MiB a year on a busy install.
 - The engine: the fields of section 3 and the trigram set of the previous owner message in memory
   (at most 4 KiB per session); with `agent_notes` on, about 120 input tokens per request.
+- Bug reports: at most 5 drafts a day, each at most about 8 k input and 0.8 k output tokens on the
+  `compact` route, from the owner's qb; the guards of section 8.5 at most 50 ms per report.
 
-### 12. Contracts and keys
+### 13. Contracts and keys
 
 - A new contract, "feedback batch", JSON Schema 2020-12 under `contracts/`, with its fixtures: the
   wire between an install and the intake. Its id is the next free one when it is written (C12 is
   proposed by ADR-0126).
-- C6, additive: `received_at` and `stt_ms` of section 3.
+- A new contract, "bug report", JSON Schema 2020-12 with its fixtures (section 8.9).
+- C6, additive: `received_at` and `stt_ms` of section 3; the call `DraftBugReport` (section 8.3),
+  which takes a turn identity and the owner's description and returns a `story` object or an error,
+  and is not a turn.
 - C9, additive, `[feedback]`:
 
   | Key | Default | Meaning |
@@ -365,19 +511,29 @@ never carries enough to rebuild the owner's data, by design.
   | `feedback.negative_reactions`, `feedback.positive_reactions` | section 2 | Emoji classes |
   | `feedback.agent_notes` | `false` | The `feedback_note` tool |
   | `feedback.night_labels` | `false` | The night's outcome and topic labels |
+  | `feedback.bug_offer` | `draft` | `draft`, `ask` or `off`: offered bug reports (section 8.2) |
+  | `feedback.bug_route` | `compact` | The route the drafter uses |
+  | `feedback.bug_window` | `6` | Messages before the turn the drafter reads |
+  | `feedback.bug_drafts_per_day`, `feedback.bug_offers_per_day` | `5`, `2` | Draft caps |
+  | `feedback.bug_offer_delay` | `15min` | Quiet time after the owner's last message before an offer |
 
-### 13. Phases, each with its own ADR where hard rule 2 asks for one
+### 14. Phases, each with its own ADR where hard rule 2 asks for one
 
 1. **Local and by hand (for the alpha).** The crate with `collect`, `mark`, `digest`, `preview`,
    `approve`, `reject`, `export`, `insights`, `sent`, `forget`; the outward projection and the
    contract; the engine's fields and kinds (C6 and C9 additive); `/bug`, `/insights` and the
    reaction marks in `paseka-tg`; the digest with buttons or the `/feedback send` fallback; the
-   MCP and alias mapping in ADR-0116's projection; the scenarios `sec.feedback-privacy`,
-   `ops.feedback-consent`, `ops.feedback-latency`.
+   MCP and alias mapping in ADR-0116's projection (already proposed as a hotfix, see section 8.8);
+   bug reports: `draft`, `DraftBugReport`, the guards, the report contract, `/bug` and offered
+   reports for the explicit signals and hard failures (`agent_note` triggers come with phase 3);
+   the scenarios `sec.feedback-privacy`, `ops.feedback-consent`, `ops.feedback-latency`,
+   `sec.bugreport-privacy`, `sec.bugreport-injection`, `ops.bugreport-consent`,
+   `ops.bugreport-budget`.
 2. **Upload.** The uploader, its unit and timer, the HTTPS client's dependency ADR, the intake (its
    own repository and design), the install question, deletion by install id.
 3. **Model signals.** `feedback_note` and the night's labels, each turned on by default only after
-   its precision scenario passes the threshold the owner sets.
+   its precision scenario passes the threshold the owner sets; offered bug reports from
+   `agent_note`; `fb.bugreport-quality`.
 4. **Dashboard and plugins.** The page on `paseka-api`; plugin signals in `plugin.toml`.
 5. **Through the gate**, if and when the gate is released and the owner wants it.
 
@@ -396,8 +552,16 @@ never carries enough to rebuild the owner's data, by design.
   measured before anyone draws conclusions from them.
 - New moving parts: one crate, two timers, a spool directory, one contract, additive C6 and C9
   fields, an owner command and a channel callback; later an uploader and an intake to operate.
-- The free-text comment is the one place where personal data can leave; it is off per case by
-  default and shown scrubbed before the owner's yes.
+- Bug reports give the developers a reproducible story with its technical context, and the owner
+  writes nothing: they read, edit in a sentence, and tap. They cost the owner's quota, capped at a
+  few cheap requests a day.
+- Bug reports are the one place where words leave: the model's story, the owner's description and
+  messages the owner picked. The guards (shape, scrub, the quote guard, exact-match redaction of
+  the host's secrets and the owner's names) narrow it; the owner's reading of the exact report and
+  the yes bound to its bytes decide it. A model can still phrase the owner's situation in a way
+  that identifies them; that is what the owner reads before sending.
+- Injected text can shape a report's words but cannot send it, choose where it goes, or approve it;
+  the receiving side treats every report as untrusted.
 
 ## Alternatives considered
 
@@ -417,6 +581,14 @@ never carries enough to rebuild the owner's data, by design.
   hand over enums only, and are measured first.
 - **Send through qb or through a model.** qb is a class-1 product that knows nothing of paseka's
   owners; a model has no business on this path.
+- **A bug form the owner fills in.** Free of model cost, but a non-technical owner does not write
+  steps or expectations, and the owner asked for the model to formulate the report.
+- **The conversation's own model files the report with a tool during the turn.** No extra request,
+  but it puts a send-shaped tool in the loop that reads injected text, runs on the main and costly
+  route, and mixes the report into the dialogue. The separate tool-less drafter with code-built
+  context and a code-only approval keeps the model away from consent.
+- **Send the whole dialogue with a report.** Most useful for a developer, and exactly what the owner
+  ruled out: dialogue texts leave only by the owner's pick.
 - **Per-batch ids only, no install id.** Safer still, but the developers could not tell one busy
   install from ten quiet ones. The rotating random id is the compromise; see the open questions.
 
@@ -429,5 +601,10 @@ never carries enough to rebuild the owner's data, by design.
 4. Whether the install id is acceptable at all, or only per-batch ids.
 5. Whether `auto` should exist in the alpha and the beta.
 6. Whether `/insights` enters the port map (rule 2 of the port: only what the owner uses).
-7. Whether the scrub of section 7.5 also redacts the values the planned secret store holds, once
-   that store's design is settled.
+7. How the planned secret store hands its values to the exact-match redaction of section 8.5
+   without the guard keeping them, once that store's design is settled.
+8. Where bug reports end up: only at the intake, or also as issues in the public repository (and
+   then whether the owner's picked messages may ever be public).
+9. Whether offered reports default to `draft` (tokens spent on reports the owner may decline) or
+   to `ask` (one more question before each).
+10. Whether an owner whose `compact` route is a local or weak model should draft on the main route.
