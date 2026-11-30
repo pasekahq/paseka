@@ -94,7 +94,7 @@ fn answer(outbox: &Outbox, chat_id: i64, message_id: i64, request: &FeedbackRequ
 }
 
 /// Answers `request` on a thread of its own.
-pub fn spawn(outbox: &Outbox, chat_id: i64, message_id: i64, request: FeedbackRequest) {
+pub(super) fn spawn(outbox: &Outbox, chat_id: i64, message_id: i64, request: FeedbackRequest) {
     let outbox = outbox.clone();
     let spawned = thread::Builder::new()
         .name("feedback".to_owned())

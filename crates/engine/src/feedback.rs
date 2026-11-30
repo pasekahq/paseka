@@ -234,7 +234,7 @@ pub fn draft_bug_report(
                     answer.drafted_by = Some(format!("qb/{route}"));
                     return answer;
                 }
-                last = "the answer was not a story".to_owned();
+                "the answer was not a story".clone_into(&mut last);
             }
             Err(e) => last = format!("{e}"),
         }
