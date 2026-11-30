@@ -53,6 +53,9 @@ pub struct Settings {
     pub guest_gate: Option<GuestGateConfig>,
     /// The language of the channel's own failure replies (`engine.language`).
     pub language: Language,
+    /// `engine.language` when the file sets it; without it the stash follows the owner's
+    /// Telegram client.
+    pub install_language: Option<Language>,
     /// The owner's stash of secrets (`[stash]`, ADR-0128).
     pub stash: StashSettings,
 }
@@ -212,6 +215,7 @@ impl Reader<'_> {
         let reactions = self.reactions()?;
         let guest_gate = self.guest_gate()?;
         let language = self.0.language().map_err(|e| fail(e.to_string()))?;
+        let install_language = self.0.get("engine.language").is_some().then_some(language);
         let stash = self.stash()?;
         // Last, so a config that fails a check leaves nothing behind.
         let attachments_dir = self.attachments_dir()?;
@@ -230,6 +234,7 @@ impl Reader<'_> {
             reactions,
             guest_gate,
             language,
+            install_language,
             stash,
         })
     }

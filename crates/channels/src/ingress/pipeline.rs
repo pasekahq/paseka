@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use paseka_contracts::config::Language;
 use serde_json::Value;
 
 use super::coalesce::{Coalescer, Timing};
@@ -90,6 +91,9 @@ pub enum Output {
         message_id: i64,
         /// The request.
         request: StashRequest,
+        /// The language of the owner's Telegram client, which the stash answers in when
+        /// `engine.language` is unset.
+        owner_language: Option<Language>,
     },
     /// Tell the owner something at once (a failed download).
     Notice {
@@ -100,6 +104,17 @@ pub enum Output {
         /// Text.
         text: String,
     },
+}
+
+/// The language of the Telegram client that sent `msg`: Russian for a `ru` tag, else English;
+/// `None` when Telegram sent no tag.
+fn owner_language(msg: &Message) -> Option<Language> {
+    let code = msg.from_user.as_ref()?.language_code.as_deref()?;
+    Some(if code == "ru" || code.starts_with("ru-") {
+        Language::Ru
+    } else {
+        Language::En
+    })
 }
 
 /// Counters of what was not turned into work.
@@ -273,6 +288,7 @@ impl Ingress {
                     chat_id: msg.chat.id,
                     message_id: msg.message_id,
                     request: StashRequest::Form(data.to_owned()),
+                    owner_language: owner_language(msg),
                 });
             }
             return;
@@ -372,6 +388,7 @@ impl Ingress {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
                 request,
+                owner_language: owner_language(msg),
             });
             return;
         }
