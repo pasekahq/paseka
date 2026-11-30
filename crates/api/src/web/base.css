@@ -257,7 +257,7 @@ details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .bcol-done .bcard { opacity: .85; }
 
 /* ---------- home ---------- */
-.home-list > li { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 2px 10px; }
+.home-list > li { display: grid; grid-template-columns: 6.6em minmax(0, 1fr); gap: 2px 8px; }
 .home-list > li > .li-text:first-child { grid-column: 1 / -1; }
 .home-side > .small { margin-top: 12px; }
 
