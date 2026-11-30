@@ -5,6 +5,9 @@
     clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::too_many_lines,
+    clippy::unwrap_used,
+    clippy::needless_pass_by_value,
+    clippy::similar_names,
     reason = "synthetic times in a test"
 )]
 
@@ -221,7 +224,7 @@ fn a_mark_goes_through_the_spool_into_a_case_and_a_positive_one_cancels() {
     let mut store = Store::open(&s.dir).unwrap();
     let o = collect::collect(&mut store, &s, NOON + 120_000).unwrap();
     assert_eq!(o.marks, 2);
-    assert!(spool::list(&s.spool()).is_empty());
+    assert_eq!(spool::list(&s.spool()).len(), 0);
     let cases = case_signals(&store);
     assert_eq!(cases.len(), 1, "{cases:?}");
     assert_eq!(cases[0].1, ["bug"]);
@@ -398,7 +401,7 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
         "{:?}",
         r.story.owner_words
     );
-    assert!(!r.context.journal.is_empty());
+    assert_ne!(r.context.journal.len(), 0);
     let shown = report::render(&r, &doc.sha256, paseka_feedback::config::Language::En);
     assert!(shown.contains("PUBLIC"), "{shown}");
     assert!(shown.contains(&format!("/feedback send {}", &doc.sha256[..8])));

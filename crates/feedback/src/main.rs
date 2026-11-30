@@ -5,6 +5,8 @@
     clippy::cast_possible_wrap,
     clippy::redundant_closure,
     clippy::format_push_string,
+    clippy::similar_names,
+    clippy::type_complexity,
     reason = "one dispatch of the commands; day counts are small"
 )]
 
