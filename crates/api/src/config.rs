@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use paseka_contracts::config::{Config, Language, Value};
 
 use crate::board::HiveCli;
+use crate::models::{self, Qb};
 
 /// The address `api.listen` defaults to.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8760";
@@ -34,6 +35,8 @@ pub struct Settings {
     /// The hive's CLI of `hive_mcp.hive_command` and `hive_mcp.hive_config`, when both are set:
     /// the agents' board and Home's "done today" and "next" read its `board --json`.
     pub hive: Option<HiveCli>,
+    /// qb, when `qb.socket` is set: the page "Models and subscriptions" (ADR-0130 section 9).
+    pub qb: Option<Qb>,
 }
 
 impl Settings {
@@ -76,6 +79,7 @@ impl Settings {
                 string("hive_mcp.hive_command")?.as_deref(),
                 string("hive_mcp.hive_config")?.as_deref(),
             )?,
+            qb: qb(config)?,
         })
     }
 
@@ -88,6 +92,45 @@ impl Settings {
     pub fn secure(&self) -> bool {
         self.url.starts_with("https://")
     }
+}
+
+/// qb of `qb.socket`, `api.qbd_socket`, `api.qbd_bearer_file`, `api.models_edit` and the
+/// route keys of [`models::ROUTE_KEYS`]; none without `qb.socket`.
+///
+/// # Errors
+/// The key at fault.
+pub fn qb(config: &Config) -> Result<Option<Qb>, String> {
+    let string = |key: &str| match config.get(key).map(|e| &e.value) {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
+        None => Ok(None),
+        Some(_) => Err(format!("{key} must be a non-empty string")),
+    };
+    let path = |key: &str| match string(key)? {
+        Some(p) if p.starts_with('/') => Ok(Some(PathBuf::from(p))),
+        Some(_) => Err(format!("{key} must be an absolute path")),
+        None => Ok(None),
+    };
+    let Some(gateway) = path("qb.socket")? else {
+        return Ok(None);
+    };
+    let edit = match config.get("api.models_edit").map(|e| &e.value) {
+        Some(Value::Bool(b)) => *b,
+        None => true,
+        Some(_) => return Err("api.models_edit must be true or false".into()),
+    };
+    let mut uses = Vec::new();
+    for (key, used) in models::ROUTE_KEYS {
+        if let Some(alias) = string(key)? {
+            uses.push((alias, used));
+        }
+    }
+    Ok(Some(Qb {
+        gateway,
+        qbd: path("api.qbd_socket")?.unwrap_or_else(|| PathBuf::from(models::DEFAULT_QBD_SOCKET)),
+        qbd_bearer_file: path("api.qbd_bearer_file")?,
+        edit,
+        uses,
+    }))
 }
 
 /// The hive's CLI of `command` and `config`, both absolute; none when neither is set.
@@ -220,6 +263,41 @@ mod tests {
         assert!(hive_cli(Some("/bin/hive"), Some("c.toml")).is_err());
         assert!(hive_cli(Some("/bin/hive"), None).is_err());
         assert!(hive_cli(None, Some("/c")).is_err());
+    }
+
+    #[test]
+    fn qb_of_the_config() {
+        let dir = std::env::temp_dir().join(format!("paseka-api-qb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |text: &str| {
+            let path = dir.join("paseka.toml");
+            std::fs::write(&path, text).unwrap();
+            Config::load(&path).unwrap()
+        };
+        assert_eq!(qb(&load("[engine]\ndefault_route = \"chat\"\n")), Ok(None));
+        let full = load(concat!(
+            "[engine]\ndefault_route = \"chat\"\n",
+            "[engine.compression]\nroute = \"compact\"\n",
+            "[qb]\nsocket = \"/run/qb-gateway/gateway.sock\"\n",
+            "[api]\nmodels_edit = false\nqbd_bearer_file = \"/etc/qbd-bearer\"\n",
+        ));
+        let got = qb(&full).unwrap().unwrap();
+        assert_eq!(got.gateway, PathBuf::from("/run/qb-gateway/gateway.sock"));
+        assert_eq!(got.qbd, PathBuf::from(models::DEFAULT_QBD_SOCKET));
+        assert_eq!(got.qbd_bearer_file, Some(PathBuf::from("/etc/qbd-bearer")));
+        assert!(!got.edit);
+        assert_eq!(
+            got.uses,
+            [
+                ("chat".to_owned(), "conversation"),
+                ("compact".to_owned(), "compression")
+            ]
+        );
+        let edit = load("[qb]\nsocket = \"/run/g.sock\"\n");
+        assert!(qb(&edit).unwrap().unwrap().edit);
+        let relative = load("[qb]\nsocket = \"/run/g.sock\"\n[api]\nqbd_bearer_file = \"b\"\n");
+        assert!(qb(&relative).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

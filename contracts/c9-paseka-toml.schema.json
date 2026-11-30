@@ -959,6 +959,18 @@
         "url": {
           "type": "string",
           "description": "The address the owner opens, `http://<host>[:port]` or `https://<host>[:port]` without a path: the base of the link `paseka-api login` prints and the one other `Host` and `Origin` it accepts; default `http://<api.listen>`."
+        },
+        "models_edit": {
+          "type": "boolean",
+          "description": "Whether the page \"Models and subscriptions\" may switch a route's model, effort or ladder step through the gateway's own config edit `PUT /v1/model/config/routes` (ADR-0130 section 9); default true. `false` shows the page read-only."
+        },
+        "qbd_socket": {
+          "type": "string",
+          "description": "The C4 socket of qbd the page reads the logins' state from, an absolute path; default `/run/qb/qb.sock`."
+        },
+        "qbd_bearer_file": {
+          "type": "string",
+          "description": "An absolute path of the file holding the bearer of a `[[clients]]` entry of qbd's config; with it the page reads the logins' state and windows from qbd's `GET /v1/state`, without it it shows the logins by name only. The bearer is never logged or shown."
         }
       }
     }

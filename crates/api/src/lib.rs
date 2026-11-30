@@ -8,6 +8,7 @@ pub mod board;
 pub mod config;
 pub mod host;
 pub mod http;
+pub mod models;
 pub mod server;
 pub mod session;
 pub mod zone;

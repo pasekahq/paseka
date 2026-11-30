@@ -16,6 +16,7 @@ use crate::board::{self, Board};
 use crate::config::Settings;
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
+use crate::models;
 use crate::session::{self, Refused, Store};
 use crate::zone::{self, Zone};
 
@@ -195,6 +196,11 @@ impl Server {
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
             ("GET", ["board"]) => self.board(),
             ("GET", ["settings"]) => Response::json(200, &self.core_settings()),
+            ("GET", ["models"]) => self.models(None),
+            ("PUT", ["models", "routes", alias]) if route_alias(alias) => {
+                let body = body().unwrap_or(Value::Null);
+                self.models(Some((*alias, &body)))
+            }
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -391,6 +397,7 @@ impl Server {
             "version": BUILD_VERSION,
             "prompt_check": false,
             "board": self.board.is_some(),
+            "models": self.settings.qb.is_some(),
             "themes": assets::THEMES,
             "components": assets::COMPONENTS,
         })
@@ -449,6 +456,22 @@ impl Server {
                 eprintln!("paseka-api: board: {e}");
                 refusal(503, "unavailable", "the hive's board cannot be read now")
             }
+        }
+    }
+
+    /// The page "Models and subscriptions" (section 9), or the switch of one route on it.
+    fn models(&self, switch: Option<(&str, &Value)>) -> Response {
+        let Some(qb) = self.settings.qb.as_ref() else {
+            return refusal(404, "not_configured", "no model gateway: set qb.socket");
+        };
+        let local = |t: u64| self.local_time(i64::try_from(t).unwrap_or(i64::MAX));
+        let answer = match switch {
+            None => models::page(qb, &local),
+            Some((alias, body)) => models::switch(qb, alias, body),
+        };
+        match answer {
+            Ok(value) => Response::json(200, &value),
+            Err(refused) => refusal(refused.status, refused.code, &refused.message),
         }
     }
 
@@ -586,6 +609,15 @@ pub fn plugin_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
+/// A route alias of qb: 1 to 64 of `A-Z a-z 0-9 _ - .`.
+pub fn route_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 64
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+}
+
 /// `^[a-z][a-z0-9_]{0,63}$`, a tool name.
 pub fn tool_name(name: &str) -> bool {
     name.len() <= 64
@@ -616,6 +648,8 @@ mod tests {
         assert!(!plugin_name(&"a".repeat(33)));
         assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
         assert!(prompt_id("photo.v2") && !prompt_id("..") && !prompt_id("a/b"));
+        assert!(route_alias("hive-judge") && route_alias("claude.v2"));
+        assert!(!route_alias("") && !route_alias("a b") && !route_alias(&"a".repeat(65)));
     }
 
     #[test]

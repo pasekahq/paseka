@@ -24,4 +24,4 @@ workspace = true
 [package.metadata.paseka]
 class = 2
 role = "Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130)."
-contracts = ["C9", "C12"]
+contracts = ["C4", "C4G", "C9", "C12"]

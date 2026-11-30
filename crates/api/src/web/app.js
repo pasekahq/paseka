@@ -503,6 +503,7 @@
   function renderSettings() {
     const main = page(t('set_title'));
     main.setAttribute('data-page', 'settings');
+    settingsTabs(main, 'general');
     // Look: theme and language, this browser's preferences.
     const look = block(t('set_look'));
     const themes = h('fieldset.choice', null, h('legend.field-label', { text: t('set_theme') }), THEMES.map(function (name) {
@@ -570,6 +571,168 @@
     const session = block(t('set_session'));
     V.append(session, [h('p.muted', { text: t('set_session_text') }), h('button.btn', { type: 'button', text: t('logout'), onclick: logout })]);
     main.appendChild(session);
+  }
+
+  // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
+
+  // The sub-tabs of Settings: the general page and, with qb, "Models and subscriptions".
+  function settingsTabs(main, current) {
+    if (!state.session || !state.session.models) return;
+    const head = main.querySelector('.page-head');
+    head.appendChild(h('nav.subtabs', { 'aria-label': t('set_title') },
+      h('a', { href: '#/settings', text: t('set_general'), 'aria-current': current === 'general' ? 'page' : null }),
+      h('a', { href: '#/settings/models', text: t('mod_title'), 'aria-current': current === 'models' ? 'page' : null })));
+  }
+
+  function routeStateText(state_, resets) {
+    if ((state_ === 'exhausted' || state_ === 'degraded') && resets) return t('mod_state_' + state_ + '_until', { t: whenText(resets) });
+    return t('mod_state_' + (state_ || 'unknown'));
+  }
+
+  function effortText(effort) { return effort ? t('mod_effort_' + effort) : t('mod_effort_none'); }
+
+  function candidateText(c) { return c.model + (c.effort ? ' · ' + effortText(c.effort) : ''); }
+
+  function ladderStep(page_, role, step) {
+    const ladder = (page_.ladders || []).find(function (l) { return l.role === role; });
+    return ladder ? (ladder.steps || []).find(function (s) { return s.step === step; }) || null : null;
+  }
+
+  function stepText(page_, role, step) {
+    const s = ladderStep(page_, role, step);
+    const first = s && s.candidates && s.candidates[0];
+    return t('mod_step', { n: step }) + (first ? ': ' + candidateText(first) : '');
+  }
+
+  // What a route is for, in the owner's words; the alias when the install names no use.
+  function routeName(r) {
+    return r.uses && r.uses.length ? r.uses.map(function (u) { return t('mod_use_' + u); }).join(', ') : r.alias;
+  }
+
+  // The save button of one route: hidden until a choice changes; a refusal is said in words.
+  function routeSave(r, page_, note, body, redraw) {
+    const button = h('button.btn.btn-small', { type: 'button', text: t('mod_save'), hidden: true });
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      note.textContent = t('mod_saving');
+      api('PUT', '/api/models/routes/' + encodeURIComponent(r.alias), Object.assign({ sha256: page_.sha256 }, body())).then(function () {
+        note.textContent = t('mod_saved');
+        window.setTimeout(redraw, 700);
+      }, function (err) {
+        button.disabled = false;
+        note.textContent = err.code === 'changed' ? t('mod_changed')
+          : err.code === 'read_only' ? t('mod_read_only')
+            : err.code === 'refused' ? t('mod_refused', { m: err.message })
+              : t('error', { m: err.message });
+      });
+    });
+    return button;
+  }
+
+  function routeRow(r, page_, redraw) {
+    const name = routeName(r);
+    const note = h('p.small.mod-note', { role: 'status' });
+    const editable = page_.editable && r.editable;
+    let control;
+    let extra = null;
+    if (r.kind === 'ladder') {
+      const steps = r.steps || [];
+      if (editable && steps.length > 1) {
+        const select = h('select', { 'aria-label': t('mod_step_of', { r: name }) },
+          steps.map(function (n) { return h('option', { value: String(n), text: stepText(page_, r.role, n) }); }));
+        select.value = String(r.step);
+        const save = routeSave(r, page_, note, function () { return { step: Number(select.value) }; }, redraw);
+        select.addEventListener('change', function () { save.hidden = select.value === String(r.step); note.textContent = ''; });
+        control = h('div.mod-control', null, select, save);
+      } else {
+        control = h('div.mod-control', null, h('span', { text: stepText(page_, r.role, r.step) }));
+      }
+      const s = ladderStep(page_, r.role, r.step);
+      const reserve = s ? (s.candidates || []).slice(1) : [];
+      if (reserve.length) {
+        extra = h('p.small.muted.mod-reserve', { text: t('mod_reserve', { m: reserve.map(function (c) { return candidateText(c) + ' (' + c.vendor + ')'; }).join(', ') }) });
+      }
+    } else if (r.kind === 'chain') {
+      control = h('div.mod-control', null, h('span', { text: (r.chain || []).map(candidateText).join(' → ') }));
+      extra = h('p.small.muted.mod-reserve', { text: t('mod_chain') });
+    } else if (editable && (r.models || []).length) {
+      const models = h('select', { 'aria-label': t('mod_model_of', { r: name }) },
+        r.models.map(function (m) { return h('option', { value: m, text: m }); }));
+      models.value = r.model;
+      const efforts = h('select', { 'aria-label': t('mod_effort_of', { r: name }) },
+        [''].concat(page_.efforts || []).map(function (e) { return h('option', { value: e, text: effortText(e) }); }));
+      efforts.value = r.effort || '';
+      const save = routeSave(r, page_, note, function () { return { model: models.value, effort: efforts.value || null }; }, redraw);
+      const changed = function () {
+        save.hidden = models.value === r.model && efforts.value === (r.effort || '');
+        note.textContent = '';
+      };
+      models.addEventListener('change', changed);
+      efforts.addEventListener('change', changed);
+      control = h('div.mod-control', null, models, efforts, save);
+    } else {
+      control = h('div.mod-control', null, h('span', { text: candidateText({ model: r.model || '—', effort: r.effort }) }));
+    }
+    return h('li.mod-row', null,
+      h('div.mod-what', null, h('b', { text: name }), r.uses && r.uses.length ? h('span.small.muted', { text: ' ' + r.alias }) : null),
+      control,
+      h('span.small.mod-state.is-' + (r.state || 'unknown'), { text: routeStateText(r.state, r.resets_local) }),
+      extra, note);
+  }
+
+  function windowRow(name, used, resets, known) {
+    const pct = Math.round((Number(used) || 0) * 100);
+    return h('div.win', null,
+      h('span.win-name', { text: t('mod_window_' + name) === 'mod_window_' + name ? name : t('mod_window_' + name) }),
+      known ? h('meter.win-bar', { min: 0, max: 1, low: 0.7, high: 0.9, optimum: 0, value: Math.min(1, Number(used) || 0) }) : h('span.small.muted.win-unknown', { text: t('mod_window_unknown') }),
+      known ? h('span.small.win-text', { text: pct + ' %' + (resets ? ' · ' + t('mod_resets', { t: whenText(resets) }) : '') }) : null);
+  }
+
+  function loginItem(l) {
+    const stateText = l.state ? (l.until_local && (l.state === 'exhausted' || l.state === 'rate_limited')
+      ? t('mod_login_' + l.state + '_until', { t: whenText(l.until_local) }) : t('mod_login_' + l.state)) : t('mod_login_no_state');
+    const windows = (l.windows || []).filter(function (w) { return !(w.name === 'spend' && l.cap); })
+      .map(function (w) { return windowRow(w.name, w.used, w.resets_local, w.known); });
+    if (l.cap) windows.push(windowRow('cap', l.cap.used, l.cap.resets_local, true));
+    return h('li.login', null,
+      h('div.login-head', null, h('b', { text: l.name }), h('span.badge', { text: t('mod_kind_' + l.kind) }),
+        h('span.small.login-state.is-' + (l.state || 'unknown'), { text: stateText })),
+      windows.length ? h('div.wins', null, windows) : null);
+  }
+
+  function renderModels() {
+    const main = page(t('mod_title'), t('mod_lead'));
+    main.setAttribute('data-page', 'models');
+    settingsTabs(main, 'models');
+    const models = block(t('mod_models'), '.blk-models');
+    const logins = block(t('mod_logins'), '.blk-logins');
+    models.appendChild(h('p.muted', { text: t('loading') }));
+    V.append(main, [models, logins]);
+    api('GET', '/api/models').then(function (page_) {
+      if (route()[0] !== 'settings' || route()[1] !== 'models') return;
+      V.clear(models);
+      models.appendChild(h('h2.h2', { text: t('mod_models') }));
+      const routes = (page_.routes || []).slice().sort(function (a, b) {
+        return (b.uses && b.uses.length ? 1 : 0) - (a.uses && a.uses.length ? 1 : 0);
+      });
+      const used = routes.filter(function (r) { return r.uses && r.uses.length; }).length;
+      const rows = routes.map(function (r) { return routeRow(r, page_, renderModels); });
+      const head = h('li.mod-row.mod-head', { 'aria-hidden': 'true' },
+        h('span', { text: t('mod_col_what') }), h('span', { text: t('mod_col_model') }), h('span', { text: t('mod_col_state') }));
+      const ul = h('ul.mod-list', null, head);
+      models.appendChild(rows.length ? V.fold(ul, rows, Math.max(used, 6)) : h('p.empty', { text: t('mod_no_routes') }));
+      if (!page_.editable) models.appendChild(h('p.small.muted', { text: t('mod_why_' + (page_.edit_reason || 'read_only')) }));
+      const list = page_.logins || [];
+      if (list.length) logins.appendChild(V.fold(h('ul.mod-logins'), list.map(loginItem), 6));
+      else logins.appendChild(h('p.empty', { text: t('mod_no_logins') }));
+      if (page_.logins_reason) logins.appendChild(h('p.small.muted', { text: t('mod_logins_' + page_.logins_reason) }));
+      logins.appendChild(h('p.small.muted', { text: t('mod_names_only') }));
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(models);
+      models.appendChild(h('p.notice.notice-warn', { text: err.code === 'not_configured' ? t('mod_not_configured') : err.code === 'unavailable' ? t('mod_unavailable') : t('error', { m: err.message }) }));
+      logins.remove();
+    });
   }
 
   function warning() {
@@ -742,7 +905,7 @@
       case 'functions': renderFunctions(); break;
       case 'board': if (state.session.board) renderBoard(); else renderHome(); break;
       case 'tab': renderTab(parts[1] || ''); break;
-      case 'settings': renderSettings(); break;
+      case 'settings': if (parts[1] === 'models' && state.session.models) renderModels(); else renderSettings(); break;
       case 'advanced':
         if (parts[1] && parts[2]) renderPrompt(parts[1], parts[2]); else renderAdvanced();
         break;

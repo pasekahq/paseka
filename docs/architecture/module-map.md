@@ -8,7 +8,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
-| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130). | C9, C12 | `paseka-contracts` | serde_json, sha2 |
+| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130). | C4, C4G, C9, C12 | `paseka-contracts` | serde_json, sha2 |
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts`, `paseka-stash` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
@@ -97,13 +97,13 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C1 | 1.7.1 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
 | C2 | 0.8.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.1 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
-| C4 | 0.3.1 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-glue` |
-| C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-core`, `paseka-engine`, `hive-py` |
+| C4 | 0.3.1 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |
+| C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-api`, `paseka-core`, `paseka-engine`, `hive-py` |
 | C5 | 0.1.1 | draft | openapi | `contracts/c5-gate.openapi.json` | A2A gate owner side | `paseka-glue` |
 | C6 | 0.16.0 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
 | C7 | 0.14.1 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
 | C8 | 0.11.1 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
-| C9 | 0.26.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
+| C9 | 0.27.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
 | C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-nutrition` |

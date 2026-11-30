@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.27.0
+- Keys `api.models_edit` (`boolean`), `api.qbd_socket` and `api.qbd_bearer_file` (`string`;
+  additive, ADR-0130 section 9): whether the dashboard's page "Models and subscriptions" may switch
+  a route through the qb gateway's own config edit (default true), and qbd's socket and the file of
+  a qbd client's bearer the page reads the logins' state with (default `/run/qb/qb.sock`, none).
+
 ## C2 0.8.0
 - New tool `hive_cooldown_clear` (additive, ADR-0071 amendment): `HiveCooldownClearInput` (`name`,
   a vendor or external executor name `^[a-z0-9][a-z0-9_-]*$` of 1 to 64 characters, and `reason`,

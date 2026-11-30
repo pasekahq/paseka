@@ -2,7 +2,7 @@
 
 Status: proposed
 Date: 2026-11-30
-Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
@@ -85,6 +85,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6), whether the agents' board exists (`board`, section 8) |
 | `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` from the hive's board (section 8), else `null` with a reason |
 | `GET /api/board` | the hive's board in five columns (section 8) |
+| `GET /api/models`, `PUT /api/models/routes/<alias>` | qb's routes, ladders and logins, and the switch of one route (section 9) |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
@@ -122,7 +123,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/advanced`,
+- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/models` (section 9), `#/advanced`,
   `#/advanced/<plugin>/<id>`, `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
@@ -192,6 +193,47 @@ moves here as the tab "Agents board".
   the unit's cgroup; a hive whose SQLite store needs its directory writable for a reader names
   it in a drop-in `ReadWritePaths=`, as `paseka-hive-mcp.service` does. The budgets of
   section 7 run without a hive and do not change.
+
+### 9. Models and subscriptions (amendment, 2026-11-30)
+
+The owner wants to see and switch which model and effort each job runs on, and which
+subscriptions and keys are connected with their state and limits, keys by name only. qb owns all
+of it; the dashboard reads and edits it only through qb's wire, and the crate gains the contracts
+C4G (the gateway) and C4 (qbd), both already vendored at the pin.
+
+- Source, with `qb.socket` set (the engine's key; without it `/api/models` is `404`
+  `not_configured`, `session.models` is `false` and the page is not shown): the gateway's
+  `GET /v1/model/config/routes` (the `[[routes]]` items and which logins are `api_key` ones),
+  `GET /v1/model/routes` (each route's state), `GET /v1/model/ladder?role=` of each role a ladder
+  route names (its steps and candidates, model and effort) and `GET /v1/model/spend`; with
+  `api.qbd_bearer_file`, qbd's `GET /v1/state` at `api.qbd_socket` (default `/run/qb/qb.sock`) with
+  that bearer, for each login's status and windows. The config routes need the gateway's own
+  uid, which the dashboard shares on a one-account install; another account gets the states
+  only, read-only. One request reads at most six answers, each within 10 s and 2 MiB; nothing is
+  cached and no timer runs.
+- `GET /api/models` answers the routes in the config's order with what the install uses each
+  for (the route keys `engine.default_route`, `engine.compression.route`,
+  `engine.no_ask_guard.route`, `night.route`, `feedback.bug_route`), its kind (`pin`, `ladder`,
+  `chain`), model and effort or ladder step, the models a pin may switch to (those the gateway's
+  routes and ladders name for the pin's vendor), and its state; the ladders; the logins by name
+  with `subscription` or `key`, status, each window's used share and reset as the install's wall
+  time, and a capped key's used share of its month. It answers names, models, efforts, states,
+  shares and times only: never a credential path, a key, a token, a bearer or an amount of
+  money (section 5's rule on prices), whatever extra field qb's answers carry.
+- `PUT /api/models/routes/<alias>` with `{"sha256": <the page's>, "model", "effort"}` (a pin) or
+  `{"sha256", "step"}` (a ladder route) switches one route as qb's own config edit: the daemon
+  reads the config again, refuses `409` `changed` when its hash is not the page's, checks the
+  model against the pin's vendor's models, the effort against C4G's efforts and the step against
+  the role's ladder (`400` `invalid`), and sends `PUT /v1/model/config/routes` with every item
+  unchanged but that one and `If-Match` of the read; qb validates, backs the file up, writes it
+  and reloads (qb's `412` is `409` `changed`, its `400` is `400` `refused` with its words). A chain
+  route and a ladder's candidates (qbd's roles) are not switched here. The daemon never writes a
+  file of qb and logs no body.
+- `api.models_edit = false` (default `true`) makes the page read-only: the switch is `403`
+  `read_only` before qb is asked. An install whose gateway also serves another assistant sets it
+  until the owner wants the dashboard to switch that assistant's models.
+- The page is a sub-tab of Settings, `#/settings/models`, one screen: the routes the install
+  uses first, the rest folded; the logins with a bar per window.
 
 ## Consequences
 

@@ -30,6 +30,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. The hive
   places each card; this crate only splits two of its columns into five and writes every time
   as the install's wall time.
+- **Models and subscriptions** (ADR-0130 section 9): `src/models.rs` reads qb only over C4G
+  (`qb.socket`) and C4 (qbd's `GET /v1/state` with `api.qbd_bearer_file`), and switches a route
+  only by the gateway's `PUT /v1/model/config/routes` with the `If-Match` of a fresh read; never a
+  file of qb. Its answers are built field by field from the contract types: names, models,
+  efforts, states, shares and wall times, never a credential path, key, token, bearer or amount
+  of money. `api.models_edit = false` refuses every switch before qb is asked.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`. No HTTP
   framework, async runtime or TLS crate; a new one needs an ADR.
 - The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the

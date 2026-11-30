@@ -2,3 +2,6 @@
 [api]
 listen = "127.0.0.1:8760"
 url = "https://dashboard.example.org"
+models_edit = false
+qbd_socket = "/run/qb/qb.sock"
+qbd_bearer_file = "/etc/paseka/qbd-dashboard-bearer"
