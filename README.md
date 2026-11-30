@@ -522,10 +522,15 @@ part 7.
 paseka state, config and model directories and qb's directories built in, copies each SQLite
 database it finds there with SQLite's online backup API into its spool, reusing an unchanged copy,
 and makes one restic snapshot per repository, by default the local repository
-`~/.local/share/paseka-backup/repo`, then applies the retention and checks the repository. It needs
-the Ubuntu package `restic` 0.16 or newer, refuses to run while a `backup.env` of ADR-0115 exists,
-allows `AF_UNIX` only and has no `[Install]`; `paseka-backup.timer` starts it
-each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up and restoring:
+`~/.local/share/paseka-backup/repo`, or copies the snapshot of a repository's `copy_from` source,
+then applies the retention and checks the repository. It needs the Ubuntu package `restic` 0.16 or
+newer and refuses to run while a `backup.env` of ADR-0115 exists. The unit runs at `Nice=19`, idle
+IO and `SCHED_BATCH` within `MemoryHigh=2G`, `MemoryMax=3G`, `TasksMax=128` and 8 h, allows
+`AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` for remote repositories, writes only the default
+repository, the state directory and its cache directory plus the directories of the drop-in
+`paseka-backup.service.d/20-paths.conf` whose lines `paseka-backup plan` prints, and has no
+`[Install]`; `paseka-backup.timer` starts it each night: `systemctl --user enable --now
+paseka-backup.timer`. Setting it up and restoring:
 [docs/runbooks/backup-restore.md](docs/runbooks/backup-restore.md).
 
 ## Budgets
@@ -541,7 +546,7 @@ each night: `systemctl --user enable --now paseka-backup.timer`. Setting it up a
 | `paseka-tg` channel (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 2.5 MiB binary, ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, ≤ 128 KiB written per seedbed write and per processed record |
 | `paseka-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
-| `paseka-backup` (static) | ≤ 2 MiB binary |
+| `paseka-backup` (static) | ≤ 2 MiB binary, its own peak RSS ≤ 24 MiB in a run that copies a 64 MiB WAL database |
 | `paseka-memory` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `put` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 10,000 items, ≤ 128 KiB written per stored `put` |
 | `paseka-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of 1 MB (1,000,000 bytes) and one of 2 MiB over the cap, ≤ 16 KiB written per run |
 | each future daemon | ≤ 2.5 MiB binary, ≤ 4 MiB RSS, 0 wake-ups when idle |

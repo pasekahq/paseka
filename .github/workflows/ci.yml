@@ -672,7 +672,9 @@ jobs:
               # Tenths: measured 5.8 on ubuntu-24.04, systemd 255.4.
               paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service) threshold=58 ;;
               # AF_UNIX only.
-              paseka-memory.service | paseka-garden.service | paseka-night.service | paseka-backup.service) threshold=55 ;;
+              paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
+              # The sandbox of paseka-tg.service with AF_NETLINK beside its families (ADR-0118 section 12).
+              paseka-backup.service) threshold=59 ;;
               paseka-hive-mcp.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
@@ -791,13 +793,15 @@ jobs:
         run: |
           python3 ci/connectors_e2e.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/paseka-memory" \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-e2e.XXXXXX)"
-      # ADR-0118: the installed paseka-backup.service backs up the directories of a synthetic
-      # module manifest while a WAL database is written, paseka-backup restore brings them back
-      # intact, further runs keep the retention's count, and the failures are one line naming
-      # their step.
-      - name: Local backup round trip
+      # ADR-0118: the installed paseka-backup.service with the values of section 12 backs up the
+      # directories of a synthetic module manifest into a local repository and a second one by
+      # copy_from while a WAL database is written, within its VmHWM budget; restore brings them
+      # back intact and restore-test compares a file; later runs reuse unchanged copies, skip
+      # removed databases and keep what the retention and a final-2026 tag keep; the failures are
+      # one line naming their step.
+      - name: Backup round trip
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           python3 ci/backup_run.py "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-backup.XXXXXX)"
       # ADR-0069 section 2, ADR-0111, ADR-0117: the engine's system unit with its qb gateway proxy

@@ -4,24 +4,29 @@
 binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh`` installs, restic on PATH, and no
 default repository directory, spool, ``backup.toml``, ``backup.d``, ``backup.env`` or drop-in of
 the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
-config and data directory, names them as ``dir`` states with ``scan_sqlite`` in a module manifest
-under ``backup.d`` beside a ``backup.toml`` that leaves the core's manifest out, and the state
-directory in a drop-in's ``ReadWritePaths=``. While a thread commits rows to a WAL-mode database
-of the state directory, the installed service must end ``Result=success`` with one snapshot of
-exactly those directories, the spool copies of both databases and the spool's ``manifest.json``
-in the default repository, its key of mode 0600. The directories are then deleted,
-``paseka-backup restore local TARGET`` puts them into a fresh directory, moving each database copy
-to its source path there, and they are moved back: every plain file has its bytes and mode, no
-``-wal`` or ``-shm`` file comes back, the restored spool holds only ``manifest.json``, both
-databases pass ``integrity_check``, and the WAL database holds every row committed before the
-start and no row past the last commit before the end. A second and a third start each add a
-snapshot, and the default retention leaves exactly the snapshots restic's policy keeps: the newest
-of each day, week and month and the oldest while its buckets have counts left, so the third run
-removes the second's on one day. A run without restic on PATH and a restore into a non-empty
-directory each fail with one stderr line naming their step, and a start with a ``backup.env``
-fails with the one config line refusing it. The passed checks fold into one notice, a failed check
-is an error of its own; the config files, the drop-in, the repository and the cache are removed at
-the end.
+config and data directory, names them as ``dir`` states with ``scan_sqlite`` and one optional
+``sqlite`` state in a module manifest under ``backup.d``, beside a ``backup.toml`` that leaves the
+core's manifest out and names a local repository and a second one by ``copy_from`` with the keep
+tag ``final-2026``. The ``ReadWritePaths=`` lines ``paseka-backup plan`` prints become the drop-in
+``20-paths.conf``, and the unit's properties must be those of ADR-0118 section 12.
+
+The first start copies a 64 MiB WAL database while a thread commits rows to another WAL database;
+it must end ``Result=success`` with a ``backup`` snapshot of exactly the directories, the spool
+copies and ``manifest.json`` in the first repository, a copy of it in the second, a 0600 key, and
+its own ``VmHWM`` in its final journal line at most 24 MiB. That snapshot is tagged
+``final-2026`` by hand. The directories are deleted and ``paseka-backup restore local TARGET``
+brings them back: every plain file with its bytes and mode, every database at its source path with
+its rows and ``integrity_check``, the WAL database with every row committed before the start and
+none past the end. ``restore-test`` gives ``ok`` for an unchanged file and exit 1 for one changed
+under its old modification time. The second start runs with the optional database removed and
+skips it with its line; the third, with one database changed, reuses the copies of the unchanged
+ones (same inode and modification time) and skips a found database removed while the changed one
+is being copied, ``Result=success``. After each start both repositories hold exactly what
+``forget --group-by host,tags`` with the default retention and the keep tag leaves, the tagged
+snapshot among them. A run without restic on PATH and a restore into a non-empty directory each
+fail with one stderr line naming their step, and a start with a ``backup.env`` fails with the one
+config line refusing it. The passed checks fold into one notice, a failed check is an error of its
+own; the config files, the drop-in, the repositories and the cache are removed at the end.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -47,23 +53,38 @@ UNIT = "paseka-backup.service"
 HOME = Path.home()
 BINARY = HOME / ".local/bin/paseka-backup"
 BACKUP_DIR = HOME / ".local/share/paseka-backup"
-REPOSITORY = BACKUP_DIR / "repo"
+REPOSITORIES = {"local": BACKUP_DIR / "repo", "copy": BACKUP_DIR / "copy"}
 KEY = BACKUP_DIR / "password"
 CONFIG = HOME / ".config"
 BACKUP_TOML = CONFIG / "paseka/backup.toml"
 MANIFEST_DIR = CONFIG / "paseka/backup.d"
 ENV_FILE = CONFIG / "paseka/backup.env"
 DROPIN_DIR = CONFIG / "systemd/user" / f"{UNIT}.d"
+DROPIN = DROPIN_DIR / "20-paths.conf"
 CACHE = HOME / ".cache/paseka-backup"
 SPOOL = CACHE / "spool"
 SPOOL_MANIFEST = SPOOL / "manifest.json"
 # The directories the unit gives the binary, so that a run by hand reads the same files.
 UNIT_ENV = {"XDG_CONFIG_HOME": str(CONFIG), "XDG_STATE_HOME": str(HOME / ".local/state"),
             "XDG_CACHE_HOME": str(HOME / ".cache")}
+KEEP_TAG = "final-2026"
+# ADR-0118 section 12, as `systemctl show` prints them; a scheduling class may print as a number.
+PROPERTIES = {
+    "Nice": {"19"}, "IOSchedulingClass": {"3", "idle"}, "CPUSchedulingPolicy": {"3", "batch"},
+    "MemoryHigh": {str(2 << 30)}, "MemoryMax": {str(3 << 30)}, "TasksMax": {"128"},
+    "TimeoutStartUSec": {"8h"}, "ProtectSystem": {"strict"}, "ProtectHome": {"read-only"},
+    "PrivateTmp": {"yes"}, "NoNewPrivileges": {"yes"},
+}
+FAMILIES = {"AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"}
+# ADR-0118 section 13: the run's own VmHWM on a run that copies a 64 MiB WAL database.
+BIG_BYTES = 64 << 20
+VMHWM_MAX_KB = 24 << 10
 ROWS_BEFORE = 1000
 INBOX_ROWS = 100
+SMALL_ROWS = 10
+BIG_ROWS = 360_000
 TIMEOUT = 300.0
-FOLD = "local backup round trip"
+FOLD = "backup round trip"
 
 
 def payload(n: int) -> str:
@@ -100,8 +121,48 @@ class Writer(threading.Thread):
         self.join(timeout=30)
 
 
+class Remover(threading.Thread):
+    """Removes ``doomed`` as soon as a temporary copy of ``copying`` shows in the spool, that is
+    after the run's plan found ``doomed`` and before its copy opens it."""
+
+    def __init__(self, copying: Path, doomed: Path) -> None:
+        super().__init__(daemon=True)
+        self.spool_dir = spool_copy(copying).parent
+        self.pattern = f".{copying.name}.tmp-*"
+        self.doomed = doomed
+        self.removed = False
+        self.halted = threading.Event()
+
+    def run(self) -> None:
+        while not self.halted.is_set():
+            if self.spool_dir.is_dir() and any(self.spool_dir.glob(self.pattern)):
+                self.doomed.unlink()
+                self.removed = True
+                return
+            time.sleep(0.0005)
+
+    def halt(self) -> None:
+        self.halted.set()
+        self.join(timeout=30)
+
+
+def database(path: Path, wal: bool, rows: int) -> None:
+    """A database of ``rows`` rows with their payloads, in WAL or rollback journal mode."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute(f"PRAGMA journal_mode = {'WAL' if wal else 'DELETE'}")
+    conn.execute("CREATE TABLE rows (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+    conn.execute("BEGIN")
+    conn.executemany("INSERT INTO rows VALUES (?, ?)", ((n, payload(n)) for n in range(1, rows + 1)))
+    conn.execute("COMMIT")
+    conn.close()
+
+
 def synthetic(work: Path) -> tuple[dict[str, Path], dict[Path, tuple[bytes, int]], dict[str, Path]]:
-    """The directories, the plain files with their bytes and modes, and the two databases."""
+    """The directories, the plain files with their bytes and modes, and the databases: ``big``,
+    the 64 MiB WAL one, ``garden``, the WAL one the writer commits to, ``inbox`` in rollback
+    journal mode, ``cache``, removed during the third run, and ``sessions``, the optional
+    ``sqlite`` state removed before the second."""
     dirs = {
         "state": work / "state/paseka", "config": work / "config/paseka",
         "models": work / "share/paseka", "qb": work / "qb-config", "qb_data": work / "qb-data",
@@ -134,62 +195,110 @@ def synthetic(work: Path) -> tuple[dict[str, Path], dict[Path, tuple[bytes, int]
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.write_bytes(content)
         path.chmod(mode)
+    # The walk copies in byte order of names: the big database before the one removed during
+    # the third run.
     dbs = {
+        "big": dirs["state"] / "archive/archive.sqlite3",
         "garden": dirs["state"] / "garden/garden.sqlite3",
         "inbox": dirs["state"] / "inbox/events.sqlite3",
+        "cache": dirs["state"] / "telegram/cache.sqlite3",
+        "sessions": dirs["state"] / "engine/sessions.sqlite3",
     }
     for name, path in dbs.items():
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        conn = sqlite3.connect(path, isolation_level=None)
-        conn.execute(f"PRAGMA journal_mode = {'WAL' if name == 'garden' else 'DELETE'}")
-        conn.execute("CREATE TABLE rows (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
-        count = ROWS_BEFORE if name == "garden" else INBOX_ROWS
-        conn.execute("BEGIN")
-        conn.executemany("INSERT INTO rows VALUES (?, ?)",
-                         ((n, payload(n)) for n in range(1, count + 1)))
-        conn.execute("COMMIT")
-        conn.close()
+        rows = {"big": BIG_ROWS, "garden": ROWS_BEFORE, "inbox": INBOX_ROWS}.get(name, SMALL_ROWS)
+        database(path, name in ("big", "garden"), rows)
+    size = dbs["big"].stat().st_size
+    if size < BIG_BYTES:
+        raise Failure(f"the big database has {size} bytes, fewer than {BIG_BYTES}")
     return dirs, files, dbs
 
 
-def configure(dirs: dict[str, Path]) -> None:
-    """``backup.toml`` without the core's manifest and one module manifest naming ``dirs``."""
+def configure(dirs: dict[str, Path], sessions: Path) -> None:
+    """``backup.toml`` without the core's manifest, with two repositories and the keep tag, and
+    one module manifest naming ``dirs`` and the optional database ``sessions``."""
     BACKUP_TOML.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     BACKUP_TOML.write_text(
         "# Synthetic config of the backup round trip: its manifest under backup.d names the core's\n"
         "# states.\n"
-        "[backup]\ncore = false\n", encoding="utf-8")
+        "[backup]\ncore = false\n\n"
+        f'[[repository]]\nname = "local"\nurl = "~/{REPOSITORIES["local"].relative_to(HOME)}"\n\n'
+        f'[[repository]]\nname = "copy"\nurl = "~/{REPOSITORIES["copy"].relative_to(HOME)}"\n'
+        'copy_from = "local"\n\n'
+        f'[retention]\nkeep_tags = ["{KEEP_TAG}"]\n', encoding="utf-8")
     MANIFEST_DIR.mkdir(mode=0o700)
     states = "".join(
         f'[[state]]\nmodule = "{"qb" if name.startswith("qb") else "paseka"}"\n'
         f'path = "{path}"\nkind = "dir"\nscan_sqlite = true\n\n'
         for name, path in dirs.items())
+    states += f'[[state]]\nmodule = "paseka"\npath = "{sessions}"\nkind = "sqlite"\noptional = true\n'
     (MANIFEST_DIR / "round-trip.toml").write_text(
         "# Synthetic module manifest of the backup round trip.\n" + states, encoding="utf-8")
 
 
 def spool_copy(db: Path) -> Path:
-    """The spool path of the copy of ``db``, a database found under a ``paseka`` dir state."""
+    """The spool path of the copy of ``db``: the declared ``sessions`` state by its name, any
+    other a database found under a ``paseka`` dir state."""
+    if db.name == "sessions.sqlite3":
+        return SPOOL / "paseka" / db.name
     return SPOOL / "paseka/.found" / db.relative_to("/")
 
 
-def snapshots() -> list[dict]:
-    """The repository's snapshots, oldest first."""
+def restic(repository: str, *args: str) -> str:
+    """restic's stdout of ``args`` on one of the two repositories."""
     done = subprocess.run(
-        ["restic", "--repo", str(REPOSITORY), "--password-file", str(KEY), "--no-cache",
-         "snapshots", "--json"],
+        ["restic", "--repo", str(REPOSITORIES[repository]), "--password-file", str(KEY),
+         "--no-cache", *args],
         capture_output=True, text=True, check=False, timeout=60,
     )
     if done.returncode != 0:
-        raise Failure(f"restic snapshots: exit {done.returncode}: {done.stderr.strip()}")
+        raise Failure(f"restic {args[0]} of {repository}: exit {done.returncode}: "
+                      f"{done.stderr.strip()}")
+    return done.stdout
+
+
+def snapshots(repository: str) -> list[dict]:
+    """The repository's snapshots, oldest first."""
+    out = restic(repository, "snapshots", "--json")
     try:
-        return sorted(json.loads(done.stdout), key=lambda s: s["time"])
+        return sorted(json.loads(out), key=lambda s: s["time"])
     except ValueError as e:
-        raise Failure(f"restic snapshots --json: {e}: {done.stdout[:200]!r}") from e
+        raise Failure(f"restic snapshots --json of {repository}: {e}: {out[:200]!r}") from e
 
 
-def started() -> str:
-    """Starts the unit and waits for its end, which must be ``Result=success`` and exit 0."""
+def journal(*args: str) -> list[str]:
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", *args],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    if done.returncode != 0:
+        raise Failure(f"journalctl {' '.join(args)}: exit {done.returncode}: {done.stderr.strip()}")
+    return done.stdout.splitlines()
+
+
+def journal_cursor() -> str:
+    """The cursor of the journal's last entry, after which a start's lines follow."""
+    for line in reversed(journal("-n", "1", "--show-cursor")):
+        if line.startswith("-- cursor: "):
+            return line.removeprefix("-- cursor: ")
+    raise Failure("journalctl --show-cursor printed no cursor")
+
+
+def unit_lines(cursor: str, until: str) -> list[str]:
+    """The unit's journal lines after ``cursor`` once one starts with ``until``."""
+    deadline = time.monotonic() + 10
+    while True:
+        lines = journal(f"--after-cursor={cursor}", f"_SYSTEMD_USER_UNIT={UNIT}")
+        if any(line.startswith(until) for line in lines):
+            return lines
+        if time.monotonic() > deadline:
+            raise Failure(f"no journal line starting {until!r} after the start: {lines[-5:]}")
+        time.sleep(0.5)
+
+
+def started() -> tuple[str, list[str]]:
+    """Starts the unit and waits for its end, which must be ``Result=success`` and exit 0;
+    returns that and the run's journal lines up to its final line."""
+    cursor = journal_cursor()
     done = systemctl("start", UNIT)
     state = show(UNIT, "Result", "ExecMainStatus")
     if done.returncode != 0 or state["Result"] != "success" or state["ExecMainStatus"] != "0":
@@ -197,7 +306,15 @@ def started() -> str:
             f"systemctl --user start {UNIT}: exit {done.returncode} {done.stderr.strip()}; "
             f"{state}; journal: {journal_cause(UNIT)}"
         )
-    return f"Result=success, exit {state['ExecMainStatus']}"
+    return f"Result=success, exit {state['ExecMainStatus']}", unit_lines(cursor, "done in ")
+
+
+def has(lines: list[str], *wanted: str) -> None:
+    """Each of ``wanted`` is a line of the run, or the start of one when it ends with a blank."""
+    for want in wanted:
+        if not any(line == want or (want.endswith(" ") and line.startswith(want))
+                   for line in lines):
+            raise Failure(f"the run printed no line {want!r}: {lines[-10:]}")
 
 
 def one_line(done: subprocess.CompletedProcess, step: str) -> str:
@@ -235,34 +352,197 @@ def preconditions() -> str:
     return "; ".join(versions)
 
 
+def paths_dropin(dbs: dict[str, Path]) -> str:
+    """``paseka-backup plan`` names each database's directory, outside the unit's writable paths,
+    as a ``ReadWritePaths=`` line; those lines become the drop-in ``20-paths.conf``."""
+    done = binary("plan")
+    if done.returncode != 0:
+        raise Failure(f"paseka-backup plan: exit {done.returncode}: {done.stderr.strip()}")
+    got = [line for line in done.stdout.splitlines() if line.startswith("ReadWritePaths=")]
+    want = {f"ReadWritePaths=-{db.parent}" for db in dbs.values()}
+    if sorted(got) != sorted(want):
+        raise Failure(f"plan printed {got}, not {sorted(want)}")
+    DROPIN_DIR.mkdir(parents=True)
+    DROPIN.write_text("[Service]\n" + "".join(f"{line}\n" for line in got), encoding="utf-8")
+    reload = systemctl("daemon-reload")
+    if reload.returncode != 0:
+        raise Failure(f"systemctl --user daemon-reload: {reload.stderr.strip()}")
+    return f"plan printed the {len(got)} database directories, written as {DROPIN.name}"
+
+
+def unit_properties(dbs: dict[str, Path]) -> str:
+    """The installed unit's properties are those of ADR-0118 section 12, its writable paths the
+    built-in ones and those of the drop-in."""
+    got = show(UNIT, *PROPERTIES, "RestrictAddressFamilies", "ReadWritePaths", "CacheDirectory")
+    wrong = {k: got.get(k) for k, values in PROPERTIES.items() if got.get(k) not in values}
+    families = set(got["RestrictAddressFamilies"].split())
+    if families != FAMILIES:
+        wrong["RestrictAddressFamilies"] = got["RestrictAddressFamilies"]
+    writable = set(got["ReadWritePaths"].split())
+    want = {str(BACKUP_DIR), f"-{HOME / '.local/state/paseka'}"} | {
+        f"-{db.parent}" for db in dbs.values()}
+    if writable != want:
+        wrong["ReadWritePaths"] = got["ReadWritePaths"]
+    if got["CacheDirectory"] != "paseka-backup":
+        wrong["CacheDirectory"] = got["CacheDirectory"]
+    if wrong:
+        raise Failure(f"{UNIT} has {wrong}")
+    return (", ".join(f"{k}={got[k]}" for k in PROPERTIES)
+            + f", RestrictAddressFamilies={got['RestrictAddressFamilies']}, "
+            f"{len(writable)} ReadWritePaths")
+
+
+def new_snapshot(found: list[dict], made: list[dict], repository: str, run: str) -> dict:
+    """The one snapshot of ``found`` that is not among ``made``."""
+    known = {snap["id"] for snap in made}
+    new = [snap for snap in found if snap["id"] not in known]
+    if len(new) != 1:
+        raise Failure(f"the {run} run left {len(new)} new snapshots in {repository}, not 1")
+    return new[0]
+
+
+def kept(found: list[dict]) -> set[str]:
+    """The ids that restic 0.16's ``forget --group-by host,tags --keep-daily 7 --keep-weekly 4
+    --keep-monthly 6 --keep-tag final-2026`` keeps of ``found``: per group a snapshot with the
+    tag, and per bucket the newest snapshot of each day, ISO week or month while the bucket has
+    counts left, and the oldest snapshot too while it has."""
+    def day(snap: dict) -> str:
+        return snap["time"][:10]
+
+    def week(snap: dict) -> tuple[int, int]:
+        return date.fromisoformat(day(snap)).isocalendar()[:2]
+
+    def month(snap: dict) -> str:
+        return snap["time"][:7]
+
+    groups: dict[tuple, list[dict]] = {}
+    for snap in found:
+        key = (snap["hostname"], tuple(sorted(snap.get("tags") or [])))
+        groups.setdefault(key, []).append(snap)
+    out = set()
+    for group in groups.values():
+        buckets = [[7, None, day], [4, None, week], [6, None, month]]
+        newest_first = sorted(group, key=lambda s: s["time"], reverse=True)
+        for nr, snap in enumerate(newest_first):
+            if KEEP_TAG in (snap.get("tags") or []):
+                out.add(snap["id"])
+            for bucket in buckets:
+                if bucket[0] <= 0:
+                    continue
+                value = bucket[2](snap)
+                if value != bucket[1] or nr == len(newest_first) - 1:
+                    out.add(snap["id"])
+                    bucket[1] = value
+                    bucket[0] -= 1
+    return out
+
+
+def stored(seen: dict, run: str) -> str:
+    """The run's ``backup`` snapshot in the first repository and its copy in the second; each
+    repository then holds exactly what the retention keeps of every snapshot made in it."""
+    made = seen["made"]
+    found = {name: snapshots(name) for name in REPOSITORIES}
+    backup = new_snapshot(found["local"], made["local"], "local", run)
+    copied = new_snapshot(found["copy"], made["copy"], "copy", run)
+    if "original" in backup:
+        raise Failure(f"the {run} snapshot {backup['short_id']} of local is not a backup: {backup}")
+    if copied.get("original") != backup["id"] or copied["tree"] != backup["tree"]:
+        raise Failure(f"the {run} snapshot {copied['short_id']} of copy is not a copy of "
+                      f"{backup['short_id']}: {copied}")
+    made["local"].append(backup)
+    made["copy"].append(copied)
+    left = []
+    for name in REPOSITORIES:
+        want = kept(made[name])
+        got = {snap["id"] for snap in found[name]}
+        if got != want:
+            raise Failure(f"the {run} run left {sorted(got)} in {name}, not the {len(want)} the "
+                          f"retention keeps of {len(made[name])}: {sorted(want)}")
+        if seen.get("tagged") and name == "local" and seen["tagged"] not in got:
+            raise Failure(f"the {run} run forgot the snapshot tagged {KEEP_TAG}")
+        removed = [snap["short_id"] for snap in made[name] if snap["id"] not in want]
+        left.append(f"{name} {len(got)} of {len(made[name])} (forgotten: "
+                    f"{', '.join(removed) or 'none'})")
+    seen["backup"] = backup
+    return (f"backup {backup['short_id']} in local, its copy {copied['short_id']} in copy; "
+            f"left by the retention: {'; '.join(left)}")
+
+
+def final_line(lines: list[str]) -> str:
+    final = [line for line in lines if line.startswith("done in ")][-1]
+    if ", 0 failures," not in final:
+        raise Failure(f"the run's final line counts failures: {final!r}")
+    return final
+
+
 def first_run(writer: Writer, dirs: dict[str, Path], dbs: dict[str, Path], seen: dict) -> str:
-    """The service's first run under the writer: success, one snapshot of the expected paths."""
+    """The service's first run under the writer: success, a snapshot of the expected paths in
+    the first repository and its copy in the second, and the run's own VmHWM within budget."""
     deadline = time.monotonic() + 10
     while writer.committed < ROWS_BEFORE + 10:
         if writer.error or time.monotonic() > deadline:
             raise Failure(f"the writer committed no rows: {writer.error or 'timeout'}")
         time.sleep(0.01)
     before = writer.committed
-    result = started()
+    result, lines = started()
     after = writer.committed
     if writer.error or after <= before:
         raise Failure(f"the writer committed rows {before} to {after} during the run: "
                       f"{writer.error}")
-    seen.update(before=before, after=after)
-    found = snapshots()
-    if len(found) != 1:
-        raise Failure(f"{len(found)} snapshots after the first run, not 1")
+    seen.update(before=before, after=after, made={name: [] for name in REPOSITORIES})
+    snapshots_line = stored(seen, "first")
+    paths = seen["backup"]["paths"]
     want = sorted([str(d) for d in dirs.values()] + [str(spool_copy(db)) for db in dbs.values()]
                   + [str(SPOOL_MANIFEST)])
-    if sorted(found[0]["paths"]) != want:
-        raise Failure(f"the snapshot holds {sorted(found[0]['paths'])}, not {want}")
+    if sorted(paths) != want:
+        raise Failure(f"the snapshot holds {sorted(paths)}, not {want}")
     mode = KEY.stat().st_mode & 0o7777
     if mode != 0o600:
         raise Failure(f"the repository key {KEY} has mode {mode:o}, not 600")
-    seen.update(first=found[0], config=(REPOSITORY / "config").read_bytes())
-    return (f"{result} while rows {before + 1} to {after} were committed; one snapshot "
-            f"{found[0]['short_id']} of {len(want)} paths: {len(dirs)} directories, "
-            f"{len(dbs)} database copies and manifest.json of the spool; key mode 0600")
+    has(lines, f"copied {dbs['big']} -> {spool_copy(dbs['big'])} ")
+    final = final_line(lines)
+    hwm = re.search(r", VmHWM (\d+) kB$", final)
+    if hwm is None:
+        raise Failure(f"the final line has no VmHWM in kB: {final!r}")
+    if int(hwm[1]) > VMHWM_MAX_KB:
+        raise Failure(f"the run's own VmHWM is {hwm[1]} kB, above {VMHWM_MAX_KB} kB, copying "
+                      f"{dbs['big'].stat().st_size} bytes: {final!r}")
+    seen["config"] = {name: (repo / "config").read_bytes() for name, repo in REPOSITORIES.items()}
+    return (f"{result} while rows {before + 1} to {after} were committed; {snapshots_line}; "
+            f"{len(want)} paths: {len(dirs)} directories, {len(dbs)} database copies and "
+            f"manifest.json; key mode 0600; copied the {dbs['big'].stat().st_size} byte WAL "
+            f"database with VmHWM {hwm[1]} kB, at most {VMHWM_MAX_KB}")
+
+
+def tagged(seen: dict) -> str:
+    """The first snapshot of the first repository tagged by hand with the keep tag."""
+    first = seen["made"]["local"][0]
+    restic("local", "tag", "--add", KEEP_TAG, first["id"])
+    found = snapshots("local")
+    marked = [snap for snap in found if KEEP_TAG in (snap.get("tags") or [])]
+    if len(found) != 1 or len(marked) != 1 or marked[0].get("original") != first["id"]:
+        raise Failure(f"restic tag --add {KEEP_TAG} left {found}")
+    seen["made"]["local"][0] = marked[0]
+    seen["tagged"] = marked[0]["id"]
+    return f"{first['short_id']} is {marked[0]['short_id']} with tags {marked[0]['tags']}"
+
+
+def rows_of(path: Path) -> list[tuple]:
+    """``integrity_check`` must pass; the rows must be 1 to n with their payloads."""
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            check = conn.execute("PRAGMA integrity_check").fetchall()
+            rows = conn.execute("SELECT id, payload FROM rows ORDER BY id").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        raise Failure(f"{path}: {e}") from e
+    if check != [("ok",)]:
+        raise Failure(f"{path}: integrity_check {check}")
+    if rows != [(n, payload(n)) for n in range(1, len(rows) + 1)]:
+        raise Failure(f"{path}: the rows are not 1 to {len(rows)} with their payloads")
+    return rows
 
 
 def restored(
@@ -270,7 +550,7 @@ def restored(
     dbs: dict[str, Path], seen: dict,
 ) -> str:
     """Deletes the directories, restores the latest snapshot into a fresh directory, moves them
-    back and checks every file and both databases."""
+    back and checks every file and database."""
     for path in dirs.values():
         shutil.rmtree(path)
     target = work / "restored"
@@ -298,83 +578,94 @@ def restored(
             raise Failure(f"{path} has other bytes")
         if path.stat().st_mode & 0o7777 != mode:
             raise Failure(f"{path} has mode {path.stat().st_mode & 0o7777:o}, not {mode:o}")
-    counts = {}
-    for name, path in dbs.items():
-        try:
-            conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-            try:
-                check = conn.execute("PRAGMA integrity_check").fetchall()
-                rows = conn.execute("SELECT id, payload FROM rows ORDER BY id").fetchall()
-            finally:
-                conn.close()
-        except sqlite3.Error as e:
-            raise Failure(f"{path}: {e}") from e
-        if check != [("ok",)]:
-            raise Failure(f"{path}: integrity_check {check}")
-        if rows != [(n, payload(n)) for n in range(1, len(rows) + 1)]:
-            raise Failure(f"{path}: the rows are not 1 to {len(rows)} with their payloads")
-        counts[name] = len(rows)
+    counts = {name: len(rows_of(path)) for name, path in dbs.items()}
     if not seen["before"] <= counts["garden"] <= seen["after"]:
         raise Failure(f"the WAL database holds {counts['garden']} rows, outside "
                       f"{seen['before']} to {seen['after']}")
-    if counts["inbox"] != INBOX_ROWS:
-        raise Failure(f"the rollback-mode database holds {counts['inbox']} rows, not {INBOX_ROWS}")
+    fixed = {"big": BIG_ROWS, "inbox": INBOX_ROWS, "cache": SMALL_ROWS, "sessions": SMALL_ROWS}
+    wrong = {name: counts[name] for name, rows in fixed.items() if counts[name] != rows}
+    if wrong:
+        raise Failure(f"restored databases hold {wrong} rows, not {fixed}")
     return (f"{len(files)} plain files with their bytes and modes, no -wal or -shm file, the "
-            f"{len(dbs)} database copies moved out of the restored spool; "
-            f"integrity_check ok; the WAL database holds rows 1 to {counts['garden']}, every row "
-            f"committed before the start ({seen['before']}) and none past the end "
-            f"({seen['after']}); the rollback-mode one its {INBOX_ROWS}")
+            f"{len(dbs)} database copies moved out of the restored spool; integrity_check ok; "
+            f"the WAL database written during the run holds rows 1 to {counts['garden']}, every "
+            f"row committed before the start ({seen['before']}) and none past the end "
+            f"({seen['after']}); the others their {fixed}")
 
 
-def kept_by_default(found: list[dict]) -> set[str]:
-    """The ids that restic 0.16's ``forget --keep-daily 7 --keep-weekly 4 --keep-monthly 6`` keeps
-    of ``found`` (oldest first): per bucket the newest snapshot of each day, ISO week or month while
-    the bucket has counts left, and the oldest snapshot too while it has."""
-    def day(snap: dict) -> str:
-        return snap["time"][:10]
-
-    def week(snap: dict) -> tuple[int, int]:
-        return date.fromisoformat(day(snap)).isocalendar()[:2]
-
-    def month(snap: dict) -> str:
-        return snap["time"][:7]
-
-    buckets = [[7, None, day], [4, None, week], [6, None, month]]
-    newest_first = list(reversed(found))
-    kept = set()
-    for nr, snap in enumerate(newest_first):
-        for bucket in buckets:
-            if bucket[0] <= 0:
-                continue
-            value = bucket[2](snap)
-            if value != bucket[1] or nr == len(newest_first) - 1:
-                kept.add(snap["id"])
-                bucket[1] = value
-                bucket[0] -= 1
-    return kept
+def restore_test(work: Path, dirs: dict[str, Path]) -> str:
+    """``restore-test`` of an unchanged file is ``ok``; of a file changed under its old
+    modification time, exit 1 with one line."""
+    path = dirs["config"] / "paseka.toml"
+    done = binary("restore-test", "local", str(path), str(work / "restore-test-same"))
+    ok = f"restore-test: ok, {path} has the same sha256"
+    if done.returncode != 0 or ok not in done.stdout.splitlines():
+        raise Failure(f"restore-test of the unchanged {path}: exit {done.returncode}, no line "
+                      f"{ok!r}: {done.stdout!r} {done.stderr!r}")
+    before = path.stat()
+    content = path.read_bytes()
+    path.write_bytes(content + b"# changed\n")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    try:
+        line = one_line(
+            binary("restore-test", "local", str(path), str(work / "restore-test-changed")),
+            "restore-test")
+    finally:
+        path.write_bytes(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    if f" and {path} differ (snapshot " not in line:
+        raise Failure(f"the line of a changed file names no difference: {line!r}")
+    return f"unchanged: {ok}; changed: exit 1, {line}"
 
 
-def next_run(seen: dict, which: str) -> str:
-    """A further run adds a snapshot, and the default retention leaves exactly the snapshots its
-    policy keeps of those made so far."""
-    result = started()
-    found = snapshots()
-    made = seen.setdefault("made", [seen["first"]])
-    last = found[-1]
-    if last["id"] in {snap["id"] for snap in made}:
-        raise Failure(f"the {which} run made no new snapshot")
-    made.append(last)
-    want = kept_by_default(made)
-    got = {snap["id"] for snap in found}
-    if got != want:
-        raise Failure(f"the {which} run left {len(got)} snapshots {sorted(got)}, not the "
-                      f"{len(want)} the retention keeps of {len(made)}: {sorted(want)}")
-    if (REPOSITORY / "config").read_bytes() != seen["config"]:
-        raise Failure(f"the {which} run initialised the repository again")
-    removed = [snap["short_id"] for snap in made if snap["id"] not in want]
-    return (f"{result}; snapshot {last['short_id']} added, {len(found)} of {len(made)} left by "
-            f"--keep-daily 7 --keep-weekly 4 --keep-monthly 6 (removed: {', '.join(removed) or 'none'}); the "
-            "repository config unchanged")
+def second_run(dbs: dict[str, Path], seen: dict) -> str:
+    """The optional database removed before the run is skipped with its line."""
+    dbs["sessions"].unlink()
+    result, lines = started()
+    has(lines, f"skipped sqlite paseka {dbs['sessions']}: it does not exist")
+    final_line(lines)
+    seen["copies"] = {name: os.stat(spool_copy(dbs[name])) for name in ("garden", "inbox")}
+    return f"{result}; skipped the removed optional database; {stored(seen, 'second')}"
+
+
+def third_run(dbs: dict[str, Path], seen: dict) -> str:
+    """With the big database and ``cache`` changed, the copies of the unchanged ones are reused
+    as they are, and ``cache``, removed while the big one is copied, is skipped with its line."""
+    # A changed database is copied, not reused, so its copy opens it after the removal.
+    for name, rows in (("big", BIG_ROWS), ("cache", SMALL_ROWS)):
+        try:
+            conn = sqlite3.connect(dbs[name], isolation_level=None)
+            conn.execute("INSERT INTO rows VALUES (?, ?)", (rows + 1, payload(rows + 1)))
+            conn.close()
+        except sqlite3.Error as e:
+            raise Failure(f"{dbs[name]}: {e}") from e
+    remover = Remover(dbs["big"], dbs["cache"])
+    remover.start()
+    try:
+        result, lines = started()
+    finally:
+        remover.halt()
+    if not remover.removed:
+        raise Failure(f"no copy of {dbs['big']} was seen in progress, so {dbs['cache']} was not "
+                      "removed during the run")
+    has(lines, f"copied {dbs['big']} -> {spool_copy(dbs['big'])} ",
+        f"skipped {dbs['cache']}: it no longer exists",
+        *(f"reused {dbs[name]} -> {spool_copy(dbs[name])}" for name in ("garden", "inbox")))
+    final_line(lines)
+    for name, before in seen["copies"].items():
+        now = os.stat(spool_copy(dbs[name]))
+        if (now.st_ino, now.st_mtime_ns) != (before.st_ino, before.st_mtime_ns):
+            raise Failure(f"the copy of {dbs[name]} was written again: inode and modification "
+                          f"time {before.st_ino} {before.st_mtime_ns}, now {now.st_ino} "
+                          f"{now.st_mtime_ns}")
+    if spool_copy(dbs["cache"]).exists():
+        raise Failure(f"the copy of the removed {dbs['cache']} is still in the spool")
+    for name, config in seen["config"].items():
+        if (REPOSITORIES[name] / "config").read_bytes() != config:
+            raise Failure(f"repository {name} was initialised again")
+    return (f"{result}; the copies of garden and inbox reused with the same inode and "
+            f"modification time; the database removed during the run skipped and its copy "
+            f"deleted; {stored(seen, 'third')}; the repository configs unchanged")
 
 
 def without_restic(work: Path) -> str:
@@ -391,6 +682,7 @@ def refused_env() -> str:
     """A start while ``backup.env`` exists fails, its journal holding the one config line that
     refuses it."""
     ENV_FILE.write_text("# Synthetic env-file of the backup round trip.\n", encoding="utf-8")
+    cursor = journal_cursor()
     try:
         done = systemctl("start", UNIT)
         state = show(UNIT, "Result")
@@ -399,27 +691,16 @@ def refused_env() -> str:
         systemctl("reset-failed", UNIT)
     if done.returncode == 0 or state["Result"] != "exit-code":
         raise Failure(f"start exit {done.returncode}, {state}, not a failed start")
-    deadline = time.monotonic() + 10
-    while True:
-        journal = subprocess.run(
-            ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", "-n", "50",
-             f"_SYSTEMD_USER_UNIT={UNIT}"],
-            capture_output=True, text=True, check=False, timeout=30,
-        ).stdout.splitlines()
-        lines = [line for line in journal if line.startswith("paseka-backup: config: ")]
-        if lines or time.monotonic() > deadline:
-            break
-        time.sleep(0.5)
+    lines = unit_lines(cursor, "paseka-backup: config: ")
     want = (f"paseka-backup: config: {ENV_FILE} is the format of ADR-0115; write its values into "
             "backup.toml (ADR-0118) and remove it")
-    if not lines or lines[-1] != want:
-        raise Failure(f"no journal line {want!r}: {journal[-5:]}")
-    return f"Result=exit-code; {lines[-1]}"
+    if [line for line in lines if line.startswith("paseka-backup: ")] != [want]:
+        raise Failure(f"the journal holds {lines[-5:]}, not the one line {want!r}")
+    return f"Result=exit-code; {want}"
 
 
 def cleanup() -> None:
-    for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
-                 DROPIN_DIR / "50-backup-run.conf"):
+    for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml", DROPIN):
         path.unlink(missing_ok=True)
     for path in (MANIFEST_DIR, DROPIN_DIR):
         if path.exists():
@@ -431,24 +712,21 @@ def cleanup() -> None:
 
 def round_trip(notices: Notices, work: Path) -> bool:
     dirs, files, dbs = synthetic(work)
-    configure(dirs)
-    DROPIN_DIR.mkdir(parents=True)
-    (DROPIN_DIR / "50-backup-run.conf").write_text(
-        f"[Service]\nReadWritePaths={dirs['state']}\n", encoding="utf-8"
-    )
-    reload = systemctl("daemon-reload")
-    if reload.returncode != 0:
-        raise Failure(f"systemctl --user daemon-reload: {reload.stderr.strip()}")
+    configure(dirs, dbs["sessions"])
+    ok = notices.check(FOLD, "drop-in from plan", lambda: paths_dropin(dbs))
+    ok = ok and notices.check(FOLD, "unit properties", lambda: unit_properties(dbs))
     seen: dict = {}
     writer = Writer(dbs["garden"])
     writer.start()
     try:
-        ok = notices.check(FOLD, "first run", lambda: first_run(writer, dirs, dbs, seen))
+        ok = ok and notices.check(FOLD, "first run", lambda: first_run(writer, dirs, dbs, seen))
     finally:
         writer.halt()
+    ok = ok and notices.check(FOLD, "keep tag", lambda: tagged(seen))
     ok = ok and notices.check(FOLD, "restore", lambda: restored(work, dirs, files, dbs, seen))
-    ok = ok and notices.check(FOLD, "second run", lambda: next_run(seen, "second"))
-    ok = ok and notices.check(FOLD, "third run", lambda: next_run(seen, "third"))
+    ok = ok and notices.check(FOLD, "restore-test", lambda: restore_test(work, dirs))
+    ok = ok and notices.check(FOLD, "second run", lambda: second_run(dbs, seen))
+    ok = ok and notices.check(FOLD, "third run", lambda: third_run(dbs, seen))
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
     return notices.check(FOLD, "backup.env refused", refused_env) and ok
@@ -461,7 +739,7 @@ def run(work: Path) -> bool:
         try:
             ok = round_trip(notices, work)
         except (Failure, OSError, subprocess.SubprocessError, sqlite3.Error) as e:
-            annotate("error", "local backup setup", str(e))
+            annotate("error", "backup setup", str(e))
             ok = False
         finally:
             cleanup()
