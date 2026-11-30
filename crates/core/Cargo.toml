@@ -1,6 +1,6 @@
 [package]
 name = "paseka-core"
-description = "Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11)."
+description = "Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,15 @@ path = "src/bin/paseka_inbox.rs"
 name = "paseka-connectors"
 path = "src/bin/paseka_connectors.rs"
 
+[[bin]]
+name = "paseka-plugins"
+path = "src/bin/paseka_plugins.rs"
+
+# The tests' scripted plugin program; not released.
+[[bin]]
+name = "paseka-plugin-fake"
+path = "src/bin/paseka_plugin_fake.rs"
+
 [dependencies]
 paseka-contracts.workspace = true
 paseka-toml-subset = { path = "../toml-subset" }
@@ -38,5 +47,5 @@ workspace = true
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
 [package.metadata.paseka]
 class = 2
-role = "Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11)."
-contracts = ["C1", "C2", "C4G", "C6", "C9", "C10", "C11"]
+role = "Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12)."
+contracts = ["C1", "C2", "C4G", "C6", "C9", "C10", "C11", "C12"]

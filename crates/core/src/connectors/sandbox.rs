@@ -143,7 +143,7 @@ pub(super) fn connect_ports(launch: &Launch, abi: ABI) -> Option<&[u16]> {
 /// filesystem right of the running ABI as a hard requirement, with the scopes from ABI 6 and
 /// the connect ports of [`connect_ports`]. Returns the ABI and those ports; the error is the
 /// reason of the run's refusal.
-pub(super) fn confine(launch: &Launch) -> Result<(ABI, Option<Vec<u16>>), String> {
+pub(crate) fn confine(launch: &Launch) -> Result<(ABI, Option<Vec<u16>>), String> {
     let abi = abi(status()?, &launch.name)?;
     let rules = rules(launch, abi, kind)?;
     let ports = connect_ports(launch, abi);
