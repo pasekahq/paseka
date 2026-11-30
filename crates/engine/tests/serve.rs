@@ -2597,33 +2597,35 @@ impl Runner for Leaking {
     }
 }
 
+/// Runs the turn `prompt` in session `chat` to its end: its report's line and its C6 events.
+fn ended_turn(server: &Server, prompt: &str) -> (Option<String>, Value) {
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(server, &request(method, body.to_string().as_bytes()));
+        parse(&raw)
+    };
+    let body = json!({"session": "chat", "prompt": prompt});
+    let answer: SubmitTurnResponse =
+        serde_json::from_slice(&call("submit_turn", body).body).unwrap();
+    let id = answer.turn.unwrap();
+    let report = until_ended(&id, || {
+        let status: SessionStatus =
+            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})).body)
+                .unwrap();
+        status.turn.unwrap()
+    });
+    let response = call(
+        "turn_events",
+        json!({"session": "chat", "turn": id, "after": 0}),
+    );
+    let page: Value = serde_json::from_slice(&response.body).unwrap();
+    (report.line, page["events"].clone())
+}
+
 #[test]
 fn a_turns_final_text_and_failure_line_reach_c6_with_secrets_masked() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Leaking), own_uid(), READ_TIMEOUT);
-    let call = |method: &str, body: Value| {
-        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
-        parse(&raw)
-    };
-    let events = |prompt: &str| {
-        let body = json!({"session": "chat", "prompt": prompt});
-        let answer: SubmitTurnResponse =
-            serde_json::from_slice(&call("submit_turn", body).body).unwrap();
-        let id = answer.turn.unwrap();
-        let report = until_ended(&id, || {
-            let status: SessionStatus = serde_json::from_slice(
-                &call("status", json!({"session": "chat", "turn": id})).body,
-            )
-            .unwrap();
-            status.turn.unwrap()
-        });
-        let response = call(
-            "turn_events",
-            json!({"session": "chat", "turn": id, "after": 0}),
-        );
-        let page: Value = serde_json::from_slice(&response.body).unwrap();
-        (report.line, page["events"].clone())
-    };
+    let events = |prompt: &str| ended_turn(&server, prompt);
     let masked = "key sk-ant...0123 sent with Authorization: Bearer fakefa...fake";
 
     let (line, completed) = events("final");
@@ -2648,6 +2650,45 @@ fn a_turns_final_text_and_failure_line_reach_c6_with_secrets_masked() {
         ])
     );
     assert!(!failed.to_string().contains(&vendor_token()));
+}
+
+/// A synthetic bare bearer credential, assembled so no source line holds the shape.
+fn bare_bearer() -> String {
+    format!("use {} {}", "Bearer", "fake".repeat(6))
+}
+
+/// Sends the vendor token as an `interim` and answers with a bare bearer credential.
+struct Chatty;
+
+impl Runner for Chatty {
+    fn run(&self, _: &Input, _: &Interrupt, interim: &mut dyn FnMut(&str)) -> Ending {
+        interim(&format!("checking key {}", vendor_token()));
+        Ending {
+            outcome: TurnOutcome::Completed,
+            line: None,
+            answer: Some(bare_bearer()),
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: None,
+        }
+    }
+}
+
+#[test]
+fn an_interim_and_a_bare_bearer_final_reach_c6_masked() {
+    let dir = Scratch::new();
+    let server = server_with(&dir, Arc::new(Chatty), own_uid(), READ_TIMEOUT);
+    let (line, events) = ended_turn(&server, "go");
+    assert_eq!(line, None);
+    assert_eq!(
+        events,
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "interim", "text": "checking key sk-ant...0123"},
+            {"seq": 3, "type": "final", "text": "use Bearer [REDACTED]"},
+            {"seq": 4, "type": "end", "outcome": "completed"},
+        ])
+    );
 }
 
 /// The `inject` request of event `e1` at `attempt`.
