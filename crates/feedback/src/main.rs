@@ -18,7 +18,7 @@ use paseka_feedback::batch::{self, Answer};
 use paseka_feedback::config::{Settings, bare_emoji};
 use paseka_feedback::spool::{self, Mark};
 use paseka_feedback::store::Store;
-use paseka_feedback::{collect, insights, report, text, time};
+use paseka_feedback::{collect, insights, report, text, time, upload};
 use rusqlite::params;
 
 const HELP: &str = "\
@@ -33,9 +33,12 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
   approve SHA | reject SHA
                           your answer for the batch or report with exactly this hash
                           (8 or more hex digits)
+  upload [SHA]            send the approved document (or every approved one) to the
+                          developers' intake, feedback.endpoint; a failed one stays approved
   export [--out FILE] [SHA]
                           write the approved document to a file to forward; for a bug
-                          report also print the link of a new public GitHub issue
+                          report with feedback.issue_link or no endpoint also print the
+                          link of a new public GitHub issue
   sent                    what left this host
   forget [--all]          delete cases and pending batches; --all also the aggregates,
                           the sent log and the install id
@@ -202,7 +205,12 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 ));
             }
             match batch::digest(&mut store, settings, now)? {
-                Some(b) => text::summary(&b.batch, &b.sha256, settings.language),
+                Some(b) => text::summary(
+                    &b.batch,
+                    &b.sha256,
+                    settings.language,
+                    settings.intake_host(),
+                ),
                 None => "nothing new to offer\n".to_owned(),
             }
         }
@@ -226,14 +234,14 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 format!(
                     "state {}\n{}",
                     doc.state,
-                    report::render(&r, &doc.sha256, settings.language)
+                    report::render(&r, &doc.sha256, settings.language, settings.intake_host())
                 )
             } else {
                 let b = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
                 format!(
                     "state {}\n{}",
                     doc.state,
-                    text::summary(&b, &doc.sha256, settings.language)
+                    text::summary(&b, &doc.sha256, settings.language, settings.intake_host())
                 )
             }
         }
@@ -245,9 +253,15 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 Answer::Reject
             };
             let doc = batch::answer(&mut store, rest[0], answer, now)?;
-            let next = match answer {
-                Answer::Approve => "run `paseka feedback export` to write it to a file",
-                Answer::Reject => "it will not be offered again",
+            let next = match (answer, settings.intake_host()) {
+                (Answer::Approve, Some(host)) => format!(
+                    "run `paseka feedback upload {}` to send it to {host}",
+                    &doc.sha256[..8]
+                ),
+                (Answer::Approve, None) => {
+                    "run `paseka feedback export` to write it to a file".to_owned()
+                }
+                (Answer::Reject, _) => "it will not be offered again".to_owned(),
             };
             format!("{} {} {}: {next}\n", doc.state, doc.kind, doc.sha256)
         }
@@ -267,7 +281,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 now,
             )?;
             let mut text = format!("{}\n", path.display());
-            if doc.kind == "report" {
+            if doc.kind == "report" && settings.gives_issue_link() {
                 text.push_str(&format!(
                     "open this link to file the PUBLIC issue, then attach the file above:\n{}\n",
                     report::issue_url(&doc.bytes)?
@@ -276,6 +290,34 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 text.push_str("forward this file to the developers\n");
             }
             text
+        }
+        "upload" if rest.len() <= 1 => {
+            let mut store = Store::open(&settings.dir)?;
+            let (done, failed) = upload::upload(
+                &mut store,
+                settings,
+                rest.first().copied(),
+                now,
+                &upload::helper()?,
+            )?;
+            let mut out = String::new();
+            for u in &done {
+                out.push_str(&text::delivered(&u.id, settings.language));
+                if u.doc.kind == "report" && settings.issue_link {
+                    out.push_str(&text::issue_link(
+                        &report::issue_url(&u.doc.bytes)?,
+                        settings.language,
+                    ));
+                }
+            }
+            if let Some(e) = failed {
+                let _ = std::io::stdout().write_all(out.as_bytes());
+                return Err(e);
+            }
+            if done.is_empty() {
+                out.push_str("nothing is approved and unsent\n");
+            }
+            out
         }
         "sent" if rest.is_empty() => {
             let store = Store::open(&settings.dir)?;
@@ -339,7 +381,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             };
             let mut store = Store::open(&settings.dir)?;
             let (doc, r) = report::draft(&mut store, settings, case, &input, now)?;
-            report::render(&r, &doc.sha256, settings.language)
+            report::render(&r, &doc.sha256, settings.language, settings.intake_host())
         }
         _ => return Ok(None),
     };

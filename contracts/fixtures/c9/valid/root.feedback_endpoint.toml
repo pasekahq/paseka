@@ -1,0 +1,4 @@
+# The intake of ADR-0137 and the opt-in issue link.
+[feedback]
+endpoint = "https://intake.example.org/paseka-intake"
+issue_link = true

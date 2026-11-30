@@ -31,6 +31,8 @@ fn fresh(name: &str) -> (PathBuf, Settings) {
     fs::create_dir_all(&dir).unwrap();
     let mut s = Settings::defaults(dir.join("feedback"));
     s.events = Some(dir.join("events.ndjson"));
+    // No test reaches the network: the upload tests set a loopback fake intake.
+    s.endpoint = None;
     (dir, s)
 }
 
@@ -411,8 +413,26 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
         r.story.owner_words
     );
     assert_ne!(r.context.journal.len(), 0);
-    let shown = report::render(&r, &doc.sha256, paseka_feedback::config::Language::En);
+    let shown = report::render(&r, &doc.sha256, paseka_feedback::config::Language::En, None);
     assert!(shown.contains("PUBLIC"), "{shown}");
+    let private = report::render(
+        &r,
+        &doc.sha256,
+        paseka_feedback::config::Language::En,
+        Some("intake.example.org"),
+    );
+    assert!(!private.contains("PUBLIC"), "{private}");
+    assert!(
+        private.contains("Paseka developers' server (intake.example.org)"),
+        "{private}"
+    );
+    let ru = report::render(
+        &r,
+        &doc.sha256,
+        paseka_feedback::config::Language::Ru,
+        Some("intake.example.org"),
+    );
+    assert!(ru.contains("сервер разработчиков Пасеки"), "{ru}");
     assert!(shown.contains(&format!("/feedback send {}", &doc.sha256[..8])));
     batch::answer(&mut store, &doc.sha256, Answer::Approve, NOON + 130_000).unwrap();
     let (sent, path) =
@@ -422,6 +442,222 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
     assert!(url.starts_with(report::ISSUE_URL), "{url}");
     assert!(url.len() <= report::ISSUE_URL_CHARS);
     assert!(url.contains("Accounts%20were%20not%20listed"), "{url}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The built `paseka-feedback-upload`, the real network path.
+fn helper() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_paseka-feedback-upload"))
+}
+
+/// One request the fake intake took.
+#[derive(Debug)]
+struct Taken {
+    head: String,
+    body: Vec<u8>,
+}
+
+/// A loopback fake intake that answers `answer(body)` to each request and sends what it took on
+/// the channel; its endpoint and the channel.
+fn fake_intake(
+    answer: impl Fn(&[u8]) -> (u16, String) + Send + 'static,
+) -> (
+    paseka_feedback::config::Endpoint,
+    std::sync::mpsc::Receiver<Taken>,
+) {
+    use std::io::Read as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = Vec::new();
+            let mut piece = [0u8; 4096];
+            let end = loop {
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break i + 4;
+                }
+                let n = stream.read(&mut piece).unwrap();
+                assert_ne!(n, 0);
+                buf.extend_from_slice(&piece[..n]);
+            };
+            let head = String::from_utf8(buf[..end].to_vec()).unwrap();
+            let length: usize = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse().unwrap())
+                })
+                .unwrap();
+            let mut body = buf.split_off(end);
+            while body.len() < length {
+                let n = stream.read(&mut piece).unwrap();
+                body.extend_from_slice(&piece[..n]);
+            }
+            let (status, text) = answer(&body);
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+            .unwrap();
+            let _ = tx.send(Taken { head, body });
+        }
+    });
+    let endpoint =
+        paseka_feedback::config::Endpoint::parse(&format!("http://127.0.0.1:{port}/paseka-intake"))
+            .unwrap()
+            .unwrap();
+    (endpoint, rx)
+}
+
+/// A store with one approved batch; its bytes and sha256.
+fn approved_batch(name: &str) -> (PathBuf, Settings, Store, Vec<u8>, String) {
+    let (dir, s, mut store) = store_with_cases(name);
+    let built = batch::digest(&mut store, &s, NOON + 120_000)
+        .unwrap()
+        .unwrap();
+    batch::answer(&mut store, &built.sha256, Answer::Approve, NOON + 130_000).unwrap();
+    (dir, s, store, built.bytes, built.sha256)
+}
+
+fn state_of(store: &Store, sha: &str) -> String {
+    batch::find(&store.conn, sha).unwrap().unwrap().state
+}
+
+#[test]
+fn an_approved_batch_is_uploaded_byte_for_byte_and_becomes_sent() {
+    use paseka_feedback::upload;
+    let (dir, mut s, mut store, bytes, sha) = approved_batch("upload-ok");
+    let (endpoint, taken) = fake_intake(|body| {
+        let sha = paseka_feedback::sha256_hex(body);
+        (
+            201,
+            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
+        )
+    });
+    s.endpoint = Some(endpoint);
+    // A second /feedback send of the same hash: the approval stands.
+    batch::answer(&mut store, &sha[..8], Answer::Approve, NOON + 135_000).unwrap();
+    let (done, failed) =
+        upload::upload(&mut store, &s, Some(&sha[..8]), NOON + 140_000, helper()).unwrap();
+    assert_eq!(failed, None);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].id, "00aa11bb22cc33dd");
+    let got = taken.recv().unwrap();
+    assert_eq!(got.body, bytes, "the body is exactly the approved bytes");
+    let head = got.head.to_ascii_lowercase();
+    assert!(
+        head.starts_with("post /paseka-intake/v1/batch http/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!("x-paseka-sha256: {sha}\r\n")),
+        "{head}"
+    );
+    assert!(
+        head.contains("content-type: application/json\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("user-agent: paseka-feedback/"), "{head}");
+    assert!(!head.contains("cookie"), "{head}");
+    assert_eq!(state_of(&store, &sha), "sent");
+    let log = batch::sent(&store.conn).unwrap();
+    assert_eq!(log.len(), 1);
+    assert!(
+        log[0].ends_with("sent to 127.0.0.1 as 00aa11bb22cc33dd"),
+        "{log:?}"
+    );
+    // Nothing is left to upload; a sent one is refused before any connection.
+    let (done, failed) = upload::upload(&mut store, &s, None, NOON + 150_000, helper()).unwrap();
+    assert!(done.is_empty() && failed.is_none());
+    assert!(upload::upload(&mut store, &s, Some(&sha), NOON, helper()).is_err());
+    assert!(taken.try_recv().is_err());
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_refused_or_wrong_answer_leaves_the_document_approved() {
+    use paseka_feedback::upload;
+    let (dir, mut s, mut store, _bytes, sha) = approved_batch("upload-refused");
+    let answers = std::sync::Mutex::new(vec![
+        (
+            201,
+            "{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"0000\"}".to_owned(),
+        ),
+        (413, "{\"error\":\"too large\"}".to_owned()),
+        (500, "x".repeat(2000)),
+        (200, "not json".to_owned()),
+    ]);
+    let (endpoint, taken) = fake_intake(move |_| answers.lock().unwrap().remove(0));
+    s.endpoint = Some(endpoint);
+    for expect in ["another sha256", "413", "500", "no JSON"] {
+        let (done, failed) =
+            upload::upload(&mut store, &s, Some(&sha), NOON + 140_000, helper()).unwrap();
+        assert_eq!(done, Vec::new());
+        let failed = failed.unwrap();
+        assert!(failed.contains(expect), "{expect}: {failed}");
+        assert!(failed.chars().count() < 400, "{failed}");
+        assert_eq!(state_of(&store, &sha), "approved");
+        taken.recv().unwrap();
+    }
+    assert_eq!(batch::sent(&store.conn).unwrap(), Vec::<String>::new());
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nothing_but_an_approved_document_reaches_the_network() {
+    use paseka_feedback::upload;
+    let (dir, mut s, mut store) = store_with_cases("upload-pending");
+    let built = batch::digest(&mut store, &s, NOON + 120_000)
+        .unwrap()
+        .unwrap();
+    // The endpoint off: a clear refusal.
+    let err = upload::upload(&mut store, &s, Some(&built.sha256), NOON, helper()).unwrap_err();
+    assert!(err.contains("feedback.endpoint is off"), "{err}");
+    let (endpoint, taken) = fake_intake(|_| (500, String::new()));
+    s.endpoint = Some(endpoint);
+    let err = upload::upload(&mut store, &s, Some(&built.sha256), NOON, helper()).unwrap_err();
+    assert!(err.contains("pending"), "{err}");
+    // Without a hash only approved documents go; there is none.
+    let (done, failed) = upload::upload(&mut store, &s, None, NOON, helper()).unwrap();
+    assert!(done.is_empty() && failed.is_none());
+    // Approved, then edited in the store: refused before any connection.
+    batch::answer(&mut store, &built.sha256, Answer::Approve, NOON + 130_000).unwrap();
+    let mut edited = built.bytes.clone();
+    edited.push(b' ');
+    store
+        .conn
+        .execute(
+            "UPDATE doc SET bytes = ?1 WHERE sha256 = ?2",
+            rusqlite::params![edited, built.sha256],
+        )
+        .unwrap();
+    assert!(upload::upload(&mut store, &s, Some(&built.sha256), NOON, helper()).is_err());
+    assert!(
+        taken
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "no request reached the intake"
+    );
+    // With an endpoint, export writes the file and leaves the document approved for upload.
+    store
+        .conn
+        .execute(
+            "UPDATE doc SET bytes = ?1 WHERE sha256 = ?2",
+            rusqlite::params![built.bytes, built.sha256],
+        )
+        .unwrap();
+    let out = dir.join("b.json");
+    let (doc, _) = batch::export(&mut store, &s, Some(&built.sha256), Some(&out), NOON).unwrap();
+    assert_eq!(doc.state, "approved");
+    assert_eq!(fs::read(&out).unwrap(), built.bytes);
+    assert_eq!(batch::sent(&store.conn).unwrap(), Vec::<String>::new());
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }

@@ -351,6 +351,12 @@ bug_route = "compact"
 bug_window = 6
 bug_drafts_per_day = 5
 bug_offers_per_day = 2
+# Where `/feedback send <hash>` delivers an approved report or batch: the Paseka developers' own
+# intake, readable only by the developers, nothing public (ADR-0137). "off" keeps phase 1: a file
+# to forward by hand, and for a report a link to open a public GitHub issue.
+endpoint = "https://secretary-pulse.tail6e5ce6.ts.net:10000/paseka-intake"
+# Also give that public GitHub issue link after a report was delivered.
+issue_link = false
 
 # paseka-api: the web dashboard and the clients' API (ADR-0130). Loopback by default; open it
 # through an SSH tunnel, or set url to the address of the owner's own reverse proxy with TLS.

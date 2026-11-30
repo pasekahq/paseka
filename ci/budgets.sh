@@ -134,9 +134,15 @@
 #                                in 10 s idle                              (default 0)
 # The `paseka-backup` section follows ADR-0118 section 13:
 #   PASEKA_BACKUP_MAX_BINARY_BYTES static release binary size                (default 2048 KiB)
-# The `paseka-feedback` section follows ADR-0127 section 12 and ADR-0131:
+# The `paseka-feedback` section follows ADR-0127 section 12 (2.5 MiB with the uploader; ADR-0137
+# splits it: the store's binary without TLS, the uploader in its own binary), ADR-0131:
 #   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 2048 KiB;
 #                                    measured 1,926,832 B on the first build, ADR-0131)
+#   PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES static size of its uploader paseka-feedback-upload,
+#                                    the only one with TLS, its first budget (default 2048 KiB;
+#                                    measured 1,696,688 B, the ureq/rustls/ring/webpki floor, ADR-0137)
+# The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
+#   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
 #   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 2560 KiB)
@@ -154,10 +160,10 @@
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api]]]]]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-feedback [paseka-plugins [paseka-plugin-nutrition [paseka-api [paseka-intake]]]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
 #   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins,
-#   paseka-plugin-nutrition and paseka-api
+#   paseka-plugin-nutrition, paseka-api and paseka-intake
 #   default to siblings of paseka;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
@@ -615,7 +621,15 @@ size=$(stat -c %s "$feedback")
 echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
 if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
 if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
-notice paseka-feedback "binary $size B (budget $feedback_max_bytes B)"
+feedback_size=$size
+uploader="$(dirname "$feedback")/paseka-feedback-upload"
+uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2097152}"
+size=$(stat -c %s "$uploader")
+echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
+if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
+if file "$uploader" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback-upload is dynamically linked, expected static"; fail=1; fi
+if grep -qa 'rustls' "$feedback"; then echo "::error::paseka-feedback links TLS; only paseka-feedback-upload may (ADR-0137)"; fail=1; fi
+notice paseka-feedback "binary $feedback_size B (budget $feedback_max_bytes B); paseka-feedback-upload $size B (budget $uploader_max_bytes B)"
 
 plugins="${16:-$(dirname "$bin")/paseka-plugins}"
 plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
@@ -663,4 +677,12 @@ hwm=$(measured vmhwm_kb)
 echo "paseka-api peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${api_max_rss_kb} kB)"
 if [ "$hwm" -gt "$api_max_rss_kb" ]; then echo "::error::paseka-api peak RSS ${hwm} kB > ${api_max_rss_kb} kB"; fail=1; fi
 notice paseka-api "binary $size B (budget $api_max_bytes B); VmHWM after $requests requests $hwm kB (budget $api_max_rss_kb kB); ready median $ready us (budget $api_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $api_max_idle_wakeups)"
+
+intake="${19:-$(dirname "$bin")/paseka-intake}"
+intake_max_bytes="${PASEKA_INTAKE_MAX_BINARY_BYTES:-2097152}"
+size=$(stat -c %s "$intake")
+echo "binary: $intake $size bytes (budget $intake_max_bytes)"
+if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
+if file "$intake" | grep -q 'dynamically linked'; then echo "::error::paseka-intake is dynamically linked, expected static"; fail=1; fi
+notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
 exit "$fail"

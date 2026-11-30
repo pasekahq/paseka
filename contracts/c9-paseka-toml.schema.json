@@ -944,6 +944,14 @@
         "bug_offers_per_day": {
           "type": "integer",
           "description": "Offered drafts per day; default 2."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "The project's intake `paseka-intake` that `paseka-feedback upload` posts an approved document to (ADR-0137): an `https://` URL without user information, query or fragment (`http://127.0.0.1` and `http://localhost` for tests only); default `https://secretary-pulse.tail6e5ce6.ts.net:10000/paseka-intake`. `off` or empty: no upload, the approved document is a file to forward and a report also gets the public issue link (phase 1)."
+        },
+        "issue_link": {
+          "type": "boolean",
+          "description": "After a report's successful upload, also give the link that opens a public GitHub issue from it; default false (ADR-0137)."
         }
       }
     },
