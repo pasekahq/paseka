@@ -206,7 +206,7 @@ fn a_form_from_the_secret_button_is_stored_once_and_never_reaches_the_engine() {
     let output = finish(child);
     let log = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{log}");
-    assert!(log.contains("stash: secret github_token saved"), "{log}");
+    assert!(log.contains("stash: a secret saved"), "{log}");
     assert!(!log.contains("synthetic-stash-value"), "{log}");
     let sealed: Value = serde_json::from_str(&payload).unwrap();
     assert!(!log.contains(sealed["c"].as_str().unwrap()), "{log}");

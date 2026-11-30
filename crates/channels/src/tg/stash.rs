@@ -2,7 +2,7 @@
 //! makes a one-time form link and answers with a reply keyboard whose button opens the form
 //! page; the page's `web_app_data` payload is opened here and stored; `/secrets` lists the names
 //! and comments and `/secret_delete NAME` deletes one. Nothing of this reaches the engine, and a
-//! log line names at most a secret's name, never a payload or a value.
+//! log line never names a payload or a value.
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
@@ -138,7 +138,7 @@ impl Stash {
         let text = match store.put(&filled, updated) {
             Ok(replaced) => {
                 let done = if replaced { "replaced" } else { "saved" };
-                eprintln!("paseka-tg: stash: secret {} {done}", filled.name);
+                eprintln!("paseka-tg: stash: a secret {done}");
                 let head = if replaced {
                     Text::Replaced
                 } else {
@@ -152,7 +152,7 @@ impl Stash {
                 )
             }
             Err(e) => {
-                eprintln!("paseka-tg: stash: secret {} not stored: {e}", filled.name);
+                eprintln!("paseka-tg: stash: a secret not stored: {e}");
                 self.words(Text::Failed).to_owned()
             }
         };
