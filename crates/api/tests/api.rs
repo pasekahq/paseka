@@ -511,3 +511,35 @@ fn the_nutrition_tab_is_drawn_only_by_known_renderers() {
         );
     }
 }
+
+#[test]
+fn the_nutrition_tab_shows_kbzhu_fat_and_carbs_included() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/nutrition/views/web.json");
+    let spec: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let components = spec["components"].as_array().unwrap();
+    let stats: Vec<&str> = components
+        .iter()
+        .filter(|c| c["type"] == "stat")
+        .filter_map(|c| c["metric"].as_str())
+        .collect();
+    assert_eq!(
+        stats[..4],
+        ["energy_kcal", "protein_g", "fat_g", "carbs_g"],
+        "{stats:?}"
+    );
+    let metrics = |id: &str| -> Vec<String> {
+        let component = components.iter().find(|c| c["id"] == id).unwrap();
+        component["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect()
+    };
+    for id in ["week", "month"] {
+        let have = metrics(id);
+        for key in ["energy_kcal", "protein_g", "fat_g", "carbs_g"] {
+            assert!(have.iter().any(|m| m == key), "{id} has no {key}: {have:?}");
+        }
+    }
+}

@@ -1315,16 +1315,20 @@ fn number(text: Option<String>) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-/// The targets in force on `day`.
-fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
-    let mut out = BTreeMap::new();
-    let energy = setting_on(ctx, "energy_kcal_range", day)
+/// The target of a `range` setting (`min-max`) in force on `day`; none when it is empty.
+fn range_target(ctx: &Ctx, key: &str, day: &str) -> Target {
+    setting_on(ctx, key, day)
         .and_then(|r| r.split_once('-').map(|(a, b)| (a.to_owned(), b.to_owned())))
         .map_or_else(Target::default, |(lo, hi)| Target {
             min: number(Some(lo)),
             max: number(Some(hi)),
-        });
-    out.insert("energy_kcal", energy);
+        })
+}
+
+/// The targets in force on `day`.
+fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
+    let mut out = BTreeMap::new();
+    out.insert("energy_kcal", range_target(ctx, "energy_kcal_range", day));
     out.insert(
         "protein_g",
         Target {
@@ -1332,6 +1336,8 @@ fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
             max: None,
         },
     );
+    out.insert("fat_g", range_target(ctx, "fat_g_range", day));
+    out.insert("carbs_g", range_target(ctx, "carbs_g_range", day));
     out.insert(
         "free_sugar_share",
         Target {
@@ -1364,7 +1370,8 @@ fn targets_json(targets: &BTreeMap<&'static str, Target>) -> Value {
     Value::Object(map)
 }
 
-/// The stats of totals against `targets`: energy, protein, fibre, caffeine, the shares.
+/// The stats of totals against `targets`: energy, protein, fat, carbs, fibre,
+/// caffeine, the shares.
 fn stats(totals: &BTreeMap<String, Total>, targets: &BTreeMap<&'static str, Target>) -> Value {
     let none = Total {
         value: None,
@@ -1374,7 +1381,14 @@ fn stats(totals: &BTreeMap<String, Total>, targets: &BTreeMap<&'static str, Targ
     let get = |k: &str| totals.get(k).copied().unwrap_or(none);
     let target = |k: &str| targets.get(k).copied().unwrap_or_default();
     let mut out = Map::new();
-    for key in ["energy_kcal", "protein_g", "fibre_g", "caffeine_mg"] {
+    for key in [
+        "energy_kcal",
+        "protein_g",
+        "fat_g",
+        "carbs_g",
+        "fibre_g",
+        "caffeine_mg",
+    ] {
         let t = get(key);
         out.insert(
             key.to_owned(),
