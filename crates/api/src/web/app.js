@@ -93,6 +93,12 @@
     return api('GET', '/api/settings').then(function (settings) { state.settings = settings; }, function () {});
   }
 
+  // Settings and plugins do not depend on each other: ask for both at once, so a tab change costs
+  // one round trip through the tunnel, not two in a row.
+  function refreshShell() {
+    return Promise.all([refreshSettings(), loadPlugins()]);
+  }
+
   function addDays(day, n) {
     const d = new Date(day + 'T12:00:00Z');
     d.setUTCDate(d.getUTCDate() + n);
@@ -1262,11 +1268,21 @@
     if (parts[0] === 'login' && parts[1]) { login(parts[1]); return; }
     renderTop();
     page(t('brand'), t('loading'));
-    api('GET', '/api/session').then(function (session) {
+    // The three requests are independent, except that the owner's language (the session's) goes into
+    // the other two as `lang`: with a language already chosen in this browser all three go at once,
+    // otherwise the session goes first.
+    const sessionReq = api('GET', '/api/session').then(function (session) {
       state.session = session;
       if (!store.get('lang')) applyLang(session.language);
+      return session;
+    });
+    const settingsReq = function () {
       return api('GET', '/api/settings').then(function (settings) { state.settings = settings; });
-    }).then(loadPlugins).then(render, function (err) {
+    };
+    const rest = store.get('lang')
+      ? Promise.all([sessionReq, settingsReq(), loadPlugins()])
+      : sessionReq.then(function () { return Promise.all([settingsReq(), loadPlugins()]); });
+    rest.then(render, function (err) {
       if (err.status === 401) return;
       page(t('brand'), t('error', { m: err.message }));
     });
@@ -1286,7 +1302,7 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && parts[1] === 'plugins')) {
-      refreshSettings().then(loadPlugins).then(render, render);
+      refreshShell().then(render, render);
     } else {
       render();
     }
