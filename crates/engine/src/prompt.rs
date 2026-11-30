@@ -9,6 +9,7 @@ pub mod core;
 pub mod garden;
 pub(crate) mod memory;
 mod skills;
+pub mod store;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -28,7 +29,8 @@ pub const DEFAULT_MEMORY_CHAR_LIMIT: usize = 2200;
 /// Default char limit of the USER store.
 pub const DEFAULT_USER_CHAR_LIMIT: usize = 1375;
 
-/// Guidance for agents with tools: finish with real results, never fabricated ones.
+/// Guidance for agents with tools: finish with real results, never fabricated ones; the seed of
+/// `core::TASK_COMPLETION`.
 const TASK_COMPLETION_GUIDANCE: &str = "# Finishing the job\n\
 When the user asks you to build, run, or verify something, the deliverable is \
 a working artifact backed by real tool output — not a description of one. \
@@ -42,7 +44,8 @@ output (made-up data, invented file contents, synthesised API responses) \
 for results you couldn't actually produce. Reporting a blocker honestly \
 is always better than inventing a result.";
 
-/// Guidance for agents with tools: batch independent calls into one reply.
+/// Guidance for agents with tools: batch independent calls into one reply; the seed of
+/// `core::PARALLEL_TOOL_CALLS`.
 const PARALLEL_TOOL_CALL_GUIDANCE: &str = "# Parallel tool calls\n\
 When you need several pieces of information that don't depend on each \
 other, request them together in a single response instead of one tool \
@@ -54,7 +57,8 @@ Only serialize calls when a later call genuinely depends on an earlier \
 call's result (e.g. you must read a file before you can patch it). When \
 in doubt and the calls are independent, batch them.";
 
-/// Guidance that comes with the `memory` tool: what to save and how to phrase it.
+/// Guidance that comes with the `memory` tool: what to save and how to phrase it; the seed of
+/// `core::MEMORY_GUIDANCE`.
 const MEMORY_GUIDANCE: &str = "You have persistent memory across sessions. Save durable \
 facts using the memory tool: user preferences, environment details, tool quirks, and stable \
 conventions. Memory is injected into every turn, so keep it compact and focused on facts that will still matter later.\n\
@@ -195,9 +199,9 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
         brain.name.as_deref().map_or_else(String::new, name_line),
         brain.core.render(),
         index_pointer(&brain.index),
-        TASK_COMPLETION_GUIDANCE.to_owned(),
-        PARALLEL_TOOL_CALL_GUIDANCE.to_owned(),
-        MEMORY_GUIDANCE.to_owned(),
+        guidance(&brain.core, self::core::TASK_COMPLETION),
+        guidance(&brain.core, self::core::PARALLEL_TOOL_CALLS),
+        guidance(&brain.core, self::core::MEMORY_GUIDANCE),
         environment(host),
     ];
     let context = [context::project(&host.cwd)?];
@@ -250,6 +254,11 @@ fn host_info_value<'a>(prompt: &'a str, label: &str) -> &'a str {
                 .find_map(|line| line.strip_prefix(label)?.strip_prefix(':'))
         })
         .map_or("", py_strip)
+}
+
+/// The guidance text `id` of `core`, empty when the core does not hold it.
+fn guidance(core: &Core, id: &str) -> String {
+    core.text(id).unwrap_or_default().to_owned()
 }
 
 fn name_line(name: &str) -> String {

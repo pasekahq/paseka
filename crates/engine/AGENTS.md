@@ -74,6 +74,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The judge's accuracy is measured outside CI by `ci/judge_eval.py`. `--dry-run` calls no model and writes nothing. Its tests are the
   unit tests in `src/night/`, `tests/night.rs` on the fake gateway as gateway, garden and archive,
   and `ci/night_run.py` on the released binaries.
+- The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
+  port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
+  the three guidance texts); the texts in force live in `prompts.sqlite3` beside the journal, its
+  own file so that an older engine runs on the same journal. A new session's prompt takes the
+  text in force of each id; a store that cannot be read is one stderr line and the seeds. A new
+  seed is followed only while a seed version is in force. The owner edits, restores and decides
+  over C6 (`core_prompt*`); the agent has only `core_prompt_propose`, whose version stays pending
+  until the owner confirms it. Tests: `tests/core_prompts.rs` and the unit tests of the store.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call and
   compaction, never a message or tool text; unset, nothing is written. A trace failure is one

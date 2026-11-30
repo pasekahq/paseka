@@ -277,6 +277,15 @@ details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .prompt-state.is-modified { color: var(--attn); font-weight: 600; }
 .prompt-older { color: var(--attn); }
 .check-note { margin-top: 6px; }
+.prompt-pending { color: var(--attn); font-weight: 600; }
+.proposal-list > li { padding: 8px 0; border-top: 1px solid var(--line); }
+.proposal-list > li:first-child { border-top: 0; }
+.proposal-q { margin: 0 0 4px; }
+.proposal-box { margin: 0 0 18px; padding: 12px 14px; border: 1px solid var(--attn); border-radius: 6px; }
+.version-item { padding: 6px 0; border-top: 1px solid var(--line); }
+.version-item:first-child { border-top: 0; }
+.version-item p { margin: 0; }
+.prompt-pre { margin: 6px 0 0; white-space: pre-wrap; font-family: ui-monospace, 'DejaVu Sans Mono', monospace; font-size: 13px; }
 .diff { display: flex; flex-direction: column; padding: 8px 0; font-family: ui-monospace, 'DejaVu Sans Mono', monospace; font-size: 14px; overflow-x: auto; }
 .d-line { display: block; padding: 1px 8px; white-space: pre-wrap; text-decoration: none; }
 .d-line::before { display: inline-block; width: 1.5em; color: var(--muted); }

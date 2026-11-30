@@ -1,5 +1,6 @@
 //! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
-//! the session, the core settings, and the plugins passed through the plugin host unchanged.
+//! the session, the core settings, the plugins passed through the plugin host unchanged, and the
+//! core's prompts through the engine's C6 socket (ADR-0138).
 
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -9,11 +10,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::BUILD_VERSION;
+use paseka_contracts::generated::c6::{
+    CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
+    CorePromptSetRequest, CorePrompts, Empty, PromptStatus,
+};
 use serde_json::{Value, json};
 
 use crate::assets;
 use crate::board::{self, Board};
 use crate::config::Settings;
+use crate::engine::{self, Engine};
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
 use crate::session::{self, Refused, Store};
@@ -37,6 +43,7 @@ pub struct Server {
     clock: Box<Clock>,
     zone: Zone,
     board: Option<Box<dyn Board>>,
+    engine: Option<Box<dyn Engine>>,
     host_name: Option<String>,
     connections: AtomicUsize,
 }
@@ -57,6 +64,10 @@ impl Server {
                 .hive
                 .clone()
                 .map(|cli| Box::new(board::Cli::new(cli)) as Box<dyn Board>),
+            engine: settings
+                .engine
+                .as_deref()
+                .map(|path| Box::new(engine::Socket::new(path)) as Box<dyn Engine>),
             host_name: std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|n| n.trim().to_owned())
@@ -72,6 +83,13 @@ impl Server {
     #[must_use]
     pub fn with_board(mut self, board: Option<Box<dyn Board>>) -> Self {
         self.board = board;
+        self
+    }
+
+    /// This server with `engine` as the engine's C6 socket, or none.
+    #[must_use]
+    pub fn with_engine(mut self, engine: Option<Box<dyn Engine>>) -> Self {
+        self.engine = engine;
         self
     }
 
@@ -249,8 +267,86 @@ impl Server {
                 self.settings_set(name, body())
             }
             (_, ["prompts", ..]) => self.prompts(request, parts, lang),
+            (_, ["core-prompts", ..]) => self.core_prompts(request, parts),
             _ => refusal(404, "not_found", "no such endpoint"),
         }
+    }
+
+    /// The core's prompts through the engine (ADR-0138 section 6): list, one with its versions,
+    /// the owner's edit, back to the seed or a version, the decision on an agent's proposal.
+    fn core_prompts(&self, request: &Request, parts: &[&str]) -> Response {
+        let Some(engine) = self.engine.as_deref() else {
+            return refusal(
+                503,
+                "unavailable",
+                "the engine is not configured: set engine.c6_socket",
+            );
+        };
+        let (method, input) = match core_prompt_call(request, parts) {
+            Ok(call) => call,
+            Err(refused) => return refused,
+        };
+        let checked = engine.call(method, &input).and_then(|answer| {
+            let retyped = if method == "core_prompts" {
+                serde_json::from_value::<CorePrompts>(answer).and_then(serde_json::to_value)
+            } else {
+                serde_json::from_value::<CorePromptHistory>(answer).and_then(serde_json::to_value)
+            };
+            retyped.map_err(|_| Refusal::new("internal", "the engine's answer is not C6"))
+        });
+        match checked {
+            Ok(mut answer) => {
+                self.with_at_local(&mut answer);
+                Response::json(200, &answer)
+            }
+            Err(refused) => Response::json(refused.status(), &refused.body()),
+        }
+    }
+
+    /// `value` with `at_local`, the install's `YYYY-MM-DD HH:MM` of `at`, beside every `at` of
+    /// its objects at any depth: the browser shows that text and converts no epoch.
+    fn with_at_local(&self, value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(at) = fields.get("at").and_then(Value::as_i64) {
+                    fields.insert("at_local".into(), json!(self.local_time(at)));
+                }
+                fields.values_mut().for_each(|v| self.with_at_local(v));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.with_at_local(v)),
+            _ => {}
+        }
+    }
+
+    /// The agents' pending proposals of core prompts for Home, oldest first, each with
+    /// `at_local`; `Err` with the refusal when the engine cannot be asked, `None` without one.
+    fn prompt_proposals(&self) -> Option<Result<Value, Refusal>> {
+        let engine = self.engine.as_deref()?;
+        Some(engine.call("core_prompts", &json!({})).and_then(|answer| {
+            let list: CorePrompts = serde_json::from_value(answer)
+                .map_err(|_| Refusal::new("internal", "the engine's answer is not C6"))?;
+            let mut pending = Vec::new();
+            for prompt in &list.prompts {
+                for version in &prompt.pending {
+                    if version.status != PromptStatus::Pending {
+                        continue;
+                    }
+                    let at = i64::try_from(version.at).unwrap_or(i64::MAX);
+                    pending.push((
+                        at,
+                        json!({
+                            "id": prompt.id,
+                            "kind": prompt.kind.as_str(),
+                            "version": version.version,
+                            "reason": version.reason,
+                            "at_local": self.local_time(at),
+                        }),
+                    ));
+                }
+            }
+            pending.sort_by_key(|(at, _)| *at);
+            Ok(Value::Array(pending.into_iter().map(|(_, v)| v).collect()))
+        }))
     }
 
     /// The advanced page's prompts: list, text, edit and restore through the host.
@@ -391,6 +487,7 @@ impl Server {
             "version": BUILD_VERSION,
             "prompt_check": false,
             "board": self.board.is_some(),
+            "core_prompts": self.engine.is_some(),
             "themes": assets::THEMES,
             "components": assets::COMPONENTS,
         })
@@ -420,7 +517,14 @@ impl Server {
             }
         };
         let reason = |v: &Value| if v.is_null() { json!(why) } else { Value::Null };
+        let (proposals, proposals_refusal) = match self.prompt_proposals() {
+            None => (Value::Null, Value::Null),
+            Some(Ok(list)) => (list, Value::Null),
+            Some(Err(refused)) => (Value::Null, refused.body()["refusal"].clone()),
+        };
         json!({
+            "prompt_proposals": proposals,
+            "prompt_proposals_refusal": proposals_refusal,
             "today": self.today(),
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
@@ -591,6 +695,84 @@ pub fn tool_name(name: &str) -> bool {
     name.len() <= 64
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
         && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The C6 method and input of a `/api/core-prompts` request, or the answer refusing it.
+fn core_prompt_call(request: &Request, parts: &[&str]) -> Result<(&'static str, Value), Response> {
+    let body = serde_json::from_slice::<Value>(&request.body).ok();
+    let field = |name: &str| body.as_ref().and_then(|b| b.get(name)).cloned();
+    let wire = |value: Result<Value, serde_json::Error>| value.unwrap_or(Value::Null);
+    Ok(match (request.method.as_str(), parts) {
+        ("GET", ["core-prompts"]) => ("core_prompts", wire(serde_json::to_value(Empty {}))),
+        ("GET", ["core-prompts", id]) if core_prompt_id(id) => (
+            "core_prompt",
+            wire(serde_json::to_value(CorePromptRequest {
+                id: (*id).to_owned(),
+            })),
+        ),
+        ("PUT", ["core-prompts", id]) if core_prompt_id(id) => {
+            match field("text").as_ref().and_then(Value::as_str) {
+                Some(text) if !text.trim().is_empty() => (
+                    "core_prompt_set",
+                    wire(serde_json::to_value(CorePromptSetRequest {
+                        id: (*id).to_owned(),
+                        text: text.to_owned(),
+                    })),
+                ),
+                _ => {
+                    return Err(refusal(
+                        400,
+                        "invalid",
+                        "the body must be {\"text\": \"...\"} with a text that is not blank",
+                    ));
+                }
+            }
+        }
+        ("POST", ["core-prompts", id, "restore"]) if core_prompt_id(id) => {
+            let version = match field("version") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().filter(|v| *v > 0).ok_or_else(|| {
+                    refusal(400, "invalid", "version must be a positive integer")
+                })?),
+            };
+            (
+                "core_prompt_restore",
+                wire(serde_json::to_value(CorePromptRestoreRequest {
+                    id: (*id).to_owned(),
+                    version,
+                })),
+            )
+        }
+        ("POST", ["core-prompts", id, "decide"]) if core_prompt_id(id) => {
+            let version = field("version").as_ref().and_then(Value::as_u64);
+            let confirm = field("confirm").as_ref().and_then(Value::as_bool);
+            let (Some(version), Some(confirm)) = (version.filter(|v| *v > 0), confirm) else {
+                return Err(refusal(
+                    400,
+                    "invalid",
+                    "the body must be {\"version\": N, \"confirm\": true|false}",
+                ));
+            };
+            (
+                "core_prompt_decide",
+                wire(serde_json::to_value(CorePromptDecideRequest {
+                    id: (*id).to_owned(),
+                    version,
+                    confirm,
+                })),
+            )
+        }
+        _ => return Err(refusal(404, "not_found", "no such endpoint")),
+    })
+}
+
+/// A core prompt's id, C6 `CorePromptId`: `^[a-z][a-z0-9_]{0,63}$`.
+pub fn core_prompt_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }

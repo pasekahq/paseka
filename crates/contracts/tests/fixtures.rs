@@ -254,6 +254,13 @@ fn c5_fixtures_match_the_types() {
 #[test]
 fn c6_fixtures_match_the_types() {
     use paseka_contracts::generated::c6 as c;
+    roundtrip::<c::CorePromptDecideRequest>("c6/valid/CorePromptDecideRequest.confirm.json");
+    roundtrip::<c::CorePromptHistory>("c6/valid/CorePromptHistory.pending.json");
+    roundtrip::<c::CorePromptRequest>("c6/valid/CorePromptRequest.basic.json");
+    roundtrip::<c::CorePromptRestoreRequest>("c6/valid/CorePromptRestoreRequest.seed.json");
+    roundtrip::<c::CorePromptRestoreRequest>("c6/valid/CorePromptRestoreRequest.version.json");
+    roundtrip::<c::CorePromptSetRequest>("c6/valid/CorePromptSetRequest.basic.json");
+    roundtrip::<c::CorePrompts>("c6/valid/CorePrompts.seeded.json");
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
@@ -286,6 +293,8 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::JobResultsRequest>("c6/valid/JobResultsRequest.limit.json");
     roundtrip::<c::JobsDone>("c6/valid/JobsDone.one.json");
     roundtrip::<c::McpServer>("c6/valid/McpServer.uds.json");
+    roundtrip::<c::PromptVersion>("c6/valid/PromptVersion.rejected.json");
+    roundtrip::<c::PromptVersion>("c6/valid/PromptVersion.restored.json");
     roundtrip::<c::RawMessage>("c6/valid/RawMessage.engine.json");
     roundtrip::<c::RawMessage>("c6/valid/RawMessage.without_ts.json");
     roundtrip::<c::RawSessionsPage>("c6/valid/RawSessionsPage.end.json");
@@ -337,6 +346,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.running.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
+    refused::<c::CorePromptRestoreRequest>("c6/invalid/CorePromptRestoreRequest.extra_text.json");
     refused::<c::DraftBugReportRequest>("c6/invalid/DraftBugReportRequest.extra_tools.json");
     refused::<c::InboxTurnsRequest>("c6/invalid/InboxTurnsRequest.extra_field.json");
     refused::<c::InjectResponse>("c6/invalid/InjectResponse.extra_field.json");
