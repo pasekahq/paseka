@@ -338,7 +338,7 @@ pub fn next(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value 
         .filter(|card| owners(card) && card["cause"] == "hold")
         .filter_map(|card| {
             let until = int(&card["until"])?;
-            within(until).then(|| (until, card, "card"))
+            within(until).then_some((until, card, "card"))
         });
     let series = snapshot["series"]
         .as_array()
@@ -347,7 +347,7 @@ pub fn next(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value 
         .filter(|series| owners_series(series))
         .filter_map(|series| {
             let at = int(&series["next_start"])?;
-            within(at).then(|| (at, series, "series"))
+            within(at).then_some((at, series, "series"))
         });
     let mut list: Vec<(i64, &Value, &str)> = cards.chain(series).collect();
     list.sort_by_key(|a| a.0);
