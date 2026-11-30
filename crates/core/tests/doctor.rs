@@ -1,10 +1,11 @@
 //! `paseka-inbox doctor`: the version checks, the units and sockets checks through their public
-//! functions, and the binary on a fake `systemctl` with an unusable config.
+//! functions, the user runtime directory of `systemctl --user`, and the binary on a fake
+//! `systemctl` with an unusable config.
 
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
@@ -112,6 +113,51 @@ fn the_units_check_names_each_enabled_unit_that_is_not_active() {
     );
 }
 
+#[test]
+fn without_xdg_runtime_dir_the_user_manager_is_reached_through_the_accounts_runtime_directory() {
+    let dir = Scratch::new();
+    let uid = fs::metadata(&dir.0).expect("scratch").uid();
+    let set = Path::new("/run/user/7").as_os_str();
+    assert_eq!(
+        doctor::user_runtime(Some(set), &dir.0, uid),
+        Ok(Path::new("/run/user/7").to_path_buf())
+    );
+
+    let missing = dir.0.join(uid.to_string());
+    let stopped = fail(&format!(
+        "FAIL units: XDG_RUNTIME_DIR is not set and the user runtime directory {} does not \
+         exist: the user manager of uid {uid} is not running, start this account's user \
+         manager: as root run loginctl enable-linger {uid} && systemctl start \
+         user@{uid}.service, or log in as this account over ssh",
+        missing.display()
+    ));
+    assert_eq!(
+        doctor::user_runtime(None, &dir.0, uid),
+        Err(stopped.clone())
+    );
+
+    fs::create_dir(&missing).expect("runtime dir");
+    for unset in [None, Some(Path::new("").as_os_str())] {
+        assert_eq!(
+            doctor::user_runtime(unset, &dir.0, uid),
+            Ok(missing.clone())
+        );
+    }
+
+    let other = uid + 1;
+    fs::create_dir(dir.0.join(other.to_string())).expect("another uid's dir");
+    let foreign = doctor::user_runtime(None, &dir.0, other).expect_err("owned by another uid");
+    assert!(
+        foreign.text.starts_with(&format!(
+            "FAIL units: XDG_RUNTIME_DIR is not set and the user runtime directory {} is not a \
+             directory of uid {other}, start this account's user manager",
+            dir.0.join(other.to_string()).display()
+        )),
+        "{}",
+        foreign.text
+    );
+}
+
 fn config(dir: &Path, text: &str) -> Config {
     let path = dir.join("paseka.toml");
     fs::write(&path, text).expect("config");
@@ -213,6 +259,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
         .args(["doctor", "--config"])
         .arg(&missing)
         .env("PATH", &bin)
+        .env("XDG_RUNTIME_DIR", &dir.0)
         .output()
         .expect("run doctor");
 
@@ -387,8 +434,7 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
         fail(&format!(
             "FAIL qb: health ok at {sock} (0.2.0), but route main is unavailable: no login of the \
              gateway can serve it (not signed in, credential missing or rejected, or qbd down), \
-             sign the gateway in: {}; check the route names in gateway.toml and systemctl status \
-             qbd.socket",
+             check the route names in gateway.toml and systemctl status qbd.socket; {}",
             doctor::QB_LOGIN
         ))
     );
@@ -507,7 +553,7 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
         fail(&format!(
             "FAIL qb: health ok at /run/user/1000/qb-gateway/gateway.sock (0.2.0), route main \
              ready, but the model is not connected: login anthropic-1 has no credential at {} \
-             (qb login not done), sign the gateway in: {}",
+             (qb login not done), {}",
             credential.display(),
             doctor::QB_LOGIN
         ))
