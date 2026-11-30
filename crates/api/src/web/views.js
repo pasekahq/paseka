@@ -240,7 +240,7 @@ window.PasekaViews = (function () {
         const at = timeOf(rec.local_at || rec.time || rec.at);
         const head = [
           h('span.rec-time', { text: at }),
-          h('span.rec-text', { text: textOf(rec, TEXT_KEYS) }),
+          h('span.rec-text', { text: textOf(rec, TEXT_KEYS), title: textOf(rec, TEXT_KEYS) }),
           rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals, true)) : null,
         ];
         const items = Array.isArray(rec.items) ? rec.items : [];
@@ -552,6 +552,8 @@ window.PasekaViews = (function () {
     if (!entries.length) return h('p.empty', { text: t('settings_none') });
     const list = h('div.settings-list');
     entries.forEach(function (entry) {
+      // An enum with one value is no choice: it is not shown until a plugin offers a second (remark 7, 30.11).
+      if (entry.type === 'enum' && Array.isArray(entry.options) && entry.options.length < 2) return;
       let input;
       let input2 = null;
       if (entry.type === 'range') {
@@ -646,9 +648,10 @@ window.PasekaViews = (function () {
 
   // Draws `spec` into `root`. The components a tab lays out in its first column; the rest go to the second. Stats stand
   // in one row above both, so a tab uses the screen's width and fits one screen.
-  const FIRST_COLUMN = ['waiting', 'ledger', 'list', 'catalogue', 'form'];
-  // The components shown folded until the owner opens them (each remembered in this browser).
-  const FOLDED = ['settings', 'form'];
+  const FIRST_COLUMN = ['waiting', 'ledger', 'list', 'form'];
+  // The components shown folded until the owner opens them (each remembered in this browser): the ones below the
+  // day's own numbers, so a tab fits one 1440×900 screen (ADR-0130 §8).
+  const FOLDED = ['settings', 'form', 'series', 'catalogue'];
 
   function renderView(root, spec, ctx) {
     clear(root);
