@@ -1,8 +1,7 @@
-# paseka local backup's timer (user unit, ADR-0115): starts paseka-backup.service once a night,
-# after the night gardener's start, and at the next start of the user manager after a night it
-# missed.
+# paseka backup's timer (user unit, ADR-0118): starts paseka-backup.service once a night, after
+# the night gardener's start, and at the next start of the user manager after a night it missed.
 [Unit]
-Description=paseka local backup, nightly
+Description=paseka backup, nightly
 
 [Timer]
 OnCalendar=*-*-* 04:30:00
