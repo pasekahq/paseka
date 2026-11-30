@@ -1,0 +1,74 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "stat",
+      "id": "energy",
+      "title": {
+        "en": "Energy",
+        "ru": "Энергия"
+      },
+      "tool": "example_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "energy_kcal",
+      "unit": "kcal"
+    },
+    {
+      "type": "ledger",
+      "id": "day",
+      "title": {
+        "en": "Today"
+      },
+      "tool": "example_day",
+      "args": {
+        "day": "$day"
+      }
+    },
+    {
+      "type": "matrix",
+      "id": "week",
+      "title": {
+        "en": "Week"
+      },
+      "tool": "example_period",
+      "args": {
+        "days": 7,
+        "to": "$today"
+      },
+      "metrics": [
+        "energy_kcal",
+        "protein_g"
+      ]
+    },
+    {
+      "type": "stat",
+      "id": "spent",
+      "title": {
+        "en": "Spent"
+      },
+      "tool": "other_day",
+      "plugin": "other",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "active_kcal"
+    },
+    {
+      "type": "form",
+      "id": "add",
+      "title": {
+        "en": "Add"
+      },
+      "write_tool": "example_add"
+    },
+    {
+      "type": "settings",
+      "id": "settings",
+      "title": {
+        "en": "Settings"
+      }
+    }
+  ]
+}

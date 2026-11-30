@@ -1,0 +1,9 @@
+{
+  "value": 1820.5,
+  "target": {
+    "min": 1700,
+    "max": 2100
+  },
+  "state": "met",
+  "unit": "kcal"
+}
