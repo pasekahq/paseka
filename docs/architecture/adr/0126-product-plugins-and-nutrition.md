@@ -81,9 +81,10 @@ plugins. The garden, the archive, the hive, channels, reminders, qb and the dash
 pages (home, settings, advanced, developers) are core: everything else depends on them.
 
 The test, as ADR-0002's for classes: a function is a plugin when (1) the owner can do without it,
-(2) its records are its own and no core module reads its store, (3) it reaches the core only
-through the services of section 6 and the contract of section 3, and (4) its domain does not
-overlap another plugin's (a meal is nutrition, the money paid for it is finances; ADR-0125's
+(2) its records are its own: no core module and no other plugin reads its store, and another
+plugin reaches its data only through its declared read tools and events (section 10), (3) it
+reaches the core only through the services of section 6 and the contract of section 3, and (4)
+its domain does not overlap another plugin's (a meal is nutrition, the money paid for it is finances; ADR-0125's
 `.zeros` checks that neither lands in the other).
 
 A plugin is not a crate class and not code inside the engine. It is a **package**: data (manifest,
@@ -146,6 +147,9 @@ plugin" 0.1.0** (`contracts/c12-plugin.schema.json`), which also holds the progr
 | `[[prompt]]` | `id`, file, sha256 of the factory text, the eval scenarios that cover it |
 | `[budget]` | model calls and an upper bound in dollars per day of normal use (ADR-0125 `.cost`) |
 | `evals` | the evals directory |
+| `[[uses]]` | another plugin this one depends on (section 10): `plugin`, `version` (a semver range), `tools` (that plugin's `read` tools it may call), `events` (that plugin's events it listens to), `required` (false for every first-party plugin) |
+| `[[event]]` | an event the plugin emits (section 10): `name` (`<plugin>.<verb_in_past>`, for example `nutrition.meal_logged`), payload as `$ref` (ids, the day and small numbers; never the owner's words, photos or a record's contents), a one-line description |
+| `[[on]]` | an event it listens to: `event` (its own, a used plugin's, or a core event of section 10), `tool` (one of its own `write` tools, which the host calls with the event) |
 
 C9 gains `plugins.dir` (default `@DATA@/plugins`), `plugins.state` (default
 `@STATE@/plugins`) and `engine.day_start` (section 6). Which plugins are on is **state, not configuration**: the owner toggles it
@@ -166,12 +170,15 @@ unit is the agent's sandbox, not a supervisor). It:
   tools of enabled plugins with `agent` in `faces`;
 - serves the same tools, plus manifest, settings, prompts and views, to the client API of section
   5 over its Unix socket;
-- runs the program **once per call**: one C12 `Request` JSON on stdin, one `Response` on stdout,
+- runs the program **once per call**: one C12 `Request` JSON on stdin, one `Response` on stdout
+  (with at most the `Call`/`Result` exchanges of section 10 between them),
   under the launcher of ADR-0056 and ADR-0064 (Landlock: read the package, read and write
   `@STATE@/plugins/<name>/` only; seccomp; the network broker with the manifest's `network`
   hosts; a kill at the call's deadline). Calls to one plugin are serialised, so its store has one
   writer (ADR-0108). No plugin process exists between calls, so an installed plugin costs no RSS
   (the `lite` profile of ADR-0091 has 4 GiB for everything);
+- relays a plugin's calls to the read tools of the plugins it uses, keeps the event outbox and
+  delivers events, and emits the core events (section 10);
 - turns a plugin on and off (section 9) and writes its backup manifest (ADR-0118).
 
 The program owns its store `@STATE@/plugins/<name>/store.sqlite` and applies the package's
@@ -219,6 +226,20 @@ exist once, in the plugin program**, and be reached two ways:
 | Web lookups | the broker to the declared hosts; menu search through the agent's web tool in the turn | any other host |
 | Owner messages | none: a plugin never messages the owner directly; it creates a "waiting" record or a series card | sending anything |
 | Model calls | qb C4G only, within `[budget]` | any key or vendor client |
+| Knowing that a day has ended | the core event `core.day_closed` from the host at `engine.day_start` (section 10) | its own midnight timer |
+| Another plugin's data | that plugin's declared read tools and events, through the host (section 10) | reading its store, or calling its write tools |
+
+**What a plugin sees, and what the clients see.** A plugin sees the requests the host passes it
+(what the agent or a client put into a tool call, archive item ids, the day, the language and
+the time zone), the archive sources of its `rights.archive`, the answers and events of the
+plugins in its `[[uses]]`, and its own store. It does not see the conversation, the garden
+(beyond proposing its declared kinds), the owner's identity or another plugin's store. Its
+network reaches only its declared hosts, and what it sends there is what the lookup needs
+(nutrition sends a barcode or a product name to Open Food Facts, nothing about the owner).
+`paseka-api` gives a client session only the core endpoints and the `client` tools and views of
+enabled plugins, for the one owner of the deployment; a session is a web login or the Mini App's
+signed init data matching the owner's Telegram id. Plugin stores leave the server only in the
+owner's backup.
 
 ### 7. Views: declarative, themed by the client
 
@@ -263,6 +284,7 @@ plugin.
 | Schedules | series created, tagged `plugin:<name>` | series cancelled |
 | Views | tab and card appear | the tab shows "off, data kept, turn on?" |
 | Backup | its store in the module manifests | still backed up while the store exists |
+| Dependents | `core.plugin_enabled` lets plugins that use it refresh what they derive | their calls to it answer `unavailable: off`, its events stop, nothing is queued (section 10) |
 | Audit | one line | one line |
 
 Deleting a plugin's data is a separate owner action with its own confirmation (the safeguard
@@ -270,9 +292,124 @@ against irreversible deletion, ADR-0054). An upgrade runs the new migrations; a 
 fails leaves the old schema and the old program in place and the plugin on, with one line to the
 owner. There are no down-migrations; the backup is the way back.
 
-### 10. The first plugin: `nutrition` ("Питание и КБЖУ")
+### 10. Dependencies between plugins, and events
 
-#### 10.1 Store
+Plugins share no store and their domains do not overlap (section 1), yet one plugin's picture of
+the owner's day is often better with another's data: the energy the `body` plugin counts as spent
+belongs next to the energy `nutrition` counts as eaten. A plugin reaches another plugin's data in
+exactly two ways, both through the host and both declared in its manifest. There is no third way:
+no shared table, no read of another store, no core-owned copy of a plugin's metric.
+
+**Pull: the read tools of a used plugin.** A plugin with `[[uses]] plugin = "body", tools =
+["body_energy_day"]` may, while it serves a call, ask the host to call those tools:
+
+- In the middle of its call the program writes a C12 `Call` (`tool`, `args`) line on stdout. The
+  host checks that the tool is in the caller's `[[uses]]`, is a `read` tool, and belongs to an
+  enabled plugin whose version is in range. It runs the tool (that plugin's own program, sandbox
+  and store; nothing of the caller's is visible to it) and writes the `Result` on the caller's
+  stdin.
+- The callee sees the request marked `on_behalf_of = "<caller>"` and **may not make calls of its
+  own in it** (depth one), so there are no chains; a cycle in `[[uses]]` is refused at install
+  as well. The call spends the caller's deadline.
+- The answer is the caller's to use in that response. If the caller keeps any of it, it keeps a
+  snapshot with the source and the time, as a meal item keeps a product's values.
+- **Writes never cross.** A plugin never calls another plugin's `write` tools. If something
+  should happen in another domain, the plugin emits an event and the other plugin decides.
+
+**Push: events.** A plugin's `Response` may carry events declared in its `[[event]]`:
+
+- The host takes events only from a successful response, that is, after the program has
+  committed its store. It writes them to an outbox in the registry and delivers each one to
+  every enabled plugin with a matching `[[on]]` by calling that listener's named `write` tool with
+  the event. A listener of another plugin's events must list them under that plugin's
+  `[[uses]] events`.
+- Delivery is at least once and in order per emitter. Each event has an id, and the listener's
+  tool is idempotent on it (an eval delivers twice). A failed delivery is retried with backoff
+  and dropped after a day with one audit line.
+- An event carries ids, the day and small numbers, never the owner's words, photos or a record.
+  A listener that needs more reads it through a declared read tool, so `[rights]` and `[[uses]]`
+  still govern what crosses.
+- Events are not queued for a disabled listener. Once enabled, it reads what it needs through its
+  read tools.
+- Events are not messages to the owner and do not wake the agent. What the owner sees stays
+  schedules and waiting records (section 6); the clients poll read tools.
+- The host emits three **core events** that any plugin may listen to without `[[uses]]`:
+  `core.day_closed {day}` at `engine.day_start` for the day that has just ended,
+  `core.plugin_enabled {plugin}` and `core.plugin_disabled {plugin}`. A record that arrives
+  later for a closed day is still accepted; the plugin then emits its own `<plugin>.day_changed`.
+
+**When a used plugin is off.** `required = false`, the rule for every first-party plugin and the
+recommendation for all, means:
+
+- the plugin can be enabled while the used plugin is off, too old or not installed;
+- a `Call` to it answers the refusal `unavailable` with the reason (`off`, `not_installed`,
+  `version`). The caller treats that as **unknown, not zero**, like any missing value. A view
+  component that depends on it shows "needs <plugin>: off" with a link to turn it on, not a blank
+  and not a zero;
+- its events stop and nothing is queued; on `core.plugin_enabled` the dependent refreshes what it
+  derives.
+
+`required = true` is allowed only for third-party plugins that are add-ons of another plugin. The
+Functions page then turns the dependency on together with the dependent, after showing both, and
+refuses to turn it off while the dependent is on, naming the dependent. ADR-0125's `.toggle`
+scenario runs every plugin once with each of its used plugins off, and that run must pass.
+
+**Worked through: `body` → `nutrition`.** `body` (phase 5) owns activity (exercises, runs,
+steps), sleep, weight, the device data of its `rights.archive`, and its own dated norms (a daily
+exercise norm with rest days). Among its read tools are `body_day(day)` (activity against that
+day's norm, sleep, weight) and `body_energy_day(day)`, which answers `{active_kcal, resting_kcal,
+source: device | estimate | none, final}`. It emits `body.day_changed {day}` when a device resync
+or a late entry changes a day's figures. `nutrition` declares:
+
+```toml
+[[uses]]
+plugin = "body"
+version = "^0.1"
+tools = ["body_energy_day"]
+events = ["body.day_changed"]
+required = false
+
+[[on]]
+event = "core.day_closed"
+tool = "nutrition_close_day"
+
+[[on]]
+event = "body.day_changed"
+tool = "nutrition_close_day"
+```
+
+- **Energy target from expenditure.** The nutrition setting `energy_target_mode` is `fixed` (the
+  default: the owner's dated range) or `expenditure` (the range is energy spent plus or minus a
+  dated margin). In `expenditure` mode `nutrition_day` calls `body_energy_day` for the day. It
+  answers intake, expenditure, balance and the derived target, each with its source.
+- **The day closes.** On `core.day_closed`, `nutrition_close_day` writes a `day_summary` row:
+  totals, completeness, the targets in force and, if `body` answered, the expenditure with its
+  source. A past day is judged by this row. On `body.day_changed` for a closed day (the watch
+  synced the next morning), it recomputes only the expenditure columns; meals are untouched.
+- **`body` is off.** `body_energy_day` answers `unavailable: off`. In `expenditure` mode:
+  - the energy target and the balance are unknown, not silently the fixed range;
+  - the energy `stat` says "energy spent: the body plugin is off";
+  - the protein, free sugar, saturated fat and fibre targets are unaffected;
+  - the setting offers to switch to `fixed`.
+
+  Closed days keep the expenditure they stored, with its source and time. Nutrition's `.toggle`
+  run checks exactly this.
+- **Exercise and nutrition on one screen.** This is composition, not dependency. The home page
+  (core) shows the card of every enabled plugin, each filled from its own read tools: the
+  exercise count against its norm from `body`, the day's energy and protein from `nutrition`,
+  side by side, neither reading the other. A plugin's own tab may also show a `stat` bound to a
+  used plugin's `client` read tool listed in its `[[uses]]`, with the same "off" rendering.
+- **The evening summary** is nutrition's schedule (section 11.4), not an event handler. It calls
+  `nutrition_day`, which already includes expenditure when `body` is on.
+
+The reference deployment does this with two scripts writing one day file and a dashboard parsing
+it with its own copy of the rules; an exercise norm is parsed by the dashboard and again by a
+fallback script. Under this record each number has one owner, and every other plugin reads it
+through that owner's tool.
+
+### 11. The first plugin: `nutrition` ("Питание и КБЖУ")
+
+#### 11.1 Store
 
 | Table | What it holds | From the reference deployment's lesson |
 |---|---|---|
@@ -283,12 +420,13 @@ owner. There are no down-migrations; the backup is the way back.
 | `meal_revision` | every edit of a meal: the previous version, the reason, the time | corrections edit in place and stay auditable |
 | `target` | dated targets: energy range, protein minimum, free sugar and saturated fat as a share of energy, fibre minimum | a past day is judged by the targets it had |
 | `waiting` | open questions with options | "one slice or two?" in chat, web and card |
+| `day_summary` | per closed day: totals, completeness, the targets in force, the expenditure from `body` with its source if it answered (section 10) | a past day is judged as it was; a late device sync updates only its own columns |
 
 The seven values are required on every item, each either known or marked an estimate; null means
 unknown and is never summed as zero. Caffeine is optional and absent means unknown. A weight
 without a qualifier is raw. All of these are checks in the program, not in the prompt.
 
-#### 10.2 Tools
+#### 11.2 Tools
 
 | Tool | Kind | Faces | What the program does |
 |---|---|---|---|
@@ -301,38 +439,55 @@ without a qualifier is raw. All of these are checks in the program, not in the p
 | `nutrition_day` | read | agent, client | the day's meals, totals, shares of energy, the targets of that day and each one's state (met, over, under, unknown) |
 | `nutrition_period` | read | agent, client | sums and averages over days (averages over completed days only), the matrix of the tab |
 | `nutrition_waiting` | read/write | agent, client | open questions; an answer |
+| `nutrition_close_day` | write | none (the host calls it for `core.day_closed` and `body.day_changed`) | writes or updates the day's `day_summary`; idempotent on the event id |
 
 The agent's skill (`skills/nutrition-logging/`) is the generic part of the reference skill: the
 catalogue is the default and is not asked about, look up a place's menu before estimating, a
 packaged product goes through its barcode, the photo of the label may come after the photo of the
 dish, a short "done" is matched against recent reminders before it is read as food, report the
-meal's values, the day's total and the gap to the protein target in two lines. The owner-specific
-lessons of the reference notes stay with the owner's deployment.
+meal's values, the day's total and the gap to the protein target in two lines. Of the reference
+notes, these become generic skill text: an alias without a question; the owner's number wins;
+a brand change goes to the catalogue first; a weight is raw unless said otherwise; label, then
+Open Food Facts, then an estimate, with the source named; a value read in kJ is converted and
+marked; sweeteners are not free sugar; the dish photo may come before the label; a pack eaten
+in fractions and a pot eaten over days are a dish; a meal logged after the fact keeps the time
+eaten; the same meal reported twice is one; a correction edits in place; a named place's menu
+is looked up before estimating; a question about a food is not a report of eating it. These
+stay with the owner's deployment: their products and nicknames, places and countries, protein
+sources, and anything about medication.
 
-#### 10.3 Views
+#### 11.3 Views
 
 Web tab: `stat` energy, protein, free sugar share, saturated fat share, fibre against the day's
 targets; `waiting`; `ledger` of the day; `matrix` of the week (energy, protein, fibre, caffeine);
 `series` of energy and protein over a month; `catalogue`; `settings` (targets, reminder times).
 Mini App card: energy and protein against targets, one `waiting`.
 
-#### 10.4 Settings and schedules
+#### 11.4 Settings and schedules
 
 Settings: the targets (dated; no default for energy and protein, the owner sets them on the first
-day; WHO defaults for free sugar below 10 % and saturated fat at most 10 % of energy, fibre at
-least 25 g), "weights are raw" (on), the reminder times. Schedules: an optional "what did you
-eat?" at times the owner picks (off until set), and an evening summary of the day (on, after the
-last meal time, respecting quiet hours).
+day; WHO defaults for free sugar below 10 % and saturated fat at most 10 % of energy, fibre at least
+25 g), "weights are raw" (on), `energy_target_mode` (`fixed` or `expenditure`, section 10;
+`expenditure` is offered only while `body` is installed), the reminder times. Schedules: an optional
+"what did you eat?" at times the owner picks (off until set), and an evening summary of the day (on,
+after the last meal time, respecting quiet hours).
 
-#### 10.5 Not nutrition
+Events (section 10). Nutrition emits `nutrition.meal_logged {meal_id, day, at}`,
+`nutrition.meal_corrected {meal_id, day}` and `nutrition.day_changed {day}` (a late meal or a
+correction for a day already closed). It listens to `core.day_closed` and, through its
+`[[uses]]`, to `body.day_changed`. In phase 1 nobody else listens. The first outside listener
+is expected to be `meds` (phase 5): a dose taken "with food" can wait for `nutrition.meal_logged`
+instead of a fixed time, and with nutrition off it falls back to its fixed time.
+
+#### 11.5 Not nutrition
 
 Meds and supplements (with their dose reminders), activity, sleep and weight are other plugins
 (`meds`, `body`), even though the reference deployment keeps them in one day file. Garmin and
 other device data arrive as connectors (C11) into the archive; the `body` plugin reads those
-sources by its `rights.archive`. Ordering food from a delivery service is not a plugin of this
-record.
+sources by its `rights.archive`. Nutrition reads `body` only as section 10 shows. Ordering food
+from a delivery service is not a plugin of this record.
 
-#### 10.6 Moving the reference deployment
+#### 11.6 Moving the reference deployment
 
 An importer is not shipped code: a one-off hive card converts the reference deployment's day files
 (every meal as one `meal` with one free-description item carrying its stored values, estimates
@@ -340,20 +495,28 @@ and caffeine kept, `origin = import`) and its Markdown catalogue (model-assisted
 reviewed against its source mark) through the plugin's own write tools, so every imported row
 passes the same checks as a new one. The old files stay as they are until the owner retires them.
 
-### 11. Evals
+### 12. Evals
 
 The package's `evals/` follows ADR-0125 section 6.10 unchanged: the ten required scenarios and the
 nutrition additions of its item 3 (photo, text, barcode, named place; aliases without a question;
 barcode from the local catalogue first; totals equal the sum exactly; caffeine on caffeinated
 drinks). This record adds three assertions to `plugin.nutrition` that come from its store:
 a correction leaves one meal and one revision; a product version change leaves old meals' values
-untouched; a day boundary other than midnight puts a meal at 01:30 in the previous day.
+untouched; a day boundary other than midnight puts a meal at 01:30 in the previous day. From
+section 10 it adds three more: with `body` off, `nutrition_day` in `expenditure` mode answers
+the energy target and balance unknown and the other targets unchanged; `core.day_closed`
+delivered twice leaves one `day_summary`; a `Call` to a tool not in `[[uses]]`, or to a `write`
+tool, is refused by the host.
 
-### 12. Phases, each with its own ADR where hard rule 2 asks for one
+### 13. Phases, each with its own ADR where hard rule 2 asks for one
 
 1. **C12 0.1.0, `paseka-plugins`, the `nutrition` program and package, agent face only.** The
-   owner uses nutrition in chat with the logic in code; the reference deployment moves (10.6).
-   ADRs: the contract, the host binary, the crate `plugin-nutrition`.
+   owner uses nutrition in chat with the logic in code; the reference deployment moves (11.6).
+   ADRs: the contract, the host binary, the crate `plugin-nutrition`. C12 0.1.0 already holds
+   `[[uses]]`, `[[event]]`, `[[on]]` and the `Call`/`Result` messages; the host ships the outbox and
+   `core.day_closed` now, because nutrition closes its days with it. Calls between plugins are
+   first exercised in phase 5 with `body`; until then `energy_target_mode = expenditure` is not
+   offered.
 2. **`paseka-api` and the web client with the view components and the three themes.** The
    Functions page toggles plugins; the nutrition tab and the advanced prompts page work.
 3. **The Mini App** with the card form of the views.
@@ -375,6 +538,9 @@ untouched; a day boundary other than midnight puts a meal at 01:30 in the previo
 - Owner settings that are state (enabled plugins, targets, prompt overrides) live in SQLite stores,
   not in `paseka.toml`; they are backed up through ADR-0118 and edited from the dashboard or the
   console by the same operations.
+- Plugins depend on each other only through declared read tools and declared events, so a
+  plugin can always be turned off: its dependents show "unknown" where its data was, never a
+  zero and never an error page.
 - ADR-0125 section 6.10 gets the package it checks; its `.contract` scenario reads this record's
   manifest.
 
@@ -392,6 +558,16 @@ untouched; a day boundary other than midnight puts a meal at 01:30 in the previo
   isolation for `.rights`.
 - **Each plugin in its own repository from the start**: contract changes would need coordinated
   releases while C12 is young. Kept for phase 4.
+- **Reading another plugin's store read-only** for dependencies: it couples the reader to the
+  other plugin's schema, which then cannot migrate freely, and it bypasses `[rights]`. The read
+  tools are the plugin's public interface; the store is not.
+- **A shared core metric store** (energy spent, weight) that plugins write and read: the core
+  would own domain meanings it does not understand, and two plugins could write one metric.
+- **Only events, with each plugin keeping copies of what it needs**: every dependent would
+  re-implement another domain's corrections. Events say what changed; reads fetch the current
+  value from its owner.
+- **No events, only schedules and polling**: "the day has closed" and "the watch resynced
+  yesterday" would need every plugin to keep its own timer and diff, which section 6 forbids.
 - **A port of the reference agent's plugins**: Hermes plugins are in-process hooks on the agent
   loop (ADR-0016), a different thing; there is nothing to port for product plugins, so this
   record is a design, not a deviation.
