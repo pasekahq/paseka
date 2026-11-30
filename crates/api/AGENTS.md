@@ -25,6 +25,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
+- **The hive** (ADR-0130 section 8): with `hive_mcp.hive_command` and `hive_mcp.hive_config` set,
+  `src/board.rs` runs the hive's CLI `board --json` (argv, never a shell, cleared environment,
+  20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. The hive
+  places each card; this crate only splits two of its columns into five and writes every time
+  as the install's wall time.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`. No HTTP
   framework, async runtime or TLS crate; a new one needs an ADR.
 - The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the

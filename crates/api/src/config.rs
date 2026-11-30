@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use paseka_contracts::config::{Config, Language, Value};
 
+use crate::board::HiveCli;
+
 /// The address `api.listen` defaults to.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8760";
 /// The variable that names the state directory; the unit sets it to its `StateDirectory`.
@@ -29,6 +31,9 @@ pub struct Settings {
     pub timezone: Option<String>,
     /// `engine.day_start`, if set.
     pub day_start: Option<String>,
+    /// The hive's CLI of `hive_mcp.hive_command` and `hive_mcp.hive_config`, when both are set:
+    /// the agents' board and Home's "done today" and "next" read its `board --json`.
+    pub hive: Option<HiveCli>,
 }
 
 impl Settings {
@@ -67,6 +72,10 @@ impl Settings {
             language,
             timezone: string("engine.timezone")?,
             day_start: string("engine.day_start")?,
+            hive: hive_cli(
+                string("hive_mcp.hive_command")?.as_deref(),
+                string("hive_mcp.hive_config")?.as_deref(),
+            )?,
         })
     }
 
@@ -78,6 +87,31 @@ impl Settings {
     /// Whether the session cookie must be `Secure`.
     pub fn secure(&self) -> bool {
         self.url.starts_with("https://")
+    }
+}
+
+/// The hive's CLI of `command` and `config`, both absolute; none when neither is set.
+///
+/// # Errors
+/// The rule it breaks.
+pub fn hive_cli(command: Option<&str>, config: Option<&str>) -> Result<Option<HiveCli>, String> {
+    match (command, config) {
+        (None, None) => Ok(None),
+        (Some(command), Some(config)) => {
+            let argv: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+            if !argv.first().is_some_and(|p| p.starts_with('/')) {
+                return Err("hive_mcp.hive_command must start with an absolute path".into());
+            }
+            if !config.starts_with('/') {
+                return Err("hive_mcp.hive_config must be an absolute path".into());
+            }
+            Ok(Some(HiveCli {
+                argv,
+                config: PathBuf::from(config),
+            }))
+        }
+        (Some(_), None) => Err("hive_mcp.hive_command is set without hive_mcp.hive_config".into()),
+        (None, Some(_)) => Err("hive_mcp.hive_config is set without hive_mcp.hive_command".into()),
     }
 }
 
@@ -166,6 +200,26 @@ mod tests {
             assert!(parse_url(bad).is_err(), "{bad}");
         }
         assert_eq!(authority("https://Dash.example.org"), "Dash.example.org");
+    }
+
+    #[test]
+    fn the_hives_cli() {
+        assert_eq!(hive_cli(None, None), Ok(None));
+        let cli = hive_cli(
+            Some("/usr/bin/python3  /opt/hive-py/scripts/hive.py"),
+            Some("/etc/hive.toml"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            cli.argv,
+            ["/usr/bin/python3", "/opt/hive-py/scripts/hive.py"]
+        );
+        assert_eq!(cli.config, PathBuf::from("/etc/hive.toml"));
+        assert!(hive_cli(Some("python3 hive.py"), Some("/c")).is_err());
+        assert!(hive_cli(Some("/bin/hive"), Some("c.toml")).is_err());
+        assert!(hive_cli(Some("/bin/hive"), None).is_err());
+        assert!(hive_cli(None, Some("/c")).is_err());
     }
 
     #[test]

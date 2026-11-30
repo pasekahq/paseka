@@ -100,7 +100,7 @@
   .top { grid-area: top; padding: 22px 24px 18px; }
   .nav { grid-area: nav; padding: 0 14px; overflow: visible; }
   .foot { grid-area: foot; flex-direction: column; gap: 6px; padding: 14px 24px 18px; border-top: 1px solid var(--line); margin: 0 14px; }
-  .main { grid-area: main; max-width: 1180px; margin: 0; padding: 30px 44px 64px; border-left: 1px solid var(--line); min-height: 100vh; }
+  .main { grid-area: main; max-width: 1560px; margin: 0; padding: 30px 44px 64px; border-left: 1px solid var(--line); min-height: 100vh; }
   .nav-in { position: sticky; top: 12px; flex-direction: column; width: auto; gap: 18px; }
   .nav-group { flex-direction: column; gap: 2px; }
   .tab { justify-content: flex-start; }

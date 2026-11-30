@@ -12,6 +12,7 @@ use paseka_contracts::BUILD_VERSION;
 use serde_json::{Value, json};
 
 use crate::assets;
+use crate::board::{self, Board};
 use crate::config::Settings;
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
@@ -35,6 +36,8 @@ pub struct Server {
     host: Box<dyn Host>,
     clock: Box<Clock>,
     zone: Zone,
+    board: Option<Box<dyn Board>>,
+    server_name: Option<String>,
     connections: AtomicUsize,
 }
 
@@ -50,11 +53,26 @@ impl Server {
         Self {
             store: Store::new(&settings.state),
             zone: load_zone(settings.timezone.as_deref()),
+            board: settings
+                .hive
+                .clone()
+                .map(|cli| Box::new(board::Cli::new(cli)) as Box<dyn Board>),
+            server_name: std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty()),
             settings,
             host,
             clock,
             connections: AtomicUsize::new(0),
         }
+    }
+
+    /// This server with `board` as the hive's board, or none.
+    #[must_use]
+    pub fn with_board(mut self, board: Option<Box<dyn Board>>) -> Self {
+        self.board = board;
+        self
     }
 
     /// The login and session store.
@@ -175,6 +193,7 @@ impl Server {
             }
             ("GET", ["session"]) => Response::json(200, &self.session_info()),
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
+            ("GET", ["board"]) => self.board(),
             ("GET", ["settings"]) => Response::json(200, &self.core_settings()),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
@@ -371,6 +390,7 @@ impl Server {
             "url": self.settings.url,
             "version": BUILD_VERSION,
             "prompt_check": false,
+            "board": self.board.is_some(),
             "themes": assets::THEMES,
             "components": assets::COMPONENTS,
         })
@@ -383,15 +403,53 @@ impl Server {
             Ok(list) => (self.with_local_times(list), Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
+        let (done, next, why) = match self.board.as_deref().map(Board::snapshot) {
+            None => (Value::Null, Value::Null, "not_available"),
+            Some(Err(e)) => {
+                eprintln!("paseka-api: board: {e}");
+                (Value::Null, Value::Null, "unavailable")
+            }
+            Some(Ok(snapshot)) => {
+                let now = self.now();
+                let today = self.today();
+                (
+                    board::done_today(&snapshot, &today, &|t| self.logical_day(t)),
+                    board::next(&snapshot, now, &|t| self.local_time(t)),
+                    "",
+                )
+            }
+        };
+        let reason = |v: &Value| if v.is_null() { json!(why) } else { Value::Null };
         json!({
             "today": self.today(),
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
-            "done": null,
-            "done_reason": "not_available",
-            "next": null,
-            "next_reason": "not_available",
+            "done_reason": reason(&done),
+            "next_reason": reason(&next),
+            "done": done,
+            "next": next,
         })
+    }
+
+    /// The agents' board: the hive's board in five columns (`board::columns`).
+    fn board(&self) -> Response {
+        let Some(board) = self.board.as_ref() else {
+            return refusal(
+                404,
+                "not_configured",
+                "no hive: set hive_mcp.hive_command and hive_mcp.hive_config",
+            );
+        };
+        match board.snapshot() {
+            Ok(snapshot) => Response::json(
+                200,
+                &board::columns(&snapshot, self.now(), &|t| self.local_time(t)),
+            ),
+            Err(e) => {
+                eprintln!("paseka-api: board: {e}");
+                refusal(503, "unavailable", "the hive's board cannot be read now")
+            }
+        }
     }
 
     fn core_settings(&self) -> Value {
@@ -402,6 +460,10 @@ impl Server {
             "today": self.today(),
             "writable": false,
             "version": BUILD_VERSION,
+            "server": {
+                "name": self.server_name,
+                "address": self.settings.url,
+            },
         })
     }
 }
@@ -410,10 +472,18 @@ impl Server {
     /// The owner's logical day now: the date of `engine.timezone` at now minus `engine.day_start`
     /// (ADR-0126 section 6), as the plugin host computes it.
     pub fn today(&self) -> String {
-        let now = i64::try_from((self.clock)()).unwrap_or(i64::MAX);
+        self.logical_day(self.now())
+    }
+
+    /// The owner's logical day of Unix time `t`.
+    pub fn logical_day(&self, t: i64) -> String {
         let start = self.settings.day_start.as_deref().map_or(0, minutes_of) * 60;
-        let local = now + self.zone.offset_at(now) - start;
+        let local = t + self.zone.offset_at(t) - start;
         date_of_days(local.div_euclid(86_400))
+    }
+
+    fn now(&self) -> i64 {
+        i64::try_from((self.clock)()).unwrap_or(i64::MAX)
     }
 
     /// `YYYY-MM-DD HH:MM` of Unix time `t` in the install's zone.
