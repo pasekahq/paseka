@@ -1074,10 +1074,14 @@ fn a_processing_row_a_killed_consumer_left_expires_uncertain_without_a_publish()
     // Only the lower bound is the behaviour: an idle loop without the lease's due time would
     // wait for a publish that never comes, which the wait catches (#340).
     assert!(seen >= at + 1.0, "expired before its lease");
-    assert_eq!(
-        engine.count(),
-        calls,
-        "the restarted loop called the engine"
+    // The restarted loop calls the engine only to hand the expired event to the agent
+    // (ADR-0135), never again for the event itself.
+    let injects = engine.calls("inject");
+    assert!(
+        injects[1..]
+            .iter()
+            .all(|(body, _)| body["event_id"] == json!("inbox:uncertain:evt:1")),
+        "the restarted loop injected the event again: {calls} calls before, {injects:?}"
     );
 }
 
@@ -1345,6 +1349,18 @@ fn without_the_delivery_loop_a_pull_is_not_taken() {
     assert_eq!(engine.count(), 0);
 }
 
+/// Polls the row of `id`, which may not be stored yet, until `done` holds, at most [`WAIT`].
+fn wait_stored(inbox: &Inbox, id: &str, done: impl Fn(&EventRow) -> bool) -> EventRow {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(row) = inbox.get(id).expect("get").filter(|row| done(row)) {
+            return row;
+        }
+        assert!(Instant::now() < deadline, "row {id} never settled");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The JSON of the stored payload of `row`.
 fn payload_of(row: &EventRow) -> Value {
     let packet: Value = serde_json::from_slice(&row.packet).expect("packet");
@@ -1366,7 +1382,7 @@ fn an_event_that_ends_uncertain_is_handed_to_the_agent_once_and_the_handoff_neve
     assert_eq!(handoff, "inbox:uncertain:evt:1");
     // The engine answers the handoff's turn `no_answer` too: it ends uncertain, and no handoff
     // of the handoff follows.
-    let handed = run.wait_row(&handoff, settled);
+    let handed = wait_stored(&run.inbox, &handoff, settled);
     assert_eq!(state(&handed), ("uncertain", Some("uncertain"), 1));
     let packet: Value = serde_json::from_slice(&handed.packet).expect("packet");
     assert_eq!(
@@ -1438,7 +1454,7 @@ fn an_event_uncertain_before_the_start_is_handed_on_at_the_first_step() {
             at
         },
     );
-    let handed = run.wait_row("inbox:uncertain:hive:h_1:done", settled);
+    let handed = wait_stored(&run.inbox, "inbox:uncertain:hive:h_1:done", settled);
     assert_eq!(state(&handed), ("done", Some("silent"), 1));
     assert_eq!(
         payload_of(&handed),
