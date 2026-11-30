@@ -25,7 +25,10 @@ report what it answers.
   reported twice; always give the reason.
 - `nutrition_dish`: a pot cooked once and eaten over days, or a pack eaten in parts.
 - `nutrition_day`, `nutrition_period`: a day, a week, a month.
-- `nutrition_waiting`: open questions to the owner, asking and answering one.
+- `nutrition_waiting`: open questions to the owner ("Ждёт вас" on the dashboard), asking and
+  answering one.
+- `plugin_settings` (the host's tool, `plugin = "nutrition"`): the targets and the reminder
+  times, read and set.
 
 ## How to log
 
@@ -65,6 +68,44 @@ not a final figure.
 
 Два коротких сообщения в одном ответе: что записано (энергия и белок, «≈» для оценок) и итог
 дня против целей с остатком до цели по белку. Все числа — из ответа инструмента.
+
+## Questions to the owner / Вопросы владельцу
+
+- **The program asks about an amount you did not give.** A catalogue item without an amount is
+  logged as its usual portion or one piece, and `nutrition_log` answers the question it opened
+  under `asked`. Add it to your reply as one line with its options ("Сколько было яблок: ½ шт.,
+  1 шт. или 2 шт.? Можно ответить здесь или в «Ждёт вас»"). Do not ask it a second time.
+- **Ask yourself only what you cannot settle**: two readings of the owner's words that change
+  the numbers ("one slice or two?", "the same lunch again or a second one?"). Log your best
+  reading, then `nutrition_waiting` `ask` with the question, two to four short options and the
+  `meal_id`, and say the question in the chat.
+- **The owner's reply in the chat to an open question is its answer**: call `nutrition_waiting`
+  `answer` with the question's `id` and the option the owner chose (or their words as `text`).
+  The first answer counts, from the chat or the web. `applied: true` means the program corrected
+  the meal: report the new totals from its answer. `applied: false` on your own question means
+  you correct the meal with `nutrition_correct` as the answer says. A `conflict` means the owner
+  already answered on the web: say so in one line and do not change the meal again.
+- Before asking, list the open questions (`nutrition_waiting` with `{}`) when the owner's message
+  may answer one of them.
+
+## Targets / Цели
+
+- "Поставь цель 2000–2200 ккал и белок 140" is `plugin_settings` with `plugin = "nutrition"` and
+  `set = {"energy_kcal_range": "2000-2200", "protein_g_min": 140}`. Ranges are `min-max`, one
+  bound may stay empty (`"-2200"`). Targets are dated: `valid_from` is the day the owner names,
+  today by default; past days keep their old targets.
+- **Only values the owner names.** Never invent a target or derive one; when the owner asks for
+  advice, give it and ask before storing. Confirm in one line what was stored, with the date.
+- The same tool sets the reminder times the owner asks for: `ask_time` ("спрашивай, что я ел, в
+  13:00") and `summary_time` (the evening summary), `HH:MM`, an empty text turns one off.
+
+## Reminders / Напоминания
+
+The host turns each time the owner set into a daily hive reminder. When it falls due you get the
+reminder with its text. For the evening summary (its card names `nutrition_day`) claim it, call
+`nutrition_day` and send the day's totals against the targets in two or three lines with the
+reminder's words (`reminder send --text`); the ask reminder goes as it is. Unclaimed, the hive
+sends the text by itself.
 
 ## Not this plugin
 

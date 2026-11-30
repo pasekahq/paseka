@@ -14,6 +14,9 @@ pub struct AdminLoginsReset {
     /// Every declared login instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<bool>,
+    /// Also clear the `exhausted`, `rate_limited` and dead-model marks and the window readings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<bool>,
 }
 
 /// Login status after the reset.
@@ -58,7 +61,7 @@ impl AdminLoginsResetAnswerLoginsItemStatus {
 pub struct AdminLoginsResetAnswerLoginsItem {
     /// Login name.
     pub login: String,
-    /// The login had an `auth_stale` or `auth_dead` mark, now cleared.
+    /// The login had an `auth_stale` or `auth_dead` mark, or with `quota` a quota mark or a window reading, now cleared.
     pub cleared: bool,
     /// Login status after the reset.
     pub status: AdminLoginsResetAnswerLoginsItemStatus,

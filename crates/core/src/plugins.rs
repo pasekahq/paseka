@@ -8,6 +8,7 @@ pub mod manifest;
 pub mod mcp;
 pub mod registry;
 pub mod run;
+pub mod series;
 pub mod zone;
 
 use std::ffi::OsString;
@@ -46,6 +47,9 @@ pub struct Settings {
     pub launcher: PathBuf,
     /// The directory of the plugins' programs: this host's own.
     pub bin_dir: PathBuf,
+    /// `hive_mcp.hive_command` and `hive_mcp.hive_config`: the hive's CLI that carries the
+    /// plugins' `[[schedule]]` as series; none makes no series.
+    pub hive: Option<series::HiveCli>,
 }
 
 fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
@@ -124,6 +128,10 @@ impl Settings {
             Language::Ru => "ru",
             Language::En => "en",
         };
+        let hive = series::hive_cli(
+            optional(config, "hive_mcp.hive_command")?.as_deref(),
+            optional(config, "hive_mcp.hive_config")?.as_deref(),
+        )?;
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)
@@ -140,6 +148,7 @@ impl Settings {
             lang,
             launcher: launcher.to_path_buf(),
             bin_dir,
+            hive,
         })
     }
 }

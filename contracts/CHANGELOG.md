@@ -11,6 +11,17 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   a route through the qb gateway's own config edit (default true), and qbd's socket and the file of
   a qbd client's bearer the page reads the logins' state with (default `/run/qb/qb.sock`, none).
 
+## C4 0.4.0
+- Transcribed again at the qb release pin pasekahq/quota-balancer@9147270 (qb 0.3.0, additive):
+  `AdminLoginsReset` gains the optional `quota`, which also clears the `exhausted`,
+  `rate_limited` and dead-model marks and the window readings of the logins;
+  `LoginReset.cleared` is described to match. Fixture `AdminLoginsReset.quota`.
+
+## C4G 1.0.0 at pasekahq/quota-balancer@9147270 (qb 0.3.0)
+- Vendored again byte for byte at the release pin; qb keeps the version 1.0.0 (ADR-0038).
+  Additive: the same optional `quota` of `AdminLoginsReset` and the description of
+  `LoginReset.cleared`. The engine calls neither.
+
 ## C2 0.8.0
 - New tool `hive_cooldown_clear` (additive, ADR-0071 amendment): `HiveCooldownClearInput` (`name`,
   a vendor or external executor name `^[a-z0-9][a-z0-9_-]*$` of 1 to 64 characters, and `reason`,

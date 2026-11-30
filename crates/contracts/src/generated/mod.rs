@@ -58,7 +58,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C4",
-        version: "0.3.1",
+        version: "0.4.0",
         file: "c4-qb.openapi.json",
         title: "qb /v1 API",
         status: "vendored",

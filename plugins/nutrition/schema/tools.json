@@ -390,7 +390,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{meal: {meal_id, local_at, day, items, totals}, day: {day, totals, complete, stats, targets}}"
+      "description": "{meal: {meal_id, local_at, day, items, totals}, day: {day, totals, complete, stats, targets}, asked?: [{id, question, options, meal_id}]}: asked are the questions the program opened about items logged with their default amount"
     }
   },
   "nutrition_correct": {
@@ -851,7 +851,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{asked?, answered?, open: [{id, question, options, created_at, meal_id}]}"
+      "description": "{asked?, answered?: {id, answer, applied, meal?, day?}, open: [{id, question, options, created_at, meal_id}]}: an answer to a question the program opened corrects the meal (applied) when it names grams"
     }
   },
   "nutrition_close_day": {

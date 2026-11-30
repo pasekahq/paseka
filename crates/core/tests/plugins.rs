@@ -127,6 +127,7 @@ fn install(tag: &str) -> (Scratch, Settings) {
         lang: "en",
         launcher,
         bin_dir: bin_dir(),
+        hive: None,
     };
     (scratch, settings)
 }
@@ -595,4 +596,184 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         listed.lines().any(|l| l.starts_with("fake 0.1.0 off")),
         "{listed}"
     );
+}
+
+/// A stand-in for the hive's CLI: it appends its arguments to `$HIVE_CONFIG.log`, answers
+/// `create --json` with a new card id and `stop` with one line.
+const FAKE_HIVE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HIVE_CONFIG.log"
+case "$1" in
+create) n=$(wc -l < "$HIVE_CONFIG.log"); printf '{"id": "h_%08d", "created": true}\n' "$n" ;;
+stop) echo "$2 stopped" ;;
+esac
+"#;
+
+/// The fake hive's log once a line containing every one of `needles` is in it.
+fn hive_line(log: &Path, needles: &[&str]) -> String {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = fs::read_to_string(log).unwrap_or_default();
+        if let Some(line) = text
+            .lines()
+            .find(|line| needles.iter().all(|n| line.contains(n)))
+        {
+            return line.to_owned();
+        }
+        assert!(
+            Instant::now() < until,
+            "no hive call with {needles:?} in:\n{text}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn hive_calls(log: &Path) -> usize {
+    fs::read_to_string(log).unwrap_or_default().lines().count()
+}
+
+#[test]
+fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
+    let (scratch, settings) = install("series");
+    let port = free_port();
+    let hive = scratch.0.join("hive.sh");
+    fs::write(&hive, FAKE_HIVE).unwrap();
+    let hive_config = scratch.0.join("hive.toml");
+    let log = scratch.0.join("hive.toml.log");
+    let config = scratch.0.join("paseka.toml");
+    fs::write(
+        &config,
+        format!(
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n\n[hive_mcp]\nhive_command = \"/bin/sh {}\"\nhive_config = \"{}\"\n",
+            scratch.0.join("skills").display(),
+            settings.dir.display(),
+            settings.state.display(),
+            settings.socket.display(),
+            settings.env_file.display(),
+            hive.display(),
+            hive_config.display(),
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _daemon = Daemon(child);
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
+        assert!(Instant::now() < until, "the daemon did not start");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let token = fs::read_to_string(&settings.env_file)
+        .unwrap()
+        .trim()
+        .strip_prefix("Authorization=Bearer ")
+        .unwrap()
+        .to_owned();
+
+    // On, with both times empty (the defaults): no series.
+    cli(&config, &["enable", "nutrition"]);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(hive_calls(&log), 0, "{:?}", fs::read_to_string(&log));
+
+    // The owner sets the ask time on the web: one daily reminder series at that time.
+    let mut set = request(ClientOp::SettingsSet, Some("nutrition"));
+    set.key = Some("ask_time".to_owned());
+    set.value = Some("13:00".to_owned());
+    assert!(client::send(&settings.socket, &set).unwrap().ok);
+    let ask = hive_line(&log, &["create", "--cron=0 13 * * *"]);
+    for want in [
+        "--kind=series_run",
+        "--source=plugin:nutrition",
+        "--reminder=What did you eat since the last meal you told me about?",
+    ] {
+        assert!(ask.contains(want), "{want} not in {ask}");
+    }
+
+    // The agent sets the targets and the summary time the owner named in the chat.
+    let init = post(
+        port,
+        &token,
+        None,
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "0"}}}),
+    );
+    let session = init.session.unwrap();
+    assert!(tool_names(port, &token, &session).contains(&"plugin_settings".to_owned()));
+    let set = rpc(
+        port,
+        &token,
+        &session,
+        3,
+        "tools/call",
+        &json!({"name": "plugin_settings", "arguments": {"plugin": "nutrition", "set": {
+            "energy_kcal_range": "2000-2200", "protein_g_min": 140, "summary_time": "21:30"}}}),
+    );
+    assert_eq!(set["isError"], json!(false), "{set}");
+    // A wrong value is refused and stores nothing, not even the valid one beside it.
+    let wrong = rpc(
+        port,
+        &token,
+        &session,
+        4,
+        "tools/call",
+        &json!({"name": "plugin_settings", "arguments": {"plugin": "nutrition", "set": {
+            "fibre_g_min": 30, "protein_g_min": "a lot"}}}),
+    );
+    assert_eq!(wrong["isError"], json!(true), "{wrong}");
+    // The web reads the same targets through the client socket.
+    let mut day = request(ClientOp::Call, Some("nutrition"));
+    day.tool = Some("nutrition_day".to_owned());
+    let stats = client::send(&settings.socket, &day)
+        .unwrap()
+        .result
+        .unwrap()["stats"]
+        .clone();
+    assert_eq!(
+        stats["energy_kcal"]["target"]["min"],
+        json!(2000.0),
+        "{stats}"
+    );
+    assert_eq!(
+        stats["energy_kcal"]["target"]["max"],
+        json!(2200.0),
+        "{stats}"
+    );
+    assert_eq!(stats["protein_g"]["target"]["min"], json!(140.0), "{stats}");
+    assert_eq!(stats["fibre_g"]["target"]["min"], json!(25.0), "{stats}");
+    let summary = hive_line(&log, &["create", "--cron=30 21 * * *"]);
+    assert!(summary.contains("nutrition_day"), "{summary}");
+
+    // A changed time stops the old series and makes a new one.
+    let card = format!("h_{:08}", 1);
+    rpc(
+        port,
+        &token,
+        &session,
+        5,
+        "tools/call",
+        &json!({"name": "plugin_settings", "arguments": {"plugin": "nutrition", "set": {"ask_time": "07:15"}}}),
+    );
+    hive_line(&log, &["stop", card.as_str()]);
+    hive_line(&log, &["create", "--cron=15 7 * * *"]);
+
+    // Off stops every series of the plugin; nothing new is made while it is off.
+    cli(&config, &["disable", "nutrition"]);
+    let calls = {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            if text.lines().filter(|l| l.starts_with("stop")).count() == 3 {
+                break text.lines().count();
+            }
+            assert!(Instant::now() < until, "not every series stopped:\n{text}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(hive_calls(&log), calls);
 }

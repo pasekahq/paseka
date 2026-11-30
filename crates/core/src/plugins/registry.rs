@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS core_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS series (
+  plugin TEXT NOT NULL,
+  schedule TEXT NOT NULL,
+  cron TEXT NOT NULL,
+  card TEXT NOT NULL,
+  PRIMARY KEY (plugin, schedule)
+);
 ";
 
 /// One row of `plugin`.
@@ -96,6 +103,19 @@ pub struct Due {
     pub payload: String,
     /// When it was emitted, Unix seconds.
     pub at: i64,
+}
+
+/// One row of `series`: a plugin's schedule and the hive series that carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesRow {
+    /// The plugin.
+    pub plugin: String,
+    /// The schedule's id.
+    pub schedule: String,
+    /// The cron expression the series was made with.
+    pub cron: String,
+    /// The hive card of the series.
+    pub card: String,
 }
 
 /// The open registry.
@@ -450,6 +470,62 @@ impl Registry {
                 "INSERT INTO core_state (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = ?2",
                 params![key, value],
+            )
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+    /// Every series the host made and has not stopped.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn series(&self) -> Result<Vec<SeriesRow>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plugin, schedule, cron, card FROM series ORDER BY plugin, schedule")
+            .map_err(|e| sql(&e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SeriesRow {
+                    plugin: r.get(0)?,
+                    schedule: r.get(1)?,
+                    cron: r.get(2)?,
+                    card: r.get(3)?,
+                })
+            })
+            .map_err(|e| sql(&e))?;
+        rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
+    }
+
+    /// Records the series `card` of `plugin`'s `schedule` made with `cron`.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn set_series(
+        &self,
+        plugin: &str,
+        schedule: &str,
+        cron: &str,
+        card: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO series (plugin, schedule, cron, card) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(plugin, schedule) DO UPDATE SET cron = ?3, card = ?4",
+                params![plugin, schedule, cron, card],
+            )
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
+    /// Forgets the series of `plugin`'s `schedule` (it was stopped).
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn drop_series(&self, plugin: &str, schedule: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM series WHERE plugin = ?1 AND schedule = ?2",
+                params![plugin, schedule],
             )
             .map(|_| ())
             .map_err(|e| sql(&e))
