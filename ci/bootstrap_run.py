@@ -835,10 +835,18 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return sudo("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}",
                     f"XDG_RUNTIME_DIR=/run/user/{uid}", "PATH=/usr/bin:/bin", *command)
 
+    def su_login(command: str) -> tuple[str, ...]:
+        """The argv of ``command`` in the account's login shell in its home with the environment
+        of ``su - <account>``, no ``XDG_RUNTIME_DIR``; ``runuser -u`` opens no logind session,
+        which would keep the account's manager up past the uninstall's linger off."""
+        _, home = account()
+        return ("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}", f"USER={ACCOUNT}",
+                f"LOGNAME={ACCOUNT}", "SHELL=/bin/bash", "PATH=/usr/local/bin:/usr/bin:/bin",
+                "bash", "-l", "-c", f"cd && {command}")
+
     def su_shell(command: str) -> subprocess.CompletedProcess[str]:
-        """``command`` in a login shell of the account as ``su - <account>`` gives it: the
-        account's own environment without ``XDG_RUNTIME_DIR``."""
-        return sudo("runuser", "-l", ACCOUNT, "-c", f"unset XDG_RUNTIME_DIR; {command}")
+        """``command`` in the account's ``su -`` login shell of ``su_login``, without a terminal."""
+        return sudo(*su_login(command))
 
     def qb_absent() -> list[str]:
         """The qb files, units and group that are there."""
@@ -1072,8 +1080,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             except Failure as e:
                 raise Failure(f"after a turn answered {turn.stdout.strip()[:400]!r}: {e}") from e
             command = dead.split("run as this account: ", 1)[1]
-            sudo_tty("runuser", "-l", ACCOUNT, "-c", f"unset XDG_RUNTIME_DIR; {command}",
-                     answer=paste, cwd=cwd)
+            sudo_tty(*su_login(command), answer=paste, cwd=cwd)
             if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
                 raise Failure(f"after {command!r} the fake vendor got {Vendor.grants[grants:]}")
             after = signed_in()
