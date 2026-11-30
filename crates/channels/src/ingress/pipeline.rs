@@ -10,7 +10,7 @@ use paseka_contracts::config::Language;
 use serde_json::Value;
 
 use super::coalesce::{Coalescer, Timing};
-use super::command::{Command, StashRequest};
+use super::command::{Command, FeedbackRequest, StashRequest};
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::forward_label;
 use super::localtime::Zone;
@@ -94,6 +94,16 @@ pub enum Output {
         /// The language of the owner's Telegram client, which the stash answers in when
         /// `engine.language` is unset.
         owner_language: Option<Language>,
+    },
+    /// Answer an owner request of the feedback block with `paseka-feedback` (ADR-0134): never a
+    /// turn.
+    Feedback {
+        /// Chat to reply in.
+        chat_id: i64,
+        /// The request's message.
+        message_id: i64,
+        /// The request.
+        request: FeedbackRequest,
     },
     /// Tell the owner something at once (a failed download).
     Notice {
@@ -186,7 +196,7 @@ impl Ingress {
                     self.on_message(message, update.update_id, edited, now, &mut out);
                 }
             }
-            Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now),
+            Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now, &mut out),
             // A button press: the guest gate's were offered to the gate first; none is a turn.
             Some(UpdateKind::Callback(_)) | None => self.stats.skipped_updates += 1,
         }
@@ -234,7 +244,12 @@ impl Ingress {
         turn
     }
 
-    fn on_reaction(&mut self, reaction: &MessageReactionUpdated, now: Instant) {
+    fn on_reaction(
+        &mut self,
+        reaction: &MessageReactionUpdated,
+        now: Instant,
+        out: &mut Vec<Output>,
+    ) {
         // Only the owner's private chat is served; a reaction elsewhere must not wake the agent
         // into a group.
         if reaction.chat.kind != "private" {
@@ -257,6 +272,20 @@ impl Ingress {
             .as_ref()
             .and_then(|t| t.text_of(reaction.chat.id, reaction.message_id));
         let record = ReactionRecord::new(reaction, ts, text);
+        // A reaction on the bot's own message is also a feedback mark (ADR-0127 section 2,
+        // ADR-0134); the wake-up below goes on as before.
+        if matches!(record.text, Some((_, Author::Bot))) {
+            for emoji in &record.emojis {
+                out.push(Output::Feedback {
+                    chat_id: reaction.chat.id,
+                    message_id: reaction.message_id,
+                    request: FeedbackRequest::Reaction {
+                        emoji: emoji.clone(),
+                        at_ms: reaction.date.saturating_mul(1000),
+                    },
+                });
+            }
+        }
         if record.wakes() && self.wake.is_none() {
             self.wake = Some((now + self.config.reactions.wake_delay, record.chat_id));
         }
@@ -389,6 +418,17 @@ impl Ingress {
                 message_id: msg.message_id,
                 request,
                 owner_language: owner_language(msg),
+            });
+            return;
+        }
+        if let Some(request) = FeedbackRequest::parse(&text) {
+            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
+                out.push(Output::Turn(self.turn(pending)));
+            }
+            out.push(Output::Feedback {
+                chat_id: msg.chat.id,
+                message_id: msg.message_id,
+                request,
             });
             return;
         }

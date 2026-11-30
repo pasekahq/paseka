@@ -3,6 +3,7 @@
 //! (ADR-0036), and the owner's stash of secrets (ADR-0128).
 
 mod channel;
+mod feedback;
 mod follow;
 mod guest_gate;
 mod inbox;

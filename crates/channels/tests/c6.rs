@@ -245,6 +245,9 @@ fn a_text_turn_reaches_submit_turn_with_its_context_on_the_chats_session() {
             "channel": "telegram",
             "context": "- 👍 на моё сообщение #5",
             "message_id": 7,
+            // The Telegram `date` of the message in milliseconds: the start of the response
+            // time the owner feels (C6 0.16.0, ADR-0134).
+            "received_at": 1_790_000_000_000_u64,
         })]
     );
 }

@@ -257,6 +257,10 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
+    roundtrip::<c::DraftBugReport>("c6/valid/DraftBugReport.error.json");
+    roundtrip::<c::DraftBugReport>("c6/valid/DraftBugReport.story.json");
+    roundtrip::<c::DraftBugReportRequest>("c6/valid/DraftBugReportRequest.full.json");
+    roundtrip::<c::DraftBugReportRequest>("c6/valid/DraftBugReportRequest.minimal.json");
     roundtrip::<c::Empty>("c6/valid/Empty.none.json");
     roundtrip::<c::Error>("c6/valid/Error.not_found.json");
     roundtrip::<c::ErrorCode>("c6/valid/ErrorCode.too_large.json");
@@ -306,6 +310,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.message_id.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.new_session.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.prompt.json");
+    roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.received_at.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.queue_full.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.queued.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.started.json");
@@ -332,6 +337,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.running.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
+    refused::<c::DraftBugReportRequest>("c6/invalid/DraftBugReportRequest.extra_tools.json");
     refused::<c::InboxTurnsRequest>("c6/invalid/InboxTurnsRequest.extra_field.json");
     refused::<c::InjectResponse>("c6/invalid/InjectResponse.extra_field.json");
     refused::<c::InterruptRequest>("c6/invalid/InterruptRequest.extra_field.json");

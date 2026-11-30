@@ -328,6 +328,24 @@ fn apply_line(
             }
             touched.insert(id);
         }
+        "timing" => {
+            let Some(id) = turn(tx)? else { return Ok(()) };
+            tx.execute(
+                "UPDATE turn SET first_visible_ms = ?2, total_ms = ?3, reply_chars = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    number(line, "first_visible_ms").map(|n| n as i64),
+                    number(line, "total_ms").map(|n| n as i64),
+                    number(line, "reply_chars").map(|n| n as i64),
+                ],
+            )
+            .map_err(sql)?;
+            let shape = load_turn(tx, id)?;
+            for name in turn_signals(&shape, settings) {
+                add_signal(tx, id, name, at_ms)?;
+            }
+            touched.insert(id);
+        }
         "interrupt" => {
             let target = match ids {
                 (Some(session), Some(n)) => tx

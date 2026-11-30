@@ -599,6 +599,14 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
             ("reply_chars", Number),
         ],
     ),
+    (
+        "timing",
+        &[
+            ("first_visible_ms", Number),
+            ("total_ms", Number),
+            ("reply_chars", Number),
+        ],
+    ),
     ("interrupt", &[]),
     ("reset", &[("gap_s", Number)]),
 ];
