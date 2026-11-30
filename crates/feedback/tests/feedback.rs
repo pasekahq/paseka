@@ -288,7 +288,16 @@ fn the_batch_carries_no_canary_and_its_consent_is_bound_to_the_bytes() {
     let parsed: paseka_contracts::generated::c13::Batch =
         serde_json::from_slice(&built.bytes).unwrap();
     assert_eq!(parsed.cases.len(), 1);
-    batch::rebuilt(&batch::find(&store.conn, &built.sha256).unwrap().unwrap()).unwrap();
+    let shown = batch::find(&store.conn, &built.sha256).unwrap().unwrap();
+    batch::rebuilt(&shown).unwrap();
+    // Bytes changed after they were shown are refused before anything else.
+    let mut edited = shown.clone();
+    edited.bytes.push(b' ');
+    assert!(
+        batch::rebuilt(&edited)
+            .unwrap_err()
+            .contains("hash that was shown")
+    );
 
     // A newer digest replaces the shown batch: the older hash is refused.
     let newer = batch::digest(&mut store, &s, NOON + 130_000)

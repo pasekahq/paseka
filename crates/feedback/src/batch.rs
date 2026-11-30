@@ -278,8 +278,14 @@ pub fn digest(
 }
 
 /// The stored bytes of `doc` parsed into their closed type and rebuilt through the projection;
-/// `Err` when that gives other bytes.
+/// `Err` when that gives other bytes, or when the bytes no longer have the sha256 the owner was
+/// shown (consent is bound to the exact bytes, ADR-0127 section 7).
 pub fn rebuilt(doc: &Doc) -> Result<(), String> {
+    if crate::sha256_hex(&doc.bytes) != doc.sha256 {
+        return Err(
+            "the stored bytes do not have the hash that was shown; nothing was approved".to_owned(),
+        );
+    }
     let again = match doc.kind.as_str() {
         "batch" => {
             let batch: c13::Batch = serde_json::from_slice(&doc.bytes)
