@@ -37,9 +37,10 @@
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
 # --system-engine, once root installed the engine's system unit, leaves the engine's user unit out
 # and installs the clients' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3 and
-# docs/runbooks/backup-restore.md. A run that
-# changes nothing calls no systemctl and says so. It never prints the token. Without a qb gateway
-# socket it says that root mode sets qb up.
+# docs/runbooks/backup-restore.md; with profile minimal its output names profile system, the one
+# root installs, and no line of install.sh on the user unit. A run that changes nothing calls no
+# systemctl and says so. It never prints the token. Without a qb gateway socket it says that root
+# mode sets qb up.
 # As root, --user NAME creates the account with its home or takes an existing one, turns its linger
 # on, starts user@<uid>.service and runs this account install as NAME in that manager, its answers
 # as flags and the token in a file only NAME reads. Before any write it refuses a symbolic link or
@@ -51,13 +52,14 @@
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
 # the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
 # drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
-# read from /dev/tty without echo, unless the login's credential exists; without one it prints
-# that command. --sandbox with --profile minimal or full runs the account install with --sandbox.
-# --profile system first installs the engine's
-# system unit and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or
-# with --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
-# --owner-full-access, runs the account install with
-# --system-engine, then enables the system engine, or restarts it on a change. The root record
+# read from /dev/tty without echo, unless the login's credential exists; without a terminal, or
+# when qb login fails, it prints the root command that runs the login as NAME and reloads the
+# gateway, and the run ends as one that signed in. --sandbox with --profile minimal or full runs
+# the account install with --sandbox. --profile system first installs the engine's system unit
+# and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
+# --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
+# --owner-full-access, runs the account install with --system-engine, then enables the system
+# engine, or restarts it on a change. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
 # system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
 # the account uninstall. With profile full, after the checks of NAME's files and before the
@@ -769,8 +771,13 @@ account_main() {
     cat "$work/install.err" >&2
     fail install "deploy/install.sh failed on $release"
   fi
-  # install.sh ends with the systemctl steps for an operator, which this script runs itself.
-  sed '/^next, as this account:$/,$d' "$work/install.out"
+  # install.sh ends with the systemctl steps for an operator, which this script runs itself, and
+  # its line on the engine's user unit, which the system unit replaces, would mislead.
+  if [ "$engine" = system ]; then
+    sed -e '/^next, as this account:$/,$d' -e "/^the engine's user unit /d" "$work/install.out"
+  else
+    sed '/^next, as this account:$/,$d' "$work/install.out"
+  fi
   installed=0
   if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' "$work/install.out"; then installed=1; changed=1; fi
   units_changed=0
@@ -790,6 +797,9 @@ account_main() {
   enabled=$recorded
   save_record
 
+  # The minimal units beside the system engine are what root's profile system installs.
+  shown=$profile
+  if [ "$engine" = system ] && [ "$profile" = minimal ]; then shown=system; fi
   units=$minimal_units
   if [ "$profile" = full ]; then units=$full_units; fi
   units=$(printf '%s' "$units" | tr -s ' \n' '  ')
@@ -817,7 +827,7 @@ account_main() {
     fi
   done
   if [ "$changed" -eq 0 ] && [ -z "$extra" ] && [ -z "$fresh" ]; then
-    echo "nothing changed: the release, paseka.toml, the token file and the units of profile $profile are as they were"
+    echo "nothing changed: the release, paseka.toml, the token file and the units of profile $shown are as they were"
     exit 0
   fi
   calls=""
@@ -828,7 +838,7 @@ account_main() {
   if [ -n "$extra" ]; then
     # shellcheck disable=SC2086 # unit names hold no space
     reason=$(systemctl --user disable --now $extra 2>&1 < /dev/null) || fail units "systemctl --user disable --now $extra: $reason"
-    calls="$calls${calls:+; }disabled and stopped $extra (not in profile $profile)"
+    calls="$calls${calls:+; }disabled and stopped $extra (not in profile $shown)"
   fi
   enabled=""
   for unit in $recorded; do
@@ -849,7 +859,7 @@ account_main() {
   fi
 
   identity=$(sed -n 's/^identity //p' "$record" | head -n 1)
-  echo "installed paseka $identity, profile $profile, bot $name for the owner id $owner"
+  echo "installed paseka $identity, profile $shown, bot $name for the owner id $owner"
   echo "systemctl --user: ${calls:-no call}"
   echo "config $toml and bot token $tokenfile (mode 0600); rename the bot with engine.bot_name there"
   if [ "$profile" = full ]; then
@@ -1254,15 +1264,17 @@ qb_gateway_step() {
 }
 
 # Signs the gateway's login in with qb login as $user, the paste read from the terminal without
-# echo, unless the login's credential exists; without a terminal prints the command.
+# echo, unless the login's credential exists. Without a terminal, or when qb login fails, it
+# prints the root command that does it later and the run goes on.
 qb_login_step() {
-  run="$qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service"
+  # The command sets the account's XDG_RUNTIME_DIR itself: su - leaves it unset.
+  run="stty -echo; runuser -u $user -- env -i HOME=$home PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$uid sh -c 'cd / && $qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service'; stty echo"
   if as_account test -e "$cred"; then
     echo "kept the qb credential $cred; qb login skipped"
     return 0
   fi
   if [ "$tty" -eq 0 ]; then
-    echo "no terminal for qb login: as $user, run $run to sign the gateway in with the owner's Claude subscription; the engine's turns fail until then"
+    echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
     return 0
   fi
   echo "qb login $qb_login: open the URL below in a browser on any device, sign in with the Claude account of the subscription and paste the code#state the page shows here (it is not echoed)"
@@ -1273,7 +1285,10 @@ qb_login_step() {
   stty echo < /dev/tty
   echo_off=""
   echo > /dev/tty
-  [ "$status" -eq 0 ] || fail login "qb login exited $status and wrote no credential; as $user, run $run"
+  if [ "$status" -ne 0 ]; then
+    echo "warning: qb login exited $status: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
+    return 0
+  fi
   reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
     fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
   calls="$calls${calls:+; }reloaded qb-gateway.service of $user"
@@ -1597,7 +1612,9 @@ root_main() {
     fi
   fi
   qb_login_step
-  echo "installed for the account $user, profile $profile, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
+  where=""
+  if [ "$profile" = system ]; then where=" with the engine's system unit $system_unit"; fi
+  echo "installed for the account $user, profile $profile$where, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
 }
 
 # The whole run is one function, so a shell reading this script from a pipe runs nothing of a
