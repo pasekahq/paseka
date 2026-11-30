@@ -186,6 +186,7 @@ fn c4_fixtures_match_the_types() {
     use paseka_contracts::generated::c4 as c;
     roundtrip::<c::AdminLoginsReset>("c4/valid/AdminLoginsReset.all.json");
     roundtrip::<c::AdminLoginsReset>("c4/valid/AdminLoginsReset.logins.json");
+    roundtrip::<c::AdminLoginsReset>("c4/valid/AdminLoginsReset.quota.json");
     roundtrip::<c::AdminLoginsResetAnswer>("c4/valid/AdminLoginsResetAnswer.basic.json");
     roundtrip::<c::AdminReloadAnswer>("c4/valid/AdminReloadAnswer.counts.json");
     roundtrip::<c::AdminRoles>("c4/valid/AdminRoles.roles_file.json");
