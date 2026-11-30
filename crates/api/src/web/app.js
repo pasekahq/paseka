@@ -83,16 +83,14 @@
 
   // ---------- days ----------
 
-  // The owner's logical day in `engine.timezone`, shifted by `engine.day_start` (ADR-0126 section 6).
+  // The owner's logical day as the API computes it in `engine.timezone` with `engine.day_start`
+  // (ADR-0126 section 6, ADR-0130 section 4); never the browser's date.
   function logicalToday() {
-    const tz = state.settings && state.settings.timezone;
-    const start = (state.settings && state.settings.day_start) || '00:00';
-    const hm = start.split(':');
-    const minutes = (Number(hm[0]) || 0) * 60 + (Number(hm[1]) || 0);
-    const shifted = new Date(Date.now() - minutes * 60000);
-    const opts = { year: 'numeric', month: '2-digit', day: '2-digit' };
-    if (tz) opts.timeZone = tz;
-    try { return new Intl.DateTimeFormat('en-CA', opts).format(shifted); } catch (e) { return shifted.toISOString().slice(0, 10); }
+    return (state.settings && state.settings.today) || '';
+  }
+
+  function refreshSettings() {
+    return api('GET', '/api/settings').then(function (settings) { state.settings = settings; }, function () {});
   }
 
   function addDays(day, n) {
@@ -668,7 +666,6 @@
   });
 
   window.PasekaApp = {
-    timezone: function () { return state.settings ? state.settings.timezone : null; },
     lineDiff: lineDiff,
   };
 
@@ -677,7 +674,7 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '') {
-      loadPlugins().then(render, render);
+      refreshSettings().then(loadPlugins).then(render, render);
     } else {
       render();
     }

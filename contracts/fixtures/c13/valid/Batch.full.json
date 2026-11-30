@@ -1,0 +1,123 @@
+{
+  "contract": "C13",
+  "version": "0.1.0",
+  "header": {
+    "batch_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "install_id": "00112233445566778899aabbccddeeff",
+    "paseka": "v0.1.0-3-gabc1234",
+    "language": "en",
+    "period_from": "2026-11-29",
+    "period_to": "2026-11-30",
+    "optional_signals": []
+  },
+  "days": [
+    {
+      "date": "2026-11-30",
+      "route": "main",
+      "turns": 37,
+      "requests": 52,
+      "tokens_in": 184000,
+      "tokens_out": 9100,
+      "compactions": 1,
+      "tool_calls": 21,
+      "tool_errors": 2,
+      "tools": [
+        {
+          "name": "terminal",
+          "calls": 9,
+          "errors": 1
+        },
+        {
+          "name": "mcp",
+          "calls": 7,
+          "errors": 1
+        },
+        {
+          "name": "other",
+          "calls": 5,
+          "errors": 0
+        }
+      ],
+      "models": [
+        {
+          "vendor": "example-vendor",
+          "model": "example-model-1",
+          "requests": 52
+        }
+      ],
+      "errors": [
+        {
+          "class": "timeout",
+          "count": 1
+        }
+      ],
+      "first_visible_ms": {
+        "count": 30,
+        "p50": 2100,
+        "p90": 9400,
+        "max": 41000
+      },
+      "total_ms": {
+        "count": 30,
+        "p50": 8200,
+        "p90": 61000,
+        "max": 190000
+      },
+      "slow": 2,
+      "cases": [
+        {
+          "signal": "stopped",
+          "count": 1
+        },
+        {
+          "signal": "reaction_negative",
+          "count": 1
+        },
+        {
+          "signal": "reaction_positive",
+          "count": 3
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "n": 1,
+      "group": "explicit",
+      "signals": [
+        "reaction_negative",
+        "slow"
+      ],
+      "date": "2026-11-30",
+      "hour_utc": 17,
+      "route": "main",
+      "vendor": "example-vendor",
+      "model": "example-model-1",
+      "steps": 3,
+      "requests": 3,
+      "tokens_in": 21000,
+      "tokens_out": 800,
+      "compactions": 0,
+      "end": "completed",
+      "tools": [
+        {
+          "name": "web_search",
+          "ms": 1200,
+          "is_error": false
+        },
+        {
+          "name": "mcp",
+          "ms": 30500,
+          "is_error": true
+        }
+      ],
+      "queue_ms": 40,
+      "first_visible_ms": 34000,
+      "total_ms": 52000,
+      "input_len": "m",
+      "reply_len": "l",
+      "images": 0
+    }
+  ],
+  "cases_dropped": 0
+}

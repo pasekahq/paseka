@@ -1,4 +1,4 @@
-//! The values of food (ADR-0129 section 4): the seven required nutrients and the optional ones,
+//! The values of food (ADR-0133 section 4): the seven required nutrients and the optional ones,
 //! a value `null` when unknown, totals that never count unknown as zero, and the state of a
 //! total against its target.
 

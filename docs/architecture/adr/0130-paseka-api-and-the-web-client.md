@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
-Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0128 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
+Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
 
@@ -16,7 +16,7 @@ plugin, "the data stays"), Settings, Advanced (prompts with the verbatim warning
 `МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ`, a diff with the factory text,
 "restore factory", "check after edit"), and nothing about tariffs, prices or payments.
 
-The host `paseka-plugins` (ADR-0128) serves the plugins to clients on a Unix socket: one JSON
+The host `paseka-plugins` (ADR-0129) serves the plugins to clients on a Unix socket: one JSON
 request, one JSON answer, `op` one of `plugins`, `toggle`, `view`, `call`, `settings`,
 `settings_set`, `prompts`, `prompt`, `prompt_set`, `prompt_restore`, `waiting` (C12
 `ClientRequest` / `ClientResponse`).
@@ -46,7 +46,7 @@ A new table `[api]`:
 | `api.listen` | the TCP address, default `127.0.0.1:8760`; any address may be set, a non-loopback one is the owner's choice |
 | `api.url` | the address the owner opens, the base of the login link and the one other `Host` and `Origin` the daemon accepts besides `listen` (for a reverse proxy); default `http://<api.listen>` |
 
-The plugin host's socket is `plugins.socket` of ADR-0128 (default
+The plugin host's socket is `plugins.socket` of ADR-0129 (default
 `$XDG_RUNTIME_DIR/paseka/plugins.sock`). The session state lives in
 `$PASEKA_API_STATE`, which the unit sets to its `StateDirectory` `%S/paseka/api`, else in
 `$XDG_STATE_HOME/paseka/api` (`$HOME/.local/state/paseka/api`), the same directory for the unit
@@ -83,13 +83,13 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 |---|---|
 | `POST /api/login`, `POST /api/logout` | section 3 |
 | `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6) |
-| `GET /api/home` | `waiting` of the host; `done` and `next` are `null` with a reason (below) |
+| `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` are `null` with a reason (below) |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
 | `POST /api/plugins/<name>/call/<tool>` | `call`, the body the tool's `args` |
 | `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
-| `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only |
+| `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, and `today` |
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore` |
 
 - A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
@@ -103,6 +103,14 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   "not shown yet" instead of an empty list that would read as "nothing done".
 - The daemon computes nothing a plugin computes. It substitutes no argument (the client
   replaces `$day` and `$today`) and caches no answer.
+- Days and times are the install's, never the browser's: the owner's day and a plugin's times
+  are in `engine.timezone` (else the zone of `/etc/localtime`, else UTC, as the plugin host
+  chooses) shifted by `engine.day_start`. The daemon reads that zone with a copy of the host's
+  `TZif` reader (modules share no code, ADR-0001) and answers the logical day as `today`, which
+  the client uses for `$today` and the first `$day`, and a waiting question's `created_at` also
+  as `created_local` (`YYYY-MM-DD HH:MM`). The client shows a time only from such local text
+  (a meal's `local_at`) and converts no Unix time into a date or time; a browser in another
+  zone shows the same `12:19` the program stored.
 
 ### 5. The web client
 

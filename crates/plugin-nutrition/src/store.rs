@@ -1,4 +1,4 @@
-//! The store `store.sqlite` (ADR-0129 section 3): opened in the directory the host names,
+//! The store `store.sqlite` (ADR-0133 section 3): opened in the directory the host names,
 //! migrated forward from the package's `schema/NNNN-<slug>.sql`, seeded once from
 //! `seed/products.json`.
 

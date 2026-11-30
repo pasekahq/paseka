@@ -306,8 +306,9 @@ jobs:
       # the connector runner paseka-connectors (ADR-0056 section 8).
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
-      # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2).
-      - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|ring|webpki-roots'"
+      # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
+      # for the AES-256-GCM of the owner's stash only (ADR-0128).
+      - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|webpki-roots'"
       # The shipped helper, and the helper with the loopback test switch the RSS driver runs.
       - run: cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --features web-loopback-http --bin paseka-web --target x86_64-unknown-linux-musl --target-dir target/web-loopback
@@ -326,11 +327,13 @@ jobs:
       - run: cargo build --release --locked -p paseka-priv --target x86_64-unknown-linux-musl
       # The backup (ADR-0118 section 13).
       - run: cargo build --release --locked -p paseka-backup --target x86_64-unknown-linux-musl
-      # The nutrition plugin's program (ADR-0129); the host paseka-plugins comes with paseka-core.
+      # The feedback (ADR-0131).
+      - run: cargo build --release --locked -p paseka-feedback --target x86_64-unknown-linux-musl
+      # The nutrition plugin's program (ADR-0133); the host paseka-plugins comes with paseka-core.
       - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
       # The dashboard and the clients' API (ADR-0130 section 7).
       - run: cargo build --release --locked -p paseka-api --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-plugins, paseka-plugin-nutrition and paseka-api
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition and paseka-api
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox
@@ -346,6 +349,7 @@ jobs:
           target/x86_64-unknown-linux-musl/release/paseka-priv
           target/x86_64-unknown-linux-musl/release/paseka-garden-embed
           target/x86_64-unknown-linux-musl/release/paseka-backup
+          target/x86_64-unknown-linux-musl/release/paseka-feedback
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
       # the gateway stopped (its socket file left) and the token refused.

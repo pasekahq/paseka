@@ -1,0 +1,10 @@
+{
+  "batch_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "install_id": "00112233445566778899aabbccddeeff",
+  "paseka": "v0.1.0-3-gabc1234",
+  "language": "en",
+  "period_from": "2026-11-29",
+  "period_to": "2026-11-30",
+  "optional_signals": [],
+  "chat_id": 123456789
+}

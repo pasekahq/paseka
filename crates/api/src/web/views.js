@@ -75,17 +75,14 @@ window.PasekaViews = (function () {
     return { label: label.charAt(0).toUpperCase() + label.slice(1), unit: unit };
   }
 
+  // The `HH:MM` of a local wall time the plugin or the API answers (`12:19`,
+  // `2026-11-30 12:19`, `2026-11-30T12:19`), shown as is: the owner's times are in the
+  // install's zone, and the client converts no epoch into the browser's (ADR-0130 section 4).
+  // A number (Unix seconds) has no wall time here and shows nothing.
   function timeOf(value) {
-    if (value === null || value === undefined || value === '') return '';
-    const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      const m = /(\d{1,2}:\d{2})/.exec(String(value));
-      return m ? m[1] : String(value);
-    }
-    const tz = window.PasekaApp && window.PasekaApp.timezone();
-    const opts = { hour: '2-digit', minute: '2-digit' };
-    if (tz) opts.timeZone = tz;
-    try { return new Intl.DateTimeFormat(I.lang(), opts).format(date); } catch (e) { return date.toISOString().slice(11, 16); }
+    if (typeof value !== 'string' || value === '') return '';
+    const m = /(?:^|[ T])(\d{1,2}:\d{2})/.exec(value);
+    return m ? m[1] : '';
   }
 
   function dayLabel(day, short) {
@@ -200,7 +197,7 @@ window.PasekaViews = (function () {
       if (!records.length) { box.appendChild(h('p.empty', { text: t('empty_ledger') })); return; }
       const list = h('ol.ledger');
       records.forEach(function (rec) {
-        const at = timeOf(rec.at || rec.time || rec.logged_at);
+        const at = timeOf(rec.local_at || rec.time || rec.at);
         const head = [
           h('span.rec-time', { text: at }),
           h('span.rec-text', { text: textOf(rec, TEXT_KEYS) }),
@@ -323,9 +320,10 @@ window.PasekaViews = (function () {
       const list = h('ul.plain-list');
       items.forEach(function (item) {
         if (typeof item !== 'object' || item === null) { list.appendChild(h('li', { text: String(item) })); return; }
-        const when = item.at || item.time || item.day;
+        const time = timeOf(item.local_at || item.time || item.at);
+        const when = time || (item.day ? dayLabel(item.day, true) : '');
         list.appendChild(h('li', null,
-          when ? h('span.li-time', { text: item.day && !item.at ? dayLabel(item.day, true) : timeOf(when) }) : null,
+          when ? h('span.li-time', { text: when }) : null,
           h('span.li-text', { text: textOf(item, TEXT_KEYS) }),
           item.detail || item.summary ? h('span.li-detail', { text: I.text(item.detail || item.summary) }) : null));
       });
@@ -360,7 +358,7 @@ window.PasekaViews = (function () {
       append(li, [
         h('span.q-mark', { 'aria-hidden': 'true', text: '?' }),
         h('p.q-text', { text: entry.question }),
-        entry.created_at ? h('p.q-meta', { text: t('asked_at', { t: timeOf(entry.created_at) }) }) : null,
+        timeOf(entry.created_local) ? h('p.q-meta', { text: t('asked_at', { t: timeOf(entry.created_local) }) }) : null,
         opts,
         note,
       ]);

@@ -1,0 +1,20 @@
+# AGENTS.md: `paseka-stash`
+
+Stash level 1 (ADR-0128): the one-time form protocol v1 of the owner's secrets (`form`), the
+encrypted store at rest (`store`) and the `{{secret:NAME}}` references (`placeholders`,
+`substitute`).
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- It is a library crate (class `"lib"`, ADR-0072): no workspace dependency, no binary; it reads no
+  environment or `paseka.toml`, spawns nothing and opens no socket. It reads and writes files only
+  under the directory its caller hands `Store::new`; `default_dir` takes the variables as
+  arguments. Its users are `paseka-channels` (the one writer) and `paseka-engine` (a reader); a
+  new user needs an ADR. `cargo xtask arch` enforces this.
+- Crypto is `ring` 0.17 only (ECDH P-256, HKDF-SHA256, AES-256-GCM); no other crypto crate.
+- The form protocol must match `docs/stash/seal.mjs` byte for byte: a change of either changes
+  both, bumps the version and is checked by `tests/node.rs`, which runs the page's module under
+  Node (it fails without `node` when `CI` is set).
+- A value never appears in an error, a `Debug` output or a file in clear; errors name files and
+  secret names only.
+- Check: `python3 -m ci.broad_check` from the repository root.

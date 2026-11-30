@@ -79,7 +79,7 @@ fn answers(request: &Value) -> Value {
             "state": "unknown", "unit": "kcal"}})
         }
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
-            "question": "Один кусок или два?", "options": ["один", "два"], "created_at": "2026-11-30T12:00:00Z"}]}),
+            "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
     }
 }
@@ -92,6 +92,10 @@ struct Bed {
 }
 
 fn bed(name: &str, host_up: bool) -> Bed {
+    bed_with(name, host_up, None)
+}
+
+fn bed_with(name: &str, host_up: bool, day_start: Option<&str>) -> Bed {
     let dir = Scratch::new(name);
     let socket = dir.0.join("plugins.sock");
     let seen = if host_up {
@@ -106,7 +110,7 @@ fn bed(name: &str, host_up: bool) -> Bed {
         state: dir.0.join("state"),
         language: "ru",
         timezone: Some("Europe/Belgrade".into()),
-        day_start: None,
+        day_start: day_start.map(str::to_owned),
     };
     let clock = Arc::new(AtomicU64::new(NOW));
     let read = Arc::clone(&clock);
@@ -341,8 +345,72 @@ fn home_shows_waiting_and_says_what_is_not_available() {
     assert_eq!(answer.status, 200);
     let home = body(&answer);
     assert_eq!(home["waiting"][0]["id"], "w1");
+    // The host's epoch stays; the API adds its wall time in the install's zone.
+    assert_eq!(home["waiting"][0]["created_at"], 1_799_990_000);
+    let (local, today) = if belgrade() {
+        ("2027-01-15 06:13", "2027-01-15")
+    } else {
+        ("2027-01-15 05:13", "2027-01-15")
+    };
+    assert_eq!(home["waiting"][0]["created_local"], local);
+    assert_eq!(home["today"], today);
     assert!(home["done"].is_null() && home["done_reason"] == "not_available");
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");
+}
+
+/// Whether the zone database holds the test's zone; without it the API falls back to UTC.
+fn belgrade() -> bool {
+    paseka_api::zone::ZONEINFO_DIRS
+        .iter()
+        .any(|dir| Path::new(dir).join("Europe/Belgrade").is_file())
+}
+
+#[test]
+fn the_logical_day_is_the_installs_not_the_browsers() {
+    // NOW is 2027-01-15 08:00 UTC, 09:00 in Belgrade: before a day start of 10:00 the owner's
+    // day is still the 14th, after one of 08:30 it is the 15th.
+    for (day_start, today) in [
+        (None, "2027-01-15"),
+        (Some("10:00"), "2027-01-14"),
+        (Some("08:30"), "2027-01-15"),
+    ] {
+        let bed = bed_with(
+            &format!("today{}", day_start.unwrap_or("").replace(':', "")),
+            false,
+            day_start,
+        );
+        let cookie = sign_in(&bed);
+        let c = [("cookie", cookie.as_str())];
+        let settings = body(&bed.server.handle(&request("GET", "/api/settings", &c, "")));
+        if belgrade() || day_start.is_none() {
+            assert_eq!(settings["today"], today, "day start {day_start:?}");
+        }
+    }
+}
+
+#[test]
+fn the_client_converts_no_epoch() {
+    // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
+    // section 4); a Date of Unix seconds would show them in the browser's zone.
+    for name in ["/app.js", "/views.js"] {
+        let (_, asset) = paseka_api::assets::find(name).unwrap();
+        let text = String::from_utf8_lossy(asset.bytes);
+        for banned in [
+            "* 1000",
+            "*1000",
+            "Date.now",
+            "getHours",
+            "getTimezoneOffset",
+        ] {
+            assert!(!text.contains(banned), "{name} holds {banned}");
+        }
+        for (at, _) in text.match_indices("new Date(") {
+            assert!(
+                text[at..].starts_with("new Date(day + 'T12:00:00Z')"),
+                "{name}: a Date not of a YYYY-MM-DD day at {at}"
+            );
+        }
+    }
 }
 
 #[test]

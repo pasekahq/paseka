@@ -1,4 +1,4 @@
-//! The plugin host's client socket (ADR-0126 section 4, ADR-0128): one JSON request plus `\n`
+//! The plugin host's client socket (ADR-0126 section 4, ADR-0129): one JSON request plus `\n`
 //! per connection, one JSON answer plus `\n`, at most 1 MiB each way, within 30 s.
 //!
 //! The request is C12's `ClientRequest` and the answer C12's `ClientResponse`; its `result` stays

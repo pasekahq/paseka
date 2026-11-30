@@ -1,4 +1,4 @@
-//! The product plugins' host `paseka-plugins` (ADR-0126, ADR-0128): packages in `plugins.dir`,
+//! The product plugins' host `paseka-plugins` (ADR-0126, ADR-0129): packages in `plugins.dir`,
 //! the registry, one program run per operation under the connectors' launcher, the MCP face for
 //! the engine, the client socket for `paseka-api`, the outbox of events and the core events.
 

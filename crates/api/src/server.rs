@@ -2,6 +2,7 @@
 //! the session, the core settings, and the plugins passed through the plugin host unchanged.
 
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -15,6 +16,7 @@ use crate::config::Settings;
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
 use crate::session::{self, Refused, Store};
+use crate::zone::{self, Zone};
 
 /// The most connections served at once.
 pub const MAX_CONNECTIONS: usize = 8;
@@ -32,6 +34,7 @@ pub struct Server {
     store: Store,
     host: Box<dyn Host>,
     clock: Box<Clock>,
+    zone: Zone,
     connections: AtomicUsize,
 }
 
@@ -46,6 +49,7 @@ impl Server {
     pub fn with(settings: Settings, host: Box<dyn Host>, clock: Box<Clock>) -> Self {
         Self {
             store: Store::new(&settings.state),
+            zone: load_zone(settings.timezone.as_deref()),
             settings,
             host,
             clock,
@@ -376,10 +380,11 @@ impl Server {
         let (waiting, waiting_refusal) = match host::request("waiting", &[("lang", json!(lang))])
             .and_then(|request| self.host.ask(&request))
         {
-            Ok(list) => (list, Value::Null),
+            Ok(list) => (self.with_local_times(list), Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
         json!({
+            "today": self.today(),
             "waiting": waiting,
             "waiting_refusal": waiting_refusal,
             "done": null,
@@ -394,10 +399,78 @@ impl Server {
             "language": self.settings.language,
             "timezone": self.settings.timezone,
             "day_start": self.settings.day_start,
+            "today": self.today(),
             "writable": false,
             "version": BUILD_VERSION,
         })
     }
+}
+
+impl Server {
+    /// The owner's logical day now: the date of `engine.timezone` at now minus `engine.day_start`
+    /// (ADR-0126 section 6), as the plugin host computes it.
+    pub fn today(&self) -> String {
+        let now = i64::try_from((self.clock)()).unwrap_or(i64::MAX);
+        let start = self.settings.day_start.as_deref().map_or(0, minutes_of) * 60;
+        let local = now + self.zone.offset_at(now) - start;
+        date_of_days(local.div_euclid(86_400))
+    }
+
+    /// `YYYY-MM-DD HH:MM` of Unix time `t` in the install's zone.
+    pub fn local_time(&self, t: i64) -> String {
+        let local = t + self.zone.offset_at(t);
+        let secs = local.rem_euclid(86_400);
+        format!(
+            "{} {:02}:{:02}",
+            date_of_days(local.div_euclid(86_400)),
+            secs / 3600,
+            secs % 3600 / 60
+        )
+    }
+
+    /// The host's waiting entries with `created_local`, the install's `YYYY-MM-DD HH:MM` of
+    /// `created_at`: the browser shows that text and converts no epoch.
+    fn with_local_times(&self, mut list: Value) -> Value {
+        if let Some(entries) = list.as_array_mut() {
+            for entry in entries {
+                let at = entry.get("created_at").and_then(Value::as_i64);
+                if let (Some(at), Some(fields)) = (at, entry.as_object_mut()) {
+                    fields.insert("created_local".into(), json!(self.local_time(at)));
+                }
+            }
+        }
+        list
+    }
+}
+
+/// The zone of `engine.timezone`, else of `/etc/localtime`, else UTC: the plugin host's choice.
+fn load_zone(name: Option<&str>) -> Zone {
+    let dirs: Vec<&Path> = zone::ZONEINFO_DIRS.iter().map(Path::new).collect();
+    match name {
+        Some(name) => Zone::named(name, &dirs),
+        None => Zone::from_file(Path::new("/etc/localtime")),
+    }
+    .unwrap_or_else(|e| {
+        eprintln!("paseka-api: time zone: {e}; using UTC");
+        Zone::utc()
+    })
+}
+
+/// Minutes after midnight of `HH:MM`; 0 when malformed.
+fn minutes_of(text: &str) -> i64 {
+    let Some((h, m)) = text.split_once(':') else {
+        return 0;
+    };
+    match (h.trim().parse::<i64>(), m.trim().parse::<i64>()) {
+        (Ok(h), Ok(m)) if (0..24).contains(&h) && (0..60).contains(&m) => h * 60 + m,
+        _ => 0,
+    }
+}
+
+/// `YYYY-MM-DD` of a day count since 1970-01-01.
+fn date_of_days(days: i64) -> String {
+    let (y, m, d) = zone::civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn refusal(status: u16, code: &str, message: &str) -> Response {
@@ -473,5 +546,14 @@ mod tests {
         assert!(!plugin_name(&"a".repeat(33)));
         assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
         assert!(prompt_id("photo.v2") && !prompt_id("..") && !prompt_id("a/b"));
+    }
+
+    #[test]
+    fn day_start_minutes() {
+        assert_eq!(minutes_of("04:30"), 270);
+        assert_eq!(minutes_of("00:00"), 0);
+        assert_eq!(minutes_of("24:00"), 0);
+        assert_eq!(minutes_of("x"), 0);
+        assert_eq!(date_of_days(0), "1970-01-01");
     }
 }

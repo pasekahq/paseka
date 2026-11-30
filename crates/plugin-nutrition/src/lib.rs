@@ -1,4 +1,4 @@
-//! The program of the nutrition product plugin (ADR-0126 section 11, ADR-0129): one C12
+//! The program of the nutrition product plugin (ADR-0126 section 11, ADR-0133): one C12
 //! `Request` in, one `Response` out; the store, its migrations and seed, and the tools.
 
 #![forbid(unsafe_code)]

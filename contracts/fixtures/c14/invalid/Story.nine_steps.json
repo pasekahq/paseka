@@ -1,0 +1,25 @@
+{
+  "title": "The reminder list was not shown",
+  "expected": "A list of tomorrow's reminders.",
+  "actual": "The assistant waited half a minute on an external tool, which failed, then answered with an apology.",
+  "steps": [
+    "a",
+    "a",
+    "a",
+    "a",
+    "a",
+    "a",
+    "a",
+    "a",
+    "a"
+  ],
+  "owner_words": "it hung and then said sorry",
+  "drafted_by": "example-vendor/example-model-mini",
+  "redactions": [
+    {
+      "class": "phone",
+      "count": 1
+    }
+  ],
+  "warnings": []
+}

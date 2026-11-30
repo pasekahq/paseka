@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c12-plugin.schema.json",
   "title": "Product plugin",
-  "description": "C12 (draft): a product plugin (ADR-0126, ADR-0128). A package in `plugins.dir/<name>/` holds `plugin.toml`, whose JSON form is `Manifest`, and the views `views/web.json` and `views/card.json` (`View`). The host `paseka-plugins` runs the plugin's program once per operation: one `Request` line on stdin, then the program writes `Call` lines (each answered by one `CallResult` line on stdin) and ends with one `Response` line on stdout. The host serves the `agent` tools to the engine over MCP and the `client` tools, views, settings and prompts to clients over its Unix socket (`ClientRequest`, `ClientResponse`).",
+  "description": "C12 (draft): a product plugin (ADR-0126, ADR-0129). A package in `plugins.dir/<name>/` holds `plugin.toml`, whose JSON form is `Manifest`, and the views `views/web.json` and `views/card.json` (`View`). The host `paseka-plugins` runs the plugin's program once per operation: one `Request` line on stdin, then the program writes `Call` lines (each answered by one `CallResult` line on stdin) and ends with one `Response` line on stdout. The host serves the `agent` tools to the engine over MCP and the `client` tools, views, settings and prompts to clients over its Unix socket (`ClientRequest`, `ClientResponse`).",
   "x-wire": {
     "request": "the host writes one `Request` as one UTF-8 JSON line on stdin",
     "lines": "the program writes `Call` lines and then one `Response` line on stdout; stdin stays open for the `CallResult` lines and is closed after the `Response`",

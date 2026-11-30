@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Static x86_64-unknown-linux-musl release of the shipped binaries and connectors (ADR-0042
 # section 10, ADR-0056 section 6, ADR-0070, ADR-0071 section 8), the root helper paseka-priv included
-# (ADR-0073), the backup paseka-backup (ADR-0118), the garden's embedder helper
-# paseka-garden-embed with the encoder engine (`native`, ADR-0075, ADR-0104), and the plugins' host
-# paseka-plugins with the first-party plugins' programs and their packages under plugins/
-# (ADR-0128, ADR-0129).
+# (ADR-0073), the backup paseka-backup (ADR-0118), the feedback paseka-feedback (ADR-0131), the
+# garden's embedder helper paseka-garden-embed with the encoder engine (`native`, ADR-0075,
+# ADR-0104), and the plugins' host paseka-plugins with the first-party plugins' programs and their
+# packages under plugins/ (ADR-0133, ADR-0133).
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
 # Builds into ./target with the reproducibility settings of section 10, copies the binaries into
 # OUT_DIR and the test connector into OUT_DIR/connectors/test (its binary and the manifest of
@@ -25,10 +25,11 @@ set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
 BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
-  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-api)
+  paseka-backup paseka-feedback paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
+  paseka-api)
 TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
-# The first-party plugin packages (ADR-0126 section 2, ADR-0128 section 10): every file of plugins/.
+# The first-party plugin packages (ADR-0126 section 2, ADR-0129 section 10): every file of plugins/.
 mapfile -t PLUGIN_FILES < <(cd "$(dirname "$0")/.." && find plugins -type f | LC_ALL=C sort)
 FILES=("${EXECUTABLES[@]}" "$TEST/connector.json" "${PLUGIN_FILES[@]}")
 
@@ -116,6 +117,7 @@ build() (
   cargo_release -p paseka-hive-mcp --bin paseka-hive-mcp
   cargo_release -p paseka-priv
   cargo_release -p paseka-backup
+  cargo_release -p paseka-feedback
   cargo_release -p paseka-api
   cargo_release -p paseka-garden --bin paseka-garden
   cargo_release -p paseka-garden-embed --features native
