@@ -889,6 +889,17 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return sudo("runuser", "-u", ACCOUNT, "--", "env", "-i", f"HOME={home}",
                     f"XDG_RUNTIME_DIR=/run/user/{uid}", "PATH=/usr/bin:/bin", *command)
 
+    def journal(text: str) -> str:
+        """The account's last journal lines of each user unit ``text`` names in a ``FAIL units``
+        line, so a unit that does not stay up shows why."""
+        uid, _ = account()
+        found = []
+        for unit in sorted(set(re.findall(r"(paseka-[a-z-]+\.service) \(", text))):
+            done = sudo("journalctl", "--no-pager", "-o", "cat", "-n", "12", f"_UID={uid}",
+                        f"_SYSTEMD_USER_UNIT={unit}", "+", f"USER_UNIT={unit}")
+            found.append(f"{unit}: " + " | ".join(done.stdout.splitlines()[-12:]))
+        return "; ".join(found)
+
     def su_login(command: str) -> tuple[str, ...]:
         """The argv of ``command`` in the account's login shell in its home with the environment
         of ``su - <account>``, no ``XDG_RUNTIME_DIR``; ``runuser -u`` opens no logind session,
@@ -1121,7 +1132,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         unset = su.stdout.splitlines()
         if su.returncode != 0 or [x.split(" ", 1)[0] for x in unset] != ["ok"] * 6:
             raise Failure(f"paseka doctor in a login shell of {ACCOUNT} without XDG_RUNTIME_DIR "
-                          f"exited {su.returncode} with {unset} {su.stderr.strip()}")
+                          f"exited {su.returncode} with {unset} {su.stderr.strip()} "
+                          f"{journal(su.stdout)}")
         away = f"{cred}.doctor-away"
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
@@ -1280,7 +1292,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if unlike:
             raise Failure(f"not the bytes of {CLIENT_SOURCE.name}: {unlike}")
         units = as_account("systemctl", "--user", "is-enabled", *MINIMAL).stdout.split()
-        if units != ["disabled", "enabled", "enabled"]:
+        if units != ["disabled", "enabled", "enabled", "enabled"]:
             raise Failure(f"systemctl --user is-enabled {MINIMAL}: {units}")
         gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
         if gateway != "active":
