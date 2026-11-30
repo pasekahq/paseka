@@ -66,7 +66,21 @@ pub enum Fault {
     UnknownKey(String),
     /// The dotted key holds a value of another kind than this one.
     WrongKind(String, Kind),
+    /// The dotted key holds a value outside these.
+    NotOneOf(String, &'static [&'static str]),
 }
+
+/// The install language of `engine.language`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    /// `ru`.
+    Ru,
+    /// `en`, the default.
+    En,
+}
+
+const LANGUAGE_KEY: &str = "engine.language";
+const LANGUAGES: &[&str] = &["ru", "en"];
 
 /// Why the file could not be found, read or decoded.
 #[derive(Debug)]
@@ -101,6 +115,9 @@ impl fmt::Display for Error {
                     Fault::UnknownSection(name) => write!(f, "unknown section [{name}]"),
                     Fault::UnknownKey(key) => write!(f, "unknown key {key}"),
                     Fault::WrongKind(key, kind) => write!(f, "{key} must be {}", kind_text(*kind)),
+                    Fault::NotOneOf(key, values) => {
+                        write!(f, "{key} must be one of {}", values.join(", "))
+                    }
                 }
             }
         }
@@ -171,6 +188,25 @@ impl Config {
     /// The entry of the dotted `key`.
     pub fn get(&self, key: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.key == key)
+    }
+
+    /// The install language of `engine.language`, [`Language::En`] when it is unset.
+    ///
+    /// # Errors
+    /// [`Error::Line`] with [`Fault::NotOneOf`] for a value other than `ru` or `en`.
+    pub fn language(&self) -> Result<Language, Error> {
+        let Some(entry) = self.get(LANGUAGE_KEY) else {
+            return Ok(Language::En);
+        };
+        match &entry.value {
+            Value::String(v) if v == "ru" => Ok(Language::Ru),
+            Value::String(v) if v == "en" => Ok(Language::En),
+            _ => Err(Error::Line {
+                path: self.path.clone(),
+                line: entry.line,
+                fault: Fault::NotOneOf(LANGUAGE_KEY.to_owned(), LANGUAGES),
+            }),
+        }
     }
 }
 
