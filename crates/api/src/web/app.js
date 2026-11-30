@@ -620,6 +620,7 @@
       { section: look, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
+      { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
       { section: t('set_server'), title: t('set_server_name'), words: (s.server && s.server.name) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },
@@ -640,9 +641,9 @@
     return words.every(function (w) { return hay.indexOf(w) >= 0; });
   }
 
-  // A plugin setting's words: its label, key, unit and the values it offers, and the plugin's name.
+  // A plugin setting's words: its label, key, unit, the values it offers with their labels, and the plugin's name.
   function entryText(p, entry) {
-    return [I.text(entry.label), entry.key, entry.unit || '', (entry.options || []).join(' '), p.title, p.name].join(' ');
+    return [I.text(entry.label), entry.key, entry.unit || '', (entry.options || []).join(' '), (entry.option_labels || []).join(' '), p.title, p.name].join(' ');
   }
 
   function settingsSearch(main, results) {

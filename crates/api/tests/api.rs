@@ -456,14 +456,35 @@ fn a_plugins_settings_form_has_one_place() {
     );
     assert!(renderer.contains("'#/settings/plugins/'"), "{renderer}");
     let app = text("/app.js");
+    // The core's own form (the evening summary's time, ADR-0139) on Settings → General is not a
+    // plugin's form.
     assert_eq!(
-        app.matches("V.settingsForm(").count(),
+        app.matches("V.settingsForm(").count() - app.matches("V.settingsForm('core'").count(),
         2,
         "the plugin's page and the search draw the form, nothing else"
     );
+    assert_eq!(app.matches("V.settingsForm('core'").count(), 1, "one core form");
     for route in ["'plugins' && parts[2]", "renderSettingsPlugins()", "a.gear"] {
         assert!(app.contains(route), "app.js lacks {route}");
     }
+}
+
+#[test]
+fn the_settings_search_finds_the_evening_summary() {
+    // ADR-0130 section 10 with ADR-0139: the summary's time lives on Settings → General, so the
+    // search index of the general settings carries a row for it.
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let index = app
+        .split("function generalSettings() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the index of the general settings");
+    assert!(index.contains("t('set_summary_time')"), "{index}");
+    let (_, asset) = paseka_api::assets::find("/i18n.js").unwrap();
+    let i18n = String::from_utf8_lossy(asset.bytes).into_owned();
+    assert_eq!(i18n.matches("set_summary_time:").count(), 2, "ru and en");
+    assert_eq!(i18n.matches("set_summary_words:").count(), 2, "ru and en");
 }
 
 #[test]

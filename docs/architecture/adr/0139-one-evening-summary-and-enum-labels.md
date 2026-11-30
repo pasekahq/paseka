@@ -40,8 +40,10 @@ owner's logical day. The first is `summary_time`, `HH:MM` in `engine.timezone`, 
 off until the owner sets a time, as the plugins' own times since the ADR-0129 amendment, so that
 turning a plugin on sends nothing unasked. C12 gains the client operations `core_settings` (a `SettingEntry`
 list) and `core_settings_set` (`key`, `value`); `paseka-api` serves them as
-`GET`/`POST /api/core-settings`. The web shows the setting in Settings → Time, beside the read-only
-zone and day start, with a line saying that it is one summary with a block from each function.
+`GET`/`POST /api/core-settings`. The web shows the setting in Settings → General, block Time, beside
+the read-only zone and day start, with a line saying that it is one summary with a block from each
+function; the settings search (ADR-0130 section 10) has a row for it in `generalSettings()`. A plugin
+setting's labels of values (section 4) are searched as well.
 `engine.timezone` and `engine.day_start` stay in `paseka.toml`.
 
 ### 2. A plugin's block: `[evening]`
