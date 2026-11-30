@@ -192,7 +192,9 @@ moves here as the tab "Agents board".
   (`*_local`), so the client converts no epoch (section 4).
 - Home: "done today" is the owner's cards (not the hive's `system` or `series_run` ones) the
   board's `done` finished on the owner's logical day, newest first; "next" is the owner's cards
-  the hive holds until a time within 14 days, soonest first. At most 12 each.
+  the hive holds until a time within 14 days and, from the board's `series` list, the next start
+  within 14 days of each plugin's schedule (`source` `plugin:<name>`) and each reminder series
+  (amendment of 2026-11-30, card h_dbaee5f5), soonest first. At most 12 each.
 - The unit's `MemoryMax` grows from 64 MiB to 128 MiB for the CLI's interpreter, which runs in
   the unit's cgroup; a hive whose SQLite store needs its directory writable for a reader names
   it in a drop-in `ReadWritePaths=`, as `paseka-hive-mcp.service` does. The budgets of

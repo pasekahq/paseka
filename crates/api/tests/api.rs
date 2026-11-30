@@ -574,7 +574,14 @@ fn hive_snapshot() -> Value {
             {"id": "h_0000000e", "title": "Сверил счета", "state": "done", "card_class": "owner_task",
              "created_at": now - 7200.0, "finished_at": now - 3600.0},
             {"id": "h_0000000f", "title": "Позавчера", "state": "done", "card_class": "owner_task",
-             "created_at": now - 200_000.0, "finished_at": now - 172_000.0}]}})
+             "created_at": now - 200_000.0, "finished_at": now - 172_000.0}]},
+        "series": [
+            {"id": "h_00000010", "title": "Питание: что вы ели?", "card_class": "series_run",
+             "source": "plugin:nutrition", "created_by": "paseka-plugins", "reminder": "Что вы ели?",
+             "next_start": now + 2.0 * 86_400.0, "every": null, "cron": "0 8 * * *", "tz": "Europe/Belgrade"},
+            {"id": "h_00000011", "title": "Сторож", "card_class": "series_run", "source": "cron:abc",
+             "created_by": "cron:abc", "reminder": null, "next_start": now + 60.0, "every": 300.0,
+             "cron": null, "tz": null}]})
 }
 
 #[test]
@@ -620,6 +627,11 @@ fn the_agents_board_and_home_read_the_hive() {
     assert!(home["done_reason"].is_null());
     assert_eq!(home["next"][0]["title"], "Позвонить в банк");
     assert_eq!(home["next"][0]["at_local"], tomorrow);
+    // A plugin's reminder series by its next start; the hive's own series stay out.
+    assert_eq!(home["next"].as_array().unwrap().len(), 2);
+    assert_eq!(home["next"][1]["title"], "Питание: что вы ели?");
+    assert_eq!(home["next"][1]["kind"], "series");
+    assert!(home["next"][1]["at_local"].as_str().unwrap() > tomorrow);
     assert!(home["next_reason"].is_null());
     // The client converts no epoch: every time the board gives is a wall time or a duration.
     assert!(!board.to_string().contains("created_at"));
