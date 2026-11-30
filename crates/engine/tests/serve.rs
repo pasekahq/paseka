@@ -2565,6 +2565,91 @@ fn a_turn_hands_its_reactions_over_as_reaction_events_before_final() {
     );
 }
 
+/// A synthetic vendor-prefixed token, assembled so no source line holds the key shape.
+fn vendor_token() -> String {
+    format!("{}-ant-{}", "sk", "fakefakefakefake0123")
+}
+
+/// Answers a turn whose prompt is `final` as completed with a text carrying a token and an
+/// auth header, and any other turn as failed with a line carrying both.
+struct Leaking;
+
+impl Runner for Leaking {
+    fn run(&self, input: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+        let leak = format!(
+            "key {} sent with Authorization: Bearer {}",
+            vendor_token(),
+            "fakefakefakefakefake"
+        );
+        let completed = input.request.prompt == "final";
+        Ending {
+            outcome: if completed {
+                TurnOutcome::Completed
+            } else {
+                TurnOutcome::Failed
+            },
+            line: (!completed).then(|| format!("gateway error auth: {leak}")),
+            answer: completed.then_some(leak),
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: None,
+        }
+    }
+}
+
+#[test]
+fn a_turns_final_text_and_failure_line_reach_c6_with_secrets_masked() {
+    let dir = Scratch::new();
+    let server = server_with(&dir, Arc::new(Leaking), own_uid(), READ_TIMEOUT);
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw)
+    };
+    let events = |prompt: &str| {
+        let body = json!({"session": "chat", "prompt": prompt});
+        let answer: SubmitTurnResponse =
+            serde_json::from_slice(&call("submit_turn", body).body).unwrap();
+        let id = answer.turn.unwrap();
+        let report = until_ended(&id, || {
+            let status: SessionStatus = serde_json::from_slice(
+                &call("status", json!({"session": "chat", "turn": id})).body,
+            )
+            .unwrap();
+            status.turn.unwrap()
+        });
+        let response = call(
+            "turn_events",
+            json!({"session": "chat", "turn": id, "after": 0}),
+        );
+        let page: Value = serde_json::from_slice(&response.body).unwrap();
+        (report.line, page["events"].clone())
+    };
+    let masked = "key sk-ant...0123 sent with Authorization: Bearer fakefa...fake";
+
+    let (line, completed) = events("final");
+    assert_eq!(line, None);
+    assert_eq!(
+        completed,
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "final", "text": masked},
+            {"seq": 3, "type": "end", "outcome": "completed"},
+        ])
+    );
+
+    let (line, failed) = events("line");
+    let masked_line = format!("gateway error auth: {masked}");
+    assert_eq!(line.as_deref(), Some(masked_line.as_str()));
+    assert_eq!(
+        failed,
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "end", "outcome": "failed", "line": masked_line},
+        ])
+    );
+    assert!(!failed.to_string().contains(&vendor_token()));
+}
+
 /// The `inject` request of event `e1` at `attempt`.
 fn inject_request(attempt: u64) -> Vec<u8> {
     let body = json!({"event_id": "e1", "kind": "task_result", "prompt": "RESULT of e1.",

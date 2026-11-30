@@ -1032,7 +1032,7 @@ logins, the old runtime included when it uses them, waits until they end; run it
 Must come back: at once and exactly one message, `quota exhausted on route <ROUTE_MAIN>; nearest
 reset YYYY-MM-DD HH:MM:SS UTC`; `paseka status` reads `route <ROUTE_MAIN>: exhausted, resets <time>`.
 
-Fail: a delay of minutes, more than one message, `The request failed: ...`, or `pong`.
+Fail: a delay of minutes, more than one message, a provider failure reply, or `pong`.
 
 ### 4.10 `/model`
 
