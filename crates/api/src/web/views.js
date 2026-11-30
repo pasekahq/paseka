@@ -1,0 +1,612 @@
+// The C12 view components (ADR-0126 section 7, ADR-0130 section 5): one renderer per component
+// type, the same DOM under every theme. A plugin tab is drawn only from its view spec; the
+// numbers are the plugin's, the client adds no sum and no average of its own.
+'use strict';
+
+window.PasekaViews = (function () {
+  const I = window.PasekaI18n;
+  const t = I.t;
+
+  // ---------- DOM ----------
+
+  // h('tag.class1.class2', {attr: value, onclick: fn, text: '...'}, children...)
+  function h(spec, attrs) {
+    const parts = spec.split('.');
+    const el = document.createElement(parts[0] || 'div');
+    for (let i = 1; i < parts.length; i++) el.classList.add(parts[i]);
+    if (attrs) {
+      for (const key of Object.keys(attrs)) {
+        const value = attrs[key];
+        if (value === null || value === undefined || value === false) continue;
+        if (key === 'text') el.textContent = String(value);
+        else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
+        else if (key === 'class') String(value).split(' ').filter(Boolean).forEach(function (c) { el.classList.add(c); });
+        else if (key === 'value') el.value = value;
+        else if (key === 'checked') el.checked = Boolean(value);
+        else if (key !== 'style') el.setAttribute(key, value === true ? '' : String(value));
+      }
+    }
+    for (let i = 2; i < arguments.length; i++) append(el, arguments[i]);
+    return el;
+  }
+
+  function append(el, child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) { child.forEach(function (c) { append(el, c); }); return; }
+    el.appendChild(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+
+  function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+  const SVG = 'http://www.w3.org/2000/svg';
+  function s(tag, attrs) {
+    const el = document.createElementNS(SVG, tag);
+    for (const key of Object.keys(attrs || {})) el.setAttribute(key, String(attrs[key]));
+    return el;
+  }
+
+  // ---------- values ----------
+
+  function num(value, digits) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    return new Intl.NumberFormat(I.lang(), { maximumFractionDigits: digits === undefined ? 1 : digits }).format(n);
+  }
+
+  // A value cell: a number, or "unknown" marked as such, never 0 for unknown.
+  function valueNode(value, unit) {
+    const shown = num(value);
+    if (shown === null) return h('span.value.is-unknown', { title: t('unknown') }, '—');
+    return h('span.value', null, shown, unit ? h('span.unit', { text: ' ' + unit }) : null);
+  }
+
+  const UNITS = ['kcal', 'kj', 'g', 'mg', 'mcg', 'ml', 'l', 'pct', 'percent', 'min', 'h', 'km', 'm', 'kg', 'count'];
+
+  // `energy_kcal` -> {label: 'energy', unit: 'kcal'}.
+  function metricLabel(key) {
+    const parts = String(key).split('_');
+    let unit = '';
+    if (parts.length > 1 && UNITS.indexOf(parts[parts.length - 1]) >= 0) {
+      unit = parts.pop();
+      if (unit === 'pct' || unit === 'percent') unit = '%';
+    }
+    const label = parts.join(' ');
+    return { label: label.charAt(0).toUpperCase() + label.slice(1), unit: unit };
+  }
+
+  function timeOf(value) {
+    if (value === null || value === undefined || value === '') return '';
+    const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      const m = /(\d{1,2}:\d{2})/.exec(String(value));
+      return m ? m[1] : String(value);
+    }
+    const tz = window.PasekaApp && window.PasekaApp.timezone();
+    const opts = { hour: '2-digit', minute: '2-digit' };
+    if (tz) opts.timeZone = tz;
+    try { return new Intl.DateTimeFormat(I.lang(), opts).format(date); } catch (e) { return date.toISOString().slice(11, 16); }
+  }
+
+  function dayLabel(day, short) {
+    const date = new Date(day + 'T12:00:00Z');
+    if (Number.isNaN(date.getTime())) return String(day);
+    const opts = short ? { weekday: 'short', day: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long' };
+    opts.timeZone = 'UTC';
+    return new Intl.DateTimeFormat(I.lang(), opts).format(date);
+  }
+
+  // The first array among `keys` of `result`, or `result` itself when it is an array.
+  function rows(result, keys) {
+    if (Array.isArray(result)) return result;
+    if (result && typeof result === 'object') {
+      for (const key of keys) if (Array.isArray(result[key])) return result[key];
+    }
+    return [];
+  }
+
+  function textOf(item, keys) {
+    for (const key of keys) {
+      if (item && item[key] !== undefined && item[key] !== null && item[key] !== '') return I.text(item[key]);
+    }
+    return '';
+  }
+
+  const TEXT_KEYS = ['words', 'text', 'title', 'name', 'question', 'description', 'label'];
+  const LIST_KEYS = ['items', 'entries', 'records', 'products', 'list', 'results', 'candidates'];
+
+  // ---------- the components ----------
+
+  const RENDERERS = {};
+
+  function pickStat(result, metric) {
+    if (!result || typeof result !== 'object') return null;
+    const isStat = function (v) { return v && typeof v === 'object' && 'state' in v && 'value' in v; };
+    if (metric) {
+      if (isStat(result[metric])) return result[metric];
+      if (result.stats && isStat(result.stats[metric])) return result.stats[metric];
+      if (result.totals && isStat(result.totals[metric])) return result.totals[metric];
+    }
+    return isStat(result) ? result : null;
+  }
+
+  function targetText(target, unit) {
+    if (!target) return t('no_target');
+    const u = unit ? ' ' + unit : '';
+    const a = num(target.min);
+    const b = num(target.max);
+    if (a !== null && b !== null) return t('target_range', { a: a, b: b }) + u;
+    if (a !== null) return t('target_min', { a: a }) + u;
+    if (b !== null) return t('target_max', { b: b }) + u;
+    return t('no_target');
+  }
+
+  RENDERERS.stat = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const stat = pickStat(result, comp.metric) || { value: null, target: null, state: 'unknown', unit: comp.unit || '' };
+      const unit = stat.unit || comp.unit || '';
+      const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
+      const known = stat.value !== null && stat.value !== undefined;
+      box.classList.add('state-' + state);
+      append(box, [
+        h('p.stat-line', null,
+          known
+            ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
+            : h('span.stat-value.is-unknown', { text: t('unknown') })),
+        h('p.stat-target', { text: targetText(stat.target, unit) }),
+        h('p.stat-state', { text: t('state_' + state) }),
+      ]);
+      if (stat.target && known && Number.isFinite(Number(stat.target.max || stat.target.min))) {
+        const top = Number(stat.target.max || stat.target.min);
+        const share = Math.max(0, Math.min(1.25, Number(stat.value) / (top * 1.25 || 1)));
+        const bar = h('span.stat-bar-fill');
+        bar.style.width = (share * 100).toFixed(1) + '%';
+        box.appendChild(h('span.stat-bar', { 'aria-hidden': 'true' }, bar));
+      }
+    });
+  };
+
+  function itemsBlock(items) {
+    const list = h('ul.rec-items');
+    items.forEach(function (item) {
+      const name = textOf(item, TEXT_KEYS) || textOf(item, ['product', 'dish']);
+      const amount = item.amount !== undefined ? [num(item.amount), item.unit || ''].join(' ').trim() : '';
+      const values = item.values && typeof item.values === 'object' ? item.values : null;
+      list.appendChild(h('li.rec-item', null,
+        h('span.rec-item-name', { text: name }),
+        amount ? h('span.rec-item-amount', { text: amount }) : null,
+        values ? h('span.rec-item-values', null, totalsLine(values)) : null));
+    });
+    return list;
+  }
+
+  function totalsLine(totals) {
+    const out = [];
+    Object.keys(totals).forEach(function (key) {
+      const v = totals[key];
+      if (v !== null && typeof v === 'object') return;
+      const m = metricLabel(key);
+      out.push(h('span.kv', null, h('span.kv-k', { text: m.label + ' ' }), valueNode(v, m.unit)));
+    });
+    return out;
+  }
+
+  RENDERERS.ledger = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const records = rows(result, ['meals', 'records', 'entries', 'items']);
+      if (!records.length) { box.appendChild(h('p.empty', { text: t('empty_ledger') })); return; }
+      const list = h('ol.ledger');
+      records.forEach(function (rec) {
+        const at = timeOf(rec.at || rec.time || rec.logged_at);
+        const head = [
+          h('span.rec-time', { text: at }),
+          h('span.rec-text', { text: textOf(rec, TEXT_KEYS) }),
+          rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals)) : null,
+        ];
+        const items = Array.isArray(rec.items) ? rec.items : [];
+        if (items.length) {
+          list.appendChild(h('li.rec', null,
+            h('details.rec-details', null, h('summary.rec-head', null, head),
+              h('p.rec-items-title', { text: t('ledger_items') }), itemsBlock(items))));
+        } else {
+          list.appendChild(h('li.rec', null, h('div.rec-head', null, head)));
+        }
+      });
+      box.appendChild(list);
+      const totals = result && !Array.isArray(result) && result.totals && typeof result.totals === 'object' ? result.totals : null;
+      if (totals) {
+        const flat = {};
+        Object.keys(totals).forEach(function (k) {
+          const v = totals[k];
+          flat[k] = v && typeof v === 'object' && 'value' in v ? v.value : v;
+        });
+        box.appendChild(h('p.ledger-total', null, totalsLine(flat)));
+      }
+    });
+  };
+
+  function dayRows(result) {
+    return rows(result, ['days', 'rows', 'series', 'points']);
+  }
+
+  function metricsOf(comp, days) {
+    if (Array.isArray(comp.metrics) && comp.metrics.length) return comp.metrics;
+    if (comp.metric) return [comp.metric];
+    const first = days[0] || {};
+    return Object.keys(first).filter(function (k) { return k !== 'day' && typeof first[k] !== 'object'; });
+  }
+
+  function cellValue(row, metric) {
+    const v = row[metric];
+    if (v && typeof v === 'object' && 'value' in v) return v.value;
+    if (v === undefined && row.values) return row.values[metric];
+    return v;
+  }
+
+  RENDERERS.matrix = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const days = dayRows(result);
+      if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
+      const metrics = metricsOf(comp, days);
+      const head = h('tr', null, h('th', { scope: 'col', text: t('matrix_day') }), metrics.map(function (m) {
+        const l = metricLabel(m);
+        return h('th', { scope: 'col' }, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null);
+      }));
+      const body = h('tbody');
+      days.forEach(function (row) {
+        const today = row.day === ctx.today;
+        body.appendChild(h('tr', { class: today ? 'is-today' : '' },
+          h('th', { scope: 'row' }, dayLabel(row.day, true), today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
+          metrics.map(function (m) { return h('td', null, valueNode(cellValue(row, m))); })));
+      });
+      const foot = h('tfoot');
+      [['sums', 'matrix_sum'], ['averages', 'matrix_avg']].forEach(function (pair) {
+        const line = result && result[pair[0]];
+        if (line && typeof line === 'object') {
+          foot.appendChild(h('tr', null, h('th', { scope: 'row', text: t(pair[1]) }),
+            metrics.map(function (m) { return h('td', null, valueNode(cellValue(line, m))); })));
+        }
+      });
+      box.appendChild(h('div.table-wrap', null, h('table.matrix', null, h('thead', null, head), body, foot)));
+    });
+  };
+
+  RENDERERS.series = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const days = dayRows(result);
+      if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
+      metricsOf(comp, days).forEach(function (metric) {
+        const l = metricLabel(metric);
+        const values = days.map(function (row) { const v = cellValue(row, metric); return v === null || v === undefined ? null : Number(v); });
+        const known = values.filter(function (v) { return v !== null && Number.isFinite(v); });
+        const max = known.length ? Math.max.apply(null, known.concat([0])) : 0;
+        const width = 300;
+        const height = 80;
+        const step = width / days.length;
+        const svg = s('svg', { viewBox: '0 0 ' + width + ' ' + (height + 2), class: 'series-chart', role: 'img', 'aria-label': l.label, preserveAspectRatio: 'none' });
+        values.forEach(function (v, i) {
+          if (v === null || !Number.isFinite(v)) {
+            svg.appendChild(s('rect', { x: (i * step + step * 0.2).toFixed(2), y: height - 2, width: (step * 0.6).toFixed(2), height: 2, class: 'series-unknown' }));
+            return;
+          }
+          const bh = max > 0 ? (v / max) * height : 0;
+          const rect = s('rect', { x: (i * step + step * 0.15).toFixed(2), y: (height - bh).toFixed(2), width: (step * 0.7).toFixed(2), height: bh.toFixed(2), class: days[i].day === ctx.today ? 'series-bar is-today' : 'series-bar' });
+          const title = s('title', {});
+          title.textContent = dayLabel(days[i].day, true) + ': ' + num(v);
+          rect.appendChild(title);
+          svg.appendChild(rect);
+        });
+        svg.appendChild(s('line', { x1: 0, y1: height + 1, x2: width, y2: height + 1, class: 'series-axis' }));
+        box.appendChild(h('figure.series', null,
+          h('figcaption.series-title', null, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null,
+            known.length ? h('span.series-max', { text: ' (max ' + num(max) + ')' }) : null),
+          svg,
+          h('p.series-range', null, h('span', { text: dayLabel(days[0].day, true) }), h('span', { text: dayLabel(days[days.length - 1].day, true) }))));
+      });
+    });
+  };
+
+  RENDERERS.list = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const items = rows(result, LIST_KEYS);
+      if (!items.length) { box.appendChild(h('p.empty', { text: t('empty_list') })); return; }
+      const list = h('ul.plain-list');
+      items.forEach(function (item) {
+        if (typeof item !== 'object' || item === null) { list.appendChild(h('li', { text: String(item) })); return; }
+        const when = item.at || item.time || item.day;
+        list.appendChild(h('li', null,
+          when ? h('span.li-time', { text: item.day && !item.at ? dayLabel(item.day, true) : timeOf(when) }) : null,
+          h('span.li-text', { text: textOf(item, TEXT_KEYS) }),
+          item.detail || item.summary ? h('span.li-detail', { text: I.text(item.detail || item.summary) }) : null));
+      });
+      box.appendChild(list);
+    });
+  };
+
+  // A list of questions with their options; an answer is one call of the component's write tool.
+  function waitingList(entries, answer) {
+    const list = h('ul.waiting');
+    entries.forEach(function (entry) {
+      const li = h('li.q', { 'data-plugin': entry.plugin || '' });
+      const opts = h('div.opts');
+      const note = h('p.q-note', { role: 'status' });
+      (entry.options || []).forEach(function (option) {
+        opts.appendChild(h('button.btn.btn-answer', {
+          type: 'button',
+          text: option,
+          onclick: function () {
+            opts.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+            answer(entry, option).then(function () {
+              li.classList.add('is-answered');
+              clear(opts);
+              note.textContent = t('home_answered', { a: option });
+            }, function (err) {
+              opts.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+              note.textContent = t('home_answer_failed', { m: err.message });
+            });
+          },
+        }));
+      });
+      append(li, [
+        h('span.q-mark', { 'aria-hidden': 'true', text: '?' }),
+        h('p.q-text', { text: entry.question }),
+        entry.created_at ? h('p.q-meta', { text: t('asked_at', { t: timeOf(entry.created_at) }) }) : null,
+        opts,
+        note,
+      ]);
+      list.appendChild(li);
+    });
+    return list;
+  }
+
+  RENDERERS.waiting = function (comp, ctx, box) {
+    return ctx.call(comp).then(function (result) {
+      const entries = rows(result, ['waiting', 'questions', 'items']);
+      if (!entries.length) { box.appendChild(h('p.empty', { text: t('home_waiting_none') })); return; }
+      box.appendChild(waitingList(entries, function (entry, option) {
+        return ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool || comp.tool, { id: entry.id, answer: option });
+      }));
+    });
+  };
+
+  function fieldInput(field, value) {
+    const type = field.type || 'text';
+    const id = 'f-' + Math.random().toString(36).slice(2);
+    let input;
+    if (type === 'bool') {
+      input = h('input', { type: 'checkbox', id: id, checked: value === true || value === 'true' });
+    } else if (type === 'enum' && Array.isArray(field.options)) {
+      input = h('select', { id: id }, field.options.map(function (o) { return h('option', { value: o, text: o }); }));
+      input.value = value === undefined || value === null ? '' : String(value);
+    } else {
+      const kind = { int: 'number', decimal: 'number', number: 'number', time: 'time' }[type] || 'text';
+      input = h('input', { type: kind, id: id, value: value === undefined || value === null ? '' : String(value) });
+      if (type === 'decimal' || type === 'number') input.step = 'any';
+      if (type === 'int') input.step = '1';
+      if (type === 'range') input.placeholder = '1800-2200';
+    }
+    return input;
+  }
+
+  function inputValue(input, type) {
+    if (input.type === 'checkbox') return input.checked;
+    if ((type === 'int' || type === 'decimal' || type === 'number') && input.value !== '') return Number(input.value);
+    return input.value;
+  }
+
+  RENDERERS.form = function (comp, ctx, box) {
+    const tool = comp.write_tool || comp.tool;
+    const status = h('p.form-status', { role: 'status' });
+    const fields = Array.isArray(comp.fields) ? comp.fields : null;
+    const inputs = [];
+    const form = h('form.form', { novalidate: true });
+    if (fields) {
+      fields.forEach(function (f) {
+        const input = fieldInput(f, f.default);
+        inputs.push([f, input]);
+        form.appendChild(h('div.field', null, h('label.field-label', { for: input.id, text: I.text(f.label) || f.key }), input));
+      });
+    } else {
+      const area = h('textarea.json', { rows: '4', id: 'f-' + comp.id, spellcheck: 'false' });
+      area.value = JSON.stringify(comp.args || {}, null, 1);
+      inputs.push([null, area]);
+      form.appendChild(h('div.field', null, h('label.field-label', { for: area.id, text: t('form_args') }), area));
+    }
+    form.appendChild(h('div.form-actions', null, h('button.btn.btn-primary', { type: 'submit', text: t('form_save') }), status));
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      let args = {};
+      if (fields) {
+        inputs.forEach(function (pair) { args[pair[0].key] = inputValue(pair[1], pair[0].type); });
+      } else {
+        try { args = JSON.parse(inputs[0][1].value || '{}'); } catch (e) { args = null; }
+        if (!args || typeof args !== 'object' || Array.isArray(args)) { status.textContent = t('form_bad_json'); return; }
+      }
+      status.textContent = t('loading');
+      ctx.callTool(comp.plugin || ctx.plugin, tool, ctx.substitute(args)).then(function () {
+        status.textContent = t('form_saved');
+        ctx.refresh();
+      }, function (err) { status.textContent = t('component_failed', { m: err.message }); });
+    });
+    box.appendChild(form);
+  };
+
+  RENDERERS.catalogue = function (comp, ctx, box) {
+    const results = h('ul.catalogue');
+    const status = h('p.form-status', { role: 'status' });
+    const query = h('input', { type: 'search', id: 'q-' + comp.id, placeholder: t('catalogue_query') });
+    const form = h('form.catalogue-search', { role: 'search' },
+      h('label.sr', { for: query.id, text: t('catalogue_query') }), query,
+      h('button.btn', { type: 'submit', text: t('catalogue_search') }));
+    function show(items) {
+      clear(results);
+      if (!items.length) { status.textContent = t('catalogue_none'); return; }
+      status.textContent = '';
+      items.forEach(function (entry) {
+        const li = h('li.cat-entry');
+        const view = function () {
+          clear(li);
+          const scalars = Object.keys(entry).filter(function (k) { return entry[k] === null || typeof entry[k] !== 'object'; });
+          append(li, [
+            h('p.cat-name', { text: textOf(entry, ['name', 'title', 'text']) }),
+            h('p.cat-meta', null, scalars.filter(function (k) { return ['name', 'title', 'text', 'id'].indexOf(k) < 0; }).slice(0, 8).map(function (k) {
+              const m = metricLabel(k);
+              return h('span.kv', null, h('span.kv-k', { text: m.label + ' ' }), typeof entry[k] === 'number' || entry[k] === null ? valueNode(entry[k], m.unit) : h('span.value', { text: String(entry[k]) }));
+            })),
+            comp.write_tool ? h('button.btn.btn-small', { type: 'button', text: t('catalogue_edit'), onclick: edit }) : null,
+          ]);
+        };
+        const edit = function () {
+          clear(li);
+          const keys = Object.keys(entry).filter(function (k) { return k !== 'id' && (entry[k] === null || typeof entry[k] !== 'object'); });
+          const inputs = keys.map(function (k) {
+            const input = fieldInput({ type: typeof entry[k] === 'number' ? 'decimal' : typeof entry[k] === 'boolean' ? 'bool' : 'text' }, entry[k]);
+            return [k, input];
+          });
+          const note = h('p.form-status', { role: 'status' });
+          const form2 = h('form.form.cat-edit', null, inputs.map(function (pair) {
+            return h('div.field', null, h('label.field-label', { for: pair[1].id, text: metricLabel(pair[0]).label }), pair[1]);
+          }), h('div.form-actions', null,
+            h('button.btn.btn-primary', { type: 'submit', text: t('catalogue_save') }),
+            h('button.btn', { type: 'button', text: t('catalogue_cancel'), onclick: view }), note));
+          form2.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            const changed = Object.assign({}, entry);
+            inputs.forEach(function (pair) {
+              const v = inputValue(pair[1], typeof entry[pair[0]] === 'number' ? 'decimal' : 'text');
+              changed[pair[0]] = v === '' && entry[pair[0]] === null ? null : v;
+            });
+            ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool, changed).then(function () {
+              Object.assign(entry, changed);
+              view();
+            }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
+          });
+          li.appendChild(form2);
+        };
+        view();
+        results.appendChild(li);
+      });
+    }
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      status.textContent = t('loading');
+      ctx.call(comp, { query: query.value }).then(function (result) { show(rows(result, LIST_KEYS)); },
+        function (err) { status.textContent = t('component_failed', { m: err.message }); });
+    });
+    append(box, [form, status, results]);
+    if (comp.tool) {
+      return ctx.call(comp, { query: '' }).then(function (result) { show(rows(result, LIST_KEYS)); }, function () { /* searching still works */ });
+    }
+    return null;
+  };
+
+  // The plugin's settings (SettingEntry list of the host): each saved on its own.
+  function settingsForm(plugin, entries, ctx) {
+    if (!entries.length) return h('p.empty', { text: t('settings_none') });
+    const list = h('div.settings-list');
+    entries.forEach(function (entry) {
+      let input;
+      let input2 = null;
+      if (entry.type === 'range') {
+        const parts = String(entry.value || '').split('-');
+        input = fieldInput({ type: 'decimal' }, parts[0] || '');
+        input2 = fieldInput({ type: 'decimal' }, parts[1] || '');
+        input.setAttribute('aria-label', I.text(entry.label) + ' min');
+        input2.setAttribute('aria-label', I.text(entry.label) + ' max');
+      } else {
+        input = fieldInput(entry, entry.type === 'bool' ? entry.value === 'true' : entry.value);
+      }
+      const note = h('span.form-status', { role: 'status' });
+      const save = h('button.btn.btn-small', {
+        type: 'button',
+        text: t('settings_save'),
+        onclick: function () {
+          let value;
+          if (entry.type === 'range') value = input.value + '-' + input2.value;
+          else if (entry.type === 'bool') value = input.checked ? 'true' : 'false';
+          else value = String(input.value);
+          const body = { key: entry.key, value: value };
+          if (entry.dated) body.valid_from = ctx.today;
+          note.textContent = t('loading');
+          ctx.api('POST', '/api/plugins/' + encodeURIComponent(plugin) + '/settings', body).then(function () {
+            note.textContent = t('settings_saved');
+          }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
+        },
+      });
+      list.appendChild(h('div.field.setting', null,
+        h('label.field-label', { for: input.id }, I.text(entry.label) || entry.key, entry.unit ? h('span.unit', { text: ', ' + entry.unit }) : null),
+        h('div.setting-row', null, input, input2 ? h('span.range-dash', { text: '–' }) : null, input2, save, note),
+        entry.dated && entry.valid_from ? h('p.small.muted', { text: t('settings_from', { d: dayLabel(entry.valid_from) }) }) : null));
+    });
+    return list;
+  }
+
+  RENDERERS.settings = function (comp, ctx, box) {
+    const plugin = comp.plugin || ctx.plugin;
+    return ctx.api('GET', '/api/plugins/' + encodeURIComponent(plugin) + '/settings').then(function (entries) {
+      box.appendChild(settingsForm(plugin, Array.isArray(entries) ? entries : [], ctx));
+    });
+  };
+
+  // ---------- the view ----------
+
+  function renderComponent(comp, ctx) {
+    const known = Object.prototype.hasOwnProperty.call(RENDERERS, comp.type);
+    const box = h('div.comp-body');
+    const section = h('section.comp.comp-' + (known ? comp.type : 'unknown'), { id: 'c-' + comp.id, 'aria-labelledby': 'c-' + comp.id + '-t' },
+      h('h2.comp-title', { id: 'c-' + comp.id + '-t', text: I.text(comp.title) }), box);
+    if (!known) {
+      box.appendChild(h('p.empty', { text: t('component_unknown', { t: comp.type }) }));
+      return section;
+    }
+    let done;
+    try { done = RENDERERS[comp.type](comp, ctx, box); } catch (e) { done = Promise.reject(e); }
+    if (done && typeof done.then === 'function') {
+      section.classList.add('is-loading');
+      done.then(function () { section.classList.remove('is-loading'); }, function (err) {
+        section.classList.remove('is-loading');
+        clear(box);
+        if (err && err.code === 'off' && comp.plugin && comp.plugin !== ctx.plugin) {
+          box.appendChild(h('p.needs-off', { text: t('needs_off', { p: ctx.pluginTitle(comp.plugin) }) }));
+        } else {
+          box.appendChild(h('p.comp-error', { text: t('component_failed', { m: err ? err.message : '?' }) }));
+        }
+      });
+    }
+    return section;
+  }
+
+  // Draws `spec` into `root`; consecutive `stat` components share one row.
+  function renderView(root, spec, ctx) {
+    clear(root);
+    let group = null;
+    (spec.components || []).forEach(function (comp) {
+      const node = renderComponent(comp, ctx);
+      if (comp.type === 'stat') {
+        if (!group) { group = h('div.stats'); root.appendChild(group); }
+        group.appendChild(node);
+      } else {
+        group = null;
+        root.appendChild(node);
+      }
+    });
+  }
+
+  // Whether a spec uses the selected day.
+  function usesDay(spec) {
+    return JSON.stringify(spec || {}).indexOf('"$day"') >= 0;
+  }
+
+  return {
+    RENDERERS: RENDERERS,
+    h: h,
+    clear: clear,
+    append: append,
+    renderView: renderView,
+    usesDay: usesDay,
+    waitingList: waitingList,
+    settingsForm: settingsForm,
+    dayLabel: dayLabel,
+    timeOf: timeOf,
+  };
+})();

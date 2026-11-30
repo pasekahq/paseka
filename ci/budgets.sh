@@ -138,13 +138,22 @@
 # exists between calls):
 #   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 2560 KiB)
 #   PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES  static release binary size     (default 2048 KiB)
+# The `paseka-api` section follows ADR-0130 section 7; ci/api_budget.py starts `serve` on a
+# synthetic paseka.toml with a stdlib fake of the plugin host and sends 200 requests of a signed-in
+# session, tool answers of 256 KiB among them:
+#   PASEKA_API_MAX_BINARY_BYTES    static release binary size with the web client (default 1536 KiB)
+#   PASEKA_API_MAX_RSS_KB          VmHWM of serve after the requests          (default 4096 kB)
+#   PASEKA_API_MAX_READY_US        median spawn to the ready line over
+#                                restarts                                  (default 10000 us)
+#   PASEKA_API_MAX_IDLE_WAKEUPS    voluntary context switches of all threads
+#                                in 10 s idle                              (default 0)
 # Each section ends with one `::notice` annotation of its figures and budgets, which the public
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
 #   [paseka-garden [paseka-garden-embed [paseka-memory [paseka-connectors [paseka-hive-mcp [paseka-priv
-#   [paseka-garden-embed-native [paseka-backup [paseka-plugins [paseka-plugin-nutrition]]]]]]]]]]]]]]]]
+#   [paseka-garden-embed-native [paseka-backup [paseka-plugins [paseka-plugin-nutrition [paseka-api]]]]]]]]]]]]]]]]]
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
-#   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-plugins and paseka-plugin-nutrition
+#   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-plugins, paseka-plugin-nutrition and paseka-api
 #   default to siblings of paseka;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
@@ -610,4 +619,35 @@ echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
 if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
 if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
 notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $size B (budget $nutrition_max_bytes B)"
+
+api="${17:-$(dirname "$bin")/paseka-api}"
+api_max_bytes="${PASEKA_API_MAX_BINARY_BYTES:-1572864}"
+api_max_rss_kb="${PASEKA_API_MAX_RSS_KB:-4096}"
+api_max_ready_us="${PASEKA_API_MAX_READY_US:-10000}"
+api_max_idle_wakeups="${PASEKA_API_MAX_IDLE_WAKEUPS:-0}"
+
+size=$(stat -c %s "$api")
+echo "binary: $api $size bytes (budget $api_max_bytes)"
+if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
+if file "$api" | grep -q 'dynamically linked'; then echo "::error::paseka-api is dynamically linked, expected static"; fail=1; fi
+
+if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
+  echo "::error::paseka-api run failed"
+  exit 1
+fi
+idle_seconds=$(measured idle_seconds)
+requests=$(measured requests)
+
+ready=$(measured ready_us)
+echo "paseka-api ready: median ${ready} us of $(measured ready_restarts) restarts, spawn to the ready line (budget ${api_max_ready_us} us)"
+if [ "$ready" -gt "$api_max_ready_us" ]; then echo "::error::paseka-api ready ${ready} us > ${api_max_ready_us} us"; fail=1; fi
+
+wakeups=$(measured idle_wakeups)
+echo "paseka-api voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${api_max_idle_wakeups})"
+if [ "$wakeups" -gt "$api_max_idle_wakeups" ]; then echo "::error::paseka-api woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+
+hwm=$(measured vmhwm_kb)
+echo "paseka-api peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${api_max_rss_kb} kB)"
+if [ "$hwm" -gt "$api_max_rss_kb" ]; then echo "::error::paseka-api peak RSS ${hwm} kB > ${api_max_rss_kb} kB"; fail=1; fi
+notice paseka-api "binary $size B (budget $api_max_bytes B); VmHWM after $requests requests $hwm kB (budget $api_max_rss_kb kB); ready median $ready us (budget $api_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $api_max_idle_wakeups)"
 exit "$fail"

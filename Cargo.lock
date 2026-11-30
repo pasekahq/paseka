@@ -722,6 +722,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-api"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "paseka-backup"
 version = "0.0.1"
 dependencies = [

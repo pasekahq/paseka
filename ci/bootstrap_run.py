@@ -99,7 +99,7 @@ TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
-MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service")
+MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
 FULL_EXTRA = (
     "paseka-memory.service", "paseka-garden.service", "paseka-connectors.service",
     "paseka-hive-mcp.service", "paseka-uncertain.timer", "paseka-night.timer",

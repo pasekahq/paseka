@@ -325,3 +325,10 @@ env_file = "/srv/example/state/plugins/mcp.env"
 device = "/dev/vdz"
 read_iops = 300
 write_iops = 300
+
+# paseka-api: the web dashboard and the clients' API (ADR-0130). Loopback by default; open it
+# through an SSH tunnel, or set url to the address of the owner's own reverse proxy with TLS.
+# `paseka-api login` prints a one-time link to <url>/#/login/<token>, valid ten minutes.
+[api]
+listen = "127.0.0.1:8760"
+url = "http://127.0.0.1:8760"

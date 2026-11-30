@@ -1,0 +1,32 @@
+# AGENTS.md — `paseka-api`
+
+The one HTTP backend of the owner's clients (ADR-0126 section 5, ADR-0130): the embedded web
+dashboard, its one-time login links and sessions, the core settings it shows, and each enabled
+plugin's views and `client` tools passed through the plugin host's client socket
+(`plugins.socket`, C12 `ClientRequest` / `ClientResponse`).
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- **It computes nothing a plugin computes.** No sums, averages, targets, days or states of a
+  plugin's domain, here or in the client. A host answer `ok` goes to the client unchanged; a
+  refusal goes with its code and message and the status of ADR-0130 section 4. The client
+  replaces `$day` and `$today`; this daemon substitutes no argument and caches no answer.
+- **Sessions** (ADR-0130 section 3): a login token lives ten minutes and works once (the
+  removal of its file decides); only sha256 names of tokens are stored, under the state
+  directory, mode 0700/0600. Every `/api/` request but `login` needs a live session, every
+  request a known `Host`, every change `application/json` and, with an `Origin`, a known one.
+  Never log a token, a cookie, a request body or a host answer.
+- **The web client** lives in `src/web/` and is embedded with `include_bytes!`: vanilla JS and
+  CSS, no build step, no npm, no CDN, no web font, no inline script or style (the CSP is
+  `default-src 'self'`). One renderer per C12 component in `views.js`, registered as
+  `RENDERERS.<type> = `; `assets::tests` checks that every component type has one. A plugin tab
+  is drawn only from its view spec: never a page written for one plugin. `stat` shows unknown
+  (`null`) as unknown, never as 0. Three themes are three CSS files over the same DOM; a theme
+  never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
+  The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
+  price or a payment.
+- Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`. No HTTP
+  framework, async runtime or TLS crate; a new one needs an ADR.
+- The C12 client types: `host.rs` builds and reads the requests as JSON values (`op` and its
+  fields) so results pass through unchanged; the field names are C12's.
+- Check: `python3 -m ci.broad_check` from the repository root; `node --check` on the JS files.

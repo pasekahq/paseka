@@ -1,0 +1,167 @@
+# ADR-0130: `paseka-api` and the web client
+
+Status: proposed
+Date: 2026-11-30
+Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0128 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
+
+## Context
+
+ADR-0126 section 5 gives the clients one HTTP backend, `paseka-api`, that holds no plugin logic:
+it checks the owner's session and passes the core's and the plugins' operations through. Section
+7 gives the clients a fixed set of view components that a theme styles; the owner's three design
+sketches (notebook, panel, calm list) become three themes of one client. The owner's dashboard
+decisions (2026-11-30) fix the pages: Home (done, waiting, next), Functions (a toggle per
+plugin, "the data stays"), Settings, Advanced (prompts with the verbatim warning
+`МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ`, a diff with the factory text,
+"restore factory", "check after edit"), and nothing about tariffs, prices or payments.
+
+The host `paseka-plugins` (ADR-0128) serves the plugins to clients on a Unix socket: one JSON
+request, one JSON answer, `op` one of `plugins`, `toggle`, `view`, `call`, `settings`,
+`settings_set`, `prompts`, `prompt`, `prompt_set`, `prompt_restore`, `waiting` (C12
+`ClientRequest` / `ClientResponse`).
+
+## Decision
+
+### 1. The crate
+
+- New crate `crates/api`, package and binary `paseka-api`, class 2, contracts C9 and C12. It
+  depends on `paseka-contracts` (the C9 decoder, the C12 client types), `serde_json` and `sha2`,
+  all three already in `Cargo.lock`. No HTTP framework, no async runtime, no TLS: the HTTP/1.1
+  of one connection is the 230 lines of `paseka-hive-mcp` (ADR-0071) adapted, one thread per
+  connection, at most 8 at once, `Connection: close`. TLS and a public name are a reverse
+  proxy's job (section 4).
+- Commands: `paseka-api serve [--config PATH]` (the daemon), `paseka-api login [--config PATH]`
+  (prints a one-time login link, section 3), `paseka-api --version`. Exit 2 for a refused
+  command line or config, 1 when the address cannot be bound.
+- The daemon is idle between requests: it blocks in `accept`, holds no timer and no cache
+  (0 wake-ups idle).
+
+### 2. Configuration (C9)
+
+A new table `[api]`:
+
+| Key | Meaning |
+|---|---|
+| `api.listen` | the TCP address, default `127.0.0.1:8760`; any address may be set, a non-loopback one is the owner's choice |
+| `api.url` | the address the owner opens, the base of the login link and the one other `Host` and `Origin` the daemon accepts besides `listen` (for a reverse proxy); default `http://<api.listen>` |
+
+The plugin host's socket is `plugins.socket` of ADR-0128 (default
+`$XDG_RUNTIME_DIR/paseka/plugins.sock`). The session state lives in
+`$PASEKA_API_STATE`, which the unit sets to its `StateDirectory` `%S/paseka/api`, else in
+`$XDG_STATE_HOME/paseka/api` (`$HOME/.local/state/paseka/api`), the same directory for the unit
+and for `paseka-api login` run by the account. The core settings the dashboard shows are
+`engine.language`, `engine.timezone` and `engine.day_start`, read from `paseka.toml` at start
+(a restart shows a change); the core has no write path for them yet, so the dashboard shows them read-only.
+
+### 3. Sessions: a one-time login link
+
+- `paseka-api login`, run by the account, draws 32 bytes from `/dev/urandom`, writes the file
+  `<state>/logins/<sha256 of the token>` (mode 0600) holding its expiry, ten minutes on, and
+  prints `<api.url>/#/login/<token>`. The token is in the fragment, which a browser never sends
+  and a link preview never fetches, so a messenger's preview cannot use it up.
+- The client posts the token to `POST /api/login`. The daemon removes the login file; only the
+  request whose removal succeeds and finds the expiry ahead gets a session, so a token works once
+  and an expired one never. It then draws a session token, writes
+  `<state>/sessions/<sha256>` with the session's expiry (30 days) and answers with
+  `Set-Cookie: paseka_session=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`
+  (and `Secure` when `api.url` is `https`). `POST /api/logout` removes the session file.
+- Every `/api/` request but `login` needs a live session: else `401`. A request that changes
+  anything must be `application/json` and, when it carries `Origin`, come from `api.url` or the
+  listen address; every request's `Host` must be one of those (a rebinding name gets `403`).
+- Only hashes are stored; the state directory is 0700. Expired login and session files are
+  removed when the next login or session is made.
+- The Mini App's signed init data (ADR-0126 section 5) is phase 3 and not here. Neither is a
+  `/web` command of the bot: it needs the channel to reach this state directory and is left for
+  the Mini App's ADR.
+
+### 4. What the API exposes
+
+All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.language`.
+
+| Method and path | Host `op` or source |
+|---|---|
+| `POST /api/login`, `POST /api/logout` | section 3 |
+| `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6) |
+| `GET /api/home` | `waiting` of the host; `done` and `next` are `null` with a reason (below) |
+| `GET /api/plugins` | `plugins` |
+| `POST /api/plugins/<name>/toggle` | `toggle` |
+| `GET /api/plugins/<name>/view/<web\|card>` | `view` |
+| `POST /api/plugins/<name>/call/<tool>` | `call`, the body the tool's `args` |
+| `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
+| `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only |
+| `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore` |
+
+- A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
+  `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`), `409` (`off`),
+  `403` (`face`), `400` (`invalid`), `503` (`unavailable`), `502` (`internal`). The host not
+  answering is `503` `unavailable`. The client shows each refusal as such: `off` is the
+  "turned off, data kept" screen, not an error page.
+- "Done today" and "next" are not served: the inbox's delivered events and the hive's series
+  are not yet readable by a client without giving `paseka-api` the inbox's or the hive's paths.
+  `GET /api/home` says so (`"done": null, "done_reason": "not_available"`), and the page says
+  "not shown yet" instead of an empty list that would read as "nothing done".
+- The daemon computes nothing a plugin computes. It substitutes no argument (the client
+  replaces `$day` and `$today`) and caches no answer.
+
+### 5. The web client
+
+- Vanilla JS and CSS, no build step, no npm dependency, no CDN, no web font: `index.html`,
+  `app.js` (pages and routing), `views.js` (the component renderers), `i18n.js`, `base.css`,
+  `icon.svg` and the three themes `theme-tetrad.css` (notebook),
+  `theme-schitok.css` (panel), `theme-spisok.css` (calm list), under `crates/api/src/web/`,
+  embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
+  `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
+  script, no inline style attribute set by markup, no frame ancestors).
+- Hash routing: `#/` Home, `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/advanced`,
+  `#/advanced/<plugin>/<id>`, `#/login/<token>`.
+- A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
+  component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
+  `settings`); there is no page written for one plugin. `stat` shows "unknown" for `null`,
+  never `0`. An unknown component type renders a line naming it, so a newer C12 does not break
+  the page.
+- The theme is a client preference (`localStorage`), chosen on the Settings page; one DOM, the
+  theme only sets the look. UI strings are Russian and English, the install language by default,
+  switchable on the Settings page for this browser.
+- The layout works from 360 px. Nothing in it names a tariff, a price or a payment; the
+  "server and model" part names the version and the owner's own model login (qb).
+
+### 6. Prompts
+
+The Advanced page lists the host's prompts, shows the edit form behind the warning verbatim, a
+line diff of the text against the factory text (computed in the client: it is presentation, not
+plugin logic), "restore factory" (`prompt_restore`) and "check after edit". The eval runner of
+ADR-0125 `.prompt-edit` does not exist yet and the host offers no op for it, so the button says
+that the check is not available yet; it becomes live when the host gains the op.
+
+### 7. Install and budgets
+
+- `paseka-api` is released with the other static musl binaries (`ci/release.sh`, `SHA256SUMS`),
+  installed by `deploy/install.sh` with the user unit `paseka-api.service` in `paseka.slice`
+  (the owner's interactive class, ADR-0103), and enabled by `deploy/bootstrap.sh` in both
+  profiles. The unit writes only `%S/paseka/api`.
+- Budgets (`ci/budgets.sh`, `ci/api_budget.py` on a fake host socket): static binary at most
+  1.5 MiB with the client's files (about 100 KiB of them); VmHWM of `serve` after 200 requests,
+  among them tool answers of 256 KiB, at most 4 MiB, the row of every daemon (ADR-0053); median
+  spawn to the ready line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of
+  this size fits the `lite` profile's 4 GiB beside the others (ADR-0091).
+
+## Consequences
+
+- The owner gets the dashboard on loopback; reaching it from a phone is an SSH tunnel or the
+  owner's own reverse proxy with `api.url` set.
+- Every plugin gets the three themes and both languages without a line of client code, and a
+  plugin cannot ship script into the owner's session.
+- Until the host is up, every plugin page and the Functions page say the host is not reachable;
+  Settings and the session still work.
+
+## Alternatives considered
+
+- **An HTTP framework** (axum, actix, tiny_http): tokio and hyper are banned (hard rule 6), and
+  a blocking framework adds size for routing that is twenty `match` arms.
+- **A password** instead of a login link: one more secret for the owner to keep; the account
+  that can run `paseka-api login` is already the owner.
+- **A GET login URL** that sets the cookie: a messenger's link preview would spend the token.
+- **The API in `paseka-core`'s `paseka-plugins`**: the host is the plugins' supervisor and
+  talks only to local processes; an HTTP surface with sessions is a different trust boundary and
+  a different budget.

@@ -16,6 +16,7 @@ members = [
   "crates/hive-mcp",
   "crates/priv",
   "crates/backup",
+  "crates/api",
   "crates/infer",
   "crates/toml-subset",
   "crates/plugin-nutrition",

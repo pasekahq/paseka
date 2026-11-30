@@ -25,7 +25,7 @@ set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
 BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
-  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition)
+  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-api)
 TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
 # The first-party plugin packages (ADR-0126 section 2, ADR-0128 section 10): every file of plugins/.
@@ -116,6 +116,7 @@ build() (
   cargo_release -p paseka-hive-mcp --bin paseka-hive-mcp
   cargo_release -p paseka-priv
   cargo_release -p paseka-backup
+  cargo_release -p paseka-api
   cargo_release -p paseka-garden --bin paseka-garden
   cargo_release -p paseka-garden-embed --features native
   cargo_release -p paseka-plugin-nutrition

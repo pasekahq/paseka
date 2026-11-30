@@ -435,11 +435,11 @@ case "$1" in
 esac
 release=$1
 set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
-  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
+  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-api
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
-  paseka-backup.timer"
+  paseka-backup.timer paseka-api.service"
 slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
@@ -683,6 +683,10 @@ the night gardener, once paseka.toml has [night] and the garden runs; a dry run 
 (docs/runbooks/night-gardener.md):
   PASEKA_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/paseka/night $bindir/paseka-engine night --dry-run
   systemctl --user enable --now paseka-night.timer
+the web dashboard on api.listen (default 127.0.0.1:8760; ADR-0130), then a one-time login link:
+  systemctl --user enable --now paseka-api.service
+  systemctl --user try-restart paseka-api.service  # on an upgrade
+  $bindir/paseka-api login
 the nightly local backup into ~/.local/share/paseka-backup, once the package restic is installed
 (docs/runbooks/backup-restore.md):
   systemctl --user enable --now paseka-backup.timer
