@@ -613,12 +613,12 @@ impl<'a> Parser<'a> {
     /// or, under [`parse_lenient`], a float is read and another number, date or time skipped.
     fn scalar(&mut self) -> Result<Option<Value>, Error> {
         let lenient = self.lenient();
-        let len = self
-            .rest()
-            .find(|c: char| {
-                matches!(c, ' ' | '\t' | ',' | ']' | '#' | '\n' | '\r') || (lenient && c == '}')
-            })
-            .unwrap_or(self.rest().len());
+        let ends: &[char] = if lenient {
+            &[' ', '\t', ',', ']', '}', '#', '\n', '\r']
+        } else {
+            &[' ', '\t', ',', ']', '#', '\n', '\r']
+        };
+        let len = self.rest().find(ends).unwrap_or(self.rest().len());
         let token = &self.rest()[..len];
         let value = match token {
             "" => return self.fail("expected a value"),
@@ -667,16 +667,15 @@ impl<'a> Parser<'a> {
 
     /// After a date of `len` bytes, the time a blank may part from it (`1979-05-27 07:32:00Z`).
     fn skip_time_after_date(&mut self, len: usize) {
-        let rest = self.rest();
-        if len == 10
-            && rest.starts_with(' ')
-            && is_date(&rest[1..])
-            && rest[1..].as_bytes()[2] == b':'
-        {
-            let time = rest[1..]
-                .find(|c: char| matches!(c, ' ' | '\t' | ',' | ']' | '}' | '#' | '\n' | '\r'))
-                .unwrap_or(rest.len() - 1);
-            self.pos += 1 + time;
+        let Some(time) = self.rest().strip_prefix(' ') else {
+            return;
+        };
+        let b = time.as_bytes();
+        if len == 10 && b.len() > 2 && b[..2].iter().all(u8::is_ascii_digit) && b[2] == b':' {
+            let end = time
+                .find([' ', '\t', ',', ']', '}', '#', '\n', '\r'])
+                .unwrap_or(time.len());
+            self.pos += 1 + end;
         }
     }
 }
