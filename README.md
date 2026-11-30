@@ -350,10 +350,10 @@ Ubuntu 24.04 included. Pass `--profile system` only with `--sandbox` on a host w
 cannot create namespaces (case (b) of `docs/runbooks/mvp-pilot-cutover.md` part 6.1; on Ubuntu
 24.04 `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` reading `1`): the sandbox does not
 apply in the user unit there and does in the system unit; without `--sandbox` the system unit
-protects nothing the user unit does not. `--profile system` installs instead the engine's system unit and its qb proxy
-through `deploy/install.sh --system`, leaves the engine's user unit out with the user drop-ins of
-that runbook's part 6.3, and enables the system engine; its output names profile `system` and the
-system unit. `--sandbox` installs the engine's sandbox drop-ins, with `--profile system` also
+protects nothing the user unit does not. `--profile system` installs instead the engine's system
+unit and its qb proxy through `deploy/install.sh --system`, leaves the engine's user unit out with
+the user drop-ins of that runbook's part 6.3, and enables the system engine; its output names
+profile `system` and the system unit. `--sandbox` installs the engine's sandbox drop-ins, with `--profile system` also
 `--deny <path>` for drop-in 10 and `--owner-full-access` for 40. Without root, `--user` and `--profile
 system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
 binary, qbd files, group and gateway files it installed new, runs the account's uninstall and

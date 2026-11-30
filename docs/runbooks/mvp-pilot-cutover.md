@@ -66,10 +66,11 @@ The live bot is reached in one of two ways; find out which before part 2:
   updates between them, so `paseka-tg` does not exit with a conflict when another process polls.
   The token stays with the gate; paseka never needs it.
 
-Where the engine runs is the other case of the host, (a) or (b) of 6.1: in case (b) the engine is
-the system unit `/etc/systemd/system/paseka-engine.service` of 6.3, and the user unit of the same
-name is skipped by its condition, so `systemctl --user` neither starts nor stops it. Parts 2 and
-3 give the case (b) commands beside the user ones.
+Where the engine runs is the other case of the host, (a) or (b) of 6.1: in case (b) with the
+sandbox the engine is the system unit `/etc/systemd/system/paseka-engine.service` of 6.3, and the
+user unit of the same name is skipped by its condition, so `systemctl --user` neither starts nor
+stops it. Parts 2 and 3 give the case (b) commands beside the user ones; an engine without the
+sandbox stays in its user unit in either case, and the user commands apply.
 
 Shell helpers, as `<PASEKA_USER>`: `J`, `S`, `c1` and `steps` of `engine-live-smoke.md`, and
 `publish` of its step 12, defined as written there. paseka has no publisher command; `publish`
@@ -394,9 +395,9 @@ paseka-engine.service`.
 
 The garden runs after this step as `paseka-garden.service`, by `docs/runbooks/garden-service.md`.
 
-In case (b) of 6.1 the engine in its user unit is a no-go: after 6.3 the engine runs as the system
-unit, the `systemctl --user` commands above skip `paseka-engine.service`, and its start, stop and
-log are the root commands of 6.3.
+In case (b) of 6.1 with the sandbox the engine runs as the system unit after 6.3: the
+`systemctl --user` commands above skip `paseka-engine.service`, and its start, stop and log are the
+root commands of 6.3.
 
 ### 1.7 Seven days
 
