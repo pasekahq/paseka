@@ -433,7 +433,7 @@ case "$1" in
 esac
 release=$1
 set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
-  paseka-backup paseka-garden paseka-garden-embed
+  paseka-backup paseka-feedback paseka-garden paseka-garden-embed
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service

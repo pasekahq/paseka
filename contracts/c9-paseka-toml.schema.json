@@ -854,6 +854,67 @@
           "description": "The `https://` URL of the static form page the button of `/secret` opens; unset, `https://pasekahq.github.io/paseka/stash/`."
         }
       }
+    },
+    "feedback": {
+      "type": "object",
+      "description": "Feedback and anonymous statistics, `paseka-feedback` (ADR-0127, ADR-0131): nothing leaves the host without the owner's yes to the exact bytes.",
+      "additionalProperties": false,
+      "properties": {
+        "collect": {
+          "type": "boolean",
+          "description": "Whether `paseka-feedback collect` collects at all; default true."
+        },
+        "share": {
+          "type": "string",
+          "enum": ["ask", "off"],
+          "description": "`ask` (the default): every non-empty batch is offered and leaves only after the owner's yes to its sha256; `off`: nothing is offered. `auto` is reserved and refused in the alpha and the beta (ADR-0127 section 7.1)."
+        },
+        "ask_at": {
+          "type": "string",
+          "description": "The local time of the digest, `HH:MM`; default `20:00`."
+        },
+        "retry_window": {
+          "type": ["integer", "string"],
+          "description": "Seconds, or a duration such as `120s`, within which a rephrased message or `/new` after a reply is a signal; default 120."
+        },
+        "slow_first_ms": {
+          "type": "integer",
+          "description": "Milliseconds to the first visible event above which a turn is `slow`; default 30000."
+        },
+        "slow_total_ms": {
+          "type": "integer",
+          "description": "Milliseconds to the final reply above which a turn is `slow`; default 180000."
+        },
+        "negative_reactions": {
+          "type": "string",
+          "description": "The emoji that count as `reaction_negative`, separated by spaces; default 👎 💩 🤬 😡 🤮 🙈."
+        },
+        "positive_reactions": {
+          "type": "string",
+          "description": "The emoji that count as `reaction_positive`, separated by spaces; default 👍 ❤ 🔥 👏 🙏 💯."
+        },
+        "bug_offer": {
+          "type": "string",
+          "enum": ["draft", "ask", "off"],
+          "description": "Offered bug reports for strong signals: `draft` (the default), `ask` or `off`."
+        },
+        "bug_route": {
+          "type": "string",
+          "description": "The route alias the bug report drafter uses; default `compact`."
+        },
+        "bug_window": {
+          "type": "integer",
+          "description": "Messages before the turn the drafter reads; default 6."
+        },
+        "bug_drafts_per_day": {
+          "type": "integer",
+          "description": "Drafts per day in total; default 5."
+        },
+        "bug_offers_per_day": {
+          "type": "integer",
+          "description": "Offered drafts per day; default 2."
+        }
+      }
     }
   },
   "$defs": {

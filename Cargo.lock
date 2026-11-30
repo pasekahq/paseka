@@ -806,6 +806,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-feedback"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "regex-lite",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "paseka-garden"
 version = "0.0.1"
 dependencies = [

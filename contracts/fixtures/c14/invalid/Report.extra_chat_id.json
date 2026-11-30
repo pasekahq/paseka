@@ -1,0 +1,103 @@
+{
+  "contract": "C14",
+  "version": "0.1.0",
+  "header": {
+    "report_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "install_id": "00112233445566778899aabbccddeeff",
+    "paseka": "v0.1.0-3-gabc1234",
+    "language": "en",
+    "date": "2026-11-30"
+  },
+  "story": {
+    "title": "The reminder list was not shown",
+    "expected": "A list of tomorrow's reminders.",
+    "actual": "The assistant waited half a minute on an external tool, which failed, then answered with an apology.",
+    "steps": [
+      "Asked for tomorrow's reminders",
+      "The assistant called a tool of an MCP server",
+      "The tool timed out"
+    ],
+    "owner_words": "it hung and then said sorry",
+    "drafted_by": "example-vendor/example-model-mini",
+    "redactions": [
+      {
+        "class": "phone",
+        "count": 1
+      }
+    ],
+    "warnings": []
+  },
+  "context": {
+    "case": {
+      "n": 1,
+      "group": "explicit",
+      "signals": [
+        "reaction_negative",
+        "slow"
+      ],
+      "date": "2026-11-30",
+      "hour_utc": 17,
+      "route": "main",
+      "vendor": "example-vendor",
+      "model": "example-model-1",
+      "steps": 3,
+      "requests": 3,
+      "tokens_in": 21000,
+      "tokens_out": 800,
+      "compactions": 0,
+      "end": "completed",
+      "tools": [
+        {
+          "name": "web_search",
+          "ms": 1200,
+          "is_error": false
+        },
+        {
+          "name": "mcp",
+          "ms": 30500,
+          "is_error": true
+        }
+      ],
+      "queue_ms": 40,
+      "first_visible_ms": 34000,
+      "total_ms": 52000,
+      "input_len": "m",
+      "reply_len": "l",
+      "images": 0
+    },
+    "journal": [
+      {
+        "kind": "turn",
+        "route": "main",
+        "input_chars": 140,
+        "images": 0
+      },
+      {
+        "kind": "tool",
+        "name": "mcp",
+        "ms": 30500,
+        "is_error": true
+      },
+      {
+        "kind": "turn_end",
+        "steps": 3,
+        "end": "stopped",
+        "stop": "end"
+      }
+    ],
+    "errors": [
+      {
+        "source": "tool",
+        "tool": "mcp",
+        "message": "connection timed out after [removed: digits] ms"
+      }
+    ]
+  },
+  "messages": [
+    {
+      "from": "owner",
+      "text": "show me tomorrow's reminders"
+    }
+  ],
+  "chat_id": 42
+}

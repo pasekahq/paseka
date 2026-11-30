@@ -1,0 +1,25 @@
+[package]
+name = "paseka-feedback"
+description = "Feedback and anonymous statistics: signals of an unhappy owner, local cases and aggregates, batches and bug reports the owner approves by their exact bytes (ADR-0127, ADR-0131)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseka-contracts.workspace = true
+regex-lite.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Feedback: signals of an unhappy owner from the engine's journal and the channel's marks, local cases, aggregates and insights, the outward projection, batches and bug reports the owner approves by their sha256 (ADR-0127, ADR-0131)."
+contracts = ["C9", "C13", "C14"]
