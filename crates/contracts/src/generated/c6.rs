@@ -114,7 +114,7 @@ impl DraftBugReportRequestLanguage {
     }
 }
 
-/// Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0133). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.
+/// Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0134). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DraftBugReportRequest {
@@ -561,7 +561,7 @@ pub struct SubmitTurnRequest {
     /// The channel's id of the owner message the prompt answers, the one the channel replies to (ADR-0088): the message `react_to_message` reacts to when the model names none. Absent for a turn without one, such as a reaction wake-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<u64>,
-    /// Unix milliseconds when the channel got the owner's message, the start of the response time the owner feels (ADR-0127 section 3, ADR-0133); absent for a turn without one, such as a reaction wake-up.
+    /// Unix milliseconds when the channel got the owner's message, the start of the response time the owner feels (ADR-0127 section 3, ADR-0134); absent for a turn without one, such as a reaction wake-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_at: Option<u64>,
     /// Milliseconds the speech to text of the message's voice note took; absent without one.

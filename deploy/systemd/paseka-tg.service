@@ -17,7 +17,7 @@ RestartSec=5s
 RestartSteps=5
 RestartMaxDelaySec=60s
 RestartPreventExitStatus=2
-# paseka/feedback: /bug and /feedback run paseka-feedback, which writes its store there (ADR-0133).
+# paseka/feedback: /bug and /feedback run paseka-feedback, which writes its store there (ADR-0134).
 StateDirectory=paseka/telegram paseka/feedback
 StateDirectoryMode=0700
 

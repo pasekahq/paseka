@@ -464,7 +464,7 @@
         },
         "received_at": {
           "type": "integer",
-          "description": "Unix milliseconds when the channel got the owner's message, the start of the response time the owner feels (ADR-0127 section 3, ADR-0133); absent for a turn without one, such as a reaction wake-up.",
+          "description": "Unix milliseconds when the channel got the owner's message, the start of the response time the owner feels (ADR-0127 section 3, ADR-0134); absent for a turn without one, such as a reaction wake-up.",
           "minimum": 0
         },
         "stt_ms": {
@@ -1167,7 +1167,7 @@
     },
     "DraftBugReportRequest": {
       "type": "object",
-      "description": "Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0133). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.",
+      "description": "Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0134). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.",
       "properties": {
         "session": {
           "type": "integer",

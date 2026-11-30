@@ -1,4 +1,4 @@
-# ADR-0133: feedback phase 1 in the engine and the channel: response time and the signals the engine sees
+# ADR-0134: feedback phase 1 in the engine and the channel: response time and the signals the engine sees
 
 Status: proposed
 Date: 2026-11-30

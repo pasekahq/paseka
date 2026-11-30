@@ -85,7 +85,7 @@ impl StashRequest {
     }
 }
 
-/// An owner request of the feedback block (ADR-0127, ADR-0133). `paseka-tg` answers it itself by
+/// An owner request of the feedback block (ADR-0127, ADR-0134). `paseka-tg` answers it itself by
 /// running `paseka-feedback`: it never reaches the engine as a turn, and no tool of the model can
 /// make one.
 #[derive(Debug, Clone, PartialEq, Eq)]

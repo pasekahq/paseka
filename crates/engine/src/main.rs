@@ -665,6 +665,10 @@ fn turn(
 /// the journal; its outcome, or an exit code and one stderr line for a failure before or after
 /// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
 /// a top-level owner turn's tool calls run under `owner`; the route's window comes from `pins`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one turn from its settings to its journal line, in order"
+)]
 fn journaled(
     config: &Config,
     (cache, owner): (Option<CacheMode>, Option<OwnerBudget<'_>>),
@@ -786,7 +790,7 @@ fn journaled(
     Ok(outcome)
 }
 
-/// The `timing` line of an owner turn the channel timed (C6 `received_at`, ADR-0133): from the
+/// The `timing` line of an owner turn the channel timed (C6 `received_at`, ADR-0134): from the
 /// receipt to the first event the owner saw (the first interim, else the reply) and to the
 /// reply, and the reply's length; it also remembers the reply's end for the next turn's `gap_s`.
 #[allow(

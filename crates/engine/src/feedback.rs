@@ -1,4 +1,4 @@
-//! The engine's part of the feedback signals (ADR-0127 sections 2 and 3, ADR-0133): per session
+//! The engine's part of the feedback signals (ADR-0127 sections 2 and 3, ADR-0134): per session
 //! key, the character trigrams of the owner's previous prompt and the time its reply ended, so
 //! that the next turn's journal line says whether it repeats it (`similar_to_previous`) and how
 //! long after the reply it came (`gap_s`). Only numbers and a boolean reach the journal; the

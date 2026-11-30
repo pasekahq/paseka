@@ -95,7 +95,7 @@ pub enum Output {
         /// `engine.language` is unset.
         owner_language: Option<Language>,
     },
-    /// Answer an owner request of the feedback block with `paseka-feedback` (ADR-0133): never a
+    /// Answer an owner request of the feedback block with `paseka-feedback` (ADR-0134): never a
     /// turn.
     Feedback {
         /// Chat to reply in.

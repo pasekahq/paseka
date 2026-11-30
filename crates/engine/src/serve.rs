@@ -83,7 +83,7 @@ pub trait Runner: Send + Sync {
         Ok(true)
     }
 
-    /// The story of a bug report of `request.session` (C6 `draft_bug_report`, ADR-0133): not a
+    /// The story of a bug report of `request.session` (C6 `draft_bug_report`, ADR-0134): not a
     /// turn. A runner without a journal and a gateway answers with `error`.
     fn draft_bug_report(&self, _request: &DraftBugReportRequest) -> DraftBugReport {
         DraftBugReport {

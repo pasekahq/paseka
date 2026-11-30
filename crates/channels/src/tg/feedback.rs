@@ -1,4 +1,4 @@
-//! `/bug`, `/feedback` and `/insights` (ADR-0127, ADR-0133): `paseka-tg` answers them by running
+//! `/bug`, `/feedback` and `/insights` (ADR-0127, ADR-0134): `paseka-tg` answers them by running
 //! `paseka-feedback` from its own directory, never from `PATH`, on a thread of their own so a
 //! draft never holds up the updates. The model takes no part: no turn starts, and the hash the
 //! owner sends back is what `paseka-feedback approve` checks against the bytes it showed.

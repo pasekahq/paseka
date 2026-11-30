@@ -1,4 +1,4 @@
-//! The engine's C6 `draft_bug_report` (ADR-0133): one `POST /v1/draft_bug_report` over the
+//! The engine's C6 `draft_bug_report` (ADR-0134): one `POST /v1/draft_bug_report` over the
 //! engine's Unix socket `engine.c6_socket`, on this host only. The engine drafts the story with
 //! one tool-less request and hands back the window it read and the names for the guard.
 
