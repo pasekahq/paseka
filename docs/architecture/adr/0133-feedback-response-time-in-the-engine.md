@@ -28,7 +28,13 @@ collect` read those fields when they appear. This records how the engine and `pa
 4. `/new` is journaled as a `reset` line with `gap_s` (since the session's last reply) when the
    first turn of the new session starts; `stopped` comes from a turn that ended `interrupted`, so
    no separate `interrupt` kind is written.
-5. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
+5. `paseka-tg` answers `/bug [words]` (a `bug` mark, then `paseka-feedback draft latest`, the
+   report shown as it will leave), `/feedback` (`digest`), `/feedback send <hash>` (`approve`,
+   then `export`: the file as a document and, for a report, the link of the public issue),
+   `/feedback no <hash>` (`reject`) and `/insights [days]` by running `paseka-feedback` from its own
+   directory on a thread of its own, never as a turn; its unit gets `paseka/feedback` as a state
+   directory. A `/bug` attaches to the newest turn before it (the reply-to target is a gap).
+6. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
    new fields and kinds, numbers and booleans only.
 
 ## Consequences
