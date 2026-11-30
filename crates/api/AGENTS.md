@@ -27,7 +27,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   price or a payment.
 - **The hive** (ADR-0130 section 8): with `hive_mcp.hive_command` and `hive_mcp.hive_config` set,
   `src/board.rs` runs the hive's CLI `board --json` (argv, never a shell, cleared environment,
-  20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. The hive
+  20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. A snapshot
+  older than 15 s and younger than `STALE_MAX` (10 min) is answered at once while one background
+  run refreshes it (`/api/board` says `refreshing`); only an older one waits for the CLI. The hive
   places each card; this crate only splits two of its columns into five and writes every time
   as the install's wall time.
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the

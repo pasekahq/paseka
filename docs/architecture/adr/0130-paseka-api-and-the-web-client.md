@@ -179,7 +179,11 @@ moves here as the tab "Agents board".
   cleared to `PATH`, `HOME`, `LANG` and `XDG_RUNTIME_DIR`, killed after 20 s, stdout read up
   to 4 MiB. The daemon reads; it never creates, steers or cancels a card. One run at a time; a
   snapshot serves 15 s, so a page that refreshes every 30 s and Home together run the CLI at
-  most four times a minute. Without `[hive_mcp]` there is no board (`/api/board` is `404`
+  most four times a minute. A snapshot older than 15 s but younger than 10 minutes is answered
+  at once while one background run refreshes it (`refreshing: true` in `/api/board`, and the
+  board page asks again 2 s later); only an older one, or none, waits for the run, so a
+  failing CLI still shows as `503`. The CLI takes 0.3 s on an idle host and seconds on a busy
+  one, and the page waited for it on nearly every open and refresh (amendment of 2026-11-30). Without `[hive_mcp]` there is no board (`/api/board` is `404`
   `not_configured`, `session.board` is `false`, the tab is not shown).
 - Columns: the hive decides where a card stands; the daemon only splits the hive's
   `in_progress` by state (`check` and `review` are "checking", the rest "in progress") and its
