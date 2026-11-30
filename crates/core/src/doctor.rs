@@ -696,7 +696,7 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Credentials::NoConfig,
         Err(e) => return Credentials::Broken(io_text(&e)),
     };
-    let doc = match paseka_toml_subset::parse(&text) {
+    let doc = match paseka_toml_subset::parse_with_floats(&text) {
         Ok(doc) => doc,
         Err(e) => return Credentials::Broken(format!("line {}: {}", e.line, e.reason)),
     };

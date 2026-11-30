@@ -1,6 +1,7 @@
 //! A strict TOML subset (ADR-0118 section 4.1): `[table]` and `[[array]]` headers, `key = value`
 //! with bare keys, basic strings, unsigned decimal integers, booleans and flat arrays of strings
 //! or of integers, `#` comments. Every other TOML form is refused with its line.
+//! [`parse_with_floats`] also reads a decimal float (ADR-0136) for the files of other programs.
 //!
 //! ```toml
 //! allowed_uids = [1000]
@@ -16,7 +17,7 @@
 //! ```
 
 /// A value of the subset.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// A basic string with its escapes resolved.
     Str(String),
@@ -28,10 +29,12 @@ pub enum Value {
     Strs(Vec<String>),
     /// A non-empty array of integers.
     Ints(Vec<u64>),
+    /// A finite float such as `10.0`, `-1.5` or `1e3`; only [`parse_with_floats`] gives it.
+    Float(f64),
 }
 
 /// One `key = value`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     /// The bare key.
     pub key: String,
@@ -42,7 +45,7 @@ pub struct Entry {
 }
 
 /// One `[name]` or `[[name]]` header and the entries under it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     /// The bare name between the brackets.
     pub name: String,
@@ -55,7 +58,7 @@ pub struct Table {
 }
 
 /// A parsed file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     /// The entries before the first header, each key once.
     pub root: Vec<Entry>,
@@ -82,6 +85,24 @@ pub fn parse(text: &str) -> Result<Document, Error> {
         text,
         pos: 0,
         line: 1,
+        floats: false,
+    }
+    .document()
+}
+
+/// Parses `text` as [`parse`] does, but reads a decimal float outside an array as
+/// [`Value::Float`] (ADR-0136): an optional sign, an integer part without a leading zero, then a
+/// fraction `.digits`, an exponent `e[sign]digits` or both, underscores only between digits.
+/// `inf`, `nan`, a float out of range and an array holding a float are still refused.
+///
+/// # Errors
+/// As [`parse`], and a malformed float.
+pub fn parse_with_floats(text: &str) -> Result<Document, Error> {
+    Parser {
+        text,
+        pos: 0,
+        line: 1,
+        floats: true,
     }
     .document()
 }
@@ -90,6 +111,7 @@ struct Parser<'a> {
     text: &'a str,
     pos: usize,
     line: usize,
+    floats: bool,
 }
 
 impl Parser<'_> {
@@ -383,6 +405,11 @@ impl Parser<'_> {
                 }
             }
             _ if is_date(token) => return self.fail("dates are not supported"),
+            _ if self.floats && is_float(token) && !is_inf_nan(token) => match float_of(token) {
+                Some(n) if n.is_finite() => Value::Float(n),
+                Some(_) => return self.fail("float out of range"),
+                None => return self.fail("malformed float"),
+            },
             _ if is_float(token) => return self.fail("floats are not supported"),
             _ if token.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-') => {
                 return self.fail(
@@ -402,6 +429,51 @@ fn is_date(token: &str) -> bool {
     let digits =
         |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
     (digits(0..4) && b.get(4) == Some(&b'-')) || (digits(0..2) && b.get(2) == Some(&b':'))
+}
+
+fn is_inf_nan(token: &str) -> bool {
+    matches!(token.trim_start_matches(['+', '-']), "inf" | "nan")
+}
+
+/// The value of a TOML decimal float, or `None` when `token` is not one.
+fn float_of(token: &str) -> Option<f64> {
+    let unsigned = token
+        .strip_prefix('+')
+        .or_else(|| token.strip_prefix('-'))
+        .unwrap_or(token);
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e)),
+        None => (unsigned, None),
+    };
+    let (int, fraction) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (mantissa, None),
+    };
+    let int_ok = digits(int) && (int == "0" || !int.starts_with('0'));
+    let exponent_ok = exponent.is_none_or(|e| {
+        digits(
+            e.strip_prefix('+')
+                .or_else(|| e.strip_prefix('-'))
+                .unwrap_or(e),
+        )
+    });
+    if !int_ok
+        || (fraction.is_none() && exponent.is_none())
+        || !fraction.is_none_or(digits)
+        || !exponent_ok
+    {
+        return None;
+    }
+    token.replace('_', "").parse().ok()
+}
+
+/// Decimal digits, with single underscores only between two digits.
+fn digits(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        && !s.starts_with('_')
+        && !s.ends_with('_')
+        && !s.contains("__")
 }
 
 fn is_float(token: &str) -> bool {

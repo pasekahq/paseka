@@ -1,6 +1,7 @@
-//! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`.
+//! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`, and its floats
+//! through `parse_with_floats` (ADR-0136).
 
-use paseka_toml_subset::{Document, Entry, Table, Value, parse};
+use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_with_floats};
 
 fn entry(key: &str, value: Value, line: usize) -> Entry {
     Entry {
@@ -14,7 +15,16 @@ fn strs(items: &[&str]) -> Value {
     Value::Strs(items.iter().map(|s| (*s).to_owned()).collect())
 }
 
-/// Each text is refused on its line with a reason holding its words.
+/// The bits of a float value, which compare exactly.
+fn bits(value: &Value) -> Option<u64> {
+    match value {
+        Value::Float(n) => Some(n.to_bits()),
+        _ => None,
+    }
+}
+
+/// Each text is refused on its line with a reason holding its words, by `parse_with_floats` too
+/// unless the reason is a float.
 fn assert_refused(cases: &[(&str, usize, &str)]) {
     for &(text, line, reason) in cases {
         let e = parse(text).expect_err(text);
@@ -23,6 +33,9 @@ fn assert_refused(cases: &[(&str, usize, &str)]) {
             (line, true),
             "{text:?}: {e:?}"
         );
+        if reason != "floats" {
+            assert_eq!(parse_with_floats(text), Err(e), "{text:?}");
+        }
     }
 }
 
@@ -174,4 +187,70 @@ fn an_empty_text_is_an_empty_document() {
             tables: vec![]
         })
     );
+}
+
+#[test]
+fn parse_with_floats_reads_each_decimal_float_form() {
+    let cases: &[(&str, f64)] = &[
+        ("10.0", 10.0),
+        ("0.2", 0.2),
+        ("4.0", 4.0),
+        ("0.0", 0.0),
+        ("1e3", 1000.0),
+        ("-1.5", -1.5),
+        ("+2.0", 2.0),
+        ("6.02E+2", 602.0),
+        ("5e-1", 0.5),
+        ("1_000.5", 1000.5),
+    ];
+    for &(token, want) in cases {
+        let doc = parse_with_floats(&format!("a = {token}  # x\n")).expect(token);
+        assert_eq!(doc.root.len(), 1, "{token}");
+        assert_eq!(bits(&doc.root[0].value), Some(want.to_bits()), "{token}");
+    }
+}
+
+#[test]
+fn parse_with_floats_reads_a_gateway_config_with_spend_caps_and_prices() {
+    let text = "socket = \"/run/q.sock\"\n\n[[logins]]\nname = \"a\"\nspend_cap = 10.0\n\n\
+                [[prices]]\ninput = 4.0\ncache_read = 0.2\n\n[[routes]]\ndifficulty = 1\n";
+    let doc = parse_with_floats(text).expect("parses");
+    assert_eq!(doc.tables.len(), 3);
+    assert_eq!(doc.tables[0].entries[1].key, "spend_cap");
+    assert_eq!(
+        bits(&doc.tables[0].entries[1].value),
+        Some(10.0_f64.to_bits())
+    );
+    assert_eq!(
+        bits(&doc.tables[1].entries[1].value),
+        Some(0.2_f64.to_bits())
+    );
+    assert_eq!(doc.tables[2].entries[0].value, Value::Int(1));
+    let e = parse(text).expect_err("parse refuses floats");
+    assert_eq!((e.line, e.reason.as_str()), (5, "floats are not supported"));
+}
+
+#[test]
+fn parse_with_floats_refuses_malformed_and_unsupported_floats() {
+    let cases: &[(&str, &str)] = &[
+        ("1.", "malformed float"),
+        ("1.0.0", "malformed float"),
+        ("1__0.0", "malformed float"),
+        ("1_.0", "malformed float"),
+        ("01.5", "malformed float"),
+        ("1e", "malformed float"),
+        ("1.5e+", "malformed float"),
+        (".5", "unsupported value"),
+        ("1e999", "float out of range"),
+        ("inf", "floats are not supported"),
+        ("-inf", "floats are not supported"),
+        ("nan", "floats are not supported"),
+        ("[1.5]", "an array holds only strings or only integers"),
+        ("[1, 2.5]", "an array holds only strings or only integers"),
+    ];
+    for &(token, reason) in cases {
+        let text = format!("a = 1\nb = {token}\n");
+        let e = parse_with_floats(&text).expect_err(token);
+        assert_eq!((e.line, e.reason.as_str()), (2, reason), "{token}");
+    }
 }
