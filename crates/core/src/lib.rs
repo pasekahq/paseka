@@ -1,4 +1,4 @@
-//! Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11).
+//! Core of the ecosystem: owner inbox and events (C1), module registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host (C12).
 //!
 //! This crate talks to other modules only through `paseka-contracts` and the wire; see
 //! `AGENTS.md` and `docs/architecture/adr/0001-*.md`.
@@ -13,6 +13,7 @@ pub mod deliver;
 pub mod doctor;
 mod http_head;
 pub mod inbox;
+pub mod plugins;
 pub mod prompt;
 pub mod reconcile;
 #[cfg(test)]
