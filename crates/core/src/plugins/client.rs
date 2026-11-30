@@ -14,7 +14,7 @@ use std::time::Duration;
 use paseka_contracts::generated::c12::{
     ClientOp, ClientRequest, ClientResponse, Face, Lang, Refusal, RefusalCode,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::Host;
 use super::run::refusal;
@@ -164,7 +164,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         }
         ClientOp::Call => {
             let tool = need(request.tool.as_deref(), "tool")?;
-            let args = request.args.clone().unwrap_or_else(Map::new);
+            let args = request.args.clone().unwrap_or_default();
             host.call(plugin()?, tool, args, Face::Client, lang)
         }
         ClientOp::Settings => to_value(&host.settings_of(plugin()?, lang)?),
