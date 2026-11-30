@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paseka_contracts::config::{Config as File, Value};
+use paseka_contracts::config::{Config as File, Language, Value};
 
 use super::guest_gate::{GATE_TIMEOUT, GuestGateConfig};
 use crate::bot_api::Config;
@@ -50,6 +50,8 @@ pub struct Settings {
     /// The guest gate that gets the owner's protocol updates first (ADR-0083); none without
     /// `telegram.guest_gate_url`.
     pub guest_gate: Option<GuestGateConfig>,
+    /// The language of the channel's own failure replies (`engine.language`).
+    pub language: Language,
 }
 
 /// The keys a direct notice needs (ADR-0097): the Bot API client and the owner ids, without the
@@ -206,6 +208,7 @@ impl Reader<'_> {
         let zone = self.zone()?;
         let reactions = self.reactions()?;
         let guest_gate = self.guest_gate()?;
+        let language = self.0.language().map_err(|e| fail(e.to_string()))?;
         // Last, so a config that fails a check leaves nothing behind.
         let attachments_dir = self.attachments_dir()?;
         Ok(Settings {
@@ -222,6 +225,7 @@ impl Reader<'_> {
             zone,
             reactions,
             guest_gate,
+            language,
         })
     }
 

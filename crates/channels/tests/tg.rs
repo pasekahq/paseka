@@ -29,6 +29,7 @@ use paseka_channels::ingress::{
 use paseka_channels::render::TYPING_INTERVAL;
 use paseka_channels::stt::{MAX_FILE_BYTES, Stt, SttConfig};
 use paseka_channels::tg::{Channel, Dispatch, Outbound, Outbox, SentTexts, Settings};
+use paseka_contracts::config::Language;
 use serde_json::{Value, json};
 use support::fake_bot_api::{FakeBotApi, Recorded, Reply, fail, ok, texts, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate};
@@ -845,6 +846,50 @@ fn engine_timeouts_come_from_the_config() {
     let settings = Settings::load(Some(&config)).expect("settings");
     assert_eq!(settings.engine_connect_timeout, Duration::from_millis(500));
     assert_eq!(settings.engine_call_timeout, Duration::from_secs(30));
+}
+
+/// Sets `engine.language = "<value>"` as the first key of the `[engine]` section of `config`.
+fn set_language(config: &Path, value: &str) {
+    let text = fs::read_to_string(config).expect("read config");
+    let text = text.replacen(
+        "[engine]\n",
+        &format!("[engine]\nlanguage = \"{value}\"\n"),
+        1,
+    );
+    fs::write(config, text).expect("write config");
+}
+
+#[test]
+fn the_failure_reply_language_is_engine_language_and_english_without_it() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("language");
+    let config = write_config(&dir, &fake, 0o600, true, "");
+    let settings = Settings::load(Some(&config)).expect("settings");
+    assert_eq!(settings.language, Language::En);
+    for (value, language) in [("ru", Language::Ru), ("en", Language::En)] {
+        let config = write_config(&dir, &fake, 0o600, true, "");
+        set_language(&config, value);
+        let settings = Settings::load(Some(&config)).expect("settings");
+        assert_eq!(settings.language, language, "{value}");
+    }
+}
+
+#[test]
+fn an_unknown_engine_language_stops_it_with_the_decoders_line() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("language-de");
+    let config = write_config(&dir, &fake, 0o600, true, "");
+    set_language(&config, "de");
+    let output = finish(spawn(&config));
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "paseka-tg: config {} line 2: engine.language must be one of ru, en\n",
+            config.display()
+        )
+    );
+    assert!(fake.requests().is_empty());
 }
 
 #[test]
