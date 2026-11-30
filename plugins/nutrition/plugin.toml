@@ -130,6 +130,24 @@ dated = true
 unit = "g"
 
 [[setting]]
+key = "fat_g_range"
+type = "range"
+default = ""
+label_en = "Fat, g (min-max)"
+label_ru = "Жиры, г (мин-макс)"
+dated = true
+unit = "g"
+
+[[setting]]
+key = "carbs_g_range"
+type = "range"
+default = ""
+label_en = "Carbs, g (min-max)"
+label_ru = "Углеводы, г (мин-макс)"
+dated = true
+unit = "g"
+
+[[setting]]
 key = "free_sugar_share_max"
 type = "decimal"
 default = "10"

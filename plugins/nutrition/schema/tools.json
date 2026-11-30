@@ -771,7 +771,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, closed}"
+      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, closed}"
     }
   },
   "nutrition_period": {

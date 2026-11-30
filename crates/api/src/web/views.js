@@ -63,7 +63,8 @@ window.PasekaViews = (function () {
 
   const UNITS = ['kcal', 'kj', 'g', 'mg', 'mcg', 'ml', 'l', 'pct', 'percent', 'min', 'h', 'km', 'm', 'kg', 'count'];
 
-  // `energy_kcal` -> {label: 'energy', unit: 'kcal'}.
+  // `energy_kcal` -> {label: 'Energy' ('Энергия'), unit: 'kcal' ('ккал')}: a known nutrient
+  // by its `nutrient_*` string, any other key by its own words.
   function metricLabel(key) {
     const parts = String(key).split('_');
     let unit = '';
@@ -71,8 +72,18 @@ window.PasekaViews = (function () {
       unit = parts.pop();
       if (unit === 'pct' || unit === 'percent') unit = '%';
     }
-    const label = parts.join(' ');
-    return { label: label.charAt(0).toUpperCase() + label.slice(1), unit: unit };
+    const known = t('nutrient_' + parts.join('_'));
+    const label = known.startsWith('nutrient_') ? parts.join(' ') : known;
+    const shownUnit = unit && t('unit_' + unit) !== 'unit_' + unit ? t('unit_' + unit) : unit;
+    return { label: label.charAt(0).toUpperCase() + label.slice(1), unit: shownUnit };
+  }
+
+  // KBZhU first: energy, protein, fat, carbs, then the other keys in their own order.
+  const KEY_ORDER = ['energy_kcal', 'protein_g', 'fat_g', 'carbs_g'];
+  function orderedKeys(obj) {
+    const keys = Object.keys(obj);
+    const first = KEY_ORDER.filter(function (k) { return keys.indexOf(k) >= 0; });
+    return first.concat(keys.filter(function (k) { return KEY_ORDER.indexOf(k) < 0; }));
   }
 
   // The `HH:MM` of a local wall time the plugin or the API answers (`12:19`,
@@ -179,7 +190,7 @@ window.PasekaViews = (function () {
 
   function totalsLine(totals) {
     const out = [];
-    Object.keys(totals).forEach(function (key) {
+    orderedKeys(totals).forEach(function (key) {
       let v = totals[key];
       if (v !== null && typeof v === 'object') {
         if (!('value' in v)) return;

@@ -31,6 +31,34 @@
     },
     {
       "type": "stat",
+      "id": "fat",
+      "title": {
+        "en": "Fat",
+        "ru": "Жиры"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "fat_g",
+      "unit": "g"
+    },
+    {
+      "type": "stat",
+      "id": "carbs",
+      "title": {
+        "en": "Carbs",
+        "ru": "Углеводы"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "carbs_g",
+      "unit": "g"
+    },
+    {
+      "type": "stat",
       "id": "free-sugar",
       "title": {
         "en": "Free sugar, % of energy",
@@ -110,6 +138,8 @@
       "metrics": [
         "energy_kcal",
         "protein_g",
+        "fat_g",
+        "carbs_g",
         "fibre_g",
         "caffeine_mg"
       ]
@@ -118,8 +148,8 @@
       "type": "series",
       "id": "month",
       "title": {
-        "en": "Energy and protein, 30 days",
-        "ru": "Энергия и белок, 30 дней"
+        "en": "Energy, protein, fat and carbs, 30 days",
+        "ru": "КБЖУ, 30 дней"
       },
       "tool": "nutrition_period",
       "args": {
@@ -128,7 +158,9 @@
       },
       "metrics": [
         "energy_kcal",
-        "protein_g"
+        "protein_g",
+        "fat_g",
+        "carbs_g"
       ]
     },
     {
