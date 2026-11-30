@@ -11,7 +11,9 @@ without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. 
 with the script read from a pipe, its ``bootstrap.record`` naming exactly the unit files it
 installed new, a piped run from a directory holding a decoy ``install.sh``, ``paseka.toml.in`` and
 ``systemd/`` still taking the tag's source archive, an idempotent second run from
-``--release-dir``, a changed bot name rewriting only ``paseka.toml`` beside its backup, the full
+``--release-dir``, a changed bot name and ``--lang ru`` rewriting only ``paseka.toml`` beside its
+backup, a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a
+terminal and offering it at the language prompt on a pseudo-terminal, both changing nothing, the full
 profile enabling the rest of the units but ``paseka-backup.timer`` with one line naming ``restic``
 and its ``apt-get install``, an uninstall of such an install in another HOME, a rerun with a fake
 ``restic`` enabling the timer, reruns keeping the sections, keys and values the owner added to
@@ -32,7 +34,7 @@ tools calling no ``apt-get`` before the missing token file is refused, neither w
 then on a throwaway account the test creates with a ``paseka.toml`` naming the fake Bot API, a
 symbolic link and a root-owned ``paseka.toml`` refused
 before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
-Enter at the name prompt giving ``bot_name`` the language's default, installing qb, qbd and the
+Enter at the name prompt giving ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
 ``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
 and in a login shell of the account without ``XDG_RUNTIME_DIR`` (as ``su - <account>`` leaves it)
@@ -178,8 +180,8 @@ def assets(release: Path, work: Path) -> tuple[bytes, bytes]:
 
 class Run:
     """``deploy/bootstrap.sh`` runs under a scratch HOME with a recording ``systemctl``, a PATH
-    without ``restic`` and with a fake ``sqlite3``, a temporary directory outside HOME and no
-    controlling terminal."""
+    without ``restic`` and with a fake ``sqlite3``, a temporary directory outside HOME and, but
+    for ``tty``, no controlling terminal."""
 
     def __init__(self, work: Path, base: str) -> None:
         self.work = work
@@ -210,9 +212,7 @@ class Run:
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
 
-    def __call__(self, home: Path, args: tuple[str, ...], piped: bool = False,
-                 env: dict[str, str] | None = None,
-                 cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def environ(self, home: Path, env: dict[str, str] | None) -> dict[str, str]:
         environ = {
             "HOME": str(home), "PATH": f"{self.tools}:{self.path}", "LANG": "C.UTF-8",
             "TMPDIR": str(self.tmp), "XDG_RUNTIME_DIR": str(self.runtime),
@@ -220,6 +220,25 @@ class Run:
             "SYSTEMCTL_LOG": str(self.log),
         }
         environ.update(env or {})
+        return environ
+
+    def clean(self) -> None:
+        leftover = sorted(p.name for p in self.tmp.iterdir())
+        if leftover:
+            raise Failure(f"the run left {leftover} in its temporary directory")
+
+    def tty(self, home: Path, args: tuple[str, ...], answer: Callable[[str, int], bytes | None],
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        """The script on a new pseudo-terminal that ``answer`` types into, as ``on_tty`` runs it."""
+        result = on_tty(("sh", str(SCRIPT), *args), answer=answer, cwd=ROOT,
+                        env=self.environ(home, env))
+        self.clean()
+        return result
+
+    def __call__(self, home: Path, args: tuple[str, ...], piped: bool = False,
+                 env: dict[str, str] | None = None,
+                 cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        environ = self.environ(home, env)
         if piped:
             if cwd is None:
                 cwd = self.work / "cwd"
@@ -233,9 +252,7 @@ class Run:
                                   env=environ, capture_output=True, check=False, timeout=300,
                                   start_new_session=True)
         result = decoded(done)
-        leftover = sorted(p.name for p in self.tmp.iterdir())
-        if leftover:
-            raise Failure(f"the run left {leftover} in its temporary directory")
+        self.clean()
         return result
 
 
@@ -363,8 +380,8 @@ def run(release: Path, work: Path) -> bool:
         if token.read_text(encoding="utf-8") != TOKEN + "\n":
             raise Failure("the token file does not hold the token")
         lines = config_lines()
-        want = {'bot_name = "Buzz"', f'owner_ids = "{OWNER}"', f'token_file = "{token}"',
-                f'owner_session = "agent:main:telegram:dm:{OWNER}"',
+        want = {'bot_name = "Buzz"', 'language = "en"', f'owner_ids = "{OWNER}"',
+                f'token_file = "{token}"', f'owner_session = "agent:main:telegram:dm:{OWNER}"',
                 f'root = "{statedir}/inbox"', f'socket = "{bootstrap.runtime}/paseka/inbox.sock"'}
         if not want <= lines:
             raise Failure(f"paseka.toml lacks {sorted(want - lines)}")
@@ -474,12 +491,42 @@ def run(release: Path, work: Path) -> bool:
         diff = changed(before, snapshot(home))
         if diff != sorted([str(toml.relative_to(home)), rel]):
             raise Failure(f"the run changed {diff}")
-        if 'bot_name = "Ботик"' not in config_lines():
-            raise Failure("paseka.toml does not name the bot Ботик")
+        if not {'bot_name = "Ботик"', 'language = "ru"'} <= config_lines():
+            raise Failure("paseka.toml does not name the bot Ботик with the language ru")
         want = ["--user restart " + " ".join(MINIMAL)]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
-        return f"--tag {TAG}, bot Ботик: only paseka.toml rewritten, the previous kept as {rel}; {want}"
+        return (f"--tag {TAG}, --lang ru over the stored en, bot Ботик: only paseka.toml rewritten "
+                f"with language ru, the previous kept as {rel}; {want}")
+
+    def language_kept() -> str:
+        """A rerun without --lang under an English LANG takes the stored ru: without a terminal
+        it changes nothing, and on a terminal its language prompt offers ru."""
+        english = {"LANG": "en_US.UTF-8"}
+        before, calls = snapshot(home), len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)), env=english)
+        ok(done)
+        if "nothing changed" not in done.stdout or new_calls(calls) or changed(before, snapshot(home)):
+            raise Failure(f"a rerun without --lang changed {changed(before, snapshot(home))}, "
+                          f"called {new_calls(calls)}: {done.stdout[-800:]}")
+        prompt = "Language / Язык (ru, en) ["
+
+        def enter(seen: str, typed: int) -> bytes | None:
+            return b"\n" if typed == 0 and prompt in seen else None
+
+        asked = bootstrap.tty(home, ("--release-dir", str(release), "--token-file",
+                                     str(bootstrap.token_file), "--owner-id", OWNER,
+                                     "--bot-name", RU_NAME), enter, env=english)
+        ok(asked)
+        offered = [x for x in asked.stdout.splitlines() if prompt in x]
+        if len(offered) != 1 or f"{prompt}ru]: " not in offered[0]:
+            raise Failure(f"want one language prompt offering ru, got {offered}")
+        if "nothing changed" not in asked.stdout or new_calls(calls) or \
+                changed(before, snapshot(home)):
+            raise Failure(f"Enter at the language prompt changed {changed(before, snapshot(home))}, "
+                          f"called {new_calls(calls)}: {asked.stdout[-800:]}")
+        return (f"LANG en_US.UTF-8, no --lang: without a terminal language ru kept and nothing "
+                f"changed; on a terminal the prompt {offered[0].strip()!r}, Enter changing nothing")
 
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
@@ -617,6 +664,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap piped beside decoys", decoy),
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
+            check("bootstrap rerun offers the stored language", language_kept),
             check("bootstrap full profile", full),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
@@ -642,12 +690,18 @@ def sudo(*command: str, stdin: bytes | None = None,
 
 def sudo_tty(*command: str, answer: Callable[[str, int], bytes | None],
              cwd: Path) -> subprocess.CompletedProcess[str]:
-    """``command`` as root with a new pseudo-terminal as its controlling terminal and its only
-    input and output. ``answer`` gets the output so far and how many answers it typed, and returns
-    the bytes of the next answer or None to wait. A Failure when the output holds a secret."""
+    """``command`` as root, as ``on_tty`` runs it."""
+    return on_tty(("sudo", "-n", *command), answer=answer, cwd=cwd)
+
+
+def on_tty(command: tuple[str, ...], answer: Callable[[str, int], bytes | None], cwd: Path,
+           env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """``command`` with a new pseudo-terminal as its controlling terminal and its only input and
+    output. ``answer`` gets the output so far and how many answers it typed, and returns the bytes
+    of the next answer or None to wait. A Failure when the output holds a secret."""
     master, slave = os.openpty()
-    proc = subprocess.Popen(["setsid", "--ctty", "--wait", "sudo", "-n", *command], stdin=slave,
-                            stdout=slave, stderr=slave, cwd=cwd)
+    proc = subprocess.Popen(["setsid", "--ctty", "--wait", *command], stdin=slave,
+                            stdout=slave, stderr=slave, cwd=cwd, env=env)
     os.close(slave)
     output = bytearray()
     typed = 0
@@ -976,8 +1030,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         ok(done)
         uid, home = account()
         paths = qb_paths(home)
-        if f'bot_name = "{RU_NAME}"' not in root_read(f"{home}/.config/paseka/paseka.toml").splitlines():
-            raise Failure(f"paseka.toml does not name the bot {RU_NAME}, the default of --lang ru")
+        if not {f'bot_name = "{RU_NAME}"', 'language = "ru"'} <= set(
+                root_read(f"{home}/.config/paseka/paseka.toml").splitlines()):
+            raise Failure(f"paseka.toml lacks language ru or the bot {RU_NAME}, the default of --lang ru")
         for line in (f"checked qb {version} against the sha256 of ecosystem.lock",
                      f"installed qb {version} at {QB_BIN}", f"created the group {QB_GROUP}",
                      f"took the account {ACCOUNT}"):
@@ -1013,7 +1068,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"qbd.socket {state}, group {group!r}, qb-gateway.service {gateway}")
         return (f"qb {version} checked and installed, qbd.socket enabled with /etc/qb/qbd.toml 0644, "
                 f"{ACCOUNT} in {QB_GROUP}, its gateway.toml, bearer and credential directory 0600/0700 "
-                f"and qb-gateway.service active, bot_name the ru default {RU_NAME} after Enter at its "
+                f"and qb-gateway.service active, language ru, bot_name the ru default {RU_NAME} after Enter at its "
                 "prompt; "
                 "qb login on a pseudo-terminal sent the pasted code to "
                 "the fake vendor and wrote the credential 0600; no output holds the code, a token or "

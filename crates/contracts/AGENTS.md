@@ -8,7 +8,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Everything in `src/generated/` and `tests/fixtures.rs` is generated: run `cargo xtask gen-contracts`.
 - Hand-written code here stays under 1,500 lines and is thin wire helpers plus the two decoders of
   C9, `config` (finds `paseka.toml` from the flag, `PASEKA_CONFIG`, `XDG_CONFIG_HOME` and `HOME`, reads
-  it, checks it against `c9::KEYS`) and `env_file` (reads an env-file the config names). These two
+  it, checks it against `c9::KEYS`, gives the install language of `engine.language`) and `env_file` (reads an env-file the config names). These two
   are the only code in the crate that reads a file or the environment; nothing else in it holds
   logic.
 - This crate depends on no workspace crate.

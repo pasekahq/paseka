@@ -17,10 +17,11 @@
 # readable file bootstrap.sh beside them (a checkout), else from the source archive of TAG. The
 # base URLs are --github (or PASEKA_GITHUB, default https://github.com) and --github-api (or
 # PASEKA_GITHUB_API, default https://api.github.com).
-# It asks on /dev/tty for what no flag gives: the language first (its default from LANG), the bot
-# token without echo, the owner's Telegram id and the bot name (Ботик for ru, Buzz for en); on a
-# rerun Enter keeps the current token, id and name. Without a terminal it takes the current
-# values and the language's defaults, and fails naming the flag of an answer it lacks.
+# It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
+# the current paseka.toml, else from LANG), the bot token without echo, the owner's Telegram id and
+# the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
+# and name. Without a terminal it takes the current values and the language's defaults, and fails
+# naming the flag of an answer it lacks.
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
 # under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and a SOUL.md in the
 # language when none exists under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka. A rerun keeps
@@ -86,7 +87,7 @@ full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-co
 # backup's root command states, paseka-priv's (ADR-0118 section 12).
 client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain
   paseka-backup"
-asked="engine.bot_name engine.owner_session telegram.owner_ids telegram.token_file"
+asked="engine.bot_name engine.language engine.owner_session telegram.owner_ids telegram.token_file"
 system_unit=/etc/systemd/system/paseka-engine.service
 rootdir=/var/lib/paseka
 qb_bin=/usr/local/bin/qb
@@ -225,7 +226,8 @@ fill() {
 # paseka.toml.in with its placeholders filled and the lines of the full profile kept or dropped.
 render() {
   fill "$deploy/paseka.toml.in" "$profile" STATE="$statedir" RUNTIME="$runtime/paseka" \
-    RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" TOKEN_FILE="$tokenfile"
+    RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" INSTALL_LANG="$lang" \
+    TOKEN_FILE="$tokenfile"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
@@ -551,10 +553,13 @@ answers_step() {
   tty=0
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
-    case "${LANG:-}" in
-      ru*) lang=ru ;;
-      *) lang=en ;;
-    esac
+    lang=$(current language)
+    if [ -z "$lang" ]; then
+      case "${LANG:-}" in
+        ru*) lang=ru ;;
+        *) lang=en ;;
+      esac
+    fi
     if [ "$tty" -eq 1 ]; then
       ask "Language / Язык (ru, en)" "$lang"
       lang=$answer
