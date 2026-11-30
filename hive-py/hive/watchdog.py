@@ -33,6 +33,8 @@ OPTIONAL = ('qb_providers', 'escalations_command', 'bridge_unit')
 NUMBERS = ('stall_s', 'escalation_age_s', 'bridge_window_s', 'command_timeout_s', 'lock_wait_s', 'finished_wait_s')
 EXCERPT_CHARS = 300   # the failure a vendor_auth alert quotes
 COMMAND_CHARS = 200   # the waiting command a wait_on_finished alert quotes
+AUTH_RUNS = 200       # vendor_auth reads only this many newest runs, by primary key
+AUTH_COLUMNS = 'id, vendor, card_id, status, exit_code, provider_failure, handled, ended_at, run_dir, error'
 COUNTS = ('superseded_runs', 'nudge_repeats')
 ALERT_NOTE = ('A hive watchdog alert: the hive looks stalled, and `text` tells the owner how (`condition` and `facts` '
               'say the same as data). First claim it with `hive.py reminder claim CARD`, then send it as is (`hive.py '
@@ -237,16 +239,20 @@ class Watchdog:
         return out
 
     def vendor_auth(self, now):
-        """A vendor whose latest handled run (any role) with provider failure http_401 (a refused or expired login) no
-        later run of it followed with exit 0: its heads fail until the login is renewed. Quotes the failure, redacted:
-        a Claude head's last `result` text in the tail of its log, else the last log line that names the 401."""
-        out = []
-        for r in self.conn.execute("""SELECT r.* FROM runs r WHERE r.provider_failure='http_401' AND r.handled=1
-                                      AND r.id=(SELECT max(s.id) FROM runs s WHERE s.vendor=r.vendor
-                                                AND s.provider_failure='http_401' AND s.handled=1)
-                                      AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.vendor=r.vendor AND s.id>r.id
-                                                      AND s.status='exited' AND s.exit_code=0)
-                                      ORDER BY r.vendor""").fetchall():
+        """A vendor whose newest decisive run among the newest AUTH_RUNS runs is a handled run refused at login
+        (provider failure http_401), not one that exited 0: its heads fail until the login is renewed. Reads only that
+        window by primary key, never a scan of `runs`. Quotes the failure, redacted: a Claude head's last `result` text
+        in the tail of its log, else the last log line that names the 401."""
+        decided, out = set(), []
+        for r in self.conn.execute(f'SELECT {AUTH_COLUMNS} FROM runs ORDER BY id DESC LIMIT ?', (AUTH_RUNS,)):
+            if r['vendor'] in decided:
+                continue
+            refused = r['provider_failure'] == 'http_401' and r['handled']
+            if not refused and not (r['status'] == 'exited' and r['exit_code'] == 0):
+                continue
+            decided.add(r['vendor'])
+            if not refused:
+                continue
             excerpt = auth_excerpt(r)
             facts = {'vendor': r['vendor'], 'run': r['id'], 'card': r['card_id'], 'ended_at': r['ended_at'],
                      'excerpt': excerpt}
@@ -254,7 +260,7 @@ class Watchdog:
                         f"Hive watchdog: vendor {r['vendor']} failed to log in (HTTP 401) at run {r['id']} of card "
                         f"{r['card_id']}: «{excerpt}». Its heads fail until the login is renewed; then lift the pause "
                         f"with `hive.py cooldown clear {r['vendor']} --reason TEXT`."))
-        return out
+        return sorted(out)
 
     def qb_limit(self, now):
         """A provider qb reports at or above qb_usage_pct of its weekly limit (heads.weekly_left), limited to
