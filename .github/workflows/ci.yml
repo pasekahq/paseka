@@ -326,7 +326,9 @@ jobs:
       - run: cargo build --release --locked -p paseka-priv --target x86_64-unknown-linux-musl
       # The backup (ADR-0118 section 13).
       - run: cargo build --release --locked -p paseka-backup --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv and paseka-backup
+      # The nutrition plugin's program (ADR-0129); the host paseka-plugins comes with paseka-core.
+      - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-plugins and paseka-plugin-nutrition
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox

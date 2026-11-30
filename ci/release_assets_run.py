@@ -21,7 +21,7 @@ SUM = f"{ARCHIVE}.sha256"
 TIMEOUT = 60.0
 BINARIES = ("paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors",
             "paseka-memory", "paseka-hive-mcp", "paseka-priv", "paseka-backup", "paseka-garden",
-            "paseka-garden-embed")
+            "paseka-garden-embed", "paseka-plugins", "paseka-plugin-nutrition")
 CONNECTOR = ("connectors/test/paseka-connector-test", "connectors/test/connector.json")
 FOLD = "release assets"
 

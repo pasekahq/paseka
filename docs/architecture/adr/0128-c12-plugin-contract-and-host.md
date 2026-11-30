@@ -99,6 +99,8 @@ recorded and not granted. The broker for plugins comes with the first plugin tha
   (only `client` tools), `settings`, `settings_set`, `prompts`, `prompt`, `prompt_set`,
   `prompt_restore`, `waiting` (each enabled plugin's `<name>_waiting` tool with `{}`).
 
+The engine registers the tools as `mcp__plugins__<tool>` (its prefix for every MCP server).
+
 Every request the host passes carries the day: the local date of `now - day_start` in
 `engine.timezone` (the host's `/etc/localtime` when unset), read from the zone database.
 
@@ -137,7 +139,13 @@ module the core may not call). The schedules are kept in the manifest and listed
 come with the hive's own socket. The package sha256 is recorded and audited, not checked
 against the release's `SHA256SUMS` (the installer checks the release before it copies the
 package). The plugins' stores are backed up with the rest of `@STATE@`, not by a manifest of
-their own.
+their own. The owner's prompt overrides are stored and served on the client socket
+(`prompts`, `prompt`, `prompt_set`, `prompt_restore`), but the engine still reads the skill as
+shipped: wiring an override into the turn comes with the advanced page (phase 2). The package's
+`evals/` carry `scenario.toml` and fictional gold without `run.py`, since this repository holds
+Python only in `ci/` and `hive-py/`; the mechanical assertions run as Rust tests
+(`crates/core/tests/plugins.rs`, `crates/plugin-nutrition/tests/tools.rs`). The budgets of phase 1
+are the two binaries' sizes; an idle host's wake-ups and RSS get their driver with phase 2.
 
 ### 10. Install
 
