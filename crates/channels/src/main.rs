@@ -156,7 +156,8 @@ fn alert(
         &transport.owner_ids,
         state.to_owned(),
     )
-    .map_err(|e| refused(format!("inbox client: {e}")))?;
+    .map_err(|e| refused(format!("inbox client: {e}")))?
+    .with_language(settings.language);
     match alerter.run(now) {
         Ok(run) => Ok((run.receipt.map(|r| r.to_line()), run.inbox_error)),
         Err(e) if e.is_refusal() => Err(refused(e.to_string())),

@@ -1,5 +1,7 @@
 //! The uncertain alerter against a fake C1 inbox and the fake Bot API: the library with an
-//! injected time, and `paseka-tg uncertain` as the timer starts it.
+//! injected time, and `paseka-tg uncertain` as the timer starts it. The listed events are older
+//! than [`AGENT_SECS`] unless a test says otherwise: an `uncertain` event the agent may still
+//! settle is not told (ADR-0134).
 
 #[allow(
     dead_code,
@@ -20,9 +22,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use paseka_channels::alert::{AlertError, Alerter, REPEAT_SECS, Run};
+use paseka_channels::alert::{AGENT_SECS, AlertError, Alerter, REPEAT_SECS, Run};
 use paseka_channels::bot_api::Sender;
 use paseka_channels::notify::NotifyError;
+use paseka_contracts::config::Language;
 use serde_json::{Value, json};
 use support::direct_config::{owners, write_config};
 use support::fake_bot_api::{FakeBotApi, Reply, fail};
@@ -48,16 +51,22 @@ fn blocked() -> Value {
         BLOCKED,
         "task_blocked",
         "expired-processing",
-        1_799_996_400.0,
+        1_799_974_800.0,
     )
 }
 
 fn miss() -> Value {
-    event(MISS, "garden_miss", "uncertain", 1_799_999_940.5)
+    event(MISS, "garden_miss", "uncertain", 1_799_978_340.5)
 }
 
+/// Stored exactly [`AGENT_SECS`] before `T0`.
 fn weekly() -> Value {
-    event(WEEKLY, "weekly", "deferred-exhausted", 1_800_000_000.0)
+    event(WEEKLY, "weekly", "deferred-exhausted", 1_799_978_400.0)
+}
+
+/// [`blocked`] stored long before the real clock of a `paseka-tg uncertain` process.
+fn stale_blocked() -> Value {
+    event(BLOCKED, "task_blocked", "expired-processing", 1e9)
 }
 
 fn listed(events: &[Value]) -> Answer {
@@ -130,9 +139,9 @@ fn new_uncertain_events_give_one_notice_naming_each_and_only_c1_uncertain_is_cal
     assert_eq!(
         bed.notices(),
         [format!(
-            "paseka inbox: 2 uncertain events, 2 new. They may not have reached the agent.\n\n\
-             {BLOCKED} | task_blocked | from hive | expired-processing | 2027-01-15 07:00 UTC | new\n\
-             {MISS} | garden_miss | from garden | uncertain | 2027-01-15 07:59 UTC | new"
+            "paseka inbox: 2 uncertain events, 2 new. The agent did not settle them.\n\n\
+             {BLOCKED} | task_blocked | from hive | expired-processing | 2027-01-15 01:00 UTC | new\n\
+             {MISS} | garden_miss | from garden | uncertain | 2027-01-15 01:59 UTC | new"
         )]
     );
     assert_eq!(
@@ -348,8 +357,8 @@ fn the_state_outlives_the_process_and_the_engine_is_never_called() {
     bot.script("sendMessage", sent(31));
     let inbox = FakeC6::start(&dir.socket("c1"));
     let engine = FakeC6::start(&dir.socket("c6"));
-    inbox.script("uncertain", listed(&[blocked()]));
-    inbox.script("uncertain", listed(&[blocked()]));
+    inbox.script("uncertain", listed(&[stale_blocked()]));
+    inbox.script("uncertain", listed(&[stale_blocked()]));
     let config = write_config(&dir, &bot, &owners(&OWNER.to_string()));
     let state = dir.path("alert.json");
 
@@ -385,7 +394,7 @@ fn the_exit_code_says_whether_the_notice_went_out() {
     let state = dir.path("alert.json");
 
     // A response timeout is not retried: the message may have arrived.
-    inbox.script("uncertain", listed(&[blocked()]));
+    inbox.script("uncertain", listed(&[stale_blocked()]));
     bot.script(
         "sendMessage",
         Reply::Delayed(Duration::from_secs(3), Box::new(sent(40))),
@@ -459,4 +468,123 @@ fn a_full_page_of_events_is_told_as_at_least_the_limit() {
         "{text}"
     );
     assert!(text.contains("hive:card-0:blocked") && text.contains("hive:card-99:blocked"));
+}
+
+#[test]
+fn an_uncertain_event_the_agent_has_is_told_only_once_it_stays_unsettled_6_h() {
+    let bed = Bed::new("alert-agent");
+    let stored = T0 - 60;
+    #[allow(clippy::cast_precision_loss, reason = "a test time is exact in f64")]
+    let fresh = || {
+        listed(&[event(
+            BLOCKED,
+            "task_blocked",
+            "expired-processing",
+            stored as f64,
+        )])
+    };
+
+    let handed = bed.run(T0, fresh(), 1).expect("handed to the agent");
+    let still = bed
+        .run(stored + AGENT_SECS - 1, fresh(), 2)
+        .expect("still with the agent");
+    let stale = bed.run(stored + AGENT_SECS, fresh(), 3).expect("stale");
+
+    assert_eq!((handed.receipt, still.receipt), (None, None));
+    assert!(
+        !bed.state().exists(),
+        "a run without a notice wrote the state"
+    );
+    assert!(sent_one(&stale), "{stale:?}");
+    let notices = bed.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].starts_with(
+            "paseka inbox: 1 uncertain event, 1 new. The agent did not settle them.\n"
+        ),
+        "{}",
+        notices[0]
+    );
+    assert!(notices[0].contains(BLOCKED), "{}", notices[0]);
+}
+
+#[test]
+fn a_handoff_that_ended_uncertain_is_told_at_once_and_the_event_it_hands_on_is_not() {
+    let bed = Bed::new("alert-handoff");
+    let handoff = format!("inbox:uncertain:{BLOCKED}");
+    let fresh = 1_799_999_940.0;
+    let events = listed(&[
+        event(BLOCKED, "task_blocked", "expired-processing", fresh),
+        event(&handoff, "watchdog_alert", "uncertain", fresh + 30.0),
+    ]);
+
+    let run = bed.run(T0, events, 1).expect("run");
+
+    assert!(sent_one(&run), "{run:?}");
+    assert_eq!(
+        bed.notices(),
+        [format!(
+            "paseka inbox: 1 uncertain event, 1 new. The agent did not settle them.\n\n\
+             {handoff} | watchdog_alert | from inbox | uncertain | 2027-01-15 07:59 UTC | new"
+        )]
+    );
+}
+
+#[test]
+fn the_notices_are_in_the_install_language() {
+    let bed = Bed::new("alert-ru");
+    let run = |now: u64, answer: Answer, id: i64| {
+        bed.inbox.script("uncertain", answer);
+        bed.bot.script("sendMessage", sent(id));
+        Alerter::new(bed.dir.socket("c1"), &bed.sender, &[OWNER], bed.state())
+            .expect("alerter")
+            .with_language(Language::Ru)
+            .run(now)
+            .expect("run")
+    };
+
+    run(T0, listed(&[blocked(), miss()]), 1);
+    run(T0 + 60, error(500, "internal", "synthetic"), 2);
+
+    assert_eq!(
+        bed.notices(),
+        [
+            format!(
+                "paseka inbox: неподтверждённых событий: 2, новых: 2. Агент их не закрыл.\n\n\
+                 {BLOCKED} | task_blocked | от hive | expired-processing | 2027-01-15 01:00 UTC | новое\n\
+                 {MISS} | garden_miss | от garden | uncertain | 2027-01-15 01:59 UTC | новое"
+            ),
+            "paseka inbox: не удалось прочитать входящие (C1 inbox answered 500 internal); \
+             неподтверждённые события, если они есть, неизвестны. Это сообщение повторяется раз \
+             в 24 ч, пока сбой длится."
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn paseka_tg_uncertain_words_its_notice_in_engine_language() {
+    let dir = Scratch::new("alert-cli-ru");
+    let bot = FakeBotApi::start();
+    bot.script("sendMessage", sent(51));
+    let inbox = FakeC6::start(&dir.socket("c1"));
+    inbox.script("uncertain", listed(&[stale_blocked()]));
+    let config = write_config(&dir, &bot, &owners(&OWNER.to_string()));
+    let text = fs::read_to_string(&config).expect("config");
+    fs::write(
+        &config,
+        text.replacen("[engine]\n", "[engine]\nlanguage = \"ru\"\n", 1),
+    )
+    .expect("config");
+
+    let out = alert(&config, &dir.path("alert.json"));
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let sent = bot.calls("sendMessage");
+    assert_eq!(sent.len(), 1);
+    let notice = sent[0].json()["text"].as_str().expect("text").to_owned();
+    assert!(
+        notice.starts_with("paseka inbox: неподтверждённых событий: 1, новых: 1."),
+        "{notice}"
+    );
 }

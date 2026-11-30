@@ -19,9 +19,9 @@ use paseka_contracts::generated::c1::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Map, Value};
 
+use packet::PacketMac;
 pub use packet::{Invalid, canonical};
-use packet::{PacketMac, lower_hex};
-pub(crate) use packet::{fixed_notation, lower_hex_of_len, valid_id};
+pub(crate) use packet::{fixed_notation, lower_hex, lower_hex_of_len, valid_id};
 
 /// Seconds a `deferred` event waits before it is offered again.
 pub const DEFER_SECONDS: f64 = 3600.0;

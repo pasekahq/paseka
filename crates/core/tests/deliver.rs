@@ -21,11 +21,12 @@ use common::{Scratch, hex, sign, unix_now, write_mode};
 use paseka_contracts::generated::c1::PublishResponse;
 use paseka_core::c6::Client;
 use paseka_core::deliver::{
-    self, ENGINE_REACHABLE, ENGINE_UNREACHABLE, Off, Pace, TICK, TICK_FAILED,
+    self, ENGINE_REACHABLE, ENGINE_UNREACHABLE, Off, Pace, TICK, TICK_FAILED, uncertain_event_id,
 };
 use paseka_core::inbox::{EventRow, Inbox, RETRY_DELAY, own_uid};
 use paseka_core::prompt::model_text;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const KEY: [u8; 32] = [7; 32];
@@ -1098,6 +1099,7 @@ fn each_pace_flag_takes_its_range_and_only_with_inbox_deliver() {
             ["3999", "120001", "x"],
         ),
         ("--retry-delay-ms", ["100", "15000"], ["99", "15001", "x"]),
+        ("--uncertain-handoff", ["on", "off"], ["ON", "1", "x"]),
     ];
     for (flag, edges, outside) in flags {
         for ms in edges {
@@ -1341,4 +1343,143 @@ fn without_the_delivery_loop_a_pull_is_not_taken() {
     assert_eq!(pulled, json!({"ok": false}));
     thread::sleep(Duration::from_millis(200));
     assert_eq!(engine.count(), 0);
+}
+
+/// The JSON of the stored payload of `row`.
+fn payload_of(row: &EventRow) -> Value {
+    let packet: Value = serde_json::from_slice(&row.packet).expect("packet");
+    serde_json::from_str(packet["payload"].as_str().expect("payload")).expect("payload JSON")
+}
+
+#[test]
+fn an_event_that_ends_uncertain_is_handed_to_the_agent_once_and_the_handoff_never_is() {
+    let mut run = Run::start();
+    run.engine.script("is_idle", idle(true));
+    run.engine.script("inject", accepted());
+    run.engine
+        .script("status", status("ended", Some("no_answer")));
+    run.publish("evt:1", "task_result", "Card finished.");
+    let row = run.wait_row("evt:1", settled);
+    assert_eq!(state(&row), ("uncertain", Some("uncertain"), 1));
+
+    let handoff = uncertain_event_id("evt:1");
+    assert_eq!(handoff, "inbox:uncertain:evt:1");
+    // The engine answers the handoff's turn `no_answer` too: it ends uncertain, and no handoff
+    // of the handoff follows.
+    let handed = run.wait_row(&handoff, settled);
+    assert_eq!(state(&handed), ("uncertain", Some("uncertain"), 1));
+    let packet: Value = serde_json::from_slice(&handed.packet).expect("packet");
+    assert_eq!(
+        (&packet["kind"], &packet["trust"], &packet["source_ts"]),
+        (
+            &json!("watchdog_alert"),
+            &json!("untrusted-source-data"),
+            &json!(row.created)
+        )
+    );
+    assert_eq!(
+        payload_of(&handed),
+        json!({
+            "uncertain_event": "evt:1", "kind": "task_result", "source": "evt",
+            "reason": "uncertain", "created": row.created,
+        })
+    );
+    let injects = run.engine.wait_calls("inject", 2);
+    assert_eq!(injects[1].0["event_id"], json!(handoff));
+    assert_eq!(injects[1].0["kind"], json!("watchdog_alert"));
+    let prompt = injects[1].0["prompt"].as_str().expect("prompt");
+    assert!(
+        prompt.contains("paseka inbox reconcile <uncertain_event>"),
+        "{prompt}"
+    );
+
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        run.engine.calls("inject").len(),
+        2,
+        "a third event was handed on"
+    );
+    let again = uncertain_event_id(&handoff);
+    assert_eq!(run.inbox.get(&again).expect("get"), None);
+    let counts = run.inbox.counts().expect("counts");
+    assert_eq!(
+        (
+            counts.pending,
+            counts.leased,
+            counts.processing,
+            counts.uncertain
+        ),
+        (0, 0, 0, 2)
+    );
+}
+
+#[test]
+fn an_event_uncertain_before_the_start_is_handed_on_at_the_first_step() {
+    let (run, at) = Run::seeded(
+        own_uid().expect("uid"),
+        Pace::DEFAULT,
+        None,
+        |inbox, engine| {
+            let at = unix_now();
+            inbox
+                .publish(&packet("hive:h_1:done", "task_result", "Done."), at)
+                .expect("publish");
+            let row = inbox.claim(at, 60.0).expect("claim").expect("row");
+            let lease = row.lease.expect("lease");
+            assert!(
+                inbox
+                    .start("hive:h_1:done", &lease, SESSION)
+                    .expect("start")
+            );
+            inbox.recover(at + 61.0).expect("recover");
+            engine.script("is_idle", idle(true));
+            engine.script("inject", accepted());
+            engine.script("status", status("ended", Some("silent_done")));
+            at
+        },
+    );
+    let handed = run.wait_row("inbox:uncertain:hive:h_1:done", settled);
+    assert_eq!(state(&handed), ("done", Some("silent"), 1));
+    assert_eq!(
+        payload_of(&handed),
+        json!({
+            "uncertain_event": "hive:h_1:done", "kind": "task_result", "source": "hive",
+            "reason": "expired-processing", "created": at,
+        })
+    );
+    assert_eq!(
+        state(&run.row("hive:h_1:done")),
+        ("uncertain", Some("expired-processing"), 1),
+        "only the agent's reconcile closes it"
+    );
+}
+
+#[test]
+fn with_the_handoff_off_an_uncertain_event_is_left_to_the_alerter() {
+    let pace = Pace {
+        handoff: false,
+        ..Pace::DEFAULT
+    };
+    let mut run = Run::with(own_uid().expect("uid"), pace);
+    run.engine.script("is_idle", idle(true));
+    run.engine.script("inject", accepted());
+    run.engine
+        .script("status", status("ended", Some("send_failed")));
+    run.publish("evt:1", "task_result", "Card finished.");
+    let row = run.wait_row("evt:1", settled);
+    assert_eq!(state(&row), ("uncertain", Some("uncertain"), 1));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(run.inbox.get("inbox:uncertain:evt:1").expect("get"), None);
+    assert_eq!(run.engine.calls("inject").len(), 1);
+}
+
+#[test]
+fn the_handoff_id_names_the_event_or_its_sha256_when_that_would_pass_96_bytes() {
+    let fits = "a".repeat(96 - "inbox:uncertain:".len());
+    assert_eq!(uncertain_event_id(&fits), format!("inbox:uncertain:{fits}"));
+    let long = format!("{fits}b");
+    assert_eq!(
+        uncertain_event_id(&long),
+        format!("inbox:uncertain:{}", hex(&Sha256::digest(long.as_bytes())))
+    );
 }

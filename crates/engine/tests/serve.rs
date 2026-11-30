@@ -1007,6 +1007,7 @@ fn an_inject_into_the_free_owner_session_runs_and_journals_the_event_as_run_even
     assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn));
     assert_eq!(ended(s, OWNER, &turn).outcome, Some(TurnOutcome::Completed));
     assert_eq!(status(s, OWNER, None).last_turn.unwrap().turn, turn);
+    assert!(report_delivery(s, OWNER, &turn, "sent").ok);
     let _hold = hold_inbox(s, OWNER);
     assert!(is_idle(s).idle);
 
@@ -1130,13 +1131,13 @@ fn a_later_claim_answers_the_recorded_turn_while_it_runs_and_after_a_delivery_ot
     fake.release();
     ended(s, OWNER, &turn);
 
-    let _hold = hold_inbox(s, OWNER);
     assert_eq!(
         inject(s, "e1", 3),
         first,
         "a later claim before the delivery"
     );
     assert!(report_delivery(s, OWNER, &turn, "sent").ok);
+    let _hold = hold_inbox(s, OWNER);
     assert_eq!(inject(s, "e1", 4), first, "a later claim after `sent`");
     let followed = report(s, OWNER, &turn);
     assert_eq!(
@@ -1448,9 +1449,71 @@ fn an_inbox_turn_whose_answer_fails_to_write_is_answered_at_once_to_the_next_req
 
     assert_eq!(read_inbox(hold_inbox(s, OWNER)).turn.as_ref(), Some(&turn));
     assert!(!is_idle(s).idle, "an answered request holds nothing");
+    assert!(report_delivery(s, OWNER, &turn, "sent").ok);
     let again = hold_inbox(s, OWNER);
     waiting(&again);
+}
+
+#[test]
+fn an_inbox_turn_whose_channel_went_away_unreported_is_offered_again_and_settles_once() {
+    let (fake, _dir, engine) = setup(vec![held("Fixed and merged.")]);
+    let s = &engine.socket;
+    let hold = open_inbox(s);
+    let turn = inject(s, "hive:h_1:done", 1).turn.unwrap();
+    assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn));
+    assert!(fake.wait_hanging("s1-t1-"));
+    // The channel reads the turn's first page, then its process is restarted mid-read: its
+    // held `turn_events` hangs up and nothing is reported.
+    assert_eq!(turn_events(s, OWNER, &turn, 0).events.len(), 1);
+    drop(connect(s, &events_request(OWNER, &turn, 1)));
+
+    // The new channel process holds `inbox_turns` while the turn still runs.
+    let restarted = hold_inbox(s, OWNER);
+    assert_eq!(read_inbox(restarted).turn.as_ref(), Some(&turn));
+    fake.release();
+    ended(s, OWNER, &turn);
+    let page = turn_events(s, OWNER, &turn, 0);
+    let kinds: Vec<TurnEventType> = page.events.iter().map(|e| e.r#type).collect();
+    assert_eq!(
+        kinds,
+        [
+            TurnEventType::Start,
+            TurnEventType::Final,
+            TurnEventType::End
+        ],
+        "read again from its start"
+    );
+    assert_eq!(page.events[1].text.as_deref(), Some("Fixed and merged."));
     assert!(report_delivery(s, OWNER, &turn, "sent").ok);
+    assert_eq!(report(s, OWNER, &turn).delivery, Some(Delivery::Sent));
+
+    // A reported turn is not offered again: the next hold waits and the session is free.
+    let next = hold_inbox(s, OWNER);
+    waiting(&next);
+    assert!(is_idle(s).idle);
+    assert_eq!(turns(&fake).len(), 1, "nothing ran again");
+}
+
+#[test]
+fn an_ended_inbox_turn_taken_unreported_is_offered_again_at_most_twice() {
+    let (_fake, _dir, engine) = setup(vec![text_step("noted")]);
+    let s = &engine.socket;
+    let hold = open_inbox(s);
+    let turn = inject(s, "e1", 1).turn.unwrap();
+    assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn));
+    ended(s, OWNER, &turn);
+
+    for again in 1..=2 {
+        let hold = hold_inbox(s, OWNER);
+        assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn), "{again}");
+    }
+    let hold = hold_inbox(s, OWNER);
+    waiting(&hold);
+    assert!(is_idle(s).idle, "the third handover was the last");
+    assert!(
+        report_delivery(s, OWNER, &turn, "sent").ok,
+        "still reportable"
+    );
 }
 
 #[test]
@@ -2787,6 +2850,9 @@ fn a_delivery_that_cannot_be_written_to_its_record_is_refused_and_stored_nowhere
     assert!(!refused.ok, "{refused:?}");
     assert_eq!(report(&turn).delivery, None);
     assert_eq!(recorded(), None);
+    // A channel that reported is never handed the turn again, so it is never sent twice.
+    let held = hold_pair(&server);
+    waiting(&held);
 
     alter(&dir, "DROP TRIGGER refuse;");
     assert!(deliver(&turn).ok);

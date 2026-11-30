@@ -28,7 +28,7 @@ use paseka_core::status;
 
 const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] \
-[--retry-delay-ms N]
+[--retry-delay-ms N] [--uncertain-handoff on|off]
        paseka-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
        paseka-inbox status [--config PATH]
        paseka-inbox doctor [--config PATH]
@@ -56,13 +56,16 @@ fn main() -> ExitCode {
                 "--deliver-tick-ms",
                 "--lease-ttl-ms",
                 "--retry-delay-ms",
+                "--uncertain-handoff",
             ],
         ) {
-            Some([config, tick, ttl, delay]) => match Settings::read(config.as_deref()) {
-                Ok(settings) => match pace_of(settings.deliver.is_some(), [&tick, &ttl, &delay]) {
-                    Some(pace) => fail(&serve(&settings, pace)),
-                    None => usage(),
-                },
+            Some([config, tick, ttl, delay, handoff]) => match Settings::read(config.as_deref()) {
+                Ok(settings) => {
+                    match pace_of(settings.deliver.is_some(), [&tick, &ttl, &delay, &handoff]) {
+                        Some(pace) => fail(&serve(&settings, pace)),
+                        None => usage(),
+                    }
+                }
                 Err(e) => fail(&e),
             },
             _ => usage(),
@@ -235,11 +238,11 @@ fn run_reconcile(
     }
 }
 
-/// The pace of the values of `--deliver-tick-ms`, `--lease-ttl-ms` and `--retry-delay-ms`,
-/// [`Pace::DEFAULT`] for each one absent; `None` when one is given without `deliver` or is not
-/// a number in its range.
-fn pace_of(deliver: bool, [tick, ttl, delay]: [&Option<PathBuf>; 3]) -> Option<Pace> {
-    if !deliver && (tick.is_some() || ttl.is_some() || delay.is_some()) {
+/// The pace of the values of `--deliver-tick-ms`, `--lease-ttl-ms`, `--retry-delay-ms` and
+/// `--uncertain-handoff`, [`Pace::DEFAULT`] for each one absent; `None` when one is given
+/// without `deliver`, is not a number in its range or, for the handoff, not `on` or `off`.
+fn pace_of(deliver: bool, [tick, ttl, delay, handoff]: [&Option<PathBuf>; 4]) -> Option<Pace> {
+    if !deliver && (tick.is_some() || ttl.is_some() || delay.is_some() || handoff.is_some()) {
         return None;
     }
     let mut pace = Pace::DEFAULT;
@@ -251,6 +254,13 @@ fn pace_of(deliver: bool, [tick, ttl, delay]: [&Option<PathBuf>; 3]) -> Option<P
     }
     if let Some(value) = delay {
         pace.retry_delay = ms_of(value, &RETRY_DELAY_MS)?.as_secs_f64();
+    }
+    if let Some(value) = handoff {
+        pace.handoff = match value.to_str()? {
+            "on" => true,
+            "off" => false,
+            _ => return None,
+        };
     }
     Some(pace)
 }

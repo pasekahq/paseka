@@ -1,6 +1,9 @@
-//! The uncertain alerter (ADR-0097 section 5): one run reads the owner inbox's `uncertain`
-//! events over C1 and tells the owner through [`notify::notify`] when they are new, every
-//! 24 h while any stay, and when the inbox cannot be read; its state file holds what was told.
+//! The uncertain alerter (ADR-0097 section 5, ADR-0134): one run reads the owner inbox's
+//! `uncertain` events over C1 and tells the owner through [`notify::notify`] of those the agent
+//! did not settle when they are new, every 24 h while any stay, and when the inbox cannot be
+//! read; its state file holds what was told. The inbox hands each `uncertain` event to the agent
+//! first, so only the last resort reaches the owner directly: a handoff that itself ended
+//! `uncertain`, and an event still `uncertain` [`AGENT_SECS`] after it was stored.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -10,6 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_contracts::config::Language;
 use paseka_contracts::generated::c1::UncertainEvent;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +26,13 @@ use crate::notify::{self, NotifyError, Receipt};
 pub const LIMIT: u64 = 100;
 /// Seconds after a notice before the same notice is sent again.
 pub const REPEAT_SECS: u64 = 24 * 60 * 60;
+/// Seconds after an event was stored during which the agent settles it once it is `uncertain`;
+/// one still `uncertain` after them is told directly.
+pub const AGENT_SECS: u64 = 6 * 60 * 60;
+/// The id prefix of the event by which the inbox hands an `uncertain` event to the agent
+/// (`paseka_core::deliver::UNCERTAIN_EVENT_PREFIX`); such an event that is `uncertain` itself is
+/// told directly at once.
+pub const HANDOFF_PREFIX: &str = "inbox:uncertain:";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -98,6 +109,7 @@ pub struct Alerter<'a> {
     sender: &'a Sender,
     owner_ids: &'a [i64],
     state: PathBuf,
+    language: Language,
 }
 
 impl<'a> Alerter<'a> {
@@ -117,7 +129,15 @@ impl<'a> Alerter<'a> {
             sender,
             owner_ids,
             state,
+            language: Language::En,
         })
+    }
+
+    /// The alerter that words its notices in `language` (`engine.language`).
+    #[must_use]
+    pub fn with_language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
     }
 
     /// One run at Unix time `now`: reads the state, asks the inbox, sends the notice that is due
@@ -129,7 +149,7 @@ impl<'a> Alerter<'a> {
         let state = load(&self.state).map_err(AlertError::State)?;
         let read = self.inbox.uncertain(LIMIT);
         let inbox_error = read.as_ref().err().map(ToString::to_string);
-        let (text, next) = decide(&state, read, now);
+        let (text, next) = decide(&state, read, now, self.language);
         let receipt = match text {
             Some(text) => {
                 Some(notify::notify(self.sender, self.owner_ids, &text).map_err(AlertError::Send)?)
@@ -149,11 +169,12 @@ impl<'a> Alerter<'a> {
     }
 }
 
-/// The notice due at `now`, if any, and the state once it is sent.
+/// The notice due at `now` in `language`, if any, and the state once it is sent.
 fn decide(
     state: &State,
     read: Result<Vec<UncertainEvent>, c1::Error>,
     now: u64,
+    language: Language,
 ) -> (Option<String>, State) {
     let events = match read {
         Ok(events) => events,
@@ -162,10 +183,12 @@ fn decide(
                 fault_at: Some(now),
                 ..state.clone()
             };
-            return (Some(fault_notice(&e)), next);
+            return (Some(fault_notice(&e, language)), next);
         }
         Err(_) => return (None, state.clone()),
     };
+    let full = events.len() as u64 >= LIMIT;
+    let events: Vec<UncertainEvent> = events.into_iter().filter(|e| direct(e, now)).collect();
     let ids: Vec<String> = events.iter().map(|e| e.id.clone()).collect();
     let quiet = State {
         reported: ids.clone(),
@@ -185,7 +208,19 @@ fn decide(
         notice_at: Some(now),
         ..quiet
     };
-    (Some(events_notice(&events, &new)), next)
+    (Some(events_notice(&events, &new, full, language)), next)
+}
+
+/// Whether `event` is told to the owner directly at `now`: the agent's own handoff of an
+/// `uncertain` event ended `uncertain`, or the agent left `event` unsettled [`AGENT_SECS`] after
+/// it was stored. Any other `uncertain` event is with the agent (ADR-0134).
+fn direct(event: &UncertainEvent, now: u64) -> bool {
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "a Unix time in seconds is exact in f64"
+    )]
+    let (now, window) = (now as f64, AGENT_SECS as f64);
+    event.id.starts_with(HANDOFF_PREFIX) || now - event.time >= window
 }
 
 /// Whether a notice last sent at `last` is due again at `now`; a clock that went back makes it
@@ -194,25 +229,44 @@ fn due(last: Option<u64>, now: u64) -> bool {
     last.is_none_or(|last| now < last || now - last >= REPEAT_SECS)
 }
 
-/// The count and one line per event, oldest first; never the payload, which C1 does not give.
-fn events_notice(events: &[UncertainEvent], new: &HashSet<&str>) -> String {
-    let count = if events.len() as u64 >= LIMIT {
-        format!(
-            "at least {} uncertain events, the oldest listed",
-            events.len()
-        )
-    } else if events.len() == 1 {
-        "1 uncertain event".to_owned()
-    } else {
-        format!("{} uncertain events", events.len())
+/// The count in `language`, `full` when the inbox listed as many events as it gives, and one
+/// line per event, oldest first; never the payload, which C1 does not give.
+fn events_notice(
+    events: &[UncertainEvent],
+    new: &HashSet<&str>,
+    full: bool,
+    language: Language,
+) -> String {
+    let (n, k) = (events.len(), new.len());
+    let mut text = match language {
+        Language::En => {
+            let count = if full {
+                format!("at least {n} uncertain events, the oldest listed")
+            } else if n == 1 {
+                "1 uncertain event".to_owned()
+            } else {
+                format!("{n} uncertain events")
+            };
+            format!("paseka inbox: {count}, {k} new. The agent did not settle them.\n")
+        }
+        Language::Ru => {
+            let count = if full {
+                format!("не меньше {n}, перечислены самые старые")
+            } else {
+                n.to_string()
+            };
+            format!(
+                "paseka inbox: неподтверждённых событий: {count}, новых: {k}. Агент их не закрыл.\n"
+            )
+        }
     };
-    let mut text = format!(
-        "paseka inbox: {count}, {} new. They may not have reached the agent.\n",
-        new.len()
-    );
+    let (from, new_mark) = match language {
+        Language::En => (" | from ", " | new"),
+        Language::Ru => (" | от ", " | новое"),
+    };
     for event in events {
         let mark = if new.contains(event.id.as_str()) {
-            " | new"
+            new_mark
         } else {
             ""
         };
@@ -221,7 +275,7 @@ fn events_notice(events: &[UncertainEvent], new: &HashSet<&str>) -> String {
             &event.id,
             " | ",
             event.kind.as_str(),
-            " | from ",
+            from,
             &event.source,
             " | ",
             event.reason.as_str(),
@@ -234,11 +288,17 @@ fn events_notice(events: &[UncertainEvent], new: &HashSet<&str>) -> String {
     text
 }
 
-fn fault_notice(error: &c1::Error) -> String {
-    format!(
-        "paseka inbox: cannot read the inbox ({error}); uncertain events, if any, are not known. \
-         This notice repeats every 24 h while it lasts."
-    )
+fn fault_notice(error: &c1::Error, language: Language) -> String {
+    match language {
+        Language::En => format!(
+            "paseka inbox: cannot read the inbox ({error}); uncertain events, if any, are not \
+             known. This notice repeats every 24 h while it lasts."
+        ),
+        Language::Ru => format!(
+            "paseka inbox: не удалось прочитать входящие ({error}); неподтверждённые события, \
+             если они есть, неизвестны. Это сообщение повторяется раз в 24 ч, пока сбой длится."
+        ),
+    }
 }
 
 /// `yyyy-mm-dd HH:MM UTC` of the Unix time `secs`.
