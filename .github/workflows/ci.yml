@@ -679,8 +679,8 @@ jobs:
               # AF_NETLINK beside its families (ADR-0118 section 12).
               paseka-backup.service) threshold=59 ;;
               paseka-hive-mcp.service) threshold=58 ;;
-    # The families of paseka-inbox.service and the Landlock calls of the plugins' launcher.
-    paseka-plugins.service) threshold=58 ;;
+              # The families of paseka-inbox.service and the Landlock calls of the plugins' launcher.
+              paseka-plugins.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
             limit="$((threshold / 10)).$((threshold % 10))"
