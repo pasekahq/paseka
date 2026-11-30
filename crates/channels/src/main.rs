@@ -237,7 +237,7 @@ fn serve(path: Option<&Path>) -> Result<(), String> {
     let owner_ids = settings.owner_ids.clone();
     let echo_transcripts = settings.stt_echo_transcripts;
     let language = settings.language;
-    let stash = Stash::new(settings.stash.clone(), language);
+    let stash = Stash::new(settings.stash.clone(), settings.install_language);
     let texts = SentTexts::new();
     let channel = Channel::start(settings, stop, Box::new(texts.clone()))
         .map_err(|e| format!("getMe: {e}"))?;

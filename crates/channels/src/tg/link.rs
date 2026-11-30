@@ -21,7 +21,7 @@ use super::outbound::{Closed, Outbox};
 use super::provider::FailureReply;
 use super::stash::Stash;
 use crate::c6::{self, ChatSession};
-use crate::ingress::{Command, Engine, Output, Turn, Zone, run_command};
+use crate::ingress::{Command, Engine, MessageKind, Output, Turn, Zone, run_command};
 
 /// Outputs by kind that reached [`Link`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -145,17 +145,24 @@ impl Dispatch for Link {
                 chat_id,
                 message_id,
                 request,
+                owner_language,
             } => {
                 self.counts.commands += 1;
-                let (text, markup) = match self.stash.as_mut() {
+                let (text, markup, event) = match self.stash.as_mut() {
                     Some(stash) => {
-                        let reply = stash.answer(&request, Instant::now());
-                        (reply.text, reply.markup)
+                        let reply = stash.answer(&request, owner_language, Instant::now());
+                        (reply.text, reply.markup, reply.event)
                     }
-                    None => ("The secret store is not set up.".to_owned(), None),
+                    None => ("The secret store is not set up.".to_owned(), None, None),
                 };
                 if let Err(e) = self.outbox.plain(chat_id, Some(message_id), text, markup) {
                     eprintln!("paseka-tg: reply to chat {chat_id} dropped: {e}");
+                }
+                // The assistant learns of a saved or deleted secret at once: an internal turn
+                // with its name and comment, never its value, after the owner's reply.
+                if let Some(event) = event {
+                    self.counts.turns += 1;
+                    self.queue(chat_id, Job::Turn(system_event(chat_id, event)));
                 }
             }
             Output::Notice {
@@ -167,6 +174,24 @@ impl Dispatch for Link {
                 deliver(&self.outbox, chat_id, Some(reply_to), text);
             }
         }
+    }
+}
+
+/// An internal turn of `chat_id` whose prompt is the system event `text`; its answer is a plain
+/// message, not a reply.
+fn system_event(chat_id: i64, text: String) -> Turn {
+    Turn {
+        chat_id,
+        message_id: None,
+        update_id: 0,
+        date: 0,
+        kind: MessageKind::Text,
+        text,
+        context: None,
+        attachments: Vec::new(),
+        transcripts: Vec::new(),
+        reply: None,
+        internal: true,
     }
 }
 
