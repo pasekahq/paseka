@@ -1,7 +1,8 @@
 //! The hive's board for the dashboard (ADR-0130, amendment of 2026-11-30): one run of the hive's
 //! CLI `board --json` (`hive_mcp.hive_command` with `HIVE_CONFIG=hive_mcp.hive_config`, the
 //! keys `paseka-hive-mcp` reads), kept for [`FRESH`], read only; and the plain views the client
-//! shows of it: the agents' board in five columns, and Home's "done today" and "next".
+//! shows of it: the agents' board in five columns, and Home's "done today" and "next" (held cards
+//! and the next start of the owner's series from the board's `series`).
 //!
 //! The hive decides where a card stands (`hive-py`, `api.board`); this module only splits the
 //! hive's columns `in_progress` and `waiting` by the card's state and wait cause, and writes each
@@ -314,25 +315,47 @@ pub fn done_today(snapshot: &Value, today: &str, day_of: &dyn Fn(i64) -> String)
     )
 }
 
+/// Whether an open series of the hive's `series` list is one Home shows: a plugin's schedule
+/// (`source` `plugin:<name>`) or a reminder series (a `reminder` text), the owner's either way.
+fn owners_series(series: &Value) -> bool {
+    series["source"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("plugin:"))
+        || series["reminder"]
+            .as_str()
+            .is_some_and(|r| !r.trim().is_empty())
+}
+
 /// Home's "next": the owner's cards the hive holds until a time within [`HORIZON_S`] of `now`,
-/// soonest first, each with that time as the install's wall time.
+/// and the next start of each owner's open series (`owners_series`) within it, soonest first,
+/// each with that time as the install's wall time.
 pub fn next(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value {
-    let mut list: Vec<(i64, &Value)> = snapshot["columns"]["waiting"]
+    let within = |at: i64| at > now && at - now <= HORIZON_S;
+    let cards = snapshot["columns"]["waiting"]
         .as_array()
         .map_or(&[][..], Vec::as_slice)
         .iter()
         .filter(|card| owners(card) && card["cause"] == "hold")
         .filter_map(|card| {
             let until = int(&card["until"])?;
-            (until > now && until - now <= HORIZON_S).then_some((until, card))
-        })
-        .collect();
+            within(until).then(|| (until, card, "card"))
+        });
+    let series = snapshot["series"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter(|series| owners_series(series))
+        .filter_map(|series| {
+            let at = int(&series["next_start"])?;
+            within(at).then(|| (at, series, "series"))
+        });
+    let mut list: Vec<(i64, &Value, &str)> = cards.chain(series).collect();
     list.sort_by_key(|a| a.0);
     Value::Array(
         list.into_iter()
             .take(MAX_HOME)
-            .map(|(until, card)| {
-                json!({"id": card["id"], "title": card["title"], "kind": "card", "at_local": local(until)})
+            .map(|(at, card, kind)| {
+                json!({"id": card["id"], "title": card["title"], "kind": kind, "at_local": local(at)})
             })
             .collect(),
     )
@@ -434,6 +457,29 @@ mod tests {
         assert_eq!(
             next,
             json!([{"id": "h_00000004", "title": "held", "kind": "card", "at_local": "T5000"}])
+        );
+    }
+
+    #[test]
+    fn next_adds_the_owners_series_within_two_weeks() {
+        let mut snap = snapshot();
+        snap["series"] = json!([
+            {"id": "h_000000a1", "title": "Питание: что вы ели?", "source": "plugin:nutrition",
+             "reminder": "Что вы ели?", "next_start": 2000.0},
+            {"id": "h_000000a2", "title": "Позвонить маме", "source": "msg:1", "reminder": "Позвони маме",
+             "next_start": 6000.0},
+            {"id": "h_000000a3", "title": "Утренняя сводка", "source": "cron:1", "reminder": null,
+             "next_start": 1500.0},
+            {"id": "h_000000a4", "title": "Питание: итоги", "source": "plugin:nutrition", "reminder": "Итоги",
+             "next_start": 1_210_601.0},
+            {"id": "h_000000a5", "title": "без времени", "source": "plugin:x", "reminder": "x", "next_start": null}]);
+        let next = next(&snap, 1000, &local);
+        assert_eq!(
+            next,
+            json!([
+                {"id": "h_000000a1", "title": "Питание: что вы ели?", "kind": "series", "at_local": "T2000"},
+                {"id": "h_00000004", "title": "held", "kind": "card", "at_local": "T5000"},
+                {"id": "h_000000a2", "title": "Позвонить маме", "kind": "series", "at_local": "T6000"}])
         );
     }
 

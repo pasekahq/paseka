@@ -118,6 +118,13 @@ def assert_no_card_scan(conn):
     assert not re.search(r'SCAN (c|cards)\b(?! USING COVERING INDEX)', p) and 'cards_board' in p, p
 
 
+
+def test_board_series_read_rules_through_the_board_index(mixed):
+    for _ in range(300):
+        add_card(mixed, f'run{_}', NOW, card_class='series_run')
+    p = plan(mixed, api.BOARD_SERIES)
+    assert not re.search(r'SCAN (c|cards)\b(?! USING COVERING INDEX)', p) and 'cards_board' in p, p
+
 def test_board_cards_read_cards_through_indexes(mixed):
     for _ in range(300):
         add_card(mixed, f'run{_}', NOW, card_class='series_run')

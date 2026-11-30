@@ -249,6 +249,40 @@ def test_schedules_and_series_stay_off_the_board_and_their_followups_on_it(env, 
     assert [i['id'] for i in json.loads(capsys.readouterr().out)['instances']] == [instance]
 
 
+
+def test_open_series_are_listed_beside_the_board_soonest_first(env, monkeypatch, capsys):
+    """'series' holds every open rule with its next start, soonest first; a stopped rule, a final one and one past its
+    max runs are left out. The rules stay off the columns."""
+    cfg, conn, d = env
+    from scripts import hive as cli
+    monkeypatch.setenv('HIVE_DB', cfg['db'])
+    monkeypatch.setattr(api.time, 'time', lambda: NOW)
+
+    def rule(title, source='system:test', **kw):
+        cid, _ = api.create(conn, title=title, goal='g', step=1, source=source, created_by='paseka-plugins',
+                            kind='recurring', **kw)
+        return cid
+    ask = rule('Food: what did you eat?', source='plugin:nutrition', cron='0 13 * * *', tz='UTC',
+               reminder='What did you eat?')
+    hourly = rule('[ok] hourly', every=3600, not_before=NOW + 600, until=NOW + 30 * DAY, acceptance='true')
+    stopped = rule('stopped', every=60, max_runs=5, acceptance='true')
+    api.stop(conn, stopped)
+    once = rule('once', every=60, max_runs=1, acceptance='true')
+    d.advance_series(NOW)
+    final = rule('final', every=60, max_runs=5, acceptance='true')
+    set_state(conn, final, 'cancelled')
+    b = api.board(conn, NOW, alive=probe())
+    assert [e['id'] for e in b['series']] == [hourly, ask]
+    thirteen = NOW - NOW % DAY + 13 * 3600
+    assert b['series'][1] == {'id': ask, 'title': 'Food: what did you eat?', 'card_class': 'series_run',
+                              'source': 'plugin:nutrition', 'created_by': 'paseka-plugins',
+                              'reminder': 'What did you eat?', 'next_start': thirteen + (DAY if thirteen <= NOW else 0),
+                              'every': None, 'cron': '0 13 * * *', 'tz': 'UTC'}
+    assert b['series'][0]['next_start'] == NOW + 600 and b['series'][0]['every'] == 3600
+    assert all(places(conn, cid) == [] for cid in (ask, hourly, stopped, once))
+    assert cli.main(['board', '--json']) == 0
+    assert [e['id'] for e in json.loads(capsys.readouterr().out)['series']] == [hourly, ask]
+
 def test_cli_board_json_archive_and_text(env, monkeypatch, capsys):
     cfg, conn, _ = env
     from scripts import hive as cli
