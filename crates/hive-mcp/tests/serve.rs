@@ -197,6 +197,7 @@ fn initialize_negotiates_the_engine_handshake_versions() {
             "hive_cancel",
             "hive_resolve",
             "hive_reminder",
+            "hive_cooldown_clear",
             "hive_inspect",
             "hive_health",
             "hive_file"
