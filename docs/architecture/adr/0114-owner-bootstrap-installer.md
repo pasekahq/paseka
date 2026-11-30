@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, contract:C9
+Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -40,15 +40,17 @@ function called on the last line, so a truncated download runs nothing.
   from a pipe has its own name in `$0`, so a current directory holding such files is never used.
   `--release-dir` without a checkout is refused.
 - Answers: language, bot token, owner id, bot name, each with a flag. Prompts and answers go
-  through `/dev/tty`; the token is read without echo and never printed. The language is asked first
-  and picks the default name (`Ботик` for `ru`, `Buzz` for `en`) and the text of a SOUL.md the
-  script writes only when none exists. A rerun keeps the current token, id and name by default.
+  through `/dev/tty`; the token is read without echo and never printed. The language is asked first,
+  its default `engine.language` of the current `paseka.toml`, else `ru` for a `LANG` starting `ru`
+  and `en` otherwise; it picks the default name (`Ботик` for `ru`, `Buzz` for `en`) and the text of
+  a SOUL.md the script writes only when none exists. A rerun keeps the current language, token, id
+  and name by default, also without a terminal.
 - Files: `paseka.toml` from the one template `deploy/paseka.toml.in`, with the paths of
   `$XDG_STATE_HOME/paseka` and `$XDG_RUNTIME_DIR/paseka` of ADR-0042 section 3 and runbook part
   1.4's key set, and `telegram.token` beside it, both mode 0600. A rerun starts from the current
   `paseka.toml`: it keeps every line, so every section, key, value and comment the owner wrote,
-  replaces only the lines of the keys of the answers (`engine.bot_name`, `engine.owner_session`,
-  `telegram.owner_ids`, `telegram.token_file`) and adds the template's keys the file lacks to
+  replaces only the lines of the keys of the answers (`engine.bot_name`, `engine.language`,
+  `engine.owner_session`, `telegram.owner_ids`, `telegram.token_file`) and adds the template's keys the file lacks to
   their tables. A table of the template written as a dotted key, an inline table or an array of
   tables, which an added key would duplicate, is refused before any write with one line naming
   them. A `paseka.toml` of other bytes is kept as `paseka.toml.bak.<UTC time>` before it is
@@ -163,7 +165,7 @@ nothing installs into root's home.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 
-### 3. `engine.bot_name`
+### 3. `engine.bot_name` and `engine.language`
 
 C9 0.20.0 adds the string key `engine.bot_name` (environment `PASEKA_ENGINE_BOT_NAME`). When it
 is set, the stable tier of the system prompt carries the line `Your name is <name>.` right after
@@ -171,6 +173,12 @@ SOUL.md; unset, the prompt is byte for byte what it was. This is a deviation fro
 agent's system prompt (`agent/system_prompt.py`, `build_system_prompt_parts`), which has no name
 setting: the installer asks for the name and the owner renames the bot in `paseka.toml` without
 editing SOUL.md.
+
+C9 0.22.0 adds the string key `engine.language`, `ru` or `en`, the installer's language, which
+`deploy/bootstrap.sh` writes. It is optional and additive: unset, it is `en`, so a `paseka.toml`
+written before it loads unchanged. `Config::language` of `paseka-contracts` gives it to the
+binaries that answer fixed texts of their own; another value is a config error naming the key, its
+line and the two values, never the value.
 
 ### 4. Test
 

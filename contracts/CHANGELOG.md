@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.22.0
+- Key `engine.language` (`string`, `ru` or `en`; additive, ADR-0114): the install language the
+  owner installer `deploy/bootstrap.sh` writes and a rerun offers as its default. Unset, it is
+  `en`; any other value is a config error naming the key and the values.
+
 ## C9 0.21.0
 - Key `engine.events_file` (`string`; additive, ADR-0116): the event journal of the engine's
   turns, one JSON object per line with only event types, times, durations, counts, error classes
