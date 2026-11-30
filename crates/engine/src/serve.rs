@@ -12,6 +12,7 @@
 //! ended background jobs to the owner inbox (ADR-0102).
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, DirBuilder};
@@ -22,7 +23,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::BUILD_VERSION;
@@ -35,6 +36,7 @@ use paseka_contracts::generated::c6::{
     TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use regex_lite::{Captures, Regex};
 use serde_json::Value;
 
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
@@ -42,8 +44,8 @@ use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
 use crate::journal::{self, Journal, Writer};
 use crate::policy::Sender;
-use crate::tools::redact::{Flags, Redactor};
-use crate::tools::{Interrupt, Reaction};
+use crate::tools::redact::{Flags, Redactor, SPACE};
+use crate::tools::{Interrupt, Reaction, re};
 
 /// Longest socket path in bytes: `sun_path` holds 108 bytes with the trailing NUL.
 pub const MAX_SOCKET_PATH: usize = 107;
@@ -372,7 +374,7 @@ impl Running {
         }
     }
 
-    /// Appends `interim` with `text` unless the turn's interrupt fired
+    /// Appends `interim` with `text` through [`user_facing`] unless the turn's interrupt fired
     /// (`_run_still_current`).
     fn interim(&mut self, text: &str) {
         if self.interrupt.is_interrupted() {
@@ -380,29 +382,28 @@ impl Running {
         }
         let seq = self.events.len() as u64 + 1;
         self.events.push(TurnEvent {
-            text: Some(text.to_owned()),
+            text: Some(user_facing(text)),
             ..event(seq, TurnEventType::Interim)
         });
     }
 
     /// The report and events of the turn ended with `ending` at `ended`: `final` with a
     /// non-empty answer (`_process_message_background` sends no empty response), then `end`.
-    /// The answer and the line pass the forced secret redaction of
-    /// `_sanitize_gateway_final_response`.
+    /// The reaction, the answer and the line pass [`user_facing`].
     fn end(self, ending: Ending, ended: f64) -> Kept {
-        let line = ending.line.as_deref().map(redacted);
+        let line = ending.line.as_deref().map(user_facing);
         let mut events = self.events;
         let next = |events: &Vec<TurnEvent>| events.len() as u64 + 1;
         for reaction in ending.reactions {
             events.push(TurnEvent {
-                text: Some(reaction.emoji),
+                text: Some(user_facing(&reaction.emoji)),
                 message_id: Some(reaction.message_id),
                 ..event(next(&events), TurnEventType::Reaction)
             });
         }
         if let Some(text) = ending.answer.filter(|text| !text.is_empty()) {
             events.push(TurnEvent {
-                text: Some(redacted(&text)),
+                text: Some(user_facing(&text)),
                 ..event(next(&events), TurnEventType::Final)
             });
         }
@@ -1424,15 +1425,42 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
     }
 }
 
-/// `text` with every secret shape masked whatever `security.redact_secrets` says.
-fn redacted(text: &str) -> String {
+/// The only redaction of turn text handed to C6 (`_redact_gateway_user_facing_secrets`): the
+/// full redactor forced whatever `security.redact_secrets` says, then the narrow second pass.
+fn user_facing(text: &str) -> String {
     let force = Flags {
         force: true,
         ..Flags::default()
     };
-    Redactor { enabled: true }
+    let mut text = Redactor { enabled: true }
         .sensitive_text(text, force)
-        .into_owned()
+        .into_owned();
+    for pattern in second_pass() {
+        if let Cow::Owned(masked) = pattern.replace_all(&text, |c: &Captures<'_>| {
+            format!("{}[REDACTED]", c.get(1).map_or("", |m| m.as_str()))
+        }) {
+            text = masked;
+        }
+    }
+    text
+}
+
+/// `_GATEWAY_SECRET_PATTERNS`, compiled by the first call that needs them.
+fn second_pass() -> &'static [Regex; 7] {
+    static PATTERNS: OnceLock<[Regex; 7]> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        [
+            re(r"\bsk-[A-Za-z0-9][A-Za-z0-9_\-]{12,}\b"),
+            re(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+            re(r"\bxapp-\d+-[A-Za-z0-9\-]{20,}\b"),
+            re(r"\bxox[baprs]-[A-Za-z0-9\-]{20,}\b"),
+            re(r"\bhf_[A-Za-z0-9]{20,}\b"),
+            re(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"),
+            re(&format!(
+                r"(?i)\b(Bearer[{SPACE}]+)[A-Za-z0-9._\-]{{20,}}\b"
+            )),
+        ]
+    })
 }
 
 /// Waits without a timer until the turn of `request` has a page for `ticket` and takes it.
