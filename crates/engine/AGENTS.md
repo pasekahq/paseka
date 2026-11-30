@@ -82,7 +82,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.events_file` set, each trace line projected through the one allowlist in
   `events::project` (numbers, booleans, fixed-set values, short tokens; an error only as a class
   of `events::ERROR_CLASSES`) with the build version, whether or not the trace is on. A field or
-  kind reaches it only by being named there. `paseka-engine report export` applies the allowlist
+  kind reaches it only by being named there. A tool of an MCP server (`mcp__<server>__<tool>`)
+  is kept only as `mcp`, and a route alias other than paseka's own (`main`, `compact`, `small`)
+  only as `custom`: the owner's server and route names never leave. `paseka-engine report export` applies the allowlist
   again and writes the owner's report file; it sends nothing.
 - The owner call budget (`src/jobs.rs`, ADR-0102) is an owner-designed addition, not a port: in
   `serve`, each tool call of a top-level owner turn keeps the turn waiting at most
