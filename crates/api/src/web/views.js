@@ -426,7 +426,9 @@ window.PasekaViews = (function () {
     if (type === 'bool') {
       input = h('input', { type: 'checkbox', id: id, checked: value === true || value === 'true' });
     } else if (type === 'enum' && Array.isArray(field.options)) {
-      input = h('select', { id: id }, field.options.map(function (o) { return h('option', { value: o, text: o }); }));
+      // A value is shown by its label in the interface's language when the plugin gives one (remark 7).
+      const labels = Array.isArray(field.option_labels) ? field.option_labels : [];
+      input = h('select', { id: id }, field.options.map(function (o, i) { return h('option', { value: o, text: labels[i] || o }); }));
       input.value = value === undefined || value === null ? '' : String(value);
     } else {
       const kind = { int: 'number', decimal: 'number', number: 'number', time: 'time' }[type] || 'text';
@@ -547,8 +549,10 @@ window.PasekaViews = (function () {
     return null;
   };
 
-  // The plugin's settings (SettingEntry list of the host): each saved on its own.
+  // The plugin's settings (SettingEntry list of the host): each saved on its own, to the plugin's
+  // settings or to `ctx.path` (the core's own, ADR-0139).
   function settingsForm(plugin, entries, ctx) {
+    const path = ctx.path || '/api/plugins/' + encodeURIComponent(plugin) + '/settings';
     if (!entries.length) return h('p.empty', { text: t('settings_none') });
     const list = h('div.settings-list');
     entries.forEach(function (entry) {
@@ -577,7 +581,7 @@ window.PasekaViews = (function () {
           const body = { key: entry.key, value: value };
           if (entry.dated) body.valid_from = ctx.today;
           note.textContent = t('loading');
-          ctx.api('POST', '/api/plugins/' + encodeURIComponent(plugin) + '/settings', body).then(function () {
+          ctx.api('POST', path, body).then(function () {
             note.textContent = t('settings_saved');
           }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
         },

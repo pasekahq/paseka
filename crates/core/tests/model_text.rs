@@ -158,3 +158,17 @@ fn the_handoff_of_an_uncertain_event_asks_to_check_tell_and_reconcile_it() {
     // The same kind under any other id keeps the reminder policy.
     assert!(text_of("watchdog_alert").contains("hive_reminder"));
 }
+
+#[test]
+fn the_evening_summary_is_sent_once_as_one_message() {
+    let evening = text_of("evening_summary");
+    for line in [
+        "This is the owner's one evening summary, NOT a task result",
+        "Send the owner one short message now: the day, then each block in order under its title",
+        "It is the only evening summary of the day: never send a second one.",
+    ] {
+        assert!(evening.contains(line), "{line}: {evening}");
+    }
+    assert!(!evening.contains("durable task status/result"), "{evening}");
+    assert!(!evening.contains("hive_reminder tool"), "{evening}");
+}

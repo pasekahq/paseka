@@ -2,7 +2,7 @@
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
 version = "0.1.0"
-contract = "0.1.0"
+contract = "0.1.1"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -21,6 +21,14 @@ hive = true
 [budget]
 model_calls_per_day = 0
 usd_cents_per_day = 0
+
+# The block of the core's one evening summary (ADR-0139): at the core setting `summary_time` the
+# host calls `nutrition_day` for the day and puts its totals against the targets into the summary.
+# The plugin sends no evening message of its own.
+[evening]
+tool = "nutrition_day"
+text_en = "Food today: the totals against your targets."
+text_ru = "Питание за сегодня: итоги против ваших целей."
 
 [[tool]]
 name = "nutrition_find"
@@ -190,6 +198,8 @@ label_en = "Energy target"
 label_ru = "Цель по энергии"
 dated = false
 options = ["fixed"]
+option_labels_en = ["Fixed range"]
+option_labels_ru = ["Фиксированный диапазон"]
 
 [[setting]]
 key = "ask_time"
@@ -199,27 +209,11 @@ label_en = "Ask what I ate at (off when empty)"
 label_ru = "Спрашивать, что я ел, в (пусто — не спрашивать)"
 dated = false
 
-[[setting]]
-key = "summary_time"
-type = "time"
-default = ""
-label_en = "Evening summary at (off when empty)"
-label_ru = "Вечерняя сводка в (пусто — не присылать)"
-dated = false
-
 [[schedule]]
 id = "ask"
 at_setting = "ask_time"
 text_en = "What did you eat since the last meal you told me about?"
 text_ru = "Что вы ели после последнего приёма пищи, о котором рассказали?"
-quiet_hours = true
-
-[[schedule]]
-id = "evening-summary"
-at_setting = "summary_time"
-tool = "nutrition_day"
-text_en = "Today's food: the totals against your targets."
-text_ru = "Питание за сегодня: итоги против ваших целей."
 quiet_hours = true
 
 [[input]]

@@ -97,7 +97,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Id | Version | Status | Kind | File | Title | Used by |
 |---|---|---|---|---|---|---|
-| C1 | 1.7.1 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
+| C1 | 1.8.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
 | C2 | 0.8.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.1 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |
@@ -109,7 +109,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C9 | 0.28.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
-| C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-nutrition` |
+| C12 | 0.1.1 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-nutrition` |
 | C13 | 0.1.0 | draft | json-schema | `contracts/c13-feedback-batch.schema.json` | Feedback batch | `paseka-feedback`, `paseka-intake` |
 | C14 | 0.1.0 | draft | json-schema | `contracts/c14-bug-report.schema.json` | Bug report | `paseka-feedback`, `paseka-intake` |
 

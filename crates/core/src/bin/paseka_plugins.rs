@@ -1,8 +1,8 @@
 //! `paseka-plugins`: the product plugins' host (ADR-0126, ADR-0129). `serve` is the daemon: the
-//! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries and
-//! `core.day_closed`; `list`, `enable NAME` and `disable NAME` are the console's operations, sent
-//! to the daemon when it runs and done here under its lock when it does not; `exec` is the
-//! launcher of one program run.
+//! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries,
+//! `core.day_closed` and the one evening summary (ADR-0139); `list`, `enable NAME` and
+//! `disable NAME` are the console's operations, sent to the daemon when it runs and done here
+//! under its lock when it does not; `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
 
@@ -166,13 +166,17 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         host.settings().socket.display(),
         names.join(", ")
     ));
+    if host.settings().inbox.is_none() {
+        say("no inbox.root and inbox.socket: the evening summary is not sent");
+    }
     run_loop(&host);
     drop(lock);
     ExitCode::FAILURE
 }
 
-/// Closes ended days, runs due deliveries and sleeps until the next boundary, the next due
-/// delivery or a wake-up, for ever.
+/// Closes ended days, runs due deliveries, brings the hive series in line, sends the evening
+/// summary when its time has come (ADR-0139) and sleeps until the next boundary, the next due
+/// delivery, a retry, the summary's time or a wake-up, for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -188,6 +192,7 @@ fn run_loop(host: &Host) {
                 Some(now + SERIES_RETRY)
             }
         };
+        let evening = host.evening(now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -195,6 +200,9 @@ fn run_loop(host: &Host) {
         }
         if let Some(due) = host.next_due() {
             next = next.min(due.max(now));
+        }
+        if let Some(at) = evening {
+            next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);
         host.wait(Duration::from_secs(wait.max(1)));

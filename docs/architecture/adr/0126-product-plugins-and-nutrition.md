@@ -422,7 +422,10 @@ tool = "nutrition_close_day"
   side by side, neither reading the other. A plugin's own tab may also show a `stat` bound to a
   used plugin's `client` read tool listed in its `[[uses]]`, with the same "off" rendering.
 - **The evening summary** is nutrition's schedule (section 11.4), not an event handler. It calls
-  `nutrition_day`, which already includes expenditure when `garmin` is on.
+  `nutrition_day`, which already includes expenditure when `garmin` is on. (Amended by ADR-0139:
+  the evening summary is the core's, one a day at the core setting `summary_time`; nutrition's
+  `[evening]` block calls `nutrition_day` for it, and nutrition has no schedule or time of its own
+  for it.)
 
 The reference deployment does this with two scripts writing one day file and a dashboard parsing
 it with its own copy of the rules; an exercise norm is parsed by the dashboard and again by a
