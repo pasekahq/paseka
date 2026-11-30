@@ -13,7 +13,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `GET /v1/model/routes` for the routes the config's turns run on), then, on ready routes, reads the
   account's qb gateway config `$HOME/.config/qb/gateway.toml` (the layout `deploy/bootstrap.sh` writes)
   through `paseka-toml-subset` and only stats the credential file of each login that can serve a turn
-  route, never opening it (ADR-0121); asks the user manager and the
+  route, never opening it (ADR-0121); asks the user manager (with `XDG_RUNTIME_DIR` unset, as
+  `su - <account>` leaves it, through `/run/user/<uid>` when the account owns it) and the
   system manager (the system units whose engine names this config, and root units), connects to
   each socket and sends nothing, and checks the
   bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
