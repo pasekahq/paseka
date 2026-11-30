@@ -11,13 +11,13 @@ use std::path::Path;
 
 use fake_gateway::Scratch;
 use paseka_engine::tools::redact::Redactor;
-use paseka_engine::tools::{Context, Interrupt, Output, Registry, Secrets, SecretsList};
+use paseka_engine::tools::{Context, Interrupt, Output, Registry, Stash, StashList};
 use paseka_stash::{Secret, Store};
 use serde_json::{Map, Value, json};
 
-const PASSWORD: &str = "correct horse battery staple 42";
+const PHRASE: &str = "correct horse battery staple 42";
 /// A value a shell would mangle unless it is quoted right: quotes, `$`, backticks, a newline.
-const KEY_FILE: &str = "-----BEGIN K-----\nline \"one\" $HOME `id` 'x' \\n\n-----END K-----";
+const PEM: &str = "-----BEGIN K-----\nline \"one\" $HOME `id` 'x' \\n\n-----END K-----";
 
 fn registry(dir: &Path) -> Registry {
     let mut registry = Registry::builtin(
@@ -27,22 +27,20 @@ fn registry(dir: &Path) -> Registry {
         &fake_gateway::skills(&dir.join("spill")),
         None,
     );
-    let secrets = Secrets::new(Some(dir.join("stash")));
-    registry.use_secrets(secrets.clone());
-    registry
-        .register(Box::new(SecretsList::new(secrets)))
-        .unwrap();
+    let stash = Stash::new(Some(dir.join("stash")));
+    registry.use_stash(stash.clone());
+    registry.register(Box::new(StashList::new(stash))).unwrap();
     registry
 }
 
 fn put(dir: &Path, name: &str, comment: &str, value: &str) {
-    let secret = Secret {
+    let entry = Secret {
         name: name.to_owned(),
         comment: comment.to_owned(),
         value: value.to_owned(),
     };
     Store::new(dir.join("stash"))
-        .put(&secret, 1_790_000_000)
+        .put(&entry, 1_790_000_000)
         .unwrap();
 }
 
@@ -64,13 +62,7 @@ fn terminal_output(out: &Output) -> String {
 }
 
 fn no_value(out: &Output) {
-    for value in [
-        PASSWORD,
-        KEY_FILE,
-        "battery staple",
-        "BEGIN K",
-        "$HOME `id`",
-    ] {
+    for value in [PHRASE, PEM, "battery staple", "BEGIN K", "$HOME `id`"] {
         assert!(!out.content.contains(value), "{}", out.content);
     }
 }
@@ -78,14 +70,14 @@ fn no_value(out: &Output) {
 #[test]
 fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
     let dir = Scratch::new();
-    put(&dir.0, "pw", "the test account", PASSWORD);
+    put(&dir.0, "pw", "the test account", PHRASE);
     let tools = registry(&dir.0);
 
     let direct = call(
         &tools,
         &dir.0,
         "terminal",
-        json!({"command": format!("printf %s '{PASSWORD}' | sha256sum")}),
+        json!({"command": format!("printf %s '{PHRASE}' | sha256sum")}),
     );
     let expected = terminal_output(&direct);
     assert!(expected.ends_with("  -"), "{expected}");
@@ -110,7 +102,7 @@ fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
     assert_eq!(shown, "{{secret:pw}}\nCORRECT HORSE BATTERY STAPLE 42");
     assert_eq!(
         fs::read_to_string(dir.0.join("pw.txt")).unwrap(),
-        format!("{PASSWORD}\n")
+        format!("{PHRASE}\n")
     );
 
     let read = call(&tools, &dir.0, "read_file", json!({"path": "pw.txt"}));
@@ -134,7 +126,7 @@ fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
 #[test]
 fn a_value_with_quotes_newlines_and_dollars_reaches_the_command_unchanged() {
     let dir = Scratch::new();
-    put(&dir.0, "deploy_key", "", KEY_FILE);
+    put(&dir.0, "deploy_key", "", PEM);
     let tools = registry(&dir.0);
     let out = call(
         &tools,
@@ -143,7 +135,7 @@ fn a_value_with_quotes_newlines_and_dollars_reaches_the_command_unchanged() {
         json!({"command": "printf %s \"{{secret:deploy_key}}\" > key.txt && cat key.txt"}),
     );
     assert!(!out.is_error, "{}", out.content);
-    assert_eq!(fs::read_to_string(dir.0.join("key.txt")).unwrap(), KEY_FILE);
+    assert_eq!(fs::read_to_string(dir.0.join("key.txt")).unwrap(), PEM);
     no_value(&out);
     assert_eq!(terminal_output(&out), "{{secret:deploy_key}}");
 
@@ -160,7 +152,7 @@ fn a_value_with_quotes_newlines_and_dollars_reaches_the_command_unchanged() {
 #[test]
 fn an_unknown_secret_runs_nothing_and_names_the_known_ones() {
     let dir = Scratch::new();
-    put(&dir.0, "pw", "", PASSWORD);
+    put(&dir.0, "pw", "", PHRASE);
     let tools = registry(&dir.0);
     let out = call(
         &tools,
@@ -187,7 +179,7 @@ fn an_unknown_secret_runs_nothing_and_names_the_known_ones() {
 #[test]
 fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
     let dir = Scratch::new();
-    put(&dir.0, "pw", "", PASSWORD);
+    put(&dir.0, "pw", "", PHRASE);
     let tools = registry(&dir.0);
     let written = call(
         &tools,
@@ -199,7 +191,7 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
     no_value(&written);
     assert_eq!(
         fs::read_to_string(dir.0.join("app.env")).unwrap(),
-        format!("USER=me\nPASS={PASSWORD}\n")
+        format!("USER=me\nPASS={PHRASE}\n")
     );
 
     fs::write(dir.0.join("conf.ini"), "user = me\npass = CHANGE_ME\n").unwrap();
@@ -213,7 +205,7 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
     no_value(&patched);
     assert_eq!(
         fs::read_to_string(dir.0.join("conf.ini")).unwrap(),
-        format!("user = me\npass = {PASSWORD}\n")
+        format!("user = me\npass = {PHRASE}\n")
     );
 }
 
@@ -226,8 +218,8 @@ fn secrets_list_shows_names_and_comments_and_never_a_value() {
     let body: Value = serde_json::from_str(&empty.content).unwrap();
     assert_eq!(body["secrets"], json!([]));
 
-    put(&dir.0, "pw", "the test account", PASSWORD);
-    put(&dir.0, "deploy_key", "", KEY_FILE);
+    put(&dir.0, "pw", "the test account", PHRASE);
+    put(&dir.0, "deploy_key", "", PEM);
     let listed = call(&tools, &dir.0, "secrets_list", json!({}));
     no_value(&listed);
     let body: Value = serde_json::from_str(&listed.content).unwrap();

@@ -41,12 +41,16 @@ pub const PLACEHOLDER_CLOSE: &str = "}}";
 /// absolute; `None` without either. `paseka-tg` and `paseka-engine` both resolve it this way
 /// unless `stash.dir` names one, so a user unit and the system unit of one account agree.
 pub fn default_dir(state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let absolute = |value: Option<&OsStr>| value.map(Path::new).filter(|p| p.is_absolute());
     let state = match absolute(state_home) {
         Some(state) => state.to_path_buf(),
         None => absolute(home)?.join(".local/state"),
     };
     Some(state.join(STATE_SUBDIR))
+}
+
+/// `value` as a path when it is absolute.
+fn absolute(value: Option<&OsStr>) -> Option<&Path> {
+    value.map(Path::new).filter(|p| p.is_absolute())
 }
 
 /// Which field of a secret is invalid.

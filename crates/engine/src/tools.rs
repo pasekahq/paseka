@@ -18,11 +18,11 @@ pub mod redact;
 mod repr;
 mod safety;
 mod search;
-mod secrets;
 mod session_search;
 pub(crate) mod shlex;
 mod skills;
 mod spill;
+mod stash;
 mod terminal;
 mod tracker;
 mod v4a;
@@ -54,13 +54,13 @@ pub use read::{DEDUP_STATUS_MESSAGE, MAX_LINE_LENGTH, MAX_LINES, MAX_READ_CHARS}
 use redact::Redactor;
 pub(crate) use repr::repr;
 pub use search::{DEFAULT_LIMIT, MAX_CONTENT_CHARS, MAX_SCAN_BYTES};
-pub use secrets::{ENV_PREFIX, MIN_REDACTED_BYTES, MIN_REDACTED_LINE_BYTES, Secrets, SecretsList};
 pub use session_search::SessionSearch;
 pub use skills::{MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, VIEW_DEDUP_MESSAGE};
 pub use spill::{
     Budget, DEFAULT_MCP_RESULT_SIZE_CHARS, DEFAULT_PREVIEW_SIZE_CHARS, DEFAULT_RESULT_SIZE_CHARS,
     DEFAULT_TURN_BUDGET_CHARS, JobSpill, SPILLOVER_SUBDIR,
 };
+pub use stash::{ENV_PREFIX, MIN_REDACTED_BYTES, MIN_REDACTED_LINE_BYTES, Stash, StashList};
 pub use terminal::{
     DEFAULT_TIMEOUT_SECS, Interrupt, KILL_GRACE, MAX_OUTPUT_CHARS, MAX_TIMEOUT_SECS,
     SPILL_CAP_CHARS, ServiceUnit, UnitError,
@@ -287,7 +287,7 @@ pub struct Registry {
     budget: Budget,
     /// The owner's stash: `{{secret:NAME}}` resolved in the calls, values redacted in every
     /// result (ADR-0128); none by default.
-    secrets: Secrets,
+    stash: Stash,
 }
 
 impl Registry {
@@ -349,15 +349,15 @@ impl Registry {
             tracker,
             spillover: Some(spill::spillover_dir(spill_dir)),
             budget: Budget::default(),
-            secrets: Secrets::default(),
+            stash: Stash::default(),
         }
     }
 
     /// Resolves `{{secret:NAME}}` in the calls of `terminal`, `write_file` and `patch` from
     /// `secrets` and replaces its values in every tool result by their references, from now on
     /// (ADR-0128).
-    pub fn use_secrets(&mut self, secrets: Secrets) {
-        self.secrets = secrets;
+    pub fn use_stash(&mut self, stash: Stash) {
+        self.stash = stash;
     }
 
     /// Saves the results too large for the context to files under `spill_dir` from now on.
@@ -431,8 +431,8 @@ impl Registry {
             };
         }
         self.notify_other_tool_call(name);
-        match self.secrets.resolve(name, input) {
-            Ok(input) => self.secrets.redact(tool.run(&input, ctx)),
+        match self.stash.resolve(name, input) {
+            Ok(input) => self.stash.redact(tool.run(&input, ctx)),
             Err(refused) => refused,
         }
     }
@@ -441,7 +441,7 @@ impl Registry {
     /// may go on as a background job; `None` for any other tool or an unknown name.
     pub fn detach(&self, name: &str, input: &Map<String, Value>, cwd: &Path) -> Option<Detached> {
         let (_, tool) = self.entries.iter().find(|(d, _)| d.name == name)?;
-        let detached: Detached = match self.secrets.resolve(name, input) {
+        let detached: Detached = match self.stash.resolve(name, input) {
             Ok(resolved) => tool.detach(&resolved, cwd)?,
             Err(refused) => {
                 // Only a tool that detaches gives its refusal as a job's result.
@@ -450,9 +450,9 @@ impl Registry {
             }
         };
         self.notify_other_tool_call(name);
-        let secrets = self.secrets.clone();
+        let stash = self.stash.clone();
         let redacted: Detached =
-            Box::new(move |interrupt: &Interrupt| secrets.redact(detached(interrupt)));
+            Box::new(move |interrupt: &Interrupt| stash.redact(detached(interrupt)));
         Some(redacted)
     }
 

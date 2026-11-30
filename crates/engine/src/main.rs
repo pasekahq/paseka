@@ -46,8 +46,8 @@ use paseka_engine::tools::web::{
 };
 use paseka_engine::tools::{
     ArchiveRead, ArchiveSearch, Budget, DuplicateTool, Forget, GardenPropose, GardenReview,
-    GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry, Secrets, SecretsList,
-    ServiceUnit, SessionSearch, SetModel,
+    GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
+    SessionSearch, SetModel, Stash, StashList,
 };
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
@@ -997,10 +997,10 @@ fn tools(
     let skills = &brain.skills;
     let mut registry = Registry::builtin(terminal_output, redactor, service, skills, web.as_ref());
     registry.spill_budget(Budget::from_settings(config, &env)?);
-    let secrets = Secrets::new(stash_dir(config)?);
-    registry.use_secrets(secrets.clone());
+    let stash = Stash::new(stash_dir(config)?);
+    registry.use_stash(stash.clone());
     registry.register(Box::new(Memory::new(brain)))?;
-    registry.register(Box::new(SecretsList::new(secrets)))?;
+    registry.register(Box::new(StashList::new(stash)))?;
     Ok((registry, servers))
 }
 

@@ -32,7 +32,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner-designed addition, not a port.
 - Synchronous: no async runtime, no background threads or timers when idle.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
-- The owner's stash (`src/tools/secrets.rs`, ADR-0128) is an owner-designed addition, not a
+- The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
   `Registry::detach` resolve `{{secret:NAME}}` in `terminal` (into `${PASEKA_SECRET_<i>}` and the
   command's environment), `write_file` and `patch` only when the tool runs, so arguments, journal

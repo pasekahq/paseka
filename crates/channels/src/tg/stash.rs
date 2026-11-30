@@ -119,8 +119,8 @@ impl Stash {
 
     fn form(&mut self, payload: &str, now: Instant) -> Reply {
         let removed = Some(json!({"remove_keyboard": true}));
-        let secret = match self.forms.open(payload, now) {
-            Ok(secret) => secret,
+        let filled = match self.forms.open(payload, now) {
+            Ok(filled) => filled,
             Err(e) => {
                 eprintln!("paseka-tg: stash: form refused: {e}");
                 return Reply {
@@ -135,10 +135,10 @@ impl Stash {
         let updated = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let text = match store.put(&secret, updated) {
+        let text = match store.put(&filled, updated) {
             Ok(replaced) => {
                 let done = if replaced { "replaced" } else { "saved" };
-                eprintln!("paseka-tg: stash: secret {} {done}", secret.name);
+                eprintln!("paseka-tg: stash: secret {} {done}", filled.name);
                 let head = if replaced {
                     Text::Replaced
                 } else {
@@ -146,13 +146,13 @@ impl Stash {
                 };
                 format!(
                     "{}{}",
-                    self.named(head, &secret.name),
+                    self.named(head, &filled.name),
                     self.words(Text::Use)
-                        .replace("{placeholder}", &placeholder(&secret.name))
+                        .replace("{placeholder}", &placeholder(&filled.name))
                 )
             }
             Err(e) => {
-                eprintln!("paseka-tg: stash: secret {} not stored: {e}", secret.name);
+                eprintln!("paseka-tg: stash: secret {} not stored: {e}", filled.name);
                 self.words(Text::Failed).to_owned()
             }
         };

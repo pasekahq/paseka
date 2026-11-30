@@ -26,7 +26,7 @@ use super::{
 
 /// The `terminal` input field through which the registry hands a call's values to its process:
 /// an array of `[variable, name, value]`. Set only by the registry; the model's own is dropped.
-pub(crate) const SECRET_ENV: &str = "__paseka_secret_env";
+pub(crate) const BOUND_FIELD: &str = "__paseka_secret_env";
 /// The prefix of the environment variable of each referenced secret.
 pub const ENV_PREFIX: &str = "PASEKA_SECRET_";
 /// Values shorter than this many bytes are not redacted: they would mask ordinary text.
@@ -54,7 +54,7 @@ pub(crate) struct Bound {
 
 /// The bound secrets of a `terminal` input, as the registry put them there.
 pub(crate) fn bound(input: &Map<String, Value>) -> Vec<Bound> {
-    let Some(Value::Array(items)) = input.get(SECRET_ENV) else {
+    let Some(Value::Array(items)) = input.get(BOUND_FIELD) else {
         return Vec::new();
     };
     items
@@ -76,11 +76,11 @@ pub(crate) fn bound(input: &Map<String, Value>) -> Vec<Bound> {
 
 /// The owner's stash as the tools read it; without a directory there is none.
 #[derive(Debug, Clone, Default)]
-pub struct Secrets {
+pub struct Stash {
     store: Option<Store>,
 }
 
-impl Secrets {
+impl Stash {
     /// The stash under `dir`, none without one.
     pub fn new(dir: Option<PathBuf>) -> Self {
         Self {
@@ -97,7 +97,7 @@ impl Secrets {
     }
 
     /// The input `tool` runs with: the references of its fields resolved, or the refusal of a
-    /// call naming an unknown secret, which then runs nothing. A [`SECRET_ENV`] the model wrote
+    /// call naming an unknown secret, which then runs nothing. A [`BOUND_FIELD`] the model wrote
     /// is dropped.
     pub(crate) fn resolve<'a>(
         &self,
@@ -116,11 +116,11 @@ impl Secrets {
         let referenced = fields
             .iter()
             .any(|&f| text(input, f).is_some_and(|t| !placeholders(t).is_empty()));
-        if !referenced && !input.contains_key(SECRET_ENV) {
+        if !referenced && !input.contains_key(BOUND_FIELD) {
             return Ok(Cow::Borrowed(input));
         }
         let mut resolved = input.clone();
-        resolved.remove(SECRET_ENV);
+        resolved.remove(BOUND_FIELD);
         if !referenced {
             return Ok(Cow::Owned(resolved));
         }
@@ -156,7 +156,7 @@ impl Secrets {
                 .into_iter()
                 .map(|b| json!([b.var, b.name, b.value]))
                 .collect();
-            resolved.insert(SECRET_ENV.to_owned(), Value::Array(env));
+            resolved.insert(BOUND_FIELD.to_owned(), Value::Array(env));
         } else {
             for &field in fields {
                 let Some(original) = text(input, field) else {
@@ -245,18 +245,18 @@ fn unknown(name: &str, values: &[(String, String)]) -> Output {
 }
 
 /// The `secrets_list` tool.
-pub struct SecretsList {
-    secrets: Secrets,
+pub struct StashList {
+    stash: Stash,
 }
 
-impl SecretsList {
+impl StashList {
     /// The tool over `secrets`.
-    pub fn new(secrets: Secrets) -> Self {
-        Self { secrets }
+    pub fn new(stash: Stash) -> Self {
+        Self { stash }
     }
 }
 
-impl Tool for SecretsList {
+impl Tool for StashList {
     fn definition(&self) -> c4g::Tool {
         c4g::Tool {
             name: SECRETS_LIST.into(),
@@ -267,14 +267,14 @@ impl Tool for SecretsList {
     }
 
     fn run(&self, _input: &Map<String, Value>, _ctx: Context<'_>) -> Output {
-        let Some(store) = &self.secrets.store else {
+        let Some(store) = &self.stash.store else {
             return Output::error(
                 "No secret store is configured (stash.dir); the owner's secrets are unavailable.",
             );
         };
         match store.list() {
             Ok(entries) => {
-                let secrets = entries.iter().map(|e| {
+                let listed = entries.iter().map(|e| {
                     json_object([
                         ("name", json_str(&e.name)),
                         ("comment", json_str(&e.comment)),
@@ -283,7 +283,7 @@ impl Tool for SecretsList {
                     ])
                 });
                 Output::ok(json_object([
-                    ("secrets", json_array(secrets)),
+                    ("secrets", json_array(listed)),
                     (
                         "note",
                         json_str(
