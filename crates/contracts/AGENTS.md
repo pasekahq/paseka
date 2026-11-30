@@ -1,6 +1,6 @@
 # AGENTS.md — `paseka-contracts`
 
-Generated wire types for C1 to C8, C10 and C11, the `paseka.toml` key catalogue `c9::KEYS` (C9
+Generated wire types for C1 to C8 and C10 to C12, the `paseka.toml` key catalogue `c9::KEYS` (C9
 generates no types and has no round trip) and the `CONTRACTS` table.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:

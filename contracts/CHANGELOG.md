@@ -5,6 +5,20 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.0
+- New contract "Product plugin" (ADR-0126, ADR-0128): the JSON form of a package's `plugin.toml`
+  (`Manifest` with `Tool`, `Rights`, `Setting`, `Schedule`, `Input`, `Prompt`, `Budget`, `Uses`,
+  `EventDecl`, `Listener`), the program's wire (`Request` with its `Context`, `Call`,
+  `CallResult`, `Response` with `Refusal` and `EventOut`), the delivered `Event`, the view spec
+  (`View`, `Component`, `Stat`) and the host's client socket (`ClientRequest`, `ClientResponse`,
+  `PluginEntry`, `SettingEntry`, `PromptEntry`, `PromptText`, `WaitingEntry`).
+
+## C9 0.23.0
+- Key `engine.day_start` (`string`, `HH:MM`; additive, ADR-0126 section 6, ADR-0128): the owner's
+  day boundary in `engine.timezone`; default `00:00`.
+- Section `[plugins]` (additive, ADR-0128) of the plugins' host `paseka-plugins`: `dir`, `state`,
+  `socket`, `listen` and `env_file`, each with a default.
+
 ## C9 0.22.0
 - Key `engine.language` (`string`, `ru` or `en`; additive, ADR-0114): the install language the
   owner installer `deploy/bootstrap.sh` writes and a rerun offers as its default. Unset, it is

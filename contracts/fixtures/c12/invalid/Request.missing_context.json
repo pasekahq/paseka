@@ -1,0 +1,11 @@
+{
+  "type": "request",
+  "id": "r-1",
+  "op": "call",
+  "tool": "example_add",
+  "package": "/p",
+  "store": "/s",
+  "settings": {},
+  "face": "agent",
+  "may_call": true
+}

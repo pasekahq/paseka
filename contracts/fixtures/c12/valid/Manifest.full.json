@@ -1,0 +1,120 @@
+{
+  "name": "example",
+  "version": "0.1.0",
+  "contract": "0.1.0",
+  "class": "product",
+  "default_enabled": false,
+  "title": {
+    "en": "Example ledger",
+    "ru": "Пример"
+  },
+  "summary": {
+    "en": "Keeps a fictional ledger.",
+    "ru": "Ведёт вымышленный журнал."
+  },
+  "program": "paseka-plugin-example",
+  "evals": "evals",
+  "rights": {
+    "network": [
+      "example.invalid:443"
+    ],
+    "hive": true
+  },
+  "budget": {
+    "model_calls_per_day": 0,
+    "usd_cents_per_day": 0
+  },
+  "tool": [
+    {
+      "name": "example_add",
+      "kind": "write",
+      "faces": [
+        "agent",
+        "client"
+      ],
+      "description": {
+        "en": "Adds an entry."
+      },
+      "input": "schema/tools.json#/example_add/input",
+      "output": "schema/tools.json#/example_add/output"
+    },
+    {
+      "name": "example_close_day",
+      "kind": "write",
+      "faces": [],
+      "description": {
+        "en": "Closes a day."
+      },
+      "input": "schema/tools.json#/example_close_day/input"
+    }
+  ],
+  "setting": [
+    {
+      "key": "daily_limit",
+      "type": "int",
+      "default": "",
+      "label": {
+        "en": "Daily limit",
+        "ru": "Дневной предел"
+      },
+      "dated": true,
+      "unit": "pcs"
+    }
+  ],
+  "schedule": [
+    {
+      "id": "evening",
+      "at_setting": "evening_time",
+      "text": {
+        "en": "How was the day?"
+      },
+      "quiet_hours": true
+    }
+  ],
+  "input": [
+    {
+      "kind": "text",
+      "description": {
+        "en": "A line about an entry."
+      }
+    }
+  ],
+  "prompt": [
+    {
+      "id": "parse",
+      "file": "prompts/parse.md",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "evals": [
+        "plugin.example.capture"
+      ]
+    }
+  ],
+  "uses": [
+    {
+      "plugin": "other",
+      "version": "^0.1",
+      "tools": [
+        "other_day"
+      ],
+      "events": [
+        "other.day_changed"
+      ],
+      "required": false
+    }
+  ],
+  "event": [
+    {
+      "name": "example.added",
+      "payload": "schema/events.json#/added",
+      "description": {
+        "en": "An entry was added."
+      }
+    }
+  ],
+  "on": [
+    {
+      "event": "core.day_closed",
+      "tool": "example_close_day"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "type": "response",
+  "ok": false,
+  "refusal": {
+    "code": "boom",
+    "message": "x"
+  }
+}

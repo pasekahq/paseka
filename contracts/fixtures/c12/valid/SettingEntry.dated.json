@@ -1,0 +1,10 @@
+{
+  "key": "daily_limit",
+  "type": "int",
+  "value": "5",
+  "default": "",
+  "label": "Daily limit",
+  "dated": true,
+  "valid_from": "2026-01-01",
+  "unit": "pcs"
+}

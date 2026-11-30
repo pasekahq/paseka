@@ -145,6 +145,10 @@
           "type": "string",
           "description": "IANA time zone; the host's local time when unset."
         },
+        "day_start": {
+          "type": "string",
+          "description": "The owner's day boundary `HH:MM` in `engine.timezone` (ADR-0126 section 6): a record at an earlier time of day belongs to the previous logical day; `paseka-plugins` computes the day of every plugin request and emits `core.day_closed` at it. Default `00:00`."
+        },
         "web_helper": {
           "type": "string",
           "description": "The `paseka-web` helper binary; the web tools need it."
@@ -736,6 +740,33 @@
         "hold": {
           "type": "boolean",
           "description": "Every card it creates is held (`--hold`) until the owner runs `hive.py release`; default false."
+        }
+      }
+    },
+    "plugins": {
+      "type": "object",
+      "description": "The product plugins' host `paseka-plugins` (ADR-0126, ADR-0128). Which plugins are on is the host's state, not configuration.",
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "type": "string",
+          "description": "The directory of installed packages, one `<name>/plugin.toml` each; default `$XDG_DATA_HOME/paseka/plugins` (`~/.local/share/paseka/plugins`)."
+        },
+        "state": {
+          "type": "string",
+          "description": "The host's state: its registry `host.sqlite` and one store directory per plugin; default `$XDG_STATE_HOME/paseka/plugins` (`~/.local/state/paseka/plugins`)."
+        },
+        "socket": {
+          "type": "string",
+          "description": "The host's client socket for `paseka-api` (C12 `ClientRequest`), mode 0600; default `$XDG_RUNTIME_DIR/paseka/plugins.sock`."
+        },
+        "listen": {
+          "type": "string",
+          "description": "The loopback TCP address of its MCP server for the engine's `[engine.mcp.<name>]`, `127.0.0.1:<port>` or `[::1]:<port>`; default `127.0.0.1:8741`."
+        },
+        "env_file": {
+          "type": "string",
+          "description": "The env-file `Authorization=Bearer <token>` of that server, the file the engine's `[engine.mcp.<name>] env_file` names; the host writes it with a new token, mode 0600, when it is missing; default `<state>/mcp.env`."
         }
       }
     },
