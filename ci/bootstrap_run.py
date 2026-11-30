@@ -99,7 +99,7 @@ TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
-MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service")
+MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
 FULL_EXTRA = (
     "paseka-memory.service", "paseka-garden.service", "paseka-connectors.service",
     "paseka-hive-mcp.service", "paseka-uncertain.timer", "paseka-night.timer",
@@ -1292,7 +1292,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if unlike:
             raise Failure(f"not the bytes of {CLIENT_SOURCE.name}: {unlike}")
         units = as_account("systemctl", "--user", "is-enabled", *MINIMAL).stdout.split()
-        if units != ["disabled", "enabled", "enabled", "enabled"]:
+        if units != ["disabled"] + ["enabled"] * (len(MINIMAL) - 1):
             raise Failure(f"systemctl --user is-enabled {MINIMAL}: {units}")
         gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
         if gateway != "active":

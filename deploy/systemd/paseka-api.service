@@ -1,0 +1,47 @@
+# paseka dashboard and clients' API (user unit, ADR-0042, ADR-0130): the web dashboard and its API
+# on api.listen (loopback by default), the plugins through the plugin host's socket
+# plugins.socket. Writes only its sessions under %S/paseka/api; `paseka-api login`, run by the
+# account, writes its one-time login links there too.
+[Unit]
+Description=paseka dashboard and clients' API
+StartLimitIntervalSec=0
+
+[Service]
+# The owner's interactive class, outside any IO-capped slice (ADR-0103).
+Slice=paseka.slice
+Type=exec
+Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
+Environment=PASEKA_API_STATE=%S/paseka/api
+ExecStart=%h/.local/bin/paseka-api serve
+Restart=on-failure
+RestartSec=2s
+RestartSteps=5
+RestartMaxDelaySec=60s
+# A refused config exits 2 and stays stopped with its one stderr line.
+RestartPreventExitStatus=2
+StateDirectory=paseka/api
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/api
+PrivateTmp=yes
+# The listener and the plugin host's Unix socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# The daemon's own 2 MiB and eight connection threads, each holding at most a 1 MiB request
+# and a 1 MiB answer of the host.
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=default.target

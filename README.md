@@ -32,6 +32,7 @@ empty shells. Code moves in step by step from the existing Python system.
 | `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
 | `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
 | `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
+| `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([below](#the-web-dashboard-paseka-api), ADR-0130) |
 | `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for an engine installed with its sandbox, which has no sudo (ADR-0073, ADR-0117) |
 
 Modules never depend on each other; they share only the generated contract types and talk
@@ -157,6 +158,20 @@ Exit 0 with that line; 1 with one stderr line when the inbox refused (`404 not_f
 found`, `409 conflict: event is pending, not uncertain`, a row already reconciled reads `done
 (reconciled-delivered)`) or could not be reached; 2 with one stderr line, nothing sent, for
 another outcome, a missing, blank, multi-line or longer note, or an unusable config.
+
+## The web dashboard (`paseka-api`)
+
+`paseka-api.service` serves the dashboard on `api.listen`, loopback `127.0.0.1:8760` by default
+(ADR-0130). Sign in with a one-time link, valid ten minutes, printed by the account that runs it:
+
+```sh
+systemctl --user enable --now paseka-api.service
+paseka-api login          # prints http://127.0.0.1:8760/#/login/<token>
+```
+
+From another machine, open an SSH tunnel first (`ssh -L 8760:127.0.0.1:8760 <server>`) and open
+the link there. A public address is the owner's choice: a reverse proxy with TLS in front and
+`api.url` set to its address, which the link then uses. The session cookie lasts 30 days.
 
 ## `paseka-connectors`
 
@@ -590,6 +605,7 @@ paseka-backup.timer`. Setting it up and restoring:
 | `paseka-backup` (static) | ≤ 2 MiB binary, its own peak RSS ≤ 24 MiB in a run that copies a 64 MiB WAL database |
 | `paseka-memory` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `put` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 10,000 items, ≤ 128 KiB written per stored `put` |
 | `paseka-connectors` daemon (static) | ≤ 2.5 MiB binary, ready ≤ 10 ms, 0 wake-ups with nothing due, ≤ 4 MiB peak RSS after 100 runs and after one MCP page of ten items of 1 MB (1,000,000 bytes) and one of 2 MiB over the cap, ≤ 16 KiB written per run |
+| `paseka-api` daemon (static, with the web client) | ≤ 1.5 MiB binary, ≤ 4 MiB peak RSS after 200 requests with answers of 256 KiB, ready ≤ 10 ms, 0 wake-ups when idle |
 | each future daemon | ≤ 2.5 MiB binary, ≤ 4 MiB RSS, 0 wake-ups when idle |
 
 ## Tooling
