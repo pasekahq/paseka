@@ -1,0 +1,17 @@
+{
+  "prompts": [
+    {
+      "id": "task_completion",
+      "kind": "guidance",
+      "enabled": true,
+      "version": 1,
+      "author": "seed",
+      "at": 1796040000,
+      "text": "# Finishing the job\nKeep working until you have a real result.",
+      "seed_text": "# Finishing the job\nKeep working until you have a real result.",
+      "seed_version": 1,
+      "against_older_seed": false,
+      "pending": []
+    }
+  ]
+}

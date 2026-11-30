@@ -1,5 +1,7 @@
 //! The core tier of the system prompt: the safeguards and the meta-skills, shipped as data with
-//! ids. `[engine.core.<id>]` replaces the text of an id with a file or disables it.
+//! ids, and the three guidance texts that follow the index pointer. `[engine.core.<id>]` replaces
+//! the text of a safeguard or meta-skill with a file or disables it. What this module gives is the
+//! seed; the texts in force come from the store of [`super::store`] (ADR-0138).
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -14,6 +16,9 @@ pub enum Kind {
     Safeguard,
     /// How the agent finds what the prompt does not hold.
     MetaSkill,
+    /// A guidance text of the stable tier after the index pointer (ADR-0020 section 1); it has no
+    /// `engine.core` settings.
+    Guidance,
 }
 
 /// One safeguard or meta-skill of the core.
@@ -71,6 +76,20 @@ const DEFAULTS: [(&str, Kind, &str); 6] = [
     (TASK_DELEGATION, Kind::MetaSkill, ""),
 ];
 
+/// The id of the guidance on finishing the job with real results.
+pub const TASK_COMPLETION: &str = "task_completion";
+/// The id of the guidance on batching independent tool calls.
+pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
+/// The id of the guidance that comes with the `memory` tool.
+pub const MEMORY_GUIDANCE: &str = "memory_guidance";
+
+/// The guidance texts in prompt order.
+const GUIDANCE: [(&str, &str); 3] = [
+    (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
+    (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
+    (MEMORY_GUIDANCE, super::MEMORY_GUIDANCE),
+];
+
 const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read {task_board_file} \
                           with read_file. It gives the address of the task board and the commands \
                           to use.";
@@ -78,7 +97,7 @@ const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read 
 const NO_TASK_BOARD: &str = "Task delegation: no task board is configured, so you cannot file a \
                              task or hand one out. Say so instead.";
 
-/// The enabled safeguards and meta-skills, in shipped order.
+/// The enabled safeguards and meta-skills, in shipped order, then the guidance texts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Core {
     /// The items the prompt carries.
@@ -102,21 +121,59 @@ impl Core {
                     _ => text.to_owned(),
                 },
             })
+            .chain(GUIDANCE.iter().map(|&(id, text)| Item {
+                id,
+                kind: Kind::Guidance,
+                text: text.to_owned(),
+            }))
             .collect();
         Self { items }
+    }
+
+    /// The ids of every shipped item in prompt order.
+    pub fn ids() -> Vec<&'static str> {
+        DEFAULTS
+            .iter()
+            .map(|&(id, _, _)| id)
+            .chain(GUIDANCE.iter().map(|&(id, _)| id))
+            .collect()
+    }
+
+    /// The text of item `id`, when the core holds it.
+    pub fn text(&self, id: &str) -> Option<&str> {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.text.as_str())
     }
 
     /// The defaults under the settings of `config`: [`config::TASK_BOARD_FILE`], then for each
     /// id [`config::CORE_ENABLED`] and [`config::CORE_FILE`], whose stripped text replaces it.
     ///
     /// # Errors
-    /// [`config::Error::UnknownItem`] for a key or section of an id that is not shipped,
-    /// [`config::Error::Item`] for an empty setting or a blank file, and
-    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text.
+    /// Those of [`Core::seeds`].
     pub fn from_settings(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
+        let items = Self::seeds(config, env)?
+            .into_iter()
+            .filter_map(|(item, enabled)| enabled.then_some(item))
+            .collect();
+        Ok(Self { items })
+    }
+
+    /// Every shipped item, in prompt order, with its seed under the settings of `config` and
+    /// whether it is enabled; a disabled item keeps its shipped text and its file is not read.
+    ///
+    /// # Errors
+    /// [`config::Error::UnknownItem`] for a key or section of an id that is not shipped,
+    /// [`config::Error::Item`] for an empty setting or a blank file, and
+    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text.
+    pub fn seeds(
+        config: &Config,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Vec<(Item, bool)>, config::Error> {
         let ids = DEFAULTS.map(|(id, _, _)| id);
         config.known_items(config::CORE_FILE.section, &ids)?;
         let task_board =
@@ -127,7 +184,12 @@ impl Core {
             };
         let mut items = Vec::new();
         for mut item in Self::defaults(task_board.as_deref()).items {
+            if item.kind == Kind::Guidance {
+                items.push((item, true));
+                continue;
+            }
             if !config.item_switch(config::CORE_ENABLED, item.id, env, true) {
+                items.push((item, false));
                 continue;
             }
             if let Some(text) = config.item_file_text(config::CORE_FILE, item.id, env)? {
@@ -139,9 +201,9 @@ impl Core {
                 }
                 text.clone_into(&mut item.text);
             }
-            items.push(item);
+            items.push((item, true));
         }
-        Ok(Self { items })
+        Ok(items)
     }
 
     /// The tier text: the safeguards under `# Safeguards`, then the meta-skills under

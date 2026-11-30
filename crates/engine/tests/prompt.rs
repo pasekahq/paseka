@@ -441,7 +441,10 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "no_unasked_messages",
             "no_unfiled_promises",
             "no_irreversible_deletion",
-            "task_delegation"
+            "task_delegation",
+            "task_completion",
+            "parallel_tool_calls",
+            "memory_guidance"
         ]
     );
 }

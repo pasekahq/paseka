@@ -30,7 +30,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. The hive
   places each card; this crate only splits two of its columns into five and writes every time
   as the install's wall time.
-- Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`. No HTTP
+- **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
+  engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
+  `core_prompt_decide`, one request per connection after the engine's `SO_PEERCRED` uid is checked
+  against its own; the engine keeps the store, this daemon checks each answer against C6 and adds
+  only `at_local`. The owner's edits need no confirmation; the agent's proposals wait on Home
+  (`prompt_proposals`) and are confirmed or rejected only here.
+- Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, and `rustix`
+  (`net`, for `SO_PEERCRED`, ADR-0138). No HTTP
   framework, async runtime or TLS crate; a new one needs an ADR.
 - The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the
   wrong kind is refused `invalid` before the host is asked) and reads each answer as a

@@ -34,6 +34,9 @@ pub struct Settings {
     /// The hive's CLI of `hive_mcp.hive_command` and `hive_mcp.hive_config`, when both are set:
     /// the agents' board and Home's "done today" and "next" read its `board --json`.
     pub hive: Option<HiveCli>,
+    /// The engine's C6 socket of `engine.c6_socket`, when it is set: the core's prompts
+    /// (ADR-0138).
+    pub engine: Option<PathBuf>,
 }
 
 impl Settings {
@@ -72,6 +75,7 @@ impl Settings {
             language,
             timezone: string("engine.timezone")?,
             day_start: string("engine.day_start")?,
+            engine: string("engine.c6_socket")?.map(PathBuf::from),
             hive: hive_cli(
                 string("hive_mcp.hive_command")?.as_deref(),
                 string("hive_mcp.hive_config")?.as_deref(),
