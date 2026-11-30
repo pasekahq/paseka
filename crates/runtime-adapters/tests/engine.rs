@@ -399,6 +399,23 @@ impl Engine {
         stream
     }
 
+    /// Reports `turn` of the owner session `sent` on a raw connection, as the channel does once
+    /// it sent the answer; asserts the engine stored it.
+    fn report_sent(&self, turn: &str) {
+        let body = json!({"session": OWNER, "turn": turn, "delivery": "sent"}).to_string();
+        let mut stream = UnixStream::connect(&self.socket).expect("connect");
+        let head = format!(
+            "POST /v1/report_delivery HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all([head.as_bytes(), body.as_bytes()].concat().as_slice())
+            .expect("report_delivery");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("answer");
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+    }
+
     fn submit(&self, session: &str, prompt: &str) -> (String, u64) {
         let answer = self
             .client
@@ -580,6 +597,9 @@ fn an_inject_replay_answers_the_same_turn_and_the_owner_session_is_idle_after_it
     engine.gateway.release();
     let report = engine.settled(OWNER, &turn);
     assert_eq!(report.outcome, Some(TurnOutcome::Completed), "{report:?}");
+    // The channel that took the turn reports it; an unreported one is handed over again
+    // (ADR-0135).
+    engine.report_sent(&turn);
     let _again = engine.hold_inbox();
     let idle = engine.client.is_idle().expect("is_idle");
     assert!(idle.idle, "{idle:?}");

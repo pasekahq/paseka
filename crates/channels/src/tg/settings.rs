@@ -78,6 +78,8 @@ pub struct AlertSettings {
     pub transport: Transport,
     /// The owner inbox's C1 socket (`inbox.socket`).
     pub inbox_socket: PathBuf,
+    /// The language of the notices (`engine.language`).
+    pub language: Language,
 }
 
 /// Why the settings could not be loaded: one line naming the key.
@@ -131,16 +133,19 @@ pub fn load_bot(flag: Option<&Path>) -> Result<Config, SettingsError> {
 }
 
 impl AlertSettings {
-    /// Decodes the config file as [`Transport::load`] does and reads `inbox.socket` besides.
+    /// Decodes the config file as [`Transport::load`] does and reads `inbox.socket` and
+    /// `engine.language` besides.
     ///
     /// # Errors
-    /// As [`Transport::load`], or `inbox.socket` is missing or empty.
+    /// As [`Transport::load`], or `inbox.socket` is missing or empty, or `engine.language` is
+    /// not a language.
     pub fn load(flag: Option<&Path>) -> Result<Self, SettingsError> {
         let file = File::read(flag).map_err(|e| fail(e.to_string()))?;
         let reader = Reader(&file);
         Ok(Self {
             transport: reader.transport()?,
             inbox_socket: PathBuf::from(reader.required("inbox.socket")?),
+            language: file.language().map_err(|e| fail(e.to_string()))?,
         })
     }
 }

@@ -137,7 +137,7 @@ The 14-day count below reads the user journal. Check that it keeps at least 14 d
 The usage line, also printed by `paseka-inbox --help`:
 
 ```text
-usage: paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N]
+usage: paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] [--retry-delay-ms N] [--uncertain-handoff on|off]
        paseka-inbox shadow --live-root DIR --state DIR --out FILE.jsonl
 ```
 
