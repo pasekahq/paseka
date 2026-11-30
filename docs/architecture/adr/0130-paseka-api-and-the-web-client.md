@@ -123,7 +123,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/models` (section 9), `#/advanced`,
+- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/advanced`,
   `#/advanced/<plugin>/<id>`, `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
@@ -140,11 +140,11 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   that is itself a list scrolls. A plugin tab puts its `stat`s in one row and the other
   components in two columns on a screen 1000 px or wider (`waiting`, `ledger`, `list`, `form`
   in the first, the rest in the second, by component type, never by plugin); every block but a
-  stat folds under its title, `settings`, `form`, `series` and `catalogue` start folded, and
+  stat folds under its title, `form`, `series` and `catalogue` start folded, and
   the browser remembers each block's state; a `ledger` shows its last three records, each on
   one line until opened, and a "show more" button; a `series` draws its metrics as small charts
-  side by side. The Settings page folds each plugin's form under the plugin's title the same
-  way, and the agents' board scrolls inside its columns, not the page. The measure is a
+  side by side. A plugin's form is on its own page of Settings (section 10), and the agents'
+  board scrolls inside its columns, not the page. The measure is a
   1440×900 screen in the default theme (tetrad and schitok); spisok is one column by design.
   An `enum` setting with a single option is not shown: it is no choice (the owner, remark 7).
 
@@ -242,6 +242,30 @@ C4G (the gateway) and C4 (qbd), both already vendored at the pin.
   until the owner wants the dashboard to switch that assistant's models.
 - The page is a sub-tab of Settings, `#/settings/models`, one screen: the routes the install
   uses first, the rest folded; the logins with a bar per window.
+
+### 10. Settings in one place (amendment, 2026-11-30)
+
+The owner (remark 9): a plugin's settings were drawn twice, on its tab (the view's `settings`
+component) and on the Settings page, and every new plugin would repeat it. As in an editor's
+settings, they now have one place.
+
+- Settings has sub-tabs: General (`#/settings`: look, time, server, session), Plugins
+  (`#/settings/plugins`) and, with qb, Models and subscriptions (section 9).
+- Plugins lists every installed plugin, product first, developer ones apart, each with its
+  switch (`toggle`, the same as on Functions) and a link to its page. `#/settings/plugins/<plugin>`
+  is the only page that draws the plugin's form (C12 `settings` and `settings_set`, from the
+  manifest's `[[setting]]`), unfolded, with the plugin's switch; a plugin that is off keeps its
+  settings and the page says they act once it is on.
+- A plugin tab draws no form: its head has a gear "Settings" linking to that page when the
+  plugin has settings. A view's `settings` component of the tab's own plugin is not drawn; one
+  naming another plugin is a link to that plugin's page. C12 is unchanged; a plugin's view may
+  keep the component.
+- One search field on every Settings page searches all settings at once: the general ones (by
+  their section, name and the words of their values, in the client's language), the plugins by
+  name, and every plugin setting by its label, key, unit and options. A hit of a plugin setting
+  is its own field, editable in place and saved by the same `settings_set`; a general hit links
+  to its page. The search reads each plugin's settings fresh and asks the host nothing new. A
+  general setting added later is listed in the client's search index beside its block.
 
 ## Consequences
 

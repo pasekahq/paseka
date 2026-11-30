@@ -423,7 +423,7 @@
       h('p.fn-meta.small.muted', null,
         t('fn_data_kept'), ' ',
         t('fn_version', { v: p.version }),
-        p.settings_count ? ', ' + t('fn_settings_count', { n: p.settings_count }) : ''),
+        p.settings_count ? [', ', h('a', { href: '#/settings/plugins/' + encodeURIComponent(p.name), text: t('fn_settings_count', { n: p.settings_count }) })] : null),
       note);
     return card;
   }
@@ -468,6 +468,13 @@
     if (!p) { page(t('tab_unknown')); return; }
     if (!p.enabled) { renderOff(p); return; }
     const main = page(p.title);
+    // The plugin's settings live only in Settings → Plugins → <plugin> (ADR-0130 section 10): the tab links there.
+    if (p.settings_count > 0) {
+      const head = main.querySelector('.page-head');
+      head.classList.add('has-gear');
+      head.appendChild(h('a.gear', { href: '#/settings/plugins/' + encodeURIComponent(p.name), title: t('tab_settings_of', { t: p.title }) },
+        h('span.gear-icon', { 'aria-hidden': 'true', text: '⚙' }), h('span.gear-text', { text: t('tab_settings') })));
+    }
     const dayBar = h('div.daybar');
     const body = h('div.view');
     V.append(main, [dayBar, body]);
@@ -551,45 +558,6 @@
     ]);
     main.appendChild(time);
 
-    // Plugin settings through the host.
-    const plugs = (state.plugins || []).filter(function (p) { return p.enabled && p.settings_count > 0; });
-    if (plugs.length) {
-      const b = block(t('set_plugins'), '.blk-plugins');
-      const today = logicalToday();
-      plugs.forEach(function (p) {
-        // Each plugin's form starts folded under its title, so the page fits one screen (ADR-0130 §8);
-        // it opens on the first click and the browser remembers it.
-        const key = 'fold.settings.' + p.name;
-        const open = store.get(key) === 'open';
-        const body = h('div.plugin-settings-body', { id: 'ps-' + p.name }, h('p.muted', { text: t('loading') }));
-        body.hidden = !open;
-        const toggle = h('button.comp-toggle', { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': body.id, text: p.title });
-        const box = h('div.plugin-settings.comp' + (open ? '' : '.is-folded'), null, h('h3.h3.comp-title', null, toggle), body);
-        let loaded = false;
-        const load = function () {
-          if (loaded) return;
-          loaded = true;
-          api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
-            V.clear(body);
-            body.appendChild(V.settingsForm(p.name, Array.isArray(entries) ? entries : [], { api: api, today: today }));
-          }, function (err) {
-            V.clear(body);
-            body.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
-          });
-        };
-        toggle.addEventListener('click', function () {
-          const now = toggle.getAttribute('aria-expanded') !== 'true';
-          toggle.setAttribute('aria-expanded', now ? 'true' : 'false');
-          body.hidden = !now;
-          box.classList.toggle('is-folded', !now);
-          store.set(key, now ? 'open' : 'closed');
-          if (now) load();
-        });
-        if (open) load();
-        b.appendChild(box);
-      });
-      main.appendChild(b);
-    }
     hostDown(main);
 
     // The server: what this install really is; no plan, no price.
@@ -612,13 +580,203 @@
 
   // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
 
-  // The sub-tabs of Settings: the general page and, with qb, "Models and subscriptions".
+  // The sub-tabs of Settings, the one place of every setting as in an editor's settings (ADR-0130 section 10):
+  // General, Plugins (each plugin's switch and form) and, with qb, "Models and subscriptions"; and the search over
+  // all of them.
   function settingsTabs(main, current) {
-    if (!state.session || !state.session.models) return;
     const head = main.querySelector('.page-head');
-    head.appendChild(h('nav.subtabs', { 'aria-label': t('set_title') },
-      h('a', { href: '#/settings', text: t('set_general'), 'aria-current': current === 'general' ? 'page' : null }),
-      h('a', { href: '#/settings/models', text: t('mod_title'), 'aria-current': current === 'models' ? 'page' : null })));
+    const tab = function (href, text, id) { return h('a', { href: href, text: text, 'aria-current': current === id ? 'page' : null }); };
+    const results = h('section.blk.blk-search', { 'aria-live': 'polite' });
+    results.hidden = true;
+    head.appendChild(h('div.settings-bar', null,
+      h('nav.subtabs', { 'aria-label': t('set_title') },
+        tab('#/settings', t('set_general'), 'general'),
+        tab('#/settings/plugins', t('set_plugins_tab'), 'plugins'),
+        state.session && state.session.models ? tab('#/settings/models', t('mod_title'), 'models') : null),
+      settingsSearch(main, results)));
+    head.after(results);
+  }
+
+  // ---------- Settings → search over every setting (ADR-0130 section 10) ----------
+
+  function norm(text) { return String(text || '').toLowerCase().replace(/ё/g, 'е'); }
+
+  // Every general setting by its words: its section, its name, the words of its values and where it lives.
+  function generalSettings() {
+    const s = state.settings || {};
+    const look = t('set_look');
+    const list = [
+      { section: look, title: t('set_theme'), words: t('set_theme_words') + ' ' + THEMES.map(function (n) { return t('set_theme_' + n) + ' ' + t('set_theme_' + n + '_d'); }).join(' '), href: '#/settings' },
+      { section: look, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
+      { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
+      { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
+      { section: t('set_server'), title: t('set_server_name'), words: (s.server && s.server.name) || '', href: '#/settings' },
+      { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
+      { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },
+      { section: t('set_session'), title: t('logout'), words: t('set_session_text'), href: '#/settings' },
+    ];
+    if (state.session && state.session.models) {
+      list.push({ section: t('mod_title'), title: t('mod_models'), words: t('mod_lead'), href: '#/settings/models' });
+      list.push({ section: t('mod_title'), title: t('mod_logins'), words: t('mod_lead'), href: '#/settings/models' });
+    }
+    (state.plugins || []).forEach(function (p) {
+      list.push({ section: t('set_plugins_tab'), title: p.title, words: p.name, href: '#/settings/plugins/' + encodeURIComponent(p.name) });
+    });
+    return list;
+  }
+
+  function matches(words, text) {
+    const hay = norm(text);
+    return words.every(function (w) { return hay.indexOf(w) >= 0; });
+  }
+
+  // A plugin setting's words: its label, key, unit and the values it offers, and the plugin's name.
+  function entryText(p, entry) {
+    return [I.text(entry.label), entry.key, entry.unit || '', (entry.options || []).join(' '), p.title, p.name].join(' ');
+  }
+
+  function settingsSearch(main, results) {
+    const input = h('input.set-search', { type: 'search', id: 'set-search', placeholder: t('set_search'), 'aria-label': t('set_search'), autocomplete: 'off' });
+    let timer = null;
+    let asked = 0;
+    const show = function () {
+      const query = input.value.trim();
+      const words = norm(query).split(/\s+/).filter(Boolean);
+      Array.prototype.forEach.call(main.children, function (node) {
+        if (!node.classList.contains('page-head') && node !== results) node.hidden = words.length > 0;
+      });
+      results.hidden = !words.length;
+      V.clear(results);
+      if (!words.length) return;
+      const n = ++asked;
+      results.appendChild(h('h2.h2', { text: t('set_search_title', { q: query }) }));
+      const general = generalSettings().filter(function (g) { return matches(words, g.section + ' ' + g.title + ' ' + g.words); });
+      const box = h('div.search-results');
+      results.appendChild(box);
+      if (general.length) {
+        box.appendChild(h('ul.search-general', null, general.map(function (g) {
+          return h('li', null, h('span.small.muted', { text: g.section + ' › ' }), h('a', { href: g.href, text: g.title }));
+        })));
+      }
+      const plugs = (state.plugins || []).filter(function (p) { return p.settings_count > 0; });
+      const status = h('p.muted.small', { text: plugs.length ? t('loading') : '' });
+      box.appendChild(status);
+      // Fresh values on every search: a form found here saves the same way as on the plugin's own page.
+      Promise.all(plugs.map(function (p) {
+        return api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
+          return { p: p, entries: Array.isArray(entries) ? entries : [] };
+        }, function () { return { p: p, entries: [] }; });
+      })).then(function (all) {
+        if (n !== asked) return;
+        status.remove();
+        let found = general.length;
+        all.forEach(function (one) {
+          const hits = one.entries.filter(function (e) {
+            return !(e.type === 'enum' && Array.isArray(e.options) && e.options.length < 2) && matches(words, entryText(one.p, e));
+          });
+          if (!hits.length) return;
+          found += hits.length;
+          box.appendChild(h('div.search-plugin', null,
+            h('h3.h3', null, h('span.small.muted', { text: t('set_plugins_tab') + ' › ' }),
+              h('a', { href: '#/settings/plugins/' + encodeURIComponent(one.p.name), text: one.p.title })),
+            V.settingsForm(one.p.name, hits, { api: api, today: logicalToday() })));
+        });
+        if (!found) box.appendChild(h('p.empty', { text: t('set_search_none') }));
+      });
+    };
+    input.addEventListener('input', function () {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(show, 200);
+    });
+    input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.value = ''; show(); } });
+    return input;
+  }
+
+  // ---------- Settings → plugins (ADR-0130 section 10) ----------
+
+  // One row of the plugins' list: the name, what it does, its switch and the way to its settings.
+  function pluginRow(p) {
+    const note = h('p.fn-note', { role: 'status' });
+    const stateText = h('span.fn-state' + (p.enabled ? '.is-on' : ''), { text: p.enabled ? t('fn_on') : t('fn_off') });
+    const row = h('li.prow' + (p.enabled ? '.is-on' : '') + (p.class === 'developer' ? '.fn-dev' : ''), { 'data-plugin': p.name });
+    const sw = toggleSwitch(p, function (fresh, err) {
+      if (err) { note.textContent = t('fn_failed', { m: err.message }); return; }
+      stateText.textContent = fresh.enabled ? t('fn_on') : t('fn_off');
+      stateText.classList.toggle('is-on', fresh.enabled);
+      row.classList.toggle('is-on', fresh.enabled);
+      note.textContent = fresh.enabled ? t('fn_on_note', { t: fresh.title }) : t('fn_off_note');
+    });
+    const href = '#/settings/plugins/' + encodeURIComponent(p.name);
+    V.append(row, [
+      h('span.fn-switch', null, sw, stateText),
+      h('div.prow-what', null, h('a.prow-name', { href: href, text: p.title }), h('p.small.muted.prow-summary', { text: p.summary })),
+      h('a.prow-settings.small', { href: href, text: p.settings_count ? '⚙ ' + t('fn_settings_count', { n: p.settings_count }) : t('set_plugin_no_settings') }),
+      note,
+    ]);
+    return row;
+  }
+
+  function renderSettingsPlugins() {
+    const main = page(t('set_title'));
+    main.setAttribute('data-page', 'settings-plugins');
+    settingsTabs(main, 'plugins');
+    hostDown(main);
+    if (!state.plugins) return;
+    const product = state.plugins.filter(function (p) { return p.class !== 'developer'; });
+    const dev = state.plugins.filter(function (p) { return p.class === 'developer'; });
+    const b = block(null, '.blk-plugin-list');
+    b.appendChild(h('p.muted', { text: t('set_plugins_lead') }));
+    if (!product.length && !dev.length) b.appendChild(h('p.empty', { text: t('fn_none') }));
+    if (product.length) b.appendChild(h('ul.prows', null, product.map(pluginRow)));
+    main.appendChild(b);
+    if (dev.length) {
+      const d = block(t('fn_dev_title'), '.blk-dev');
+      V.append(d, [h('p.small.muted', { text: t('fn_dev_lead') }), h('ul.prows', null, dev.map(pluginRow))]);
+      main.appendChild(d);
+    }
+  }
+
+  // Settings → Plugins → <plugin>: the only place where a plugin's form is drawn. A plugin that is off keeps its
+  // settings; they act when it is on again.
+  function renderPluginSettings(name) {
+    const main = page(t('set_title'));
+    main.setAttribute('data-page', 'plugin-settings');
+    settingsTabs(main, 'plugins');
+    hostDown(main);
+    if (!state.plugins) return;
+    const p = plugin(name);
+    if (!p) { main.appendChild(h('p.empty', { text: t('tab_unknown') })); return; }
+    const b = block(null, '.blk-plugin-settings');
+    const note = h('p.fn-note', { role: 'status' });
+    const stateText = h('span.fn-state' + (p.enabled ? '.is-on' : ''), { text: p.enabled ? t('fn_on') : t('fn_off') });
+    const off = h('p.small.muted.ps-off', { text: t('set_plugin_off') });
+    off.hidden = p.enabled;
+    const tabLink = h('a.small', { href: '#/tab/' + encodeURIComponent(p.name), text: t('set_plugin_open_tab') });
+    tabLink.hidden = !hasTab(p);
+    const sw = toggleSwitch(p, function (fresh, err) {
+      if (err) { note.textContent = t('fn_failed', { m: err.message }); return; }
+      stateText.textContent = fresh.enabled ? t('fn_on') : t('fn_off');
+      stateText.classList.toggle('is-on', fresh.enabled);
+      off.hidden = fresh.enabled;
+      tabLink.hidden = !hasTab(fresh);
+      note.textContent = fresh.enabled ? t('fn_on_note', { t: fresh.title }) : t('fn_off_note');
+    });
+    const body = h('div.plugin-settings-body', null, h('p.muted', { text: t('loading') }));
+    V.append(b, [
+      h('p.crumb.small', null, h('a', { href: '#/settings/plugins', text: t('set_plugins_tab') }), ' › ', p.title),
+      h('div.ps-head', null, h('h2.h2', { text: p.title }), h('span.fn-switch', null, sw, stateText), tabLink),
+      p.summary ? h('p.small.muted', { text: p.summary }) : null,
+      off, note, body,
+    ]);
+    main.appendChild(b);
+    api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
+      V.clear(body);
+      body.appendChild(V.settingsForm(p.name, Array.isArray(entries) ? entries : [], { api: api, today: logicalToday() }));
+    }, function (err) {
+      if (err.status === 401) return;
+      V.clear(body);
+      body.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
+    });
   }
 
   function routeStateText(state_, resets) {
@@ -1068,7 +1226,12 @@
       case 'functions': renderFunctions(); break;
       case 'board': if (state.session.board) renderBoard(); else renderHome(); break;
       case 'tab': renderTab(parts[1] || ''); break;
-      case 'settings': if (parts[1] === 'models' && state.session.models) renderModels(); else renderSettings(); break;
+      case 'settings':
+        if (parts[1] === 'models' && state.session.models) renderModels();
+        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2]);
+        else if (parts[1] === 'plugins') renderSettingsPlugins();
+        else renderSettings();
+        break;
       case 'advanced':
         if (parts[1] === '_core' && parts[2]) renderCorePrompt(parts[2]);
         else if (parts[1] && parts[2]) renderPrompt(parts[1], parts[2]);
@@ -1108,7 +1271,7 @@
     const parts = route();
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
-    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '') {
+    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && parts[1] === 'plugins')) {
       refreshSettings().then(loadPlugins).then(render, render);
     } else {
       render();
