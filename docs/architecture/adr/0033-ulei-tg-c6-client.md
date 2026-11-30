@@ -68,13 +68,16 @@ Every reply goes out through `Outbox::deliver` as the final reply to the command
 ### 5. Failures
 
 An engine that cannot be reached (no socket, connection refused, timeout, wrong peer uid), a
-malformed answer, a C6 error answer, or a refused turn (a full queue) gives the owner one notice,
-the reference's answer to a failed agent run (`gateway/run.py` `_handle_message_with_agent`)
-without a status hint, as the final reply to the message: `Sorry, I encountered an unexpected
-error.` and `Try again or use /reset to start a fresh session.` on a second line. The cause goes
-to stderr. Nothing is retried; the process keeps running and the next message calls the engine
-again. The one exception is the C6 error answer of `set_route`, which `/model <alias>` shows as
-the reference shows a failed switch.
+malformed answer, a C6 error answer, or a refused turn (a full queue) gives the owner one notice
+where the reference answers a failed agent run (`gateway/run.py` `_handle_message_with_agent`),
+as the final reply to the message, in the install language `engine.language` (C9, ADR-0114
+section 3): `` ⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor` `` for `en`
+or an unset key, `` ⚠️ Движок Пасеки недоступен. Проверьте на сервере: `paseka doctor` `` for `ru`.
+`paseka-tg` reads the key once at start through `Config::language`; another value stops the
+start with the decoder's line and exit 1. The cause goes to stderr. Nothing is retried; the
+process keeps running and the next message calls the engine again. The one exception is the C6
+error answer of `set_route`, which `/model <alias>` shows as the reference shows a failed
+switch.
 
 ### 6. Threads
 
@@ -110,7 +113,7 @@ accepting or polling:
 | `/stop` answers that the agent had not started yet (`_handle_stop_command`, pending sentinel) | Never | C6 `interrupt` does not tell a pending turn apart. |
 | `/model <alias>` checks the model and shows its context (`_handle_model_command`) | The engine stores any valid alias; no context line | ADR-0028 section 5: qb refuses an unknown alias at the next turn. |
 | A prompt over the queue cap is dropped with a log warning (`_queue_or_replace_pending_event`) | The owner gets the failure notice | ADR-0028 section 8: the caller learns that the prompt will not run, and the caller here is the owner. |
-| The failure answer adds a hint by the provider's HTTP status (`_handle_message_with_agent`) | No hint | The engine reaches models through qb (port map R1); the channel sees only the C6 failure. |
+| The failure answer is `Sorry, I encountered an unexpected error.` with `Try again or use /reset to start a fresh session.` and a hint by the provider's HTTP status (`_handle_message_with_agent`) | The engine-unreachable notice of section 5 in the install language, naming `paseka doctor`, without a hint or `/reset` | The engine reaches models through qb (port map R1); the channel sees only the C6 failure, which neither a retry nor `/reset` mends, and `paseka doctor` names its cause. The owner's decision: a friend's install answers in the language it was installed in. |
 | Images reach the model natively or as a `vision_analyze` description with the path (`gateway/run.py` `_prepare_inbound_message_text`, `_enrich_message_with_vision`) | Each image of a turn puts one note before the owner's text, in arrival order, notes and text joined by a blank line: `[The user sent an image. It is saved at: <path>. You cannot view images yet, so do not describe its content.]` with the saved file in the attachments dir. A turn without text is the notes alone. The notes are part of `prompt`, not `context`, and the owner gets no line about them | No image input through the gateway yet (issue:8329caafa3601f025ea9). The reference's note for an image it could not view keeps only the path; `vision_analyze` does not exist here, so the note says the agent cannot view the image instead. |
 
 ## Consequences

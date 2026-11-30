@@ -9,11 +9,11 @@ use std::io;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
+use paseka_contracts::config::Language;
 use paseka_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState};
 
-use super::link::ENGINE_FAILED;
 use super::outbound::{Closed, Outbox};
-use super::provider;
+use super::provider::{self, FailureReply};
 use crate::c6::{self, Event, session_key};
 use crate::render::is_intentional_silence;
 use crate::uds::Cancel;
@@ -48,6 +48,7 @@ struct Followed {
 pub(super) struct Followers {
     client: c6::Client,
     outbox: Outbox,
+    language: Language,
     chats: HashMap<i64, Reader>,
 }
 
@@ -58,10 +59,13 @@ struct Reader {
 }
 
 impl Followers {
-    pub(super) fn new(client: c6::Client, outbox: Outbox) -> Self {
+    /// Readers over `client` that render through `outbox` with the failure replies in
+    /// `language`.
+    pub(super) fn new(client: c6::Client, outbox: Outbox, language: Language) -> Self {
         Self {
             client,
             outbox,
+            language,
             chats: HashMap::new(),
         }
     }
@@ -86,6 +90,7 @@ impl Followers {
                     client: self.client.clone(),
                     outbox: self.outbox.clone(),
                     cancel: cancel.clone(),
+                    language: self.language,
                     chat_id,
                 };
                 let thread = thread::Builder::new()
@@ -122,6 +127,7 @@ struct Follow {
     client: c6::Client,
     outbox: Outbox,
     cancel: Cancel,
+    language: Language,
     chat_id: i64,
 }
 
@@ -146,7 +152,10 @@ impl Follow {
                 Ok(())
             };
             let noticed = match read {
-                Read::Lost => self.reply(followed.reply_to, ENGINE_FAILED),
+                Read::Lost => self.reply(
+                    followed.reply_to,
+                    FailureReply::EngineUnreachable.text(self.language),
+                ),
                 Read::Done | Read::Stopped => Ok(()),
             };
             if matches!(read, Read::Stopped) || ended.and(noticed).is_err() {
@@ -198,7 +207,7 @@ impl Follow {
                 let answer = if text == EMPTY_SENTINEL {
                     EMPTY_ANSWER
                 } else if provider::looks_like_error(text) {
-                    provider::reply(text)
+                    provider::reply(text).text(self.language)
                 } else {
                     text
                 };
@@ -207,7 +216,7 @@ impl Follow {
             }
             Event::End { outcome, line } => {
                 self.stop_typing(typing)?;
-                if let Some(text) = outcome_text(*outcome, line.as_deref()) {
+                if let Some(text) = outcome_text(*outcome, line.as_deref(), self.language) {
                     self.reply(reply_to, text)?;
                 }
                 Ok(true)
@@ -279,13 +288,14 @@ pub(super) fn read_turn(
 }
 
 /// The owner's text for how a turn ended, the reference's normalisation of an empty answer:
-/// the quota line as is, the failure texts for `failed` and `context_exhausted`, nothing for
-/// the outcomes whose answer is `final` and for `interrupted`.
-fn outcome_text(outcome: TurnOutcome, line: Option<&str>) -> Option<String> {
+/// the quota line as is, the failure texts for `failed` and `context_exhausted` with the
+/// failure replies in `language`, nothing for the outcomes whose answer is `final` and for
+/// `interrupted`.
+fn outcome_text(outcome: TurnOutcome, line: Option<&str>, language: Language) -> Option<String> {
     match outcome {
         TurnOutcome::QuotaExhausted => line.map(str::to_owned),
         TurnOutcome::Failed | TurnOutcome::ContextExhausted => {
-            line.map(|line| failure_text(line).to_owned())
+            line.map(|line| failure_text(line, language).to_owned())
         }
         TurnOutcome::Completed
         | TurnOutcome::MaxSteps
@@ -307,8 +317,8 @@ fn gateway_class(line: &str, classes: &[&str]) -> bool {
 /// The failed-run branch of the reference's empty-answer normalisation over the turn's line,
 /// with no raw line in the chat: a transient gateway error gives [`TRANSIENT_FAILURE`], the
 /// gateway's `auth` class the auth reply, and a line no other branch takes its provider
-/// category reply.
-fn failure_text(error: &str) -> &'static str {
+/// category reply; those replies are in `language`.
+fn failure_text(error: &str, language: Language) -> &'static str {
     let lower = error.to_lowercase();
     if lower.contains("session storage") {
         return if lower.contains("disk") {
@@ -327,7 +337,7 @@ fn failure_text(error: &str) -> &'static str {
     // The class is the gateway's own verdict; a login error naming a token must not read as
     // a context overflow below.
     if gateway_class(&lower, AUTH_CLASSES) {
-        return provider::AUTH_FAILURE;
+        return FailureReply::Auth.text(language);
     }
     let context = [
         "context",
@@ -341,5 +351,5 @@ fn failure_text(error: &str) -> &'static str {
         return "⚠️ Session too large for the model's context window.\n\
                 Use /compact to compress the conversation, or /reset to start fresh.";
     }
-    provider::reply(error)
+    provider::reply(error).text(language)
 }

@@ -1,33 +1,92 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! Provider and gateway failures reduced to short category replies before they reach the chat
-//! (`_gateway_provider_error_reply`, `_looks_like_gateway_provider_error`).
+//! (`_gateway_provider_error_reply`, `_looks_like_gateway_provider_error`), and the channel's
+//! fixed failure replies in the install language.
 //!
 //! The reference's case-insensitive patterns are written in a small notation matched over the
 //! lowercased text: ` ` is `\s+`, `~` is `\s*`, `#` is `\d+`, `@` is one `\d`, `!` is `\b`.
 
+use paseka_contracts::config::Language;
+
 use crate::render::pytext::{is_space, is_word};
 
-/// The reply to an authentication failure, with the fix of a paseka install.
-pub const AUTH_FAILURE: &str = "⚠️ Provider authentication failed. Log in again with \
-     `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`, then run \
-     `systemctl --user reload qb-gateway.service` and check with `paseka doctor`; raw provider \
-     details are in the gateway logs.";
+/// A fixed failure reply of the channel, worded in the install language; a command inside it
+/// is the same in every language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureReply {
+    /// The model is not signed in: the gateway or the provider refused the login.
+    Auth,
+    /// The provider refused the request by its policy.
+    Policy,
+    /// The provider is rate-limiting.
+    RateLimit,
+    /// The model endpoint is unreachable.
+    Connection,
+    /// Any other provider failure.
+    Provider,
+    /// The engine could not take a turn or a command, or lost a turn.
+    EngineUnreachable,
+}
 
-/// The reply to a request the provider refused by its policy.
-pub const POLICY_FAILURE: &str = "⚠️ The model provider rejected the request. I kept the raw \
-     provider error out of chat; check gateway logs for details or try rephrasing.";
-
-/// The reply to a rate limit.
-pub const RATE_LIMIT_FAILURE: &str =
-    "⏱️ The model provider is rate-limiting requests. Please wait a moment and try again.";
-
-/// The reply to an unreachable model endpoint.
-pub const CONNECTION_FAILURE: &str = "⚠️ The model server is not responding — it looks like the \
-     configured model endpoint is not running or is unreachable.";
-
-/// The reply to any other provider failure.
-pub const PROVIDER_FAILURE: &str = "⚠️ The model provider failed after retries. I kept raw \
-     provider details out of chat; check gateway logs for diagnostics.";
+impl FailureReply {
+    /// The reply's text in `language`.
+    pub fn text(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Auth, Language::Ru) => {
+                "⚠️ Модель не подключена: вход в qb не выполнен. Выполните на сервере под учётной \
+                 записью установки:\n\
+                 `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
+                 `systemctl --user reload qb-gateway.service`\n\
+                 Проверка: `paseka doctor`"
+            }
+            (Self::Auth, Language::En) => {
+                "⚠️ The model is not connected: qb is not signed in. Run on the server as the \
+                 install account:\n\
+                 `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
+                 `systemctl --user reload qb-gateway.service`\n\
+                 Check: `paseka doctor`"
+            }
+            (Self::Policy, Language::Ru) => {
+                "⚠️ Провайдер модели отклонил запрос. Исходную ошибку провайдера я в чат не \
+                 вывожу; подробности в логах шлюза, или попробуйте переформулировать."
+            }
+            (Self::Policy, Language::En) => {
+                "⚠️ The model provider rejected the request. I kept the raw provider error out of \
+                 chat; check gateway logs for details or try rephrasing."
+            }
+            (Self::RateLimit, Language::Ru) => {
+                "⏱️ Провайдер модели ограничивает частоту запросов. Подождите немного и \
+                 попробуйте ещё раз."
+            }
+            (Self::RateLimit, Language::En) => {
+                "⏱️ The model provider is rate-limiting requests. Please wait a moment and try \
+                 again."
+            }
+            (Self::Connection, Language::Ru) => {
+                "⚠️ Сервер модели не отвечает: похоже, настроенный адрес модели не запущен или \
+                 недоступен."
+            }
+            (Self::Connection, Language::En) => {
+                "⚠️ The model server is not responding — it looks like the configured model \
+                 endpoint is not running or is unreachable."
+            }
+            (Self::Provider, Language::Ru) => {
+                "⚠️ Провайдер модели не ответил и после повторных попыток. Подробности ошибки \
+                 я в чат не вывожу; смотрите логи шлюза."
+            }
+            (Self::Provider, Language::En) => {
+                "⚠️ The model provider failed after retries. I kept raw provider details out of \
+                 chat; check gateway logs for diagnostics."
+            }
+            (Self::EngineUnreachable, Language::Ru) => {
+                "⚠️ Движок Пасеки недоступен. Проверьте на сервере: `paseka doctor`"
+            }
+            (Self::EngineUnreachable, Language::En) => {
+                "⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor`"
+            }
+        }
+    }
+}
 
 const AUTH: &[&str] = &[
     "provider authentication failed",
@@ -117,18 +176,18 @@ const SHAPE_MAX_NEWLINES: usize = 4;
 
 /// The category reply to the provider failure `text`: auth, provider policy, rate limit,
 /// connection, else the generic one.
-pub(super) fn reply(text: &str) -> &'static str {
+pub(super) fn reply(text: &str) -> FailureReply {
     let text = lowered(text);
     if found(&text, AUTH) {
-        AUTH_FAILURE
+        FailureReply::Auth
     } else if found(&text, POLICY) {
-        POLICY_FAILURE
+        FailureReply::Policy
     } else if found(&text, RATE_LIMIT) {
-        RATE_LIMIT_FAILURE
+        FailureReply::RateLimit
     } else if found(&text, CONNECTION) {
-        CONNECTION_FAILURE
+        FailureReply::Connection
     } else {
-        PROVIDER_FAILURE
+        FailureReply::Provider
     }
 }
 
