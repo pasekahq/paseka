@@ -1,0 +1,182 @@
+# Release and install
+
+The `release` job of every CI run builds the static `x86_64-unknown-linux-musl` binaries `paseka`,
+`paseka-inbox`, `paseka-engine`, `paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`,
+`paseka-priv`, `paseka-backup`, `paseka-garden` and the garden's embedder helper `paseka-garden-embed` with the encoder
+engine (ADR-0075, ADR-0104), and the test connector
+`connectors/test/` (its binary `paseka-connector-test` and its `connector.json`, kept in
+`deploy/connectors/test/`), twice, the second time from a clean target directory at another path,
+and fails unless both builds give the same `SHA256SUMS`, which lists every file by its relative
+path, and `deploy/install.sh --verify` accepts the release, so it holds and lists every binary
+the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-0075, ADR-0104).
+
+A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
+the same way, refuses a tag whose commit is not on `main` or whose build identity is not
+`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with two assets:
+`paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
+with its mode) and its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`; the release notes hold the identity
+and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
+run makes the same assets and checks them unpacked, so only the publishing differs.
+
+After publishing, the workflow adds keyless sigstore build provenance of both assets as
+`paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120); a release published before that
+carries a signature `<asset>.sigstore.json` of each asset instead, made after the fact by the
+workflow `sign-release.yml` (a signature of the bytes as published, not provenance). From the
+directory of the downloaded assets:
+
+```sh
+gh attestation verify paseka-x86_64-unknown-linux-musl.tar.gz --repo pasekahq/paseka \
+  --bundle paseka-x86_64-unknown-linux-musl.intoto.jsonl \
+  --signer-workflow pasekahq/paseka/.github/workflows/release.yml
+cosign verify-blob --bundle <asset>.sigstore.json \
+  --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>
+```
+
+On a fresh Ubuntu 24.04 host, as root, one command installs the newest release for the account
+that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
+(from an account with sudo, pipe into `sudo sh -s -- --user <account>` instead):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
+```
+
+As the account that owns the deployment, without root, the same script installs only that
+account's part:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
+```
+
+Run as the account, it checks the archive against its `.sha256` line, has `deploy/install.sh
+--verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
+for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
+name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the
+language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
+profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
+`paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
+and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
+--profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
+something other than a published release, `--release-dir <release-dir>` takes an unpacked release
+directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
+same answers changes nothing and says so. A rerun keeps every section, key and value of the
+current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
+keys of the answers, adds the template's keys it lacks,
+and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
+units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
+`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
+which root mode below sets up; without its socket the account install says so in one line.
+
+As root, with `--user <account>`, it creates the account with its home (or takes an existing
+one), turns its linger on, starts `user@<uid>.service`, asks the questions itself and runs the account install above as that
+account in its own user manager, the token handed over in a file only the account reads. It
+refuses, before writing anything, a symbolic link or a file of another owner among the account's
+`~/.config`, `~/.config/paseka`, `paseka.toml` and token file. It also sets qb up in qb's own
+formats at the pin of `ecosystem.lock` (ADR-0114 section 2): `/usr/local/bin/qb` from the pinned
+release artifact after its sha256 check (a qb of that version or higher is kept and named; a
+mismatched download is refused before any write), the group `qb-clients` with the account in it,
+qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
+`/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role of route `main`, the
+gateway as a client by `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with
+the route `main` that `paseka.toml` names, the qbd bearer and the credential directory (0600 and
+0700) and qb's user unit `qb-gateway.service`, enabled. With a terminal it then runs `qb login`
+as the account: open the printed URL on any device, sign in with the Claude account of the
+subscription and paste the `code#state` the page shows (not echoed). When the credential exists
+it skips the login and says so. Without a terminal, or when `qb login` fails because the paste
+was skipped or wrong, the install still ends with its summary line and exit 0, after one warning
+line that the model is not signed in and the command to paste as root later: it runs `qb login`
+as the account with the account's `XDG_RUNTIME_DIR`, which `su - <account>` leaves unset, and
+reloads the account's `qb-gateway.service`. A `/etc/qb/qbd.toml` it did not write is refused: it
+sets qbd up only where there is none.
+
+The default profile runs the engine in its user unit without a sandbox (ADR-0117): its tools read
+and write what the account can and use `sudo` where the account has it, on any host, a fresh
+Ubuntu 24.04 included. Pass `--profile system` only with `--sandbox` on a host whose user manager
+cannot create namespaces (case (b) of `docs/runbooks/mvp-pilot-cutover.md` part 6.1; on Ubuntu
+24.04 `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` reading `1`): the sandbox does not
+apply in the user unit there and does in the system unit; without `--sandbox` the system unit
+protects nothing the user unit does not. `--profile system` installs instead the engine's system
+unit and its qb proxy through `deploy/install.sh --system`, leaves the engine's user unit out with
+the user drop-ins of that runbook's part 6.3, and enables the system engine; its output names
+profile `system` and the system unit. `--sandbox` installs the engine's sandbox drop-ins, with `--profile system` also
+`--deny <path>` for drop-in 10 and `--owner-full-access` for 40. Without root, `--user` and `--profile
+system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
+binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
+turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
+the state, the qb credentials and a qb or qbd that was there before, and names them. The record
+is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
+
+Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
+`<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
+
+```sh
+gh release download <tag> --repo pasekahq/paseka --dir <download-dir>
+(cd <download-dir> && sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256)
+mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.tar.gz -C <release-dir>
+(cd <release-dir> && sha256sum -c SHA256SUMS)   # compare with the release notes too
+<checkout>/deploy/install.sh --verify <release-dir>
+<checkout>/deploy/install.sh <release-dir>
+```
+
+A commit without a tag installs from its CI run instead: the artifact
+`paseka-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
+Artifacts; the download needs a GitHub login) holds the eleven binaries, the `connectors/test/`
+tree and `SHA256SUMS`, which is also the `SHA256SUMS` notice of the `release` job, readable without
+a login, beside the `toolchain` notice with the `rustc` and `cargo` versions the build used.
+`unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
+check and `tar` above, from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
+tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
+`SHA256SUMS`.
+
+The script needs no root: it checks every file of `SHA256SUMS` before it copies anything, puts the
+binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` into
+`$XDG_CONFIG_HOME/systemd/user` (default `$HOME/.config/systemd/user`, mode 0644), and leaves a
+file with the same bytes as it is, so a second run changes nothing. It keeps the install record
+`$HOME/.local/bin/paseka-install.record` and, before it copies a binary, names the installed ones
+replaced outside it (`docs/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
+not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
+`/usr/local/lib/paseka/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
+part 5.2, ADR-0073). It
+never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
+commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
+A host whose install still runs under the core's old names (ADR-0113) moves to these names by
+[docs/runbooks/host-migration-to-paseka.md](runbooks/host-migration-to-paseka.md).
+
+After the install and `systemctl --user enable --now` of the units (see
+[systemd user units](systemd.md)), `paseka doctor [--config PATH]` checks the host in one
+run and prints one line per check, `ok <check>: <observed>` or `FAIL <check>: <observed>, <what to
+do>`: the kernel is at least 6.2 (`uname -r`), systemd at least 253 (`systemctl --version`), every
+enabled paseka user unit is active (`systemctl --user`, naming the others; with `XDG_RUNTIME_DIR`
+unset, as `su - <account>` leaves it, through `/run/user/<uid>` when the account owns it, else
+`FAIL units` naming that missing directory, the account's user manager not running, and
+`loginctl enable-linger`), and so is every
+enabled paseka system unit of this install: `--profile system`'s engine and qb proxy socket,
+whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead one is `system
+<unit> (inactive)` with its `systemctl status` and `journalctl -u`), every socket `paseka.toml`
+names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
+refused`), the qb gateway answers C4G `health` and the routes the turns run on
+(`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
+are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the login command
+below), and
+a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `deploy/bootstrap.sh`
+writes) that can serve them has its credential file: qb reads a login that was never signed in
+`ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
+route main ready, but the model is not connected: login anthropic-1 has no credential at <path>
+(qb login not done), sign the gateway in (...), run as this account: stty -echo; qb login --config
+$HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user
+reload qb-gateway.service; stty echo`, a command to paste as printed into any shell of the account,
+`su - <account>` included (doctor only looks the file up, never reads it;
+without that gateway config the line says the credential was not checked; ADR-0121), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
+else 1.
+
+To report a fault, `paseka report export [--config PATH] [--out PATH]` collects the engine's event
+journal (`engine.events_file`, on in an owner install) into one 0600 file and prints its path. The
+journal holds event types, times, durations, counts, error classes and the build version, never
+conversation text (ADR-0116); nothing is sent, the owner sends the file by hand.
+
+`<checkout>/deploy/install.sh --connector test --dir <connectors-dir> <release-dir>` checks the
+same way and installs the one connector into `<connectors-dir>/test/` (`connector.json` mode 0644,
+its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
+`paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
+puts the items into the archive daemon `paseka-memory`, released and installed with the others.

@@ -294,7 +294,7 @@ vendor until revoked there.
 ## 5. The paseka release of `<COMMIT>`
 
 As `<PASEKA_USER>`, from the artifact `paseka-x86_64-unknown-linux-musl` of the CI run of `<COMMIT>`
-(README, "Release and install"; ADR-0042 section 10):
+(docs/install.md; ADR-0042 section 10):
 
 ```sh
 unzip paseka-x86_64-unknown-linux-musl.zip -d <RELEASE_DIR>
