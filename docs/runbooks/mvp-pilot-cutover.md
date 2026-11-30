@@ -66,10 +66,11 @@ The live bot is reached in one of two ways; find out which before part 2:
   updates between them, so `paseka-tg` does not exit with a conflict when another process polls.
   The token stays with the gate; paseka never needs it.
 
-Where the engine runs is the other case of the host, (a) or (b) of 6.1: in case (b) the engine is
-the system unit `/etc/systemd/system/paseka-engine.service` of 6.3, and the user unit of the same
-name is skipped by its condition, so `systemctl --user` neither starts nor stops it. Parts 2 and
-3 give the case (b) commands beside the user ones.
+Where the engine runs is the other case of the host, (a) or (b) of 6.1: in case (b) with the
+sandbox the engine is the system unit `/etc/systemd/system/paseka-engine.service` of 6.3, and the
+user unit of the same name is skipped by its condition, so `systemctl --user` neither starts nor
+stops it. Parts 2 and 3 give the case (b) commands beside the user ones; an engine without the
+sandbox stays in its user unit in either case, and the user commands apply.
 
 Shell helpers, as `<PASEKA_USER>`: `J`, `S`, `c1` and `steps` of `engine-live-smoke.md`, and
 `publish` of its step 12, defined as written there. paseka has no publisher command; `publish`
@@ -394,9 +395,9 @@ paseka-engine.service`.
 
 The garden runs after this step as `paseka-garden.service`, by `docs/runbooks/garden-service.md`.
 
-In case (b) of 6.1 the engine in its user unit is a no-go: after 6.3 the engine runs as the system
-unit, the `systemctl --user` commands above skip `paseka-engine.service`, and its start, stop and
-log are the root commands of 6.3.
+In case (b) of 6.1 with the sandbox the engine runs as the system unit after 6.3: the
+`systemctl --user` commands above skip `paseka-engine.service`, and its start, stop and log are the
+root commands of 6.3.
 
 ### 1.7 Seven days
 
@@ -1182,8 +1183,9 @@ The engine runs tools for the model as `<PASEKA_USER>`, the account that also ow
 where the user manager may create an unprivileged user namespace; the other hardening always
 applies (ADR-0042 section 8). All of it is the engine's sandbox, which since ADR-0117 is an
 install option: without `--sandbox` the engine's tools read and write what `<PASEKA_USER>` can, by
-design, and use `sudo` where the account has it; skip 6.2 and 6.4 then, and in case (b) install
-the system unit of 6.3 without `--sandbox`. Do this part before 1.6 starts the units for the pilot. In case
+design, and use `sudo` where the account has it; skip 6.2 and 6.4 then, and keep the engine in its
+user unit in case (b) too: the system unit of 6.3 without `--sandbox` protects nothing the user
+unit does not. Do this part before 1.6 starts the units for the pilot. In case
 (gate) the same holds for `<LIVE_BOT_CREDENTIAL_FILE>`: add it beside `<LIVE_BOT_TOKEN_FILE>` in
 6.2, 6.3 and the probe of 6.4.
 
@@ -1205,9 +1207,9 @@ The engine installed without `--sandbox` has no namespace options and always pri
 
 - (a) each unit's `mnt:[...]` differs from the shell's: the options apply. Go to 6.2.
 - (b) each unit's `mnt:[...]` is the shell's (for example Ubuntu 24.04, where the last line prints
-  `1`): the options are configured, as `systemctl --user show` prints, but do not apply, and the
-  engine's tools read the whole home. The engine in its user unit is a **no-go** for the pilot; go
-  to 6.3.
+  `1`): the options are configured, as `systemctl --user show` prints, but do not apply, so the
+  sandbox in the user unit would leave the whole home readable to the engine's tools. A sandboxed
+  engine runs here only as the system unit: go to 6.3 and install it with `--sandbox`.
 
 Agents never change the host's sysctl or AppArmor, and this runbook gives no command for it: that
 would change every user unit of every account on the host. The owner alone decides; after such a
