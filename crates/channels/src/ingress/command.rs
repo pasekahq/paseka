@@ -43,6 +43,48 @@ impl Command {
     }
 }
 
+/// An owner request of the stash (ADR-0128). `paseka-tg` answers it itself: it never reaches
+/// the engine, the inbox or a journal. `Debug` never shows a form's payload.
+#[derive(Clone, PartialEq, Eq)]
+pub enum StashRequest {
+    /// `/secret`: a one-time form link.
+    New,
+    /// `/secrets`: the names and comments, never a value.
+    List,
+    /// `/secret_delete NAME`; `None` without a name.
+    Delete(Option<String>),
+    /// The payload `Telegram.WebApp.sendData` delivered in a `web_app_data` message.
+    Form(String),
+}
+
+impl fmt::Debug for StashRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::New => f.write_str("New"),
+            Self::List => f.write_str("List"),
+            Self::Delete(name) => f.debug_tuple("Delete").field(name).finish(),
+            Self::Form(payload) => write!(f, "Form(<{} bytes>)", payload.len()),
+        }
+    }
+}
+
+impl StashRequest {
+    /// Parses `/secret`, `/secrets` and `/secret_delete NAME` (each also as `/name@bot`); `None`
+    /// for other text.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim_start();
+        let (head, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let name = command_name(head.strip_prefix('/')?).to_lowercase();
+        let args = args.trim();
+        match name.as_str() {
+            "secret" => Some(Self::New),
+            "secrets" => Some(Self::List),
+            "secret_delete" => Some(Self::Delete((!args.is_empty()).then(|| args.to_owned()))),
+            _ => None,
+        }
+    }
+}
+
 /// Flags of `/model` the reference parser consumes; only `--global` changes the reply here.
 const MODEL_FLAGS: [&str; 4] = ["global", "session", "refresh", "once"];
 

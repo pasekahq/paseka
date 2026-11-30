@@ -38,6 +38,7 @@ use super::repr::repr;
 use crate::gateway::CancelHandle;
 
 use super::redact::{Flags, Redactor};
+use super::secrets::{self, Bound};
 use super::{
     Args, Context, Detached, Output, TERMINAL, Tool, json_object, json_str, object_schema,
 };
@@ -373,6 +374,7 @@ impl Terminal {
             command: command.to_owned(),
             timeout,
             cwd,
+            secrets: secrets::bound(input),
         })
     }
 }
@@ -382,6 +384,9 @@ struct Prepared {
     command: String,
     timeout: u64,
     cwd: PathBuf,
+    /// The owner's secrets the command references, each in its own environment variable
+    /// (ADR-0128); the command text holds only `${PASEKA_SECRET_<i>}`.
+    secrets: Vec<Bound>,
 }
 
 impl Prepared {
@@ -389,8 +394,9 @@ impl Prepared {
     /// `interrupt` fires.
     fn execute(&self, spill_dir: &Path, redactor: Redactor, interrupt: &Interrupt) -> Output {
         let command = self.command.as_str();
-        match execute(command, self.timeout, &self.cwd, spill_dir, interrupt) {
-            Ok(finished) => finished.into_output(command, redactor),
+        let run = (self.timeout, self.cwd.as_path(), self.secrets.as_slice());
+        match execute(command, run, spill_dir, interrupt) {
+            Ok(finished) => finished.into_output(command, redactor, &self.secrets),
             Err(e) => {
                 let error = format!("Command execution failed: {e}");
                 let forced = Flags {
@@ -482,8 +488,8 @@ struct Finished {
 }
 
 impl Finished {
-    fn into_output(self, command: &str, redactor: Redactor) -> Output {
-        let output = scrub(&self.rendered, command, true, redactor);
+    fn into_output(self, command: &str, redactor: Redactor, secrets: &[Bound]) -> Output {
+        let output = scrub(&self.rendered, command, true, (redactor, secrets));
         let mut fields = vec![
             ("output", json_str(&output)),
             ("exit_code", self.exit_code.to_string()),
@@ -492,7 +498,11 @@ impl Finished {
         if let Some((path, total)) = self.spill {
             let rewritten = fs::read(&path).and_then(|raw| {
                 let raw = String::from_utf8_lossy(&raw);
-                write_exclusive(&path, &scrub(&raw, command, false, redactor), 0o600)
+                write_exclusive(
+                    &path,
+                    &scrub(&raw, command, false, (redactor, secrets)),
+                    0o600,
+                )
             });
             if rewritten.is_ok() {
                 let shown = path.display().to_string();
@@ -532,11 +542,25 @@ impl Finished {
 }
 
 /// The text the model (`trim`: without surrounding whitespace) or the spill file keeps of raw
-/// command output: ANSI escapes stripped, then secrets redacted for `command`.
-fn scrub(raw: &str, command: &str, trim: bool, redactor: Redactor) -> String {
+/// command output: ANSI escapes stripped, then secrets redacted for `command`, then the values of
+/// the owner's secrets the command was given replaced by their references (ADR-0128).
+fn scrub(
+    raw: &str,
+    command: &str,
+    trim: bool,
+    (redactor, secrets): (Redactor, &[Bound]),
+) -> String {
     let text = strip_ansi(raw);
     let text = if trim { py_strip(&text) } else { &text };
-    redactor.terminal_output(text, command).into_owned()
+    let text = redactor.terminal_output(text, command);
+    if secrets.is_empty() {
+        return text.into_owned();
+    }
+    let values: Vec<(String, String)> = secrets
+        .iter()
+        .map(|b| (b.name.clone(), b.value.clone()))
+        .collect();
+    secrets::mask(&text, &values).into_owned()
 }
 
 /// The shell commands run in: `bash` on `PATH`, else `/usr/bin/bash`, `/bin/bash`, `$SHELL`,
@@ -569,8 +593,7 @@ fn find_bash() -> PathBuf {
 /// when the shell could not start in it.
 fn execute(
     command: &str,
-    timeout: u64,
-    cwd: &Path,
+    (timeout, cwd, secrets): (u64, &Path, &[Bound]),
     spill_dir: &Path,
     interrupt: &Interrupt,
 ) -> Result<Finished, String> {
@@ -579,6 +602,7 @@ fn execute(
     let mut child = Command::new(find_bash())
         .arg("-c")
         .arg(command)
+        .envs(secrets.iter().map(|b| (&b.var, &b.value)))
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(os_error)?)

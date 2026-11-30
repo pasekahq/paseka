@@ -1,0 +1,4 @@
+# The stash of ADR-0128 with its directory and form page set.
+[stash]
+dir = "/srv/example/state/paseka/telegram/stash"
+form_url = "https://example.invalid/paseka/stash/"

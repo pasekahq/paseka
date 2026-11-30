@@ -306,8 +306,9 @@ jobs:
       # the connector runner paseka-connectors (ADR-0056 section 8).
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
-      # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2).
-      - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|ring|webpki-roots'"
+      # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
+      # for the AES-256-GCM of the owner's stash only (ADR-0128).
+      - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|webpki-roots'"
       # The shipped helper, and the helper with the loopback test switch the RSS driver runs.
       - run: cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --features web-loopback-http --bin paseka-web --target x86_64-unknown-linux-musl --target-dir target/web-loopback

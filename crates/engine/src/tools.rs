@@ -18,6 +18,7 @@ pub mod redact;
 mod repr;
 mod safety;
 mod search;
+mod secrets;
 mod session_search;
 pub(crate) mod shlex;
 mod skills;
@@ -53,6 +54,7 @@ pub use read::{DEDUP_STATUS_MESSAGE, MAX_LINE_LENGTH, MAX_LINES, MAX_READ_CHARS}
 use redact::Redactor;
 pub(crate) use repr::repr;
 pub use search::{DEFAULT_LIMIT, MAX_CONTENT_CHARS, MAX_SCAN_BYTES};
+pub use secrets::{ENV_PREFIX, MIN_REDACTED_BYTES, MIN_REDACTED_LINE_BYTES, Secrets, SecretsList};
 pub use session_search::SessionSearch;
 pub use skills::{MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, VIEW_DEDUP_MESSAGE};
 pub use spill::{
@@ -103,6 +105,8 @@ pub const ARCHIVE_READ: &str = "archive_read";
 pub const SET_MODEL: &str = "set_model";
 /// Name of the tool setting an emoji reaction on an owner message of the channel.
 pub const REACT_TO_MESSAGE: &str = "react_to_message";
+/// Name of the tool listing the owner's stored secrets without their values (ADR-0128).
+pub const SECRETS_LIST: &str = "secrets_list";
 
 /// The result of a call whose turn was interrupted before it ran.
 pub(crate) const INTERRUPTED_BEFORE_RUN: &str = "interrupted before the tool ran";
@@ -281,6 +285,9 @@ pub struct Registry {
     spillover: Option<PathBuf>,
     /// The thresholds of saving results to files before a window scales them.
     budget: Budget,
+    /// The owner's stash: `{{secret:NAME}}` resolved in the calls, values redacted in every
+    /// result (ADR-0128); none by default.
+    secrets: Secrets,
 }
 
 impl Registry {
@@ -342,7 +349,15 @@ impl Registry {
             tracker,
             spillover: Some(spill::spillover_dir(spill_dir)),
             budget: Budget::default(),
+            secrets: Secrets::default(),
         }
+    }
+
+    /// Resolves `{{secret:NAME}}` in the calls of `terminal`, `write_file` and `patch` from
+    /// `secrets` and replaces its values in every tool result by their references, from now on
+    /// (ADR-0128).
+    pub fn use_secrets(&mut self, secrets: Secrets) {
+        self.secrets = secrets;
     }
 
     /// Saves the results too large for the context to files under `spill_dir` from now on.
@@ -399,7 +414,9 @@ impl Registry {
     }
 
     /// Runs the tool `name`; an unknown or empty name or an interrupted handle is an `is_error`
-    /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it.
+    /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it, with
+    /// the references to the owner's secrets resolved, and its result has their values replaced
+    /// by the references (ADR-0128); a call naming an unknown secret runs nothing.
     pub fn execute(&self, name: &str, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
         let Some((_, tool)) = self.entries.iter().find(|(d, _)| d.name == name) else {
             return Output {
@@ -414,16 +431,29 @@ impl Registry {
             };
         }
         self.notify_other_tool_call(name);
-        tool.run(input, ctx)
+        match self.secrets.resolve(name, input) {
+            Ok(input) => self.secrets.redact(tool.run(&input, ctx)),
+            Err(refused) => refused,
+        }
     }
 
     /// The call of the tool `name` as [`Detached`] work, counted as dispatched, when that tool
     /// may go on as a background job; `None` for any other tool or an unknown name.
     pub fn detach(&self, name: &str, input: &Map<String, Value>, cwd: &Path) -> Option<Detached> {
         let (_, tool) = self.entries.iter().find(|(d, _)| d.name == name)?;
-        let detached = tool.detach(input, cwd)?;
+        let detached: Detached = match self.secrets.resolve(name, input) {
+            Ok(resolved) => tool.detach(&resolved, cwd)?,
+            Err(refused) => {
+                // Only a tool that detaches gives its refusal as a job's result.
+                tool.detach(input, cwd)?;
+                Box::new(move |_: &Interrupt| refused)
+            }
+        };
         self.notify_other_tool_call(name);
-        Some(detached)
+        let secrets = self.secrets.clone();
+        let redacted: Detached =
+            Box::new(move |interrupt: &Interrupt| secrets.redact(detached(interrupt)));
+        Some(redacted)
     }
 
     /// Where a background job started from this registry saves its result.

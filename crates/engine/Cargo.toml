@@ -38,6 +38,9 @@ web-loopback-http = ["web"]
 
 [dependencies]
 paseka-contracts.workspace = true
+# Reads the owner's secrets for `{{secret:NAME}}` and their redaction (ADR-0128); links ring's
+# AES-256-GCM, not TLS.
+paseka-stash = { path = "../stash" }
 serde_json.workspace = true
 rustix = { workspace = true, features = ["process", "fs"] }
 regex-lite.workspace = true
