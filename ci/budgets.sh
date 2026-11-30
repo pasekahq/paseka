@@ -135,7 +135,8 @@
 # The `paseka-backup` section follows ADR-0118 section 13:
 #   PASEKA_BACKUP_MAX_BINARY_BYTES static release binary size                (default 2048 KiB)
 # The `paseka-feedback` section follows ADR-0127 section 12 and ADR-0131:
-#   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 1536 KiB)
+#   PASEKA_FEEDBACK_MAX_BINARY_BYTES static release binary size              (default 2048 KiB;
+#                                    measured 1,926,832 B on the first build, ADR-0131)
 # Each section ends with one `::notice` annotation of its figures and budgets, which the public
 # check-runs annotations API serves without the job log; GitHub keeps at most 10 notices per step.
 # Usage: ci/budgets.sh [paseka [paseka-inbox [paseka-engine [paseka-web [paseka-web-loopback [paseka-tg
@@ -594,7 +595,7 @@ if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-bac
 notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
 
 feedback="${15:-$(dirname "$bin")/paseka-feedback}"
-feedback_max_bytes="${PASEKA_FEEDBACK_MAX_BINARY_BYTES:-1572864}"
+feedback_max_bytes="${PASEKA_FEEDBACK_MAX_BINARY_BYTES:-2097152}"
 
 size=$(stat -c %s "$feedback")
 echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"

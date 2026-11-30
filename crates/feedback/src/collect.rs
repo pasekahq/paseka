@@ -664,7 +664,7 @@ mod tests {
         thrice
             .tools
             .extend([call("terminal", true), call("terminal", true)]);
-        assert!(turn_signals(&thrice, &s).is_empty());
+        assert_eq!(turn_signals(&thrice, &s).len(), 0);
         thrice.tools.push(call("terminal", true));
         assert_eq!(turn_signals(&thrice, &s), ["tools_failed"]);
         let slow_first = Turn {
@@ -688,6 +688,6 @@ mod tests {
             tools: vec![call("terminal", false)],
             ..Turn::default()
         };
-        assert!(turn_signals(&fine, &s).is_empty());
+        assert_eq!(turn_signals(&fine, &s).len(), 0);
     }
 }
