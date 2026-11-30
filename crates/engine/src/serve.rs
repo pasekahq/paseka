@@ -6,7 +6,8 @@
 //! meanwhile; turns of different sessions run at the same time. `interrupt` stops the running
 //! turn at once; `inject` records an inbox event in the journal and starts its turn in the free
 //! owner session, which `inbox_turns` hands over to the channel and `report_delivery` settles in
-//! that record; `set_route` stores the alias the session's later turns run on, with `global`
+//! that record, offering a turn taken without a report again to the next request (ADR-0135);
+//! `set_route` stores the alias the session's later turns run on, with `global`
 //! also as the default route of every session that stores none (ADR-0094); `raw_sessions`
 //! pages through the journal's raw dialogue (ADR-0051); `job_results` and `jobs_done` hand the
 //! ended background jobs to the owner inbox (ADR-0102).
@@ -51,6 +52,9 @@ use crate::tools::{Interrupt, Reaction, re};
 pub const MAX_SOCKET_PATH: usize = 107;
 /// How long one connection may take, from `accept`, to send its whole request.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most times one inbox turn is handed over to a channel: the first handover and the offers
+/// of it again to a channel that came back without reporting its delivery (ADR-0135).
+pub const MAX_HANDOVERS: u8 = 3;
 /// Most turns waiting in one session's queue (`_BUSY_QUEUE_MAX_PENDING`).
 pub const MAX_QUEUE: usize = 32;
 /// Ended turns of one session whose reports are kept.
@@ -277,36 +281,46 @@ impl Lanes {
     }
 
     /// The answer of the `inbox_turns` request of `ticket` for session `owner`: no turn once a
-    /// newer request released it, else the oldest inbox turn not handed over, then marked as
-    /// being written and the hold ended; none while it has to wait.
+    /// newer request released it, else the oldest inbox turn a channel took without reporting
+    /// its delivery ([`Inbox::resumable`]), else the oldest inbox turn not handed over, then
+    /// marked as being written and the hold ended; none while it has to wait.
+    ///
+    /// A channel asks again only once it read its last turn to the end and reported it, or
+    /// when it is a new process: the old one is gone, and a turn it took unreported would
+    /// never reach the owner (ADR-0135).
     fn inbox_answer(&mut self, owner: &str, ticket: u64) -> Option<InboxTurns> {
         if self.inbox_hold != Some(ticket) {
             return Some(InboxTurns { turn: None });
         }
-        let (turn, handover) = self
-            .sessions
-            .get_mut(owner)?
-            .handovers()
-            .find(|(_, handover)| **handover == Handover::Waiting)?;
-        *handover = Handover::Writing;
+        let (mut resumed, mut waiting) = (None, None);
+        for (turn, inbox, delivered) in self.sessions.get_mut(owner)?.inboxes() {
+            if resumed.is_none() && inbox.resumable(delivered) {
+                resumed = Some((turn, inbox));
+            } else if waiting.is_none() && inbox.handover == Handover::Waiting {
+                waiting = Some((turn, inbox));
+            }
+        }
+        let (turn, inbox) = resumed.or(waiting)?;
+        inbox.handover = Handover::Writing;
         let turn = Some(turn.clone());
         self.inbox_hold = None;
         Some(InboxTurns { turn })
     }
 
-    /// Marks inbox turn `turn` of `owner` handed over when its answer was `written`, else
-    /// waiting for the next request.
+    /// Marks inbox turn `turn` of `owner` handed over once more when its answer was `written`,
+    /// else waiting for the next request.
     fn handed(&mut self, owner: &str, turn: &str, written: bool) {
-        let handover = self
+        let inbox = self
             .sessions
             .get_mut(owner)
-            .and_then(|lane| lane.handovers().find(|(id, _)| *id == turn));
-        if let Some((_, handover)) = handover {
-            *handover = if written {
-                Handover::Done
+            .and_then(|lane| lane.inboxes().find(|(id, _, _)| *id == turn));
+        if let Some((_, inbox, _)) = inbox {
+            if written {
+                inbox.handover = Handover::Done;
+                inbox.handovers = inbox.handovers.saturating_add(1);
             } else {
-                Handover::Waiting
-            };
+                inbox.handover = Handover::Waiting;
+            }
         }
     }
 
@@ -348,6 +362,23 @@ impl Lanes {
 struct Inbox {
     event_id: String,
     handover: Handover,
+    /// Times an `inbox_turns` answer naming it was written.
+    handovers: u8,
+    /// Whether a `report_delivery` named it while it was handed over, stored or not.
+    reported: bool,
+}
+
+impl Inbox {
+    /// Whether the turn is offered again to the next `inbox_turns` request: a channel took it
+    /// and no `report_delivery` came, neither stored (`delivered`) nor refused, fewer than
+    /// [`MAX_HANDOVERS`] times. A report that came and failed is never followed by a second
+    /// send; the bound ends a loop of reads that keep failing.
+    fn resumable(&self, delivered: bool) -> bool {
+        self.handover == Handover::Done
+            && !delivered
+            && !self.reported
+            && self.handovers < MAX_HANDOVERS
+    }
 }
 
 /// How far an inbox turn has been handed over to the channel that holds `inbox_turns`.
@@ -383,6 +414,8 @@ impl Running {
             inbox: event_id.map(|event_id| Inbox {
                 event_id,
                 handover: Handover::Waiting,
+                handovers: 0,
+                reported: false,
             }),
         }
     }
@@ -494,16 +527,17 @@ impl Lane {
         self.ended.push_back(kept);
     }
 
-    /// The handover of each inbox turn the lane holds, oldest first.
-    fn handovers(&mut self) -> impl Iterator<Item = (&TurnId, &mut Handover)> {
-        let ended = self
-            .ended
-            .iter_mut()
-            .filter_map(|kept| Some((&kept.report.turn, &mut kept.inbox.as_mut()?.handover)));
+    /// Each inbox turn the lane holds with its handover and whether its delivery is stored,
+    /// oldest first.
+    fn inboxes(&mut self) -> impl Iterator<Item = (&TurnId, &mut Inbox, bool)> {
+        let ended = self.ended.iter_mut().filter_map(|kept| {
+            let delivered = kept.report.delivery.is_some();
+            Some((&kept.report.turn, kept.inbox.as_mut()?, delivered))
+        });
         let running = self
             .running
             .iter_mut()
-            .filter_map(|running| Some((&running.turn, &mut running.inbox.as_mut()?.handover)));
+            .filter_map(|running| Some((&running.turn, running.inbox.as_mut()?, false)));
         ended.chain(running)
     }
 
@@ -982,7 +1016,8 @@ impl Server {
 
     /// Stores `report.delivery` when its turn is a handed-over inbox turn that has ended and
     /// has none yet: first in the turn's delivery record, committed before `deadline`, then on
-    /// the turn's report. A failed write stores nothing.
+    /// the turn's report. A failed write stores nothing. The turn is marked reported first, so
+    /// it is never offered again, also when the write fails (ADR-0135).
     fn report_delivery(&self, report: &DeliveryReport, deadline: Instant) -> Ack {
         let refused = |message: Option<&str>| Ack {
             ok: false,
@@ -990,7 +1025,11 @@ impl Server {
         };
         let event_id = lock(&self.shared.lanes)
             .unreported(&report.session, &report.turn)
-            .and_then(|kept| Some(kept.inbox.as_ref()?.event_id.clone()));
+            .and_then(|kept| {
+                let inbox = kept.inbox.as_mut()?;
+                inbox.reported = true;
+                Some(inbox.event_id.clone())
+            });
         let Some(event_id) = event_id else {
             return refused(None);
         };

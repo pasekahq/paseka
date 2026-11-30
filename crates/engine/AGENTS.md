@@ -103,5 +103,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   read opens `Journal::open_read_only`, which neither migrates nor locks for writing. Do not open
   a second read-write `Journal` outside tests and do not add a retry on `SQLITE_BUSY`; a write
   that meets it writes one `journal busy:` stderr line. Tests: `tests/journal_wal.rs`.
+- `inbox_turns` offers an inbox turn a channel took without a `report_delivery` again to the next
+  request, before any turn not handed over, at most `serve::MAX_HANDOVERS` handovers in all; a
+  report that came, stored or refused, ends the offers (ADR-0135).
 - Talk to other modules only through `paseka-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

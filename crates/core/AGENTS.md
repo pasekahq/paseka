@@ -23,11 +23,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
-- `uncertain` is final for delivery; only the owner's C1 `reconcile` (ADR-0099) leaves it, and
+- `uncertain` is final for delivery; only C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
-  transaction. The caller is the socket peer's credentials, never an argument.
+  transaction. The caller is the socket peer's credentials, never an argument. The delivery loop
+  hands each `uncertain` event to the agent once, as its own signed `watchdog_alert` event
+  `inbox:uncertain:<id>` (`deliver::uncertain_event_id`), never for such an event itself; the
+  agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
+  `--uncertain-handoff off` is for the delivery kill test only.
 - `prompt::model_text` builds an event's prompt byte for byte as the reference does for `weekly` and every task kind;
-  the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
+  an event whose id has `deliver::UNCERTAIN_EVENT_PREFIX` gets the policy of the handoff of an `uncertain` event
+  (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
   job belongs to), ADR-0102. `tests/model_text.rs` pins them.

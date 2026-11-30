@@ -2,7 +2,8 @@
 //! The owner inbox delivery loop of `paseka-inbox serve` with `inbox.deliver` (ADR-0036 sections
 //! 1 to 3 and 7): the single consumer of a root, taking each claimable event into the engine's
 //! owner session over C6 and settling it from the turn's report. After a C1 `pull` it also
-//! publishes the engine's ended background jobs as `job_result` events (ADR-0102).
+//! publishes the engine's ended background jobs as `job_result` events (ADR-0102), and it hands
+//! each event that ended `uncertain` to the agent as an event of its own (ADR-0135).
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -17,15 +18,16 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
-use paseka_contracts::generated::c1::{AckOutcome, EventTrust, Kind};
+use paseka_contracts::generated::c1::{AckOutcome, EventTrust, Kind, UncertainEvent};
 use paseka_contracts::generated::c6::{
     Delivery, InjectRequest, InjectResponse, JobResult, StatusRequest, TurnOutcome, TurnReport,
     TurnState,
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::c6::{self, Client};
-use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY};
+use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, lower_hex};
 use crate::prompt::model_text;
 use crate::serve::now;
 
@@ -47,11 +49,21 @@ pub const ENGINE_REACHABLE: &str = "paseka-inbox: engine reachable again";
 pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
 pub const JOB_EVENT_PREFIX: &str = "engine:job:";
+/// The prefix of the id of the event that hands an `uncertain` event to the agent, before the
+/// uncertain event's id (ADR-0135). An `uncertain` event with this prefix is never handed on.
+pub const UNCERTAIN_EVENT_PREFIX: &str = "inbox:uncertain:";
+/// Uncertain events read at once for the handoff: C1's largest `uncertain` limit.
+pub const HANDOFF_LIMIT: u32 = 100;
+/// The stderr line written once when handing the uncertain events to the agent starts failing.
+pub const HANDOFF_FAILED: &str =
+    "paseka-inbox: uncertain events not handed to the agent; the alerter still names them";
+/// Most bytes of a C1 event id (`EventId`).
+const MAX_EVENT_ID: usize = 96;
 /// Period of the loop's fallback poll when the root's database cannot be watched (ADR-0084):
 /// rows other writers commit without a C1 publish are taken within it.
 pub const POLL: Duration = Duration::from_secs(5);
 
-/// The periods of the loop.
+/// The periods of the loop and whether it hands `uncertain` events to the agent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pace {
     /// Period of the loop while a turn is in flight or a claimable event waits.
@@ -60,14 +72,18 @@ pub struct Pace {
     pub lease_ttl: f64,
     /// Seconds a `retry` puts an event back before it is claimable again.
     pub retry_delay: f64,
+    /// Whether each `uncertain` event is handed to the agent (ADR-0135); only the delivery kill
+    /// test, which counts the turns of its own events, turns it off.
+    pub handoff: bool,
 }
 
 impl Pace {
-    /// The deployed pace: [`TICK`], [`LEASE_TTL`] and [`RETRY_DELAY`].
+    /// The deployed pace: [`TICK`], [`LEASE_TTL`] and [`RETRY_DELAY`], with the handoff.
     pub const DEFAULT: Self = Self {
         tick: TICK,
         lease_ttl: LEASE_TTL,
         retry_delay: RETRY_DELAY,
+        handoff: true,
     };
 }
 
@@ -108,6 +124,7 @@ pub struct Consumer {
     poll: Option<Duration>,
     unreachable: Option<String>,
     pull: Option<Arc<AtomicBool>>,
+    handoff_failed: bool,
 }
 
 /// A claimed event whose `inject` has no answer yet; its lease is held.
@@ -187,6 +204,7 @@ pub fn open(
         poll: None,
         unreachable: None,
         pull: None,
+        handoff_failed: false,
     }))
 }
 
@@ -257,6 +275,9 @@ impl Consumer {
         }
         let at = now()?;
         self.inbox.recover(at)?;
+        if self.pace.handoff {
+            self.hand_off();
+        }
         if !self.root.join(ENABLED).is_file() || !self.inbox.claimable(at)? {
             let left = match self.inbox.next_due(at)? {
                 Some(due) => {
@@ -310,6 +331,41 @@ impl Consumer {
                 return Ok(());
             }
         }
+    }
+
+    /// Hands each `uncertain` event to the agent once ([`Consumer::hand_off_all`]); writes
+    /// [`HANDOFF_FAILED`] once when that starts failing. A failure never stops the step: the
+    /// alerter's direct path still names the events (ADR-0097 section 5, ADR-0135).
+    fn hand_off(&mut self) {
+        let failed = self.hand_off_all().is_err();
+        if failed && !self.handoff_failed {
+            let _ = writeln!(std::io::stderr(), "{HANDOFF_FAILED}");
+        }
+        self.handoff_failed = failed;
+    }
+
+    /// Publishes, for each `uncertain` event without one, oldest first, the event that hands it
+    /// to the agent ([`uncertain_packet`]), signed with the producer key; never for such an
+    /// event itself, so a handoff that ends `uncertain` goes to the alerter alone.
+    fn hand_off_all(&mut self) -> Result<(), Failed> {
+        let mut failed = false;
+        for event in self.inbox.uncertain(HANDOFF_LIMIT)? {
+            if event.id.starts_with(UNCERTAIN_EVENT_PREFIX) {
+                continue;
+            }
+            let id = uncertain_event_id(&event.id);
+            if self.inbox.get(&id)?.is_some() {
+                continue;
+            }
+            match self
+                .inbox
+                .publish_own(uncertain_packet(&id, &event), now()?)
+            {
+                Ok(_) | Err(inbox::Error::Conflict) => {}
+                Err(_) => failed = true,
+            }
+        }
+        if failed { Err(Failed) } else { Ok(()) }
     }
 
     /// Writes [`ENGINE_UNREACHABLE`] with the category of `failed` when it differs from the
@@ -523,6 +579,43 @@ fn job_packet(result: &JobResult) -> Map<String, Value> {
     );
     packet.insert("payload".to_owned(), Value::from(payload.to_string()));
     packet.insert("source_ts".to_owned(), Value::from(result.ended));
+    packet.insert(
+        "trust".to_owned(),
+        Value::from(EventTrust::UntrustedSourceData.as_str()),
+    );
+    packet
+}
+
+/// The id of the event that hands the `uncertain` event `id` to the agent:
+/// [`UNCERTAIN_EVENT_PREFIX`] and `id`, or the lowercase hex SHA-256 of `id` when that would
+/// pass C1's 96 bytes.
+#[must_use]
+pub fn uncertain_event_id(id: &str) -> String {
+    if UNCERTAIN_EVENT_PREFIX.len() + id.len() <= MAX_EVENT_ID {
+        return format!("{UNCERTAIN_EVENT_PREFIX}{id}");
+    }
+    let digest = Sha256::digest(id.as_bytes());
+    format!("{UNCERTAIN_EVENT_PREFIX}{}", lower_hex(&digest))
+}
+
+/// The unsigned packet that hands the `uncertain` event `event` to the agent: id `id`, kind
+/// `watchdog_alert`, observed when `event` was stored, its payload a JSON object naming the
+/// event, its kind, source, reason and that time, never the event's payload. The same event
+/// gives the same packet, so it is stored once.
+fn uncertain_packet(id: &str, event: &UncertainEvent) -> Map<String, Value> {
+    let payload = json!({
+        "uncertain_event": event.id,
+        "kind": event.kind.as_str(),
+        "source": event.source,
+        "reason": event.reason.as_str(),
+        "created": event.time,
+    });
+    let mut packet = Map::new();
+    packet.insert("version".to_owned(), Value::from(1));
+    packet.insert("kind".to_owned(), Value::from(Kind::WatchdogAlert.as_str()));
+    packet.insert("id".to_owned(), Value::from(id));
+    packet.insert("payload".to_owned(), Value::from(payload.to_string()));
+    packet.insert("source_ts".to_owned(), Value::from(event.time));
     packet.insert(
         "trust".to_owned(),
         Value::from(EventTrust::UntrustedSourceData.as_str()),
