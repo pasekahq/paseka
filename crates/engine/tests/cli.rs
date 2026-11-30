@@ -3160,6 +3160,45 @@ fn report_export_keeps_both_files_in_order_drops_unlisted_fields_and_opens_no_so
 }
 
 #[test]
+fn report_export_names_no_mcp_server_and_no_route_alias_of_the_owner() {
+    let dir = Scratch::new();
+    let events = dir.0.join("events.ndjson");
+    let lines = [
+        json!({"v": 1, "at": 1.0, "kind": "turn", "route": "owner-route-canary", "input_chars": 3}),
+        json!({"v": 1, "at": 1.5, "kind": "turn", "route": "main"}),
+        json!({"v": 1, "at": 2.0, "kind": "tool", "name": "mcp__server-canary__tool-canary",
+            "is_error": false}),
+        json!({"v": 1, "at": 2.5, "kind": "tool", "name": "read_file", "is_error": false}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(&events, text).unwrap();
+    let config = write_config(
+        &dir.0,
+        &format!("[engine]\nevents_file = \"{}\"\n", events.display()),
+    );
+    let report = dir.0.join("report.ndjson");
+    let out = engine(&dir.0)
+        .args(["report", "export", "--config"])
+        .arg(&config)
+        .arg("--out")
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let exported = fs::read_to_string(&report).unwrap();
+    assert!(!exported.contains("canary"), "{exported}");
+    assert_eq!(
+        ndjson(&report)[1..],
+        [
+            json!({"v": 1, "at": 1.0, "kind": "turn", "route": "custom", "input_chars": 3}),
+            json!({"v": 1, "at": 1.5, "kind": "turn", "route": "main"}),
+            json!({"v": 1, "at": 2.0, "kind": "tool", "name": "mcp", "is_error": false}),
+            json!({"v": 1, "at": 2.5, "kind": "tool", "name": "read_file", "is_error": false}),
+        ]
+    );
+}
+
+#[test]
 fn report_export_without_a_journal_fails_with_one_line_naming_the_key() {
     let dir = Scratch::new();
     let report = dir.0.join("report.ndjson");
