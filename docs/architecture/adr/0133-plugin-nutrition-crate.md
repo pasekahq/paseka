@@ -50,10 +50,33 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
 7. **Phase-1 limits.** `nutrition_lookup_barcode` answers from the local catalogue only, and
    otherwise "not found locally; online lookup unavailable": the host grants no network yet
    (ADR-0129 section 5). `energy_target_mode` offers only `fixed`; `expenditure` waits for the
-   `body` plugin. The reminders of `[[schedule]]` are declared, not created (ADR-0129 section 9).
+   `body` plugin. The reminders of `[[schedule]]` are hive series since the amendment of
+   2026-11-30 of ADR-0129 section 9.
 
 ## Consequences
 
 - Every number of the owner's food journal is computed by this program, for the agent and for
   the clients alike.
 - A schema change is a new migration file in the package and a test, never an edit of an old one.
+
+## Amendment of 2026-11-30: questions the program opens itself
+
+"Ждёт вас" had a tool and no question (hive card h_b4d6d096). Now:
+
+- `nutrition_log` still logs a catalogue item without an amount at once, as its usual portion
+  or one piece (an alias without a question, ADR-0126 section 11), and in the same transaction
+  opens a question about it in `waiting`: "How much X was it? I logged ..." in the request's
+  language, with three options (half, one, two) each carrying its grams. The answer lists the
+  questions opened under `asked`, and the tool's description tells the agent to add the question
+  to its reply in one line.
+- `nutrition_waiting` answers an open question once: the first answer, from the agent in the
+  chat or from a client on the web, counts, and a later one is `conflict`. An answer to a
+  question the program opened that names grams (an option, or a text such as "150 g") corrects
+  the item in place as one `meal_revision`, scales its values, moves the meal's fingerprint and
+  answers `applied`, the meal and the day; the events are those of `nutrition_correct`. A text
+  without grams is kept and changes nothing (`applied: false`), and so is any answer whose meal
+  was corrected or deleted since: the question keeps the meal's revision when it was asked,
+  since a correction may give a new item the old item's id. A question the agent asks itself (`ask`) is unchanged.
+- Migration `0002-waiting-items.sql` adds `waiting.item_id`, `waiting.meal_revision`,
+  `waiting.grams` (the options' grams) and `waiting.applied`; the store's version is 2.
+- Test: `crates/plugin-nutrition/tests/tools.rs::an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal`.

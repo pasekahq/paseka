@@ -70,6 +70,7 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         settings: request.settings.clone(),
         dated,
         event,
+        ru: matches!(c.lang, paseka_contracts::generated::c12::ContextLang::Ru),
     })
 }
 

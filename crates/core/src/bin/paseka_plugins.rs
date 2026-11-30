@@ -38,6 +38,8 @@ const USAGE_ERROR: u8 = 2;
 const LOCK: &str = "host.lock";
 /// The longest sleep of the daemon's loop.
 const MAX_SLEEP: i64 = 3_600;
+/// How soon a failed sync of the hive series is tried again, seconds.
+const SERIES_RETRY: i64 = 60;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
@@ -178,8 +180,19 @@ fn run_loop(host: &Host) {
             say(&e);
         }
         host.deliver_due(now);
+        // The plugins' schedules as hive series (ADR-0129 section 9); a failure is retried soon.
+        let retry = match host.sync_series() {
+            Ok(_) => None,
+            Err(e) => {
+                say(&format!("series: {e}"));
+                Some(now + SERIES_RETRY)
+            }
+        };
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
+        if let Some(retry) = retry {
+            next = next.min(retry.max(now));
+        }
         if let Some(due) = host.next_due() {
             next = next.min(due.max(now));
         }

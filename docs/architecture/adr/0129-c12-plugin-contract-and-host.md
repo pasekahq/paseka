@@ -165,3 +165,42 @@ and every socket key the config names, `plugins.socket` among them.
 - An idle host is one process with three listening sockets and a timer at the next day boundary or
   retry; no plugin process exists between calls.
 - Seccomp per run, the broker and the hive series are named gaps of phase 1.
+
+## Amendment of 2026-11-30: the schedules as hive series, and the settings for the agent
+
+The owner's flow gaps (hive card h_b4d6d096): the reminders of `[[schedule]]` were never sent, and
+a target named in the chat could not be stored.
+
+- **Series.** The phase-1 gap of section 9 closes the way `paseka-api` already reads the board
+  (ADR-0130 section 8): over the process boundary, not a crate dependency. With
+  `hive_mcp.hive_command` and `hive_mcp.hive_config` in the config (keys C9 already has; none
+  set makes no series, as before), `serve` keeps each `[[schedule]]` of an enabled plugin as one
+  recurring reminder card of the hive: a `cron` schedule as given, an `at_setting` one as the
+  daily `M H * * *` of that setting's value today, none while the value is empty (an `every`-only
+  schedule makes none yet). It runs the hive's CLI by argv, never a shell, with a cleared
+  environment (`PATH`, `HOME`, `LANG`, `XDG_RUNTIME_DIR` and `HIVE_CONFIG`) and 60 s: `create
+  --kind=series_run --source=plugin:<name> --created-by=paseka-plugins --cron=... [--tz=
+  engine.timezone] --reminder=<text in engine.language> --json`, the card's goal telling the
+  secretary which tool's answer to send with the reminder (`tool`), and `stop CARD` for a series
+  whose schedule went off, changed time or whose plugin was disabled. The registry's new table
+  `series (plugin, schedule, cron, card)` records what was made; every create and stop is an
+  audit line. The daemon's loop brings the series in line at start, after each wake-up (a toggle
+  and a setting change wake it) and, after a failed CLI run, again within a minute. The hive owns
+  the rest (ADR-0082, ADR-0100): at each due time the reminder goes to the secretary, who may add
+  the tool's answer, and unclaimed the hive sends the text itself through `paseka-tg notify`, so a
+  plugin still has no timer and never messages the owner. Quiet hours wait for their core setting
+  (ADR-0126 section 6). The schedule text is fixed when the series is made; a change of language
+  takes effect at the next change of time.
+- **The default of `summary_time` is empty.** A reminder exists only once the owner sets its time
+  (the nutrition plugin's `summary_time` was `21:30`), so turning a plugin on sends nothing
+  unasked.
+- **`plugin_settings`.** The MCP face lists, while an enabled plugin has settings, the host's own
+  `agent` tool `plugin_settings {plugin, set?, valid_from?}`: the plugin's settings with their
+  values in force today (the client socket's `settings` result), after the values of `set` (a
+  text, number or bool each) are stored through the same path as the client's `settings_set`,
+  dated ones from `valid_from` (today by default). Every value is checked before any is stored;
+  an unknown key is `not_found`, a value of another type `invalid`, a plugin that is off `off`.
+  Its description tells the agent to store only values the owner named. The web keeps its form;
+  both write the same dated rows, so a target set in the chat is the web's value.
+- Tests: `crates/core/tests/plugins.rs::the_schedules_become_hive_series_and_the_agent_sets_the_targets`
+  (the daemon with a scripted hive CLI) and the unit tests of `plugins/series.rs`.
