@@ -5,6 +5,32 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C14 0.1.0
+- New contract "bug report" (ADR-0127 section 8, ADR-0131): `Report` with `header` (a random
+  `report_id`, the install id only when the owner shares statistics, the build, the language and
+  the UTC day), `story` (`title`, `expected`, `actual`, `steps`, `owner_words`, `drafted_by`,
+  `redactions`, `warnings`, each field plain text after the guards), `context` (the case, the
+  turn's journal lines projected by `paseka-feedback`'s `outward.rs`, scrubbed error details) and
+  the `messages` the owner picked. It leaves only after the owner approved its sha256.
+
+## C13 0.1.0
+- New contract "feedback batch" (ADR-0127 sections 6 and 7, ADR-0131): `Batch` with `header` (a
+  random `batch_id`, the rotating random `install_id`, the build, the language, the period as UTC
+  days, the optional signals on), the `days` of the period per UTC day and route alias (turns,
+  requests, tokens, compactions, tool calls per paseka tool name, `mcp` or `other`, requests per
+  vendor and model, errors per class, percentiles of `first_visible_ms` and `total_ms`, `slow`,
+  turns per signal) and the `cases` (signals, group, UTC day and hour, the turn's shape, no text
+  and no id). Route aliases leave as `main`, `compact`, `small` or `custom`.
+
+## C9 0.24.0
+- Section `[feedback]` (additive, ADR-0127 section 13, ADR-0131): `collect`, `share` (`ask` or
+  `off`; `auto` is reserved and refused), `ask_at`, `retry_window`, `slow_first_ms`,
+  `slow_total_ms`, `negative_reactions`, `positive_reactions`, `bug_offer` (`draft`, `ask`,
+  `off`), `bug_route`, `bug_window`, `bug_drafts_per_day` and `bug_offers_per_day`, read by
+  `paseka-feedback`. The emoji sets are strings of emoji separated by spaces, since the subset has
+  no arrays. The keys of later phases (`ask_every`, `endpoint`, `agent_notes`, `night_labels`,
+  `bug_offer_delay`) come with them.
+
 ## C9 0.23.0
 - Section `stash` with the keys `dir` and `form_url` (`string`; additive, ADR-0128): the directory
   of the owner's secrets that `paseka-tg` writes and `paseka-engine` reads, and the URL of the

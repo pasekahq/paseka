@@ -15,6 +15,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
 | `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11). | C1, C2, C4G, C6, C9, C10, C11 | `paseka-contracts`, `paseka-toml-subset` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
 | `paseka-engine` | `crates/engine` | 2 | Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009). | C1, C4G, C6, C7, C8, C9, C10 | `paseka-contracts`, `paseka-stash` | regex-lite, ring, rusqlite, rustix, serde_json, sha2, signal-hook, ureq |
+| `paseka-feedback` | `crates/feedback` | 2 | Feedback: signals of an unhappy owner from the engine's journal and the channel's marks, local cases, aggregates and insights, the outward projection, batches and bug reports the owner approves by their sha256 (ADR-0127, ADR-0131). | C9, C13, C14 | `paseka-contracts` | regex-lite, rusqlite, serde_json, sha2 |
 | `paseka-garden` | `crates/garden` | 2 | Garden: typed facts with two time axes, provenance, hybrid retrieval (C7). | C1, C7, C9 | `paseka-contracts`, `paseka-infer` | hmac, ort, rusqlite, rustix, serde_json, sha2, spm_precompiled |
 | `paseka-garden-embed` | `crates/garden-embed` | bin (module: `paseka-garden`) | The garden's embedder helper: the model behind `embed::pipe`, `convert` and `verify` (ADR-0087, ADR-0104). | — | `paseka-contracts`, `paseka-garden`, `paseka-infer` | serde_json, sha2 |
 | `paseka-glue` | `crates/glue` | 2 | Glue to class-1 products: qb (C4), gate (C5). | C1, C4, C5, C7 | `paseka-contracts` | — |
@@ -38,6 +39,7 @@ graph LR
   paseka_contracts["paseka-contracts"]
   paseka_core["paseka-core"]
   paseka_engine["paseka-engine"]
+  paseka_feedback["paseka-feedback"]
   paseka_garden["paseka-garden"]
   paseka_garden_embed["paseka-garden-embed"]
   paseka_glue["paseka-glue"]
@@ -59,6 +61,7 @@ graph LR
   paseka_core --> paseka_toml_subset
   paseka_engine --> paseka_contracts
   paseka_engine --> paseka_stash
+  paseka_feedback --> paseka_contracts
   paseka_garden --> paseka_contracts
   paseka_garden --> paseka_infer
   paseka_garden_embed --> paseka_contracts
@@ -94,9 +97,11 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C6 | 0.15.1 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
 | C7 | 0.14.1 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
 | C8 | 0.11.1 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
-| C9 | 0.23.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-hive-mcp` |
+| C9 | 0.24.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
+| C13 | 0.1.0 | draft | json-schema | `contracts/c13-feedback-batch.schema.json` | Feedback batch | `paseka-feedback` |
+| C14 | 0.1.0 | draft | json-schema | `contracts/c14-bug-report.schema.json` | Bug report | `paseka-feedback` |
 
 ## Class-1 products (ecosystem.lock)
 

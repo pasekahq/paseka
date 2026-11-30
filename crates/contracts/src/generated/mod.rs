@@ -5,6 +5,8 @@
 pub mod c1;
 pub mod c10;
 pub mod c11;
+pub mod c13;
+pub mod c14;
 pub mod c2;
 pub mod c3;
 pub mod c4;
@@ -97,7 +99,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C9",
-        version: "0.23.0",
+        version: "0.24.0",
         file: "c9-paseka-toml.schema.json",
         title: "paseka.toml",
         status: "draft",
@@ -114,6 +116,20 @@ pub const CONTRACTS: &[Contract] = &[
         version: "0.3.0",
         file: "c11-connector.schema.json",
         title: "Source connector",
+        status: "draft",
+    },
+    Contract {
+        id: "C13",
+        version: "0.1.0",
+        file: "c13-feedback-batch.schema.json",
+        title: "Feedback batch",
+        status: "draft",
+    },
+    Contract {
+        id: "C14",
+        version: "0.1.0",
+        file: "c14-bug-report.schema.json",
+        title: "Bug report",
         status: "draft",
     },
 ];
