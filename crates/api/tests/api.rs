@@ -392,6 +392,36 @@ fn the_logical_day_is_the_installs_not_the_browsers() {
 }
 
 #[test]
+fn a_plugins_settings_form_has_one_place() {
+    // ADR-0130 section 10 (the owner's remark 9): a plugin's form is drawn only on Settings →
+    // Plugins → <plugin>; a view's `settings` component and the tab link there instead.
+    let text = |name: &str| {
+        let (_, asset) = paseka_api::assets::find(name).unwrap();
+        String::from_utf8_lossy(asset.bytes).into_owned()
+    };
+    let views = text("/views.js");
+    let renderer = views
+        .split("RENDERERS.settings = ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  };").next())
+        .expect("the settings renderer");
+    assert!(
+        !renderer.contains("settingsForm(") && !renderer.contains("/settings'"),
+        "a view's settings component draws a second form: {renderer}"
+    );
+    assert!(renderer.contains("'#/settings/plugins/'"), "{renderer}");
+    let app = text("/app.js");
+    assert_eq!(
+        app.matches("V.settingsForm(").count(),
+        2,
+        "the plugin's page and the search draw the form, nothing else"
+    );
+    for route in ["'plugins' && parts[2]", "renderSettingsPlugins()", "a.gear"] {
+        assert!(app.contains(route), "app.js lacks {route}");
+    }
+}
+
+#[test]
 fn the_client_converts_no_epoch() {
     // Times are shown as the plugin or the API writes them in the install's zone (ADR-0130
     // section 4); a Date of Unix seconds would show them in the browser's zone.

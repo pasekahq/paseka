@@ -590,11 +590,12 @@ window.PasekaViews = (function () {
     return list;
   }
 
+  // A plugin's settings have one place, Settings → Plugins → <plugin> (ADR-0130 section 10): a view's `settings`
+  // component is a link there and draws no second form. A tab's own one is the gear in the page's head instead.
   RENDERERS.settings = function (comp, ctx, box) {
     const plugin = comp.plugin || ctx.plugin;
-    return ctx.api('GET', '/api/plugins/' + encodeURIComponent(plugin) + '/settings').then(function (entries) {
-      box.appendChild(settingsForm(plugin, Array.isArray(entries) ? entries : [], ctx));
-    });
+    box.appendChild(h('p', null, h('a.gear-link', { href: '#/settings/plugins/' + encodeURIComponent(plugin), text: '⚙ ' + t('settings_open', { p: ctx.pluginTitle(plugin) }) })));
+    return null;
   };
 
   // ---------- the view ----------
@@ -607,7 +608,7 @@ window.PasekaViews = (function () {
     if (comp.type === 'stat') {
       title.textContent = I.text(comp.title);
     } else {
-      // Every block but a stat folds under its title; settings and forms start folded.
+      // Every block but a stat folds under its title; forms start folded.
       const key = 'paseka.fold.' + (comp.plugin || ctx.plugin) + '.' + comp.id;
       let saved = null;
       try { saved = window.localStorage.getItem(key); } catch (e) { saved = null; }
@@ -651,7 +652,7 @@ window.PasekaViews = (function () {
   const FIRST_COLUMN = ['waiting', 'ledger', 'list', 'form'];
   // The components shown folded until the owner opens them (each remembered in this browser): the ones below the
   // day's own numbers, so a tab fits one 1440×900 screen (ADR-0130 §8).
-  const FOLDED = ['settings', 'form', 'series', 'catalogue'];
+  const FOLDED = ['form', 'series', 'catalogue'];
 
   function renderView(root, spec, ctx) {
     clear(root);
@@ -659,6 +660,7 @@ window.PasekaViews = (function () {
     const first = h('div.view-col.view-col-1');
     const second = h('div.view-col.view-col-2');
     (spec.components || []).forEach(function (comp) {
+      if (comp.type === 'settings' && (comp.plugin || ctx.plugin) === ctx.plugin) return;
       const node = renderComponent(comp, ctx);
       if (comp.type === 'stat') stats.appendChild(node);
       else (FIRST_COLUMN.indexOf(comp.type) >= 0 ? first : second).appendChild(node);

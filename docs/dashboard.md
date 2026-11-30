@@ -12,6 +12,13 @@ From another machine, open an SSH tunnel first (`ssh -L 8760:127.0.0.1:8760 <ser
 the link there. A public address is the owner's choice: a reverse proxy with TLS in front and
 `api.url` set to its address, which the link then uses. The session cookie lasts 30 days.
 
+## Settings
+
+Every setting lives in Settings (ADR-0130 section 10): General (look, time, server, session),
+Plugins (each plugin's switch and, on its own page, its settings) and Models and subscriptions.
+A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
+any setting, general or of a plugin, and a plugin setting found there can be saved in place.
+
 ## Models and subscriptions
 
 Settings → "Models and subscriptions" (ADR-0130 section 9) shows which model and effort each qb
