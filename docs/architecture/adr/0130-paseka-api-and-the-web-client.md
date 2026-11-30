@@ -137,11 +137,15 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   general text.
 - One screen (the owner, 2026-11-30): a page fits one screen and long lists fold; only a page
   that is itself a list scrolls. A plugin tab puts its `stat`s in one row and the other
-  components in two columns on a screen 1000 px or wider (`waiting`, `ledger`, `list`,
-  `catalogue`, `form` in the first, the rest in the second, by component type, never by
-  plugin); every block but a stat folds under its title, `settings` and `form` start folded,
-  and the browser remembers each block's state; a `ledger` shows its last four records and a
-  "show more" button; a `series` draws its metrics as small charts side by side.
+  components in two columns on a screen 1000 px or wider (`waiting`, `ledger`, `list`, `form`
+  in the first, the rest in the second, by component type, never by plugin); every block but a
+  stat folds under its title, `settings`, `form`, `series` and `catalogue` start folded, and
+  the browser remembers each block's state; a `ledger` shows its last three records, each on
+  one line until opened, and a "show more" button; a `series` draws its metrics as small charts
+  side by side. The Settings page folds each plugin's form under the plugin's title the same
+  way, and the agents' board scrolls inside its columns, not the page. The measure is a
+  1440×900 screen in the default theme (tetrad and schitok); spisok is one column by design.
+  An `enum` setting with a single option is not shown: it is no choice (the owner, remark 7).
 
 ### 6. Prompts
 
