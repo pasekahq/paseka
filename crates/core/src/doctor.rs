@@ -1,8 +1,9 @@
 //! `paseka-inbox doctor`: the post-install checks in a fixed order, one `ok <check>: <observed>`
 //! or `FAIL <check>: <observed>, <what to do>` line each; a check that cannot run is a `FAIL`.
 //!
-//! The units check asks the user manager and the system manager, whose paseka units of this
-//! install (`--profile system`'s engine and qb proxy, the root helper `paseka-priv`) count too;
+//! The units check asks the user manager, through the account's runtime directory also when
+//! `XDG_RUNTIME_DIR` is unset (`su - <account>`), and the system manager, whose paseka units of
+//! this install (`--profile system`'s engine and qb proxy, the root helper `paseka-priv`) count too;
 //! the sockets check connects to each socket, so a path nobody listens on fails; the qb check
 //! asks the gateway's `health` and the state of the routes the config's turns run on, then
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
@@ -11,7 +12,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread::{self, JoinHandle};
@@ -42,6 +43,8 @@ const POLL: Duration = Duration::from_millis(10);
 /// The socket keys every deployment names: those `paseka status` probes.
 const REQUIRED_SOCKETS: [&str; 3] = ["inbox.socket", "engine.c6_socket", "qb.socket"];
 const SYSTEMCTL: &str = "systemctl";
+/// Where systemd-logind puts each account's runtime directory, named by its uid.
+const USER_RUNTIME_BASE: &str = "/run/user";
 
 /// The verdict of one check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +78,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
     let bot_config = config.as_ref().map_or(flag, |c| Some(c.path.as_path()));
     vec![
-        match command(Path::new("uname"), &["-r"], COMMAND_TIMEOUT).and_then(success) {
+        match command(Path::new("uname"), &["-r"], None, COMMAND_TIMEOUT).and_then(success) {
             Ok(release) => kernel(&release),
             Err(reason) => Line::fail(
                 "kernel",
@@ -83,7 +86,8 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
                 "put uname on PATH",
             ),
         },
-        match command(Path::new(SYSTEMCTL), &["--version"], COMMAND_TIMEOUT).and_then(success) {
+        match command(Path::new(SYSTEMCTL), &["--version"], None, COMMAND_TIMEOUT).and_then(success)
+        {
             Ok(version) => systemd(&version),
             Err(reason) => Line::fail(
                 "systemd",
@@ -364,15 +368,54 @@ fn show(units: &[&str]) -> Result<String, String> {
         "--no-pager",
     ];
     args.extend(units);
-    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).and_then(success)
+    command(Path::new(SYSTEMCTL), &args, None, COMMAND_TIMEOUT).and_then(success)
 }
 
-/// Lists the unit files of the user manager and of the system manager, picks the enabled paseka
-/// units, those of the system manager by [`system_units`] for `config`, then asks `is-active` of
-/// them.
+/// The `XDG_RUNTIME_DIR` of the `systemctl --user` calls of the account `uid`: `set` when it is
+/// not empty, else `<base>/<uid>` when that is a directory `uid` owns; else the units failure
+/// naming the missing user runtime directory.
+///
+/// # Errors
+/// `set` is unset or empty and `<base>/<uid>` is missing, unreadable or not a directory of `uid`.
+pub fn user_runtime(set: Option<&OsStr>, base: &Path, uid: u32) -> Result<PathBuf, Line> {
+    if let Some(set) = set.filter(|set| !set.is_empty()) {
+        return Ok(PathBuf::from(set));
+    }
+    let dir = base.join(uid.to_string());
+    let shown = dir.display();
+    let todo = format!(
+        "start this account's user manager: as root run loginctl enable-linger {uid} && \
+         systemctl start user@{uid}.service, or log in as this account over ssh"
+    );
+    let observed = match fs::metadata(&dir) {
+        Ok(meta) if meta.is_dir() && meta.uid() == uid => return Ok(dir),
+        Ok(_) => format!("{shown} is not a directory of uid {uid}"),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            format!("{shown} does not exist: the user manager of uid {uid} is not running")
+        }
+        Err(e) => format!("{shown}: {}", io_text(&e)),
+    };
+    Err(Line::fail(
+        "units",
+        &format!("XDG_RUNTIME_DIR is not set and the user runtime directory {observed}"),
+        &todo,
+    ))
+}
+
+/// Lists the unit files of the user manager, reached through [`user_runtime`], and of the system
+/// manager, picks the enabled paseka units, those of the system manager by [`system_units`] for
+/// `config`, then asks `is-active` of them.
 fn units_check(config: Option<&Path>) -> Line {
     let todo = "run paseka doctor as the account that runs paseka, with its user manager";
-    let user_listing = match unit_files(true) {
+    let runtime = match user_runtime(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        Path::new(USER_RUNTIME_BASE),
+        rustix::process::getuid().as_raw(),
+    ) {
+        Ok(runtime) => runtime,
+        Err(line) => return line,
+    };
+    let user_listing = match unit_files(Some(&runtime)) {
         Ok(listing) => listing,
         Err(reason) => {
             return Line::fail(
@@ -382,7 +425,7 @@ fn units_check(config: Option<&Path>) -> Line {
             );
         }
     };
-    let system_listing = match unit_files(false) {
+    let system_listing = match unit_files(None) {
         Ok(listing) => listing,
         Err(reason) => {
             return Line::fail(
@@ -404,7 +447,7 @@ fn units_check(config: Option<&Path>) -> Line {
         }
     };
     let system = system_units(&shown, config);
-    let user_states = match is_active(true, &user) {
+    let user_states = match is_active(Some(&runtime), &user) {
         Ok(states) => states,
         Err(reason) => {
             return Line::fail(
@@ -414,7 +457,7 @@ fn units_check(config: Option<&Path>) -> Line {
             );
         }
     };
-    let system_states = match is_active(false, &system) {
+    let system_states = match is_active(None, &system) {
         Ok(states) => states,
         Err(reason) => {
             return Line::fail(
@@ -438,27 +481,33 @@ fn units_check(config: Option<&Path>) -> Line {
     ])
 }
 
-/// `systemctl [--user] list-unit-files` of the user manager or of the system manager.
-fn unit_files(user: bool) -> Result<String, String> {
-    let mut args = vec!["list-unit-files", "--no-legend", "--no-pager"];
-    if user {
-        args.insert(0, "--user");
-    }
-    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).and_then(success)
+/// `systemctl list-unit-files` of the user manager of the runtime directory `user`, else of the
+/// system manager.
+fn unit_files(user: Option<&Path>) -> Result<String, String> {
+    systemctl(user, &["list-unit-files", "--no-legend", "--no-pager"]).and_then(success)
 }
 
-/// The `systemctl [--user] is-active` lines of `units`; none without units.
-fn is_active(user: bool, units: &[&str]) -> Result<String, String> {
+/// The `systemctl is-active` lines of `units` of the user manager of the runtime directory
+/// `user`, else of the system manager; none without units.
+fn is_active(user: Option<&Path>, units: &[&str]) -> Result<String, String> {
     if units.is_empty() {
         return Ok(String::new());
     }
     let mut args = vec!["is-active"];
-    if user {
-        args.insert(0, "--user");
-    }
     args.extend(units);
     // `is-active` exits non-zero when a unit is not active; its lines say which.
-    command(Path::new(SYSTEMCTL), &args, COMMAND_TIMEOUT).map(|done| done.stdout)
+    systemctl(user, &args).map(|done| done.stdout)
+}
+
+/// `systemctl args` of the system manager, or with `--user` and `XDG_RUNTIME_DIR` the runtime
+/// directory `user`.
+fn systemctl(user: Option<&Path>, args: &[&str]) -> Result<Done, String> {
+    let mut all = Vec::with_capacity(args.len() + 1);
+    if user.is_some() {
+        all.push("--user");
+    }
+    all.extend(args);
+    command(Path::new(SYSTEMCTL), &all, user, COMMAND_TIMEOUT)
 }
 
 /// The sockets check: each socket key of C9 the config names, and always those of
@@ -518,11 +567,13 @@ fn listening(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The command that signs the qb gateway's login in, as `deploy/bootstrap.sh` prints it for the
-/// login it sets up, and the reload that makes the gateway take the credential.
-pub const QB_LOGIN: &str = "as this account run qb login --config $HOME/.config/qb/gateway.toml \
-    anthropic-1 && systemctl --user reload qb-gateway.service (the login deploy/bootstrap.sh sets \
-    up; another login of gateway.toml by its name)";
+/// The todo that signs in the qb gateway's login `deploy/bootstrap.sh` sets up and reloads the
+/// gateway, ending with the command for a shell of the account: it hides the pasted code as
+/// bootstrap does and supplies the runtime directory `su - <account>` leaves unset.
+pub const QB_LOGIN: &str = "sign the gateway in (another login of gateway.toml by its name in \
+    place of anthropic-1), run as this account: stty -echo; qb login --config \
+    $HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
+    --user reload qb-gateway.service; stty echo";
 
 /// The route aliases the config's turns run on: `engine.default_route`, then
 /// `engine.compression.route` and `engine.no_ask_guard.route` when the config sets them, each
@@ -602,14 +653,13 @@ pub fn qb_routes(
         return Line::ok("qb", &format!("{head}, {}", ready.join(", ")));
     }
     let mut todo = Vec::new();
-    if login {
-        todo.push(format!(
-            "sign the gateway in: {QB_LOGIN}; check the route names in gateway.toml and \
-             systemctl status qbd.socket"
-        ));
-    }
     if waits {
         todo.push("wait for the reset or add a login to the gateway".to_owned());
+    }
+    if login {
+        todo.push(format!(
+            "check the route names in gateway.toml and systemctl status qbd.socket; {QB_LOGIN}"
+        ));
     }
     Line::fail(
         "qb",
@@ -774,7 +824,7 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
                     "{observed}, but the model is not connected: {} (qb login not done)",
                     each.join(", ")
                 ),
-                &format!("sign the gateway in: {QB_LOGIN}"),
+                QB_LOGIN,
             )
         }
         Credentials::Broken(reason) => Line::fail(
@@ -870,7 +920,7 @@ fn bot(config: Option<&Path>) -> Line {
     if let Some(path) = config {
         args.extend([OsStr::new("--config"), path.as_os_str()]);
     }
-    match command(&tg, &args, BOT_TIMEOUT).and_then(success) {
+    match command(&tg, &args, None, BOT_TIMEOUT).and_then(success) {
         Ok(name) => Line::ok("bot", &format!("getMe {}", name.trim())),
         Err(reason) => Line::fail(
             "bot",
@@ -904,10 +954,20 @@ fn success(done: Done) -> Result<String, String> {
     }
 }
 
-/// Runs `program args` without stdin, killing it at `timeout`; the failure is its reason.
-fn command<S: AsRef<OsStr>>(program: &Path, args: &[S], timeout: Duration) -> Result<Done, String> {
+/// Runs `program args` without stdin, with `XDG_RUNTIME_DIR` set to `runtime` when given,
+/// killing it at `timeout`; the failure is its reason.
+fn command<S: AsRef<OsStr>>(
+    program: &Path,
+    args: &[S],
+    runtime: Option<&Path>,
+    timeout: Duration,
+) -> Result<Done, String> {
     let name = program.display();
-    let mut child = Command::new(program)
+    let mut builder = Command::new(program);
+    if let Some(runtime) = runtime {
+        builder.env("XDG_RUNTIME_DIR", runtime);
+    }
+    let mut child = builder
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
