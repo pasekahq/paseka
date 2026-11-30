@@ -158,8 +158,13 @@ nothing installs into root's home.
   - Last, with a terminal and no credential file, `qb login --config <gateway.toml> anthropic-1` as
     NAME, its URL and the paste on `/dev/tty` with echo off, then `systemctl --user
     try-reload-or-restart qb-gateway.service`. With a credential file it says the login is
-    skipped; without a terminal it prints that command for the owner. No output or record holds
-    the code, a token or the bearer.
+    skipped. Amended 2026-11-30: without a terminal, or when `qb login` exits non-zero (the paste
+    skipped or wrong), it prints one line that the model is not signed in and the engine's turns
+    fail until it is, with the command to run as root later: `runuser -u NAME` with
+    `XDG_RUNTIME_DIR=/run/user/<uid>` set, as `su - NAME` leaves it unset, running `qb login` and
+    then `systemctl --user reload qb-gateway.service`, between `stty -echo` and `stty echo`. The
+    install then goes on and ends with its summary line and exit 0. No output or record holds the
+    code, a token or the bearer.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 

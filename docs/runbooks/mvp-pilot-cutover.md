@@ -1182,8 +1182,9 @@ The engine runs tools for the model as `<PASEKA_USER>`, the account that also ow
 where the user manager may create an unprivileged user namespace; the other hardening always
 applies (ADR-0042 section 8). All of it is the engine's sandbox, which since ADR-0117 is an
 install option: without `--sandbox` the engine's tools read and write what `<PASEKA_USER>` can, by
-design, and use `sudo` where the account has it; skip 6.2 and 6.4 then, and in case (b) install
-the system unit of 6.3 without `--sandbox`. Do this part before 1.6 starts the units for the pilot. In case
+design, and use `sudo` where the account has it; skip 6.2 and 6.4 then, and keep the engine in its
+user unit in case (b) too: the system unit of 6.3 without `--sandbox` protects nothing the user
+unit does not. Do this part before 1.6 starts the units for the pilot. In case
 (gate) the same holds for `<LIVE_BOT_CREDENTIAL_FILE>`: add it beside `<LIVE_BOT_TOKEN_FILE>` in
 6.2, 6.3 and the probe of 6.4.
 
@@ -1205,9 +1206,9 @@ The engine installed without `--sandbox` has no namespace options and always pri
 
 - (a) each unit's `mnt:[...]` differs from the shell's: the options apply. Go to 6.2.
 - (b) each unit's `mnt:[...]` is the shell's (for example Ubuntu 24.04, where the last line prints
-  `1`): the options are configured, as `systemctl --user show` prints, but do not apply, and the
-  engine's tools read the whole home. The engine in its user unit is a **no-go** for the pilot; go
-  to 6.3.
+  `1`): the options are configured, as `systemctl --user show` prints, but do not apply, so the
+  sandbox in the user unit would leave the whole home readable to the engine's tools. A sandboxed
+  engine runs here only as the system unit: go to 6.3 and install it with `--sandbox`.
 
 Agents never change the host's sysctl or AppArmor, and this runbook gives no command for it: that
 would change every user unit of every account on the host. The owner alone decides; after such a
