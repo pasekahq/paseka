@@ -125,7 +125,7 @@ fn value(v: &Value, path: &str) -> Value {
 fn migrate_is_forward_and_idempotent_and_seed_loads_once() {
     let store = Store::new("migrate");
     let again = store.op(Op::Migrate);
-    assert_eq!(again.result, Some(json!({"from": 1, "to": 1})));
+    assert_eq!(again.result, Some(json!({"from": 2, "to": 2})));
     let seeded = store.count("SELECT COUNT(*) FROM product");
     assert!(seeded > 20, "{seeded}");
     let second = store.op(Op::Seed);

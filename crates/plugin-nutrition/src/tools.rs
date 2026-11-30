@@ -1618,8 +1618,8 @@ fn ask_defaulted(
             |r| r.get(0),
         )?;
         conn.execute(
-            "INSERT INTO waiting (created_at, question, options, meal_id, item_id, grams)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO waiting (created_at, question, options, meal_id, item_id, grams, meal_revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT revision FROM meal WHERE id = ?4))",
             params![
                 ctx.now,
                 question,
@@ -1670,17 +1670,41 @@ fn grams_in(text: &str) -> Option<f64> {
     (unit && n.is_finite() && n > 0.0).then_some(n)
 }
 
-/// Sets item `item_id` of `meal` to `grams`, its values scaled, as a revision of the meal;
-/// answers the meal's events, or none when the meal or the item is gone (corrected or deleted
-/// since the question was asked).
+/// What an answer may change: the meal, its item, its revision when the question was asked and
+/// the grams the answer names.
+#[derive(Debug, Clone, Copy)]
+struct AnswerAt {
+    meal: i64,
+    item: i64,
+    revision: i64,
+    grams: f64,
+}
+
+/// Sets the item of `at` to its grams, the values scaled, as a revision of the meal; answers
+/// the meal's day and events, or none when the meal is gone or was revised since the question
+/// was asked (an item id may be reused by a correction).
 fn apply_grams(
     conn: &Connection,
     ctx: &Ctx,
-    meal: i64,
-    item_id: i64,
-    grams: f64,
+    at: &AnswerAt,
     question: i64,
 ) -> Result<Option<(String, Vec<EventOut>)>, Fail> {
+    let AnswerAt {
+        meal,
+        item: item_id,
+        revision: asked_revision,
+        grams,
+    } = *at;
+    let current: Option<i64> = conn
+        .query_row(
+            "SELECT revision FROM meal WHERE id = ?1",
+            params![meal],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if current != Some(asked_revision) {
+        return Ok(None);
+    }
     let row: Option<(String, Option<f64>, String)> = conn
         .query_row(
             "SELECT nutrients, grams, source FROM meal_item WHERE id = ?1 AND meal_id = ?2",
@@ -1770,7 +1794,14 @@ fn open_questions(conn: &Connection) -> Result<Vec<Value>, Fail> {
 
 /// One stored question as the answer needs it: options, the answer given, the meal and item it
 /// is about and the grams of each option.
-type Asked = (String, Option<String>, Option<i64>, Option<i64>, String);
+type Asked = (
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    String,
+    Option<i64>,
+);
 
 fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
@@ -1798,12 +1829,21 @@ fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done,
         .ok_or_else(|| invalid("answer.id is a question id"))?;
         let row: Option<Asked> = tx
             .query_row(
-                "SELECT options, answer, meal_id, item_id, grams FROM waiting WHERE id = ?1",
+                "SELECT options, answer, meal_id, item_id, grams, meal_revision FROM waiting WHERE id = ?1",
                 params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        let (options, given, meal, item, amounts) =
+        let (options, given, meal, item, amounts, revision) =
             row.ok_or_else(|| not_found(format!("no question {id}")))?;
         if given.is_some() {
             return Err(Fail {
@@ -1826,9 +1866,16 @@ fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done,
             params![text, ctx.now, id],
         )?;
         let mut answered = json!({"id": id.to_string(), "answer": text, "applied": false});
-        let applied = match (meal, item, grams) {
-            (Some(meal), Some(item), Some(grams)) => apply_grams(&tx, ctx, meal, item, grams, id)?
-                .map(|(day, more)| (meal, item, grams, day, more)),
+        let applied = match (meal, item, revision, grams) {
+            (Some(meal), Some(item), Some(revision), Some(grams)) => {
+                let at = AnswerAt {
+                    meal,
+                    item,
+                    revision,
+                    grams,
+                };
+                apply_grams(&tx, ctx, &at, id)?.map(|(day, more)| (meal, item, grams, day, more))
+            }
             _ => None,
         };
         if let Some((meal, item, grams, day, more)) = applied {

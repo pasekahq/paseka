@@ -75,7 +75,8 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
   the item in place as one `meal_revision`, scales its values, moves the meal's fingerprint and
   answers `applied`, the meal and the day; the events are those of `nutrition_correct`. A text
   without grams is kept and changes nothing (`applied: false`), and so is any answer whose meal
-  or item was corrected or deleted since. A question the agent asks itself (`ask`) is unchanged.
-- Migration `0002-waiting-items.sql` adds `waiting.item_id`, `waiting.grams` (the options' grams)
-  and `waiting.applied`.
+  was corrected or deleted since: the question keeps the meal's revision when it was asked,
+  since a correction may give a new item the old item's id. A question the agent asks itself (`ask`) is unchanged.
+- Migration `0002-waiting-items.sql` adds `waiting.item_id`, `waiting.meal_revision`,
+  `waiting.grams` (the options' grams) and `waiting.applied`; the store's version is 2.
 - Test: `crates/plugin-nutrition/tests/tools.rs::an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal`.
