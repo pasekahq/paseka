@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.16.0
+- `SubmitTurnRequest` gains the optional `received_at` (Unix milliseconds when the channel got the
+  owner's message) and `stt_ms` (speech to text of its voice note), additive (ADR-0127 section 3,
+  ADR-0133). The engine journals from them `queue_ms` on the turn's line and a `timing` line with
+  `first_visible_ms`, `total_ms` and `reply_chars`; nothing else uses them.
+
 ## C9 0.26.0
 - Section `[api]` with keys `api.listen` and `api.url` (`string`; additive, ADR-0130): the
   address of the clients' HTTP backend `paseka-api`, default `127.0.0.1:8760`, and the address the

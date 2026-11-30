@@ -1,0 +1,39 @@
+# ADR-0133: feedback phase 1 in the engine and the channel: response time and the signals the engine sees
+
+Status: proposed
+Date: 2026-11-30
+Affects: crates/engine, crates/channels, crates/feedback
+Relates to: ADR-0127 (feedback, accepted; its sections 2 to 4), ADR-0131 (the crate `paseka-feedback`), ADR-0116 (the event journal)
+
+## Context
+
+ADR-0127 section 3 asks the engine to journal the response time the owner feels and section 2 the
+engine-side signals (`rephrased`, `reset_after_reply`, `stopped`). ADR-0131 made `paseka-feedback
+collect` read those fields when they appear. This records how the engine and `paseka-tg` give them.
+
+## Decision
+
+1. C6 0.16.0, additive: `SubmitTurnRequest.received_at` and `stt_ms`. `paseka-tg` sets
+   `received_at` to the Telegram date of the turn's first message (seconds, as milliseconds), so
+   the time includes the Bot API's delivery; an internal wake-up has none. `stt_ms` stays unset
+   until the channel times its transcription.
+2. The engine's `turn` line gains `queue_ms` (from `received_at` to the turn's start), `stt_ms`,
+   `similar_to_previous` and `gap_s`. The engine keeps, per session key and in memory only, the
+   character trigrams of the owner's previous prompt (at most 1,024) and when its reply ended
+   (`src/feedback.rs`); a prompt with a Jaccard similarity of at least 0.5 is similar.
+3. Deviation from ADR-0127 section 3.2: `first_visible_ms`, `total_ms` and `reply_chars` are a
+   journal line of their own, `timing`, written right after `turn_end`, because `turn_end` is
+   written inside the agent loop before the turn's reply is handed over. First visible is the
+   first interim, else the reply.
+4. `/new` is journaled as a `reset` line with `gap_s` (since the session's last reply) when the
+   first turn of the new session starts; `stopped` comes from a turn that ended `interrupted`, so
+   no separate `interrupt` kind is written.
+5. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
+   new fields and kinds, numbers and booleans only.
+
+## Consequences
+
+- `slow`, `rephrased`, `reset_after_reply` and `stopped` become real signals; the insights and
+  batches carry response-time percentiles.
+- The trigram memory is lost on a restart of the engine: the first turn after one is never
+  `rephrased`.

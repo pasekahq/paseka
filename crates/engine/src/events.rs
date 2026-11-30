@@ -97,6 +97,10 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
             ("input_chars", Number),
             ("images", Number),
             ("garden", Object(&[("ms", Number), ("pointers", Number)])),
+            ("queue_ms", Number),
+            ("stt_ms", Number),
+            ("similar_to_previous", Bool),
+            ("gap_s", Number),
         ],
     ),
     (
@@ -162,6 +166,15 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
             ("error", OneOf(ERROR_CLASSES)),
         ],
     ),
+    (
+        "timing",
+        &[
+            ("first_visible_ms", Number),
+            ("total_ms", Number),
+            ("reply_chars", Number),
+        ],
+    ),
+    ("reset", &[("gap_s", Number)]),
 ];
 
 impl Field {

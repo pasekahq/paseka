@@ -1238,6 +1238,8 @@ impl Server {
                 context: None,
                 images: None,
                 message_id: None,
+                received_at: None,
+                stt_ms: None,
             },
             sender: Sender::Event,
         };
