@@ -1,6 +1,6 @@
 # ADR-0127: Feedback and anonymous statistics: the crate `paseka-feedback`, signals of an unhappy owner and a missed result, local cases, batches the owner approves by their exact bytes, and bug reports the owner's model drafts and the owner sends
 
-Status: proposed
+Status: accepted
 Date: 2026-11-30
 Affects: none
 Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner commands of the channel), ADR-0035 (speech to text), ADR-0095 (disputes of hive cards), ADR-0102 (background jobs), ADR-0042 and ADR-0103 (units, slices, IO and CPU classes), ADR-0071 (the hive's tools and its CLI over the wire), ADR-0078 (the night gardener), ADR-0088 (reactions in the owner chat), ADR-0091 (hardware profiles), ADR-0092 (the debug trace), ADR-0097 (`paseka-tg notify`), ADR-0099 (`uncertain` events), ADR-0101 (the hive's direct fallback), ADR-0108 (one SQLite writer per file), ADR-0109 (build identity), ADR-0114 (the one-command install), ADR-0116 (the event journal and `report export`), ADR-0118 (backup manifests), ADR-0125 (the eval suite, proposed), ADR-0126 (product plugins, proposed)
@@ -19,7 +19,9 @@ Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner
   or an unhappy moment should become a full report (the owner's description and the technical
   context of the failure), drafted by the owner's own model without a form to fill, and sent only
   after the owner's explicit yes to its exact content, dialogue texts only when the owner picks
-  them.
+  them. The same day the owner decided three of this ADR's open questions: phase 1 has no intake
+  server (a file and an issue link), the install id rotated every 90 days is acceptable, and the
+  alpha has no `auto` mode, only sending with approval.
 - What exists.
   - The event journal (ADR-0116): a projection of the debug trace through one allowlist, numbers,
     booleans, fixed classes and short tokens per turn, request, tool call and compaction, no text;
@@ -235,8 +237,8 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    repository), compiled into the crate as a list. Every MCP tool leaves as `mcp`, without its
    server or tool part; any other name as `other`. Skills: names of the skills paseka ships, others
    as `own`. The MCP and alias part of this mapping is added to ADR-0116's projection for `report
-   export`, which closes gap 4; it is proposed separately as a hotfix (branch
-   `hotfix/report-export-names`) ahead of phase 1. The list of paseka's own tool names stays for
+   export`, which closes gap 4; it landed ahead of phase 1 as a hotfix (branch
+   `hotfix/report-export-names`). The list of paseka's own tool names stays for
    phase 1.
 6. Never in a batch: texts of any kind, session keys, journal session and turn numbers (cases are
    numbered within their batch), message, chat and sender ids, card titles and texts, paths,
@@ -246,12 +248,14 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
 
 ### 7. Consent: the owner approves the exact bytes
 
-1. `feedback.share`: `ask` (the default), `off` or `auto`.
+1. `feedback.share`: `ask` (the default) or `off`; `auto` is reserved and refused in the alpha and
+   the beta (the owner's decision of 2026-11-30: only with approval). After the beta it may be
+   turned on by its own decision.
    - `off`: nothing is proposed or sent. Collection for the local insights still runs unless
      `feedback.collect = false`.
    - `ask`: every non-empty batch is shown to the owner and leaves only after their yes.
-   - `auto`: batches of aggregates and implicit cases leave without asking; a batch with an
-     explicit `bug` or an attached comment still asks. `auto` is never a default and is set only
+   - `auto` (not in the alpha and the beta): batches of aggregates and implicit cases leave
+     without asking; a batch with an explicit `bug` or an attached comment still asks. `auto` is never a default and is set only
      by the owner on the dashboard or in `paseka.toml`.
    The one-command install (ADR-0114) asks once, in the install language: "Send the developers
    anonymous statistics after asking you each time? [yes / no]", writing `ask` or `off`.
@@ -396,7 +400,7 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    - the case of section 6.4: the route, steps, tokens, the tool chain, times, signals;
    - the turn's journal lines and the two turns before it, projected first through ADR-0116's
      `events::project` and then through section 6.5, at most 200 lines. The hotfix of `report
-     export` proposed separately (branch `hotfix/report-export-names`) makes `events::project` map
+     export` (branch `hotfix/report-export-names`, on main) makes `events::project` map
      every `mcp__<server>__<tool>` name to `mcp` and an owner's route alias to `custom`; with it and
      section 6.5 both applied at build time, a journal written by an older build leaks neither;
    - `errors`: per failed request or tool, its error class and its message (a vendor's error body,
@@ -412,10 +416,15 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
 
 ### 9. Transport
 
-1. **Phase 1, no network.** `paseka feedback export` (or the "Send" button with no endpoint set)
-   writes the approved batch to a file and the bot sends that file to the owner with one line:
-   forward it to the developers. This is enough for the alpha, where the owners know the
-   developers, and keeps the crate free of any network code.
+1. **Phase 1, no network and no server** (the owner's decision of 2026-11-30). `paseka feedback
+   export` (or the "Send" button with no endpoint set) writes the approved batch or report to a
+   file and the bot sends that file to the owner with one line: forward it to the developers. For
+   a bug report the bot adds a link that opens a new issue in the project's repository with the
+   title and body filled from the approved report: the story and a summary of the technical
+   context; picked messages travel only in the file. The owner submits the issue themselves from
+   their own account; the repository is public, so the preview says the issue will be public
+   before the owner taps Send, and the link is built from the approved bytes, not rebuilt. The
+   crate stays free of any network code; there is no intake server in phase 1.
 2. **Phase 2, upload.** `paseka-feedback upload` sends each approved batch with one HTTPS `POST`
    to `feedback.endpoint`. The key is empty by default; the release's template sets the project's
    intake only once that intake exists and publishes what it stores. The run is a oneshot unit
@@ -424,7 +433,7 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    next run), with read access to the store only and the address families it needs. The HTTPS
    client and its dependencies get their ADR then (the workspace already has ureq with rustls,
    ADR-0015).
-3. **The intake** is outside this repository and gets its own design: it validates every batch
+3. **The intake** (phase 2) is outside this repository and gets its own design: it validates every batch
    against the contract and rejects unknown fields, stores the batch and not the request's IP
    address or headers, and deletes all batches of an install id on request (the sent log gives
    the owner the id). Error batches may be forwarded from there to an error tracker; a
@@ -502,7 +511,7 @@ never carries enough to rebuild the owner's data, by design.
   | Key | Default | Meaning |
   |---|---|---|
   | `feedback.collect` | `true` | Collect locally at all |
-  | `feedback.share` | `ask` | `ask`, `off`, `auto` (section 7) |
+  | `feedback.share` | `ask` | `ask`, `off`; `auto` refused in the alpha and the beta (section 7) |
   | `feedback.ask_every` | `day` | `day` or `week` |
   | `feedback.ask_at` | `20:00` | Local time of the digest |
   | `feedback.endpoint` | empty | The intake's URL (phase 2) |
@@ -523,7 +532,7 @@ never carries enough to rebuild the owner's data, by design.
    `approve`, `reject`, `export`, `insights`, `sent`, `forget`; the outward projection and the
    contract; the engine's fields and kinds (C6 and C9 additive); `/bug`, `/insights` and the
    reaction marks in `paseka-tg`; the digest with buttons or the `/feedback send` fallback; the
-   MCP and alias mapping in ADR-0116's projection (already proposed as a hotfix, see section 8.8);
+   MCP and alias mapping in ADR-0116's projection (landed as a hotfix, see section 8.8);
    bug reports: `draft`, `DraftBugReport`, the guards, the report contract, `/bug` and offered
    reports for the explicit signals and hard failures (`agent_note` triggers come with phase 3);
    the scenarios `sec.feedback-privacy`, `ops.feedback-consent`, `ops.feedback-latency`,
@@ -596,15 +605,16 @@ never carries enough to rebuild the owner's data, by design.
 
 1. The fixed topic list of the night's labels (short, about a dozen: home, work, code, health,
    messages, food, money, travel, learning, other).
-2. Who runs the intake and where, and whether error batches go on to an error tracker.
+2. Who runs the phase 2 intake and where, and whether error batches go on to an error tracker.
+   (Phase 1 is decided: a file and an issue link, no server.)
 3. The emoji sets: which reactions the owners actually use as "no" and "yes".
-4. Whether the install id is acceptable at all, or only per-batch ids.
-5. Whether `auto` should exist in the alpha and the beta.
+4. Decided 2026-11-30: the install id of section 6.3, rotated every 90 days, is acceptable.
+5. Decided 2026-11-30: no `auto` in the alpha and the beta; everything leaves only with approval.
 6. Whether `/insights` enters the port map (rule 2 of the port: only what the owner uses).
 7. How the planned secret store hands its values to the exact-match redaction of section 8.5
    without the guard keeping them, once that store's design is settled.
-8. Where bug reports end up: only at the intake, or also as issues in the public repository (and
-   then whether the owner's picked messages may ever be public).
+8. In phase 2, whether bug reports stay at the intake only or still become public issues, and
+   whether picked messages may ever be public (in phase 1 they go only in the file).
 9. Whether offered reports default to `draft` (tokens spent on reports the owner may decline) or
    to `ask` (one more question before each).
 10. Whether an owner whose `compact` route is a local or weak model should draft on the main route.
