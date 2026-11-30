@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use paseka_contracts::config::{CONFIG_ENV, Config, Entry, Error, Fault, Value};
+use paseka_contracts::config::{CONFIG_ENV, Config, Entry, Error, Fault, Language, Value};
 use paseka_contracts::generated::c9::{KEYS, Kind};
 
 /// A directory removed on drop.
@@ -169,6 +169,46 @@ fn values_come_by_dotted_key_with_their_lines() {
     );
     assert_eq!(config.get("inbox.deliver").map(|e| e.line), Some(3));
     assert_eq!(config.get("inbox.socket"), None);
+}
+
+fn language_of(text: &str) -> Result<Language, String> {
+    let dir = Scratch::new();
+    let config = Config::load(&dir.file(text)).unwrap();
+    config.language().map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_language_is_en_without_the_key() {
+    assert_eq!(
+        language_of("[engine]\nbot_name = \"Buzz\"\n"),
+        Ok(Language::En)
+    );
+}
+
+#[test]
+fn the_language_is_the_key_ru_or_en() {
+    assert_eq!(
+        language_of("[engine]\nlanguage = \"ru\"\n"),
+        Ok(Language::Ru)
+    );
+    assert_eq!(
+        language_of("[engine]\nlanguage = \"en\"\n"),
+        Ok(Language::En)
+    );
+}
+
+#[test]
+fn another_language_names_the_key_its_line_and_the_values_but_not_the_value() {
+    let dir = Scratch::new();
+    let path = dir.file("[engine]\n\nlanguage = \"de\"\n");
+    let err = Config::load(&path).unwrap().language().unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "config {} line 3: engine.language must be one of ru, en",
+            path.display()
+        )
+    );
 }
 
 #[test]

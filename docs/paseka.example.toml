@@ -25,6 +25,8 @@ timezone = "Etc/UTC"
 soul_file = "/srv/example/brain/SOUL.md"
 # The assistant's name, stated in the system prompt after SOUL.md; unset, the prompt names none.
 bot_name = "Example"
+# The install language, ru or en, of the fixed texts the binaries answer themselves; default en.
+language = "en"
 index_file = "/srv/example/brain/INDEX.md"
 memory_file = "/srv/example/brain/MEMORY.md"
 user_file = "/srv/example/brain/USER.md"

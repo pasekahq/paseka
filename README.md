@@ -307,8 +307,8 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 Run as the account, it checks the archive against its `.sha256` line, has `deploy/install.sh
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
 for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
-name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in` and the
-token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
+name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the
+language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
 profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
 `paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
 and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
@@ -316,7 +316,8 @@ and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`).
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
-current `paseka.toml`, rewrites only the keys of the answers, adds the template's keys it lacks,
+current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
+keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
