@@ -12,6 +12,7 @@ mod garden;
 pub(crate) mod glob;
 mod memory;
 mod model;
+mod prompts;
 mod react;
 mod read;
 pub mod redact;
@@ -49,6 +50,7 @@ pub use forget::Forget;
 pub use garden::{GardenPropose, GardenReview, GardenSearch};
 pub use memory::Memory;
 pub use model::SetModel;
+pub use prompts::CorePromptPropose;
 pub use react::{MAX_REACTIONS, ReactToMessage, Reaction, Reactions};
 pub use read::{DEDUP_STATUS_MESSAGE, MAX_LINE_LENGTH, MAX_LINES, MAX_READ_CHARS};
 use redact::Redactor;
@@ -107,6 +109,9 @@ pub const SET_MODEL: &str = "set_model";
 pub const REACT_TO_MESSAGE: &str = "react_to_message";
 /// Name of the tool listing the owner's stored secrets without their values (ADR-0128).
 pub const SECRETS_LIST: &str = "secrets_list";
+/// Name of the tool proposing a new text for a prompt of the core, pending until the owner
+/// confirms it (ADR-0138).
+pub const CORE_PROMPT_PROPOSE: &str = "core_prompt_propose";
 
 /// The result of a call whose turn was interrupted before it ran.
 pub(crate) const INTERRUPTED_BEFORE_RUN: &str = "interrupted before the tool ran";

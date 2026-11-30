@@ -1,0 +1,338 @@
+//! The core's prompts in the store beside the journal (ADR-0138), through the built
+//! `paseka-engine run` on the fake gateway: the seed in force gives the prompt the code built
+//! before, an owner edit reaches the next new session only, an agent's proposal made with
+//! `core_prompt_propose` stays out until the owner confirms it, and a new seed keeps an owner
+//! edit and flags it.
+
+#![allow(missing_docs, clippy::unwrap_used)]
+
+mod c6_wire;
+mod fake_gateway;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns};
+use paseka_engine::prompt::core::Core;
+use paseka_engine::prompt::store::{self, Seed, Store};
+use paseka_engine::wire::c6::{CorePromptHistory, CorePrompts, PromptAuthor, PromptStatus};
+use serde_json::json;
+
+const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
+
+/// The engine in `dir` with nothing of the caller's environment but `PATH`.
+fn engine(dir: &Path, config: &Path) -> Command {
+    let mut command = Command::new(BIN);
+    command
+        .current_dir(dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir)
+        .env("PASEKA_CONFIG", config);
+    command
+}
+
+/// A config of the fake gateway `fake`, the journal `dir/journal.sqlite3`, a synthetic brain in
+/// `dir/brain` and `extra` appended.
+fn config(fake: &FakeGateway, dir: &Path, extra: &str) -> PathBuf {
+    let brain = dir.join("brain");
+    fs::create_dir_all(&brain).unwrap();
+    fs::write(brain.join("SOUL.md"), "You are the test assistant.\n").unwrap();
+    fs::write(brain.join("MEMORY.md"), "Notes live in the test brain.\n").unwrap();
+    fs::write(brain.join("USER.md"), "The tester prefers short answers.\n").unwrap();
+    let text = format!(
+        "[qb]\nsocket = \"{}\"\n\n[engine]\njournal = \"{}\"\nsoul_file = \"{}\"\n\
+         index_file = \"{}\"\nmemory_file = \"{}\"\nuser_file = \"{}\"\nskills_dir = \"{}\"\n\
+         max_steps = 8\nterminal_output = \"{}\"\n{extra}",
+        fake.socket().display(),
+        dir.join("journal.sqlite3").display(),
+        brain.join("SOUL.md").display(),
+        brain.join("INDEX.md").display(),
+        brain.join("MEMORY.md").display(),
+        brain.join("USER.md").display(),
+        brain.join("skills").display(),
+        dir.join("terminal-output").display(),
+    );
+    let path = dir.join("paseka.toml");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// One turn of session `chat`, a new session with `new`; it must end with exit 0.
+fn run(dir: &Path, config: &Path, prompt: &str, new: bool) {
+    let mut command = engine(dir, config);
+    command.args([
+        "run",
+        "--session",
+        "chat",
+        "--route",
+        "main",
+        "--prompt",
+        prompt,
+    ]);
+    if new {
+        command.arg("--new");
+    }
+    let out = command.output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The system prompts of the turn requests `fake` got, in order.
+fn systems(fake: &FakeGateway) -> Vec<String> {
+    turns(fake)
+        .iter()
+        .map(|body| request(body).system.unwrap())
+        .collect()
+}
+
+/// `prompt` up to its `Conversation started:` line, the part that does not move with the clock.
+fn fixed(prompt: &str) -> &str {
+    prompt
+        .split("Conversation started:")
+        .next()
+        .unwrap_or(prompt)
+}
+
+/// The seeds the engine computes for a config without `engine.core` settings.
+fn shipped() -> Vec<Seed> {
+    Seed::of(
+        Core::defaults(None)
+            .items
+            .into_iter()
+            .map(|item| (item, true))
+            .collect(),
+    )
+}
+
+fn shipped_text(id: &str) -> String {
+    Core::defaults(None).text(id).unwrap().to_owned()
+}
+
+#[test]
+fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() {
+    let fake = FakeGateway::start(vec![text_step("one"), text_step("two"), text_step("three")]);
+    let dir = Scratch::new();
+    let config = config(&fake, &dir.0, "");
+
+    run(&dir.0, &config, "first", false);
+    let path = store::beside(&dir.0.join("journal.sqlite3"));
+    assert!(path.exists(), "the store is made beside the journal");
+    let mut prompts = Store::open(&path).unwrap();
+    let seeds = shipped();
+    let listed = prompts.list(&seeds, 1).unwrap();
+    assert_eq!(listed.len(), 9);
+    assert!(
+        listed
+            .iter()
+            .all(|p| p.author == PromptAuthor::Seed && p.version == 1)
+    );
+    let search = shipped_text("search");
+    let first = systems(&fake).remove(0);
+    for id in Core::ids() {
+        assert!(first.contains(&shipped_text(id)), "{id} is in the prompt");
+    }
+
+    let edited = "Search and retrieval: look in the notes first, then on the web.";
+    prompts.set(&seeds, "search", edited, 2).unwrap();
+    run(&dir.0, &config, "second", false);
+    run(&dir.0, &config, "third", true);
+
+    let sent = systems(&fake);
+    assert_eq!(sent[1], sent[0], "a running session keeps its prompt");
+    assert!(!sent[1].contains(edited));
+    assert_eq!(
+        fixed(&sent[2]),
+        fixed(&sent[0]).replacen(&search, edited, 1),
+        "the edit is the one difference"
+    );
+}
+
+#[test]
+fn an_agent_proposal_stays_out_of_the_prompt_until_the_owner_confirms_it() {
+    let proposed = "Terminal and files: read a file before you change it.";
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call(
+            "c1",
+            "core_prompt_propose",
+            json!({"id": "terminal_and_files", "text": proposed, "reason": "shorter"}),
+        )]),
+        text_step("proposed"),
+        text_step("still the old one"),
+        text_step("now the new one"),
+    ]);
+    let dir = Scratch::new();
+    let config = config(&fake, &dir.0, "");
+
+    run(&dir.0, &config, "make the terminal rule shorter", false);
+    let result = request(&turns(&fake)[1]).messages[2].content[0]
+        .content
+        .clone()
+        .unwrap();
+    assert!(result.contains("\"status\": \"pending\""), "{result}");
+    assert!(result.contains("\"version\": 2"), "{result}");
+
+    run(&dir.0, &config, "again", true);
+    let sent = systems(&fake);
+    assert!(
+        !sent[2].contains(proposed),
+        "a pending proposal is not in force"
+    );
+    assert_eq!(fixed(&sent[2]), fixed(&sent[0]));
+
+    let mut prompts = Store::open(&store::beside(&dir.0.join("journal.sqlite3"))).unwrap();
+    let decided = prompts
+        .decide(&shipped(), "terminal_and_files", 2, true, 3)
+        .unwrap();
+    assert_eq!(decided.prompt.author, PromptAuthor::Agent);
+    run(&dir.0, &config, "and now", true);
+    let sent = systems(&fake);
+    assert_eq!(
+        fixed(&sent[3]),
+        fixed(&sent[0]).replacen(&shipped_text("terminal_and_files"), proposed, 1)
+    );
+}
+
+#[test]
+fn a_new_seed_keeps_an_owner_edit_flagged_and_replaces_an_untouched_seed() {
+    let fake = FakeGateway::start(vec![text_step("one"), text_step("two")]);
+    let dir = Scratch::new();
+    let search = dir.0.join("search.md");
+    let promises = dir.0.join("promises.md");
+    fs::write(&search, "Search the notes.\n").unwrap();
+    fs::write(&promises, "Promise only what is filed.\n").unwrap();
+    let config = config(
+        &fake,
+        &dir.0,
+        &format!(
+            "\n[engine.core.search]\nfile = \"{}\"\n\n[engine.core.no_unfiled_promises]\nfile = \"{}\"\n",
+            search.display(),
+            promises.display()
+        ),
+    );
+    run(&dir.0, &config, "first", false);
+    let seeds = |search: &str, promises: &str| {
+        let mut seeds = shipped();
+        for seed in &mut seeds {
+            match seed.id {
+                "search" => search.clone_into(&mut seed.text),
+                "no_unfiled_promises" => promises.clone_into(&mut seed.text),
+                _ => {}
+            }
+        }
+        seeds
+    };
+    let mut prompts = Store::open(&store::beside(&dir.0.join("journal.sqlite3"))).unwrap();
+    prompts
+        .set(
+            &seeds("Search the notes.", "Promise only what is filed."),
+            "search",
+            "Mine: search the notes and the web.",
+            2,
+        )
+        .unwrap();
+
+    fs::write(&search, "Search the notes, then the web.\n").unwrap();
+    fs::write(&promises, "Promise nothing unfiled.\n").unwrap();
+    run(&dir.0, &config, "second", true);
+    let sent = systems(&fake);
+    assert!(sent[1].contains("Mine: search the notes and the web."));
+    assert!(!sent[1].contains("Search the notes, then the web."));
+    assert!(sent[1].contains("Promise nothing unfiled."));
+    assert!(!sent[1].contains("Promise only what is filed."));
+
+    let now = seeds(
+        "Search the notes, then the web.",
+        "Promise nothing unfiled.",
+    );
+    let listed = prompts.list(&now, 3).unwrap();
+    let search = listed.iter().find(|p| p.id == "search").unwrap();
+    assert!(search.against_older_seed);
+    assert_eq!(search.seed_text, "Search the notes, then the web.");
+    let promises = listed
+        .iter()
+        .find(|p| p.id == "no_unfiled_promises")
+        .unwrap();
+    assert!(!promises.against_older_seed);
+    assert_eq!(promises.author, PromptAuthor::Seed);
+    assert_eq!(promises.version, 2);
+}
+
+#[test]
+fn the_c6_methods_list_edit_decide_and_restore_the_core_prompts() {
+    let (_fake, dir, engine) = c6_wire::setup(vec![]);
+    let socket = &engine.socket;
+    let history = |method: &str, body: serde_json::Value| -> CorePromptHistory {
+        serde_json::from_slice(c6_wire::ok(&c6_wire::post(socket, method, &body))).unwrap()
+    };
+    let status =
+        |method: &str, body: serde_json::Value| c6_wire::post(socket, method, &body).status;
+
+    let list: CorePrompts = serde_json::from_slice(c6_wire::ok(&c6_wire::post(
+        socket,
+        "core_prompts",
+        &json!({}),
+    )))
+    .unwrap();
+    let ids: Vec<&str> = list.prompts.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, Core::ids());
+    assert!(dir.path(store::FILE_NAME).exists());
+    assert_eq!(list.prompts[3].text, shipped_text("search"));
+
+    let set = history(
+        "core_prompt_set",
+        json!({"id": "search", "text": " Mine.\n"}),
+    );
+    assert_eq!((set.prompt.text.as_str(), set.prompt.version), ("Mine.", 2));
+    assert_eq!(set.prompt.author, PromptAuthor::Owner);
+    assert_eq!(set.versions.len(), 2);
+
+    let proposed = Store::open(&dir.path(store::FILE_NAME))
+        .unwrap()
+        .propose(&shipped(), "search", "Agent's text.", "shorter", 5)
+        .unwrap();
+    let pending = history("core_prompt", json!({"id": "search"}));
+    assert_eq!(pending.prompt.pending.len(), 1);
+    assert_eq!(pending.prompt.text, "Mine.");
+    let rejected = history(
+        "core_prompt_decide",
+        json!({"id": "search", "version": proposed, "confirm": false}),
+    );
+    assert_eq!(rejected.versions[0].status, PromptStatus::Rejected);
+    assert_eq!(rejected.prompt.text, "Mine.");
+    assert_eq!(
+        status(
+            "core_prompt_decide",
+            json!({"id": "search", "version": proposed, "confirm": true})
+        ),
+        400
+    );
+
+    let back = history("core_prompt_restore", json!({"id": "search"}));
+    assert_eq!(back.prompt.text, shipped_text("search"));
+    assert_eq!(back.prompt.author, PromptAuthor::Seed);
+    let again = history("core_prompt_restore", json!({"id": "search", "version": 2}));
+    assert_eq!(again.prompt.text, "Mine.");
+    assert_eq!(again.versions[0].restored_from, Some(2));
+
+    assert_eq!(status("core_prompt", json!({"id": "no_such_prompt"})), 404);
+    assert_eq!(
+        status("core_prompt_set", json!({"id": "search", "text": " \n "})),
+        400
+    );
+    assert_eq!(
+        status("core_prompt_set", json!({"id": "Search", "text": "x"})),
+        400
+    );
+    assert_eq!(
+        status("core_prompt_restore", json!({"id": "search", "version": 0})),
+        400
+    );
+    assert_eq!(status("core_prompts", json!({"id": "search"})), 400);
+}

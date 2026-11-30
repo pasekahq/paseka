@@ -249,6 +249,7 @@ fn two_sessions_run_every_ported_feature_through_one_serve_on_fakes() {
             "archive_search",
             "archive_read",
             "set_model",
+            "core_prompt_propose",
             "react_to_message",
             "mcp__notes__lookup",
         ]
