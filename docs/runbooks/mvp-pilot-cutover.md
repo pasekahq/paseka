@@ -125,7 +125,7 @@ Pass: the `routes` call of step 4 answers as `<PASEKA_USER>`.
 
 ### 1.3 The release of `<TAG>`
 
-As `<PASEKA_USER>`, from the assets of the GitHub release `<TAG>` (README, "Release and install";
+As `<PASEKA_USER>`, from the assets of the GitHub release `<TAG>` (docs/install.md;
 ADR-0112), with `<PASEKA_CHECKOUT>` at `<TAG>`:
 
 ```sh

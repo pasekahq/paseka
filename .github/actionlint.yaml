@@ -15,5 +15,5 @@ paths:
       - 'SC2086:info:'
   .github/workflows/ci.yml:
     ignore:
-      # The README's deploy/*.sh paths match [A-Za-z0-9_.-] only, so word splitting is safe.
+      # The docs' deploy/*.sh paths match [A-Za-z0-9_.-] only, so word splitting is safe.
       - 'SC2013:info:'
