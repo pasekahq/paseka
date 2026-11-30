@@ -99,5 +99,5 @@ body { line-height: 1.55; }
 
 /* One column stays one column: a tab's two columns and the settings' two stack here. */
 @media (min-width: 1000px) {
-  .view-grid, .main[data-page="settings"] { grid-template-columns: minmax(0, 1fr); }
+  .view-grid, .main[data-page="settings"], .main[data-page="models"] { grid-template-columns: minmax(0, 1fr); }
 }

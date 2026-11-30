@@ -11,3 +11,15 @@ paseka-api login          # prints http://127.0.0.1:8760/#/login/<token>
 From another machine, open an SSH tunnel first (`ssh -L 8760:127.0.0.1:8760 <server>`) and open
 the link there. A public address is the owner's choice: a reverse proxy with TLS in front and
 `api.url` set to its address, which the link then uses. The session cookie lasts 30 days.
+
+## Models and subscriptions
+
+Settings → "Models and subscriptions" (ADR-0130 section 9) shows which model and effort each qb
+route runs, on which ladder step, and the logins by name with their state and limits; key values
+and credential files are never shown. It needs `qb.socket` in `paseka.toml` (the engine's key).
+For the logins' state and windows, give the dashboard its own qbd client: add a `[[clients]]`
+entry with a fresh bearer's `bearer_sha256` to qbd's config, put the bearer in a file only this
+account reads, and set `api.qbd_bearer_file` to it (`api.qbd_socket` if qbd is not at
+`/run/qb/qb.sock`). A switch is qb's own edit of the gateway config (`PUT
+/v1/model/config/routes`, with a backup beside the file); set `api.models_edit = false` to make
+the page read-only, for example when the gateway also serves another assistant.
