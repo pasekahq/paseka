@@ -110,7 +110,7 @@ def vendor_cooling_down(h):
     cooldown(h.conn, until=START + 1800)
     return (START, 'vendor_cooldown:claude', {'vendor': 'claude', 'failures': 3, 'until': START + 1800},
             'Hive watchdog: vendor claude is cooling down after 3 provider failures; no head of it starts for another '
-            '30 min.')
+            '30 min; once the cause is fixed, lift it with `hive.py cooldown clear claude --reason TEXT`.')
 
 
 def qb_near_its_limit(h):

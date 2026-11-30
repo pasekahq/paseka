@@ -180,6 +180,19 @@ The secretary reaches the verbs through `paseka-hive-mcp`'s `hive_reminder` and 
 `reminder` (ADR-0101). The kinds `reminder_due`, `reminder_fallback` and `watchdog_alert` need the `paseka` delivery
 adapter: the `drop` adapter's older inbox library refuses them, and then only the fallback reaches the owner.
 
+## Cooldowns
+
+A vendor's provider failures open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
+`[provider_cooldown] base_s` doubling up to `max_s`; a run of the vendor that exits 0 deletes it), and an external
+executor's refused login `executor_cooldown:<name>` (`Dispatcher.start_cooldown`, its `cooldown_s`). While one is
+active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `admit_external` holds the executor's
+sends; both are read on every tick, so a card waits no longer than the key. `hive.py cooldown list [--json]` prints the
+active ones (kind, name, until, failures or reason; `dispatcher.cooldowns`). `hive.py cooldown clear NAME --reason TEXT
+[--by ACTOR]` (`Dispatcher.clear_cooldown`), under the dispatcher's lock file, deletes both keys of NAME that are
+active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
+card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
+line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
+
 ## Watchdog
 
 `hive.py watchdog` (`watchdog.Watchdog.run`, ADR-0101) is one run of the stall watchdog, a oneshot outside the
@@ -266,6 +279,8 @@ it last saw outside `done`/`cancelled`. That is enough only while hive code keep
 - Any change to a `done` or `cancelled` card writes an event on that card in the same transaction. So does any
   change or removal of a link, on its `card_id`, and any change to a run that has ended and been handled.
 - A new card, link, run, gate or event needs no event of its own.
+- An event without a card (`card_id` NULL) records a change of hive-wide state outside the board; the one kind is
+  `cooldown_cleared` (Cooldowns, above).
 
 `tests/hive/journal_watch.py` checks this on every store connection of every test. It adds TEMP triggers to the
 connection and wraps `store.tx`; writes made by test code that arranges a board are skipped. A change that breaks

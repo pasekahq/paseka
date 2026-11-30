@@ -216,7 +216,8 @@ class Watchdog:
             facts = {'vendor': vendor, 'failures': cooldown['failures'], 'until': cooldown['until']}
             out.append((f'vendor_cooldown:{vendor}', facts,
                         f"Hive watchdog: vendor {vendor} is cooling down after {cooldown['failures']} provider failures; "
-                        f"no head of it starts for another {minutes(cooldown['until'] - now)} min."))
+                        f"no head of it starts for another {minutes(cooldown['until'] - now)} min; once the cause is "
+                        f"fixed, lift it with `hive.py cooldown clear {vendor} --reason TEXT`."))
         return out
 
     def qb_limit(self, now):
