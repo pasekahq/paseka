@@ -20,6 +20,7 @@ use paseka_contracts::generated::c12::Face;
 use serde_json::{Map, Value, json};
 
 use super::Host;
+use super::host::SETTINGS_TOOL;
 use super::manifest::text_in;
 
 /// The endpoint's path.
@@ -478,10 +479,11 @@ impl Server {
         Answer::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
     }
 
-    /// The `tools/list` result: the `agent` tools of the enabled plugins.
+    /// The `tools/list` result: the `agent` tools of the enabled plugins, and the host's
+    /// [`SETTINGS_TOOL`] while an enabled plugin has settings.
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
-        let tools: Vec<Value> = self
+        let mut tools: Vec<Value> = self
             .host
             .agent_tools()
             .iter()
@@ -493,6 +495,13 @@ impl Server {
                 })
             })
             .collect();
+        let with_settings = self.host.packages().iter().any(|p| {
+            self.host.enabled(p.name())
+                && p.manifest.setting.as_ref().is_some_and(|s| !s.is_empty())
+        });
+        if with_settings {
+            tools.push(settings_tool(lang));
+        }
         json!({ "tools": tools })
     }
 
@@ -506,6 +515,26 @@ impl Server {
             Some(_) => return rpc_error(id, INVALID_PARAMS, "arguments must be an object"),
         };
         let lang = self.host.settings().lang;
+        if name == SETTINGS_TOOL {
+            let result = match self.host.agent_settings(&arguments, lang) {
+                Ok(output) => {
+                    eprintln!("paseka-plugins: {name} ok");
+                    json!({
+                        "content": [{"type": "text", "text": output.to_string()}],
+                        "structuredContent": output,
+                        "isError": false,
+                    })
+                }
+                Err(refusal) => {
+                    eprintln!("paseka-plugins: {name} {}", refusal.code.as_str());
+                    json!({
+                        "content": [{"type": "text", "text": format!("{}: {}", refusal.code.as_str(), refusal.message)}],
+                        "isError": true,
+                    })
+                }
+            };
+            return rpc_result(id, &result);
+        }
         let Some(package) = self
             .host
             .owner_of(name)
@@ -536,6 +565,39 @@ impl Server {
         };
         rpc_result(id, &result)
     }
+}
+
+/// The host's [`SETTINGS_TOOL`] as `tools/list` shows it, its description in `lang`.
+fn settings_tool(lang: &str) -> Value {
+    let description = if lang == "ru" {
+        "Настройки включённого плагина (цели, время напоминаний) со значениями на сегодня. С `set` \
+         меняет их так, как владелец попросил в этом разговоре: только названные им значения, \
+         ничего не придумывая; датированные действуют с `valid_from` (по умолчанию с сегодня). \
+         Диапазон пишется `мин-макс`, например `2000-2200`; пустая строка снимает значение."
+    } else {
+        "An enabled plugin's settings (targets, reminder times) with their values in force today. \
+         With `set`, change them as the owner asked in this conversation: only values the owner \
+         named, never invented; dated ones take effect from `valid_from` (today by default). A \
+         range is `min-max`, such as `2000-2200`; an empty text clears a value."
+    };
+    json!({
+        "name": SETTINGS_TOOL,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["plugin"],
+            "properties": {
+                "plugin": {"type": "string", "description": "The plugin's name, such as `nutrition`."},
+                "set": {
+                    "type": "object",
+                    "description": "Setting key to its new value.",
+                    "additionalProperties": {"type": ["string", "number", "boolean"]}
+                },
+                "valid_from": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+            }
+        }
+    })
 }
 
 fn rpc_result(id: &Value, result: &Value) -> Value {

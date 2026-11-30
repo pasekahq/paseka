@@ -472,3 +472,111 @@ fn dishes_waiting_questions_and_periods() {
         json!("not found locally; online lookup unavailable")
     );
 }
+
+#[test]
+fn an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal() {
+    let store = Store::new("asked");
+    // One apple, no weight: the program logs one piece (180 g) and asks how many it was.
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "an apple", "items": [{"product": "apple", "unit": "piece"}]}),
+    );
+    assert_eq!(
+        value(&logged, "/meal/totals/energy_kcal/value"),
+        json!(93.6)
+    );
+    let asked = value(&logged, "/asked");
+    assert_eq!(asked.as_array().map(Vec::len), Some(1), "{asked}");
+    assert_eq!(
+        value(&logged, "/asked/0/options"),
+        json!([
+            "half a piece (90 g)",
+            "one piece (180 g)",
+            "two pieces (360 g)"
+        ])
+    );
+    let qid = value(&logged, "/asked/0/id");
+    let meal = value(&logged, "/meal/meal_id");
+    // The question is open for the web and the chat alike.
+    let open = store.ok("nutrition_waiting", json!({}));
+    assert_eq!(value(&open, "/open/0/id"), qid);
+    assert_eq!(value(&open, "/open/0/meal_id"), meal);
+    // The first answer wins and corrects the meal in place, as a revision.
+    let answer = store.call(
+        "nutrition_waiting",
+        json!({"answer": {"id": qid, "option": "two pieces (360 g)"}}),
+    );
+    assert!(answer.ok, "{:?}", answer.refusal);
+    let names: Vec<String> = answer.events.unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["nutrition.meal_corrected"]);
+    let answered = answer.result.unwrap();
+    assert_eq!(value(&answered, "/answered/applied"), json!(true));
+    assert_eq!(
+        value(&answered, "/answered/meal/totals/energy_kcal/value"),
+        json!(187.2)
+    );
+    assert_eq!(value(&answered, "/open"), json!([]));
+    assert_eq!(store.count("SELECT COUNT(*) FROM meal"), 1);
+    assert_eq!(store.count("SELECT COUNT(*) FROM meal_revision"), 1);
+    let (code, _) = store.refused(
+        "nutrition_waiting",
+        json!({"answer": {"id": qid, "option": "one piece (180 g)"}}),
+    );
+    assert_eq!(code, RefusalCode::Conflict);
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/totals/energy_kcal/value"), json!(187.2));
+
+    // A usual portion answered with free text in grams.
+    let rice = store.ok(
+        "nutrition_log",
+        json!({"words": "rice", "items": [{"product": "rice"}]}),
+    );
+    assert_eq!(value(&rice, "/meal/totals/energy_kcal/value"), json!(252.0));
+    let qid = value(&rice, "/asked/0/id");
+    let answered = store.ok(
+        "nutrition_waiting",
+        json!({"answer": {"id": qid, "text": "150 г"}}),
+    );
+    assert_eq!(value(&answered, "/answered/applied"), json!(true));
+    assert_eq!(
+        value(&answered, "/answered/meal/totals/energy_kcal/value"),
+        json!(540.0)
+    );
+
+    // A text without grams is kept as the answer and changes nothing.
+    let buckwheat = store.ok(
+        "nutrition_log",
+        json!({"words": "buckwheat", "items": [{"product": "buckwheat"}]}),
+    );
+    let qid = value(&buckwheat, "/asked/0/id");
+    let answered = store.ok(
+        "nutrition_waiting",
+        json!({"answer": {"id": qid, "text": "a big plate"}}),
+    );
+    assert_eq!(value(&answered, "/answered/applied"), json!(false));
+    assert_eq!(value(&answered, "/answered/answer"), json!("a big plate"));
+
+    // A meal corrected before the answer keeps the correction: the answer applies nothing.
+    let more = store.ok(
+        "nutrition_log",
+        json!({"words": "more rice", "at": "08:00", "items": [{"product": "rice", "unit": "portion"}]}),
+    );
+    let qid = value(&more, "/asked/0/id");
+    let id = value(&more, "/meal/meal_id");
+    store.ok(
+        "nutrition_correct",
+        json!({"meal_id": id, "reason": "the owner said 100 g", "items": [{"product": "rice", "amount": 100}]}),
+    );
+    let answered = store.ok(
+        "nutrition_waiting",
+        json!({"answer": {"id": qid, "option": "two portions (140 g)"}}),
+    );
+    assert_eq!(value(&answered, "/answered/applied"), json!(false));
+
+    // Amounts the owner gave open no question.
+    let weighed = store.ok(
+        "nutrition_log",
+        json!({"words": "rice 80 g", "at": "07:00", "items": [{"product": "rice", "amount": 80}]}),
+    );
+    assert!(weighed.get("asked").is_none(), "{weighed}");
+}

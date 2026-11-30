@@ -79,8 +79,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on
   `PATH`; one run per call, the plugin's lock held, killed at 30 s. The day of every request comes
   from `engine.timezone` and `engine.day_start` (`plugins/zone.rs`, a copy of the channels' TZif
-  reader). Its MCP face lists only the `agent` tools of enabled plugins; the client socket serves
-  C12 `ClientRequest`. `tests/plugins.rs` runs it with the real `paseka-plugin-nutrition` and the
+  reader). Its MCP face lists only the `agent` tools of enabled plugins and its own
+  `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
+  every value checked before any is stored); the client socket serves C12 `ClientRequest`. With
+  `hive_mcp.hive_command` and `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled
+  plugin whose time is set as one hive reminder series (`plugins/series.rs`: the hive's CLI by
+  argv, a cleared environment, 60 s, only `create` and `stop`; the table `series` of the registry;
+  ADR-0129 section 9, amendment of 2026-11-30). `tests/plugins.rs` runs it with the real `paseka-plugin-nutrition` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.
