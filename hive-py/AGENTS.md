@@ -88,6 +88,11 @@ and a `series_run` card without a `followup` link (a run of a schedule or series
 it under `instances`). A card created with `--followup-of` has that link and is placed like any other card,
 whatever class it inherited.
 
+Beside the columns, `series` lists the open rules (`api.board_series`, query `api.BOARD_SERIES` through `cards_board`): every
+`recurring` card not `done` or `cancelled`, not stopped and with a next start (`series_open`), soonest first, each with
+`id`, `title`, `card_class`, `source`, `created_by`, `reminder` (the text of a reminder series, else null),
+`next_start`, `every`, `cron` and `tz`. A dashboard reads its upcoming reminders here (paseka-api, Home's "next").
+
 Every other card is placed by the first matching row:
 
 | State | Also | Place | Badge | `cause` | Reason fields |

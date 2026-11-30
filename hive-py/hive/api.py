@@ -924,6 +924,33 @@ BOARD_CARDS = """SELECT c.*, p.target_id AS parent, f.target_id AS followup_of
                    AND c.kind != 'recurring' AND (c.card_class != 'series_run' OR f.target_id IS NOT NULL)
                  ORDER BY c.priority DESC, c.created_at, c.rowid, f.target_id"""
 
+# The open series beside the board: every recurring card (the rule of a schedule or series) not final and not stopped,
+# read by key through store.cards_board, one index range per class (the classes are classification.CLASSES).
+BOARD_SERIES = """SELECT * FROM cards
+                  WHERE card_class IN ('owner_task', 'series_run', 'system', 'followup') AND kind = 'recurring'
+                    AND state NOT IN ('done', 'cancelled') AND series_stopped IS NULL
+                  ORDER BY id"""
+SERIES_FIELDS = ('id', 'title', 'card_class', 'source', 'created_by', 'reminder')
+
+
+def board_series(conn):
+    """The open series soonest first: each rule with a next start (`series_open`), its source, creator, reminder text,
+    period or cron and `next_start`. A rule past its max runs or its until has none and is left out."""
+    out = []
+    for c in conn.execute(BOARD_SERIES).fetchall():
+        created = None
+        if c['series_max'] is not None:
+            created = conn.execute("SELECT count(*) FROM links WHERE target_id=? AND kind='series'",
+                                   (c['id'],)).fetchone()[0]
+        if c['series_next'] is None or not series_open(c, created or 0):
+            continue
+        entry = {k: c[k] for k in SERIES_FIELDS}
+        entry.update(next_start=period_start(c, c['series_next']), every=c['series_every'], cron=c['series_cron'],
+                     tz=c['series_tz'])
+        out.append(entry)
+    out.sort(key=lambda e: (e['next_start'], e['id']))
+    return out
+
 
 def waiting(badge, cause, reason=None, cards=(), until=None):
     return 'waiting', {'badge': badge, 'cause': cause, 'reason': reason, 'cards': list(cards), 'until': until}
@@ -1025,7 +1052,8 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     """The board at `now`: each card not off the board in one of BOARD_COLUMNS, queue order in 'in_progress', longest
     waiting first in 'waiting' (waiting_since, then age, then id), newest finish first in 'done'; 'archive' holds the
     `archive_limit` newest archived cards.
-    `alive(run, cgroup_root)` is the process probe of active runs."""
+    `alive(run, cgroup_root)` is the process probe of active runs. 'series' lists the open series off the board
+    (board_series)."""
     columns = {name: [] for name in BOARD_COLUMNS}
     archive = []
     for card in conn.execute(BOARD_CARDS).fetchall():
@@ -1038,7 +1066,8 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     columns['waiting'].sort(key=lambda e: (e['waiting_since'], e['created_at'], e['id']))
     columns['done'].sort(key=lambda e: e['finished_at'], reverse=True)
     archive.sort(key=lambda e: e['finished_at'], reverse=True)
-    return {'now': now, 'done_window_s': DONE_WINDOW_S, 'columns': columns, 'archive': archive[:archive_limit]}
+    return {'now': now, 'done_window_s': DONE_WINDOW_S, 'columns': columns, 'archive': archive[:archive_limit],
+            'series': board_series(conn)}
 
 
 def wait(conn, card_id, timeout, poll=0.25):
