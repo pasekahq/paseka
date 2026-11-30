@@ -25,17 +25,16 @@ Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plug
   is built the structure of a plugin has to be fixed. The owner asked to start with nutrition,
   where the most has accumulated.
 - What has accumulated. The reference secretary (the owner's own deployment, private) has kept a
-  food journal for ten weeks. Its parts, and what each taught:
+  food journal for several weeks. Its parts, and what each taught:
   - A day file per logical day, written by a script that refuses a meal without all seven
-    values (energy, protein, fat, carbohydrate, saturated fat, free sugar, fibre). About 540
-    meal records over 69 days; 99.8 % carry all seven values, **84 % carry at least one
-    estimate**, a share were written after the fact (the time eaten differs from the time
-    logged), 16 % carry caffeine. The record shape drifted: besides the documented keys, seven
-    ad-hoc keys appeared (notes on values, the basis of a caffeine figure, a correction time),
-    and one record carries its values flat instead of nested. A composite meal is one record
-    with the components only in its text, so it cannot be recomputed when a product's values are
-    corrected.
-  - A catalogue of the owner's products in free Markdown: about 90 entries with aliases ("the
+    values (energy, protein, fat, carbohydrate, saturated fat, free sugar, fibre). Almost every
+    record carries all seven values, **most carry at least one estimate**, many were written
+    after the fact (the time eaten differs from the time logged), and some carry caffeine. The
+    record shape drifted: besides the documented keys, several ad-hoc keys appeared (notes on
+    values, the basis of a caffeine figure, a correction time), and one record carries its
+    values flat instead of nested. A composite meal is one record with the components only in
+    its text, so it cannot be recomputed when a product's values are corrected.
+  - A catalogue of the owner's products in free Markdown: entries with aliases ("the
     pudding", "the granola"), brand, pack size, the default portion, values per 100 g with a
     source mark (label or estimate), caffeine per serving, spoon and portion calibrations, the
     current batch-cooked dish, places and their dishes, and an archive of products from a
@@ -44,7 +43,7 @@ Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plug
     (new brand) in the catalogue first, then it is logged; the source order is label, then Open
     Food Facts by barcode or name, then an estimate, and the record names the source; a weight
     without a qualifier is raw, before cooking.
-  - A skill with about 95 reference notes of corrections: leftovers spread over days, a pot
+  - A skill with many reference notes of corrections: leftovers spread over days, a pot
     cooked once and eaten in parts, a photo of the dish first and of the label later, a pack
     eaten in fractions, the same meal reported twice, a correction that must edit in place, a
     "drank it" that answered a reminder of something else, a meal from a named place whose menu
