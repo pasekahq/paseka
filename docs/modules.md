@@ -1,0 +1,28 @@
+# Modules
+
+Status: alpha. The agent loop (`paseka-engine`, against qb's model gateway), the Telegram channel
+(`paseka-channels`) and the owner inbox (`paseka-core`) make the MVP (see the [roadmap](roadmap.md) and
+[ROADMAP.md](../ROADMAP.md)); `paseka-memory` serves the archive store as a daemon; `paseka-hive` and
+`paseka-glue` are still empty shells. Code moves in step by step from the existing Python system.
+
+| Crate | Purpose |
+|---|---|
+| `paseka-contracts` | Rust types generated from `contracts/` |
+| `paseka-core` | owner inbox and events, module registry, config, notifications, MCP tools, `paseka` CLI, `paseka-connectors` runner of the source connectors |
+| `paseka-hive` | task cards executed by agent "heads", acceptance, delivery |
+| `paseka-garden` | garden of typed facts about the owner's life and their retrieval ([README](../crates/garden/README.md)) |
+| `paseka-memory` | archive of raw items of every source and the forest of session summaries made from it (C10) ([README](../crates/memory/README.md)) |
+| `paseka-runtime-adapters` | bridges to agent runtimes |
+| `paseka-channels` | owner channels (Telegram first) |
+| `paseka-glue` | bridges to standalone products (quota balancer, A2A gate) |
+| `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |
+| `paseka-connector-test` | source connector over a synthetic source, the test subject of the connector runner (C11) |
+| `paseka-connector-mcp-example` | source connector wrapping a ready MCP server's listing tool, the pattern for wrapping one; not released (C11) |
+| `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([details](dashboard.md), ADR-0130) |
+| `paseka-priv` | privileged helper: a root daemon that runs a fixed, audited list of root commands for an engine installed with its sandbox, which has no sudo (ADR-0073, ADR-0117) |
+
+Modules never depend on each other; they share only the generated contract types and talk
+over the wire. Standalone products (for example [qb](https://github.com/pasekahq/quota-balancer))
+live in their own repositories and are pinned in [`ecosystem.lock`](../ecosystem.lock).
+The current module graph: [docs/architecture/module-map.md](architecture/module-map.md).
+Decisions: [docs/architecture/adr/](architecture/adr/).

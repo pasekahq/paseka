@@ -14,7 +14,7 @@ The MVP slice is built and piloted: the agent loop (`paseka-engine`) against qb'
 gateway, the Telegram channel (`paseka-channels`) and the owner inbox delivery (`paseka-core`).
 Alpha pre-releases are published from CI on the
 [releases page](https://github.com/pasekahq/paseka/releases), for testers who can follow a
-runbook, not for general use; [Release and install](README.md#release-and-install) says how to
+runbook, not for general use; [Release and install](docs/install.md) says how to
 install one. Stage 1 below is not done until all of its criteria are met.
 
 ## Stage 1: alpha (first pre-release, `v0.1.0-alpha`)

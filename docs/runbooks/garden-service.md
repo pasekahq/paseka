@@ -28,7 +28,7 @@ only `paseka/`, so the socket lies there.
 
 The release holds `paseka-garden` and its embedder helper `paseka-garden-embed`, both static, and
 `deploy/install.sh` puts both and `paseka-garden.service` in place with the other binaries and units
-(README, "Release and install"):
+(docs/install.md):
 
 ```sh
 <PASEKA_CHECKOUT>/deploy/install.sh <RELEASE_DIR>
