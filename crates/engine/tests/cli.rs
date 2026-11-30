@@ -30,10 +30,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 /// The binary in `cwd` with no inherited engine settings; with neither `--config` nor
 /// `PASEKA_CONFIG` it looks for `cwd/paseka/paseka.toml`.
 /// The built-in tools every turn advertises after the five file and shell tools, in order.
-const LATER_TOOLS: [&str; 8] = [
+const LATER_TOOLS: [&str; 9] = [
     "skills_list",
     "skill_view",
     "memory",
+    "secrets_list",
     "session_search",
     "forget",
     "archive_search",
@@ -1525,9 +1526,9 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     );
 
     let tools = tool_names(&fake);
-    assert_eq!(tools[5..13], LATER_TOOLS);
+    assert_eq!(tools[5..14], LATER_TOOLS);
     assert_eq!(
-        tools[13..],
+        tools[14..],
         ["garden_search", "garden_review", "garden_propose"]
     );
 }
@@ -2595,9 +2596,9 @@ fn the_next_turn_repeats_the_system_text_tools_and_stored_history_of_the_last_by
         .into_iter()
         .map(|t| t.name)
         .collect();
-    assert_eq!(tools[5..13], LATER_TOOLS);
+    assert_eq!(tools[5..14], LATER_TOOLS);
     assert_eq!(
-        tools[13..],
+        tools[14..],
         [
             "mcp__notes__lookup",
             "mcp__notes__append",

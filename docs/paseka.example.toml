@@ -309,7 +309,7 @@ actor = "secretary"
 timeout = 120
 hold = false
 
-# paseka-plugins: the product plugins' host (ADR-0126, ADR-0128). Which plugins are on is its state;
+# paseka-plugins: the product plugins' host (ADR-0126, ADR-0129). Which plugins are on is its state;
 # `paseka plugin enable <name>` turns one on. The engine reaches its tools as
 # `[engine.mcp.plugins]` with `url = "http://<listen>/mcp"` and `env_file` the same file.
 [plugins]
@@ -325,3 +325,29 @@ env_file = "/srv/example/state/plugins/mcp.env"
 device = "/dev/vdz"
 read_iops = 300
 write_iops = 300
+
+# Stash level 1, the owner's secrets (ADR-0128): paseka-tg writes them from its one-time form,
+# paseka-engine reads them for {{secret:NAME}}. Both keys are optional; no key holds a secret.
+[stash]
+# Unset: paseka/telegram/stash under $XDG_STATE_HOME, else under $HOME/.local/state.
+dir = "/srv/example/state/paseka/telegram/stash"
+# The static form page the button of /secret opens; unset, the project's GitHub Pages copy.
+form_url = "https://pasekahq.github.io/paseka/stash/"
+
+# paseka-feedback: signals of an unhappy owner, response time, local insights, the anonymous batch
+# and bug reports, which leave only after the owner's yes to their exact bytes (ADR-0127, ADR-0131).
+# Every key is optional; these are the defaults. The store is $XDG_STATE_HOME/paseka/feedback.
+[feedback]
+collect = true
+share = "ask"
+ask_at = "20:00"
+retry_window = "120s"
+slow_first_ms = 30000
+slow_total_ms = 180000
+negative_reactions = "👎 💩 🤬 😡 🤮 🙈"
+positive_reactions = "👍 ❤ 🔥 👏 🙏 💯"
+bug_offer = "draft"
+bug_route = "compact"
+bug_window = 6
+bug_drafts_per_day = 5
+bug_offers_per_day = 2

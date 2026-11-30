@@ -1,4 +1,4 @@
-//! `paseka-plugins`: the product plugins' host (ADR-0126, ADR-0128). `serve` is the daemon: the
+//! `paseka-plugins`: the product plugins' host (ADR-0126, ADR-0129). `serve` is the daemon: the
 //! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries and
 //! `core.day_closed`; `list`, `enable NAME` and `disable NAME` are the console's operations, sent
 //! to the daemon when it runs and done here under its lock when it does not; `exec` is the

@@ -209,3 +209,7 @@ hive_config = "/srv/example/hive/config.toml"
 actor = "secretary"
 timeout = 120
 hold = false
+
+[stash]
+dir = "/srv/example/state/paseka/telegram/stash"
+form_url = "https://example.invalid/paseka/stash/"

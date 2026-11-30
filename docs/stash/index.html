@@ -1,0 +1,168 @@
+<!doctype html>
+<!-- Stash level 1 (ADR-0128): the one-time form of the owner's secrets. The paseka bot's /secret
+     button opens it as a Telegram Mini App with ?v=1&t=<token>&k=<server key>&l=<ru|en>. The value
+     is sealed here to the server's one-time key (seal.mjs) and goes back through
+     Telegram.WebApp.sendData; Telegram and GitHub Pages never see it. No analytics, no request
+     besides telegram-web-app.js. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>paseka: secret</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 16px; font: 16px/1.4 system-ui, sans-serif;
+    background: var(--tg-theme-bg-color, Canvas); color: var(--tg-theme-text-color, CanvasText);
+  }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  .hint { color: var(--tg-theme-hint-color, GrayText); font-size: 14px; margin: 4px 0 0; }
+  input, textarea {
+    box-sizing: border-box; width: 100%; padding: 10px; font: inherit; border-radius: 8px;
+    border: 1px solid var(--tg-theme-hint-color, GrayText);
+    background: var(--tg-theme-secondary-bg-color, Field); color: inherit;
+  }
+  textarea { min-height: 140px; font-family: ui-monospace, monospace; font-size: 14px; }
+  .row { display: flex; gap: 12px; margin-top: 8px; font-size: 14px; }
+  .row label { display: inline; margin: 0; font-weight: normal; }
+  button {
+    margin-top: 20px; width: 100%; padding: 12px; font: inherit; font-weight: 600; border: 0;
+    border-radius: 8px; background: var(--tg-theme-button-color, #2481cc);
+    color: var(--tg-theme-button-text-color, #fff);
+  }
+  button:disabled { opacity: .5; }
+  #error { color: #d33; min-height: 1.4em; margin-top: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<p id="outside" hidden></p>
+<form id="form" autocomplete="off" hidden>
+  <label for="name" id="name-label"></label>
+  <input id="name" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false"
+         placeholder="github_token" required>
+  <p class="hint" id="name-hint"></p>
+  <label for="comment" id="comment-label"></label>
+  <input id="comment" maxlength="200" spellcheck="false">
+  <label for="value" id="value-label"></label>
+  <input id="value" type="password" autocomplete="new-password" spellcheck="false">
+  <textarea id="value-lines" spellcheck="false" autocomplete="off" hidden></textarea>
+  <div class="row">
+    <span><input type="checkbox" id="show"> <label for="show" id="show-label"></label></span>
+    <span><input type="checkbox" id="multi"> <label for="multi" id="multi-label"></label></span>
+  </div>
+  <p class="hint" id="value-hint"></p>
+  <button type="submit" id="save"></button>
+  <p id="error" role="alert"></p>
+</form>
+<script type="module">
+import { seal, invalidField, MAX_PAYLOAD_BYTES } from './seal.mjs';
+
+const TEXTS = {
+  en: {
+    title: 'Add a secret',
+    outside: 'This form works only from the 🔐 button the paseka bot sends after /secret.',
+    name: 'Name',
+    nameHint: 'Letters, digits, _ . - (up to 64), for example github_token. The assistant refers to it as {{secret:NAME}}.',
+    comment: 'Comment (optional)',
+    value: 'Value',
+    show: 'Show',
+    multi: 'Multi-line',
+    valueHint: 'Encrypted here for your server only; Telegram, this page and the assistant never see it.',
+    save: 'Save',
+    bad: {
+      name: 'The name must be 1 to 64 letters, digits, _ . -',
+      comment: 'The comment is longer than 200 characters.',
+      value: 'The value must be 1 to 2048 bytes.',
+    },
+    tooLarge: 'Too large to send through Telegram; shorten the value or the comment.',
+    failed: 'Could not encrypt the form. Send /secret to the bot again.',
+  },
+  ru: {
+    title: 'Добавить секрет',
+    outside: 'Эта форма работает только из кнопки 🔐, которую бот paseka присылает после /secret.',
+    name: 'Имя',
+    nameHint: 'Буквы, цифры, _ . - (до 64), например github_token. Ассистент обращается к секрету как {{secret:ИМЯ}}.',
+    comment: 'Комментарий (необязательно)',
+    value: 'Значение',
+    show: 'Показать',
+    multi: 'Несколько строк',
+    valueHint: 'Шифруется здесь только для вашего сервера; ни Telegram, ни эта страница, ни ассистент его не видят.',
+    save: 'Сохранить',
+    bad: {
+      name: 'Имя: от 1 до 64 символов — буквы, цифры, _ . -',
+      comment: 'Комментарий длиннее 200 символов.',
+      value: 'Значение: от 1 до 2048 байт.',
+    },
+    tooLarge: 'Слишком много для отправки через Telegram; сократите значение или комментарий.',
+    failed: 'Не удалось зашифровать форму. Отправьте боту /secret ещё раз.',
+  },
+};
+
+const params = new URLSearchParams(location.search);
+const t = TEXTS[params.get('l')] || TEXTS.en;
+const $ = (id) => document.getElementById(id);
+document.documentElement.lang = params.get('l') === 'ru' ? 'ru' : 'en';
+document.title = t.title;
+$('title').textContent = t.title;
+
+const app = globalThis.Telegram && Telegram.WebApp;
+const inTelegram = app && app.platform && app.platform !== 'unknown';
+const linked = params.get('v') === '1' && params.get('t') && params.get('k');
+if (!inTelegram || !linked) {
+  $('outside').textContent = t.outside;
+  $('outside').hidden = false;
+} else {
+  app.ready();
+  app.expand();
+  for (const [id, key] of [['name-label', 'name'], ['name-hint', 'nameHint'],
+    ['comment-label', 'comment'], ['value-label', 'value'], ['show-label', 'show'],
+    ['multi-label', 'multi'], ['value-hint', 'valueHint'], ['save', 'save']]) {
+    $(id).textContent = t[key];
+  }
+  $('form').hidden = false;
+  const value = () => ($('multi').checked ? $('value-lines') : $('value')).value;
+  $('show').addEventListener('change', () => {
+    $('value').type = $('show').checked ? 'text' : 'password';
+  });
+  $('multi').addEventListener('change', () => {
+    const multi = $('multi').checked;
+    if (multi) $('value-lines').value = $('value').value;
+    else $('value').value = $('value-lines').value.split('\n')[0];
+    $('value').hidden = multi;
+    $('value-lines').hidden = !multi;
+  });
+  $('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('error').textContent = '';
+    const secret = { name: $('name').value.trim(), comment: $('comment').value.trim(), value: value() };
+    const invalid = invalidField(secret);
+    if (invalid) {
+      $('error').textContent = t.bad[invalid];
+      return;
+    }
+    $('save').disabled = true;
+    try {
+      const payload = await seal(params, secret);
+      if (new TextEncoder().encode(payload).length > MAX_PAYLOAD_BYTES) {
+        $('error').textContent = t.tooLarge;
+        $('save').disabled = false;
+        return;
+      }
+      $('value').value = '';
+      $('value-lines').value = '';
+      app.sendData(payload);
+    } catch (e) {
+      $('error').textContent = t.failed;
+      $('save').disabled = false;
+    }
+  });
+}
+</script>
+</body>
+</html>

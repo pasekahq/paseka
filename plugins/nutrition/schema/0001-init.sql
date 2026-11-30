@@ -1,4 +1,4 @@
--- The nutrition store (ADR-0126 section 11.1, ADR-0129). Values are JSON objects keyed by
+-- The nutrition store (ADR-0126 section 11.1, ADR-0133). Values are JSON objects keyed by
 -- nutrient (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g,
 -- caffeine_mg, salt_g); null is unknown.
 

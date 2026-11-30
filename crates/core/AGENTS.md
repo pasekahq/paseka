@@ -65,7 +65,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   which reads no clock: the daemon passes the time in, so the schedule's tests need no waiting.
   The daemon sleeps until the nearest due time or a run's end, one run per connector across
   processes through the `flock` of `<connectors.state>/<name>/lock`, at most four at once.
-- `paseka-plugins` (module `plugins`, ADR-0128) is the one writer of `<plugins.state>/host.sqlite`
+- `paseka-plugins` (module `plugins`, ADR-0129) is the one writer of `<plugins.state>/host.sqlite`
   (an exclusive `flock` of `host.lock`; the console's `list`, `enable` and `disable` go over the
   client socket while the daemon runs). It runs a plugin's program only through its launcher
   `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules

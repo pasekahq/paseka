@@ -11,6 +11,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::process;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use paseka_contracts::config::Language;
 
@@ -18,6 +19,7 @@ use super::channel::Dispatch;
 use super::follow::Followers;
 use super::outbound::{Closed, Outbox};
 use super::provider::FailureReply;
+use super::stash::Stash;
 use crate::c6::{self, ChatSession};
 use crate::ingress::{Command, Engine, Output, Turn, Zone, run_command};
 
@@ -48,6 +50,7 @@ pub struct Link {
     worker: JoinHandle<()>,
     outbox: Outbox,
     counts: Counts,
+    stash: Option<Stash>,
 }
 
 impl Link {
@@ -82,7 +85,16 @@ impl Link {
             worker,
             outbox,
             counts: Counts::default(),
+            stash: None,
         })
+    }
+
+    /// Answers the owner's stash requests from `stash` (ADR-0128) on the loop thread, never
+    /// through the engine; without one they get a fixed refusal.
+    #[must_use]
+    pub fn with_stash(mut self, stash: Stash) -> Self {
+        self.stash = Some(stash);
+        self
     }
 
     /// Outputs dispatched so far.
@@ -128,6 +140,23 @@ impl Dispatch for Link {
                         command,
                     },
                 );
+            }
+            Output::Stash {
+                chat_id,
+                message_id,
+                request,
+            } => {
+                self.counts.commands += 1;
+                let (text, markup) = match self.stash.as_mut() {
+                    Some(stash) => {
+                        let reply = stash.answer(&request, Instant::now());
+                        (reply.text, reply.markup)
+                    }
+                    None => ("The secret store is not set up.".to_owned(), None),
+                };
+                if let Err(e) = self.outbox.plain(chat_id, Some(message_id), text, markup) {
+                    eprintln!("paseka-tg: reply to chat {chat_id} dropped: {e}");
+                }
             }
             Output::Notice {
                 chat_id,

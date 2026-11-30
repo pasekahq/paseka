@@ -1,0 +1,19 @@
+{
+  "title": "The reminder list was not shown",
+  "expected": "A list of tomorrow's reminders.",
+  "actual": "The assistant waited half a minute on an external tool, which failed, then answered with an apology.",
+  "steps": [
+    "Asked for tomorrow's reminders",
+    "The assistant called a tool of an MCP server",
+    "The tool timed out"
+  ],
+  "owner_words": "it hung and then said sorry",
+  "drafted_by": "someone",
+  "redactions": [
+    {
+      "class": "phone",
+      "count": 1
+    }
+  ],
+  "warnings": []
+}

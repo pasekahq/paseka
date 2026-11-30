@@ -1,4 +1,4 @@
-//! The host's operations (ADR-0128): a tool call through a face, the relay of calls between
+//! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, and the
 //! owner's settings and prompt overrides.
 
@@ -478,7 +478,7 @@ impl Host {
         (values, dated)
     }
 
-    /// The answer to a `Call` of `caller` (ADR-0128 section 7).
+    /// The answer to a `Call` of `caller` (ADR-0129 section 7).
     fn relay(&self, caller: &Package, call: &Call, lang: &str, deadline: Instant) -> CallResult {
         let tool = call.tool.as_str();
         let uses = caller.manifest.uses.as_deref().unwrap_or_default();
@@ -763,7 +763,7 @@ impl Host {
         Ok(())
     }
 
-    /// Turns `name` on (ADR-0128 section 9) and answers its entry in `lang`.
+    /// Turns `name` on (ADR-0129 section 9) and answers its entry in `lang`.
     ///
     /// # Errors
     /// The package is missing or invalid, its uses close a cycle, or its migration or seed

@@ -47,7 +47,7 @@ use paseka_engine::tools::web::{
 use paseka_engine::tools::{
     ArchiveRead, ArchiveSearch, Budget, DuplicateTool, Forget, GardenPropose, GardenReview,
     GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
-    SessionSearch, SetModel,
+    SessionSearch, SetModel, Stash, StashList,
 };
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
@@ -997,8 +997,24 @@ fn tools(
     let skills = &brain.skills;
     let mut registry = Registry::builtin(terminal_output, redactor, service, skills, web.as_ref());
     registry.spill_budget(Budget::from_settings(config, &env)?);
+    let stash = Stash::new(stash_dir(config)?);
+    registry.use_stash(stash.clone());
     registry.register(Box::new(Memory::new(brain)))?;
+    registry.register(Box::new(StashList::new(stash)))?;
     Ok((registry, servers))
+}
+
+/// The directory of the owner's secrets (ADR-0128): `stash.dir`, else the one `paseka-tg`
+/// writes under `XDG_STATE_HOME` or `HOME`; `None` without any of them.
+fn stash_dir(config: &Config) -> Result<Option<PathBuf>, config::Error> {
+    Ok(
+        match config.text(config::STASH_DIR, env(config::STASH_DIR.env))? {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => {
+                paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
+            }
+        },
+    )
 }
 
 /// The garden and the archive the memory tools call, each `None` when its socket is unset.

@@ -1,14 +1,14 @@
-# ADR-0129: The crate `plugin-nutrition`, the program of the nutrition plugin
+# ADR-0133: The crate `plugin-nutrition`, the program of the nutrition plugin
 
 Status: proposed
 Date: 2026-11-30
 Affects: crates/plugin-nutrition, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/nutrition, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, docs/architecture/module-map.md
-Relates to: ADR-0126 sections 2, 11 and 12 (product plugins and nutrition, proposed), ADR-0128 (C12 and the host), ADR-0125 section 6.10 (the plugin eval contract)
+Relates to: ADR-0126 sections 2, 11 and 12 (product plugins and nutrition, proposed), ADR-0129 (C12 and the host), ADR-0125 section 6.10 (the plugin eval contract)
 
 ## Context
 
 ADR-0126 makes nutrition the first product plugin and asks for its program as the crate
-`crates/plugin-<name>`, class 2, with an ADR naming its dependencies. ADR-0128 fixes the wire the
+`crates/plugin-<name>`, class 2, with an ADR naming its dependencies. ADR-0129 fixes the wire the
 program speaks. This record fixes the crate and the choices ADR-0126 leaves to it.
 
 ## Decision
@@ -26,7 +26,7 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
 3. **The store** `store.sqlite` in the plugin's state directory: the tables of ADR-0126 section
    11.1 (`product` with a row per version, `dish`, `meal`, `meal_item` with the value snapshot,
    `meal_revision`, `waiting`, `day_summary`) and `event_seen` (the ids of the events it has
-   handled). The targets are the host's dated settings (ADR-0128 section 4), passed with their
+   handled). The targets are the host's dated settings (ADR-0129 section 4), passed with their
    history in every request, so the store has no `target` table: a past day is judged by the
    values in force on it, and `day_summary` keeps the targets it was closed with.
 4. **The values.** The seven values are energy (kcal), protein, fat, carbohydrate, saturated fat,
@@ -49,8 +49,8 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
    id. `nutrition_waiting` lists open questions, asks one or answers one; it is a `write` tool.
 7. **Phase-1 limits.** `nutrition_lookup_barcode` answers from the local catalogue only, and
    otherwise "not found locally; online lookup unavailable": the host grants no network yet
-   (ADR-0128 section 5). `energy_target_mode` offers only `fixed`; `expenditure` waits for the
-   `body` plugin. The reminders of `[[schedule]]` are declared, not created (ADR-0128 section 9).
+   (ADR-0129 section 5). `energy_target_mode` offers only `fixed`; `expenditure` waits for the
+   `body` plugin. The reminders of `[[schedule]]` are declared, not created (ADR-0129 section 9).
 
 ## Consequences
 

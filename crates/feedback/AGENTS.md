@@ -1,0 +1,25 @@
+# AGENTS.md: `paseka-feedback`
+
+Feedback and anonymous statistics (ADR-0127, ADR-0131): `src/collect.rs` reads the engine's event
+journal from its cursor (`src/journal.rs`, inode and offset across the rotation to `<file>.1`) and
+the spool of marks (`src/spool.rs`) into turns, signals, cases and day aggregates in one
+transaction; `src/outward.rs` is the second allowlist, the only place that decides what can leave;
+`src/batch.rs` builds the pending batch (C13), takes the owner's answer for one sha256, exports the
+approved bytes and keeps the sent log; `src/report.rs` drafts bug reports (C14) with
+`src/guard.rs`, the guards of ADR-0127 section 8.5, and builds the issue link of an approved
+report; `src/insights.rs` is the owner's local report; `src/text.rs` the batch's summary in the
+install language; `src/store.rs` the store and its lock.
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- Nothing leaves without the owner's yes to the exact bytes: `approve` takes a hash prefix of at
+  least 8 hex digits of a `pending` document only, and rebuilds its stored bytes through
+  `outward.rs` before approving; `export` writes the approved bytes, never a rebuild. No code path
+  sends: the crate has no network code. `feedback.share = "auto"` is refused.
+- A field, kind or name reaches a batch or a report's context only through `outward.rs`: tool
+  names of paseka's own list, `mcp` or `other`; route aliases `main`, `compact`, `small` or
+  `custom`; no text, id, path, URL or exact time.
+- Words reach a report only through `guard.rs`, and the owner's picked messages only through the
+  report file, never through the issue link.
+- `mark` writes one spool file and opens no database; every other writer holds `feedback.lock`.
+- Tests use fictional data; build secret-shaped strings at run time so no scanner reads a token.

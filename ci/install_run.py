@@ -60,8 +60,8 @@ SCRIPT = ROOT / "deploy/install.sh"
 UNIT_DIR = ROOT / "deploy/systemd"
 BINS = (
     "paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors", "paseka-memory",
-    "paseka-hive-mcp", "paseka-backup", "paseka-garden", "paseka-garden-embed", "paseka-plugins",
-    "paseka-plugin-nutrition",
+    "paseka-hive-mcp", "paseka-backup", "paseka-feedback", "paseka-garden", "paseka-garden-embed",
+    "paseka-plugins", "paseka-plugin-nutrition",
 )
 UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service",
@@ -403,7 +403,7 @@ def expect_installed(
     record = home / ".local/bin" / RECORD
     if record.exists():
         want[record] = (record.read_bytes(), record.stat().st_mode & 0o7777)
-    # The plugin packages of the release, copied into plugins.dir's default (ADR-0128).
+    # The plugin packages of the release, copied into plugins.dir's default (ADR-0129).
     for line in (release / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
         name = line.split(maxsplit=1)[-1].lstrip("*")
         if name.startswith("plugins/"):

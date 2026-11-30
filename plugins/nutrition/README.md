@@ -1,6 +1,6 @@
 # nutrition — Питание и КБЖУ
 
-The first product plugin of paseka (ADR-0126 section 11, ADR-0129). The program
+The first product plugin of paseka (ADR-0126 section 11, ADR-0133). The program
 `paseka-plugin-nutrition` (crate `crates/plugin-nutrition`) keeps the owner's food journal: a
 catalogue with versions, meals with their items, dishes cooked once and eaten in parts, dated
 targets, waiting questions and closed days. Every number is computed by the program; the agent

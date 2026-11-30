@@ -74,10 +74,10 @@
   "C9": {
     "file": "c9-paseka-toml.schema.json",
     "kind": "json-schema",
-    "version": "0.23.0",
+    "version": "0.25.0",
     "status": "draft",
     "title": "paseka.toml",
-    "source": "ADR-0040, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128",
+    "source": "ADR-0040, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129",
     "generate": "keys",
     "example": "docs/paseka.example.toml"
   },
@@ -103,6 +103,22 @@
     "version": "0.1.0",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0128"
+    "source": "ADR-0126, ADR-0129"
+  },
+  "C13": {
+    "file": "c13-feedback-batch.schema.json",
+    "kind": "json-schema",
+    "version": "0.1.0",
+    "status": "draft",
+    "title": "Feedback batch",
+    "source": "ADR-0127, ADR-0131"
+  },
+  "C14": {
+    "file": "c14-bug-report.schema.json",
+    "kind": "json-schema",
+    "version": "0.1.0",
+    "status": "draft",
+    "title": "Bug report",
+    "source": "ADR-0127, ADR-0131"
   }
 }

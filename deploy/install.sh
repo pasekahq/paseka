@@ -11,7 +11,7 @@
 # that it lists every paseka binary and otherwise only the root helper paseka-priv, connector files
 # connectors/<name>/<file> and plugin package files plugins/<name>/...; the third stops there and
 # writes nothing. The first also copies the plugin packages into
-# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/plugins (mode 0644; ADR-0128). The first puts the binaries into $HOME/.local/bin (mode 0755) and the
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/plugins (mode 0644; ADR-0129). The first puts the binaries into $HOME/.local/bin (mode 0755) and the
 # user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
 # no connector and not paseka-priv, which the owner installs as root (ADR-0073). The engine's
 # user unit has no sandbox, so its tools may use sudo (ADR-0117); only with --sandbox it also puts
@@ -435,7 +435,7 @@ case "$1" in
 esac
 release=$1
 set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
-  paseka-backup paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
+  paseka-backup paseka-feedback paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
@@ -587,7 +587,7 @@ if [ "$changed" -eq 1 ] || [ ! -e "$record" ]; then
   echo "recorded $identity in $record"
 fi
 
-# The first-party plugin packages (ADR-0128 section 10) into plugins.dir's default; a plugin stays
+# The first-party plugin packages (ADR-0129 section 10) into plugins.dir's default; a plugin stays
 # off until the owner turns it on.
 case "${XDG_DATA_HOME:-}" in
   /*) plugindir=$XDG_DATA_HOME/paseka/plugins ;;
@@ -657,7 +657,7 @@ next, as this account:
   systemctl --user enable --now paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service paseka-uncertain.timer
   systemctl --user restart paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service  # on an upgrade
   $bindir/paseka status
-the product plugins in $plugindir are off until turned on, for example (ADR-0128):
+the product plugins in $plugindir are off until turned on, for example (ADR-0129):
   $bindir/paseka plugin enable nutrition
 the root helper paseka-priv is not installed here: the owner installs it as root to
 /usr/local/lib/paseka/ (docs/runbooks/mvp-pilot-cutover.md part 5.2)

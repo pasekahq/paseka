@@ -25,7 +25,7 @@ user_file = "@STATE@/engine/brain/memories/USER.md"
 skills_dir = "@STATE@/engine/brain/skills"
 terminal_output = "@STATE@/engine/terminal"
 events_file = "@STATE@/engine/events.ndjson"
-# The product plugins' tools (ADR-0128): the host paseka-plugins writes the bearer file at its
+# The product plugins' tools (ADR-0129): the host paseka-plugins writes the bearer file at its
 # first start; `paseka plugin enable nutrition` turns a plugin on.
 mcp_servers = "plugins"
 
@@ -39,7 +39,7 @@ route = "main"
 [qb]
 socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
 
-# The product plugins' host paseka-plugins (ADR-0128); its packages are in plugins.dir's default,
+# The product plugins' host paseka-plugins (ADR-0129); its packages are in plugins.dir's default,
 # where deploy/install.sh puts them.
 [plugins]
 state = "@STATE@/plugins"
