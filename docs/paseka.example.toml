@@ -351,3 +351,10 @@ bug_route = "compact"
 bug_window = 6
 bug_drafts_per_day = 5
 bug_offers_per_day = 2
+
+# paseka-api: the web dashboard and the clients' API (ADR-0130). Loopback by default; open it
+# through an SSH tunnel, or set url to the address of the owner's own reverse proxy with TLS.
+# `paseka-api login` prints a one-time link to <url>/#/login/<token>, valid ten minutes.
+[api]
+listen = "127.0.0.1:8760"
+url = "http://127.0.0.1:8760"

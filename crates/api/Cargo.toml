@@ -1,0 +1,27 @@
+[package]
+name = "paseka-api"
+description = "The one HTTP backend of the owner's clients: the web dashboard, its sessions, and the plugins passed through the plugin host's client socket (ADR-0130)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-api"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Clients' API: the web dashboard and its sessions; core settings and the plugins through the plugin host's client socket (ADR-0130)."
+contracts = ["C9", "C12"]

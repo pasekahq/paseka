@@ -1,0 +1,3 @@
+# The listen address is a string `<ip>:<port>`, not a port number.
+[api]
+listen = 8760

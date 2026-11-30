@@ -1,0 +1,202 @@
+//! The settings of `[api]` in `paseka.toml` (C9), the plugin host's socket and the core settings
+//! the dashboard shows, read through `paseka_contracts::config` (ADR-0130 section 2).
+
+use std::net::SocketAddr;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::PathBuf;
+
+use paseka_contracts::config::{Config, Language, Value};
+
+/// The address `api.listen` defaults to.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8760";
+/// The variable that names the state directory; the unit sets it to its `StateDirectory`.
+pub const STATE_ENV: &str = "PASEKA_API_STATE";
+
+/// The checked settings of the daemon and of `login`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The TCP address it listens on.
+    pub listen: SocketAddr,
+    /// The address the owner opens, `http[s]://authority`, without a trailing slash.
+    pub url: String,
+    /// The plugin host's client socket.
+    pub socket: PathBuf,
+    /// The directory of the login and session files.
+    pub state: PathBuf,
+    /// The install language, `ru` or `en`.
+    pub language: &'static str,
+    /// `engine.timezone`, if set.
+    pub timezone: Option<String>,
+    /// `engine.day_start`, if set.
+    pub day_start: Option<String>,
+}
+
+impl Settings {
+    /// The settings of `config`, the environment read through `env`.
+    ///
+    /// # Errors
+    /// One line naming the key or variable at fault.
+    pub fn from_config(
+        config: &Config,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let string = |key: &str| match config.get(key).map(|e| &e.value) {
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.trim().to_owned())),
+            None => Ok(None),
+            Some(_) => Err(format!("{key} must be a non-empty string")),
+        };
+        let listen = parse_listen(&string("api.listen")?.unwrap_or_else(|| DEFAULT_LISTEN.into()))?;
+        let url = match string("api.url")? {
+            Some(url) => parse_url(&url)?,
+            None => format!("http://{listen}"),
+        };
+        let socket = match string("plugins.socket")? {
+            Some(path) => PathBuf::from(path),
+            None => default_socket(env)?,
+        };
+        let state = state_dir(env)?;
+        let language = match config.language().map_err(|e| e.to_string())? {
+            Language::Ru => "ru",
+            Language::En => "en",
+        };
+        Ok(Self {
+            listen,
+            url,
+            socket,
+            state,
+            language,
+            timezone: string("engine.timezone")?,
+            day_start: string("engine.day_start")?,
+        })
+    }
+
+    /// The authority (`host[:port]`) of `url`, lowercase.
+    pub fn url_authority(&self) -> String {
+        authority(&self.url).to_ascii_lowercase()
+    }
+
+    /// Whether the session cookie must be `Secure`.
+    pub fn secure(&self) -> bool {
+        self.url.starts_with("https://")
+    }
+}
+
+/// The address of `text`.
+///
+/// # Errors
+/// The rule it breaks.
+pub fn parse_listen(text: &str) -> Result<SocketAddr, String> {
+    text.trim()
+        .parse()
+        .map_err(|_| "api.listen must be <ip>:<port>, such as 127.0.0.1:8760".to_owned())
+}
+
+/// `text` as `http[s]://authority` without a trailing slash.
+///
+/// # Errors
+/// The rule it breaks.
+pub fn parse_url(text: &str) -> Result<String, String> {
+    let rule = "api.url must be http://<host>[:port] or https://<host>[:port], without a path";
+    let trimmed = text.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or(rule)?;
+    if rest.is_empty() || rest.contains(['/', '@', '?', '#', ' ']) {
+        return Err(rule.into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// The authority of an `http[s]://authority` text.
+pub fn authority(url: &str) -> &str {
+    url.strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .unwrap_or(url)
+}
+
+/// `$XDG_RUNTIME_DIR/paseka/plugins.sock`, or under `/run/user/<uid>` without the variable.
+fn default_socket(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    let runtime = if let Some(dir) = env("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        let uid = std::fs::metadata("/proc/self")
+            .map_err(|e| format!("plugins.socket is unset and XDG_RUNTIME_DIR too: {e}"))?
+            .uid();
+        PathBuf::from(format!("/run/user/{uid}"))
+    };
+    Ok(runtime.join("paseka/plugins.sock"))
+}
+
+/// `$PASEKA_API_STATE`, else `$XDG_STATE_HOME/paseka/api`, else `$HOME/.local/state/paseka/api`.
+///
+/// # Errors
+/// When none of the three is set.
+pub fn state_dir(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    let set = |name: &str| env(name).filter(|v| !v.is_empty());
+    if let Some(dir) = set(STATE_ENV) {
+        return Ok(PathBuf::from(dir));
+    }
+    if let Some(dir) = set("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(dir).join("paseka/api"));
+    }
+    if let Some(home) = set("HOME") {
+        return Ok(PathBuf::from(home).join(".local/state/paseka/api"));
+    }
+    Err(format!(
+        "no state directory: none of {STATE_ENV}, XDG_STATE_HOME or HOME is set"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert_eq!(
+            parse_url("https://dash.example.org/").ok().as_deref(),
+            Some("https://dash.example.org")
+        );
+        assert_eq!(
+            parse_url("http://127.0.0.1:8760").ok().as_deref(),
+            Some("http://127.0.0.1:8760")
+        );
+        for bad in ["ftp://x", "http://", "https://x/path", "http://u@x", "x:1"] {
+            assert!(parse_url(bad).is_err(), "{bad}");
+        }
+        assert_eq!(authority("https://Dash.example.org"), "Dash.example.org");
+    }
+
+    #[test]
+    fn listen_addresses() {
+        assert!(parse_listen("127.0.0.1:8760").is_ok());
+        assert!(parse_listen("[::1]:8760").is_ok());
+        assert!(parse_listen("localhost:8760").is_err());
+    }
+
+    #[test]
+    fn state_directory_order() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert_eq!(
+            state_dir(&env(&[(STATE_ENV, "/s"), ("HOME", "/h")])).ok(),
+            Some(PathBuf::from("/s"))
+        );
+        assert_eq!(
+            state_dir(&env(&[("XDG_STATE_HOME", "/x"), ("HOME", "/h")])).ok(),
+            Some(PathBuf::from("/x/paseka/api"))
+        );
+        assert_eq!(
+            state_dir(&env(&[("HOME", "/h")])).ok(),
+            Some(PathBuf::from("/h/.local/state/paseka/api"))
+        );
+        assert!(state_dir(&env(&[])).is_err());
+    }
+}

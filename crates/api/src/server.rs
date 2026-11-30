@@ -1,0 +1,559 @@
+//! The routes of `paseka-api` (ADR-0130 sections 3 and 4): the embedded client, the login and
+//! the session, the core settings, and the plugins passed through the plugin host unchanged.
+
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use paseka_contracts::BUILD_VERSION;
+use serde_json::{Value, json};
+
+use crate::assets;
+use crate::config::Settings;
+use crate::host::{self, Host, Refusal};
+use crate::http::{self, Request, Response};
+use crate::session::{self, Refused, Store};
+use crate::zone::{self, Zone};
+
+/// The most connections served at once.
+pub const MAX_CONNECTIONS: usize = 8;
+/// The longest wait for one read or write of a connection.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The `Content-Security-Policy` of every answer: the client's own files only.
+pub const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+/// What gives the current Unix time: the clock, or a stand-in in tests.
+pub type Clock = dyn Fn() -> u64 + Send + Sync;
+
+/// The shared state of the daemon.
+pub struct Server {
+    settings: Settings,
+    store: Store,
+    host: Box<dyn Host>,
+    clock: Box<Clock>,
+    zone: Zone,
+    connections: AtomicUsize,
+}
+
+impl Server {
+    /// A server of `settings` that asks the host at `settings.socket`.
+    pub fn new(settings: Settings) -> Self {
+        let socket = host::Socket::new(&settings.socket);
+        Self::with(settings, Box::new(socket), Box::new(session::now))
+    }
+
+    /// A server of `settings` that asks `host` and reads the time from `clock`.
+    pub fn with(settings: Settings, host: Box<dyn Host>, clock: Box<Clock>) -> Self {
+        Self {
+            store: Store::new(&settings.state),
+            zone: load_zone(settings.timezone.as_deref()),
+            settings,
+            host,
+            clock,
+            connections: AtomicUsize::new(0),
+        }
+    }
+
+    /// The login and session store.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Serves `listener` for ever, one thread per connection, at most [`MAX_CONNECTIONS`].
+    pub fn serve(self: &Arc<Self>, listener: &TcpListener) {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            if self.connections.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+                self.connections.fetch_sub(1, Ordering::AcqRel);
+                let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                let _ = Response::empty(503).write(&mut stream, false);
+                continue;
+            }
+            let server = Arc::clone(self);
+            let spawned = thread::Builder::new().spawn(move || {
+                server.connection(stream);
+                server.connections.fetch_sub(1, Ordering::AcqRel);
+            });
+            if spawned.is_err() {
+                self.connections.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    fn connection(&self, mut stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        let (response, head_only) = match http::read_request(&mut stream) {
+            Ok(request) => {
+                let started = Instant::now();
+                let response = self.handle(&request);
+                if request.path.starts_with("/api/") {
+                    eprintln!(
+                        "paseka-api: {} {} {} {} ms",
+                        request.method,
+                        request.path,
+                        response.status,
+                        started.elapsed().as_millis()
+                    );
+                }
+                (response, request.method == "HEAD")
+            }
+            Err(Some(status)) => (Response::empty(status), false),
+            Err(None) => return,
+        };
+        let _ = response.write(&mut stream, head_only);
+    }
+
+    /// The answer to one request.
+    pub fn handle(&self, request: &Request) -> Response {
+        let answer = self.route(request);
+        answer
+            .with("Content-Security-Policy", CSP)
+            .with("X-Content-Type-Options", "nosniff")
+            .with("Referrer-Policy", "no-referrer")
+            .with("Cache-Control", "no-cache")
+    }
+
+    fn route(&self, request: &Request) -> Response {
+        let Some(host) = request.header("host") else {
+            return Response::empty(400);
+        };
+        if !self.known_authority(host) {
+            return Response::empty(403);
+        }
+        let Some(api) = request.path.strip_prefix("/api/") else {
+            return asset(request);
+        };
+        let changes = !matches!(request.method.as_str(), "GET" | "HEAD");
+        if changes {
+            if !json_body(request) {
+                return Response::empty(415);
+            }
+            if let Some(origin) = request.header("origin")
+                && !self.known_origin(origin)
+            {
+                return refusal(
+                    403,
+                    "origin",
+                    "the request's Origin is not this dashboard's",
+                );
+            }
+        }
+        let parts: Vec<&str> = api.split('/').collect();
+        if parts == ["login"] {
+            return if request.method == "POST" {
+                self.login(request)
+            } else {
+                Response::empty(405).with("Allow", "POST")
+            };
+        }
+        let token = session::cookie_token(request.header("cookie"));
+        let Some(token) = token.filter(|t| self.store.valid(t, (self.clock)())) else {
+            return refusal(
+                401,
+                "session",
+                "no session: open a login link of `paseka-api login`",
+            );
+        };
+        let lang = match request.param("lang") {
+            Some(l @ ("ru" | "en")) => l,
+            _ => self.settings.language,
+        };
+        self.dispatch(request, &parts, token, lang)
+    }
+
+    /// The answer to an `/api/` request of a live session.
+    fn dispatch(&self, request: &Request, parts: &[&str], token: &str, lang: &str) -> Response {
+        let body = || serde_json::from_slice::<Value>(&request.body).ok();
+        match (request.method.as_str(), parts) {
+            ("POST", ["logout"]) => {
+                self.store.end(token);
+                Response::empty(204).with("Set-Cookie", self.cookie("", 0))
+            }
+            ("GET", ["session"]) => Response::json(200, &self.session_info()),
+            ("GET", ["home"]) => Response::json(200, &self.home(lang)),
+            ("GET", ["settings"]) => Response::json(200, &self.core_settings()),
+            ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
+            ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
+                match body()
+                    .as_ref()
+                    .and_then(|b| b.get("enabled"))
+                    .and_then(Value::as_bool)
+                {
+                    Some(enabled) => self.ask(
+                        "toggle",
+                        &[
+                            ("plugin", json!(name)),
+                            ("enabled", json!(enabled)),
+                            ("lang", json!(lang)),
+                        ],
+                    ),
+                    None => refusal(400, "invalid", "the body must be {\"enabled\": true|false}"),
+                }
+            }
+            ("GET", ["plugins", name, "view", view @ ("web" | "card")]) if plugin_name(name) => {
+                self.ask(
+                    "view",
+                    &[
+                        ("plugin", json!(name)),
+                        ("view", json!(view)),
+                        ("lang", json!(lang)),
+                    ],
+                )
+            }
+            ("POST", ["plugins", name, "call", tool]) if plugin_name(name) && tool_name(tool) => {
+                match body() {
+                    Some(args @ Value::Object(_)) => self.ask(
+                        "call",
+                        &[
+                            ("plugin", json!(name)),
+                            ("tool", json!(tool)),
+                            ("args", args),
+                            ("lang", json!(lang)),
+                        ],
+                    ),
+                    _ => refusal(
+                        400,
+                        "invalid",
+                        "the body must be the tool's arguments, a JSON object",
+                    ),
+                }
+            }
+            ("GET", ["plugins", name, "settings"]) if plugin_name(name) => self.ask(
+                "settings",
+                &[("plugin", json!(name)), ("lang", json!(lang))],
+            ),
+            ("POST", ["plugins", name, "settings"]) if plugin_name(name) => {
+                self.settings_set(name, body())
+            }
+            (_, ["prompts", ..]) => self.prompts(request, parts, lang),
+            _ => refusal(404, "not_found", "no such endpoint"),
+        }
+    }
+
+    /// The advanced page's prompts: list, text, edit and restore through the host.
+    fn prompts(&self, request: &Request, parts: &[&str], lang: &str) -> Response {
+        match (request.method.as_str(), parts) {
+            ("GET", ["prompts"]) => match request.param("plugin") {
+                Some(name) if plugin_name(name) => {
+                    self.ask("prompts", &[("plugin", json!(name)), ("lang", json!(lang))])
+                }
+                Some(_) => refusal(404, "unknown_plugin", "no such plugin"),
+                None => self.ask("prompts", &[("lang", json!(lang))]),
+            },
+            ("GET", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
+                self.ask("prompt", &[("plugin", json!(name)), ("id", json!(id))])
+            }
+            ("PUT", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
+                match serde_json::from_slice::<Value>(&request.body)
+                    .ok()
+                    .as_ref()
+                    .and_then(|b| b.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    Some(text) => self.ask(
+                        "prompt_set",
+                        &[
+                            ("plugin", json!(name)),
+                            ("id", json!(id)),
+                            ("text", json!(text)),
+                        ],
+                    ),
+                    None => refusal(400, "invalid", "the body must be {\"text\": \"...\"}"),
+                }
+            }
+            ("POST", ["prompts", name, id, "restore"]) if plugin_name(name) && prompt_id(id) => {
+                self.ask(
+                    "prompt_restore",
+                    &[("plugin", json!(name)), ("id", json!(id))],
+                )
+            }
+            _ => refusal(404, "not_found", "no such endpoint"),
+        }
+    }
+
+    fn known_authority(&self, host: &str) -> bool {
+        let host = host.trim().to_ascii_lowercase();
+        let listen = self.settings.listen;
+        host == listen.to_string()
+            || host == self.settings.url_authority()
+            || (listen.ip().is_loopback() && host == format!("localhost:{}", listen.port()))
+    }
+
+    fn known_origin(&self, origin: &str) -> bool {
+        let origin = origin.trim();
+        let rest = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"));
+        rest.is_some_and(|authority| {
+            !authority.contains(['/', '@']) && self.known_authority(authority)
+        })
+    }
+
+    fn cookie(&self, value: &str, max_age: u64) -> String {
+        let secure = if self.settings.secure() {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!(
+            "{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}",
+            session::COOKIE
+        )
+    }
+
+    fn login(&self, request: &Request) -> Response {
+        let token = serde_json::from_slice::<Value>(&request.body)
+            .ok()
+            .and_then(|b| b.get("token").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        match self.store.redeem(&token, (self.clock)()) {
+            Ok(session) => {
+                eprintln!("paseka-api: login: session started");
+                Response::empty(204).with(
+                    "Set-Cookie",
+                    self.cookie(&session, session::SESSION_SECONDS),
+                )
+            }
+            Err(Refused::Expired) => refusal(
+                401,
+                "login_expired",
+                "this login link is older than ten minutes; run `paseka-api login` again",
+            ),
+            Err(Refused::Unknown) => refusal(
+                401,
+                "login_refused",
+                "this login link is unknown or already used; run `paseka-api login` again",
+            ),
+        }
+    }
+
+    fn ask(&self, op: &str, fields: &[(&str, Value)]) -> Response {
+        match host::request(op, fields).and_then(|request| self.host.ask(&request)) {
+            Ok(result) => Response::json(200, &result),
+            Err(refused) => Response::json(refused.status(), &refused.body()),
+        }
+    }
+
+    fn settings_set(&self, name: &str, body: Option<Value>) -> Response {
+        let Some(Value::Object(body)) = body else {
+            return refusal(
+                400,
+                "invalid",
+                "the body must be {\"key\": ..., \"value\": ...}",
+            );
+        };
+        let (Some(key), Some(value)) = (body.get("key").and_then(Value::as_str), body.get("value"))
+        else {
+            return refusal(
+                400,
+                "invalid",
+                "the body must be {\"key\": ..., \"value\": ...}",
+            );
+        };
+        let mut fields = vec![
+            ("plugin", json!(name)),
+            ("key", json!(key)),
+            ("value", value.clone()),
+        ];
+        if let Some(from) = body.get("valid_from").filter(|v| !v.is_null()) {
+            fields.push(("valid_from", from.clone()));
+        }
+        self.ask("settings_set", &fields)
+    }
+
+    fn session_info(&self) -> Value {
+        json!({
+            "language": self.settings.language,
+            "url": self.settings.url,
+            "version": BUILD_VERSION,
+            "prompt_check": false,
+            "themes": assets::THEMES,
+            "components": assets::COMPONENTS,
+        })
+    }
+
+    fn home(&self, lang: &str) -> Value {
+        let (waiting, waiting_refusal) = match host::request("waiting", &[("lang", json!(lang))])
+            .and_then(|request| self.host.ask(&request))
+        {
+            Ok(list) => (self.with_local_times(list), Value::Null),
+            Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
+        };
+        json!({
+            "today": self.today(),
+            "waiting": waiting,
+            "waiting_refusal": waiting_refusal,
+            "done": null,
+            "done_reason": "not_available",
+            "next": null,
+            "next_reason": "not_available",
+        })
+    }
+
+    fn core_settings(&self) -> Value {
+        json!({
+            "language": self.settings.language,
+            "timezone": self.settings.timezone,
+            "day_start": self.settings.day_start,
+            "today": self.today(),
+            "writable": false,
+            "version": BUILD_VERSION,
+        })
+    }
+}
+
+impl Server {
+    /// The owner's logical day now: the date of `engine.timezone` at now minus `engine.day_start`
+    /// (ADR-0126 section 6), as the plugin host computes it.
+    pub fn today(&self) -> String {
+        let now = i64::try_from((self.clock)()).unwrap_or(i64::MAX);
+        let start = self.settings.day_start.as_deref().map_or(0, minutes_of) * 60;
+        let local = now + self.zone.offset_at(now) - start;
+        date_of_days(local.div_euclid(86_400))
+    }
+
+    /// `YYYY-MM-DD HH:MM` of Unix time `t` in the install's zone.
+    pub fn local_time(&self, t: i64) -> String {
+        let local = t + self.zone.offset_at(t);
+        let secs = local.rem_euclid(86_400);
+        format!(
+            "{} {:02}:{:02}",
+            date_of_days(local.div_euclid(86_400)),
+            secs / 3600,
+            secs % 3600 / 60
+        )
+    }
+
+    /// The host's waiting entries with `created_local`, the install's `YYYY-MM-DD HH:MM` of
+    /// `created_at`: the browser shows that text and converts no epoch.
+    fn with_local_times(&self, mut list: Value) -> Value {
+        if let Some(entries) = list.as_array_mut() {
+            for entry in entries {
+                let at = entry.get("created_at").and_then(Value::as_i64);
+                if let (Some(at), Some(fields)) = (at, entry.as_object_mut()) {
+                    fields.insert("created_local".into(), json!(self.local_time(at)));
+                }
+            }
+        }
+        list
+    }
+}
+
+/// The zone of `engine.timezone`, else of `/etc/localtime`, else UTC: the plugin host's choice.
+fn load_zone(name: Option<&str>) -> Zone {
+    let dirs: Vec<&Path> = zone::ZONEINFO_DIRS.iter().map(Path::new).collect();
+    match name {
+        Some(name) => Zone::named(name, &dirs),
+        None => Zone::from_file(Path::new("/etc/localtime")),
+    }
+    .unwrap_or_else(|e| {
+        eprintln!("paseka-api: time zone: {e}; using UTC");
+        Zone::utc()
+    })
+}
+
+/// Minutes after midnight of `HH:MM`; 0 when malformed.
+fn minutes_of(text: &str) -> i64 {
+    let Some((h, m)) = text.split_once(':') else {
+        return 0;
+    };
+    match (h.trim().parse::<i64>(), m.trim().parse::<i64>()) {
+        (Ok(h), Ok(m)) if (0..24).contains(&h) && (0..60).contains(&m) => h * 60 + m,
+        _ => 0,
+    }
+}
+
+/// `YYYY-MM-DD` of a day count since 1970-01-01.
+fn date_of_days(days: i64) -> String {
+    let (y, m, d) = zone::civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn refusal(status: u16, code: &str, message: &str) -> Response {
+    Response::json(status, &Refusal::new(code, message).body())
+}
+
+fn json_body(request: &Request) -> bool {
+    request
+        .header("content-type")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("application/json")
+}
+
+fn asset(request: &Request) -> Response {
+    if !matches!(request.method.as_str(), "GET" | "HEAD") {
+        return Response::empty(405).with("Allow", "GET, HEAD");
+    }
+    let Some((index, file)) = assets::find(&request.path) else {
+        return Response::empty(404);
+    };
+    let tag = assets::etag(index);
+    if request.header("if-none-match") == Some(tag) {
+        return Response::empty(304).with("ETag", tag);
+    }
+    Response {
+        status: 200,
+        headers: vec![("ETag", tag.to_owned())],
+        content_type: Some(file.content_type),
+        body: file.bytes.to_vec(),
+    }
+}
+
+/// `^[a-z][a-z0-9_-]{0,31}$`, the plugin names of C12.
+pub fn plugin_name(name: &str) -> bool {
+    name.len() <= 32
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// `^[a-z][a-z0-9_]{0,63}$`, a tool name.
+pub fn tool_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A prompt id: 1 to 64 of `a-z 0-9 _ - .`, not starting with `.`.
+pub fn prompt_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-.".contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert!(plugin_name("nutrition") && plugin_name("a-b_1"));
+        assert!(!plugin_name("Nutrition") && !plugin_name("") && !plugin_name("1a"));
+        assert!(!plugin_name(&"a".repeat(33)));
+        assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
+        assert!(prompt_id("photo.v2") && !prompt_id("..") && !prompt_id("a/b"));
+    }
+
+    #[test]
+    fn day_start_minutes() {
+        assert_eq!(minutes_of("04:30"), 270);
+        assert_eq!(minutes_of("00:00"), 0);
+        assert_eq!(minutes_of("24:00"), 0);
+        assert_eq!(minutes_of("x"), 0);
+        assert_eq!(date_of_days(0), "1970-01-01");
+    }
+}

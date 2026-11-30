@@ -946,6 +946,21 @@
           "description": "Offered drafts per day; default 2."
         }
       }
+    },
+    "api": {
+      "type": "object",
+      "description": "The clients' HTTP backend `paseka-api` (ADR-0130): the web dashboard, its one-time login links and sessions, and the plugins through the plugin host's client socket `plugins.socket`.",
+      "additionalProperties": false,
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "The TCP address it listens on, `<ip>:<port>`; default `127.0.0.1:8760`. Loopback by default; another address is the owner's choice, a reverse proxy with TLS in front."
+        },
+        "url": {
+          "type": "string",
+          "description": "The address the owner opens, `http://<host>[:port]` or `https://<host>[:port]` without a path: the base of the link `paseka-api login` prints and the one other `Host` and `Origin` it accepts; default `http://<api.listen>`."
+        }
+      }
     }
   },
   "$defs": {

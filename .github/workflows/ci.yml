@@ -331,7 +331,9 @@ jobs:
       - run: cargo build --release --locked -p paseka-feedback --target x86_64-unknown-linux-musl
       # The nutrition plugin's program (ADR-0133); the host paseka-plugins comes with paseka-core.
       - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins and paseka-plugin-nutrition
+      # The dashboard and the clients' API (ADR-0130 section 7).
+      - run: cargo build --release --locked -p paseka-api --target x86_64-unknown-linux-musl
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition and paseka-api
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox
@@ -685,6 +687,8 @@ jobs:
               paseka-hive-mcp.service) threshold=58 ;;
               # The families of paseka-inbox.service and the Landlock calls of the plugins' launcher.
               paseka-plugins.service) threshold=58 ;;
+              # Loopback listener and the plugin host's Unix socket, as paseka-hive-mcp.service.
+              paseka-api.service) threshold=58 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
             limit="$((threshold / 10)).$((threshold % 10))"

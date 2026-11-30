@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.26.0
+- Section `[api]` with keys `api.listen` and `api.url` (`string`; additive, ADR-0130): the
+  address of the clients' HTTP backend `paseka-api`, default `127.0.0.1:8760`, and the address the
+  owner opens, the base of its one-time login link, default `http://<api.listen>`.
+
 ## C12 0.1.0
 - New contract "Product plugin" (ADR-0126, ADR-0129): the JSON form of a package's `plugin.toml`
   (`Manifest` with `Tool`, `Rights`, `Setting`, `Schedule`, `Input`, `Prompt`, `Budget`, `Uses`,

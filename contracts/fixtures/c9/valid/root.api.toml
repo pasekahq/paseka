@@ -1,0 +1,4 @@
+# The web dashboard behind the owner's reverse proxy (ADR-0130).
+[api]
+listen = "127.0.0.1:8760"
+url = "https://dashboard.example.org"
