@@ -100,6 +100,11 @@
           "type": "string",
           "description": "The assistant's name, which the system prompt states after SOUL.md; unset, it states none."
         },
+        "language": {
+          "type": "string",
+          "enum": ["ru", "en"],
+          "description": "The install language the owner installer `deploy/bootstrap.sh` asked for, in which the binaries reading it answer their own fixed texts; default `en`."
+        },
         "index_file": {
           "type": "string",
           "description": "INDEX.md of the knowledge base."
