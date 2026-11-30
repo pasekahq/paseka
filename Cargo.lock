@@ -824,6 +824,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "sha2",
+ "ureq",
 ]
 
 [[package]]
@@ -880,6 +881,16 @@ version = "0.0.1"
 dependencies = [
  "rustix",
  "serde_json",
+]
+
+[[package]]
+name = "paseka-intake"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rusqlite",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

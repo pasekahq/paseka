@@ -557,15 +557,36 @@
       const b = block(t('set_plugins'), '.blk-plugins');
       const today = logicalToday();
       plugs.forEach(function (p) {
-        const box = h('div.plugin-settings', null, h('h3.h3', { text: p.title }), h('p.muted', { text: t('loading') }));
-        b.appendChild(box);
-        api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
-          box.removeChild(box.lastChild);
-          box.appendChild(V.settingsForm(p.name, Array.isArray(entries) ? entries : [], { api: api, today: today }));
-        }, function (err) {
-          box.removeChild(box.lastChild);
-          box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
+        // Each plugin's form starts folded under its title, so the page fits one screen (ADR-0130 §8);
+        // it opens on the first click and the browser remembers it.
+        const key = 'fold.settings.' + p.name;
+        const open = store.get(key) === 'open';
+        const body = h('div.plugin-settings-body', { id: 'ps-' + p.name }, h('p.muted', { text: t('loading') }));
+        body.hidden = !open;
+        const toggle = h('button.comp-toggle', { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': body.id, text: p.title });
+        const box = h('div.plugin-settings.comp' + (open ? '' : '.is-folded'), null, h('h3.h3.comp-title', null, toggle), body);
+        let loaded = false;
+        const load = function () {
+          if (loaded) return;
+          loaded = true;
+          api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
+            V.clear(body);
+            body.appendChild(V.settingsForm(p.name, Array.isArray(entries) ? entries : [], { api: api, today: today }));
+          }, function (err) {
+            V.clear(body);
+            body.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
+          });
+        };
+        toggle.addEventListener('click', function () {
+          const now = toggle.getAttribute('aria-expanded') !== 'true';
+          toggle.setAttribute('aria-expanded', now ? 'true' : 'false');
+          body.hidden = !now;
+          box.classList.toggle('is-folded', !now);
+          store.set(key, now ? 'open' : 'closed');
+          if (now) load();
         });
+        if (open) load();
+        b.appendChild(box);
       });
       main.appendChild(b);
     }

@@ -18,6 +18,7 @@ members = [
   "crates/backup",
   "crates/api",
   "crates/feedback",
+  "crates/intake",
   "crates/infer",
   "crates/toml-subset",
   "crates/plugin-nutrition",
@@ -82,6 +83,12 @@ strip = true
 # The channel's package at "z" as well (ADR-0132): `paseka-tg` waits on the Bot API and the C6
 # socket and has no CPU or latency budget; the stash of ADR-0128 left it 3,120 B of room.
 [profile.release.package.paseka-channels]
+opt-level = "z"
+strip = true
+
+# The feedback package at "z" as well (ADR-0137): `paseka-feedback` and its uploader
+# `paseka-feedback-upload` (ureq, rustls) run once per owner command and have size budgets only.
+[profile.release.package.paseka-feedback]
 opt-level = "z"
 strip = true
 

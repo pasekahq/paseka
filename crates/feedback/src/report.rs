@@ -482,8 +482,9 @@ fn context_lines(report: &c14::Report) -> Vec<String> {
     out
 }
 
-/// The report as the owner reads it before sending, with the two commands.
-pub fn render(report: &c14::Report, sha256: &str, language: Language) -> String {
+/// The report as the owner reads it before sending, with the two commands; `to` is the intake's
+/// host when `feedback.endpoint` is on (ADR-0137), else the report becomes a public issue.
+pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option<&str>) -> String {
     let s = &report.story;
     let ru = language == Language::Ru;
     let mut out = String::new();
@@ -567,10 +568,15 @@ pub fn render(report: &c14::Report, sha256: &str, language: Language) -> String 
     for l in context_lines(report) {
         line(format!("  {l}"));
     }
-    line(if ru {
-        "Отправка откроет ПУБЛИЧНЫЙ issue на GitHub в pasekahq/paseka: его увидят все. Выбранные сообщения уйдут только в файле.".into()
-    } else {
-        "Sending opens a PUBLIC GitHub issue in pasekahq/paseka that anyone can read. Picked messages travel only in the file.".into()
+    line(match (to, ru) {
+        (Some(host), true) => format!(
+            "Отправка доставит этот отчёт на сервер разработчиков Пасеки ({host}); его читают только разработчики; ничего не публикуется."
+        ),
+        (Some(host), false) => format!(
+            "Sending delivers this report to the Paseka developers' server ({host}); only the developers read it; nothing is public."
+        ),
+        (None, true) => "Отправка откроет ПУБЛИЧНЫЙ issue на GitHub в pasekahq/paseka: его увидят все. Выбранные сообщения уйдут только в файле.".into(),
+        (None, false) => "Sending opens a PUBLIC GitHub issue in pasekahq/paseka that anyone can read. Picked messages travel only in the file.".into(),
     });
     line(format!("sha256 {sha256}"));
     line(format!(

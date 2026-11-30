@@ -5,7 +5,7 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
-## C9 0.27.0
+## C9 0.28.0
 - Keys `api.models_edit` (`boolean`), `api.qbd_socket` and `api.qbd_bearer_file` (`string`;
   additive, ADR-0130 section 9): whether the dashboard's page "Models and subscriptions" may switch
   a route through the qb gateway's own config edit (default true), and qbd's socket and the file of
@@ -37,6 +37,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `BugStory`, `drafted_by`, the `window` of `WindowMessage`s the drafter read, the `exact` names
   for the guard, or `error`). It is not a turn: one request with an empty tool list (ADR-0127
   section 8.3, ADR-0134).
+
+## C9 0.27.0
+- Keys `feedback.endpoint` (`string`) and `feedback.issue_link` (`boolean`; additive, ADR-0137):
+  the project's intake that `paseka-feedback upload` posts an approved batch or report to, default
+  the project's prototype intake, `off` or empty for phase 1's file; and whether a report's
+  successful upload also gives the public GitHub issue link, default false.
 
 ## C9 0.26.0
 - Section `[api]` with keys `api.listen` and `api.url` (`string`; additive, ADR-0130): the

@@ -97,7 +97,7 @@ textarea { background: transparent; border: 1.5px solid var(--ink); border-radiu
 
 /* Components written on the page, not boxed. */
 .stats .comp { background: none; border: 0; border-left: 1.5px dotted var(--edge); border-radius: 0; padding: 0 0 0 12px; }
-.stat-value { font: 500 28px/48px var(--font-head); }
+.stat-value { font: 500 28px/36px var(--font-head); }
 .stat-bar { background: var(--grid); }
 .stat-bar-fill, .state-met .stat-bar-fill { background: var(--ink); }
 .matrix th, .matrix td { border-bottom-color: var(--grid); }
@@ -147,7 +147,9 @@ textarea { background: transparent; border: 1.5px solid var(--ink); border-radiu
   .top { grid-area: top; padding: 24px 0 12px; }
   .main { grid-area: main; margin: 0; }
   .nav { grid-area: nav; padding: calc(var(--cell) * 2) 0 0; overflow: visible; margin: 0; }
-  .foot { grid-area: foot; padding: 24px 0 48px; }
+  /* A tight frame: the page and its footer fit one 1440×900 screen (ADR-0130 §8). */
+  .main { padding-bottom: var(--cell); }
+  .foot { grid-area: foot; padding: 8px 0 12px; }
   .nav-in { position: sticky; top: var(--cell); flex-direction: column; width: auto; gap: var(--cell); }
   .nav-group { flex-direction: column; gap: 6px; }
   .tab {

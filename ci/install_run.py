@@ -60,7 +60,7 @@ SCRIPT = ROOT / "deploy/install.sh"
 UNIT_DIR = ROOT / "deploy/systemd"
 BINS = (
     "paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors", "paseka-memory",
-    "paseka-hive-mcp", "paseka-backup", "paseka-feedback", "paseka-garden", "paseka-garden-embed",
+    "paseka-hive-mcp", "paseka-backup", "paseka-feedback", "paseka-feedback-upload", "paseka-garden", "paseka-garden-embed",
     "paseka-plugins", "paseka-plugin-nutrition", "paseka-api",
 )
 UNITS = (

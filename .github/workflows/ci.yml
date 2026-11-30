@@ -334,7 +334,9 @@ jobs:
       - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
       # The dashboard and the clients' API (ADR-0130 section 7).
       - run: cargo build --release --locked -p paseka-api --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition and paseka-api
+      # The project's intake, not on owners' hosts (ADR-0137).
+      - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition, paseka-api and paseka-intake
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox
@@ -517,6 +519,24 @@ jobs:
         with:
           name: paseka-x86_64-unknown-linux-musl
           path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+      # ADR-0137: the project's intake, its own artifact (never in the owner release above).
+      - name: The project's intake paseka-intake
+        env:
+          INTAKE_DIR: ${{ runner.temp }}/intake
+        run: |
+          PASEKA_BUILD_VERSION=$(git describe --tags --always --dirty) \
+            cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
+          mkdir -p "$INTAKE_DIR"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/paseka-intake "$INTAKE_DIR/"
+          install -m 0644 deploy/intake/paseka-intake.service crates/intake/README.md "$INTAKE_DIR/"
+          file -b "$INTAKE_DIR/paseka-intake" | grep -Eq 'static(-pie)? linked|statically linked'
+          "$INTAKE_DIR/paseka-intake" --version
+          (cd "$INTAKE_DIR" && sha256sum paseka-intake paseka-intake.service README.md > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paseka-intake
+          path: ${{ runner.temp }}/intake/
           if-no-files-found: error
       # ADR-0112: the tag workflow's assets of this release, unpacked and checked as the runbook does.
       - name: Release assets, unpacked and verified as downloaded

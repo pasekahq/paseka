@@ -193,6 +193,9 @@ summary.rec-head::-webkit-details-marker { display: none; }
 summary.rec-head .rec-text::after { content: ' +'; color: var(--muted); }
 details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .rec-time { color: var(--muted); }
+/* A meal's words stay on one line in the list; the opened meal shows them whole (one screen, ADR-0130 §8). */
+.rec-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+details[open] > summary.rec-head .rec-text { white-space: normal; }
 .rec-totals { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 14px; color: var(--muted); }
 .rec-items-title { margin-left: calc(4.5em + 12px); font-size: 14px; color: var(--muted); }
 .rec-items { margin: 4px 0 10px calc(4.5em + 12px); }
@@ -244,7 +247,7 @@ details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .bcol { min-width: 0; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .bcol-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 8px; font: 600 16px/1.3 var(--font-head); }
 .bcol-count { font-size: 14px; color: var(--muted); font-weight: 500; }
-.bcol-list { display: grid; gap: 8px; max-height: calc(100vh - 340px); overflow-y: auto; }
+.bcol-list { display: grid; gap: 8px; align-content: start; max-height: calc(100vh - var(--board-chrome, 380px)); overflow-y: auto; }
 .bcard { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); font-size: 14px; line-height: 1.35; }
 .bcard-title { font-weight: 600; font-size: 15px; }
 .bcard-doing { margin-top: 2px; }
@@ -275,6 +278,8 @@ details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .cp-side .proposals > .h2 { margin-top: 0; }
 .cp-side .diff { max-height: 22vh; overflow-y: auto; }
 .kvs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; }
+.kvs dt { color: var(--muted); }
+
 /* Settings → models and subscriptions (ADR-0130 section 9). */
 .subtabs { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; }
 .subtabs a[aria-current="page"] { font-weight: 600; text-decoration: none; color: inherit; }
@@ -301,8 +306,6 @@ details[open] > summary.rec-head .rec-text::after { content: ' –'; }
 .win > .win-unknown { grid-column: 2 / -1; }
 .win-name { color: var(--muted); }
 .win-bar { width: 100%; height: 0.7em; }
-
-.kvs dt { color: var(--muted); }
 
 /* ---------- advanced ---------- */
 .prompt-list > li { padding: 10px 0; border-top: 1px solid var(--line); }
