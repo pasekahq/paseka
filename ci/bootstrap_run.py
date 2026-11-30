@@ -1292,7 +1292,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if unlike:
             raise Failure(f"not the bytes of {CLIENT_SOURCE.name}: {unlike}")
         units = as_account("systemctl", "--user", "is-enabled", *MINIMAL).stdout.split()
-        if units != ["disabled", "enabled", "enabled", "enabled"]:
+        if units != ["disabled"] + ["enabled"] * (len(MINIMAL) - 1):
             raise Failure(f"systemctl --user is-enabled {MINIMAL}: {units}")
         gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
         if gateway != "active":
