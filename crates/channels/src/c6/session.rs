@@ -79,6 +79,11 @@ impl Engine for ChatSession {
                 .message_id
                 .and_then(|id| u64::try_from(id).ok())
                 .filter(|id| *id > 0),
+            received_at: (!turn.internal)
+                .then(|| u64::try_from(turn.date).ok())
+                .flatten()
+                .map(|s| s.saturating_mul(1000)),
+            stt_ms: None,
         };
         let answer = self
             .client

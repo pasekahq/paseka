@@ -1,0 +1,14 @@
+{
+  "story": {
+    "title": "Reminders were not listed",
+    "expected": "A list of tomorrow's reminders.",
+    "actual": "The assistant answered about the weather instead.",
+    "steps": ["Asked for tomorrow's reminders", "Got an answer about the weather"]
+  },
+  "drafted_by": "qb/compact",
+  "window": [
+    {"from": "owner", "text": "what is on tomorrow?"},
+    {"from": "bot", "text": "Sunny, 12 degrees."}
+  ],
+  "exact": ["example-server"]
+}

@@ -94,6 +94,10 @@ struct Run {
     /// Where `react_to_message` records the turn's reactions; none outside `serve`, which has
     /// no channel to hand them to.
     reactions: Option<Reactions>,
+    /// Unix milliseconds when the channel got the owner's message (C6 `received_at`).
+    received_at: Option<u64>,
+    /// Speech to text of its voice note, in milliseconds (C6 `stt_ms`).
+    stt_ms: Option<u64>,
 }
 
 /// The route alias a turn runs on.
@@ -269,6 +273,8 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
         sender: if event { Sender::Event } else { Sender::Owner },
         message_id: None,
         reactions: None,
+        received_at: None,
+        stt_ms: None,
     };
     Some(Command::Run(run, config.map(PathBuf::from)))
 }
@@ -558,6 +564,8 @@ impl Runner for Turns {
             sender: input.sender,
             message_id: submitted.message_id,
             reactions: Some(Reactions::default()),
+            received_at: submitted.received_at,
+            stt_ms: submitted.stt_ms,
         };
         let owner = self.budget.map(|limit| OwnerBudget {
             limit,
@@ -602,6 +610,30 @@ impl Runner for Turns {
         }
     }
 
+    fn draft_bug_report(
+        &self,
+        request: &paseka_engine::wire::c6::DraftBugReportRequest,
+    ) -> paseka_engine::wire::c6::DraftBugReport {
+        let paths = self
+            .config
+            .path(config::JOURNAL, env(config::JOURNAL.env))
+            .and_then(|db| {
+                self.config
+                    .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+                    .map(|socket| (db, socket))
+            });
+        match paths {
+            Ok((db, socket)) => paseka_engine::feedback::draft_bug_report(&db, &socket, request),
+            Err(e) => paseka_engine::wire::c6::DraftBugReport {
+                story: None,
+                drafted_by: None,
+                window: Vec::new(),
+                exact: Vec::new(),
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
     fn lists_route(&self, alias: &str) -> Result<bool, String> {
         let socket = self
             .config
@@ -633,6 +665,10 @@ fn turn(
 /// the journal; its outcome, or an exit code and one stderr line for a failure before or after
 /// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
 /// a top-level owner turn's tool calls run under `owner`; the route's window comes from `pins`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one turn from its settings to its journal line, in order"
+)]
 fn journaled(
     config: &Config,
     (cache, owner): (Option<CacheMode>, Option<OwnerBudget<'_>>),
@@ -696,6 +732,16 @@ fn journaled(
     let input = [text_message(Role::User, &journaled_prompt(run))];
     history.extend_from_slice(&input);
 
+    let first_visible = std::cell::Cell::new(None::<f64>);
+    let mut interim = interim;
+    let mut seen = |text: &str| {
+        if first_visible.get().is_none() {
+            first_visible.set(Some(trace::now()));
+        }
+        if let Some(f) = interim.as_mut() {
+            (*f)(text);
+        }
+    };
     let sessions = connect_mcp(&servers, &mut tools, interrupt);
     let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let template = Template {
@@ -723,7 +769,7 @@ fn journaled(
         }),
         context: context.as_deref(),
         images: &paseka_engine::images::blocks(&run.images),
-        interim: interim.map(|f| f as &mut dyn FnMut(&str)),
+        interim: Some(&mut seen as &mut dyn FnMut(&str)),
         trace: trace.as_ref(),
     }
     .run(
@@ -734,6 +780,7 @@ fn journaled(
         &mut ThreadSleeper,
     );
     sessions.close();
+    timing(trace.as_ref(), run, &outcome, first_visible.get());
     writer
         .write(
             format_args!("append session={} turn={}", next.session, next.number),
@@ -741,6 +788,38 @@ fn journaled(
         )
         .map_err(|e| fail(&e))?;
     Ok(outcome)
+}
+
+/// The `timing` line of an owner turn the channel timed (C6 `received_at`, ADR-0134): from the
+/// receipt to the first event the owner saw (the first interim, else the reply) and to the
+/// reply, and the reply's length; it also remembers the reply's end for the next turn's `gap_s`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "milliseconds of clock readings"
+)]
+fn timing(trace: Option<&Trace>, run: &Run, outcome: &Outcome, first: Option<f64>) {
+    let end = trace::now();
+    if run.sender == Sender::Owner {
+        paseka_engine::feedback::replied(&run.session, end);
+    }
+    let (Some(trace), Some(received)) = (trace, run.received_at) else {
+        return;
+    };
+    let ms = |at: f64| ((at * 1000.0).round() as i64 - received as i64).max(0);
+    let reply_chars = outcome
+        .messages
+        .last()
+        .filter(|m| m.role == Role::Assistant)
+        .map_or(0, |m| text(m).chars().count());
+    trace.record(
+        "timing",
+        serde_json::json!({
+            "first_visible_ms": ms(first.unwrap_or(end)),
+            "total_ms": ms(end),
+            "reply_chars": reply_chars,
+        }),
+    );
 }
 
 /// The service unit of the engine under the settings of `config`, when it runs in one.
@@ -1142,6 +1221,10 @@ fn route_of<'a>(run: &'a Run, session: &'a Session, default: &'a String) -> &'a 
 /// is one stderr line and no pointers, and the turn goes on. With `engine.trace_file` or
 /// `engine.events_file` set, also the trace of the turn `next` on `route`, its `turn` line
 /// written (ADR-0092, ADR-0116).
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "milliseconds of a clock reading"
+)]
 fn turn_context(
     config: &Config,
     garden: Option<&garden::Client>,
@@ -1170,7 +1253,24 @@ fn turn_context(
         });
     let trace = trace_of(config, next);
     if let Some(trace) = &trace {
-        trace.record(
+        let now = trace::now();
+        let owner = run.sender == Sender::Owner && run.received_at.is_some();
+        if owner
+            && run.new
+            && let Some(gap) = paseka_engine::feedback::since_reply(&run.session, now)
+        {
+            trace.record("reset", serde_json::json!({"gap_s": gap}));
+        }
+        let (similar, gap) = if owner {
+            paseka_engine::feedback::observe(&run.session, &run.prompt, now)
+        } else {
+            (None, None)
+        };
+        let queue_ms = run
+            .received_at
+            .map(|at| (now * 1000.0).round() as i64 - i64::try_from(at).unwrap_or(i64::MAX))
+            .map(|ms| ms.max(0));
+        trace.record_with(
             "turn",
             serde_json::json!({
                 "key": run.session,
@@ -1182,6 +1282,12 @@ fn turn_context(
                 "images": run.images.len(),
                 "garden": probe,
             }),
+            &[
+                ("queue_ms", serde_json::json!(queue_ms)),
+                ("stt_ms", serde_json::json!(run.stt_ms)),
+                ("similar_to_previous", serde_json::json!(similar)),
+                ("gap_s", serde_json::json!(gap)),
+            ],
         );
     }
     let context = match (

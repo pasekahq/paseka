@@ -10,7 +10,7 @@ use paseka_contracts::config::Language;
 use serde_json::Value;
 
 use super::coalesce::{Coalescer, Timing};
-use super::command::{Command, StashRequest};
+use super::command::{Command, FeedbackRequest, StashRequest};
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::forward_label;
 use super::localtime::Zone;
@@ -94,6 +94,16 @@ pub enum Output {
         /// The language of the owner's Telegram client, which the stash answers in when
         /// `engine.language` is unset.
         owner_language: Option<Language>,
+    },
+    /// Answer an owner request of the feedback block with `paseka-feedback` (ADR-0134): never a
+    /// turn.
+    Feedback {
+        /// Chat to reply in.
+        chat_id: i64,
+        /// The request's message.
+        message_id: i64,
+        /// The request.
+        request: FeedbackRequest,
     },
     /// Tell the owner something at once (a failed download).
     Notice {
@@ -389,6 +399,17 @@ impl Ingress {
                 message_id: msg.message_id,
                 request,
                 owner_language: owner_language(msg),
+            });
+            return;
+        }
+        if let Some(request) = FeedbackRequest::parse(&text) {
+            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
+                out.push(Output::Turn(self.turn(pending)));
+            }
+            out.push(Output::Feedback {
+                chat_id: msg.chat.id,
+                message_id: msg.message_id,
+                request,
             });
             return;
         }

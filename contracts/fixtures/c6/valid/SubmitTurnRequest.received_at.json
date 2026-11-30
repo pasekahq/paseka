@@ -1,0 +1,8 @@
+{
+  "session": "owner",
+  "prompt": "what is on tomorrow?",
+  "channel": "telegram",
+  "message_id": 42,
+  "received_at": 1796025600123,
+  "stt_ms": 1840
+}

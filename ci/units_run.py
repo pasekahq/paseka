@@ -134,6 +134,10 @@ WRITES = {
     HIVE_MCP: ("hive_mcp.hive_config",),
     GARDEN: ("garden.store", "garden.socket", "garden.core_file"),
 }
+# The directories a daemon writes under the user's state home by a fixed path, not a paseka.toml
+# key: `paseka-tg` runs `paseka-feedback` for /bug and /feedback, whose store is
+# `$XDG_STATE_HOME/paseka/feedback` (ADR-0131, ADR-0134).
+STATE_WRITES = {"paseka-tg.service": ("paseka/feedback",)}
 # The bearer token of `paseka-hive-mcp` in the synthetic config.
 HIVE_TOKEN = "synthetic-units-hive-token-0123456789abcdef"
 MODES = ("default", "sandbox", "system")
@@ -448,7 +452,10 @@ def check_writes(unit: str, values: dict[str, str | int | bool], dirs: list[Path
     for key, path in zip(WRITES[unit], written):
         if not any(within(path, d) for d in dirs):
             raise Failure(f"{unit}: {key} {path} is outside ReadWritePaths {dirs}")
+    fixed = STATE_WRITES.get(unit, ())
     for d in dirs:
+        if any(d.as_posix().endswith("/" + rel) for rel in fixed):
+            continue
         if not any(within(path, d) for path in written):
             raise Failure(f"{unit}: ReadWritePaths entry {d} holds no path paseka.toml names for it")
 

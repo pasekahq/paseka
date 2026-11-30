@@ -63,6 +63,15 @@ pub struct Settings {
     pub positive: Vec<String>,
     /// `feedback.bug_drafts_per_day`.
     pub bug_drafts_per_day: u64,
+    /// `engine.c6_socket`: where `draft` asks the engine for the story.
+    pub c6_socket: Option<PathBuf>,
+    /// `feedback.bug_route`.
+    pub bug_route: String,
+    /// `feedback.bug_window`.
+    pub bug_window: u64,
+    /// The names the owner chose: the MCP servers of `engine.mcp.<name>` and the route aliases of
+    /// `engine.routes.<alias>` but paseka's own; the guard removes them by exact match.
+    pub owner_names: Vec<String>,
 }
 
 /// The default `feedback.negative_reactions`.
@@ -85,6 +94,10 @@ impl Settings {
             negative: emoji(NEGATIVE),
             positive: emoji(POSITIVE),
             bug_drafts_per_day: 5,
+            c6_socket: None,
+            bug_route: "compact".to_owned(),
+            bug_window: 6,
+            owner_names: Vec::new(),
         }
     }
 
@@ -124,6 +137,24 @@ impl Settings {
         {
             s.events = Some(PathBuf::from(v));
         }
+        if let Some(e) = config.get("engine.c6_socket")
+            && let Value::String(v) = &e.value
+            && !v.is_empty()
+        {
+            s.c6_socket = Some(PathBuf::from(v));
+        }
+        for entry in &config.entries {
+            let name = ["engine.mcp.", "engine.routes."]
+                .iter()
+                .find_map(|p| entry.key.strip_prefix(p))
+                .and_then(|rest| rest.split('.').next());
+            if let Some(name) = name
+                && !["main", "compact", "small"].contains(&name)
+                && !s.owner_names.iter().any(|n| n == name)
+            {
+                s.owner_names.push(name.to_owned());
+            }
+        }
         for entry in config
             .entries
             .iter()
@@ -160,6 +191,13 @@ impl Settings {
                 ("feedback.bug_drafts_per_day", Value::Integer(v)) if *v >= 0 => {
                     s.bug_drafts_per_day = v.unsigned_abs();
                 }
+                ("feedback.bug_route", Value::String(v)) if !v.is_empty() => {
+                    s.bug_route.clone_from(v);
+                }
+                ("feedback.bug_window", Value::Integer(v)) if (0..=20).contains(v) => {
+                    s.bug_window = v.unsigned_abs();
+                }
+                ("feedback.bug_window", _) => return Err(at(key, line, "must be 0 to 20")),
                 ("feedback.negative_reactions", Value::String(v)) => s.negative = emoji(v),
                 ("feedback.positive_reactions", Value::String(v)) => s.positive = emoji(v),
                 (

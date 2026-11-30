@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c6-runtime-adapter.schema.json",
   "title": "RuntimeAdapter",
-  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
+  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
   "x-methods": [
     {
       "name": "inject",
@@ -69,6 +69,11 @@
       "name": "owner_channel",
       "input": "#/$defs/Empty",
       "output": "#/$defs/OwnerChannel"
+    },
+    {
+      "name": "draft_bug_report",
+      "input": "#/$defs/DraftBugReportRequest",
+      "output": "#/$defs/DraftBugReport"
     },
     {
       "name": "job_results",
@@ -456,6 +461,16 @@
           "type": "integer",
           "description": "The channel's id of the owner message the prompt answers, the one the channel replies to (ADR-0088): the message `react_to_message` reacts to when the model names none. Absent for a turn without one, such as a reaction wake-up.",
           "minimum": 1
+        },
+        "received_at": {
+          "type": "integer",
+          "description": "Unix milliseconds when the channel got the owner's message, the start of the response time the owner feels (ADR-0127 section 3, ADR-0134); absent for a turn without one, such as a reaction wake-up.",
+          "minimum": 0
+        },
+        "stt_ms": {
+          "type": "integer",
+          "description": "Milliseconds the speech to text of the message's voice note took; absent without one.",
+          "minimum": 0
         }
       },
       "required": [
@@ -1147,6 +1162,137 @@
       },
       "required": [
         "jobs"
+      ],
+      "additionalProperties": false
+    },
+    "DraftBugReportRequest": {
+      "type": "object",
+      "description": "Draft the story of a bug report of one owner turn (ADR-0127 section 8.3, ADR-0134). Not a turn: one request on `route` with an empty tool list, the session's last messages wrapped as data; nothing is journaled, remembered or sent to the channel.",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "description": "The engine journal's number of the session, as the event journal's lines carry it.",
+          "minimum": 1
+        },
+        "description": {
+          "type": "string",
+          "description": "The owner's own words about what went wrong; may be empty.",
+          "maxLength": 2000
+        },
+        "window": {
+          "type": "integer",
+          "description": "Messages before the turn to read, at most 20; default 6.",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "route": {
+          "type": "string",
+          "description": "The route alias of the request; default `compact`.",
+          "pattern": "^[A-Za-z0-9._:/+@-]{1,64}$"
+        },
+        "language": {
+          "type": "string",
+          "description": "The language of the story.",
+          "enum": [
+            "ru",
+            "en"
+          ]
+        }
+      },
+      "required": [
+        "session",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "BugStory": {
+      "type": "object",
+      "description": "The model's story of a bug report, before the guards of `paseka-feedback`.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "A short title."
+        },
+        "expected": {
+          "type": "string",
+          "description": "What the owner wanted."
+        },
+        "actual": {
+          "type": "string",
+          "description": "What happened instead."
+        },
+        "steps": {
+          "type": "array",
+          "description": "The steps that led there.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "expected",
+        "actual",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "WindowMessage": {
+      "type": "object",
+      "description": "One message the drafter read, for the owner to pick and for the quote guard.",
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Who wrote it.",
+          "enum": [
+            "owner",
+            "bot"
+          ]
+        },
+        "text": {
+          "type": "string",
+          "description": "Its text, cut to 2,000 characters."
+        }
+      },
+      "required": [
+        "from",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "DraftBugReport": {
+      "type": "object",
+      "description": "The answer of `draft_bug_report`: the story, or `error` when the model could not draft one; the window it read; and the exact values the guard removes for this run only (the owner's MCP server names and route aliases), written nowhere.",
+      "properties": {
+        "story": {
+          "$ref": "#/$defs/BugStory"
+        },
+        "drafted_by": {
+          "type": "string",
+          "description": "`vendor/model` or the route of the drafter."
+        },
+        "window": {
+          "type": "array",
+          "description": "The messages the drafter read, oldest first.",
+          "items": {
+            "$ref": "#/$defs/WindowMessage"
+          }
+        },
+        "exact": {
+          "type": "array",
+          "description": "Names to remove by exact match.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": "string",
+          "description": "Why there is no story."
+        }
+      },
+      "required": [
+        "window",
+        "exact"
       ],
       "additionalProperties": false
     }
