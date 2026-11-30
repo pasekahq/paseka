@@ -102,6 +102,15 @@ pub enum FeedbackRequest {
     Usage,
     /// `/insights [days]`: the owner's own report.
     Insights(Option<u64>),
+    /// The owner's emoji reaction on one of the bot's messages, never typed: a mark of the
+    /// turn before it, sorted by `paseka-feedback` into `feedback.negative_reactions` or
+    /// `feedback.positive_reactions` (ADR-0127 section 2); no reply.
+    Reaction {
+        /// The emoji.
+        emoji: String,
+        /// When the owner reacted, Unix milliseconds.
+        at_ms: i64,
+    },
 }
 
 impl FeedbackRequest {

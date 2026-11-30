@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use paseka_channels::ingress::{
-    Author, Command, Engine, EngineError, EngineStatus, FileSource, Ingress, IngressConfig,
-    Interrupted, MessageKind, MessageTexts, NewSession, Output, Ports, ReactionConfig, RemoteFile,
-    RouteSwitch, Timing, Transcriber, Turn, Update, UpdateKind, Zone, ZoneError, run_command,
+    Author, Command, Engine, EngineError, EngineStatus, FeedbackRequest, FileSource, Ingress,
+    IngressConfig, Interrupted, MessageKind, MessageTexts, NewSession, Output, Ports,
+    ReactionConfig, RemoteFile, RouteSwitch, Timing, Transcriber, Turn, Update, UpdateKind, Zone,
+    ZoneError, run_command,
 };
 use serde_json::{Value, json};
 
@@ -109,7 +110,11 @@ struct FakeTexts;
 
 impl MessageTexts for FakeTexts {
     fn text_of(&self, _chat_id: i64, message_id: i64) -> Option<(String, Author)> {
-        (message_id == 10).then(|| ("Привет,\n как дела?".to_owned(), Author::Owner))
+        match message_id {
+            10 => Some(("Привет,\n как дела?".to_owned(), Author::Owner)),
+            9011 => Some(("Готово, записал.".to_owned(), Author::Bot)),
+            _ => None,
+        }
     }
 }
 
@@ -1009,6 +1014,31 @@ fn an_owner_reaction_wakes_the_agent_after_fifteen_seconds() {
     );
     assert_eq!(turn.context, None);
     assert_eq!(h.ingress.next_deadline(), None);
+}
+
+#[test]
+fn an_owner_reaction_on_the_bots_message_is_a_feedback_mark_and_still_wakes() {
+    let mut h = H::new();
+    let mut thumbs_down = fixture_json("reaction");
+    thumbs_down["message_reaction"]["message_id"] = json!(9011);
+    thumbs_down["message_reaction"]["new_reaction"] = json!([{"type": "emoji", "emoji": "👎"}]);
+    let out = h.send(&Update::from_value(thumbs_down).expect("update"), ms(0));
+    assert_eq!(
+        out,
+        [Output::Feedback {
+            chat_id: 1001,
+            message_id: 9011,
+            request: FeedbackRequest::Reaction {
+                emoji: "👎".to_owned(),
+                at_ms: 1_790_000_000_000,
+            },
+        }]
+    );
+    let woke = h.poll(Duration::from_secs(15));
+    assert!(
+        matches!(&woke[..], [Output::Turn(t)] if t.internal),
+        "{woke:?}"
+    );
 }
 
 #[test]

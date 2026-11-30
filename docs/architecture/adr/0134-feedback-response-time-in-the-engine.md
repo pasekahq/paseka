@@ -45,7 +45,13 @@ collect` read those fields when they appear. This records how the engine and `pa
    the guard's exact names are the owner's MCP servers and route aliases, which `paseka-feedback`
    reads from `paseka.toml` itself (the host's secret values are a gap until the stash hands them
    over). Offered drafts, edits and [Add messages] are gaps of phase 1.
-7. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
+7. An owner's emoji reaction on one of the bot's messages (the channel's sent-message texts say
+   whose it is) is also a mark: `paseka-tg` runs `paseka-feedback mark --reaction <emoji> --at
+   <the reaction's Telegram date>`, which sorts it into `feedback.negative_reactions` or
+   `feedback.positive_reactions` or ignores it; `collect` attaches it to the newest turn before
+   it. The reaction still wakes the agent as before (ADR-0088). The reacted message's own turn is
+   a gap, as for `/bug`.
+8. The journal's allowlist (`events::project`) and `paseka-feedback`'s `outward.rs` both name the
    new fields and kinds, numbers and booleans only.
 
 ## Consequences
