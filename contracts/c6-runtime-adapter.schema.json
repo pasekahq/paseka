@@ -86,6 +86,36 @@
       "description": "Confirms that the owner inbox stored the results of the named jobs; the runtime forgets them. Naming a job it does not hold changes nothing.",
       "input": "#/$defs/JobsDone",
       "output": "#/$defs/Ack"
+    },
+    {
+      "name": "core_prompts",
+      "description": "Every prompt of the core with the version in force, its seed and the agent's pending proposals (ADR-0138).",
+      "input": "#/$defs/Empty",
+      "output": "#/$defs/CorePrompts"
+    },
+    {
+      "name": "core_prompt",
+      "description": "One prompt of the core and its versions; an unknown id is `not_found`.",
+      "input": "#/$defs/CorePromptRequest",
+      "output": "#/$defs/CorePromptHistory"
+    },
+    {
+      "name": "core_prompt_set",
+      "description": "The owner's edit, in force at once, for the sessions started after it.",
+      "input": "#/$defs/CorePromptSetRequest",
+      "output": "#/$defs/CorePromptHistory"
+    },
+    {
+      "name": "core_prompt_restore",
+      "description": "Back to the seed or to a confirmed version; a version that is not confirmed is `bad_request`.",
+      "input": "#/$defs/CorePromptRestoreRequest",
+      "output": "#/$defs/CorePromptHistory"
+    },
+    {
+      "name": "core_prompt_decide",
+      "description": "Confirms or rejects an agent's pending proposal; a version that is not pending is `bad_request`.",
+      "input": "#/$defs/CorePromptDecideRequest",
+      "output": "#/$defs/CorePromptHistory"
     }
   ],
   "x-transport": {
@@ -1293,6 +1323,270 @@
       "required": [
         "window",
         "exact"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptId": {
+      "type": "string",
+      "description": "The id of one prompt of the core (ADR-0138 section 1): a safeguard or meta-skill of ADR-0054 or a guidance text of ADR-0020.",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "CorePromptKind": {
+      "type": "string",
+      "description": "What the prompt is: a safeguard, a meta-skill or a guidance text.",
+      "enum": [
+        "safeguard",
+        "meta_skill",
+        "guidance"
+      ]
+    },
+    "PromptAuthor": {
+      "type": "string",
+      "description": "Who made a version: the code's seed, the owner or the agent.",
+      "enum": [
+        "seed",
+        "owner",
+        "agent"
+      ]
+    },
+    "PromptStatus": {
+      "type": "string",
+      "description": "A version's state: confirmed (it was or is in force), pending (an agent's proposal waiting for the owner) or rejected.",
+      "enum": [
+        "confirmed",
+        "pending",
+        "rejected"
+      ]
+    },
+    "PromptVersion": {
+      "type": "object",
+      "description": "One version of a core prompt; versions are never deleted.",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "description": "Its number, from 1 per prompt.",
+          "minimum": 1
+        },
+        "author": {
+          "$ref": "#/$defs/PromptAuthor"
+        },
+        "status": {
+          "$ref": "#/$defs/PromptStatus"
+        },
+        "at": {
+          "type": "integer",
+          "description": "Unix seconds when it was made.",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "description": "The text."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "The seed version current when it was made; its own number for a seed version.",
+          "minimum": 1
+        },
+        "restored_from": {
+          "type": "integer",
+          "description": "The version whose text an owner's restore copied.",
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "description": "The agent's reason for its proposal."
+        },
+        "decided_at": {
+          "type": "integer",
+          "description": "Unix seconds when the owner confirmed or rejected a proposal.",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "version",
+        "author",
+        "status",
+        "at",
+        "text",
+        "seed"
+      ],
+      "additionalProperties": false
+    },
+    "CorePrompt": {
+      "type": "object",
+      "description": "One prompt of the core with the version in force (ADR-0138).",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CorePromptId"
+        },
+        "kind": {
+          "$ref": "#/$defs/CorePromptKind"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "False when `engine.core.<id>.enabled` leaves it out of the prompt."
+        },
+        "version": {
+          "type": "integer",
+          "description": "The version in force.",
+          "minimum": 1
+        },
+        "author": {
+          "$ref": "#/$defs/PromptAuthor"
+        },
+        "at": {
+          "type": "integer",
+          "description": "Unix seconds when the version in force was made.",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string",
+          "description": "The text in force."
+        },
+        "seed_text": {
+          "type": "string",
+          "description": "The text of the latest seed version."
+        },
+        "seed_version": {
+          "type": "integer",
+          "description": "The latest seed version.",
+          "minimum": 1
+        },
+        "against_older_seed": {
+          "type": "boolean",
+          "description": "The version in force is the owner's or the agent's and was made against an older seed than the latest."
+        },
+        "pending": {
+          "type": "array",
+          "description": "The agent's proposals waiting for the owner, oldest first.",
+          "items": {
+            "$ref": "#/$defs/PromptVersion"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "enabled",
+        "version",
+        "author",
+        "at",
+        "text",
+        "seed_text",
+        "seed_version",
+        "against_older_seed",
+        "pending"
+      ],
+      "additionalProperties": false
+    },
+    "CorePrompts": {
+      "type": "object",
+      "description": "Every prompt of the core in prompt order.",
+      "properties": {
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CorePrompt"
+          }
+        }
+      },
+      "required": [
+        "prompts"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptRequest": {
+      "type": "object",
+      "description": "One prompt of the core by id.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CorePromptId"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptHistory": {
+      "type": "object",
+      "description": "One prompt of the core and every version of it, newest first.",
+      "properties": {
+        "prompt": {
+          "$ref": "#/$defs/CorePrompt"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptVersion"
+          }
+        }
+      },
+      "required": [
+        "prompt",
+        "versions"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptSetRequest": {
+      "type": "object",
+      "description": "The owner's text of a core prompt, in force at once; a text equal to the one in force changes nothing.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CorePromptId"
+        },
+        "text": {
+          "type": "string",
+          "description": "The new text; stripped, it must not be blank.",
+          "minLength": 1,
+          "maxLength": 20000
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptRestoreRequest": {
+      "type": "object",
+      "description": "Back to the seed, which the prompt then follows, or to the text of a confirmed version, copied into a new owner version.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CorePromptId"
+        },
+        "version": {
+          "type": "integer",
+          "description": "The confirmed version whose text to use; absent: the seed.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "CorePromptDecideRequest": {
+      "type": "object",
+      "description": "The owner's decision on an agent's pending proposal: confirmed, it is in force; rejected, it never is.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CorePromptId"
+        },
+        "version": {
+          "type": "integer",
+          "description": "The pending version.",
+          "minimum": 1
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "True confirms, false rejects."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "confirm"
       ],
       "additionalProperties": false
     }

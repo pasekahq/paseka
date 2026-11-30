@@ -726,6 +726,7 @@ name = "paseka-api"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "rustix",
  "serde_json",
  "sha2",
 ]

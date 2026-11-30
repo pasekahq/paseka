@@ -112,6 +112,7 @@ fn bed_with(name: &str, host_up: bool, day_start: Option<&str>) -> Bed {
         timezone: Some("Europe/Belgrade".into()),
         day_start: day_start.map(str::to_owned),
         hive: None,
+        engine: None,
         qb: None,
     };
     let clock = Arc::new(AtomicU64::new(NOW));

@@ -681,14 +681,16 @@ pub enum Credentials {
     Present(Vec<String>),
     /// A turn route has no login whose credential file exists: its logins with their paths.
     Missing(Vec<(String, PathBuf)>),
-    /// The file cannot be read, is outside the TOML subset, or names no usable login: why.
+    /// The file cannot be read, is not TOML, or names no usable login: why.
     Broken(String),
 }
 
 /// The credentials of the gateway config at `path` for the turn routes `wanted` (ADR-0121): the
 /// logins a route's `[[routes]]` entry lists in `logins`, else every `[[logins]]` entry, each
-/// with its `credentials` (or `credential`) path, relative ones from the file's directory. A
-/// credential file is only looked up, as `test -e` does; it is never opened.
+/// with its `credentials` (or `credential`) path, relative ones from the file's directory. The
+/// file is read with `parse_lenient`, so every TOML form qb accepts passes and only the keys
+/// read here count (ADR-0136 section 5). A credential file is only looked up, as `test -e`
+/// does; it is never opened.
 #[must_use]
 pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
     let text = match fs::read_to_string(path) {
@@ -696,7 +698,7 @@ pub fn gateway_credentials(path: &Path, wanted: &[String]) -> Credentials {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Credentials::NoConfig,
         Err(e) => return Credentials::Broken(io_text(&e)),
     };
-    let doc = match paseka_toml_subset::parse_with_floats(&text) {
+    let doc = match paseka_toml_subset::parse_lenient(&text) {
         Ok(doc) => doc,
         Err(e) => return Credentials::Broken(format!("line {}: {}", e.line, e.reason)),
     };
@@ -831,8 +833,8 @@ pub fn qb_signed_in(routes: Line, gateway: &Path, wanted: &[String]) -> Line {
             "qb",
             &format!("{observed}, but gateway config {path}: {reason}"),
             &format!(
-                "fix {path} to qb's gateway config in the TOML forms of deploy/qb/gateway.toml.in \
-                 (ADR-0121)"
+                "fix {path}: TOML with a name and a credentials path in each [[logins]], as qb's \
+                 gateway config (ADR-0121, ADR-0136)"
             ),
         ),
     }

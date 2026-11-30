@@ -29,12 +29,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c6::{
-    Ack, Delivery, DeliveryReport, DraftBugReport, DraftBugReportRequest, Empty,
-    Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
-    InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
-    RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped, RouteSet, SessionStatus,
-    SetRouteRequest, StatusRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent,
-    TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
+    Ack, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
+    CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport, DraftBugReport,
+    DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
+    InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
+    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
+    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SubmitTurnRequest,
+    SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId,
+    TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -98,6 +100,43 @@ pub trait Runner: Send + Sync {
             error: Some("this runtime drafts no bug reports".to_owned()),
         }
     }
+
+    /// The answer to one call on the core's prompts (C6 `core_prompts`, `core_prompt`,
+    /// `core_prompt_set`, `core_prompt_restore`, `core_prompt_decide`; ADR-0138), or its error
+    /// class and message. A runner without a prompts store answers `not_found`.
+    ///
+    /// # Errors
+    /// The error class and message of the C6 `Error` reply.
+    fn core_prompts(&self, _call: &PromptCall) -> Result<PromptAnswer, (ErrorCode, String)> {
+        Err((
+            ErrorCode::NotFound,
+            "this runtime keeps no core prompts".to_owned(),
+        ))
+    }
+}
+
+/// One call on the core's prompts (ADR-0138).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptCall {
+    /// `core_prompts`.
+    List,
+    /// `core_prompt`.
+    History(CorePromptRequest),
+    /// `core_prompt_set`, the owner's edit.
+    Set(CorePromptSetRequest),
+    /// `core_prompt_restore`.
+    Restore(CorePromptRestoreRequest),
+    /// `core_prompt_decide`.
+    Decide(CorePromptDecideRequest),
+}
+
+/// The answer to a [`PromptCall`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptAnswer {
+    /// Every prompt, for [`PromptCall::List`].
+    List(CorePrompts),
+    /// One prompt and its versions, for the others.
+    History(CorePromptHistory),
 }
 
 /// A turn the server runs: a prompt `submit_turn` took, or an inbox event `inject` took; the
@@ -214,6 +253,7 @@ pub fn is_route_alias(text: &str) -> bool {
 /// A C6 method the server serves.
 #[derive(Debug, Clone, Copy)]
 enum Method {
+    CorePrompt(PromptMethod),
     DraftBugReport,
     InboxTurns,
     Inject,
@@ -227,6 +267,16 @@ enum Method {
     Status,
     SubmitTurn,
     TurnEvents,
+}
+
+/// A C6 method on the core's prompts.
+#[derive(Debug, Clone, Copy)]
+enum PromptMethod {
+    List,
+    History,
+    Set,
+    Restore,
+    Decide,
 }
 
 /// An HTTP status and its JSON body.
@@ -783,6 +833,7 @@ impl Server {
         };
         let input = Value::Object(fields);
         let out = match method {
+            Method::CorePrompt(which) => return self.core_prompt(which, input).map(Some),
             Method::InboxTurns => return self.inbox_turns(stream, input),
             Method::Inject => {
                 let event: InjectRequest =
@@ -866,6 +917,40 @@ impl Server {
         }
         .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
         Ok(Some((200, out)))
+    }
+
+    /// The `200` answer of a call on the core's prompts with its `input`, or its C6 error.
+    fn core_prompt(&self, which: PromptMethod, input: Value) -> Result<Reply, Reply> {
+        let parse = |input: Value| -> Result<PromptCall, serde_json::Error> {
+            Ok(match which {
+                PromptMethod::List => {
+                    let Empty {} = serde_json::from_value(input)?;
+                    PromptCall::List
+                }
+                PromptMethod::History => PromptCall::History(serde_json::from_value(input)?),
+                PromptMethod::Set => PromptCall::Set(serde_json::from_value(input)?),
+                PromptMethod::Restore => PromptCall::Restore(serde_json::from_value(input)?),
+                PromptMethod::Decide => PromptCall::Decide(serde_json::from_value(input)?),
+            })
+        };
+        let call = parse(input).map_err(|_| invalid_body())?;
+        let id_ok = match &call {
+            PromptCall::List => true,
+            PromptCall::History(r) => is_prompt_id(&r.id),
+            PromptCall::Set(r) => is_prompt_id(&r.id) && !r.text.is_empty(),
+            PromptCall::Restore(r) => is_prompt_id(&r.id) && r.version != Some(0),
+            PromptCall::Decide(r) => is_prompt_id(&r.id) && r.version > 0,
+        };
+        if !id_ok {
+            return Err(invalid_body());
+        }
+        let out = match self.runner.core_prompts(&call) {
+            Ok(PromptAnswer::List(list)) => serde_json::to_vec(&list),
+            Ok(PromptAnswer::History(history)) => serde_json::to_vec(&history),
+            Err((code, message)) => return Err(error(code, &message)),
+        }
+        .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
+        Ok((200, out))
     }
 
     /// Whether the owner key has a session in the journal, read before `deadline`. A session
@@ -1732,6 +1817,15 @@ fn is_job_id(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// Whether `text` matches C6 `CorePromptId`: `^[a-z][a-z0-9_]{0,63}$`.
+fn is_prompt_id(text: &str) -> bool {
+    text.len() <= 64
+        && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// Whether `text` matches C6 `TurnId`: `^[a-zA-Z0-9:._-]{1,128}$`.
 fn is_turn_id(text: &str) -> bool {
     (1..=128).contains(&text.len())
@@ -1752,6 +1846,11 @@ fn method(line: &str) -> Result<Method, Reply> {
         return Err(error(ErrorCode::BadRequest, "malformed request line"));
     }
     let method = match target.strip_prefix("/v1/").filter(|_| verb == "POST") {
+        Some("core_prompts") => Method::CorePrompt(PromptMethod::List),
+        Some("core_prompt") => Method::CorePrompt(PromptMethod::History),
+        Some("core_prompt_set") => Method::CorePrompt(PromptMethod::Set),
+        Some("core_prompt_restore") => Method::CorePrompt(PromptMethod::Restore),
+        Some("core_prompt_decide") => Method::CorePrompt(PromptMethod::Decide),
         Some("draft_bug_report") => Method::DraftBugReport,
         Some("inbox_turns") => Method::InboxTurns,
         Some("inject") => Method::Inject,

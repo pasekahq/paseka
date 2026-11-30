@@ -318,14 +318,17 @@
     V.append(main, [h('div.home', null, waiting, side)]);
     api('GET', '/api/home').then(function (home) {
       V.clear(list);
+      const proposals = Array.isArray(home.prompt_proposals) ? home.prompt_proposals : [];
       if (home.waiting_refusal) {
+        state.waitingCount = proposals.length;
+        renderNav();
         list.appendChild(h('p.notice.notice-warn', { text: t('home_waiting_failed', { m: home.waiting_refusal.message }) }));
       } else {
         const entries = Array.isArray(home.waiting) ? home.waiting : [];
-        state.waitingCount = entries.length;
+        state.waitingCount = entries.length + proposals.length;
         renderNav();
         if (!entries.length) {
-          list.appendChild(h('p.empty', { text: t('home_waiting_none') }));
+          if (!proposals.length) list.appendChild(h('p.empty', { text: t('home_waiting_none') }));
         } else {
           V.append(list, [
             h('p.lead.waiting-lead', null, h('b', { text: t('home_waiting_count', { n: entries.length }) }), '. ', t('home_waiting_where')),
@@ -333,6 +336,7 @@
           ]);
         }
       }
+      if (proposals.length) list.appendChild(proposalList(proposals));
       [[done, home.done, home.done_reason, 'home_done_none'], [next, home.next, home.next_reason, 'home_next_none']].forEach(function (four) {
         const box = four[0];
         const list = four[1];
@@ -353,6 +357,18 @@
       V.clear(list);
       list.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
     });
+  }
+
+  // The agent's proposals of a core prompt waiting for the owner: each opens its prompt's page,
+  // where the owner reads the text and confirms or rejects it.
+  function proposalList(proposals) {
+    return h('ul.plain-list.proposal-list', null, proposals.map(function (p) {
+      return h('li.proposal', null,
+        h('p.proposal-q', null, h('b', { text: t('home_proposal', { p: corePromptTitle(p.id) }) }), p.reason ? ': ' + p.reason : ''),
+        h('p.small', null,
+          p.at_local ? h('span.muted', { text: whenText(p.at_local) + ' · ' }) : null,
+          h('a', { href: '#/advanced/_core/' + encodeURIComponent(p.id), text: t('home_proposal_open') })));
+    }));
   }
 
   // A waiting question answered from Home: one call of the plugin's `<plugin>_waiting` tool
@@ -739,11 +755,48 @@
     return h('p.warn', { role: 'note', text: I.WARNING });
   }
 
+  // The title of a core prompt by id, in the client's language; the id when it has none.
+  function corePromptTitle(id) {
+    const title = t('core_' + id);
+    return title === 'core_' + id ? id : title;
+  }
+
+  // The words of who made a core prompt's version and its state.
+  function authorText(author) { return t('adv_by_' + author); }
+
   function renderAdvanced() {
     const main = page(t('adv_title'));
+    main.setAttribute('data-page', 'advanced');
     V.append(main, [warning(), h('p.lead', { text: t('adv_lead') })]);
+    if (state.session && state.session.core_prompts) {
+      const core = block(t('adv_core'), '.blk-core-prompts');
+      const coreBox = h('div.prompts', null, h('p.muted', { text: t('loading') }));
+      V.append(core, [h('p.small.muted', { text: t('adv_core_lead') }), coreBox]);
+      main.appendChild(core);
+      api('GET', '/api/core-prompts').then(function (answer) {
+        V.clear(coreBox);
+        const list = answer && Array.isArray(answer.prompts) ? answer.prompts : [];
+        coreBox.appendChild(h('ul.prompt-list', null, list.map(function (p) {
+          const changed = p.author !== 'seed';
+          const pending = Array.isArray(p.pending) ? p.pending.length : 0;
+          return h('li.prompt-item' + (changed ? '.is-modified' : ''), null,
+            h('a.prompt-link', { href: '#/advanced/_core/' + encodeURIComponent(p.id), text: corePromptTitle(p.id) }),
+            h('span.small.muted', { text: ' ' + t('adv_kind_' + p.kind) + ', ' }),
+            h('span.prompt-state' + (changed ? '.is-modified' : ''), { text: changed ? authorText(p.author) : t('adv_factory') }),
+            p.enabled ? null : h('span.small.muted', { text: ', ' + t('adv_core_off') }),
+            pending ? h('p.small.prompt-pending', { text: t('adv_core_pending', { n: pending }) }) : null,
+            p.against_older_seed ? h('p.small.prompt-older', { text: t('adv_older') }) : null);
+        })));
+      }, function (err) {
+        if (err.status === 401) return;
+        V.clear(coreBox);
+        coreBox.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
+      });
+    }
+    const plugins = block(t('adv_plugins'), '.blk-plugin-prompts');
     const box = h('div.prompts', null, h('p.muted', { text: t('loading') }));
-    main.appendChild(box);
+    plugins.appendChild(box);
+    main.appendChild(plugins);
     api('GET', '/api/prompts').then(function (list) {
       V.clear(box);
       list = Array.isArray(list) ? list : [];
@@ -855,6 +908,95 @@
     });
   }
 
+  // A core prompt (ADR-0138): the text in force with Save and back to the seed, a diff against
+  // the seed, the agent's proposals with Confirm and Reject, and the folded history.
+  function renderCorePrompt(id) {
+    const main = page(corePromptTitle(id));
+    const head = main.querySelector('.h1');
+    V.append(main, [h('p.crumb', null, h('a', { href: '#/advanced', text: t('adv_back') })), warning()]);
+    const status = h('p.form-status', { role: 'status' });
+    const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '10', spellcheck: 'false' });
+    const diffBox = h('div.diff-box');
+    const proposals = h('div.proposals');
+    const history = h('div.history-box');
+    const base = '/api/core-prompts/' + encodeURIComponent(id);
+    const seen = { seed: '', text: '' };
+    const act = function (method, path, body, done) {
+      status.textContent = t('loading');
+      return api(method, path, body).then(function (answer) { show(answer); status.textContent = t(done); },
+        function (err) { status.textContent = t('adv_failed', { m: err.message }); });
+    };
+    function proposal(v) {
+      const box = h('section.proposal-box', null,
+        h('h3.h3', { text: t('adv_proposal', { v: v.version, when: v.at_local ? whenText(v.at_local) : '' }) }),
+        v.reason ? h('p', null, h('b', { text: t('adv_reason') + ': ' }), v.reason) : null);
+      const diff = h('div.diff-box');
+      drawDiff(diff, seen.text, v.text || '');
+      V.append(box, [diff, h('div.form-actions', null,
+        h('button.btn.btn-primary', { type: 'button', text: t('adv_confirm'), onclick: function () {
+          act('POST', base + '/decide', { version: v.version, confirm: true }, 'adv_confirmed');
+        } }),
+        h('button.btn', { type: 'button', text: t('adv_reject'), onclick: function () {
+          act('POST', base + '/decide', { version: v.version, confirm: false }, 'adv_rejected');
+        } }))]);
+      return box;
+    }
+    function versionItem(v, current) {
+      const words = ['v' + v.version, authorText(v.author), v.at_local || '', t('adv_status_' + v.status)];
+      if (v.version === current) words.push(t('adv_in_force'));
+      if (v.restored_from) words.push(t('adv_restored_from', { v: v.restored_from }));
+      const restore = v.status === 'confirmed' && v.version !== current
+        ? h('button.linkish', { type: 'button', text: t('adv_use_version'), onclick: function () {
+          if (!window.confirm(t('adv_use_version_confirm', { v: v.version }))) return;
+          act('POST', base + '/restore', { version: v.version }, 'adv_saved');
+        } })
+        : null;
+      return h('li.version-item', null,
+        h('p.small', null, words.filter(Boolean).join(' · '), restore ? ' ' : null, restore),
+        h('details.version-text', null, h('summary.small', { text: t('adv_show_text') }), h('pre.prompt-pre', { text: v.text || '' })));
+    }
+    function show(answer) {
+      const p = answer.prompt;
+      seen.seed = p.seed_text || '';
+      seen.text = p.text || '';
+      area.value = seen.text;
+      head.textContent = corePromptTitle(id) + (p.author !== 'seed' ? ' (' + authorText(p.author) + ')' : '');
+      drawDiff(diffBox, seen.seed, area.value);
+      V.clear(proposals);
+      const pending = Array.isArray(p.pending) ? p.pending : [];
+      if (pending.length) V.append(proposals, [h('h2.h2', { text: t('adv_proposals') })].concat(pending.map(proposal)));
+      V.clear(history);
+      const versions = Array.isArray(answer.versions) ? answer.versions : [];
+      history.appendChild(V.fold(h('ul.plain-list.version-list'), versions.map(function (v) { return versionItem(v, p.version); }), 3));
+      older.hidden = !p.against_older_seed;
+      off.hidden = p.enabled !== false;
+    }
+    const older = h('p.small.prompt-older', { text: t('adv_older'), hidden: true });
+    const off = h('p.small.muted', { text: t('adv_core_off_note'), hidden: true });
+    area.addEventListener('input', function () { drawDiff(diffBox, seen.seed, area.value); });
+    const save = h('button.btn.btn-primary', { type: 'button', text: t('adv_save'), onclick: function () {
+      act('PUT', base, { text: area.value }, 'adv_saved');
+    } });
+    const restore = h('button.btn.btn-danger', { type: 'button', text: t('adv_restore'), onclick: function () {
+      if (!window.confirm(t('adv_core_restore_confirm'))) return;
+      act('POST', base + '/restore', {}, 'adv_restored');
+    } });
+    main.setAttribute('data-page', 'core-prompt');
+    V.append(main, [
+      h('div.cp-main', null, older, off,
+        h('div.field', null, h('label.field-label', { for: area.id, text: t('adv_text') }), area),
+        h('div.form-actions', null, save, restore),
+        status),
+      h('div.cp-side', null, proposals,
+        h('section.blk', null, h('h2.h2', { text: t('adv_diff') }), diffBox),
+        h('section.blk', null, h('h2.h2', { text: t('adv_history') }), history)),
+    ]);
+    api('GET', base).then(show, function (err) {
+      if (err.status === 401) return;
+      status.textContent = t('error', { m: err.message });
+    });
+  }
+
   // ---------- sign-in ----------
 
   function showLogin(reason) {
@@ -907,7 +1049,9 @@
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings': if (parts[1] === 'models' && state.session.models) renderModels(); else renderSettings(); break;
       case 'advanced':
-        if (parts[1] && parts[2]) renderPrompt(parts[1], parts[2]); else renderAdvanced();
+        if (parts[1] === '_core' && parts[2]) renderCorePrompt(parts[2]);
+        else if (parts[1] && parts[2]) renderPrompt(parts[1], parts[2]);
+        else renderAdvanced();
         break;
       default: renderHome();
     }

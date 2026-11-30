@@ -42,8 +42,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   so an idle inbox calls no engine.
 - Config comes from a file; no personal ids or paths in code. `paseka-inbox serve` and `status` read
   `paseka.toml` only through `paseka_contracts::config`; this crate holds no TOML reader (the qb gateway
-  config of `doctor` goes through the library `paseka-toml-subset`, ADR-0121, its floats through
-  `parse_with_floats`, ADR-0136).
+  config of `doctor` goes through the library `paseka-toml-subset`, ADR-0121, with
+  `parse_lenient`, which reads every TOML form qb accepts, ADR-0136).
 - `paseka-connectors` (module `connectors`, ADR-0056) reads `paseka.toml` only through
   `paseka_contracts::config`, runs only the names of `connectors.enabled` whose `connector.json`
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into

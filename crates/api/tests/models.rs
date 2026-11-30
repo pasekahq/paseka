@@ -292,6 +292,7 @@ fn bed(name: &str, edit: bool, bearer: bool, qb: bool) -> Bed {
         timezone: Some("UTC".into()),
         day_start: None,
         hive: None,
+        engine: None,
         qb: qb.then(|| Qb {
             gateway: gateway_socket.clone(),
             qbd: qbd_socket.clone(),

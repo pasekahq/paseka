@@ -1,0 +1,52 @@
+{
+  "prompt": {
+    "id": "no_unfiled_promises",
+    "kind": "safeguard",
+    "enabled": true,
+    "version": 2,
+    "author": "owner",
+    "at": 1796041800,
+    "text": "Promise only what the task board holds.",
+    "seed_text": "Never say that you will do something later unless a task for it is actually filed.",
+    "seed_version": 1,
+    "against_older_seed": false,
+    "pending": [
+      {
+        "version": 3,
+        "author": "agent",
+        "status": "pending",
+        "at": 1796043600,
+        "text": "Never promise anything for later unless a task for it is filed first.",
+        "seed": 1,
+        "reason": "The owner asked for shorter safeguards."
+      }
+    ]
+  },
+  "versions": [
+    {
+      "version": 3,
+      "author": "agent",
+      "status": "pending",
+      "at": 1796043600,
+      "text": "Never promise anything for later unless a task for it is filed first.",
+      "seed": 1,
+      "reason": "The owner asked for shorter safeguards."
+    },
+    {
+      "version": 2,
+      "author": "owner",
+      "status": "confirmed",
+      "at": 1796041800,
+      "text": "Promise only what the task board holds.",
+      "seed": 1
+    },
+    {
+      "version": 1,
+      "author": "seed",
+      "status": "confirmed",
+      "at": 1796040000,
+      "text": "Never say that you will do something later unless a task for it is actually filed.",
+      "seed": 1
+    }
+  ]
+}

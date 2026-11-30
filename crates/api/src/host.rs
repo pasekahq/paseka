@@ -38,7 +38,7 @@ impl Refusal {
     /// The HTTP status a client gets for it (ADR-0130 section 4).
     pub fn status(&self) -> u16 {
         match self.code.as_str() {
-            "unknown_plugin" | "unknown_tool" => 404,
+            "unknown_plugin" | "unknown_tool" | "unknown_prompt" => 404,
             "off" => 409,
             "face" => 403,
             "invalid" => 400,

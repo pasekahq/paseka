@@ -35,19 +35,20 @@ use paseka_engine::policy::{
 };
 use paseka_engine::prompt::core::Core;
 use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
+use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{
     self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
 };
-use paseka_engine::serve::{self, Ending, Input, READ_TIMEOUT, Runner};
+use paseka_engine::serve::{self, Ending, Input, PromptAnswer, PromptCall, READ_TIMEOUT, Runner};
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{
     DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit,
 };
 use paseka_engine::tools::{
-    ArchiveRead, ArchiveSearch, Budget, DuplicateTool, Forget, GardenPropose, GardenReview,
-    GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
-    SessionSearch, SetModel, Stash, StashList,
+    ArchiveRead, ArchiveSearch, Budget, CorePromptPropose, DuplicateTool, Forget, GardenPropose,
+    GardenReview, GardenSearch, Interrupt, Memory, ReactToMessage, Reactions, Registry,
+    ServiceUnit, SessionSearch, SetModel, Stash, StashList,
 };
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
@@ -634,6 +635,73 @@ impl Runner for Turns {
         }
     }
 
+    fn core_prompts(
+        &self,
+        call: &PromptCall,
+    ) -> Result<PromptAnswer, (paseka_engine::wire::c6::ErrorCode, String)> {
+        use paseka_engine::wire::c6::{CorePrompts, ErrorCode};
+        let internal = |e: &dyn std::fmt::Display| (ErrorCode::Internal, e.to_string());
+        let db = self
+            .config
+            .path(config::JOURNAL, env(config::JOURNAL.env))
+            .map_err(|e| internal(&e))?;
+        let seeds = Seed::of(Core::seeds(&self.config, &env).map_err(|e| internal(&e))?);
+        let now = unix_now();
+        let mut store =
+            prompt_store::Store::open(&prompt_store::beside(&db)).map_err(|e| internal(&e))?;
+        let (answer, done) = match call {
+            PromptCall::List => (
+                store
+                    .list(&seeds, now)
+                    .map(|prompts| PromptAnswer::List(CorePrompts { prompts })),
+                None,
+            ),
+            PromptCall::History(r) => (
+                store.history(&seeds, &r.id, now).map(PromptAnswer::History),
+                None,
+            ),
+            PromptCall::Set(r) => (
+                store
+                    .set(&seeds, &r.id, &r.text, now)
+                    .map(PromptAnswer::History),
+                Some((r.id.as_str(), "edited by the owner")),
+            ),
+            PromptCall::Restore(r) => (
+                store
+                    .restore(&seeds, &r.id, r.version, now)
+                    .map(PromptAnswer::History),
+                Some((r.id.as_str(), "restored by the owner")),
+            ),
+            PromptCall::Decide(r) => (
+                store
+                    .decide(&seeds, &r.id, r.version, r.confirm, now)
+                    .map(PromptAnswer::History),
+                Some((
+                    r.id.as_str(),
+                    if r.confirm {
+                        "proposal confirmed by the owner"
+                    } else {
+                        "proposal rejected by the owner"
+                    },
+                )),
+            ),
+        };
+        match answer {
+            Ok(answer) => {
+                if let (Some((id, what)), PromptAnswer::History(h)) = (done, &answer) {
+                    eprintln!(
+                        "paseka-engine: core prompt {id} {what}; version {} in force",
+                        h.prompt.version
+                    );
+                }
+                Ok(answer)
+            }
+            Err(e @ prompt_store::Error::UnknownId(_)) => Err((ErrorCode::NotFound, e.to_string())),
+            Err(e @ prompt_store::Error::Invalid(_)) => Err((ErrorCode::BadRequest, e.to_string())),
+            Err(e) => Err(internal(&e)),
+        }
+    }
+
     fn lists_route(&self, alias: &str) -> Result<bool, String> {
         let socket = self
             .config
@@ -701,8 +769,19 @@ fn journaled(
     let next = journal.next_turn(session.id).map_err(|e| fail(&e))?;
     let stores = stores(config).map_err(|e| fail(&e))?;
     let (context, trace) = turn_context(config, stores.garden.as_ref(), run, (next, route));
-    journal_tools(&mut tools, &db, &socket, stores, (next, run, &base), origin)
+    let seeds = Core::seeds(config, &env)
+        .map(Seed::of)
         .map_err(|e| fail(&e))?;
+    journal_tools(
+        &mut tools,
+        &db,
+        &socket,
+        stores,
+        (next, run, &base),
+        origin,
+        seeds,
+    )
+    .map_err(|e| fail(&e))?;
     let ids = next
         .request_ids()
         .map_err(|e| fail(&format!("request ids: {e}")))?;
@@ -726,7 +805,7 @@ fn journaled(
         &session,
         !history.is_empty(),
         (&brain, &zone, config),
-        &cwd,
+        (&cwd, &db),
     )
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
@@ -1131,8 +1210,10 @@ fn journaled_prompt(run: &Run) -> String {
 
 /// Registers `session_search`, `forget`, `archive_search` and `archive_read` over the journal
 /// file `db` and `stores` for turn `turn` of `run`, whose prompt has `origin`, then `set_model`
-/// over the gateway at `socket` with the run's default route `default`, then `react_to_message` when the run records reactions, then
-/// `garden_search` and `garden_propose` when the garden is configured.
+/// over the gateway at `socket` with the run's default route `default`, then
+/// `core_prompt_propose` over the prompts store beside `db` with the core's `seeds`, then
+/// `react_to_message` when the run records reactions, then `garden_search` and `garden_propose`
+/// when the garden is configured.
 fn journal_tools(
     tools: &mut Registry,
     db: &Path,
@@ -1140,6 +1221,7 @@ fn journal_tools(
     stores: Stores,
     (turn, run, default): (journal::Turn, &Run, &String),
     origin: Origin,
+    seeds: Vec<Seed>,
 ) -> Result<(), DuplicateTool> {
     tools.register(Box::new(SessionSearch::new(db.to_path_buf(), turn.session)))?;
     tools.register(Box::new(Forget::new(
@@ -1157,6 +1239,10 @@ fn journal_tools(
     )))?;
     tools.register(Box::new(ArchiveRead::new(stores.archive)))?;
     tools.register(Box::new(set_model(db, run, socket, default, origin)))?;
+    tools.register(Box::new(CorePromptPropose::new(
+        prompt_store::beside(db),
+        seeds,
+    )))?;
     if let Some(reactions) = &run.reactions {
         tools.register(Box::new(ReactToMessage::new(
             run.message_id,
@@ -1414,21 +1500,22 @@ fn web(config: &Config) -> Result<Option<Web>, config::Error> {
     }))
 }
 
-/// The stored system prompt of `session`, or one built now, with the core profile block of the
-/// garden's file `config` names, read now, in place of the one it has; stored with the session
-/// when it changed.
+/// The stored system prompt of `session`, or one built now with the core's texts in force in the
+/// prompts store beside the journal `db`, with the core profile block of the garden's file
+/// `config` names, read now, in place of the one it has; stored with the session when it
+/// changed.
 fn system_prompt(
     writer: &Writer,
     session: &Session,
     has_history: bool,
     (brain, zone, config): (&Brain, &Zone, &Config),
-    cwd: &Path,
+    (cwd, db): (&Path, &Path),
 ) -> Result<String, Box<dyn std::error::Error>> {
     let core = core_block(config)?;
     let stored = prompt::restore(session.system_prompt.as_deref(), has_history, cwd);
     let base = match stored {
         Some(stored) => stored.to_owned(),
-        None => build_prompt(brain, zone, cwd)?,
+        None => build_prompt(brain, zone, cwd, (config, db))?,
     };
     let system = garden_prompt::with_core_block(&base, &core);
     if stored != Some(system.as_str()) {
@@ -1440,20 +1527,30 @@ fn system_prompt(
     Ok(system)
 }
 
-/// The system prompt of a new session, built now on this host.
+/// The system prompt of a new session, built now on this host, with the core's texts in force in
+/// the prompts store beside the journal `db` under the seeds of `config` (ADR-0138); a store that
+/// cannot be read is one stderr line and the prompt has the seeds.
 fn build_prompt(
     brain: &Brain,
     zone: &Zone,
     cwd: &Path,
+    (config, db): (&Config, &Path),
 ) -> Result<String, Box<dyn std::error::Error>> {
     let host = Host::detect(env("HOME"), cwd.to_owned())?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
-    Ok(prompt::build(
-        brain,
-        &host,
-        zone,
-        now.as_secs().cast_signed(),
-    )?)
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .cast_signed();
+    let seeds = Seed::of(Core::seeds(config, &env)?);
+    let (core, failed) = prompt_store::in_force(db, &seeds, &brain.core, now);
+    if let Some(e) = failed {
+        eprintln!("paseka-engine: {e}; the prompt has the seed texts");
+    }
+    let brain = Brain {
+        core,
+        ..brain.clone()
+    };
+    Ok(prompt::build(&brain, &host, zone, now)?)
 }
 
 /// The zone named `timezone`, else the host's.

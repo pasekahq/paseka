@@ -18,6 +18,15 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   server's actor as `--by`: the active provider and executor cooldowns of that name end and the
   hive journals `cooldown_cleared`.
 
+## C6 0.17.0
+- Methods `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
+  `core_prompt_decide` (additive, ADR-0138): the core's prompts with the version in force, the
+  seed, `against_older_seed` and the agent's pending proposals (`CorePrompts`, `CorePrompt`,
+  `PromptVersion`), one prompt with every version (`CorePromptRequest`, `CorePromptHistory`), the
+  owner's edit (`CorePromptSetRequest`), back to the seed or a confirmed version
+  (`CorePromptRestoreRequest`) and the owner's decision on a proposal (`CorePromptDecideRequest`),
+  with `CorePromptId`, `CorePromptKind`, `PromptAuthor` and `PromptStatus`.
+
 ## C6 0.16.0
 - `SubmitTurnRequest` gains the optional `received_at` (Unix milliseconds when the channel got the
   owner's message) and `stt_ms` (speech to text of its voice note), additive (ADR-0127 section 3,
