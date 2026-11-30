@@ -10,7 +10,7 @@ pub(crate) fn is_space(c: char) -> bool {
 }
 
 /// Word character as regex `\w` sees it (alphanumeric or `_`).
-pub(super) fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 

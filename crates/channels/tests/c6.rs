@@ -22,7 +22,8 @@ use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn, Zone};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
+    AUTH_FAILURE, CONNECTION_FAILURE, Dispatch, EMPTY_ANSWER, ENGINE_FAILED, Link, Outbound,
+    POLICY_FAILURE, PROVIDER_FAILURE, RATE_LIMIT_FAILURE, SentTexts, TRANSIENT_FAILURE,
     spawn_vital,
 };
 use serde_json::{Value, json};
@@ -771,33 +772,143 @@ fn quota_exhausted_gives_exactly_its_line_and_nothing_is_retried() {
     assert_eq!(engine.methods(), ["submit_turn", "turn_events"]);
 }
 
-#[test]
-fn a_failed_turn_shows_the_request_failed_text_with_its_line() {
+/// What the owner is sent for one accepted turn whose events after `start` are `events`.
+fn shown_for(events: &[Value]) -> Vec<(Option<i64>, String)> {
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();
     script_sends(&h.bot, 1);
     engine.script("submit_turn", accepted(0));
-    engine.script(
-        "turn_events",
-        page(
-            "t-0",
-            "ended",
-            &[
-                start(),
-                end(2, "failed", Some("gateway error internal: upstream reset")),
-            ],
-        ),
-    );
+    let mut page_events = vec![start()];
+    page_events.extend_from_slice(events);
+    engine.script("turn_events", page("t-0", "ended", &page_events));
     h.turn(7, "сделай", None);
     h.bot.wait_sent(1);
-    assert_eq!(
-        h.finish(),
-        [sent(
-            7,
-            "The request failed: gateway error internal: upstream reset\n\
-             Try again or use /reset to start a fresh session."
-        )]
+    h.finish()
+}
+
+#[test]
+fn a_failed_turn_shows_the_category_reply_of_its_line_and_never_the_line() {
+    let cases = [
+        (
+            "paseka-engine: gateway error auth: no other login for route main",
+            AUTH_FAILURE,
+        ),
+        ("gateway error auth: refresh token expired", AUTH_FAILURE),
+        ("gateway rejected the request: 401 auth", AUTH_FAILURE),
+        ("HTTP 400: Invalid API key provided", AUTH_FAILURE),
+        (
+            "gateway error bad_request: request was blocked by safety policy",
+            POLICY_FAILURE,
+        ),
+        (
+            "gateway error bad_request: Error code: 429 rate limit reached",
+            RATE_LIMIT_FAILURE,
+        ),
+        (
+            "gateway socket: Connection refused (os error 111)",
+            CONNECTION_FAILURE,
+        ),
+        ("gateway error internal: upstream reset", PROVIDER_FAILURE),
+        (
+            "paseka-engine: turn runner panicked: index out of bounds",
+            PROVIDER_FAILURE,
+        ),
+    ];
+    for (line, reply) in cases {
+        assert_eq!(
+            shown_for(&[end(2, "failed", Some(line))]),
+            [sent(7, reply)],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_auth_reply_names_the_qb_login_reload_and_doctor() {
+    let shown = shown_for(&[end(
+        2,
+        "failed",
+        Some("gateway error auth: no other login for route main"),
+    )]);
+    let text = &shown[0].1;
+    assert!(
+        text.contains("qb login --config $HOME/.config/qb/gateway.toml anthropic-1"),
+        "{text}"
     );
+    assert!(text.contains("reload qb-gateway.service"), "{text}");
+    assert!(text.contains("paseka doctor"), "{text}");
+    assert!(!text.contains("no other login"), "{text}");
+}
+
+#[test]
+fn session_storage_and_context_lines_keep_their_replies() {
+    let storage = "⚠️ Session storage was temporarily unavailable, so this turn was stopped to \
+                   protect your conversation history. Your message should already be saved — \
+                   please send it again in a moment.";
+    let context = "⚠️ Session too large for the model's context window.\n\
+                   Use /compact to compress the conversation, or /reset to start fresh.";
+    let cases = [
+        (
+            "session storage write failed: database is locked",
+            "failed",
+            storage,
+        ),
+        (
+            "Context length exceeded (210,000 tokens). Cannot compress further.",
+            "context_exhausted",
+            context,
+        ),
+    ];
+    for (line, outcome, reply) in cases {
+        assert_eq!(
+            shown_for(&[end(2, outcome, Some(line))]),
+            [sent(7, reply)],
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_short_final_shaped_like_a_provider_error_shows_its_category_reply() {
+    let cases = [
+        ("HTTP 401: invalid x-api-key", AUTH_FAILURE),
+        (
+            "⚠️ API call failed after 3 retries: Connection error.",
+            CONNECTION_FAILURE,
+        ),
+        ("Error code: 429 - usage limit reached", RATE_LIMIT_FAILURE),
+        ("httpx.ConnectError: [Errno 111]", CONNECTION_FAILURE),
+        ("Non-retryable error: upstream said no", PROVIDER_FAILURE),
+    ];
+    for (answer, reply) in cases {
+        assert_eq!(
+            shown_for(&[text(2, "final", answer), end(3, "completed", None)]),
+            [sent(7, reply)],
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn the_provider_error_shape_holds_up_to_400_characters_and_4_newlines() {
+    let marker = "HTTP 500: upstream failed";
+    let padded = |chars: usize| format!("{marker}{}", "x".repeat(chars - marker.len()));
+    let lined = |newlines: usize| format!("{marker}{}", "\nmore".repeat(newlines));
+    for answer in [padded(400), lined(4)] {
+        assert_eq!(
+            shown_for(&[text(2, "final", &answer), end(3, "completed", None)]),
+            [sent(7, PROVIDER_FAILURE)],
+            "{answer}"
+        );
+    }
+    let prose = "The status HTTP 404 means the page was not found; check the address.".to_owned();
+    for answer in [padded(401), lined(5), prose] {
+        assert_eq!(
+            shown_for(&[text(2, "final", &answer), end(3, "completed", None)]),
+            [sent(7, &answer)],
+            "{answer}"
+        );
+    }
 }
 
 #[test]

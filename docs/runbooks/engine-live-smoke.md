@@ -504,7 +504,7 @@ Expected:
 
 Pass: the reply, the file and the subscription login on every step. Fail: a step on
 `<QB_LOGIN_KEY>` (the subscription login was not admissible: read its status in `state`), or a
-`The request failed: ...` reply naming the C4G class (ADR-0034 section 2).
+provider failure reply (ADR-0034 section 2); `paseka status` names the C4G class.
 
 Roll back: `rm -r <STATE_HOME>/paseka/engine/smoke`.
 
@@ -540,8 +540,9 @@ dead login, so the gateway's pick lands on the key's tier; the engine reaches mo
 through the gateway and runs an ordinary turn, with no error event (ADR-0009, ADR-0038).
 
 Pass: the key login on every step and no failure text in Telegram. Fail: a step on
-`<QB_LOGIN_SUB>` (the reports did not reach the qbd the gateway asks), or `The request failed:
-...` naming `no_route` or `auth` (the key login is not admissible either).
+`<QB_LOGIN_SUB>` (the reports did not reach the qbd the gateway asks), or the provider
+authentication failed reply or another provider failure reply, with `paseka status` naming
+`auth` or `no_route` (the key login is not admissible either).
 
 Roll back: an `ok` report that carries a declared window clears `auth_dead` (qb `docs/api.md`,
 `POST /v1/report`). Send back the values recorded above, one entry per window, leaving out
@@ -598,7 +599,7 @@ Expected (port map R5 as ADR-0034 section 2 renders it):
 - Journal: the turn's prompt is the session's last message; no assistant message follows it.
 
 Pass: one line, at once, naming the route and the reset. Fail: a delay of minutes before it,
-more than one message, `The request failed: ...`, or a reply `pong` (a mark ended before the
+more than one message, a provider failure reply, or a reply `pong` (a mark ended before the
 turn: repeat both reports and send at once).
 
 Roll back: none can lift the marks early ("Marks end by time only", qb `docs/api.md`); wait
@@ -629,9 +630,8 @@ Expected:
   its route; every later turn reads the stored alias (ADR-0028 section 5).
 - `/model nosuch-route`: the switched text with `nosuch-route`: `set_route` checks only the
   alias syntax.
-- `never`: `The request failed: ` and a line naming `bad_request`, then `Try again or use
-  /reset to start a fresh session.`; `paseka status` reads `last turn: <turn> failed at <time>:
-  ...`.
+- `never`: a provider failure reply (ADR-0034 section 2), not the raw line; `paseka status`
+  reads `last turn: <turn> failed at <time>: ...` naming `bad_request`.
 - `/model <ROUTE_MAIN>`: the switched text; `paseka status` reads `route <ROUTE_MAIN>`.
 
 Pass: each answer as above. Fail: `Ошибка: ` and an engine error on a valid alias, a step of
