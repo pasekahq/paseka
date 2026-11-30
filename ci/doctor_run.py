@@ -158,7 +158,9 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
     (qbconf / "gateway.toml").write_text(
         f'socket = "{paths["qb"]}"\nqbd_socket = "/run/qb/qb.sock"\n'
         f'qbd_bearer_file = "{qbconf}/credentials/qbd-bearer"\n\n'
-        f'[[logins]]\nname = "anthropic-1"\nkind = "oauth_anthropic"\ncredentials = "{credential}"\n\n'
+        f'[[logins]]\nname = "anthropic-1"\nkind = "oauth_anthropic"\ncredentials = "{credential}"\n'
+        # qb's own floats (a spend cap, a price), which doctor reads (ADR-0136).
+        'spend_cap = 10.0\ninput_price = 4.0\n\n'
         '[[routes]]\nalias = "main"\nrole = "paseka"\ndifficulty = 1\n',
         encoding="utf-8",
     )

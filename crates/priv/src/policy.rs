@@ -451,6 +451,10 @@ stdout = "caller"
             .contains("1 to")
         );
         assert!(err(&with_cmd("id = \"a\"\nargv = [\"/a\"]\nshell = 1")).contains("unknown key"));
+        assert!(
+            err(&with_cmd("id = \"a\"\nargv = [\"/a\"]\ntimeout_s = 1.5"))
+                .contains("floats are not supported")
+        );
         for bad in ["\"file\"", "\"Caller\"", "1", "[\"caller\"]"] {
             let text = with_cmd(&format!("id = \"a\"\nargv = [\"/a\"]\nstdout = {bad}"));
             assert_eq!(
