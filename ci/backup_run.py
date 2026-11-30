@@ -1,9 +1,9 @@
-"""Round trip of the backup ``paseka-backup`` (ADR-0118) under the runner's user manager.
+"""The backup ``paseka-backup`` (ADR-0118) under the runner's user manager, in two modes.
 
-``python3 ci/backup_run.py WORKDIR`` needs a user manager with ``paseka-backup.service`` and the
-binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh`` installs, restic on PATH, and no
-default repository directory, spool, ``backup.toml``, ``backup.d``, ``backup.env`` or drop-in of
-the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
+``python3 ci/backup_run.py round-trip WORKDIR`` needs a user manager with
+``paseka-backup.service`` and the binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh``
+installs, restic on PATH, and no default repository directory, spool, ``backup.toml``,
+``backup.d``, ``backup.env`` or drop-in of the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
 config and data directory, names them as ``dir`` states with ``scan_sqlite`` and one optional
 ``sqlite`` state in a module manifest under ``backup.d``, beside a ``backup.toml`` that leaves the
 core's manifest out and names a local repository and a second one by ``copy_from`` with the keep
@@ -18,15 +18,30 @@ its own ``VmHWM`` in its final journal line at most 24 MiB. That snapshot is tag
 brings them back: every plain file with its bytes and mode, every database at its source path with
 its rows and ``integrity_check``, the WAL database with every row committed before the start and
 none past the end. ``restore-test`` gives ``ok`` for an unchanged file and exit 1 for one changed
-under its old modification time. The second start runs with the optional database removed and
-skips it with its line; the third, with one database changed, reuses the copies of the unchanged
+under its old modification time. Two snapshots made by hand with the tagged snapshot's host and
+tags, earlier on its day, make a group of three whose middle one the retention keeps only by
+``--keep-tag``. The second start runs with the optional database removed and skips it with its
+line; the third, with one database changed, reuses the copies of the unchanged
 ones (same inode and modification time) and skips a found database removed while the changed one
 is being copied, ``Result=success``. After each start both repositories hold exactly what
 ``forget --group-by host,tags`` with the default retention and the keep tag leaves, the tagged
-snapshot among them. A run without restic on PATH and a restore into a non-empty directory each
-fail with one stderr line naming their step, and a start with a ``backup.env`` fails with the one
+snapshot and the one only ``--keep-tag`` keeps among them. A run without restic on PATH and a
+restore into a non-empty directory each fail with one stderr line naming their step, and a start with a ``backup.env`` fails with the one
 config line refusing it. The passed checks fold into one notice, a failed check is an error of its
 own; the config files, the drop-in, the repositories and the cache are removed at the end.
+
+``python3 ci/backup_run.py host-states WORKDIR RELEASE_DIR`` (ADR-0118 section 12) needs the same
+and sudo, and no ``paseka-priv`` installed as root. It installs the release's ``paseka-priv`` with
+its system unit and a policy that allows the account one ``stdout = "caller"`` command printing 20
+MiB of synthetic bytes, and a manifest of two command states: that output through ``paseka-priv
+run``, and the mount and user namespaces of the run's children. With
+``kernel.apparmor_restrict_unprivileged_userns=1`` and the clients' drop-in
+``90-system-engine.conf`` the start ends ``Result=success`` with those bytes in the spool, in the
+user manager's namespaces; without the drop-in the state fails with the refused connect in its
+line, keeps its previous output and reaches no audit line; with ``=0`` and no drop-in the start
+ends ``Result=success`` with the bytes again in its own mount namespace. A runner that refuses
+``=1`` says so with the command's output in the notice. The passed checks fold into one notice;
+the sysctl's value is set back and the helper, its files and the backup's are removed at the end.
 """
 
 from __future__ import annotations
@@ -85,6 +100,24 @@ SMALL_ROWS = 10
 BIG_ROWS = 360_000
 TIMEOUT = 300.0
 FOLD = "backup round trip"
+ROOT = Path(__file__).resolve().parent.parent
+CLIENT_SOURCE = ROOT / "deploy/systemd/system/client-no-userns.conf"
+CLIENT_DROPIN = DROPIN_DIR / "90-system-engine.conf"
+PRIV_UNIT = "paseka-priv.service"
+PRIV_UNIT_FILE = Path("/etc/systemd/system") / PRIV_UNIT
+PRIV_BINARY = Path("/usr/local/lib/paseka/paseka-priv")
+PRIV_ETC = Path("/etc/paseka")
+PRIV_POLICY = PRIV_ETC / "priv.toml"
+PRIV_OUTPUT = PRIV_ETC / "backup-synthetic.bin"
+PRIV_SOCKET = Path("/run/paseka-priv/priv.sock")
+PRIV_LOGS = Path("/var/log/paseka-priv")
+PRIV_ID = "backup-synthetic"
+OUTPUT_BYTES = 20 << 20
+USERNS = "kernel.apparmor_restrict_unprivileged_userns"
+HOST_MODULE = "hoststate"
+OUTPUT_STATE = f"{HOST_MODULE}/synthetic.bin"
+NAMESPACES_STATE = f"{HOST_MODULE}/namespaces"
+HOST_FOLD = "backup root output on both host states"
 
 
 def payload(n: int) -> str:
@@ -401,11 +434,12 @@ def new_snapshot(found: list[dict], made: list[dict], repository: str, run: str)
     return new[0]
 
 
-def kept(found: list[dict]) -> set[str]:
+def kept(found: list[dict], keep_tag: str | None = KEEP_TAG) -> set[str]:
     """The ids that restic 0.16's ``forget --group-by host,tags --keep-daily 7 --keep-weekly 4
-    --keep-monthly 6 --keep-tag final-2026`` keeps of ``found``: per group a snapshot with the
-    tag, and per bucket the newest snapshot of each day, ISO week or month while the bucket has
-    counts left, and the oldest snapshot too while it has."""
+    --keep-monthly 6 --keep-tag <keep_tag>`` keeps of ``found``, without ``--keep-tag`` when
+    ``keep_tag`` is None: per group a snapshot with the tag, and per bucket the newest snapshot of
+    each day, ISO week or month while the bucket has counts left, and the oldest snapshot too
+    while it has."""
     def day(snap: dict) -> str:
         return snap["time"][:10]
 
@@ -424,7 +458,7 @@ def kept(found: list[dict]) -> set[str]:
         buckets = [[7, None, day], [4, None, week], [6, None, month]]
         newest_first = sorted(group, key=lambda s: s["time"], reverse=True)
         for nr, snap in enumerate(newest_first):
-            if KEEP_TAG in (snap.get("tags") or []):
+            if keep_tag is not None and keep_tag in (snap.get("tags") or []):
                 out.add(snap["id"])
             for bucket in buckets:
                 if bucket[0] <= 0:
@@ -460,6 +494,8 @@ def stored(seen: dict, run: str) -> str:
                           f"retention keeps of {len(made[name])}: {sorted(want)}")
         if seen.get("tagged") and name == "local" and seen["tagged"] not in got:
             raise Failure(f"the {run} run forgot the snapshot tagged {KEEP_TAG}")
+        if name == "local" and not seen["spared"] <= got:
+            raise Failure(f"the {run} run forgot a snapshot that only --keep-tag {KEEP_TAG} keeps")
         removed = [snap["short_id"] for snap in made[name] if snap["id"] not in want]
         left.append(f"{name} {len(got)} of {len(made[name])} (forgotten: "
                     f"{', '.join(removed) or 'none'})")
@@ -489,7 +525,8 @@ def first_run(writer: Writer, dirs: dict[str, Path], dbs: dict[str, Path], seen:
     if writer.error or after <= before:
         raise Failure(f"the writer committed rows {before} to {after} during the run: "
                       f"{writer.error}")
-    seen.update(before=before, after=after, made={name: [] for name in REPOSITORIES})
+    seen.update(before=before, after=after, made={name: [] for name in REPOSITORIES},
+                spared=set())
     snapshots_line = stored(seen, "first")
     paths = seen["backup"]["paths"]
     want = sorted([str(d) for d in dirs.values()] + [str(spool_copy(db)) for db in dbs.values()]
@@ -618,6 +655,36 @@ def restore_test(work: Path, dirs: dict[str, Path]) -> str:
     return f"unchanged: {ok}; changed: exit 1, {line}"
 
 
+def same_tags(work: Path, seen: dict) -> str:
+    """Two snapshots made by hand with the tagged snapshot's host and tags, earlier on its day:
+    the three are one group of ``--group-by host,tags``, whose middle one the retention without
+    ``--keep-tag`` would forget."""
+    marked = next(snap for snap in seen["made"]["local"] if snap["id"] == seen["tagged"])
+    path = work / "same-tags.txt"
+    path.write_text("Synthetic file of the snapshots that share the keep tag.\n", encoding="utf-8")
+    for second in (1, 2):
+        restic("local", "backup", "--host", marked["hostname"],
+               *(f"--tag={tag}" for tag in marked["tags"]),
+               "--time", f"{marked['time'][:10]} 00:00:0{second}", str(path))
+    made = seen["made"]["local"]
+    known = {snap["id"] for snap in made}
+    new = [snap for snap in snapshots("local") if snap["id"] not in known]
+    if len(new) != 2 or any(sorted(snap.get("tags") or []) != sorted(marked["tags"])
+                            for snap in new):
+        raise Failure(f"restic backup by hand left {new}, not two snapshots with the tags "
+                      f"{marked['tags']}")
+    made.extend(new)
+    spared = kept(made) - kept(made, keep_tag=None)
+    if not spared:
+        raise Failure(f"the retention keeps the same of {len(made)} snapshots with and without "
+                      f"--keep-tag {KEEP_TAG}")
+    seen["spared"] = spared
+    shown = ", ".join(snap["short_id"] for snap in made if snap["id"] in spared)
+    return (f"{', '.join(snap['short_id'] for snap in new)} with host {marked['hostname']} and "
+            f"tags {marked['tags']} beside {marked['short_id']}; without --keep-tag the "
+            f"retention would forget {shown}")
+
+
 def second_run(dbs: dict[str, Path], seen: dict) -> str:
     """The optional database removed before the run is skipped with its line."""
     dbs["sessions"].unlink()
@@ -625,7 +692,10 @@ def second_run(dbs: dict[str, Path], seen: dict) -> str:
     has(lines, f"skipped sqlite paseka {dbs['sessions']}: it does not exist")
     final_line(lines)
     seen["copies"] = {name: os.stat(spool_copy(dbs[name])) for name in ("garden", "inbox")}
-    return f"{result}; skipped the removed optional database; {stored(seen, 'second')}"
+    spared = ", ".join(snap["short_id"] for snap in seen["made"]["local"]
+                       if snap["id"] in seen["spared"])
+    return (f"{result}; skipped the removed optional database; {stored(seen, 'second')}; kept "
+            f"only by --keep-tag {KEEP_TAG}: {spared}")
 
 
 def third_run(dbs: dict[str, Path], seen: dict) -> str:
@@ -700,7 +770,8 @@ def refused_env() -> str:
 
 
 def cleanup() -> None:
-    for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml", DROPIN):
+    for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
+                 MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
         path.unlink(missing_ok=True)
     for path in (MANIFEST_DIR, DROPIN_DIR):
         if path.exists():
@@ -725,6 +796,7 @@ def round_trip(notices: Notices, work: Path) -> bool:
     ok = ok and notices.check(FOLD, "keep tag", lambda: tagged(seen))
     ok = ok and notices.check(FOLD, "restore", lambda: restored(work, dirs, files, dbs, seen))
     ok = ok and notices.check(FOLD, "restore-test", lambda: restore_test(work, dirs))
+    ok = ok and notices.check(FOLD, "keep tag apart from grouping", lambda: same_tags(work, seen))
     ok = ok and notices.check(FOLD, "second run", lambda: second_run(dbs, seen))
     ok = ok and notices.check(FOLD, "third run", lambda: third_run(dbs, seen))
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
@@ -732,7 +804,233 @@ def round_trip(notices: Notices, work: Path) -> bool:
     return notices.check(FOLD, "backup.env refused", refused_env) and ok
 
 
-def run(work: Path) -> bool:
+def root(*command: str) -> str:
+    """``command`` as root; its stdout."""
+    done = subprocess.run(["sudo", "-n", *command], capture_output=True, text=True, check=False,
+                          timeout=60)
+    if done.returncode != 0:
+        raise Failure(f"sudo {' '.join(command)}: exit {done.returncode}: {done.stderr.strip()}")
+    return done.stdout
+
+
+def restrict_userns(value: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["sudo", "-n", "sysctl", "-w", f"{USERNS}={value}"],
+                          capture_output=True, text=True, check=False, timeout=30)
+
+
+def host_preconditions(release: Path, seen: dict) -> str:
+    """The round trip's preconditions, no ``paseka-priv`` installed as root yet, and the
+    release's ``paseka-priv``; keeps the sysctl's value in ``seen`` to set it back."""
+    versions = preconditions()
+    for path in (PRIV_UNIT_FILE, PRIV_BINARY, PRIV_ETC, PRIV_LOGS):
+        if path.exists():
+            raise Failure(f"{path} exists; the check installs paseka-priv itself")
+    if not os.access(release / "paseka-priv", os.X_OK):
+        raise Failure(f"{release / 'paseka-priv'} is not an executable")
+    seen["found"] = root("sysctl", "-n", USERNS).strip()
+    return f"{versions}; {USERNS} = {seen['found']}"
+
+
+def install_priv(work: Path, release: Path, seen: dict) -> str:
+    """``paseka-priv.service`` as root with the release's binary and a policy that allows this
+    account one ``stdout = "caller"`` command printing ``OUTPUT_BYTES`` synthetic bytes."""
+    output = work / "synthetic.bin"
+    data = os.urandom(OUTPUT_BYTES)
+    output.write_bytes(data)
+    seen["sha256"] = hashlib.sha256(data).hexdigest()
+    policy = work / "priv.toml"
+    policy.write_text(
+        "# Synthetic policy of the backup's host-state check.\n"
+        f"allowed_uids = [{os.getuid()}]\n\n"
+        f'[[command]]\nid = "{PRIV_ID}"\nargv = ["/usr/bin/cat", "{PRIV_OUTPUT}"]\n'
+        'timeout_s = 120\nstdout = "caller"\n', encoding="ascii")
+    owned = ("-o", "root", "-g", "root")
+    root("install", "-d", "-m", "0755", *owned, str(PRIV_ETC), str(PRIV_BINARY.parent))
+    for source, dest, mode in (
+        (release / "paseka-priv", PRIV_BINARY, "0755"), (policy, PRIV_POLICY, "0644"),
+        (output, PRIV_OUTPUT, "0644"),
+        (ROOT / "deploy/systemd/system" / PRIV_UNIT, PRIV_UNIT_FILE, "0644"),
+    ):
+        root("install", "-m", mode, *owned, str(source), str(dest))
+    root("systemctl", "daemon-reload")
+    root("systemctl", "start", PRIV_UNIT)
+    deadline = time.monotonic() + 10
+    while not PRIV_SOCKET.is_socket():
+        if time.monotonic() > deadline:
+            raise Failure(f"{PRIV_UNIT} bound no {PRIV_SOCKET}: {journal('-u', PRIV_UNIT)[-5:]}")
+        time.sleep(0.2)
+    listed = subprocess.run([str(PRIV_BINARY), "list"], capture_output=True, text=True,
+                            check=False, timeout=30)
+    if listed.returncode != 0 or listed.stdout != f"paseka-priv run {PRIV_ID}\n":
+        raise Failure(f"paseka-priv list: exit {listed.returncode}: {listed.stdout!r} "
+                      f"{listed.stderr!r}")
+    return (f"{PRIV_UNIT} active on {PRIV_SOCKET} with one command {PRIV_ID}, stdout caller, "
+            f"/usr/bin/cat of {OUTPUT_BYTES} synthetic bytes, for uid {os.getuid()}")
+
+
+def configure_host_states() -> None:
+    """``backup.toml`` without the core's manifest, and a manifest of two command states: the
+    root output through ``paseka-priv run``, and the namespaces the run's children are in."""
+    BACKUP_TOML.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    BACKUP_TOML.write_text("# Synthetic config of the backup's host-state check.\n"
+                           "[backup]\ncore = false\n", encoding="utf-8")
+    MANIFEST_DIR.mkdir(mode=0o700)
+    (MANIFEST_DIR / "host-states.toml").write_text(
+        "# Synthetic module manifest of the backup's host-state check.\n"
+        f'[[state]]\nmodule = "{HOST_MODULE}"\npath = "{PRIV_OUTPUT}"\nkind = "command"\n'
+        f'name = "{Path(OUTPUT_STATE).name}"\nmax_mb = 32\n'
+        f'argv = ["{PRIV_BINARY}", "run", "{PRIV_ID}"]\n\n'
+        f'[[state]]\nmodule = "{HOST_MODULE}"\npath = "/proc/self/ns"\nkind = "command"\n'
+        f'name = "{Path(NAMESPACES_STATE).name}"\nmax_mb = 1\n'
+        'argv = ["/usr/bin/readlink", "/proc/self/ns/mnt", "/proc/self/ns/user"]\n',
+        encoding="utf-8")
+
+
+def audit_lines() -> int:
+    return len(root("cat", str(PRIV_LOGS / "audit.jsonl")).splitlines())
+
+
+def namespaces() -> tuple[list[str], list[str]]:
+    """The mount and user namespaces the run's children were in, and the user manager's."""
+    manager = show(f"user@{os.getuid()}.service", "MainPID", system=True)["MainPID"]
+    own = root("readlink", f"/proc/{manager}/ns/mnt", f"/proc/{manager}/ns/user").split()
+    return (SPOOL / NAMESPACES_STATE).read_text(encoding="utf-8").split(), own
+
+
+def host_run(dropin: bool, status: str) -> tuple[list[str], int]:
+    """One start with or without the clients' drop-in, which must end in exit ``status``; the
+    run's journal lines and the audit lines it added."""
+    if dropin:
+        DROPIN_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CLIENT_SOURCE, CLIENT_DROPIN)
+    else:
+        CLIENT_DROPIN.unlink(missing_ok=True)
+    reload = systemctl("daemon-reload")
+    if reload.returncode != 0:
+        raise Failure(f"systemctl --user daemon-reload: {reload.stderr.strip()}")
+    audited = audit_lines()
+    cursor = journal_cursor()
+    done = systemctl("start", UNIT)
+    state = show(UNIT, "Result", "ExecMainStatus")
+    systemctl("reset-failed", UNIT)
+    result = "success" if status == "0" else "exit-code"
+    if (done.returncode == 0) != (status == "0") or state != {"Result": result,
+                                                             "ExecMainStatus": status}:
+        raise Failure(f"systemctl --user start {UNIT}: exit {done.returncode}; {state}, not "
+                      f"Result={result} with exit {status}; journal: {journal_cause(UNIT)}")
+    return unit_lines(cursor, "done in "), audit_lines() - audited
+
+
+def output_whole(seen: dict) -> str:
+    """The spool file of the root output holds the synthetic bytes."""
+    got = hashlib.sha256((SPOOL / OUTPUT_STATE).read_bytes()).hexdigest()
+    if got != seen["sha256"]:
+        raise Failure(f"{SPOOL / OUTPUT_STATE} has sha256 {got}, not {seen['sha256']}")
+    return f"{SPOOL / OUTPUT_STATE} holds the {OUTPUT_BYTES} bytes (sha256 {got[:12]})"
+
+
+def output_line(lines: list[str]) -> None:
+    has(lines, f"command {OUTPUT_STATE} -> {SPOOL / OUTPUT_STATE}: {OUTPUT_BYTES} B ")
+
+
+def restricted_with_dropin(seen: dict, sysctl: str) -> str:
+    """Under the restriction the drop-in takes the unit out of a user namespace and the client
+    reaches the socket."""
+    lines, audited = host_run(dropin=True, status="0")
+    output_line(lines)
+    final_line(lines)
+    whole = output_whole(seen)
+    inside, manager = namespaces()
+    if inside != manager:
+        raise Failure(f"with {CLIENT_DROPIN.name} the run's children are in {inside}, not the "
+                      f"user manager's {manager}")
+    if audited != 1:
+        raise Failure(f"{audited} audit lines of paseka-priv for the run's one call")
+    return (f"{sysctl}, {CLIENT_DROPIN.name} the bytes of {CLIENT_SOURCE.name}: Result=success; "
+            f"{whole}; the run's children in the user manager's namespaces {manager}; one audit "
+            "line")
+
+
+def restricted_without_dropin(seen: dict, sysctl: str) -> str:
+    """Under the restriction without the drop-in the client's connect is refused in the unit's
+    user namespace: the state fails with the refusal in its line and keeps its previous output;
+    the daemon sees no call."""
+    cursor = journal_cursor()
+    lines, audited = host_run(dropin=False, status="1")
+    prefix = f"command {OUTPUT_STATE} stderr: paseka-priv: daemon unavailable at {PRIV_SOCKET}: "
+    refusal = [line for line in lines if line.startswith(prefix)]
+    if len(refusal) != 1 or "Permission denied" not in refusal[0]:
+        raise Failure(f"no one line {prefix!r} with Permission denied: {lines[-10:]}")
+    failed = f"paseka-backup: command: {OUTPUT_STATE}: exited 69; the previous output is kept"
+    has(lines, failed)
+    final = [line for line in lines if line.startswith("done in ")][-1]
+    if ", 1 failures," not in final:
+        raise Failure(f"the run's final line does not count the one failure: {final!r}")
+    whole = output_whole(seen)
+    if audited != 0:
+        raise Failure(f"{audited} audit lines of paseka-priv for a refused connect")
+    denied = [line for line in journal("-k", f"--after-cursor={cursor}")
+              if 'apparmor="DENIED"' in line and 'operation="connect"' in line]
+    kernel = denied[-1] if denied else "no AppArmor connect line in the kernel journal"
+    inside, _ = namespaces()
+    return (f"{sysctl}, no drop-in: Result=exit-code; {refusal[0]}; {failed}; {whole}; no audit "
+            f"line; the run's children in {inside}; kernel: {kernel}")
+
+
+def unrestricted_without_dropin(seen: dict, sysctl: str) -> str:
+    """Without the restriction the unit runs in its own mount namespace and connects by path."""
+    (SPOOL / OUTPUT_STATE).unlink()
+    lines, audited = host_run(dropin=False, status="0")
+    output_line(lines)
+    final_line(lines)
+    whole = output_whole(seen)
+    inside, manager = namespaces()
+    if inside[0] == manager[0]:
+        raise Failure(f"the run's children are in the user manager's mount namespace {inside[0]}")
+    if audited != 1:
+        raise Failure(f"{audited} audit lines of paseka-priv for the run's one call")
+    return (f"{sysctl}, no drop-in: Result=success; {whole}; the run's children in {inside}, "
+            f"the user manager in {manager}; one audit line")
+
+
+def host_states(notices: Notices, work: Path, release: Path, seen: dict) -> bool:
+    if not notices.check(HOST_FOLD, "paseka-priv as root",
+                         lambda: install_priv(work, release, seen)):
+        return False
+    configure_host_states()
+    ok = True
+    restricted = restrict_userns("1")
+    said = (restricted.stdout + restricted.stderr).strip()
+    if restricted.returncode != 0:
+        notices.add(HOST_FOLD, f"{USERNS}=1 refused",
+                    f"sudo sysctl -w {USERNS}=1: exit {restricted.returncode}: {said}; the "
+                    "restricted host state is not checked on this runner")
+    else:
+        ok = notices.check(HOST_FOLD, "restricted, with the drop-in",
+                           lambda: restricted_with_dropin(seen, said))
+        ok = notices.check(HOST_FOLD, "restricted, without the drop-in",
+                           lambda: restricted_without_dropin(seen, said)) and ok
+    unrestricted = restrict_userns("0")
+    if unrestricted.returncode != 0:
+        raise Failure(f"sudo sysctl -w {USERNS}=0: exit {unrestricted.returncode}: "
+                      f"{unrestricted.stderr.strip()}")
+    said = unrestricted.stdout.strip()
+    return notices.check(HOST_FOLD, "unrestricted, without the drop-in",
+                         lambda: unrestricted_without_dropin(seen, said)) and ok
+
+
+def remove_priv() -> None:
+    subprocess.run(["sudo", "-n", "systemctl", "stop", PRIV_UNIT], capture_output=True,
+                   check=False, timeout=60)
+    subprocess.run(["sudo", "-n", "rm", "-rf", str(PRIV_UNIT_FILE), str(PRIV_BINARY),
+                    str(PRIV_ETC), str(PRIV_LOGS)], capture_output=True, check=False, timeout=60)
+    subprocess.run(["sudo", "-n", "rmdir", "--ignore-fail-on-non-empty", str(PRIV_BINARY.parent)],
+                   capture_output=True, check=False, timeout=60)
+    subprocess.run(["sudo", "-n", "systemctl", "daemon-reload"], capture_output=True,
+                   check=False, timeout=60)
+
+
+def run_round_trip(work: Path) -> bool:
     notices = Notices()
     ok = notices.check(FOLD, "preconditions", preconditions)
     if ok:
@@ -747,11 +1045,32 @@ def run(work: Path) -> bool:
     return ok
 
 
+def run_host_states(work: Path, release: Path) -> bool:
+    notices = Notices()
+    seen: dict = {}
+    ok = notices.check(HOST_FOLD, "preconditions", lambda: host_preconditions(release, seen))
+    if ok:
+        try:
+            ok = host_states(notices, work, release, seen)
+        except (Failure, OSError, subprocess.SubprocessError) as e:
+            annotate("error", "backup host states setup", str(e))
+            ok = False
+        finally:
+            restrict_userns(seen["found"])
+            remove_priv()
+            cleanup()
+    notices.write()
+    return ok
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: python3 ci/backup_run.py WORKDIR", file=sys.stderr)
-        return 2
-    return 0 if run(Path(argv[1]).resolve()) else 1
+    if argv[1:2] == ["round-trip"] and len(argv) == 3:
+        return 0 if run_round_trip(Path(argv[2]).resolve()) else 1
+    if argv[1:2] == ["host-states"] and len(argv) == 4:
+        return 0 if run_host_states(Path(argv[2]).resolve(), Path(argv[3]).resolve()) else 1
+    print("usage: python3 ci/backup_run.py round-trip WORKDIR\n"
+          "       python3 ci/backup_run.py host-states WORKDIR RELEASE_DIR", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
