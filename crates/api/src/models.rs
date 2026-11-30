@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paseka_contracts::generated::c4::StateResponse;
+use paseka_contracts::generated::c4::{RolesResponse, StateResponse};
 use paseka_contracts::generated::c4g::{
     ConfigRoute, ConfigRoutes, ConfigRoutesPut, ConfigRoutesWritten, LadderAnswer, RoutesAnswer,
     SpendAnswer,
@@ -367,8 +367,8 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
         }
     };
     let config = config.ok();
-    let ladders = config.as_ref().map_or(
-        Ladders {
+    let ladders = config.as_ref().map_or_else(
+        || Ladders {
             answers: Vec::new(),
             roles: None,
         },
