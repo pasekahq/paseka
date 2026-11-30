@@ -85,6 +85,12 @@ fn answer(outbox: &Outbox, chat_id: i64, message_id: i64, request: &FeedbackRequ
                 Err(e) => reply(failed(e)),
             }
         }
+        FeedbackRequest::Reaction { emoji, at_ms } => {
+            let at = at_ms.to_string();
+            if let Err(e) = run(&["mark", "--reaction", emoji, "--at", &at]) {
+                eprintln!("paseka-tg: reaction mark dropped: {e}");
+            }
+        }
         FeedbackRequest::Usage => reply(
             "/feedback: the pending statistics; /feedback send <hash>; /feedback no <hash>; \
              /bug [what went wrong]; /insights [days]"
