@@ -11,23 +11,28 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import api, dispatcher, heads, reminder, store
+from . import api, dispatcher, heads, inspect, liveness, reminder, store, wait_nudge
 from .watch import HOLD_S
 
 ACTOR = 'watchdog'
 # The conditions in the order a run checks them; a wait_nudge_repeat alert is made once per card and pid.
-CONDITIONS = ('queue_stalled', 'vendor_cooldown', 'qb_limit', 'series_superseded', 'escalation_unread',
-              'bridge_token_refused', 'wait_nudge_repeat')
+# wait_on_finished comes before wait_nudge_repeat, which reuses its lookups.
+CONDITIONS = ('queue_stalled', 'vendor_cooldown', 'vendor_auth', 'qb_limit', 'series_superseded', 'escalation_unread',
+              'bridge_token_refused', 'wait_on_finished', 'wait_nudge_repeat')
 ONCE = 'wait_nudge_repeat'
-COOLDOWNS = {'queue_stalled': 3600, 'vendor_cooldown': 3600, 'qb_limit': 21600, 'series_superseded': 86400,
-             'escalation_unread': 86400, 'bridge_token_refused': 3600}
+COOLDOWNS = {'queue_stalled': 3600, 'vendor_cooldown': 3600, 'vendor_auth': 3600, 'qb_limit': 21600,
+             'series_superseded': 86400, 'escalation_unread': 86400, 'bridge_token_refused': 3600,
+             'wait_on_finished': 3600}
 DEFAULTS = {'stall_s': 900, 'qb_usage_pct': 90, 'superseded_runs': 3, 'escalation_age_s': 1800,
             'bridge_pattern': 'token refresh refused', 'bridge_window_s': 600, 'journal_command': ['journalctl', '--user'],
-            'nudge_repeats': 3, 'command_timeout_s': 30, 'lock_wait_s': 150}
+            'nudge_repeats': 3, 'command_timeout_s': 30, 'lock_wait_s': 150, 'finished_wait_s': 600,
+            'gh_command': ['gh']}
 # Without these a condition is not checked: qb_providers (all providers qb reports), escalations_command
 # (escalation_unread) and bridge_unit (bridge_token_refused).
 OPTIONAL = ('qb_providers', 'escalations_command', 'bridge_unit')
-NUMBERS = ('stall_s', 'escalation_age_s', 'bridge_window_s', 'command_timeout_s', 'lock_wait_s')
+NUMBERS = ('stall_s', 'escalation_age_s', 'bridge_window_s', 'command_timeout_s', 'lock_wait_s', 'finished_wait_s')
+EXCERPT_CHARS = 300   # the failure a vendor_auth alert quotes
+COMMAND_CHARS = 200   # the waiting command a wait_on_finished alert quotes
 COUNTS = ('superseded_runs', 'nudge_repeats')
 ALERT_NOTE = ('A hive watchdog alert: the hive looks stalled, and `text` tells the owner how (`condition` and `facts` '
               'say the same as data). First claim it with `hive.py reminder claim CARD`, then send it as is (`hive.py '
@@ -37,7 +42,12 @@ ALERT_NOTE = ('A hive watchdog alert: the hive looks stalled, and `text` tells t
 
 
 class SourceError(Exception):
-    """An outside source the config names failed or answered outside its documented shape."""
+    """An outside source the config names failed or answered outside its documented shape. `found` keeps what the
+    condition found before or beside the failure; it still fires."""
+
+    def __init__(self, message, found=()):
+        super().__init__(message)
+        self.found = list(found)
 
 
 def check_command(value, key):
@@ -76,6 +86,7 @@ def config(cfg):
     except re.error as e:
         raise ValueError(f'config: watchdog.bridge_pattern must be a regular expression, got {pattern!r}') from e
     check_command(out['journal_command'], 'journal_command')
+    check_command(out['gh_command'], 'gh_command')
     if 'escalations_command' in out:
         check_command(out['escalations_command'], 'escalations_command')
     if 'bridge_unit' in out and (not isinstance(out['bridge_unit'], str) or not out['bridge_unit'].strip()):
@@ -92,12 +103,17 @@ def minutes(seconds):
 
 class Watchdog:
     """One run on `conn`: `clock` (time.time when None) is the time of every decision, `limits_fetcher` qb's limits as
-    the dispatcher reads them (heads.weekly_left), `sleep` the wait between tries of the dispatcher's lock."""
+    the dispatcher reads them (heads.weekly_left), `sleep` the wait between tries of the dispatcher's lock, and the
+    heads' processes are read under `cgroup_root` and `proc_root` as the dispatcher reads them."""
 
-    def __init__(self, cfg, conn, limits_fetcher=None, clock=None, sleep=time.sleep):
+    def __init__(self, cfg, conn, limits_fetcher=None, clock=None, sleep=time.sleep,
+                 cgroup_root=liveness.CGROUP_ROOT, proc_root=liveness.PROC_ROOT):
         self.cfg, self.conn, self.section = cfg, conn, cfg['watchdog']
         self.limits_fetcher, self.clock, self.sleep = limits_fetcher, clock or time.time, sleep
-        self.d = dispatcher.Dispatcher(cfg, conn, limits_fetcher=limits_fetcher, clock=self.clock)
+        self.cgroup_root, self.proc_root = cgroup_root, proc_root
+        self.d = dispatcher.Dispatcher(cfg, conn, limits_fetcher=limits_fetcher, clock=self.clock,
+                                       cgroup_root=cgroup_root, proc_root=proc_root)
+        self._waits = None
 
     def run(self):
         """The fallback of the open alerts, then every condition, then the publication of the watchdog's unpublished
@@ -111,7 +127,7 @@ class Watchdog:
                 found = getattr(self, condition)(now)
             except SourceError as e:
                 errors.append(f'{condition}: {e}')
-                continue
+                found = e.found
             for key, facts, text in found:
                 card = self.fire(condition, key, facts, text, now)
                 if card is not None:
@@ -220,6 +236,26 @@ class Watchdog:
                         f"fixed, lift it with `hive.py cooldown clear {vendor} --reason TEXT`."))
         return out
 
+    def vendor_auth(self, now):
+        """A vendor whose latest handled run (any role) with provider failure http_401 (a refused or expired login) no
+        later run of it followed with exit 0: its heads fail until the login is renewed. Quotes the failure, redacted:
+        a Claude head's last `result` text in the tail of its log, else the last log line that names the 401."""
+        out = []
+        for r in self.conn.execute("""SELECT r.* FROM runs r WHERE r.provider_failure='http_401' AND r.handled=1
+                                      AND r.id=(SELECT max(s.id) FROM runs s WHERE s.vendor=r.vendor
+                                                AND s.provider_failure='http_401' AND s.handled=1)
+                                      AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.vendor=r.vendor AND s.id>r.id
+                                                      AND s.status='exited' AND s.exit_code=0)
+                                      ORDER BY r.vendor""").fetchall():
+            excerpt = auth_excerpt(r)
+            facts = {'vendor': r['vendor'], 'run': r['id'], 'card': r['card_id'], 'ended_at': r['ended_at'],
+                     'excerpt': excerpt}
+            out.append((f"vendor_auth:{r['vendor']}", facts,
+                        f"Hive watchdog: vendor {r['vendor']} failed to log in (HTTP 401) at run {r['id']} of card "
+                        f"{r['card_id']}: «{excerpt}». Its heads fail until the login is renewed; then lift the pause "
+                        f"with `hive.py cooldown clear {r['vendor']} --reason TEXT`."))
+        return out
+
     def qb_limit(self, now):
         """A provider qb reports at or above qb_usage_pct of its weekly limit (heads.weekly_left), limited to
         qb_providers when given."""
@@ -309,11 +345,72 @@ class Watchdog:
                  f'Hive watchdog: the MCP bridge refused a token refresh {len(times)} time(s) in the last '
                  f'{minutes(window)} min.')]
 
+    def waits(self, now):
+        """({card: [wait]}, [error]) of the pull requests and workflow runs the active worker heads of running cards (or
+        the units they name) wait on, read once per run through `inspect.head_waits` with gh_command, at most
+        inspect.MAX_PULLS lookups per card. A wait: {kind pr|run, id, repo, unit, command, waiting_s, pending,
+        finished_at, outcome}; `pending` while the PR is open with a check not completed (or none yet) or the run is
+        not completed, `finished_at` (unix seconds) when it was merged, closed, its last check completed or the run
+        completed, None when unknown."""
+        if self._waits is not None:
+            return self._waits
+        probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root,
+                              gh=tuple(self.section['gh_command']))
+        by_card, errors, looked = {}, [], {}
+        for r in self.conn.execute(wait_nudge.ACTIVE_WORKERS + ' ORDER BY r.card_id, r.id', (now,)).fetchall():
+            entry, looked[r['card_id']] = inspect.head_waits(probe, r, None, looked.get(r['card_id'], 0))
+            found = by_card.setdefault(r['card_id'], [])
+            for kind, items in (('pr', entry['pull_requests']), ('run', entry['workflow_runs'])):
+                for item in items:
+                    number = item['pr'] if kind == 'pr' else item['run']
+                    if 'error' in item:
+                        errors.append(f"card {r['card_id']}: {kind} {number}: {item['error']}")
+                        continue
+                    found.append(dict(wait_state(kind, item), kind=kind, id=number, repo=item['repo'],
+                                      unit=item['unit'], command=item['command'], waiting_s=item['waiting_s']))
+        self._waits = by_card, errors
+        return self._waits
+
+    def wait_on_finished(self, now):
+        """A running card's head, or a unit it names, still runs a command that waits on a pull request or workflow
+        run that finished finished_wait_s or longer ago (merged, closed, every check completed, the run completed),
+        and has waited at least as long. A failed gh lookup is this condition's SourceError; the others still fire."""
+        by_card, errors = self.waits(now)
+        least = self.section['finished_wait_s']
+        out = []
+        for card, waits in by_card.items():
+            for w in waits:
+                if w['pending'] or w['finished_at'] is None or now - w['finished_at'] < least \
+                        or (w['waiting_s'] or 0) < least:
+                    continue
+                ago = minutes(now - w['finished_at'])
+                command = inspect.cut(w['command'], COMMAND_CHARS)
+                facts = {'card': card, 'kind': w['kind'], 'id': w['id'], 'repo': w['repo'], 'unit': w['unit'],
+                         'command': command, 'waiting_s': round(w['waiting_s']), 'outcome': w['outcome'],
+                         'finished_at': w['finished_at']}
+                what = f"PR #{w['id']}" if w['kind'] == 'pr' else f"workflow run {w['id']}"
+                done = {'green': f'whose checks all passed {ago} min ago',
+                        'failed': f'whose checks finished {ago} min ago, some failed',
+                        'merged': f'which was merged {ago} min ago',
+                        'closed': f'which was closed {ago} min ago'}.get(
+                            w['outcome'], f"which completed ({w['outcome']}) {ago} min ago")
+                out.append((f"wait_on_finished:{card}:{w['kind']}:{w['id']}", facts,
+                            f"Hive watchdog: card {card} has waited {minutes(w['waiting_s'])} min on {what} "
+                            f"(unit {w['unit']}: `{command}`), {done}."))
+        if errors:
+            raise SourceError('; '.join(errors), out)
+        return out
+
     def wait_nudge_repeat(self, now):
-        """A running card got nudge_repeats or more wait_nudge events in a row on one command (the same pid)."""
+        """A running card got nudge_repeats or more wait_nudge events in a row on one command (the same pid), unless its
+        head waits on a pull request or workflow run that is still pending: a legitimate wait (a finished one is
+        wait_on_finished's)."""
         n = self.section['nudge_repeats']
         out = []
+        legit = {card for card, waits in self.waits(now)[0].items() if any(w['pending'] for w in waits)}
         for c in self.conn.execute("SELECT id FROM cards WHERE state='running' ORDER BY id").fetchall():
+            if c['id'] in legit:
+                continue
             streaks, pid, count = {}, None, 0
             for row in self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='wait_nudge' ORDER BY id",
                                          (c['id'],)):
@@ -327,3 +424,42 @@ class Watchdog:
                             f"Hive watchdog: card {c['id']} got {facts['nudges']} wait nudges in a row on one command "
                             f"(pid {pid}), which has run for {minutes(facts['waited_s'])} min."))
         return out
+
+
+def wait_state(kind, item):
+    """{pending, finished_at, outcome} of a looked-up pull request (inspect.checks_summary) or workflow run."""
+    if kind == 'run':
+        if (item.get('status') or '').lower() != 'completed':
+            return {'pending': True, 'finished_at': None, 'outcome': None}
+        conclusion = (item.get('conclusion') or '').lower()
+        return {'pending': False, 'finished_at': inspect.iso_ts(item.get('updatedAt')),
+                'outcome': 'green' if conclusion == 'success' else conclusion or 'completed'}
+    state = (item.get('state') or '').upper()
+    if state == 'MERGED':
+        return {'pending': False, 'finished_at': inspect.iso_ts(item.get('merged_at')), 'outcome': 'merged'}
+    if state == 'CLOSED':
+        return {'pending': False, 'finished_at': inspect.iso_ts(item.get('closed_at')), 'outcome': 'closed'}
+    if item.get('pending') or not item.get('checks'):
+        return {'pending': True, 'finished_at': None, 'outcome': None}
+    return {'pending': False, 'finished_at': item.get('checks_completed_at'),
+            'outcome': 'failed' if item.get('failed') else 'green'}
+
+
+def auth_excerpt(run):
+    """The failure of a run refused at login, redacted and cut: a Claude head's last `result` text in the tail of its
+    head.log, else the log's last line that matches heads.HTTP_401, else the run's error."""
+    lines = inspect.log_tail(Path(run['run_dir']) / 'head.log') if run['run_dir'] else []
+    text = None
+    if run['vendor'] == 'claude':
+        for line in reversed(lines):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get('type') == 'result' and isinstance(d.get('result'), str):
+                text = d['result']
+                break
+    if text is None:
+        text = next((line for line in reversed(lines) if re.search(heads.HTTP_401, line, re.IGNORECASE)),
+                    run['error'] or '')
+    return inspect.redact(' '.join(text.split()))[:EXCERPT_CHARS]
