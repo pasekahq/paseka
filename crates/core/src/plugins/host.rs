@@ -462,8 +462,7 @@ impl Host {
                 rows.iter().filter(|(k, _, _)| *k == setting.key).collect();
             let current = mine
                 .iter()
-                .filter(|(_, from, _)| from.as_str() <= day)
-                .next_back()
+                .rfind(|(_, from, _)| from.as_str() <= day)
                 .map_or_else(|| setting.default.clone(), |(_, _, v)| v.clone());
             values.insert(setting.key.clone(), Value::String(current));
             if setting.dated {
@@ -483,7 +482,7 @@ impl Host {
     fn relay(&self, caller: &Package, call: &Call, lang: &str, deadline: Instant) -> CallResult {
         let tool = call.tool.as_str();
         let uses = caller.manifest.uses.as_deref().unwrap_or_default();
-        let Some(used) = uses.iter().find(|u| {
+        let Some(wanted) = uses.iter().find(|u| {
             u.tools
                 .as_deref()
                 .unwrap_or_default()
@@ -498,23 +497,23 @@ impl Host {
                 ),
             );
         };
-        let Ok(package) = self.package(&used.plugin) else {
+        let Ok(package) = self.package(&wanted.plugin) else {
             return refused_call(
                 tool,
                 refusal(RefusalCode::NotInstalled, "unavailable: not_installed"),
             );
         };
-        if !self.enabled(&used.plugin) {
+        if !self.enabled(&wanted.plugin) {
             return refused_call(tool, refusal(RefusalCode::Off, "unavailable: off"));
         }
-        if !in_range(&package.manifest.version, &used.version) {
+        if !in_range(&package.manifest.version, &wanted.version) {
             return refused_call(
                 tool,
                 refusal(
                     RefusalCode::Version,
                     format!(
                         "unavailable: version {} is not {}",
-                        package.manifest.version, used.version
+                        package.manifest.version, wanted.version
                     ),
                 ),
             );
@@ -525,7 +524,7 @@ impl Host {
                     tool,
                     refusal(
                         RefusalCode::UnknownTool,
-                        format!("{} has no tool {tool}", used.plugin),
+                        format!("{} has no tool {tool}", wanted.plugin),
                     ),
                 );
             }
@@ -932,8 +931,7 @@ impl Host {
         for setting in package.manifest.setting.as_deref().unwrap_or_default() {
             let current = rows
                 .iter()
-                .filter(|(k, from, _)| *k == setting.key && from.as_str() <= today.as_str())
-                .next_back();
+                .rfind(|(k, from, _)| *k == setting.key && from.as_str() <= today.as_str());
             out.push(SettingEntry {
                 key: setting.key.clone(),
                 r#type: setting.r#type,

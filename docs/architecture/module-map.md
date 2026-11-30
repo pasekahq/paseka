@@ -13,7 +13,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
 | `paseka-contracts` | `crates/contracts` | contracts | Leaf crate: generated wire types for every contract and the two decoders of C9. | — | — | serde, serde_json |
-| `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11). | C1, C2, C4G, C6, C9, C10, C11 | `paseka-contracts`, `paseka-toml-subset` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
+| `paseka-core` | `crates/core` | 2 | Core: inbox/events (C1), registry, config, notify fallback, MCP facade (C2), `paseka` CLI, source connectors' runner (C11), product plugins' host `paseka-plugins` (C12). | C1, C2, C4G, C6, C9, C10, C11, C12 | `paseka-contracts`, `paseka-toml-subset` | hmac, landlock, rusqlite, rustix, serde, serde_json, sha2, signal-hook |
 | `paseka-engine` | `crates/engine` | 2 | Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009). | C1, C4G, C6, C7, C8, C9, C10 | `paseka-contracts` | regex-lite, ring, rusqlite, rustix, serde_json, sha2, signal-hook, ureq |
 | `paseka-garden` | `crates/garden` | 2 | Garden: typed facts with two time axes, provenance, hybrid retrieval (C7). | C1, C7, C9 | `paseka-contracts`, `paseka-infer` | hmac, ort, rusqlite, rustix, serde_json, sha2, spm_precompiled |
 | `paseka-garden-embed` | `crates/garden-embed` | bin (module: `paseka-garden`) | The garden's embedder helper: the model behind `embed::pipe`, `convert` and `verify` (ADR-0087, ADR-0104). | — | `paseka-contracts`, `paseka-garden`, `paseka-infer` | serde_json, sha2 |
@@ -22,6 +22,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-hive-mcp` | `crates/hive-mcp` | 2 | Hive tools: the five C2 hive tools over MCP on loopback for the engine, each run as the hive's CLI (ADR-0071). | C2, C9 | `paseka-contracts` | serde_json |
 | `paseka-infer` | `crates/infer` | lib (users: `paseka-garden`, `paseka-garden-embed`) | Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087). | — | — | rustix, serde_json |
 | `paseka-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`. | C6, C10 | `paseka-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
+| `paseka-plugin-nutrition` | `crates/plugin-nutrition` | 2 | Product plugin: the nutrition program of C12, its store, checks, totals and targets (ADR-0129). | C12 | `paseka-contracts` | rusqlite, serde, serde_json |
 | `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts`, `paseka-toml-subset` | rustix, serde_json |
 | `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
 | `paseka-toml-subset` | `crates/toml-subset` | lib (users: `paseka-core`, `paseka-priv`, `paseka-backup`) | Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119). | — | — | — |
@@ -44,6 +45,7 @@ graph LR
   paseka_hive_mcp["paseka-hive-mcp"]
   paseka_infer["paseka-infer"]
   paseka_memory["paseka-memory"]
+  paseka_plugin_nutrition["paseka-plugin-nutrition"]
   paseka_priv["paseka-priv"]
   paseka_runtime_adapters["paseka-runtime-adapters"]
   paseka_toml_subset["paseka-toml-subset"]
@@ -64,6 +66,7 @@ graph LR
   paseka_hive --> paseka_contracts
   paseka_hive_mcp --> paseka_contracts
   paseka_memory --> paseka_contracts
+  paseka_plugin_nutrition --> paseka_contracts
   paseka_priv --> paseka_contracts
   paseka_priv --> paseka_toml_subset
   paseka_runtime_adapters --> paseka_contracts
@@ -93,7 +96,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C9 | 0.23.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
-| C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | — |
+| C12 | 0.1.0 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-core`, `paseka-plugin-nutrition` |
 
 ## Class-1 products (ecosystem.lock)
 

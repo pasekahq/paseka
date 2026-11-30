@@ -1,0 +1,28 @@
+[package]
+name = "paseka-plugin-nutrition"
+description = "The program of the nutrition product plugin (C12): its store, its checks and every number of the owner's food journal (ADR-0126 section 11, ADR-0129)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-plugin-nutrition"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Product plugin: the nutrition program of C12, its store, checks, totals and targets (ADR-0129)."
+contracts = ["C12"]
