@@ -289,15 +289,23 @@ cosign verify-blob --bundle <asset>.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>
 ```
 
-The owner's account on a fresh Ubuntu 24.04 host installs the newest release in one command
-(`deploy/bootstrap.sh`, ADR-0114):
+On a fresh Ubuntu 24.04 host, as root, one command installs the newest release for the account
+that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
+(from an account with sudo, pipe into `sudo sh -s -- --user <account>` instead):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
+```
+
+As the account that owns the deployment, without root, the same script installs only that
+account's part:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 ```
 
-It checks the archive against its `.sha256` line, has `deploy/install.sh --verify` check
-`SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
+Run as the account, it checks the archive against its `.sha256` line, has `deploy/install.sh
+--verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
 for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
 name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in` and the
 token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
@@ -314,14 +322,8 @@ units it enabled, removes the binaries, units and install record `install.sh` wr
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
-As root on a clean host, the same command sets up the owner's account first:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sudo sh -s -- --user <account>
-```
-
-It creates the account with its home (or takes an existing one), turns its linger on, starts
-`user@<uid>.service`, asks the questions itself and runs the account install above as that
+As root, with `--user <account>`, it creates the account with its home (or takes an existing
+one), turns its linger on, starts `user@<uid>.service`, asks the questions itself and runs the account install above as that
 account in its own user manager, the token handed over in a file only the account reads. It
 refuses, before writing anything, a symbolic link or a file of another owner among the account's
 `~/.config`, `~/.config/paseka`, `paseka.toml` and token file. It also sets qb up in qb's own
@@ -335,15 +337,25 @@ the route `main` that `paseka.toml` names, the qbd bearer and the credential dir
 0700) and qb's user unit `qb-gateway.service`, enabled. With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). When the credential exists
-it skips the login and says so; without a terminal it prints the command for the account to run.
-A `/etc/qb/qbd.toml` it did not write is refused: it sets qbd up only where there is none. On a
-host where the user manager cannot create namespaces (`docs/runbooks/mvp-pilot-cutover.md` part
-6.1 case (b), for example Ubuntu 24.04), `--profile system` also installs the engine's system
-unit and its qb proxy through `deploy/install.sh --system`, leaves the engine's user unit out with
-the user drop-ins of part 6.3, and enables the system engine. Either engine unit runs without a
-sandbox, so its tools may use `sudo` where the account has it (ADR-0117); `--sandbox` installs the
-engine's sandbox drop-ins, with `--profile system` also `--deny <path>` for drop-in 10 and
-`--owner-full-access` for 40. Without root, `--user` and `--profile
+it skips the login and says so. Without a terminal, or when `qb login` fails because the paste
+was skipped or wrong, the install still ends with its summary line and exit 0, after one warning
+line that the model is not signed in and the command to paste as root later: it runs `qb login`
+as the account with the account's `XDG_RUNTIME_DIR`, which `su - <account>` leaves unset, and
+reloads the account's `qb-gateway.service`. A `/etc/qb/qbd.toml` it did not write is refused: it
+sets qbd up only where there is none.
+
+The default profile runs the engine in its user unit, which without `--sandbox` sets no namespace
+option (ADR-0117), so it runs on a fresh Ubuntu 24.04 host as it is: a first install needs no
+`--profile system`. `--profile system` installs instead the engine's system unit and its qb proxy
+through `deploy/install.sh --system`, leaves the engine's user unit out with the user drop-ins of
+`docs/runbooks/mvp-pilot-cutover.md` part 6.3, and enables the system engine; its output names
+profile `system` and the system unit. That runbook reads a host's case from its running units
+(part 6.1) and runs the engine as the system unit in case (b), where the user manager cannot
+create namespaces and a unit's namespace options do not apply (on Ubuntu 24.04 that is
+`/proc/sys/kernel/apparmor_restrict_unprivileged_userns` reading `1`), with or without the
+sandbox. Either engine unit runs without a sandbox, so its tools may use `sudo` where the account
+has it (ADR-0117); `--sandbox` installs the engine's sandbox drop-ins, with `--profile system`
+also `--deny <path>` for drop-in 10 and `--owner-full-access` for 40. Without root, `--user` and `--profile
 system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
 binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
