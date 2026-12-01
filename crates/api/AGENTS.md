@@ -25,16 +25,20 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
-- **The hive** (ADR-0130 section 8): with `hive_mcp.hive_command` and `hive_mcp.hive_config` set,
-  `src/board.rs` runs the hive's CLI `board --json` (argv, never a shell, cleared environment,
-  20 s, 4 MiB) at most once per 15 s and only reads: never a create, steer or cancel. A snapshot
-  older than 15 s and younger than `STALE_MAX` (10 min) is answered at once while one background
-  run refreshes it (`/api/board` says `refreshing`); only an older one waits for the CLI. The hive
-  places each card; this crate only splits two of its columns into five and writes every time
-  as the install's wall time. A card opens read only (`GET /api/board/card/<id>`, `#/board/<id>`):
-  the CLI's `inspect <id> --json --no-github` and `file <id> REPORT.md`, one card at a time, not
-  cached, the answer built field by field in `board::card_view` (no prompt, pid, unit, path or
-  token count).
+- **The hive** (ADR-0130 section 8, ADR-0145): with `hive_mcp.hive_command` and `hive_mcp.hive_config`
+  set, `src/board.rs` reads the hive only through its long-lived reader `<hive_command> reader`
+  (argv, never a shell, cleared environment, `HIVE_CONFIG`), started once and asked over its
+  stdin and stdout (one JSON line each way, matched by `id`, several at once), and only reads:
+  never a create, steer or cancel. While the reader cannot start or ended without an answer, the
+  CLI serves for 60 s (`board --json`; `inspect <id> --json --no-github` and `file <id> REPORT.md`,
+  one card at a time); a reader silent for 20 s is stopped. The board is read at most once per
+  15 s, in the background once a snapshot exists: `/api/home` and `/api/board` always answer from
+  the snapshot (`refreshing`, `age_s`, `updated_local`, Home's `board_refreshing`), and `warm`
+  reads the first one at start. A card opens read only (`GET /api/board/card/<id>`,
+  `#/board/<id>`): the reader's dashboard view of `inspect` and the card's REPORT.md, cards in
+  parallel, not cached, the answer built field by field in `board::card_view` (no prompt, pid,
+  unit, path or token count). The hive places each card; this crate only splits two of its
+  columns into five and writes every time as the install's wall time.
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
   engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
   `core_prompt_decide`, one request per connection after the engine's `SO_PEERCRED` uid is checked
