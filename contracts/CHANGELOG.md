@@ -5,7 +5,7 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
-## C12 0.1.2
+## C12 0.1.3
 - Additive (ADR-0143, goal nudges of the core): `Manifest.goals` (`GoalsDecl`: a `read` `tool`),
   the plugin's goals; that tool answers `GoalState` (`day`, `items` of `GoalItem`: `id`, `label`,
   `period` `GoalPeriod`, `unit`, `value`, optional `min` and `max`, `state` `GoalItemState`
@@ -26,6 +26,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `api.models_edit` now governs the switch of the conversation's model through the engine's C6
   `set_route` with `global` (the owner's `/model <alias> --global`); the page no longer switches a
   route of the qb gateway (description only, the key and its kind are unchanged).
+
+## C12 0.1.2
+- Additive (ADR-0144): `Stat.note`, an optional line a client shows under a stat's value in place
+  of its target when there is none, such as the period of a money total or the part of it left
+  out for want of a rate.
 
 ## C12 0.1.1
 - Additive (ADR-0139): `Setting.option_labels` (`OptionLabels`: `en` and optional `ru`, one label
@@ -59,6 +64,14 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Vendored again byte for byte at the release pin; qb keeps the version 1.0.0 (ADR-0038).
   Additive: the same optional `quota` of `AdminLoginsReset` and the description of
   `LoginReset.cleared`. The engine calls neither.
+
+## C2 0.8.1
+- Descriptions only (no keyword changes, ADR-0140 sections 3 and 9): `hive_create`'s `urgent`
+  takes a free head slot or the hive's urgent headroom above `concurrency`, with no bound on the
+  number of urgent cards; `HiveHealthOutput` and `HiveInspectOutput` describe version 3 of the
+  hive's `health --json` and `inspect --json`, whose `slots` give `concurrency`, `headroom` and
+  `used`, one count of every head run, urgent-lane runs included, in place of `urgent_max` and
+  `urgent_used`; `slots_used` counts the urgent-lane runs too.
 
 ## C2 0.8.0
 - New tool `hive_cooldown_clear` (additive, ADR-0071 amendment): `HiveCooldownClearInput` (`name`,

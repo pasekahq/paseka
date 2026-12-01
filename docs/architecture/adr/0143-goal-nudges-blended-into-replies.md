@@ -135,7 +135,7 @@ says how the core talks about them.
 
 ### 5. The gate and the block in the turn
 
-**Gate.** The host answers a new client operation `goals_context` (C12 0.1.2, additive) with
+**Gate.** The host answers a new client operation `goals_context` (C12 0.1.3, additive; written as 0.1.2 before ADR-0144 took that version) with
 either no offer or one offer. It gives no offer when any of these holds:
 
 - goal nudges are off;
@@ -310,7 +310,7 @@ exclusions.
 1. The host:
    - `[goals]`, `goal_state`, the filters and the gate;
    - the settings of section 4, `goals_context`, `goals_nudged`, the `goal_nudges` tool;
-   - C12 0.1.2;
+   - C12 0.1.3 (0.1.2 went to ADR-0144);
    - nutrition's `nutrition_goals`.
 2. The engine: the block in owner turns, the marker and its report, the four prompt ids, the evals.
 3. The web: the block «Подсказки по целям» and the quiet window in Settings → General.
@@ -360,7 +360,7 @@ Each has a default the phases use unless the owner says otherwise.
 
 ## Amendment of 2026-12-01: phase 1, the host
 
-Phase 1 (C12 0.1.2, `paseka-plugins`, nutrition's `nutrition_goals`) follows this record with
+Phase 1 (C12 0.1.3, `paseka-plugins`, nutrition's `nutrition_goals`) follows this record with
 these changes, each because the text as written did not work:
 
 1. **Pace (section 3, rule 3): `value < min × (f − s)`, not `value < min × f × (1 − s)`.** With

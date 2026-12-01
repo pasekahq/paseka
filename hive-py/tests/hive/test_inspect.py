@@ -191,6 +191,24 @@ def test_queue_position_slot_holders_and_why_it_waits(env, tmp_path):
     assert q['wait']['cause'] == 'queue'
 
 
+def test_slots_count_urgent_and_ordinary_runs_against_concurrency_and_its_headroom(env, tmp_path):
+    cfg, conn, _ = env
+    cfg['concurrency'] = 1
+    ordinary, urgent = mk(conn, 'ordinary'), mk(conn, 'urgent', card_class='owner_task', urgent=True)
+    running(conn, ordinary, 'hive-run-0', None)
+    run = running(conn, urgent, 'hive-run-1', None)
+    store.event(conn, urgent, 'claimed', {'run': run, 'role': 'worker', 'round': 1, 'admission_class': 'urgent'})
+    waiting = [mk(conn, 'waits'), mk(conn, 'urgent waits', card_class='owner_task', urgent=True)]
+    for c in waiting:
+        conn.execute("UPDATE cards SET state='queued' WHERE id=?", (c,))
+    slots = inspect.health(conn, cfg, NOW)['slots']
+    assert (slots['concurrency'], slots['headroom'], slots['used']) == (1, api.URGENT_HEADROOM, 2)
+    plain, fast = (inspect.card(conn, cfg, c, NOW, probe(tmp_path))['queue']['slots'] for c in waiting)
+    assert (plain['limit_for_this_card'], plain['used'], plain['free']) == (1, 2, 0)
+    assert (fast['limit_for_this_card'], fast['free']) == (1 + api.URGENT_HEADROOM, api.URGENT_HEADROOM - 1)
+    assert {h['card_id']: h['urgent'] for h in fast['holders']} == {ordinary: 0, urgent: 1}
+
+
 def test_health_names_limits_tick_slots_queue_and_series(env, tmp_path):
     cfg, conn, d = env
     rule = mk_series(conn, 'every hour', every=3600, max_runs=3)

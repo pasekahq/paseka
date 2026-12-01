@@ -190,7 +190,10 @@ moves here as the tab "Agents board".
   at once while one background run refreshes it (`refreshing: true` in `/api/board`, and the
   board page asks again 2 s later); only an older one, or none, waits for the run, so a
   failing CLI still shows as `503`. The CLI takes 0.3 s on an idle host and seconds on a busy
-  one, and the page waited for it on nearly every open and refresh (amendment of 2026-11-30). Without `[hive_mcp]` there is no board (`/api/board` is `404`
+  one, and the page waited for it on nearly every open and refresh (amendment of 2026-11-30).
+  Superseded in part by ADR-0145 (2026-12-01): the daemon reads through the hive's long-lived
+  reader `hive_mcp.hive_command reader` and the CLI only while the hive has none; once there is
+  a snapshot every request is answered from it at once however old it is, with its age. Without `[hive_mcp]` there is no board (`/api/board` is `404`
   `not_configured`, `session.board` is `false`, the tab is not shown).
 - Columns: the hive decides where a card stands; the daemon only splits the hive's
   `in_progress` by state (`check` and `review` are "checking", the rest "in progress") and its

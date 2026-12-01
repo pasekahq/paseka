@@ -448,7 +448,7 @@
       if (route()[0] !== 'board' || route()[1]) return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
-        status.textContent = t('board_updated', { t: V.timeOf(board.now_local) });
+        status.textContent = t('board_updated', { t: V.timeOf(board.updated_local || board.now_local) });
         // The server answered with its last snapshot and is reading a newer one: ask again soon.
         if (board.refreshing && !again) again = window.setTimeout(function () { again = null; draw(); }, 2000);
         (board.columns || []).forEach(function (col) {
@@ -480,8 +480,40 @@
     waiting.appendChild(list);
     const done = block(t('home_done'), '.blk-done');
     const next = block(t('home_next'), '.blk-next');
+    const doneBox = h('div.home-box');
+    const nextBox = h('div.home-box');
+    done.appendChild(doneBox);
+    next.appendChild(nextBox);
     const side = h('div.home-side', null, done, next);
     V.append(main, [h('div.home', null, waiting, side)]);
+    // The server answers from its last board snapshot at once; while it reads a newer one
+    // (`board_refreshing`), "done today" and "next" are asked again once, two seconds later.
+    const again = function () {
+      window.setTimeout(function () {
+        if (route().length) return;
+        api('GET', '/api/home').then(drawBoardLists, function () {});
+      }, 2000);
+    };
+    const drawBoardLists = function (home) {
+      [[done, doneBox, home.done, home.done_reason, 'home_done_none'], [next, nextBox, home.next, home.next_reason, 'home_next_none']].forEach(function (five) {
+        const blockEl = five[0];
+        const box = five[1];
+        const entries = five[2];
+        V.clear(box);
+        blockEl.hidden = false;
+        if (Array.isArray(entries)) {
+          box.appendChild(entries.length ? V.fold(h('ul.plain-list.home-list'), entries.map(homeItem), 5) : h('p.empty', { text: t(five[4]) }));
+        } else if (five[3] === 'unavailable') {
+          box.appendChild(h('p.muted', { text: t('home_unavailable') }));
+        } else {
+          // Nothing gives this list on this install: the block is left out.
+          blockEl.hidden = true;
+        }
+      });
+      if (state.session.board && (Array.isArray(home.done) || Array.isArray(home.next))) {
+        nextBox.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
+      }
+    };
     api('GET', '/api/home').then(function (home) {
       V.clear(list);
       const proposals = Array.isArray(home.prompt_proposals) ? home.prompt_proposals : [];
@@ -503,21 +535,8 @@
         }
       }
       if (proposals.length) list.appendChild(proposalList(proposals));
-      [[done, home.done, home.done_reason, 'home_done_none'], [next, home.next, home.next_reason, 'home_next_none']].forEach(function (four) {
-        const box = four[0];
-        const list = four[1];
-        if (Array.isArray(list)) {
-          box.appendChild(list.length ? V.fold(h('ul.plain-list.home-list'), list.map(homeItem), 5) : h('p.empty', { text: t(four[3]) }));
-        } else if (four[2] === 'unavailable') {
-          box.appendChild(h('p.muted', { text: t('home_unavailable') }));
-        } else {
-          // Nothing gives this list on this install: the block is left out.
-          box.hidden = true;
-        }
-      });
-      if (state.session.board && (Array.isArray(home.done) || Array.isArray(home.next))) {
-        next.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
-      }
+      drawBoardLists(home);
+      if (home.board_refreshing) again();
     }, function (err) {
       if (err.status === 401) return;
       V.clear(list);

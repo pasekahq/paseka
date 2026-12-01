@@ -1,0 +1,26 @@
+# AGENTS.md — `paseka-plugin-finances`
+
+The program of the finances product plugin «Финансы» (ADR-0142, ADR-0144): one C12 `Request` on
+stdin, one `Response` on stdout per run; the store `store.sqlite` in the directory the host names.
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- Speak only C12: the host runs this program once per operation under the connectors' launcher
+  (ADR-0129 section 5); it has no network, no other file than its store and its package, and
+  never a model. Rates are stored by the agent with `finances_rate`, never fetched here.
+- Money is an integer in the minor units of its ISO 4217 currency (`src/money.rs`), read from
+  decimal text, never through a float. A sum never mixes currencies: another currency converts
+  only at a stored rate, and a total without one names what it left out (`rates_missing`).
+- Deposits and debts are balances, never summed as expenses or income; a transfer is summed
+  nowhere. A missing amount or currency opens a question; it is never guessed.
+- Every number the owner sees about money is computed here; the tab shows whole units of the main
+  currency with its code, the tools' answers keep the exact minor units.
+- The store changes only by a new migration in `plugins/finances/schema/NNNN-<slug>.sql`, applied
+  forward on `migrate`; never edit an applied one. The tools' input schemas live in
+  `plugins/finances/schema/tools.json`; the argument types here deny unknown fields and must
+  match it.
+- The package is data: nothing of `plugins/finances/` is compiled in; migrations and the seed are
+  read from the package directory of the request.
+- Fictional data only in tests, seeds and evals. Amounts, words and counterparties never leave
+  the install (ADR-0142 section 5).
+- Check: `python3 -m ci.broad_check` from the repository root.
