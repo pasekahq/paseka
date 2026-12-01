@@ -25,6 +25,11 @@ ACTIVE_WORKERS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
                     WHERE c.state='running' AND c.panel IS NULL AND r.role='worker' AND r.round=c.round
                     AND r.status='running' AND r.unit IS NOT NULL AND r.vendor IS NOT c.executor AND r.started_at<=?"""
 
+# A turn card's running turn: the engine runs it, so it has no unit to probe; the turn is the command it waits on.
+ACTIVE_TURNS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
+                  WHERE c.state='running' AND c.card_class='turn' AND r.role='worker' AND r.round=c.round
+                  AND r.status='running' AND r.vendor = c.executor AND r.started_at<=?"""
+
 
 def config(cfg):
     """The [head_wait_nudge] section with its defaults; refuses a negative or non-numeric interval and a text that is
@@ -67,8 +72,9 @@ def last(conn, run_id, card_id):
     return (json.loads(row['data']), row['at']) if row else (None, None)
 
 
-def nudge(conn, section, run, command, now):
-    """Inside a tx: journal the run's next nudge for `command` when one is due; returns the event's data or None."""
+def nudge(conn, section, run, command, now, live):
+    """Inside a tx: journal the run's next nudge for `command` when one is due, `live` whether the run has a channel to
+    hand it over; returns the event's data with its event id or None."""
     interval = section['interval_s']
     if not interval or command is None or command['age_s'] < interval:
         return None
@@ -79,10 +85,10 @@ def nudge(conn, section, run, command, now):
     minutes = int(command['age_s'] // 60)
     data = {'run': run['id'], 'round': run['round'], 'pid': command['pid'], 'command': command['cmdline'],
             'waited_s': round(command['age_s'], 1), 'count': prior['count'] + 1 if same else 1,
-            'live': store.run_live_input(run),
+            'live': live,
             'text': section['text'].format(minutes=minutes, command=command['cmdline'])}
     store.event(conn, run['card_id'], 'wait_nudge', data, at=now)
-    return data
+    return dict(data, id=conn.execute('SELECT last_insert_rowid()').fetchone()[0])
 
 
 def after(conn, run_id, card_id, mark=0):

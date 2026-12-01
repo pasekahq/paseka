@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fake engine client of the hive's `engine` executor: `fake_engine.py STATE VERB JOB [--json]`.
 
-Every call is appended to STATE/calls.jsonl. `get JOB --json` exits 2 until STATE/reply-JOB.json exists, then prints
-it. `status JOB --json` prints STATE/status.json. `cancel JOB` and `rerun JOB` exit 0, or 1 while
-STATE/VERB-mode reads `fail`. Any other verb, `send` among them, exits 1.
+Every call is appended to STATE/calls.jsonl, a `steer` call with the text it read on stdin. `get JOB --json` exits 2
+until STATE/reply-JOB.json exists, then prints it. `status JOB --json` prints STATE/status.json. `cancel JOB`,
+`rerun JOB` and `steer JOB` exit 0, or 1 while STATE/VERB-mode reads `fail`. Any other verb, `send` among them, exits 1.
 """
 import json
 import sys
@@ -12,8 +12,11 @@ from pathlib import Path
 state = Path(sys.argv[1])
 verb, args = sys.argv[2], sys.argv[3:]
 state.mkdir(parents=True, exist_ok=True)
+call = {'cmd': verb, 'args': args}
+if verb == 'steer':
+    call['stdin'] = sys.stdin.read()
 with (state / 'calls.jsonl').open('a') as f:
-    f.write(json.dumps({'cmd': verb, 'args': args}, ensure_ascii=False) + '\n')
+    f.write(json.dumps(call, ensure_ascii=False) + '\n')
 
 
 def failing(name):
@@ -31,7 +34,7 @@ if verb == 'get':
 if verb == 'status':
     print((state / 'status.json').read_text())
     sys.exit(0)
-if verb in ('cancel', 'rerun'):
+if verb in ('cancel', 'rerun', 'steer'):
     if failing(verb):
         print(f'{verb} refused', file=sys.stderr)
         sys.exit(1)

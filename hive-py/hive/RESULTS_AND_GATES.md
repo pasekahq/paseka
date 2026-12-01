@@ -251,8 +251,11 @@ failed round, gate or judge blocks the card instead of a retry. The overload sto
 end the turn with the client's `cancel JOB` (`turn_stop_failed` while it does not answer exit
 0; the overload stop asks again each tick); a card the overload stop requeued runs again
 through the client's `rerun JOB`, with a new run of the same round and job, as soon as the
-urgent lane has room. `inspect` shows `turn`: the client's `status JOB --json` (`state`,
-`step`, `elapsed_s`, `last_tool`) or its error. A steer is refused.
+urgent lane has room. A run past the executor's `timeout_s` ends as a `timeout` only once the
+client's `cancel JOB` stopped the turn, asked again each tick. `inspect` shows `turn`: the
+client's `status JOB --json` (`state`, `step`, `elapsed_s`, `last_tool`) or its error. A steer
+and a wait nudge reach the running turn through the client's `steer JOB`, the text on stdin
+(`hive/LIVE_STEER.md`, Turn cards); a turn card that is not running refuses a steer.
 
 An urgent head or script counts against no other ceiling (`max_local_runs`,
 `script_concurrency`); an urgent script holds no head slot. An urgent launch passes the IO
