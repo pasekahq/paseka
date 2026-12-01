@@ -136,10 +136,11 @@ pub fn provenance(by: Turn) -> String {
     format!("s{}-t{}", by.session, by.number)
 }
 
-/// Adds `-n<prompt>` to the provenance of every mark and lift turn `turn` made.
-pub(super) fn sign(conn: &Connection, turn: Turn, prompt: i64) -> Result<(), Error> {
-    let made = provenance(turn);
-    let signed = format!("{made}-n{prompt}");
+/// Signs every mark and lift made under `start` with the provenance of `turn`, the turn it is
+/// journaled as, and `-n<prompt>`.
+pub(super) fn sign(conn: &Connection, start: Turn, turn: Turn, prompt: i64) -> Result<(), Error> {
+    let made = provenance(start);
+    let signed = format!("{}-n{prompt}", provenance(turn));
     conn.execute(
         "UPDATE marks SET provenance=?2 WHERE provenance=?1",
         [&made, &signed],

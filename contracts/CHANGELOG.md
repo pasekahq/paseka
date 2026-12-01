@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C8 0.12.0
+- `Session.parent` and `Session.detached_turn` (additive, ADR-0149): a background session, a child
+  of the session whose running turn was detached (ADR-0140 section 2), records its parent's id and
+  the C6 `TurnId` of the turn it holds. It is never the current session of its key, and starts with
+  a copy of its parent's live set as its turn 1, origin `compaction`. The journal keeps both in
+  table `sessions` of schema version 11; a 0.11.1 journal migrates with neither on its sessions.
+
 ## C12 0.1.4
 - Additive (ADR-0147): `ViewKind` value `settings`, `views/settings.json`, the form of a plugin's
   own data (the activity plugin's kinds and goals) that a client draws on the plugin's page in

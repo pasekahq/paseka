@@ -1,7 +1,7 @@
 //! Compaction of a long session on the scripted fake gateway: the summary turn on its alias,
 //! the pruned, kept and stored messages, the request after a restart, the update of an earlier
 //! summary, the fallback summary with its cooldown, the threshold, and the turns that compact
-//! before a step or after `context_too_long`.
+//! before a step or after `context_too_long`, and a turn re-homed onto a background session.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -12,8 +12,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use fake_gateway::{
-    Answer, FakeGateway, InterruptMidWait, Recorder, Scratch, error_event, gateway_error, line,
-    request, route, stop, text_block, text_step, turns, untagged, untagged_bodies,
+    Answer, FakeGateway, InterruptMidWait, Recorder, Scratch, call, error_event, gateway_error,
+    line, request, route, stop, text, text_block, text_step, tool_step, turns, untagged,
+    untagged_bodies,
 };
 use paseka_engine::agent::{
     Agent, COMPRESSION_RETRY_WAIT, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Sleeper, Step,
@@ -24,13 +25,14 @@ use paseka_engine::compress::{
     Compaction, Compression, Compressor, Error, Prune, Settings, Skip, Summary, Window,
 };
 use paseka_engine::gateway::Client;
-use paseka_engine::journal::Journal;
+use paseka_engine::journal::{Home, Journal, Turn};
 use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
     Block, BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
 };
+use paseka_engine::wire::c8::Session;
 use paseka_engine::zone::Zone;
 use serde_json::json;
 
@@ -137,6 +139,11 @@ fn append_call(journal: &mut Journal, session: u64, n: usize, command: &serde_js
             NOW,
         )
         .unwrap();
+}
+
+/// The home of a running turn of `session`; a compaction through it writes only that session.
+fn home(session: u64) -> Home {
+    Home::new(Turn { session, number: 1 })
 }
 
 /// A journal at `path` whose session holds turns `1..=count`.
@@ -274,7 +281,7 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
 
     let compression = compressor(&fake, SLOW)
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
 
     let Compression::Compacted { messages, summary } = compression else {
@@ -352,7 +359,7 @@ fn a_second_compaction_updates_the_earlier_summary_in_memory_and_after_a_restart
     ]);
     let mut running = compressor(&fake, SLOW);
     running
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
     let first = summary_of(&journal.messages(session).unwrap());
     let body = first
@@ -369,11 +376,23 @@ fn a_second_compaction_updates_the_earlier_summary_in_memory_and_after_a_restart
 
     let mut journal = Journal::open(&path).unwrap();
     let in_memory = running
-        .compact(&mut journal, session, WINDOW, NOW + 60, &Interrupt::new())
+        .compact(
+            &mut journal,
+            &home(session),
+            WINDOW,
+            NOW + 60,
+            &Interrupt::new(),
+        )
         .unwrap();
     let mut journal = Journal::open(&copy).unwrap();
     let restarted = compressor(&fake, SLOW)
-        .compact(&mut journal, session, WINDOW, NOW + 60, &Interrupt::new())
+        .compact(
+            &mut journal,
+            &home(session),
+            WINDOW,
+            NOW + 60,
+            &Interrupt::new(),
+        )
         .unwrap();
 
     let sent = turns(&fake);
@@ -413,7 +432,7 @@ fn cooldown_rung(
     let mut compressor = compressor(&fake, timeout);
 
     let first = compressor
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
     let after = journal.messages(session).unwrap();
     assert_eq!(turns(&fake).len(), 1);
@@ -424,7 +443,7 @@ fn cooldown_rung(
     let inside = compressor
         .compact(
             &mut journal,
-            session,
+            &home(session),
             WINDOW,
             NOW + seconds - 1,
             &Interrupt::new(),
@@ -449,7 +468,7 @@ fn cooldown_rung(
     let ended = compressor
         .compact(
             &mut journal,
-            session,
+            &home(session),
             WINDOW,
             NOW + seconds,
             &Interrupt::new(),
@@ -629,7 +648,7 @@ fn an_unreachable_gateway_aborts_with_the_session_unchanged() {
     );
 
     let first = compressor
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
 
     assert_aborted(
@@ -650,7 +669,7 @@ fn timeouts_in_a_row_abort_and_hold_the_next_call_for_60_300_and_900_seconds() {
     let mut compressor = compressor(&fake, Duration::from_millis(200));
     let mut compact = |at: i64| {
         compressor
-            .compact(&mut journal, session, WINDOW, at, &Interrupt::new())
+            .compact(&mut journal, &home(session), WINDOW, at, &Interrupt::new())
             .unwrap()
     };
 
@@ -705,7 +724,7 @@ fn the_one_liner_renders_list_arguments_as_python_and_null_ones_as_the_default()
     let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
 
     compressor(&fake, SLOW)
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
 
     let text = prompt(&turns(&fake)[0]);
@@ -724,7 +743,8 @@ fn an_interrupted_summary_turn_leaves_the_session_unchanged() {
     let interrupt = Interrupt::new();
     interrupt.interrupt();
 
-    let result = compressor(&fake, SLOW).compact(&mut journal, session, WINDOW, NOW, &interrupt);
+    let result =
+        compressor(&fake, SLOW).compact(&mut journal, &home(session), WINDOW, NOW, &interrupt);
 
     assert!(matches!(result, Err(Error::Interrupted)));
     assert_eq!(journal.messages(session).unwrap(), before);
@@ -738,7 +758,7 @@ fn a_short_session_is_left_as_it_is_without_a_summary_turn() {
     let fake = FakeGateway::start(Vec::new());
 
     let result = compressor(&fake, SLOW)
-        .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
         .unwrap();
 
     assert_eq!(result, Compression::Skipped(Skip::TooFewMessages));
@@ -823,13 +843,36 @@ fn compacting_turn(
     sleeper: &mut dyn Sleeper,
 ) -> Outcome {
     let session = journal.session(KEY).unwrap().id;
-    let turn = journal.next_turn(session).unwrap();
+    let home = Home::new(journal.next_turn(session).unwrap());
+    turn_at(
+        (journal, &home, None),
+        compressor,
+        fake,
+        window,
+        prompt,
+        cwd,
+        sleeper,
+    )
+}
+
+/// [`compacting_turn`] of the turn `home` writes, journaled through `home`; with `detach`, the
+/// first interim text re-homes it onto a background session holding the turn of that id.
+fn turn_at(
+    (journal, home, mut detach): (&mut Journal, &Home, Option<&str>),
+    compressor: &mut Compressor,
+    fake: &FakeGateway,
+    window: Option<Window>,
+    prompt: &str,
+    cwd: &Path,
+    sleeper: &mut dyn Sleeper,
+) -> Outcome {
+    let turn = home.turn();
     let ids = turn.request_ids().unwrap();
-    compressor.bind(session);
-    if let Some(usage) = journal.last_usage(session).unwrap() {
+    compressor.bind(turn.session);
+    if let Some(usage) = journal.last_usage(turn.session).unwrap() {
         compressor.observe(&usage, window);
     }
-    let mut history = journal.messages(session).unwrap();
+    let mut history = journal.messages(turn.session).unwrap();
     history.push(user(prompt));
     let client = Client::new(fake.socket(), SLOW, SLOW);
     let tools = Registry::builtin(
@@ -849,6 +892,11 @@ fn compacting_turn(
         cache: None,
     };
     let clock = || NOW;
+    let mut rehome = |_: &str| {
+        if let Some(id) = detach.take() {
+            home.rehome(journal, id).unwrap();
+        }
+    };
     let out = Agent {
         client: &client,
         tools: &tools,
@@ -866,11 +914,11 @@ fn compacting_turn(
         }),
         context: None,
         images: &[],
-        interim: None,
+        interim: Some(&mut rehome),
         trace: None,
     }
     .run(&history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
-    journal.append(turn, &[user(prompt)], &out, NOW).unwrap();
+    home.append(journal, &[user(prompt)], &out, NOW).unwrap();
     out
 }
 
@@ -1209,10 +1257,10 @@ fn a_compressor_keeps_no_summary_count_or_cooldown_of_another_session() {
     let mut running = compressor(&fake, SLOW);
 
     running
-        .compact(&mut journal, first, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(first), WINDOW, NOW, &Interrupt::new())
         .unwrap();
     let other = running
-        .compact(&mut journal, second, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(second), WINDOW, NOW, &Interrupt::new())
         .unwrap();
 
     assert!(matches!(
@@ -1237,10 +1285,16 @@ fn a_compressor_keeps_no_summary_count_or_cooldown_of_another_session() {
     let fake = FakeGateway::start(vec![empty, text_step(MODEL_SUMMARY)]);
     let mut running = compressor(&fake, SLOW);
     running
-        .compact(&mut journal, first, WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(first), WINDOW, NOW, &Interrupt::new())
         .unwrap();
     let other = running
-        .compact(&mut journal, second, WINDOW, NOW + 1, &Interrupt::new())
+        .compact(
+            &mut journal,
+            &home(second),
+            WINDOW,
+            NOW + 1,
+            &Interrupt::new(),
+        )
         .unwrap();
     assert!(matches!(
         other,
@@ -1262,7 +1316,7 @@ fn exhausted_quotas_in_a_row_abort_and_hold_the_next_call_for_60_then_300_second
     let mut compressor = compressor(&fake, SLOW);
     let mut compact = |at: i64| {
         compressor
-            .compact(&mut journal, session, WINDOW, at, &Interrupt::new())
+            .compact(&mut journal, &home(session), WINDOW, at, &Interrupt::new())
             .unwrap()
     };
 
@@ -1329,7 +1383,7 @@ fn compactions_that_leave_the_prompt_over_the_threshold_twice_hold_compaction_ba
 
     for n in [15, 25] {
         running
-            .compact(&mut journal, session, WINDOW, NOW, &Interrupt::new())
+            .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
             .unwrap();
         assert!(!running.should_compress(&request, WINDOW, NOW));
         running.observe(&high, Some(WINDOW));
@@ -1342,7 +1396,13 @@ fn compactions_that_leave_the_prompt_over_the_threshold_twice_hold_compaction_ba
     assert!(running.should_compress(&request, WINDOW, NOW + 300));
 
     running
-        .compact(&mut journal, session, WINDOW, NOW + 300, &Interrupt::new())
+        .compact(
+            &mut journal,
+            &home(session),
+            WINDOW,
+            NOW + 300,
+            &Interrupt::new(),
+        )
         .unwrap();
     running.observe(&prompt_of(WINDOW.threshold_tokens - 1), Some(WINDOW));
     running.observe(&high, Some(WINDOW));
@@ -1361,7 +1421,7 @@ fn fallback_compactions_hold_compaction_back_during_their_cooldown_and_after_two
 
     for at in [NOW, NOW + 60] {
         let first = running
-            .compact(&mut journal, session, WINDOW, at, &Interrupt::new())
+            .compact(&mut journal, &home(session), WINDOW, at, &Interrupt::new())
             .unwrap();
         assert!(matches!(
             first,
@@ -1456,4 +1516,169 @@ fn a_step_whose_usage_fits_after_a_compaction_lets_a_later_overflow_compact_and_
             );
         }
     }
+}
+
+/// A step that hands `interim` to the listener and lists the working directory.
+fn interim_step(interim: &str) -> Answer {
+    tool_step(vec![
+        text(interim),
+        call(
+            "c1",
+            "search_files",
+            json!({"pattern": "*", "target": "files"}),
+        ),
+    ])
+}
+
+/// The background session `home` writes, after a re-home.
+fn background(journal: &Journal, home: &Home) -> Session {
+    journal.session_by_id(home.turn().session).unwrap()
+}
+
+#[test]
+fn a_turn_rehomed_before_its_compaction_writes_it_only_to_its_background_session() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, owner) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, owner, 100);
+    let stored = journal.records(owner).unwrap();
+    let start = journal.next_turn(owner).unwrap();
+    let home = Home::new(start);
+    let fake = FakeGateway::start(vec![
+        interim_step("Looking first."),
+        too_long(),
+        text_step(MODEL_SUMMARY),
+        text_step("Fits now."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+
+    let out = turn_at(
+        (&mut journal, &home, Some("s1-t16")),
+        &mut compressor,
+        &fake,
+        Some(wide()),
+        "What next?",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+
+    let child = background(&journal, &home);
+    assert_eq!(
+        (child.parent, child.detached_turn.as_deref()),
+        (Some(owner), Some("s1-t16"))
+    );
+    assert_eq!(journal.records(owner).unwrap(), stored);
+    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_eq!(journal.session(KEY).unwrap().id, owner);
+    let compacted = out.compacted.clone().unwrap();
+    let mut live = compacted.live.clone();
+    live.extend(out.messages[compacted.after..].iter().cloned());
+    assert_eq!(journal.messages(child.id).unwrap(), live);
+    assert!(
+        flags(&journal, child.id)
+            .iter()
+            .filter(|r| !r.2)
+            .all(|r| r.3)
+    );
+
+    append_turn(&mut journal, owner, 16);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+}
+
+#[test]
+fn a_rehomed_turn_appends_its_whole_conversation_to_its_background_session() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, owner) = long_session(&dir.path("journal.sqlite3"), 2);
+    let history = journal.messages(owner).unwrap();
+    let stored = journal.records(owner).unwrap();
+    let start = journal.next_turn(owner).unwrap();
+    let home = Home::new(start);
+    let fake = FakeGateway::start(vec![
+        interim_step("Looking first."),
+        text_step("Done."),
+        text_step("Next owner answer."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+
+    let out = turn_at(
+        (&mut journal, &home, Some("s1-t3")),
+        &mut compressor,
+        &fake,
+        None,
+        "List the files.",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+
+    let child = background(&journal, &home).id;
+    let mut conversation = history.clone();
+    conversation.push(user("List the files."));
+    conversation.extend(out.messages.iter().cloned());
+    assert_eq!(journal.messages(child).unwrap(), conversation);
+    let ids: Vec<String> = journal
+        .steps(child)
+        .unwrap()
+        .iter()
+        .map(|s| untagged(&s.request_id).to_owned())
+        .collect();
+    assert_eq!(ids, ["s1-t3-0", "s1-t3-1"]);
+    assert_eq!(journal.records(owner).unwrap(), stored);
+    assert_eq!(journal.next_turn(owner).unwrap(), start);
+
+    let next = compacting_turn(
+        &mut journal,
+        &mut compressor,
+        &fake,
+        None,
+        "And now?",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+    let mut owner_live = history;
+    owner_live.push(user("And now?"));
+    owner_live.extend(next.messages);
+    assert_eq!(journal.messages(owner).unwrap(), owner_live);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+}
+
+#[test]
+fn a_compaction_written_before_the_rehome_stays_in_the_owner_session() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, owner) = long_session(&dir.path("journal.sqlite3"), 14);
+    let start = journal.next_turn(owner).unwrap();
+    let home = Home::new(start);
+    let fake = FakeGateway::start(vec![
+        text_step(MODEL_SUMMARY),
+        interim_step("Looking first."),
+        text_step("Done."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+    let compression = compressor
+        .compact(&mut journal, &home, WINDOW, NOW, &Interrupt::new())
+        .unwrap();
+    assert!(matches!(compression, Compression::Compacted { .. }));
+    let compacted = journal.messages(owner).unwrap();
+    let stored = journal.records(owner).unwrap();
+
+    let out = turn_at(
+        (&mut journal, &home, Some("s1-t15")),
+        &mut compressor,
+        &fake,
+        None,
+        "What next?",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+
+    assert_eq!(journal.records(owner).unwrap(), stored);
+    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    let mut live = compacted;
+    live.push(user("What next?"));
+    live.extend(out.messages);
+    assert_eq!(
+        journal.messages(background(&journal, &home).id).unwrap(),
+        live
+    );
 }
