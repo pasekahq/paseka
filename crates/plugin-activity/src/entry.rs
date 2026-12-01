@@ -63,7 +63,8 @@ fn words_of(words: &str) -> Result<String, Fail> {
     Ok(words.to_owned())
 }
 
-/// An entry of the same kind and amount within the hour of `at`, other than `except`.
+/// An entry of the owner's own of the same kind and amount within the hour of `at`, other than
+/// `except`; a device's entry is never a duplicate, it is a question (ADR-0141 section 4).
 fn duplicate_of(
     conn: &Connection,
     kind: i64,
@@ -73,7 +74,8 @@ fn duplicate_of(
 ) -> Result<Option<i64>, Fail> {
     Ok(conn
         .query_row(
-            "SELECT id FROM entry WHERE deleted = 0 AND id != ?4 AND kind_id = ?1
+            "SELECT id FROM entry WHERE deleted = 0 AND origin IN ('chat', 'web') AND id != ?4
+               AND kind_id = ?1
                AND amount_milli = ?2 AND at BETWEEN ?3 - ?5 AND ?3 + ?5 ORDER BY id LIMIT 1",
             params![kind, milli, at, except.unwrap_or(0), DUPLICATE_SECONDS],
             |r| r.get(0),
@@ -263,11 +265,21 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
     )?;
     let id = conn.last_insert_rowid();
     let e = entry_by_id(conn, id)?.ok_or_else(|| internal("the entry just stored is gone"))?;
+    // A device's entry of the kind and day may be the same thing: held, and one question.
+    let conflict = crate::source::after_manual(conn, ctx, &k, &e.day)?;
+    let mut result = json!({
+        "logged": entry_json(&e, Some(&k), ctx),
+        "progress": progress(conn, ctx, &k, &e.day)?,
+    });
+    if let Some(asked) = conflict {
+        result["asked"] = json!({"id": asked});
+        result["note"] = json!(ctx.say(
+            "Записано. С часов за этот день уже есть запись того же вида: она пока не считается, пока владелец не ответит в «Ждёт вас», что оставить.",
+            "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
+        ));
+    }
     Ok(Done {
-        result: json!({
-            "logged": entry_json(&e, Some(&k), ctx),
-            "progress": progress(conn, ctx, &k, &e.day)?,
-        }),
+        result,
         events: vec![event(
             "activity.entry_logged",
             &e.day,
@@ -580,6 +592,27 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
     }
     let options: Vec<String> = serde_json::from_str(&options).unwrap_or_default();
     let reply = reply_of(answer, &options)?;
+    if kind_of.starts_with("source_") {
+        let done = crate::source::answer(
+            conn,
+            ctx,
+            &kind_of,
+            draft.as_deref().unwrap_or("{}"),
+            &reply,
+            &options,
+        )?;
+        conn.execute(
+            "UPDATE waiting SET answer = ?1, answered_at = ?2 WHERE id = ?3",
+            params![reply, ctx.now, id],
+        )?;
+        let mut answered = json!({"id": id.to_string(), "answer": reply, "applied": true});
+        if let Value::Object(result) = &done.result {
+            for (key, value) in result {
+                answered[key.as_str()] = value.clone();
+            }
+        }
+        return Ok((answered, done));
+    }
     let draft: Option<LogArgs> = match draft {
         Some(text) => Some(
             serde_json::from_str(&text)
