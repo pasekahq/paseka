@@ -152,6 +152,13 @@ fn serve(flag: Option<&Path>) -> ExitCode {
             thread::Builder::new()
                 .name("client".into())
                 .spawn(move || client::serve(&host, &socket))
+        })
+        .and_then(|_| {
+            // Home's «Ждёт вас» answered from a kept list, asked again behind it.
+            let host = Arc::clone(&host);
+            thread::Builder::new()
+                .name("waiting".into())
+                .spawn(move || host.refresh_waiting())
         });
     if let Err(e) = spawned {
         return fail(&format!("threads: {e}"));

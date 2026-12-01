@@ -154,8 +154,9 @@ millisecond. The operation also records the time of the owner's last turn (secti
 id unique per offer.
 
 **The engine.** At the start of every turn whose input the owner sent, and only then, the engine
-asks `goals_context` on `plugins.socket`, bounded by 150 ms in total as the garden's pointers are
-(ADR-0077 section 2). Turns that never ask:
+asks `goals_context` on `plugins.socket`, bounded by 400 ms in total as the garden's pointers are
+(ADR-0077 section 2; first 150 ms, raised after the host took 157 ms on two real turns and the offers
+were lost). Turns that never ask:
 
 - event turns of the owner inbox: reminders, the evening summary, watchdog alerts;
 - reaction wake-ups;
