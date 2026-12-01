@@ -169,6 +169,18 @@ binary = ["/srv/hive/bin/codex", "codex"]
 home = "/srv/hive/account"
 tag_launcher = false
 
+# A card's own access path of its heads (`create --via NAME`, MCP hive_create `via`): its heads run only on `vendor`,
+# with `env` added to their environment, each `env_files` key set from the first line of its file at launch (never
+# written into the run's job file; a missing or empty file fails the launch) and the ladder model mapped by `models`
+# (for example to gateway routes of a paid API-key login). The weekly-limit rule of the vendor does not apply to it,
+# it has its own provider cooldown, and it never falls back to the plain vendor or another one. Cards without `via`
+# run as before.
+[via.paid_key]
+vendor = "claude"
+env = { ANTHROPIC_BASE_URL = "http://127.0.0.1:18790", ANTHROPIC_DEFAULT_HAIKU_MODEL = "paid-small", ANTHROPIC_SMALL_FAST_MODEL = "paid-small", CLAUDE_CODE_SUBAGENT_MODEL = "paid-large", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1" }
+env_files = { ANTHROPIC_AUTH_TOKEN = "/srv/hive/account/.config/gateway/client-paid.token" }
+models = { "claude-large" = "paid-large", "claude-small" = "paid-small" }
+
 # External executors: not heads, outside [vendors.*] and the ladder; a card names one with `create --executor`.
 # command = client argv; the dispatcher appends `send TEXT` or `get JOB --json`.
 [executors.dots]
@@ -184,8 +196,9 @@ refuse_task_types = ["код", "code"]
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
 # `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
 # `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
-# `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel and
-# the overload stop; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 = running).
+# `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
+# overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =
+# running), `steer JOB` hands the turn a steer or a wait nudge read from stdin (exit 0 = queued for the turn).
 # No max_parallel, daily_sends or refuse_task_types: a turn is never refused. The client is the engine's own
 # `paseka-engine turn [--config PATH] VERB JOB [--json]`, which reaches the turn over C6 on `engine.c6_socket`.
 [executors.engine]
