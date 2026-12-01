@@ -135,6 +135,7 @@ def test_an_overload_stop_requeues_the_turn_and_a_free_slot_reruns_it_with_the_s
 def test_inspect_shows_the_turns_state_step_elapsed_time_and_last_tool(turns, monkeypatch, capsys):
     cfg, _, _, _ = turns
     cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    engine_state(cfg).mkdir(exist_ok=True)
     (engine_state(cfg) / 'status.json').write_text(json.dumps({'state': 'running', 'step': 4, 'elapsed_s': 95.5,
                                                                'last_tool': 'web_search', 'model': 'm'}))
     assert hive_cli(monkeypatch, cfg, 'inspect', '--json', '--no-github', cid) == 0
