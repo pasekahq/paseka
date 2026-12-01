@@ -4,8 +4,9 @@ The hive's typed tools for the engine (ADR-0071): `hive_create`, `hive_list`, `h
 `hive_steer`, `hive_cancel`, `hive_resolve` (a disputed card's decision, ADR-0095), `hive_reminder` (claim, send or
 withdraw a due reminder or watchdog alert, ADR-0101) and `hive_cooldown_clear` (lift a vendor's or executor's
 cooldown, `hive.py cooldown clear`, ADR-0071 amendment), `hive_register_turn` (the engine registers a turn it
-detached as a `turn` card, `hive.py register-turn`, ADR-0140 section 4) and `hive_accept_review` (a judge after
-creation, `hive.py accept-review`) of C2, and the read-only snapshots `hive_inspect`, `hive_health` and `hive_file`
+detached as a `turn` card, `hive.py register-turn`, ADR-0140 section 4), `hive_accept_review` (a judge after
+creation, `hive.py accept-review`), `hive_ask` (a head's question to the owner on its card, `hive.py ask`) and
+`hive_answer` (the owner's answer back to that card, `hive.py answer`, both ADR-0140 section 11) of C2, and the read-only snapshots `hive_inspect`, `hive_health` and `hive_file`
 (ADR-0086), served over MCP Streamable HTTP on a loopback address
 (`[hive_mcp]` of C9), each call run as the hive's CLI. The engine reaches it as one
 `[engine.mcp.<name>]` with the bearer header in its env-file and gets no path of the hive.
@@ -32,7 +33,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   refuses a name its config does not define.
 - `hive_register_turn` passes every field as one `--flag=value` word and the server's actor as
   `--created-by`; its `turn_id` is a C6 `TurnId`. It names no executor: the hive puts a `turn` card on
-  its `engine` executor itself. `hive_accept_review`'s card and criteria go after `--`.
+  its `engine` executor itself. `hive_accept_review`'s card and criteria go after `--`, as do `hive_ask`'s card and
+  question and `hive_answer`'s card and text, with the server's actor as `--by`.
 - `hive_cooldown_clear`'s `name` is a vendor or executor name (`^[a-z0-9][a-z0-9_-]*$`, at most 64), so never an
   option; it goes after `--`, its `reason` as `--reason=<reason>`, the server's actor as `--by`.
 - A refusal is the tool error with the CLI's own words: exit 2 `hive: <text>`, and for

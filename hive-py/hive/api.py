@@ -30,6 +30,10 @@ WAIT_TAG = 'tag'
 # rework; the card waits for its author's decision (Dispatcher.resolve).
 WAIT_DISPUTED = 'disputed'
 RESOLUTIONS = ('accept', 'rework')
+# A head asked the owner a question on its card; the card waits for the answer the active head brings back
+# (Dispatcher.ask, Dispatcher.answer).
+WAIT_OWNER = 'owner'
+OWNER_WAIT_STATUS = "waiting for the owner's answer"
 # A reminder card fell due and waits for the secretary or the direct fallback (hive/reminder.py, ADR-0100).
 WAIT_REMINDER = 'reminder'
 # paseka-tg notify's limit of one notice.
@@ -783,7 +787,7 @@ def block_reasons(card, blockers, children):
     pending = [b['id'] for b in blockers if b['state'] not in ('done', 'cancelled')]
     if card['wait_reason'] == WAIT_DEPENDENCY or pending:
         reasons.append({'kind': WAIT_DEPENDENCY, 'blockers': pending})
-    if card['wait_reason'] in (WAIT_PROCESS, WAIT_JUDGE, WAIT_TAG, WAIT_DISPUTED):
+    if card['wait_reason'] in (WAIT_PROCESS, WAIT_JUDGE, WAIT_TAG, WAIT_DISPUTED, WAIT_OWNER):
         reasons.append({'kind': card['wait_reason'], 'reason': card['block_reason']})
     elif card['block_reason'] is not None:
         reasons.append({'kind': 'failure', 'reason': card['block_reason']})
@@ -801,6 +805,9 @@ def release(conn, card_id, actor='secretary', at=None):
         if conn.execute('SELECT 1 FROM cards WHERE id=? AND state=? AND wait_reason=?',
                         (card_id, 'blocked', WAIT_DISPUTED)).fetchone():
             raise CardError(f'card {card_id} is disputed; its author decides with `resolve`, not `release`')
+        if conn.execute('SELECT 1 FROM cards WHERE id=? AND state=? AND wait_reason=?',
+                        (card_id, 'blocked', WAIT_OWNER)).fetchone():
+            raise CardError(f"card {card_id} is {OWNER_WAIT_STATUS}; it takes `answer`, not `release`")
         cur = conn.execute("""UPDATE cards SET not_before=?, version=version+1, updated_at=?
                               WHERE id=? AND (state='created' OR state='blocked' AND wait_reason IS NOT NULL)""",
                            (at, time.time(), card_id))
@@ -866,20 +873,31 @@ def steer(conn, card_id, text, actor):
     actor = actor.strip()
     with store.tx(conn):
         card = card_row(conn, card_id)
-        if card['script'] is not None:
-            raise CardError(f'card {card_id} runs a script and takes no head assignment or steer')
-        if card['panel'] is not None:
-            raise CardError(f'card {card_id} is a panel; panel members cannot receive a steer')
+        refuse_steer(card)
         if card['card_class'] == TURN and card['state'] != 'running':
             raise CardError(f"card {card_id} is a {TURN} card in state {card['state']}; only its running turn "
                             'receives a steer')
-        if card['executor'] is not None and card['card_class'] != TURN:
-            raise CardError(f"card {card_id} runs on external executor {card['executor']}; it cannot receive a steer")
-        kind = card['kind']
-        if kind in NO_HEADS:
-            raise CardError(f'card {card_id} is {kind}; no worker receives a steer')
-        store.event(conn, card_id, 'steer', {'text': text, 'by': actor}, actor=actor)
-        return conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+        return steer_event(conn, card_id, text, actor)
+
+
+def refuse_steer(card):
+    """Raise CardError when no worker of `card` can take a steer: a script, a panel, an epic or recurring card, or a
+    card of an external executor other than the engine of a `turn` card."""
+    card_id = card['id']
+    if card['script'] is not None:
+        raise CardError(f'card {card_id} runs a script and takes no head assignment or steer')
+    if card['panel'] is not None:
+        raise CardError(f'card {card_id} is a panel; panel members cannot receive a steer')
+    if card['executor'] is not None and card['card_class'] != TURN:
+        raise CardError(f"card {card_id} runs on external executor {card['executor']}; it cannot receive a steer")
+    if card['kind'] in NO_HEADS:
+        raise CardError(f"card {card_id} is {card['kind']}; no worker receives a steer")
+
+
+def steer_event(conn, card_id, text, actor):
+    """Inside a tx. Journal the steer `text` by `actor` for the dispatcher to deliver; returns its event id."""
+    store.event(conn, card_id, 'steer', {'text': text, 'by': actor}, actor=actor)
+    return conn.execute('SELECT last_insert_rowid()').fetchone()[0]
 
 
 def quotes(report, text):
@@ -1113,7 +1131,7 @@ def placement(conn, card, now, alive):
         return waiting('slot', 'queue')
     if state == 'blocked' and reason is None:
         return waiting('external', 'failure', card['block_reason'])
-    if state == 'blocked' and reason in (WAIT_STUCK, WAIT_PROCESS, WAIT_JUDGE, WAIT_TAG, WAIT_DISPUTED):
+    if state == 'blocked' and reason in (WAIT_STUCK, WAIT_PROCESS, WAIT_JUDGE, WAIT_TAG, WAIT_DISPUTED, WAIT_OWNER):
         return waiting('external', reason, card['block_reason'])
     if state == 'blocked' and reason == WAIT_REMINDER:
         row = conn.execute('SELECT state FROM reminders WHERE card_id=?', (card['id'],)).fetchone()
@@ -1133,8 +1151,8 @@ def placement(conn, card, now, alive):
 # card stays where it is (steer, tagged, assigned, executor_wait, budget_wait, panel_wait, launch_error, ...) do not count.
 WAITING_SINCE_EVENTS = {
     'created': ('created', 'dependency_cleared'),
-    'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'assignee_provider_wait', 'provider_outage_wait', 'provider_failover',
-               'external_unsent', 'steer_handoff', 'steer_round', 'process_ended'),
+    'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'owner_answered', 'assignee_provider_wait',
+               'provider_outage_wait', 'provider_failover', 'external_unsent', 'steer_handoff', 'steer_round', 'process_ended'),
     'running': ('claimed', 'run_reaped', 'run_finished', 'panel_report', 'retry'),
     'review': ('review_requested', 'claimed', 'run_reaped', 'run_finished'),
     # process_wait: a card parked on processes after its head exited 0 goes on to check without an event of its own.
@@ -1144,6 +1162,7 @@ WAITING_SINCE_EVENTS = {
     ('blocked', WAIT_JUDGE): ('blocked',),
     ('blocked', WAIT_TAG): ('blocked',),
     ('blocked', WAIT_DISPUTED): ('blocked',),
+    ('blocked', WAIT_OWNER): ('blocked',),
     ('blocked', WAIT_PROCESS): ('process_wait',),
     ('blocked', WAIT_DEPENDENCY): ('dependency_wait',),
     ('blocked', WAIT_CHILDREN): ('children_wait',),
