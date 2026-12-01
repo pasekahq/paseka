@@ -7,7 +7,7 @@
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
-//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
+//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The events of one response are written to the outbox in one commit. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
 //! to it.
 //! Fictional data only.
 
@@ -52,6 +52,18 @@ kind = "read"
 faces = ["client"]
 description_en = "Echoes the request's context."
 input = "schema/tools.json#/any"
+
+[[tool]]
+name = "fake_emit"
+kind = "write"
+faces = ["client"]
+description_en = "Answers one event per day asked."
+input = "schema/tools.json#/any"
+
+[[event]]
+name = "fake.day_changed"
+payload = "schema/events.json#/day_changed"
+description_en = "A day changed."
 
 [[uses]]
 plugin = "nutrition"
@@ -121,6 +133,11 @@ fn install(tag: &str) -> (Scratch, Settings) {
         r#"{"any": {"type": "object"}}"#,
     )
     .unwrap();
+    fs::write(
+        plugins.join("fake/schema/events.json"),
+        r#"{"day_changed": {"type": "object"}}"#,
+    )
+    .unwrap();
     let launcher = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins"));
     let settings = Settings {
         dir: plugins,
@@ -164,6 +181,47 @@ fn energy(day: &Value) -> Value {
 fn count(store: &Path, sql: &str) -> i64 {
     let conn = rusqlite::Connection::open(store.join("store.sqlite")).unwrap();
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// The file change counter of an SQLite database in rollback-journal mode (header bytes 24..28):
+/// one more per committed write transaction.
+fn change_counter(db: &Path) -> u32 {
+    let bytes = fs::read(db).unwrap();
+    u32::from_be_bytes([bytes[24], bytes[25], bytes[26], bytes[27]])
+}
+
+/// An answer that changes many days (a Garmin type filed at once, card `h_d7bbef9a`: 128 days took
+/// 8.5 s on a busy disk) writes its events to the outbox in one transaction, not one each.
+#[test]
+fn the_events_of_one_response_are_one_commit() {
+    let (scratch, settings) = install("emit-batch");
+    let host = Host::open(settings).unwrap();
+    host.enable("fake", "en").unwrap();
+    let db = scratch.0.join("state/host.sqlite");
+    let before = change_counter(&db);
+    host.call(
+        "fake",
+        "fake_emit",
+        args(json!({"days": 40})),
+        Face::Client,
+        "en",
+    )
+    .unwrap();
+    let commits = change_counter(&db).wrapping_sub(before);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let written: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM outbox WHERE name = 'fake.day_changed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(written, 40);
+    // One commit for the 40 events; one more at most for the host's own bookkeeping.
+    assert!(
+        commits <= 2,
+        "40 events took {commits} write transactions of host.sqlite"
+    );
 }
 
 #[test]
