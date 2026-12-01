@@ -275,6 +275,16 @@
           "type": "string",
           "description": "The `time` setting whose value is the time of day; the schedule is off while it is empty."
         },
+        "day_setting": {
+          "type": "string",
+          "description": "The `int` setting whose value (1 to 28) is the day of the month; with `at_setting`, the schedule falls at that time on that day and the `days` - 1 days after it, and is off while either value is empty or the day is out of range."
+        },
+        "days": {
+          "type": "integer",
+          "description": "With `day_setting`: on how many days in a row it falls, 1 (the default) to 7; a question unanswered on the first is asked again on the next.",
+          "minimum": 1,
+          "maximum": 7
+        },
         "text": {
           "$ref": "#/$defs/Text"
         },
