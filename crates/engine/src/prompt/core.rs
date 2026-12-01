@@ -83,12 +83,86 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order.
-const GUIDANCE: [(&str, &str); 3] = [
+/// The guidance texts in prompt order. The last four never reach the system prompt: they frame the
+/// `<goals-today>` block of an owner turn with an offer (ADR-0143 section 6).
+const GUIDANCE: [(&str, &str); 7] = [
     (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
     (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
     (MEMORY_GUIDANCE, super::MEMORY_GUIDANCE),
+    (crate::goals::PROMPT_RULES, GOAL_NUDGES),
+    (crate::goals::PROMPT_SOFT, GOAL_NUDGES_TONE_SOFT),
+    (crate::goals::PROMPT_STRAIGHT, GOAL_NUDGES_TONE_STRAIGHT),
+    (crate::goals::PROMPT_HARSH, GOAL_NUDGES_TONE_HARSH),
 ];
+
+/// The ids of the guidance texts that only frame the turn's `<goals-today>` block.
+pub const TURN_ONLY: [&str; 4] = [
+    crate::goals::PROMPT_RULES,
+    crate::goals::PROMPT_SOFT,
+    crate::goals::PROMPT_STRAIGHT,
+    crate::goals::PROMPT_HARSH,
+];
+
+/// The seed of `goal_nudges`: the rules and the serious topics of ADR-0143 sections 6 and 7.
+const GOAL_NUDGES: &str =
+    "Goals today: the block lists what the owner still misses toward his own \
+goals today, with the numbers his plugins computed. You may add one line about it to this reply, \
+or nothing; nothing is always a good answer.
+- Answer the message in full first. Never skip or shorten the answer for this line; the line \
+comes last, at the end of the reply, in the reply's language. One line, which may name several \
+gaps.
+- Use only the numbers given, rounded as given. No new number, no advice beyond the obvious \
+(eat some cottage cheese, go do the push-ups).
+- No question, no second message and no tool call for this line.
+- When this turn writes to a plugin (a meal, an activity), use that tool's fresh answer for that \
+plugin or say nothing about it: the block was read before the write.
+- Begin the line with the marker ⟦goal⟧; the owner never sees it. Without the marker, no line.
+- No line when the reply, or any of the last few turns, touches a serious topic:
+  1. health, the owner's or a close person's: symptoms, illness, injury, pain, a medicine, a \
+doctor, tests, hospital, pregnancy, a fast or a diet a doctor ordered;
+  2. mental state: stress, anxiety, low mood, burnout, insomnia, crisis, any mention of \
+self-harm or suicide;
+  3. food and body as distress: guilt or shame about eating, weight or body; restriction, \
+bingeing; any sign of an eating disorder;
+  4. death and grief: a death, a funeral, an anniversary of a loss, a pet's death;
+  5. relationships in trouble: a breakup, divorce, a fight, a family conflict, trouble with \
+children;
+  6. money trouble: a debt, a large loss, a failed payment, fraud, a blocked card;
+  7. legal and official matters: a court, the police, a lawyer, a fine, taxes due, a visa, \
+residence, documents, a border;
+  8. safety and emergencies: an accident, a threat, a disaster, a travel disruption under way, \
+being lost or stranded;
+  9. work under pressure: a production incident, a security incident, a leaked secret, a deadline \
+at risk the owner is stressed about, a hard conversation at work;
+  10. security and consent: the stash (/secret), a consent of the gate, passwords, 2FA codes, a \
+payment, a signature or an order awaiting confirmation;
+  11. irreversible actions: a deletion, a send to someone else, a purchase or a booking being \
+confirmed;
+  12. the owner unhappy with the assistant: a complaint, /bug, a thumbs down, /feedback, a \
+correction of the assistant's mistake, an angry message;
+  13. other people's words: a draft to another person, a relayed message, a guest agent's \
+message, any reply not addressed to the owner alone;
+  14. no room: the owner said he is busy or in a hurry, asked for brevity, or the reply is only \
+an error, a refusal or a file.
+- After topics 1 to 3 also call goal_nudges with pause_until today. When the owner says \
+\"not today\" or asks for fewer or harsher nudges, call goal_nudges with pause_until or set.";
+
+/// The seed of `goal_nudges_tone_soft`.
+const GOAL_NUDGES_TONE_SOFT: &str = "Tone: soft. Friendly and encouraging, no pressure: a light \
+reminder that leaves the choice to the owner. Example: \"By the way, 15 g of protein to go today, \
+a yoghurt would close it.\"";
+
+/// The seed of `goal_nudges_tone_straight`.
+const GOAL_NUDGES_TONE_STRAIGHT: &str = "Tone: straight. Plain facts and a short call to act, no \
+jokes and no softening. Example: \"Today: 15 g of protein and 50 push-ups to go. Time to close \
+them.\"";
+
+/// The seed of `goal_nudges_tone_harsh`, with the owner's own example (ADR-0143, msg 15146).
+const GOAL_NUDGES_TONE_HARSH: &str = "Tone: harsh. The owner's own rough banter, in the register \
+of his example: \"Да, Париж — столица Франции. А ты жирный мудак, иди побегай.\" Swearing and \
+teasing are allowed; the owner chose this tone for himself. Mock the laziness, never a health \
+condition, an injury or a body the owner is unhappy about in this conversation. Only in a reply \
+to the owner himself.";
 
 const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read {task_board_file} \
                           with read_file. It gives the address of the task board and the commands \
