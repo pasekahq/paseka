@@ -975,3 +975,90 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(hive_calls(&log), calls);
 }
+
+/// The finances package of this repository with its real program (ADR-0144, evals
+/// `plugin.finances.toggle` and `.rights`): enable seeds the categories in the owner's language
+/// and copies the skill, a record from the agent's face reads the same on the client's, a record
+/// without its currency is a question on Home, off answers `off` and keeps the store byte for
+/// byte, on again shows the record.
+#[test]
+fn the_finances_package_is_a_plugin_of_the_host() {
+    let (scratch, settings) = install("finances");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/finances"),
+        &settings.dir.join("finances"),
+    );
+    assert!(
+        settings.bin_dir.join("paseka-plugin-finances").is_file(),
+        "no paseka-plugin-finances in {}; build the workspace (cargo test --workspace)",
+        settings.bin_dir.display()
+    );
+    let host = Host::open(settings).unwrap();
+    let entry = host.enable("finances", "ru").unwrap();
+    assert!(entry.enabled);
+    assert_eq!(entry.title, "Финансы");
+    assert!(
+        scratch
+            .0
+            .join("skills/plugin-finances/finances-logging/SKILL.md")
+            .is_file()
+    );
+    let logged = host
+        .call(
+            "finances",
+            "finances_log",
+            args(
+                json!({"words": "такси 12 евро", "amount": "12", "currency": "EUR",
+                        "category": "такси"}),
+            ),
+            Face::Agent,
+            "ru",
+        )
+        .unwrap();
+    assert_eq!(logged["logged"]["category"], json!("транспорт"));
+    let month = host
+        .call("finances", "finances_month", Map::new(), Face::Client, "ru")
+        .unwrap();
+    assert_eq!(month["expenses"]["value"], json!(12));
+    assert_eq!(month["expenses"]["unit"], json!("EUR"));
+    assert_eq!(month["records"].as_array().map(Vec::len), Some(1));
+
+    let asked = host
+        .call(
+            "finances",
+            "finances_log",
+            args(json!({"words": "обед 9", "amount": "9", "category": "еда вне дома"})),
+            Face::Agent,
+            "ru",
+        )
+        .unwrap();
+    assert_eq!(asked["logged"], Value::Null);
+    let waiting: Vec<_> = host
+        .waiting("ru")
+        .into_iter()
+        .filter(|w| w.plugin == "finances")
+        .collect();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].options[0], "9 EUR");
+    let view = host.view("finances", ViewKind::Web).unwrap();
+    assert!(
+        view.components
+            .iter()
+            .any(|c| c.tool.as_deref() == Some("finances_period"))
+    );
+
+    let store = host.store_dir("finances");
+    let bytes = fs::read(store.join("store.sqlite")).unwrap();
+    host.disable("finances", "en").unwrap();
+    assert!(!scratch.0.join("skills/plugin-finances").exists());
+    let off = host
+        .call("finances", "finances_month", Map::new(), Face::Agent, "en")
+        .unwrap_err();
+    assert_eq!(off.code, RefusalCode::Off);
+    assert_eq!(fs::read(store.join("store.sqlite")).unwrap(), bytes);
+    host.enable("finances", "en").unwrap();
+    let month = host
+        .call("finances", "finances_month", Map::new(), Face::Agent, "en")
+        .unwrap();
+    assert_eq!(month["records"].as_array().map(Vec::len), Some(1));
+}

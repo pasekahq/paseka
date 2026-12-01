@@ -1,0 +1,10 @@
+id = "plugin.finances.capture"
+title = "Chat phrases into records against the gold; an amount or currency not named becomes a question"
+tags = ["plugin", "plugin:finances", "release-gate"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261201
+timeout_s = 2400
+budget_usd = 1
+# gold: capture.json; receipts and the assistant's orders join in phase 2 (ADR-0142 section 8)

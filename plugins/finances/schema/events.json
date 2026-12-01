@@ -1,0 +1,38 @@
+{
+ "txn_logged": {
+  "type": "object",
+  "required": [
+   "txn_id",
+   "day",
+   "at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "txn_id": {
+    "type": "integer"
+   },
+   "day": {
+    "type": "string"
+   },
+   "at": {
+    "type": "integer"
+   }
+  }
+ },
+ "txn_corrected": {
+  "type": "object",
+  "required": [
+   "txn_id",
+   "day"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "txn_id": {
+    "type": "integer"
+   },
+   "day": {
+    "type": "string"
+   }
+  }
+ }
+}

@@ -187,7 +187,9 @@ window.PasekaViews = (function () {
           known
             ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
             : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
-        h('p.stat-target', { text: targetText(stat.target, unit) }),
+        // A stat without a target may carry a note instead (C12 0.1.2 `Stat.note`: the period, or a part left
+        // out), so a money total does not read «цель не задана».
+        h('p.stat-target', { text: !stat.target && stat.note ? String(stat.note) : targetText(stat.target, unit) }),
         state !== 'unknown' ? h('p.stat-state', { text: t('state_' + state) }) : null,
       ]);
       if (stat.target && known && Number.isFinite(Number(stat.target.max || stat.target.min))) {
@@ -239,11 +241,13 @@ window.PasekaViews = (function () {
       const list = h('ol.ledger');
       const lis = [];
       records.forEach(function (rec) {
-        const at = timeOf(rec.local_at || rec.time || rec.at);
+        // A record of another day than the chosen one (a month's ledger) shows its day before its time.
+        const at = (rec.day && rec.day !== ctx.day ? dayLabel(rec.day, true) + ' ' : '') + timeOf(rec.local_at || rec.time || rec.at);
         const head = [
           h('span.rec-time', { text: at }),
           h('span.rec-text', { text: textOf(rec, TEXT_KEYS), title: textOf(rec, TEXT_KEYS) }),
-          rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals, true)) : null,
+          rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals, true))
+            : rec.detail ? h('span.rec-totals', { text: I.text(rec.detail) }) : null,
         ];
         const items = Array.isArray(rec.items) ? rec.items : [];
         if (items.length) {
@@ -271,8 +275,11 @@ window.PasekaViews = (function () {
     return rows(result, ['days', 'rows', 'series', 'points']);
   }
 
-  function metricsOf(comp, days) {
+  // The keys shown: the view's, else the order the tool answers in `metrics` (an object's keys lose their
+  // order on the way), else the first row's keys.
+  function metricsOf(comp, days, result) {
     if (Array.isArray(comp.metrics) && comp.metrics.length) return comp.metrics;
+    if (result && Array.isArray(result.metrics) && result.metrics.length) return result.metrics;
     if (comp.metric) return [comp.metric];
     const first = days[0] || {};
     const source = first.totals && typeof first.totals === 'object' ? first.totals : first;
@@ -296,7 +303,7 @@ window.PasekaViews = (function () {
     return ctx.call(comp).then(function (result) {
       const days = dayRows(result);
       if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
-      const metrics = metricsOf(comp, days);
+      const metrics = metricsOf(comp, days, result);
       const head = h('tr', null, h('th', { scope: 'col', text: t('matrix_day') }), metrics.map(function (m) {
         const l = metricLabel(m);
         return h('th', { scope: 'col' }, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null);
@@ -326,7 +333,7 @@ window.PasekaViews = (function () {
       if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
       const grid = h('div.series-grid');
       box.appendChild(grid);
-      metricsOf(comp, days).forEach(function (metric) {
+      metricsOf(comp, days, result).forEach(function (metric) {
         const l = metricLabel(metric);
         const values = days.map(function (row) { const v = cellValue(row, metric); return v === null || v === undefined ? null : Number(v); });
         const known = values.filter(function (v) { return v !== null && Number.isFinite(v); });
@@ -366,10 +373,19 @@ window.PasekaViews = (function () {
         if (typeof item !== 'object' || item === null) { list.appendChild(h('li', { text: String(item) })); return; }
         const time = timeOf(item.local_at || item.time || item.at);
         const when = time || (item.day ? dayLabel(item.day, true) : '');
-        list.appendChild(h('li', null,
+        // An item's `share` (0 to 1, such as a category's part of the month) is drawn as a bar under it.
+        const share = typeof item.share === 'number' && Number.isFinite(item.share) ? Math.max(0, Math.min(1, item.share)) : null;
+        let bar = null;
+        if (share !== null) {
+          const fill = h('span.li-bar-fill');
+          fill.style.width = (share * 100).toFixed(1) + '%';
+          bar = h('span.li-bar', { 'aria-hidden': 'true' }, fill);
+        }
+        list.appendChild(h('li', { class: share !== null ? 'has-bar' : '' },
           when ? h('span.li-time', { text: when }) : null,
           h('span.li-text', { text: textOf(item, TEXT_KEYS) }),
-          item.detail || item.summary ? h('span.li-detail', { text: I.text(item.detail || item.summary) }) : null));
+          item.detail || item.summary ? h('span.li-detail', { text: I.text(item.detail || item.summary) }) : null,
+          bar));
       });
       box.appendChild(list);
     });
@@ -413,7 +429,7 @@ window.PasekaViews = (function () {
 
   RENDERERS.waiting = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
-      const entries = rows(result, ['waiting', 'questions', 'items']);
+      const entries = rows(result, ['waiting', 'questions', 'open', 'items']);
       if (!entries.length) { box.appendChild(h('p.empty', { text: t('home_waiting_none') })); return; }
       box.appendChild(waitingList(entries, function (entry, option) {
         return ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool || comp.tool, { answer: { id: entry.id, option: option } });
