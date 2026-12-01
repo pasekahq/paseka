@@ -17,6 +17,16 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   judge. `HiveListInput.card_class` gains `turn`; the descriptions of
   `HiveCreateOutput.card_class` and `HiveInspectOutput` name the class and the snapshot's `turn`.
 
+## C1 1.9.0
+- `Kind` gains `goal_nudge` (additive, ADR-0143 section 8): the core's lone evening goal nudge,
+  off by default (core setting `goal_nudges_lone_message`). The plugin host publishes it at most
+  once a logical day, three hours before the quiet window, only when the owner wrote nothing since
+  the window ended, no nudge was used that day, nudges are not paused, a gap passes the filters of
+  section 3 and the evening summary is not within 90 minutes; id `core:goals:<day>`, payload a JSON
+  object with `source` `core`, the logical `day`, `lang` and `items` as in a C12 `GoalOffer`, and
+  no `tone` (ADR-0143, amendment of the tone). The inbox gives it a policy of its own: one short
+  message in the agent's usual voice, or `NO_REPLY_DONE`.
+
 ## C6 0.18.0
 - `TurnEventType` value `detached` and `TurnEvent.card` (additive, ADR-0140 section 2): a top-level
   owner turn still running at `engine.detach_after` goes on in the background, and its events end

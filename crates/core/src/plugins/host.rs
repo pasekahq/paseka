@@ -1,13 +1,15 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
-//! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) and the cached
-//! list of the plugins' open questions (`waiting`).
+//! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
+//! evening message (`lone`, ADR-0143 section 8), and the cached list of the plugins' open questions
+//! (`waiting`).
 
 pub mod core_settings;
 pub mod evening;
 pub mod goals;
 pub mod jobs;
+pub mod lone;
 pub mod waiting;
 
 use std::collections::HashMap;
