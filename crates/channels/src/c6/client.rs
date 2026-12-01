@@ -125,6 +125,14 @@ pub enum Event {
     },
     /// The turn left the queue without running.
     Dropped,
+    /// The turn went on in the background as hive card `card`, if it has one yet; `text` is the
+    /// hand-off line for the owner and the turn has no more events (ADR-0140 section 2).
+    Detached {
+        /// The hand-off line.
+        text: String,
+        /// The turn's hive card.
+        card: Option<String>,
+    },
 }
 
 impl Event {
@@ -157,6 +165,10 @@ impl Event {
                 }
             }
             (TurnEventType::Dropped, ..) => Self::Dropped,
+            (TurnEventType::Detached, Some(text), _) => Self::Detached {
+                text,
+                card: event.card,
+            },
             _ => return Err(lacks),
         })
     }

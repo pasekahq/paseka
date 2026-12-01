@@ -1078,6 +1078,46 @@ fn two_queued_turns_each_get_their_own_reply_in_order() {
     );
 }
 
+/// The `detached` event `seq` with the hand-off line `text` and hive card `card`.
+fn detached(seq: u64, text: &str, card: &str) -> Value {
+    json!({ "seq": seq, "type": "detached", "text": text, "card": card })
+}
+
+#[test]
+fn a_detached_turn_shows_its_hand_off_as_the_reply_and_the_next_turn_follows() {
+    let hand_off = "Задача ушла в фон как карточка c-1, результат пришлю.";
+    let mut h = Harness::new(Duration::from_secs(2));
+    let engine = h.engine();
+    script_sends(&h.bot, 2);
+    engine.script("submit_turn", accepted(0));
+    engine.script("submit_turn", accepted(1));
+    engine.script(
+        "turn_events",
+        page("t-0", "running", &[start(), detached(2, hand_off, "c-1")]),
+    );
+    engine.script("turn_events", answered("t-1", "второй ответ"));
+    h.turn(7, "долгая задача", None);
+    h.turn(8, "второй", None);
+    h.bot.wait_sent(2);
+    assert_eq!(
+        h.finish_with_typing_stopped(),
+        [sent(7, hand_off), sent(8, "второй ответ")]
+    );
+    assert_eq!(
+        cursors(&engine),
+        [("t-0".to_owned(), 0), ("t-1".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn a_detached_event_without_its_hand_off_line_is_malformed() {
+    let event = json!({ "seq": 2, "type": "detached", "card": "c-1" });
+    assert_eq!(
+        shown_for(&[event]),
+        [sent(7, en(FailureReply::EngineUnreachable))]
+    );
+}
+
 #[test]
 fn the_engine_dropping_mid_turn_gives_one_notice_and_ends_typing() {
     let mut h = Harness::new(Duration::from_secs(2));
