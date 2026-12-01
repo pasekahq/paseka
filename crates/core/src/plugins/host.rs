@@ -1,14 +1,16 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
-//! evening summary (`evening`, ADR-0139), and the goal nudges (`goals`, ADR-0143) with their
-//! lone evening message (`lone`, ADR-0143 section 8).
+//! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
+//! evening message (`lone`, ADR-0143 section 8), and the cached list of the plugins' open questions
+//! (`waiting`).
 
 pub mod core_settings;
 pub mod evening;
 pub mod goals;
 pub mod jobs;
 pub mod lone;
+pub mod waiting;
 
 use std::collections::HashMap;
 use std::fs;
@@ -21,7 +23,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
     PluginEntry, PromptEntry, PromptText, Refusal, RefusalCode, Request, RequestFace, RequestType,
-    Response, SettingEntry, SettingType, View, ViewKind, WaitingEntry,
+    Response, SettingEntry, SettingType, View, ViewKind,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -52,6 +54,7 @@ pub struct Host {
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
+    waiting: waiting::Cache,
 }
 
 /// The current Unix time in seconds.
@@ -156,7 +159,13 @@ impl Host {
             locks: Mutex::new(HashMap::new()),
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
+            waiting: waiting::Cache::default(),
         })
+    }
+
+    /// How many program runs the host has started so far.
+    pub fn runs(&self) -> u64 {
+        self.runs.load(Ordering::Relaxed)
     }
 
     /// The host's settings.
@@ -477,6 +486,9 @@ impl Host {
         };
         if response.ok {
             self.take_events(package, &response, now);
+        }
+        if on_behalf_of.is_none() && waiting::may_change(package, op, tool, request.args.as_ref()) {
+            self.waiting_changed();
         }
         Ok(response)
     }
@@ -896,6 +908,7 @@ impl Host {
                 .drop_deliveries(name)
                 .map_err(internal)?;
             self.remove_skills(name).map_err(internal)?;
+            self.waiting_changed();
             self.refresh_goals(&package);
             self.audit(name, &format!("disabled {}", row.version));
             let payload = json!({ "plugin": name }).to_string();
@@ -1157,6 +1170,8 @@ impl Host {
             .set_setting(plugin, key, from, value, setting.dated)
             .map_err(internal)?;
         self.audit(plugin, &format!("setting {key} = {value:?} from {from}"));
+        // A plugin's questions may hang on its settings (a salary day, a goal).
+        self.waiting_changed();
         // A schedule's time may have changed: the daemon's loop brings the series in line.
         self.notify();
         // A target may have changed: so may the goal state (ADR-0143 section 2).
@@ -1313,59 +1328,6 @@ impl Host {
             },
         );
         self.prompt(plugin, id)
-    }
-
-    /// The open questions of every enabled plugin with a `<name>_waiting` client tool.
-    pub fn waiting(&self, lang: &str) -> Vec<WaitingEntry> {
-        let mut out = Vec::new();
-        for package in self.packages() {
-            let tool = format!("{}_waiting", package.name());
-            if !self.enabled(package.name()) || package.tool(&tool).is_none() {
-                continue;
-            }
-            let result = match self.call(package.name(), &tool, Map::new(), Face::Client, lang) {
-                Ok(result) => result,
-                Err(e) => {
-                    eprintln!("paseka-plugins: {tool}: {}", e.message);
-                    continue;
-                }
-            };
-            let open = result
-                .get("open")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for item in open {
-                let text = |key: &str| {
-                    item.get(key)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                let id = match item.get("id") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(other) => other.to_string(),
-                    None => continue,
-                };
-                out.push(WaitingEntry {
-                    plugin: package.name().to_owned(),
-                    id,
-                    question: text("question"),
-                    options: item
-                        .get("options")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    created_at: item.get("created_at").and_then(Value::as_u64).unwrap_or(0),
-                });
-            }
-        }
-        out
     }
 }
 

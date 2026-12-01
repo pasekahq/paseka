@@ -1942,3 +1942,65 @@ fn a_package_before_c12_0_1_6_gets_no_broker_and_no_secret() {
         (&Value::Null, &Value::Null)
     );
 }
+
+/// Home's «Ждёт вас» from the daemon's kept list: with the refresher running, a read after the
+/// list was asked starts no program; asking or answering a question through `<name>_waiting`
+/// shows on the next read at once, without waiting for the refresher.
+#[test]
+fn the_daemon_answers_waiting_from_its_kept_list() {
+    let (_scratch, settings) = install("waiting-cache");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/finances"),
+        &settings.dir.join("finances"),
+    );
+    let host = std::sync::Arc::new(Host::open(settings).unwrap());
+    host.enable("finances", "ru").unwrap();
+    let refresher = std::sync::Arc::clone(&host);
+    thread::spawn(move || refresher.refresh_waiting());
+    let asked = host
+        .call(
+            "finances",
+            "finances_waiting",
+            args(json!({"ask": {"question": "Это доход?", "options": ["да", "нет"]}})),
+            Face::Client,
+            "ru",
+        )
+        .unwrap();
+    assert!(asked.is_object(), "{asked}");
+    let open = host.waiting("ru");
+    assert_eq!(open.len(), 1, "{open:?}");
+    // The refresher may still be asking behind the first read; then no read starts a program.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let quiet = loop {
+        let before = host.runs();
+        let again = host.waiting("ru");
+        assert_eq!(again, open);
+        thread::sleep(Duration::from_millis(200));
+        if host.runs() == before {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+    };
+    assert!(
+        quiet,
+        "every read of the waiting list ran the plugins' programs"
+    );
+    let before = host.runs();
+    for _ in 0..5 {
+        assert_eq!(host.waiting("ru"), open);
+    }
+    assert_eq!(host.runs(), before);
+
+    // The owner answers on Home: the next read no longer shows the question.
+    host.call(
+        "finances",
+        "finances_waiting",
+        args(json!({"answer": {"id": open[0].id, "option": "нет"}})),
+        Face::Client,
+        "ru",
+    )
+    .unwrap();
+    assert_eq!(host.waiting("ru"), Vec::new());
+}
