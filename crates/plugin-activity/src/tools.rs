@@ -81,12 +81,24 @@ pub struct Ctx {
     pub day: String,
     /// Whether the asked language is Russian (else English).
     pub ru: bool,
+    /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
+    pub words: Map<String, Value>,
 }
 
 impl Ctx {
     /// The text of `ru` or `en` in the asked language.
     pub fn say<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         if self.ru { ru } else { en }
+    }
+
+    /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
+    pub fn word<'a>(&'a self, key: &str, en: &'a str) -> &'a str {
+        let lang = if self.ru { "ru" } else { "en" };
+        self.words
+            .get(key)
+            .and_then(|t| t.get(lang))
+            .and_then(Value::as_str)
+            .unwrap_or(en)
     }
 
     /// The day count of `day` when given, else of today.
@@ -234,6 +246,10 @@ pub struct Kind {
     pub archived: bool,
     /// The built-in kind it is (`steps`, `running`, ADR-0152), none for the owner's own.
     pub builtin: Option<String>,
+    /// Whether the tables show it: one of [`SHOWN`], `auto` by default.
+    pub shown: String,
+    /// When it was created, Unix seconds.
+    pub created_at: i64,
 }
 
 impl Kind {
@@ -249,7 +265,8 @@ impl Kind {
 }
 
 const KIND_SELECT: &str =
-    "SELECT id, key, name, aliases, unit, aggregate, one_go, archived, builtin FROM kind";
+    "SELECT id, key, name, aliases, unit, aggregate, one_go, archived, builtin, shown, created_at
+     FROM kind";
 
 fn kind_row(r: &Row<'_>) -> rusqlite::Result<Kind> {
     let aliases: String = r.get(3)?;
@@ -263,6 +280,8 @@ fn kind_row(r: &Row<'_>) -> rusqlite::Result<Kind> {
         one_go: r.get(6)?,
         archived: r.get(7)?,
         builtin: r.get(8)?,
+        shown: r.get(9)?,
+        created_at: r.get(10)?,
     })
 }
 
@@ -451,6 +470,10 @@ pub fn entry_json(e: &Entry, k: Option<&Kind>, ctx: &Ctx) -> Value {
 
 /// The periods of a goal (the owner's answer 2: day and week only).
 pub const PERIODS: [&str; 2] = ["day", "week"];
+
+/// Whether the tables show a kind: `auto` when it is active, `always`, or `never`; a kind with an
+/// entry in the shown period is shown whatever this says.
+pub const SHOWN: [&str; 3] = ["auto", "always", "never"];
 
 /// A goal in force: its bounds in thousandths and the day it holds from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
