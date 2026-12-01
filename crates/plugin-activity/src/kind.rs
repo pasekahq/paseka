@@ -10,7 +10,7 @@ use paseka_contracts::generated::c12::RefusalCode;
 
 use crate::store::key_of;
 use crate::tools::{
-    Ctx, Fail, Goal, Kind, PERIODS, UNITS, all_kinds, find_kind, goal_on, internal, invalid,
+    Ctx, Fail, Goal, Kind, PERIODS, SHOWN, UNITS, all_kinds, find_kind, goal_on, internal, invalid,
     judged_on, kind_by_id, not_found, unit_label, unit_of,
 };
 use crate::{amount, report, source, time};
@@ -58,6 +58,9 @@ pub struct UpsertArgs {
     /// The built-in kind (`steps`, `running`) the form offers to turn on (ADR-0152).
     #[serde(default)]
     builtin: Option<String>,
+    /// Whether the tables show the kind: `auto`, `always` or `never`.
+    #[serde(default)]
+    shown: Option<String>,
 }
 
 /// The arguments of `activity_goal_set`.
@@ -98,6 +101,19 @@ fn aggregate_of(text: &str) -> Result<String, Fail> {
         other => Err(invalid(format!(
             "aggregate {other:?} is sum (the day's entries add up) or max (the best one counts)"
         ))),
+    }
+}
+
+/// Whether the tables show a kind, checked: one of [`SHOWN`].
+fn shown_of(text: &str) -> Result<String, Fail> {
+    let text = text.trim();
+    if SHOWN.contains(&text) {
+        Ok(text.to_owned())
+    } else {
+        Err(invalid(format!(
+            "shown {text:?} is auto (shown while active: an entry in the last 30 days or a goal), \
+             always or never (shown only in a period with its entries)"
+        )))
     }
 }
 
@@ -171,6 +187,7 @@ fn labels(ctx: &Ctx) -> Value {
         "aliases": ctx.say("Другие названия, через запятую", "Other names, comma-separated"),
         "one_go": ctx.say("Цель за один подход", "Goal done in one go"),
         "archived": ctx.say("В архиве", "Archived"),
+        "shown": ctx.word("shown", "Show in tables"),
     })
 }
 
@@ -203,17 +220,23 @@ fn choices(ctx: &Ctx, unit: &str) -> Value {
             {"value": "sum", "label": ctx.say("сумма за день", "the day's total")},
             {"value": "max", "label": ctx.say("лучший результат", "the best result")},
         ],
+        "shown": [
+            {"value": "auto", "label": ctx.word("shown_auto", "if active (an entry in 30 days)")},
+            {"value": "always", "label": ctx.word("shown_always", "always")},
+            {"value": "never", "label": ctx.word("shown_never", "only in a period with its entries")},
+        ],
     })
 }
 
 /// The order of the form's fields.
-const ORDER: [&str; 8] = [
+const ORDER: [&str; 9] = [
     "name",
     "unit",
     "aggregate",
     "goal_day",
     "goal_week",
     "aliases",
+    "shown",
     "one_go",
     "archived",
 ];
@@ -241,6 +264,7 @@ pub fn kind_json(conn: &Connection, ctx: &Ctx, k: &Kind) -> Result<Value, Fail> 
         "aliases": k.aliases.join(", "),
         "one_go": k.one_go,
         "archived": k.archived,
+        "shown": k.shown,
         "builtin": k.builtin,
         "labels": labels(ctx),
         "choices": choices(ctx, &k.unit),
@@ -264,6 +288,7 @@ fn new_kind_json(ctx: &Ctx, name: &str) -> Value {
         "aliases": "",
         "one_go": false,
         "archived": false,
+        "shown": "auto",
         "labels": labels(ctx),
         "choices": choices(ctx, unit),
         "order": ORDER,
@@ -477,13 +502,14 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
         .as_ref()
         .map(|v| flag_of(v, "archived"))
         .transpose()?;
+    let shown = args.shown.as_deref().map(shown_of).transpose()?;
     let encode =
         |a: &Vec<String>| serde_json::to_string(a).map_err(|e| internal(format!("encode: {e}")));
     builtin_unit_kept(found.as_ref(), unit.as_deref())?;
     let (id, created) = if let Some(k) = &found {
         tx.execute(
             "UPDATE kind SET key = ?2, name = ?3, unit = ?4, aggregate = ?5, aliases = ?6,
-                             one_go = ?7, archived = ?8 WHERE id = ?1",
+                             one_go = ?7, archived = ?8, shown = ?9 WHERE id = ?1",
             params![
                 k.id,
                 key,
@@ -493,6 +519,7 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
                 encode(aliases.as_ref().unwrap_or(&k.aliases))?,
                 one_go.unwrap_or(k.one_go),
                 archived.unwrap_or(k.archived),
+                shown.unwrap_or_else(|| k.shown.clone()),
             ],
         )?;
         (k.id, false)
@@ -503,8 +530,8 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
             })?;
         tx.execute(
             "INSERT INTO kind (key, name, aliases, unit, aggregate, one_go, archived, position,
-                               origin, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'owner', ?9)",
+                               origin, created_at, shown)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'owner', ?9, ?10)",
             params![
                 key,
                 name,
@@ -514,7 +541,8 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
                 one_go.unwrap_or(false),
                 archived.unwrap_or(false),
                 position,
-                ctx.now
+                ctx.now,
+                shown.unwrap_or_else(|| "auto".to_owned()),
             ],
         )?;
         let id = tx.last_insert_rowid();
