@@ -434,7 +434,7 @@ window.PasekaViews = (function () {
     const list = h('ul.waiting');
     // Green for WAITING_GREEN_MS from the press (the time the call took counts), then it fades.
     function leave(li, entry, pressed) {
-      const left = Math.max(0, WAITING_GREEN_MS - (Date.now() - pressed));
+      const left = Math.max(0, WAITING_GREEN_MS - (window.performance.now() - pressed));
       window.setTimeout(function () {
         li.classList.add('is-leaving');
         window.setTimeout(function () {
@@ -454,7 +454,7 @@ window.PasekaViews = (function () {
           type: 'button',
           text: option,
           onclick: function () {
-            const pressed = Date.now();
+            const pressed = window.performance.now();
             const buttons = opts.querySelectorAll('button');
             buttons.forEach(function (b) { b.disabled = true; b.hidden = true; });
             li.classList.add('is-answered');

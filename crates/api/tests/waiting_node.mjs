@@ -60,6 +60,7 @@ const timers = [];
 const window = {
   setTimeout: function (fn) { timers.push(fn); return timers.length; },
   clearTimeout: function () {},
+  performance: { now: function () { return 0; } },
   localStorage: { getItem: function () { return null; }, setItem: function () {} },
 };
 const document = {
