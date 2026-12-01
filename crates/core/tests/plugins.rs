@@ -1663,6 +1663,92 @@ fn the_activity_package_is_a_plugin_of_the_host() {
     assert_eq!(day["entries"].as_array().map(Vec::len), Some(1));
 }
 
+/// Phase 4 of ADR-0143 with the activity package and its real program: the host keeps the state
+/// of `activity_goals` after each write, an empty day is 0 and under, a goal done in one go has
+/// no pace, and `goals_context` offers the push-ups still missing with the program's numbers.
+#[test]
+fn activity_goals_feed_the_goal_nudges() {
+    let (_scratch, mut settings) = install("activity-goals");
+    // The goal state is fetched in the install language, Russian as on the reference deployment.
+    settings.lang = "ru";
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &settings.dir.join("activity"),
+    );
+    let host = Host::open(settings).unwrap();
+    let today = host.day_of(now());
+    host.enable("activity", "ru").unwrap();
+    assert_eq!(host.goal_states(&today)[0].1.items, []);
+    let write = |tool: &str, a: Value| {
+        host.call("activity", tool, args(a), Face::Agent, "ru")
+            .unwrap()
+    };
+    write(
+        "activity_kind_upsert",
+        json!({"name": "отжимания", "unit": "count", "aggregate": "sum"}),
+    );
+    write(
+        "activity_kind_upsert",
+        json!({"name": "бег", "unit": "km", "aggregate": "max", "one_go": true}),
+    );
+    write(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "day", "min": 100}),
+    );
+    write(
+        "activity_goal_set",
+        json!({"kind": "бег", "period": "week", "min": 5}),
+    );
+    let item = |label: &str| {
+        let states = host.goal_states(&today);
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].0, "activity");
+        states[0]
+            .1
+            .items
+            .iter()
+            .find(|i| i.label == label)
+            .cloned()
+            .unwrap()
+    };
+    let push_ups = item("отжимания");
+    assert_eq!(
+        (
+            push_ups.value,
+            push_ups.min,
+            push_ups.remaining,
+            push_ups.pace
+        ),
+        (0.0, Some(100.0), Some(100.0), Some(true))
+    );
+    assert_eq!(push_ups.state.as_str(), "under");
+    assert_eq!(push_ups.unit, "раз");
+    let run = item("бег");
+    assert_eq!(run.period.as_str(), "week");
+    assert_eq!(run.pace, Some(false));
+    write(
+        "activity_log",
+        json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": 30}),
+    );
+    assert_eq!(item("отжимания").remaining, Some(70.0));
+    // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too.
+    waking_now(&host, 600, 900);
+    let offer = host.goals_context(now(), "ru").offer.expect("an offer");
+    let gap = offer.items.iter().find(|i| i.label == "отжимания").unwrap();
+    assert_eq!(gap.plugin, "activity");
+    assert_eq!(
+        (gap.value, gap.min, gap.remaining),
+        (30.0, Some(100.0), 70.0)
+    );
+    assert_eq!(gap.unit, "раз");
+    assert!(
+        offer
+            .items
+            .iter()
+            .any(|i| i.label == "бег" && (i.remaining - 5.0).abs() < 1e-9)
+    );
+}
+
 /// The garmin package of this repository with its real program (ADR-0151, evals
 /// `plugin.garmin.toggle` and `.rights`): off by default, its only view is the settings page,
 /// the hourly job runs at once on enable and, without the owner's key in the stash, fetches
