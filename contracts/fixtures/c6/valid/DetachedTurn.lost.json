@@ -1,0 +1,11 @@
+{
+  "turn": "1764590400000000-7",
+  "session": "owner",
+  "card": "h_0000000a",
+  "state": "ended",
+  "since": 1764590400.5,
+  "elapsed_s": 500.0,
+  "step": 0,
+  "outcome": "lost",
+  "answer": "The engine restarted while this task ran in the background."
+}

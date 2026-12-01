@@ -294,8 +294,8 @@ pub(super) fn read_turn(
 
 /// The owner's text for how a turn ended, the reference's normalisation of an empty answer:
 /// the quota line as is, the failure texts for `failed` and `context_exhausted` with the
-/// failure replies in `language`, nothing for the outcomes whose answer is `final` and for
-/// `interrupted`.
+/// failure replies in `language`, nothing for the outcomes whose answer is `final`, for
+/// `interrupted` and for `lost`, which only a detached turn's card carries.
 fn outcome_text(outcome: TurnOutcome, line: Option<&str>, language: Language) -> Option<String> {
     match outcome {
         TurnOutcome::QuotaExhausted => line.map(str::to_owned),
@@ -305,7 +305,8 @@ fn outcome_text(outcome: TurnOutcome, line: Option<&str>, language: Language) ->
         TurnOutcome::Completed
         | TurnOutcome::MaxSteps
         | TurnOutcome::Halted
-        | TurnOutcome::Interrupted => None,
+        | TurnOutcome::Interrupted
+        | TurnOutcome::Lost => None,
     }
 }
 

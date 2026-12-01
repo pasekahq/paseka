@@ -14,7 +14,8 @@
 //! `engine.detach_after` after its start is detached without being stopped once its hive card is
 //! registered: it goes on writing a background session, its events end with `detached` and its
 //! session takes its next turn; `detached_turn`, `interrupt` with a turn and `rerun_detached` reach
-//! it by its id (ADR-0140).
+//! it by its id (ADR-0140). The journal's record of a detached turn answers for it once memory no
+//! longer holds it, and [`lose_detached`] ends `lost` at the start every one a stop left running.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -86,6 +87,12 @@ pub const HAND_OFF_EN: &str = "This task is taking a while, so it goes on in the
 pub const HAND_OFF_RU: &str = "Задача оказалась долгой и продолжается в фоне. \
     Сообщу результат, когда она будет готова.";
 
+/// The answer of a detached turn the engine stopped with it, in English (ADR-0140 section 3).
+pub const LOST_EN: &str = "The engine restarted while this task ran in the background, so it \
+    stopped before it finished. It will not run again by itself; ask again if it is still needed.";
+/// The answer of a detached turn the engine stopped with it, in Russian, a locale file.
+const LOST_RU: &str = include_str!("lost.ru.txt");
+
 /// The input of a run again of a detached turn an `interrupt` stopped, in its background session.
 pub const RERUN_PROMPT: &str = "Your run of this task was stopped before it finished. Continue the \
     task from where it stopped, without repeating the steps already done, and finish it.";
@@ -102,6 +109,31 @@ pub fn hand_off(language: Language) -> &'static str {
         Language::Ru => HAND_OFF_RU,
         Language::En => HAND_OFF_EN,
     }
+}
+
+/// The answer of a detached turn the engine stopped with it, in `language`.
+pub fn lost(language: Language) -> &'static str {
+    match language {
+        Language::Ru => LOST_RU.trim_end(),
+        Language::En => LOST_EN,
+    }
+}
+
+/// Ends `lost` with [`lost`] in `language` every detached turn `writer`'s journal holds as running
+/// (ADR-0140 section 3), one stderr line each: no turn survives the engine, and none runs again.
+///
+/// # Errors
+/// Those of [`Journal::lose_detached`].
+pub fn lose_detached(writer: &Writer, language: Language) -> Result<(), journal::Error> {
+    let lost = writer.write(format_args!("lose_detached"), |journal| {
+        journal.lose_detached(lost(language), now(), unix_now())
+    })?;
+    for turn in lost {
+        eprintln!(
+            "paseka-engine: detached turn {turn} ended lost: the engine stopped while it ran"
+        );
+    }
+    Ok(())
 }
 
 /// When `serve` detaches a top-level owner turn and what it says then (ADR-0140).
@@ -683,11 +715,31 @@ impl Lanes {
         self.detached.iter_mut().find(|d| d.record.turn == turn)
     }
 
-    /// Records the end of detached turn `turn` with `ending` at `ended`, forgetting the oldest
-    /// ended detached turn past [`KEPT_REPORTS`].
-    fn end_detached(&mut self, turn: &str, ending: Ending, ended: f64) {
+    /// Records the end of detached turn `turn` with `ending` at `ended`, first in `writer`'s
+    /// journal, which answers for it once memory no longer holds it, forgetting the oldest ended
+    /// detached turn past [`KEPT_REPORTS`]; a failed write is said in one stderr line.
+    fn end_detached(&mut self, writer: &Writer, turn: &str, ending: Ending, ended: f64) {
         if let Some(detached) = self.detached.iter_mut().find(|d| d.record.turn == turn) {
+            let outcome = ending.outcome;
             detached.record.ending = Some((ending, ended));
+            let status = detached.status(ended);
+            let end = journal::detached::End {
+                at: ended,
+                outcome,
+                answer: status.answer.as_deref(),
+                line: status.line.as_deref(),
+                step: status.step,
+                last_tool: status.last_tool.as_deref(),
+            };
+            match writer.write(format_args!("end_detached turn={turn}"), |journal| {
+                journal.end_detached(turn, &end)
+            }) {
+                Ok(true) => {}
+                Ok(false) => eprintln!("paseka-engine: detached turn {turn} has no journal record"),
+                Err(e) => {
+                    eprintln!("paseka-engine: end of detached turn {turn} not journaled: {e}");
+                }
+            }
         }
         let ended = |d: &Detached| d.record.ending.is_some();
         if self.detached.iter().filter(|d| ended(d)).count() > KEPT_REPORTS
@@ -1900,21 +1952,72 @@ impl Server {
         }
     }
 
-    /// The C6 `DetachedTurn` of `turn`; `not_found` when no detached turn has that id.
+    /// The C6 `DetachedTurn` of `turn`, from memory, else from its journal record; `not_found`
+    /// when no detached turn has that id.
     fn detached_status(&self, turn: &str) -> Result<DetachedStatus, Reply> {
-        lock(&self.shared.lanes)
+        let held = lock(&self.shared.lanes)
             .detached_by_id(turn)
-            .map(|d| d.status(now()))
-            .ok_or_else(|| error(ErrorCode::NotFound, "no detached turn has this id"))
+            .map(|d| d.status(now()));
+        match held {
+            Some(status) => Ok(status),
+            None => self.journaled(turn),
+        }
+    }
+
+    /// The C6 `DetachedTurn` of `turn` from its journal record, which memory no longer holds:
+    /// after a restart or past [`KEPT_REPORTS`] ended detached turns. A record the engine neither
+    /// runs nor ended is an `internal` error.
+    fn journaled(&self, turn: &str) -> Result<DetachedStatus, Reply> {
+        let failed = |e: &dyn fmt::Display| error(ErrorCode::Internal, &format!("journal: {e}"));
+        let record = self
+            .journal
+            .detached(turn)
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| error(ErrorCode::NotFound, "no detached turn has this id"))?;
+        let (Some(ended), Some(outcome), Some(step)) = (record.ended, record.outcome, record.step)
+        else {
+            return Err(error(
+                ErrorCode::Internal,
+                "the journal holds the turn unended and this engine does not run it",
+            ));
+        };
+        let session = self
+            .journal
+            .session_by_id(record.session)
+            .map_err(|e| failed(&e))?;
+        Ok(DetachedStatus {
+            turn: record.turn,
+            session: session.key,
+            card: record.card,
+            state: DetachedTurnState::Ended,
+            since: record.since,
+            elapsed_s: (ended - record.since).max(0.0),
+            step,
+            last_tool: record.last_tool,
+            outcome: Some(
+                serde_json::from_value(Value::from(outcome.as_str())).map_err(|e| failed(&e))?,
+            ),
+            answer: record.answer,
+            line: record.line,
+        })
     }
 
     /// Runs detached turn `turn`, which an `interrupt` stopped, again under its id as a new turn
     /// of its background session ([`RERUN_PROMPT`]) on a thread of its own; its status then.
     fn rerun(&self, turn: &str) -> Result<DetachedStatus, Reply> {
         let mut lanes = lock(&self.shared.lanes);
-        let detached = lanes
-            .detached_by_id(turn)
-            .ok_or_else(|| error(ErrorCode::NotFound, "no detached turn has this id"))?;
+        let Some(detached) = lanes.detached_by_id(turn) else {
+            drop(lanes);
+            let journaled = self.journaled(turn)?;
+            return Err(error(
+                ErrorCode::BadRequest,
+                if journaled.outcome == Some(TurnOutcome::Lost) {
+                    "a turn stopped with the engine never runs again"
+                } else {
+                    "only a detached turn this engine run holds runs again"
+                },
+            ));
+        };
         match &detached.record.ending {
             None => return Err(error(ErrorCode::BadRequest, "the turn is running")),
             Some((ending, _)) if ending.outcome != TurnOutcome::Interrupted => {
@@ -1942,10 +2045,23 @@ impl Server {
         std::thread::Builder::new()
             .spawn(move || {
                 let ending = run(&shared, &input, &run_interrupt, &run_detach, &mut |_| {});
-                lock(&shared.lanes).end_detached(&id, ending, now());
+                lock(&shared.lanes).end_detached(&shared.writer, &id, ending, now());
                 shared.appended.notify_all();
             })
             .map_err(|_| error(ErrorCode::Internal, "cannot start the turn"))?;
+        // Under the lanes lock, so the run's own end is journaled after this.
+        match self
+            .shared
+            .writer
+            .write(format_args!("rerun_detached turn={turn}"), |journal| {
+                journal.rerun_detached(turn)
+            }) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("paseka-engine: detached turn {turn} has no journal record"),
+            Err(e) => {
+                eprintln!("paseka-engine: run again of detached turn {turn} not journaled: {e}");
+            }
+        }
         detached.record.ending = None;
         detached.interrupt = interrupt;
         detached.progress = Arc::clone(&detach.progress);
@@ -2008,7 +2124,7 @@ fn drive(shared: &Arc<Shared>, mut id: TurnId, mut input: Input, mut interrupt: 
         let ended = now();
         let mut lanes = lock(&shared.lanes);
         if detach.detached.load(Ordering::SeqCst) {
-            lanes.end_detached(&id, ending, ended);
+            lanes.end_detached(&shared.writer, &id, ending, ended);
             shared.appended.notify_all();
             return;
         }
@@ -2189,11 +2305,16 @@ fn commit(
         return None;
     };
     let answer = text_message(Role::Assistant, hand_off);
+    let record = journal::detached::Start {
+        turn: id,
+        card,
+        since: turn.since,
+    };
     let moved = shared.writer.write(
         format_args!("detach turn={id} from {}", seat.home),
         |journal| {
             seat.home
-                .detach(journal, id, (&seat.input, &answer), unix_now())
+                .detach(journal, record, (&seat.input, &answer), unix_now())
         },
     );
     let background = match moved {
