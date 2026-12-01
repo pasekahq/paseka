@@ -137,7 +137,7 @@ fn serve(fake: &FakeGateway, dir: &Scratch, host: Option<&Path>) -> Engine {
     let mut text = fs::read_to_string(&config).unwrap();
     text.push_str("main_channel = \"telegram\"\n");
     if let Some(socket) = host {
-        text.push_str(&format!("\n[plugins]\nsocket = \"{}\"\n", socket.display()));
+        text = format!("{text}\n[plugins]\nsocket = \"{}\"\n", socket.display());
     }
     fs::write(&config, text).unwrap();
     start(&dir.0, &config)
