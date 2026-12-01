@@ -2,11 +2,13 @@
 //! The session journal (C8, ADR-0014): sessions with their system prompts, their live and
 //! archived messages and the steps of their turns, the history index of their turn messages and
 //! the forget marks on messages (ADR-0051), the record of each inbox event the C6 server
-//! accepted and the background jobs of owner turns (ADR-0102), in one `SQLite` file. A turn sends the live set and numbers its request ids from
+//! accepted, the background jobs of owner turns (ADR-0102) and the records of detached turns
+//! (ADR-0140), in one `SQLite` file. A turn sends the live set and numbers its request ids from
 //! journal state, so a turn after a restart sends the bytes an engine that never stopped would
 //! send, but for the random tag of its request ids. A running turn writes through its [`Home`],
 //! which a detach moves to a background child session (ADR-0149).
 
+pub mod detached;
 pub mod history;
 pub mod jobs;
 pub mod marks;
@@ -36,9 +38,9 @@ use crate::agent::Outcome;
 use crate::compress;
 use crate::tools::random_hex;
 
-/// Schema version of the file, kept in `PRAGMA user_version`; files of versions 1 to 10 are
+/// Schema version of the file, kept in `PRAGMA user_version`; files of versions 1 to 11 are
 /// migrated.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 /// Longest session key, as the C4G `session_key`.
 pub const MAX_KEY_CHARS: usize = 128;
 
@@ -385,6 +387,7 @@ impl Journal {
                 tx.execute_batch(MARKS)?;
                 tx.execute_batch(SETTINGS)?;
                 tx.execute_batch(jobs::SCHEMA)?;
+                tx.execute_batch(detached::SCHEMA)?;
             }
             SCHEMA_VERSION => {}
             found @ 1..SCHEMA_VERSION => {
@@ -408,7 +411,10 @@ impl Journal {
                 if found < 10 {
                     tx.execute_batch(jobs::SCHEMA)?;
                 }
-                tx.execute_batch(MIGRATE_10)?;
+                if found < 11 {
+                    tx.execute_batch(MIGRATE_10)?;
+                }
+                tx.execute_batch(detached::SCHEMA)?;
             }
             found => return Err(Error::SchemaVersion(found)),
         }
@@ -588,27 +594,28 @@ impl Journal {
         self.session_by_id(child)
     }
 
-    /// [`Journal::background_session`] of `turn` and, in the same transaction, `turn` itself
-    /// appended to its session as `input` and the assistant message `hand_off` at Unix time
-    /// `at`, with no step; the marks made under `turn` stay unsigned for the background turn's
-    /// append.
+    /// [`Journal::background_session`] of `turn` for `detached` and, in the same transaction,
+    /// `turn` itself appended to its session as `input` and the assistant message `hand_off` at
+    /// Unix time `at`, with no step, and the record of `detached` (C8 `Detached`); the marks made
+    /// under `turn` stay unsigned for the background turn's append.
     ///
     /// # Errors
     /// Those of [`Journal::background_session`], [`Error::Json`] or [`Error::Sqlite`].
     pub fn detach(
         &mut self,
         turn: Turn,
-        detached: &str,
+        detached: detached::Start<'_>,
         (input, hand_off): (&[Message], &Message),
         at: i64,
     ) -> Result<Session, Error> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let child = background(&tx, turn, detached)?;
+        let child = background(&tx, turn, detached.turn)?;
         let messages = || input.iter().chain([hand_off]);
         let names = compress::tool_names(messages());
         insert_messages(&tx, turn, at, true, MessageOrigin::Turn, messages(), &names)?;
+        detached::insert(&tx, detached, child, turn.number)?;
         tx.commit()?;
         self.session_by_id(child)
     }
@@ -1152,15 +1159,15 @@ impl Home {
     }
 
     /// [`Home::rehome`] that also appends the turn's start, in the same transaction, as `input`
-    /// and the assistant message `hand_off` ([`Journal::detach`]): the session the turn started in
-    /// gets the request and its hand-off as one completed turn.
+    /// and the assistant message `hand_off` and records `detached` ([`Journal::detach`]): the
+    /// session the turn started in gets the request and its hand-off as one completed turn.
     ///
     /// # Errors
     /// Those of [`Journal::detach`] and [`Journal::next_turn`]; the target is then unchanged.
     pub fn detach(
         &self,
         journal: &mut Journal,
-        detached: &str,
+        detached: detached::Start<'_>,
         turn: (&[Message], &Message),
         at: i64,
     ) -> Result<Session, Error> {

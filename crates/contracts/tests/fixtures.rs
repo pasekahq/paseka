@@ -278,6 +278,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
     roundtrip::<c::DetachedTurn>("c6/valid/DetachedTurn.ended.json");
+    roundtrip::<c::DetachedTurn>("c6/valid/DetachedTurn.lost.json");
     roundtrip::<c::DetachedTurn>("c6/valid/DetachedTurn.running.json");
     roundtrip::<c::DetachedTurnRequest>("c6/valid/DetachedTurnRequest.basic.json");
     roundtrip::<c::DraftBugReport>("c6/valid/DraftBugReport.error.json");
@@ -463,6 +464,8 @@ fn c7_fixtures_match_the_types() {
 fn c8_fixtures_match_the_types() {
     use paseka_contracts::generated::c8 as c;
     roundtrip::<c::DefaultRoute>("c8/valid/DefaultRoute.deep.json");
+    roundtrip::<c::Detached>("c8/valid/Detached.lost.json");
+    roundtrip::<c::Detached>("c8/valid/Detached.running.json");
     roundtrip::<c::InboxDelivery>("c8/valid/InboxDelivery.accepted.json");
     roundtrip::<c::InboxDelivery>("c8/valid/InboxDelivery.silent.json");
     roundtrip::<c::Job>("c8/valid/Job.ended.json");
