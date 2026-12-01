@@ -925,7 +925,7 @@
       note.textContent = t('settings_saved');
       return saved;
     }, function (err) {
-      note.textContent = t('component_failed', { m: err.message });
+      note.textContent = t('fn_failed', { m: err.message });
       throw err;
     });
   }
