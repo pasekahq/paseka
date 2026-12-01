@@ -793,3 +793,46 @@ fn a_hive_that_cannot_be_read_is_unavailable_and_none_is_not_configured() {
     let session = body(&plain.server.handle(&request("GET", "/api/session", &c, "")));
     assert_eq!(session["board"], false);
 }
+
+#[test]
+fn the_assistants_settings_live_in_settings_with_the_warning() {
+    // The owner's remark 13 (2026-12-01): the top tab "Advanced" moves into Settings as the
+    // sub-tab "the assistant's settings"; its warning stays verbatim.
+    let text = |name: &str| {
+        let (_, asset) = paseka_api::assets::find(name).unwrap();
+        String::from_utf8_lossy(asset.bytes).into_owned()
+    };
+    let app = text("/app.js");
+    let nav = app
+        .split("function renderNav() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the nav");
+    assert!(
+        !nav.contains("#/advanced"),
+        "a top tab of the prompts: {nav}"
+    );
+    let tabs = app
+        .split("function settingsTabs(main, current) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the settings' sub-tabs");
+    assert!(
+        tabs.contains("tab(SECRETARY, t('adv_title'), 'secretary')"),
+        "{tabs}"
+    );
+    assert!(app.contains("const SECRETARY = '#/settings/secretary';"));
+    let page = app
+        .split("function renderAdvanced() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the prompts' page");
+    assert!(page.contains("settingsTabs(main, 'secretary')"), "{page}");
+    assert!(page.contains("warning()"), "the warning is gone: {page}");
+    // An old link (Home's proposal, a bookmark) still opens the page.
+    assert!(app.contains("case 'advanced':") && app.contains("SECRETARY + parts.slice(1)"));
+    let i18n = text("/i18n.js");
+    assert!(i18n.contains("adv_title: 'Настройки секретаря',"));
+    assert!(!i18n.contains("nav_advanced"));
+    assert!(i18n.contains("МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ"));
+}

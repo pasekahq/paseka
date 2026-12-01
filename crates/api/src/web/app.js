@@ -10,6 +10,8 @@
   const h = V.h;
 
   const THEMES = ['tetrad', 'schitok', 'spisok'];
+  // The assistant's settings, its prompts behind the warning: a part of Settings (owner 2026-12-01), once the top tab "Advanced".
+  const SECRETARY = '#/settings/secretary';
   const store = {
     get: function (key) { try { return window.localStorage.getItem('paseka.' + key); } catch (e) { return null; } },
     set: function (key, value) { try { window.localStorage.setItem('paseka.' + key, value); } catch (e) { /* private mode */ } },
@@ -176,8 +178,7 @@
       dev.appendChild(navLink('#/tab/' + encodeURIComponent(p.name), h('span.tab-label', { text: p.title }), '.tab-plugin.tab-dev', at === 'tab' && parts[1] === p.name));
     });
     const more = h('div.nav-group.nav-more', null,
-      navLink('#/settings', h('span.tab-label', { text: t('nav_settings') }), '.tab-fixed', at === 'settings'),
-      navLink('#/advanced', h('span.tab-label', { text: t('nav_advanced') }), '.tab-fixed.tab-quiet', at === 'advanced'));
+      navLink('#/settings', h('span.tab-label', { text: t('nav_settings') }), '.tab-fixed', at === 'settings'));
     V.append(nav, [h('div.nav-in', null, core, tabs, dev.childNodes.length ? dev : null, more)]);
     state.justOn = null;
   }
@@ -376,7 +377,7 @@
         h('p.proposal-q', null, h('b', { text: t('home_proposal', { p: corePromptTitle(p.id) }) }), p.reason ? ': ' + p.reason : ''),
         h('p.small', null,
           p.at_local ? h('span.muted', { text: whenText(p.at_local) + ' · ' }) : null,
-          h('a', { href: '#/advanced/_core/' + encodeURIComponent(p.id), text: t('home_proposal_open') })));
+          h('a', { href: SECRETARY + '/_core/' + encodeURIComponent(p.id), text: t('home_proposal_open') })));
     }));
   }
 
@@ -600,8 +601,8 @@
   // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
 
   // The sub-tabs of Settings, the one place of every setting as in an editor's settings (ADR-0130 section 10):
-  // General, Plugins (each plugin's switch and form) and, with qb, "Models and subscriptions"; and the search over
-  // all of them.
+  // General, Plugins (each plugin's switch and form), with qb "Models and subscriptions", and the assistant's
+  // settings (its prompts behind the owner's warning, owner 2026-12-01); and the search over all of them.
   function settingsTabs(main, current) {
     const head = main.querySelector('.page-head');
     const tab = function (href, text, id) { return h('a', { href: href, text: text, 'aria-current': current === id ? 'page' : null }); };
@@ -611,7 +612,8 @@
       h('nav.subtabs', { 'aria-label': t('set_title') },
         tab('#/settings', t('set_general'), 'general'),
         tab('#/settings/plugins', t('set_plugins_tab'), 'plugins'),
-        state.session && state.session.models ? tab('#/settings/models', t('mod_title'), 'models') : null),
+        state.session && state.session.models ? tab('#/settings/models', t('mod_title'), 'models') : null,
+        tab(SECRETARY, t('adv_title'), 'secretary')),
       settingsSearch(main, results)));
     head.after(results);
   }
@@ -634,6 +636,7 @@
       { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },
       { section: t('set_session'), title: t('logout'), words: t('set_session_text'), href: '#/settings' },
+      { section: t('adv_title'), title: t('adv_title'), words: t('adv_words') + ' ' + t('adv_lead') + ' ' + t('adv_core'), href: SECRETARY },
     ];
     if (state.session && state.session.models) {
       list.push({ section: t('mod_title'), title: t('mod_models'), words: t('mod_lead'), href: '#/settings/models' });
@@ -987,6 +990,7 @@
   function renderAdvanced() {
     const main = page(t('adv_title'));
     main.setAttribute('data-page', 'advanced');
+    settingsTabs(main, 'secretary');
     V.append(main, [warning(), h('p.lead', { text: t('adv_lead') })]);
     if (state.session && state.session.core_prompts) {
       const core = block(t('adv_core'), '.blk-core-prompts');
@@ -1000,7 +1004,7 @@
           const changed = p.author !== 'seed';
           const pending = Array.isArray(p.pending) ? p.pending.length : 0;
           return h('li.prompt-item' + (changed ? '.is-modified' : ''), null,
-            h('a.prompt-link', { href: '#/advanced/_core/' + encodeURIComponent(p.id), text: corePromptTitle(p.id) }),
+            h('a.prompt-link', { href: SECRETARY + '/_core/' + encodeURIComponent(p.id), text: corePromptTitle(p.id) }),
             h('span.small.muted', { text: ' ' + t('adv_kind_' + p.kind) + ', ' }),
             h('span.prompt-state' + (changed ? '.is-modified' : ''), { text: changed ? authorText(p.author) : t('adv_factory') }),
             p.enabled ? null : h('span.small.muted', { text: ', ' + t('adv_core_off') }),
@@ -1023,7 +1027,7 @@
       if (!list.length) { box.appendChild(h('p.empty', { text: t('adv_none') })); return; }
       box.appendChild(h('ul.prompt-list', null, list.map(function (p) {
         return h('li.prompt-item' + (p.overridden ? '.is-modified' : ''), null,
-          h('a.prompt-link', { href: '#/advanced/' + encodeURIComponent(p.plugin) + '/' + encodeURIComponent(p.id), text: p.title || p.id }),
+          h('a.prompt-link', { href: SECRETARY + '/' + encodeURIComponent(p.plugin) + '/' + encodeURIComponent(p.id), text: p.title || p.id }),
           h('span.small.muted', { text: ' ' + pluginTitle(p.plugin) + ', ' }),
           h('span.prompt-state' + (p.overridden ? '.is-modified' : ''), { text: p.overridden ? t('adv_modified') : t('adv_factory') }),
           p.made_against_older_factory ? h('p.small.prompt-older', { text: t('adv_older') }) : null);
@@ -1081,7 +1085,7 @@
   function renderPrompt(pluginName, id) {
     const main = page(id);
     const head = main.querySelector('.h1');
-    V.append(main, [h('p.crumb', null, h('a', { href: '#/advanced', text: t('adv_back') })), warning()]);
+    V.append(main, [h('p.crumb', null, h('a', { href: SECRETARY, text: t('adv_back') })), warning()]);
     const status = h('p.form-status', { role: 'status' });
     const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '16', spellcheck: 'false' });
     const diffBox = h('div.diff-box');
@@ -1133,7 +1137,7 @@
   function renderCorePrompt(id) {
     const main = page(corePromptTitle(id));
     const head = main.querySelector('.h1');
-    V.append(main, [h('p.crumb', null, h('a', { href: '#/advanced', text: t('adv_back') })), warning()]);
+    V.append(main, [h('p.crumb', null, h('a', { href: SECRETARY, text: t('adv_back') })), warning()]);
     const status = h('p.form-status', { role: 'status' });
     const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '10', spellcheck: 'false' });
     const diffBox = h('div.diff-box');
@@ -1271,13 +1275,16 @@
         if (parts[1] === 'models' && state.session.models) renderModels();
         else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2]);
         else if (parts[1] === 'plugins') renderSettingsPlugins();
+        else if (parts[1] === 'secretary' && parts[2] === '_core' && parts[3]) renderCorePrompt(parts[3]);
+        else if (parts[1] === 'secretary' && parts[2] && parts[3]) renderPrompt(parts[2], parts[3]);
+        else if (parts[1] === 'secretary') renderAdvanced();
         else renderSettings();
         break;
       case 'advanced':
-        if (parts[1] === '_core' && parts[2]) renderCorePrompt(parts[2]);
-        else if (parts[1] && parts[2]) renderPrompt(parts[1], parts[2]);
-        else renderAdvanced();
-        break;
+        // The former top tab "Advanced" lives in Settings now: an old link or bookmark lands there.
+        window.history.replaceState(null, '', SECRETARY + parts.slice(1).map(function (x) { return '/' + encodeURIComponent(x); }).join(''));
+        render();
+        return;
       default: renderHome();
     }
     const main = document.getElementById('main');
