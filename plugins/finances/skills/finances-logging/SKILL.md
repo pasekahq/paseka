@@ -23,6 +23,7 @@ and the category, call a tool and report what it answers.
 - `finances_category`: the owner's categories; add, rename or archive only when he asks.
 - `finances_rate`: store a reference rate; lists the rates the records lack.
 - `finances_waiting`: open questions ("Ждёт вас" on the dashboard), asking and answering one.
+- `finances_import`: the assistant's own ledger from before the plugin, once, preview first.
 - `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency, read and set.
 
 ## How to log
@@ -151,6 +152,24 @@ answer. A total with a note "без курса" is not complete: say so.
   record. A `conflict` means the owner already answered on the web: say so in one line.
 - Before asking, list the open questions (`finances_waiting` with `{}`) when the owner's message
   may answer one of them.
+
+## The old ledger in your notes / Старый журнал в заметках
+
+If you kept a money ledger in your notes before this plugin was on (lines
+`- YYYY-MM-DD | kind | amount | category | what | words`), it moves here **once**, with the owner's
+yes:
+
+1. `finances_import` with the ledger's text and no `confirm`: a preview, nothing is stored. Give a
+   deposit or a debt its counterparty in `fixes` (`{"<line>": {"counterparty": "..."}}`), map a
+   ledger category the owner does not have in `categories`, set `default_currency` when the
+   ledger's header names the currency of a bare amount.
+2. Show the owner the preview in a few lines: how many records of each kind with their totals,
+   the currencies, and **every** unread line with its reason. Ask «Переносим?».
+3. Only after his yes: the same call with the same text, `fixes` and `categories`,
+   `confirm = true` and the preview's `digest`. A `conflict` means something changed: show the new
+   preview and ask again.
+4. Then freeze the ledger in the notes: put at its top one line that it is frozen, when, and that
+   new records are only in the plugin. Never write a money record there again.
 
 ## Evening summary / Вечерняя сводка
 
