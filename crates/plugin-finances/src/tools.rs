@@ -572,6 +572,15 @@ pub fn txn_json(
         detail.push_str(" · ");
         detail.push_str(who);
     }
+    // Where a record came from, when not the owner's words (ADR-0148 section 5).
+    match (t.origin.as_str(), &t.source_ref) {
+        ("receipt", Some(number)) => {
+            let _ = write!(detail, " · {} №{number}", ctx.say("чек", "receipt"));
+        }
+        ("receipt", None) => detail.push_str(ctx.say(" · чек", " · receipt")),
+        ("order", _) => detail.push_str(ctx.say(" · заказ секретаря", " · assistant's order")),
+        _ => {}
+    }
     let items: Vec<Value> = items_of(conn, t.id)?
         .into_iter()
         .map(|(name, quantity, amount)| {
