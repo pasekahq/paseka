@@ -1,12 +1,13 @@
 # ADR-0140: The background head: a long owner turn goes on as a hive card, and a new head takes the chat
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
-ADR-0138 (core prompts in a store)
+ADR-0095 (disputes of hive cards), ADR-0138 (core prompts in a store), `hive-py/hive/LIVE_STEER.md`
+(the hive's steer of a running head without a kill)
 
 ## Context
 
@@ -40,11 +41,23 @@ The owner's design (2026-11-27 and 2026-11-30):
   turn and the start of the wait are the same moment).
 - The card is created with a proper description of what it does, and the hive's standard handles
   reach it: a nudge, and a judge if the owner wants to assign one.
-- How the prompt tells the assistant all this is to be written; how steer reaches the background
-  head is to be thought through.
 - Earlier the owner asked that MCP tool schemas not ride in every request but only when a server
   is in use (2026-11-27): the browser server alone added about 41 tools to each request. The
   browser therefore left the owner turn and runs today only in a separate one-shot turn.
+
+Who decided what (2026-12-01):
+
+- The owner delegated the technical questions of this record to the assistant as product owner;
+  only product questions go to the owner.
+- The owner decided two product questions. Every message to the owner goes through the active
+  head, and any head of the hive, however it was created, must be able to ask the owner a
+  clarifying question, its card waiting in the waiting column with the status "waiting for the
+  owner's answer" (sections 3 and 11). A background task is a hive card, and the hive's card limit
+  applies to it; it has no smaller cap of its own (sections 3 and 4).
+- The product owner decided the rest on that delegation: the hand-off line (section 2), the card
+  class and its defaults, its title and description (section 4), the "now in the background" block
+  (section 2), which turns detach (section 1), the steer through the hive's existing delivery
+  (section 6), lazy MCP servers (section 7) and the prompt's wording (section 8).
 
 What the code has today, and what a detach has to respect:
 
@@ -60,16 +73,20 @@ What the code has today, and what a detach has to respect:
   `end`.
 - Reactions are emitted at the turn's end; interim texts go to the chat while the turn runs.
 - C6 has no steer (ADR-0028 section 8); `interrupt` stops the session's running turn only.
-- The hive starts every run itself; an external executor is sent a job by the dispatcher and polled.
-  There is no way to register a run that is already running, and a card on an external executor
-  refuses a steer.
+- The hive starts every run itself; an external executor is sent a job by the dispatcher and polled,
+  and its run holds no slot. There is no way to register a run that is already running, and a card
+  on an external executor refuses a steer.
+- The hive steers a running head without a kill (`hive-py/hive/LIVE_STEER.md`): the runner hands
+  the steer's text to the head over its live channel and journals `steer_queued` and `steer_live`,
+  and the dispatcher waits for the head to take it (`steer_waits`) instead of stopping the run.
+- A card whose head disputes the task waits `blocked` for its author's decision (`disputed`,
+  ADR-0095), shown in the board's column `waiting`; a head's report line `RESULT: needs-owner`
+  says what the owner must do.
 
 ## Decision
 
-The owner's points above are decided. This section fixes the mechanism that implements them. Each
-proposal of the assistant that the owner has not decided yet is marked **(proposed, Qn)** and listed
-under "Open questions"; the implementation follows the owner's answer to Qn, and the default named
-there only until the owner answers.
+The owner's points above are decided, and so is every question of the mechanism, by the owner or
+on the owner's delegation as listed in Context. This section fixes the mechanism.
 
 ### 1. Which turns go to the background, and when
 
@@ -77,7 +94,8 @@ there only until the owner answers.
   N is the C9 key `engine.detach_after`, seconds, default 30; 0 turns the detach off and keeps
   today's behaviour.
 - Only top-level owner turns detach: origin `TopLevelOwner` in `paseka-engine serve`. Turns of inbox
-  events, of other channels and of `paseka-engine run` are unchanged (proposed, Q7).
+  events (a card result being retold among them), of other channels and of `paseka-engine run` keep
+  their session as today.
 - The engine detaches, not the model: no tool, prompt rule or model step decides it, and the model
   is not told about a timer.
 - A turn that ends before N is an ordinary turn. A turn that the assistant hands to the hive on its
@@ -85,7 +103,8 @@ there only until the owner answers.
 
 ### 2. The detach
 
-At N the engine, under the lanes lock:
+At N the engine first asks the hive for a slot (section 4). Without a free slot the turn stays
+attached (section 3). With one, the engine, under the lanes lock:
 
 1. Takes the running turn out of the owner session's lane without stopping it. Its thread, its
    in-memory messages, its model call in flight and its tool calls in flight go on unchanged: the
@@ -95,27 +114,36 @@ At N the engine, under the lanes lock:
    turn appends and compacts only there; it never writes the owner session. This is what keeps the
    journal invariant of the Context: the owner session again has at most one turn in flight.
 3. Appends to the owner session, as one completed turn, the owner's input of the detached turn and
-   an assistant message that the turn went to the background under its card (section 4). The next
-   turn of the owner session therefore has the request and the hand-off in its history.
-4. Emits on the detached turn's `turn_events` a new terminal event `detached` with the card id, so
-   that the channel's reader moves on to the next turn.
+   the hand-off as the assistant message. The next turn of the owner session therefore has the
+   request and the hand-off in its history.
+4. Emits on the detached turn's `turn_events` a new terminal event `detached` with the card id and
+   the hand-off, so that the channel shows the hand-off and its reader moves on to the next turn.
 5. Starts the owner session's next queued turn, if any. Its model and context are those of the owner
-   session; the new head is simply the owner session's next turn (proposed, Q4 for what it sees about
-   the background work).
+   session; the new head is simply the owner session's next turn.
 
-The owner chat gets the message that the task went to the hive (proposed, Q1 for who writes it). The
-owner's next message starts a turn at once and is answered without waiting for the detached turn.
+The hand-off is a fixed line in `engine.language` that names the card and says that the task went
+to the hive and its result will come; the machinery writes it, with no model call, so the chat has
+it within N. The owner's next message starts a turn at once and is answered without waiting for the
+detached turn.
+
+Each owner turn's context carries a block "now in the background": for each detached turn of the
+session its card, what it does, how long it has run and its last step. The active head answers "how
+is it going" from it and steers the turn through the card (section 6).
 
 ### 3. The detached turn
 
 - It runs with the same model, route and tools it had, to its own end. The owner call budget of
   ADR-0102 bounds the calls of an attached owner turn only; after the detach it no longer applies,
   and the calls the turn already offloaded stay background jobs.
-- Its own output reaches the owner only through its card's result: its interim texts are not sent
-  to the chat and its reactions are not emitted (proposed, Q3 for its owner-writing tools).
-- Its final answer is the card's result (section 5).
-- At most `engine.max_detached` turns are detached at once, default 2. Past it, a turn is not
-  detached and runs on as today (proposed, Q6).
+- Every message to the owner goes through the active head. After the detach the turn writes nothing
+  to the chat: its interim texts are not sent, its reactions are not emitted and its tools that
+  message the owner directly are off. Its final answer is the card's result (section 5), which the
+  active head retells; a question it has for the owner goes through its card (section 11).
+- A detached turn has no cap of its own. Its card is an ordinary hive card and holds a slot of the
+  hive's common slot limit, the one every head run of the hive counts in. The engine reads that
+  limit from the hive at each detach (section 4) and keeps no number of its own in code or config.
+  When the slots are full the turn is not detached and runs on attached as today; the engine asks
+  again once a second while the turn runs, and the turn detaches as soon as a slot is free.
 - An engine stop or restart ends the detached turn with the engine. At the next start the engine
   ends every detached turn it still holds running as `lost` with a fixed text, and that result is
   delivered as any other, so the owner always hears of it. A lost turn is never run again
@@ -124,14 +152,20 @@ owner's next message starts a turn at once and is answered without waiting for t
 ### 4. The card
 
 - The engine creates the card at the detach through the hive's typed tools (ADR-0071), with a new
-  call that registers a run already running instead of asking the dispatcher to start one: the card
-  is created `running`, its run belongs to the executor `engine`, and the run's job id is the
-  detached turn's id.
-- Card fields: `goal` and `title`, a description of what the turn does, and in `details` the
-  owner session and the detached turn's id (proposed, Q5 for where the title and description come
-  from).
-- The card belongs to its own class `turn`, one owner-visible card per detached turn
-  (proposed, Q2 for the class's defaults).
+  call that asks for a slot and registers a run already running in one step, instead of asking the
+  dispatcher to start one. Under the dispatcher's lock the call counts the head runs holding a slot
+  as the dispatcher does before a launch, with the host gate's limit; with a free slot it creates the
+  card `running`, its run belonging to the executor `engine` with the detached turn's id as the run's
+  job id and holding that slot until the run ends; without one it creates nothing and answers that
+  no slot is free, and the turn stays attached (section 3). Unlike the run of any other external
+  executor, a `turn` card's run holds a slot.
+- Card fields: `goal` is the owner's words verbatim; `details` names the owner session and the
+  detached turn's id. The card is registered with the first words of the owner's message as its
+  title and description; the cheapest model tier of the qb gateway then writes the title and the
+  description from the owner's message and the steps done so far, and they replace the first words
+  when that call returns. A failed call leaves the first words.
+- The card belongs to its own class `turn`, one owner-visible card per detached turn: the same model
+  as the turn, no judge and no ladder (no escalation to another model).
 - The dispatcher never starts, restarts or re-dispatches a `turn` card's run; it learns the run's
   state from the engine (C6) and journals it as for any run.
 - The standard handles reach the card, through the engine:
@@ -154,15 +188,24 @@ owner's next message starts a turn at once and is answered without waiting for t
 
 ### 6. Steer of the detached turn
 
-The engine gains a steer of a running turn by its id (a C6 method). The steer's text reaches the
-turn at its next model step without interrupting it. `hive_steer` and the dispatcher's nudge of a
-`turn` card call it (proposed, Q8 for the form of the steer).
+- The steer and the nudge of a `turn` card use the hive's existing steer delivery without a kill
+  (`hive-py/hive/LIVE_STEER.md`), not a mechanism of their own. The hive journals the steer as for
+  any card, hands its text to the engine, journals `steer_queued` once the engine accepted it and
+  `steer_live` once the turn took it; the dispatcher waits for `steer_live` (`steer_waits`) and
+  never stops or restarts the run (section 4).
+- The engine's side is one thin C6 method: it delivers a steer's text into a running turn by the
+  turn's id, and the turn's next model request carries it, without interrupting the model call or
+  tool call in flight. It answers when the text is queued for the turn and reports when the turn's
+  next model step took it; a turn that has ended refuses it.
+- The engine does not port the reference's own steer.
 
 ### 7. Tools of the owner turn
 
 The owner turn has every tool from its start, web search and the browser included, without a
-separate one-shot turn. An MCP server's tool schemas are not sent in every request: a turn sends a
-server's schemas only from the moment it needs them (proposed, Q9 for the mechanism).
+separate one-shot turn. An MCP server's tool schemas are not sent in every request: the engine
+ports the reference's lazy servers (`tools/mcp_tool.py` `_resolve_server_lazy`,
+`_register_from_cache_sync`, which ADR-0026 did not port). A server's schemas are cached, the turn's
+request names the server, and its schemas join the request from the step that uses it.
 
 ### 8. The prompt
 
@@ -171,79 +214,67 @@ server's schemas only from the moment it needs them (proposed, Q9 for the mechan
   timers or self-imposed time limits; the machinery may move the turn to the background, and then
   the card's result comes back as an event.
 - The rule "delegate anything that can hang" and every time limit in seconds leave the prompt.
-- The text lives in the core prompt store (ADR-0138) in both install languages (proposed, Q10 for
-  the wording).
+- The text lives in the core prompt store (ADR-0138) in both install languages. Its wording: "A
+  clearly big task: create a card at once and say that the result will come. Otherwise do it
+  yourself. Do not count time and do not mention seconds. Do not say that background work is done
+  before its result has arrived." The prompt may be refined once the code exists.
 
 ### 9. Contracts
 
-C6 (the `detached` event, a target turn for `interrupt` and status, the steer, the list of detached
-turns), C8 (the background session's parent and the detached turn's record), C9 (`engine.detach_after`,
-`engine.max_detached`) and the hive's typed tools change additively. Each implementing change records
-its contract versions in an ADR of its own, as the ADR gate requires.
+C6 (the `detached` event, a target turn for `interrupt` and status, the steer of section 6, the list
+of detached turns), C8 (the background session's parent and the detached turn's record), C9
+(`engine.detach_after`) and the hive's typed tools change additively. The hive's typed tools gain
+the class `turn`, the call of section 4 that asks for a slot and registers a running card, and the
+owner question of section 11 (a head's question on its card and the owner's answer back to it).
+Each implementing change records its contract versions in an ADR of its own, as the ADR gate
+requires.
 
 ### 10. Differences from the reference
 
 | Behaviour | Reference module | Why |
 |---|---|---|
 | A top-level owner turn still running at `engine.detach_after` is detached onto a background session and a hive card, and the session takes its next turn | `run_agent.py` `run_conversation`; the gateway's `busy_input_mode` (queue, steer, interrupt) | The owner's design of this record: a long turn must not hold the chat, and it must not be cut off or restarted. The reference keeps the turn attached until it ends. |
-| The detached turn's interim texts and reactions do not reach the chat; its final answer is a card result | the reference's per-turn delivery of interim and final messages | The chat belongs to the session's current turn; the detached turn reports through its card (Q3). |
+| The detached turn's interim texts, reactions and direct messages do not reach the chat; its final answer is a card result | the reference's per-turn delivery of interim and final messages | The owner's decision: every message to the owner goes through the active head (section 3). |
+| A steer of a detached turn comes through the hive's steer delivery and a C6 method that hands its text to the turn's next model request | `run_agent.py` `steer`; `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results` | The detached turn is a hive card, and the hive already steers a running head without a kill, journalled and acknowledged; one steer path for every card (section 6). |
+
+### 11. A head asks the owner a question
+
+- Any head of the hive, however its card was created (a detached turn or an ordinary card), can ask
+  the owner a clarifying question. This is mandatory, not an option of a class or an executor.
+- The head asks on its card through the hive's typed tools, while it runs or as its round's last
+  report (`RESULT: needs-owner` with the question). The card then waits for the owner in the hive's
+  existing owner wait, the `blocked` state a `disputed` card waits in, with no wait state of its
+  own: the board shows it in column `waiting` with the status "waiting for the owner's answer".
+- The question reaches the owner through the active head only: the hive publishes it to the owner
+  inbox by the existing card path, the active head receives it when the session is free and asks the
+  owner, and no head of the hive writes to the chat itself.
+- The owner's answer returns through the active head to the card and to the head that asked. A head
+  still running gets it by the hive's steer delivery (section 6 for a `turn` card). A head that has
+  already ended gets it as the instructions of the card's next round, as an author's `rework`
+  decision on a disputed card does; for a `turn` card the engine runs one more turn of the card's
+  background session with the answer as its input, and that turn ends with the card's result
+  (section 5). The card leaves the owner wait when the answer is delivered.
 
 ## Consequences
 
-- The owner's chat is never held by one turn for longer than N plus the detach itself.
-- Two heads may run at once against the same model subscription: the cap of section 3 bounds it.
+- The owner's chat is never held by one turn for longer than N plus the detach itself, while the
+  hive has a free slot.
+- Detached turns run beside other heads against the same model subscriptions; the hive's common
+  slot limit bounds them together (section 3), and the engine holds no limit of its own.
 - The owner session's history holds the request and the hand-off at once, and the result when it
   lands; the detached turn's own steps stay in its background session and on its card.
+- The owner hears only the active head: results and questions of every card reach the chat through
+  it (sections 5 and 11).
 - ADR-0102's per-call offload stays. With N below the call budget it rarely fires; it still bounds
-  the calls of an owner turn when the detach is off (`engine.detach_after = 0`) or when the turn
-  could not detach because the cap was reached.
+  the calls of an owner turn when the detach is off (`engine.detach_after = 0`) or while the turn
+  stays attached because the hive has no free slot.
 - Acceptance of the implementation, fail before and pass after: a fake slow owner turn longer than
   N gets the hand-off in the chat within N plus a second; the owner's next message is answered
   without waiting; the detached turn is not run twice and its tool calls are not repeated; its
-  card is on the board, and inspect, cancel, nudge and steer reach it; its result reaches the owner
+  card is on the board and holds a slot, and inspect, cancel, nudge and steer reach it; with every
+  slot taken the turn stays attached and detaches once a slot is free; its result reaches the owner
   as one event; both sessions' journals are consistent after the result lands; an engine restart
   during the detached turn ends its card `lost` and the owner hears of it once.
-
-## Open questions
-
-Each is a proposal of the assistant, not yet decided by the owner. The default is what the
-implementation does until the owner answers.
-
-- **Q1. Who writes the "went to the background" message.** Proposed: the machinery sends a fixed
-  line in `engine.language` at once, without a model call, so the chat gets it within N. The other
-  way is the new head's first model turn writing it, which costs a few seconds and a model call.
-- **Q2. The card class `turn`.** Proposed: a class of its own, the same model as the turn, no judge
-  and no ladder (no escalation to another model) by default; the owner can still assign a judge
-  later. The other way is an `owner_task` card with the executor `engine`.
-- **Q3. The detached head's owner-writing tools.** Proposed: after the detach the turn's reactions
-  and any direct message to the owner are off; its final answer is the card's result, and the active
-  head retells it. The other way keeps them, at the risk of double or out-of-order messages.
-- **Q4. What the new head knows about the background work.** Proposed: a block "now in the
-  background" in each owner turn's context (each detached turn: its card, what it does, how long it
-  has run, its last step), so the head can answer "how is it going" and steer it. The other way is
-  only the hand-off message of section 2 in the history, with status read through the hive tools.
-- **Q5. Where the card's title and description come from.** Proposed: `goal` is the owner's words
-  verbatim; the title and description are written at the detach by the cheapest model tier of the
-  gateway from the owner's message and the steps done so far; the fallback is the first words of the
-  owner's message; `details` names the session and the turn.
-- **Q6. The cap of detached turns.** Proposed: 2 at once; past it the turn stays attached and the
-  owner's next message queues as today. The other ways are a larger cap or none.
-- **Q7. Inbox event turns.** Proposed: only owner turns detach; a long inbox turn (a card result
-  being retold) keeps the session as today.
-- **Q8. The form of the steer.** Proposed: port the reference's steer (`run_agent.py` `steer`,
-  `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results`, the marker of
-  `agent/tool_executor.py` `execute_tool_calls_segmented` and `agent/prompt_builder.py`
-  `STEER_CHANNEL_NOTE`, which ADR-0016 and ADR-0020 left to the C6 server): the text is appended to
-  the next tool result, so the turn sees it at its next model step. The other way is a user message
-  inserted between steps.
-- **Q9. Tools on demand.** Proposed: port the reference's lazy servers (`tools/mcp_tool.py`
-  `_resolve_server_lazy`, `_register_from_cache_sync`, which ADR-0026 did not port): a server's
-  schemas are cached, the server is named in the turn, and its schemas join the request from the
-  step that uses it. The other ways are the retrieval of tools of a later record, or keeping the
-  browser's schemas in every request.
-- **Q10. The prompt wording.** Proposed: "A clearly big task: create a card at once and say that the
-  result will come. Otherwise do it yourself. Do not count time and do not mention seconds. Do not
-  say that background work is done before its result has arrived."
 
 ## Alternatives
 
