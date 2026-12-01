@@ -3,7 +3,7 @@
 //! `put` with its network broker, its state and lock, its run record, `reset`, the schedule of
 //! `serve`, and the launcher inside the unit with its Landlock.
 
-mod broker;
+pub(crate) mod broker;
 mod cursor;
 mod daemon;
 mod manifest;

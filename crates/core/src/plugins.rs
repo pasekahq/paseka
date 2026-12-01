@@ -54,6 +54,10 @@ pub struct Settings {
     /// `inbox.root` and `inbox.socket`: where the evening summary is published (ADR-0139); none
     /// when either key is unset, and then no summary is sent.
     pub inbox: Option<(PathBuf, PathBuf)>,
+    /// `stash.dir`, else the stash's default under the state home: where the owner's secrets
+    /// saved through /secret are read for a plugin's `rights.secrets` (ADR-0151); none when the
+    /// environment gives no home, and then no plugin gets a secret.
+    pub stash: Option<PathBuf>,
 }
 
 fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
@@ -149,6 +153,13 @@ impl Settings {
             }
             _ => None,
         };
+        let stash = match optional(config, "stash.dir")? {
+            Some(text) if Path::new(&text).is_absolute() => Some(PathBuf::from(text)),
+            Some(_) => return Err("stash.dir must be an absolute path".to_owned()),
+            None => {
+                paseka_stash::default_dir(env("XDG_STATE_HOME").as_deref(), env("HOME").as_deref())
+            }
+        };
         let bin_dir = launcher
             .parent()
             .map(Path::to_path_buf)
@@ -167,6 +178,7 @@ impl Settings {
             bin_dir,
             hive,
             inbox,
+            stash,
         })
     }
 }

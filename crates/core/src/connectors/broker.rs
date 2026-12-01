@@ -30,7 +30,7 @@ const MAX_REQUEST: u64 = 4096;
 
 /// The `host:port` entries a run may reach.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Policy {
+pub(crate) struct Policy {
     /// The manifest's `source.addresses`.
     pub listed: Vec<String>,
     /// The owner's `allow`, which also admits the addresses [`class`] names.
@@ -276,7 +276,7 @@ struct Shared {
 /// A run's broker: its socket file until the manager connects, then the thread answering on
 /// that connection. Dropping it ends the broker, a connect in flight included, and removes the
 /// socket file.
-pub(super) struct Broker {
+pub(crate) struct Broker {
     path: PathBuf,
     shared: Arc<Shared>,
     /// Shut down when the run ends, which wakes a connect in flight.
@@ -290,7 +290,7 @@ impl Broker {
     ///
     /// # Errors
     /// The socket cannot be bound or its mode set; the text names the path.
-    pub(super) fn listen(path: &Path, policy: Policy) -> Result<Self, String> {
+    pub(crate) fn listen(path: &Path, policy: Policy) -> Result<Self, String> {
         let failed = |e: io::Error| format!("broker socket {}: {e}", path.display());
         let listener = UnixListener::bind(path).map_err(failed)?;
         if let Err(e) = fs::set_permissions(path, Permissions::from_mode(0o600)) {
