@@ -420,20 +420,21 @@ window.PasekaViews = (function () {
   };
 
   // A list of questions with their options; an answer is one call of the component's write tool.
-  // An answered question turns green and leaves the list (the owner, msg:15263). A question the
-  // plugin no longer has open (`conflict`: answered first in Telegram or by an agent;
-  // `not_found`: gone) leaves the same way with a quiet line, never as an error. A failed answer
-  // says so in the interface's words, not in the plugin's. `onGone(entry)` hears each question
-  // that left; when the last one leaves, the list gives way to the "no questions" line.
+  // A pressed answer turns green at once, before the call returns (the owner, msg:15313: an
+  // answer that files many workouts took 5 to 8 s), and leaves the list once the plugin took it.
+  // A question the plugin no longer has open (`conflict`: answered first in Telegram or by an
+  // agent; `not_found`: gone) leaves the same way with a quiet line, never as an error. A failed
+  // answer turns back to an open question and says so in the interface's words, not in the
+  // plugin's. `onGone(entry)` hears each question that left; when the last one leaves, the list
+  // gives way to the "no questions" line.
   const WAITING_GREEN_MS = 1200;
   const WAITING_FADE_MS = 400;
   const WAITING_CLOSED = ['conflict', 'not_found'];
   function waitingList(entries, answer, onGone) {
     const list = h('ul.waiting');
-    function leave(li, mark, entry) {
-      li.classList.remove('is-busy');
-      li.classList.add('is-answered');
-      mark.textContent = '\u2713';
+    // Green for WAITING_GREEN_MS from the press (the time the call took counts), then it fades.
+    function leave(li, entry, pressed) {
+      const left = Math.max(0, WAITING_GREEN_MS - (window.performance.now() - pressed));
       window.setTimeout(function () {
         li.classList.add('is-leaving');
         window.setTimeout(function () {
@@ -441,7 +442,7 @@ window.PasekaViews = (function () {
           if (!list.firstChild && list.parentNode) list.parentNode.replaceChild(h('p.empty', { text: t('home_waiting_none') }), list);
           if (onGone) onGone(entry);
         }, WAITING_FADE_MS);
-      }, WAITING_GREEN_MS);
+      }, left);
     }
     entries.forEach(function (entry) {
       const li = h('li.q', { 'data-plugin': entry.plugin || '' });
@@ -453,22 +454,25 @@ window.PasekaViews = (function () {
           type: 'button',
           text: option,
           onclick: function () {
-            opts.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
-            li.classList.add('is-busy');
-            note.textContent = '';
+            const pressed = window.performance.now();
+            const buttons = opts.querySelectorAll('button');
+            buttons.forEach(function (b) { b.disabled = true; b.hidden = true; });
+            li.classList.add('is-answered');
+            mark.textContent = '\u2713';
+            note.textContent = t('home_answered', { a: option });
             answer(entry, option).then(function () {
               clear(opts);
-              note.textContent = t('home_answered', { a: option });
-              leave(li, mark, entry);
+              leave(li, entry, pressed);
             }, function (err) {
               if (err && WAITING_CLOSED.indexOf(err.code) >= 0) {
                 clear(opts);
                 note.textContent = t('home_answered_before');
-                leave(li, mark, entry);
+                leave(li, entry, pressed);
                 return;
               }
-              li.classList.remove('is-busy');
-              opts.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+              li.classList.remove('is-answered');
+              mark.textContent = '?';
+              buttons.forEach(function (b) { b.disabled = false; b.hidden = false; });
               note.textContent = t(err && err.code === 'network' ? 'home_answer_offline' : 'home_answer_failed');
             });
           },
