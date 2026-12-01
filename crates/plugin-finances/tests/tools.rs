@@ -119,7 +119,7 @@ impl Store {
     /// The clock at 10:00 UTC of `day`.
     fn on(&mut self, day: &str) {
         let days = time::parse_date(day).unwrap();
-        self.day = day.to_owned();
+        day.clone_into(&mut self.day);
         self.now = u64::try_from(days * 86_400 + 10 * 3600).unwrap();
     }
 
