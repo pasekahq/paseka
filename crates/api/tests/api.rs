@@ -1258,7 +1258,7 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
 #[test]
 fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     // ADR-0143 section 4, phase 3: Settings → General shows the block «Подсказки по целям»
-    // (switch, how often, tone with an example line each, a checkbox per enabled plugin with
+    // (switch, how often, a checkbox per enabled plugin with
     // goals, the lone message, N and M under «Подробнее»), and the quiet window sits in the block
     // Time beside the day start; the settings search has a row for each of them.
     let text = |name: &str| {
@@ -1293,7 +1293,6 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     for key in [
         "byKey.goal_nudges.value",
         "byKey.goal_nudges_intensity, t('goals_often')",
-        "byKey.goal_nudges_tone, t('goals_tone')",
         "goalExclude(byKey.goal_nudges_exclude",
         "byKey.goal_nudges_lone_message",
         "number('goal_nudges_max_per_day'",
@@ -1312,9 +1311,12 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     assert!(exclude.contains("p.enabled"), "{exclude}");
     assert!(exclude.contains("type: 'checkbox'"), "{exclude}");
     assert!(exclude.contains("hidden.concat("), "{exclude}");
-    // The tone's labels carry their example line, shown apart from the value's name.
-    let tone = body(&app, "function toneLabel(text) {");
-    assert!(tone.contains("span.small.muted"), "{tone}");
+    // No tone of its own: the line speaks in the agent's usual voice (ADR-0143, amendment).
+    assert!(!goals.contains("goal_nudges_tone"), "{goals}");
+    assert!(
+        !app.contains("goal_nudges_tone"),
+        "the tone is gone from the page"
+    );
 }
 
 #[test]
@@ -1334,7 +1336,6 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
         "set_quiet",
         "goals_on",
         "goals_often",
-        "goals_tone",
         "goals_exclude",
         "goals_lone",
         "goals_n",
@@ -1352,7 +1353,6 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
         "set_quiet: 'Тихие часы',",
         "goals_on: 'Подмешивать в ответы, чего не хватает до целей',",
         "goals_often: 'Как часто',",
-        "goals_tone: 'Тон',",
         "goals_exclude: 'Не напоминать про',",
         "goals_lone: 'Писать отдельно, если я молчал весь день',",
         "goals_more: 'Подробнее',",
@@ -1367,7 +1367,6 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
         "set_quiet_words:",
         "goals_on:",
         "goals_often:",
-        "goals_tone:",
         "goals_exclude:",
         "goals_lone:",
         "goals_more:",
@@ -1377,6 +1376,8 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
     ] {
         assert_eq!(i18n.matches(key).count(), 2, "{key}: ru and en");
     }
+    assert!(!i18n.contains("goals_tone"), "no tone row in the search");
+    assert!(!i18n.contains("core_goal_nudges_tone_"), "no tone prompts");
     let css = text("/base.css");
     assert!(
         css.contains(".blk-goals {"),

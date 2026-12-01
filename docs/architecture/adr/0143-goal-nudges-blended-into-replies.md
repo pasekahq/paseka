@@ -465,3 +465,43 @@ Phase 3 (`paseka-api`'s web client) follows section 4. What the text did not say
 2. **Language.** The host fetches the state in the install language (`engine.language`); the
    labels and units of the offer are in that language, whatever the turn's language.
 3. **Open questions.** Phase 4 touches none of them.
+
+## Amendment of 2026-12-01: no tone of its own
+
+The owner (2026-12-01, msg 15237): «Я бы убрал настройку тона совсем - у агента есть свои настройки
+тона и так он их формирует в соул и мемори из пожеланий юзера нам не нужно отдельно для этой
+функции их переписывать». In English: drop the tone setting; the agent already has its own voice,
+shaped in SOUL and memory from the owner's wishes, and this feature should not restate it.
+
+So the goal line speaks in the agent's usual voice, the same as the rest of the reply. This
+replaces what sections 4, 5, 6, 8 and 10, the phase 1 and 2 amendments and open question 1 say
+about a tone:
+
+1. **No setting.** `goal_nudges_tone` is no longer a core setting: `core_settings` does not list
+   it, `core_settings_set` refuses it as `not_found`, and the web's block «Подсказки по целям» has
+   no tone row and no row for it in the settings search. A value an older host stored under
+   `setting.goal_nudges_tone` (the reference deployment has `harsh`) is left in `core_state` and
+   never read; nothing fails on it, and a rollback finds it in place.
+2. **The agent's tool.** `goal_nudges` no longer takes the key. Asked to set it, it answers
+   `not_found` saying the line speaks in the agent's usual voice and the owner's wish about how
+   it sounds belongs in memory. "Подкалывай пожёстче" is a wish about the agent's voice, kept the
+   way any such wish is kept (the agent's memory and SOUL), not a setting of this feature.
+3. **No tone prompts.** The core prompt ids `goal_nudges_tone_soft`, `goal_nudges_tone_straight`
+   and `goal_nudges_tone_harsh` are removed from the engine's seeds, from `prompt::core::TURN_ONLY`
+   and so from the ids `core_prompt_propose` and the C6 `core_prompt*` methods accept. Rows of
+   them already in a deployment's prompt store stay there unread: the store lists only the
+   engine's own ids. The `<goals-today>` block is the frame, `goal_nudges` and the items. The
+   seed of `goal_nudges` gains the rule "say it in your usual voice, the one the owner shaped in
+   your character and memory: no tone of its own for this line", and a request for a softer or
+   harsher line is a wish about that voice, kept in memory.
+4. **C12 0.1.7 (additive).** `GoalOffer.tone` is no longer required, and `GoalTone` is marked
+   deprecated: a host never sends it and a reader ignores it. Removing the property and the
+   definition outright would be a breaking change (C12 0.2.0), which would make every installed
+   package that declares C12 0.1.x incompatible with the host; keeping an unused optional field
+   costs nothing. An engine of phase 2 reading an offer without `tone` treats it as malformed and
+   runs the turn without the block, as for a host that is down; the host and the engine are
+   deployed together.
+5. **The lone evening message (section 8, not built yet).** Its payload has no `tone`; the inbox
+   writes it in the agent's usual voice.
+6. **Evals.** Section 10's "each tone gives a line of that tone" is dropped; "`harsh` never touches
+   health or body" becomes "the line never touches health or body after the owner mentioned them".

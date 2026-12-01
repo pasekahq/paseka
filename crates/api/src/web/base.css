@@ -249,7 +249,6 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .gn-switch { display: flex; align-items: center; gap: 12px; cursor: pointer; }
 .gn-body { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; align-items: baseline; margin-top: 6px; }
 .gn-label { color: var(--muted); font-size: 14px; }
-.gn-tone .choice-text .small { font-size: 13px; }
 .gn-group .choice-item { padding: 2px 0; }
 .gn-often .choice-item, .gn-exclude .choice-item { display: inline-flex; margin-right: 22px; }
 .gn-body > .gn-lone, .gn-body > .gn-more { grid-column: 2; }
