@@ -87,8 +87,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (150 ms); a late or
   failed call is one stderr line and the turn runs without it. An offer becomes the
   `<goals-today>` block after the garden's pointers in the turn's ephemeral context, never
-  journaled, framed by the core prompts `goal_nudges` and the tone's `goal_nudges_tone_*` in
-  force (guidance texts of the store that never reach the system prompt, `core::TURN_ONLY`).
+  journaled, framed by the core prompt `goal_nudges` in force (a guidance text of the store that
+  never reaches the system prompt, `core::TURN_ONLY`); the line has no tone of its own, it speaks
+  in the agent's usual voice (ADR-0143, amendment of the tone).
   `goals::Nudge` removes the marker `⟦goal⟧` from every interim and final text and from the
   journal: the first marked line of a turn with an offer is kept, every other marked line is
   dropped, and then C12 `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`

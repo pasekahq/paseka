@@ -112,10 +112,11 @@ impl FakeHost {
     }
 }
 
-/// An offer `id` of one gap, protein 105 of 120 g, in the harsh tone.
+/// An offer `id` of one gap, protein 105 of 120 g; an offer has no tone (ADR-0143, amendment of
+/// the tone).
 fn offer(id: &str) -> Value {
     json!({"ok": true, "result": {"offer": {
-        "id": id, "lang": "ru", "tone": "harsh",
+        "id": id, "lang": "ru",
         "items": [{"plugin": "nutrition", "label": "белок", "value": 105.0, "min": 120.0,
                    "remaining": 15.0, "unit": "г", "period": "day"}]
     }}})
@@ -225,8 +226,14 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         input.contains("Begin the line with the marker ⟦goal⟧"),
         "{input}"
     );
-    assert!(input.contains("Tone: harsh."), "{input}");
-    assert!(!input.contains("Tone: soft."), "{input}");
+    assert!(
+        input.contains("Say it in your usual voice"),
+        "the line speaks in the agent's own voice: {input}"
+    );
+    assert!(
+        !input.contains("Tone:"),
+        "no tone prompt in the block: {input}"
+    );
     assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
     assert_eq!(
         reports(&host),
