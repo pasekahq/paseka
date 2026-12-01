@@ -1,5 +1,6 @@
 //! The registry `<plugins.state>/host.sqlite` (ADR-0129 section 4): installed plugins, their
-//! flags, settings, prompt overrides, audit lines, the event outbox and its deliveries. Only the
+//! flags, settings, prompt overrides, audit lines, the event outbox and its deliveries, the
+//! plugins' last goal states and the goal-nudge offers (ADR-0143). Only the
 //! process holding `host.lock` opens it.
 
 use std::path::Path;
@@ -64,6 +65,20 @@ CREATE TABLE IF NOT EXISTS series (
   cron TEXT NOT NULL,
   card TEXT NOT NULL,
   PRIMARY KEY (plugin, schedule)
+);
+CREATE TABLE IF NOT EXISTS goal_state (
+  plugin TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  state TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goal_offer (
+  id TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  outcome TEXT,
+  settled_at INTEGER,
+  reported INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -530,4 +545,155 @@ impl Registry {
             .map(|_| ())
             .map_err(|e| sql(&e))
     }
+
+    /// Stores the goal state `state` (JSON) of `plugin` for `day`, fetched at `at`.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn set_goal_state(
+        &self,
+        plugin: &str,
+        day: &str,
+        state: &str,
+        at: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO goal_state (plugin, day, state, fetched_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(plugin) DO UPDATE SET day = ?2, state = ?3, fetched_at = ?4",
+                params![plugin, day, state, at],
+            )
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
+    /// Forgets the goal state of `plugin` (it has no `[goals]` any more).
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn drop_goal_state(&self, plugin: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM goal_state WHERE plugin = ?1", params![plugin])
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
+    /// The goal states of `day` as `(plugin, state JSON)`, in plugin order.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn goal_states(&self, day: &str) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plugin, state FROM goal_state WHERE day = ?1 ORDER BY plugin")
+            .map_err(|e| sql(&e))?;
+        let rows = stmt
+            .query_map(params![day], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| sql(&e))?;
+        rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
+    }
+
+    /// Records the offer `id` given at `at` in the logical `day`, not reported yet.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn add_offer(&self, id: &str, day: &str, at: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO goal_offer (id, day, at) VALUES (?1, ?2, ?3)",
+                params![id, day, at],
+            )
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
+    /// Counts every offer given at or before `cutoff` and not reported as skipped at its
+    /// `at + timeout`, and forgets offers older than `forget_before`.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn expire_offers(
+        &self,
+        cutoff: i64,
+        timeout: i64,
+        forget_before: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE goal_offer SET outcome = 'skipped', settled_at = at + ?2
+                 WHERE outcome IS NULL AND at <= ?1",
+                params![cutoff, timeout],
+            )
+            .and_then(|_| {
+                self.conn.execute(
+                    "DELETE FROM goal_offer WHERE at < ?1",
+                    params![forget_before],
+                )
+            })
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
+    /// The offers' record: used offers of `day`, the last used and the last skipped time, and
+    /// the time of the latest offer not settled yet.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn offer_ledger(&self, day: &str) -> Result<OfferLedger, String> {
+        self.conn
+            .query_row(
+                "SELECT
+                   (SELECT COUNT(*) FROM goal_offer WHERE outcome = 'used' AND day = ?1),
+                   (SELECT MAX(settled_at) FROM goal_offer WHERE outcome = 'used'),
+                   (SELECT MAX(settled_at) FROM goal_offer WHERE outcome = 'skipped'),
+                   (SELECT MAX(at) FROM goal_offer WHERE outcome IS NULL)",
+                params![day],
+                |r| {
+                    Ok(OfferLedger {
+                        used_today: r.get(0)?,
+                        last_used: r.get(1)?,
+                        last_skipped: r.get(2)?,
+                        pending_since: r.get(3)?,
+                    })
+                },
+            )
+            .map_err(|e| sql(&e))
+    }
+
+    /// Settles the offer `id` as reported at `at`: `used` or skipped. A second report changes
+    /// nothing. Answers the offer's outcome, none for an unknown id.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn report_offer(&self, id: &str, used: bool, at: i64) -> Result<Option<String>, String> {
+        let outcome = if used { "used" } else { "skipped" };
+        self.conn
+            .execute(
+                "UPDATE goal_offer SET outcome = ?2, settled_at = ?3, reported = 1
+                 WHERE id = ?1 AND reported = 0",
+                params![id, outcome, at],
+            )
+            .map_err(|e| sql(&e))?;
+        self.conn
+            .query_row(
+                "SELECT outcome FROM goal_offer WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| sql(&e))
+    }
+}
+
+/// The goal-nudge offers' record the gate reads (ADR-0143 section 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OfferLedger {
+    /// Used offers of the logical day.
+    pub used_today: i64,
+    /// When the last used offer was reported.
+    pub last_used: Option<i64>,
+    /// When the last skipped offer was reported or timed out.
+    pub last_skipped: Option<i64>,
+    /// When the latest offer not reported yet was given.
+    pub pending_since: Option<i64>,
 }

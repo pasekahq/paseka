@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::Host;
 use super::host::SETTINGS_TOOL;
+use super::host::goals::GOAL_NUDGES_TOOL;
 use super::manifest::text_in;
 
 /// The endpoint's path.
@@ -479,8 +480,9 @@ impl Server {
         Answer::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
     }
 
-    /// The `tools/list` result: the `agent` tools of the enabled plugins, and the host's
-    /// [`SETTINGS_TOOL`] while an enabled plugin has settings.
+    /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
+    /// [`SETTINGS_TOOL`] while an enabled plugin has settings, and its [`GOAL_NUDGES_TOOL`]
+    /// while an enabled plugin has a `[goals]` (ADR-0143 section 5).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
         let mut tools: Vec<Value> = self
@@ -502,6 +504,9 @@ impl Server {
         if with_settings {
             tools.push(settings_tool(lang));
         }
+        if self.host.has_goals() {
+            tools.push(goal_nudges_tool(lang));
+        }
         json!({ "tools": tools })
     }
 
@@ -515,8 +520,15 @@ impl Server {
             Some(_) => return rpc_error(id, INVALID_PARAMS, "arguments must be an object"),
         };
         let lang = self.host.settings().lang;
-        if name == SETTINGS_TOOL {
-            let result = match self.host.agent_settings(&arguments, lang) {
+        let host_tool = match name {
+            SETTINGS_TOOL => Some(self.host.agent_settings(&arguments, lang)),
+            GOAL_NUDGES_TOOL if self.host.has_goals() => {
+                Some(self.host.agent_goal_nudges(&arguments, lang))
+            }
+            _ => None,
+        };
+        if let Some(outcome) = host_tool {
+            let result = match outcome {
                 Ok(output) => {
                     eprintln!("paseka-plugins: {name} ok");
                     json!({
@@ -565,6 +577,41 @@ impl Server {
         };
         rpc_result(id, &result)
     }
+}
+
+/// The host's [`GOAL_NUDGES_TOOL`] as `tools/list` shows it, its description in `lang`.
+fn goal_nudges_tool(lang: &str) -> Value {
+    let description = if lang == "ru" {
+        "Подсказки по целям: настройки (тихие часы, вкл/выкл, как часто, тон, не напоминать про \
+         какие плагины) и пауза. С `set` меняет только то, что владелец назвал в этом разговоре \
+         («подкалывай пожёстче» — goal_nudges_tone: harsh, «реже» — goal_nudges_intensity: \
+         rarely). `pause_until` (`YYYY-MM-DD` или `today`) останавливает подсказки до конца того \
+         дня: «не сегодня», «отстань до понедельника»; вызывайте с `today` и после разговора о \
+         здоровье, самочувствии или переживаниях о еде и теле. Пустая строка снимает паузу."
+    } else {
+        "Goal nudges: their settings (quiet hours, on or off, how often, tone, which plugins never) \
+         and the pause. With `set`, change only what the owner named in this conversation (\"be \
+         harsher\": goal_nudges_tone harsh, \"less often\": goal_nudges_intensity rarely). \
+         `pause_until` (`YYYY-MM-DD` or `today`) stops the nudges until that day ends: \"not \
+         today\", \"leave me alone till Monday\"; call it with `today` also after a talk about \
+         health, mood, or distress about food or body. An empty text resumes them."
+    };
+    json!({
+        "name": GOAL_NUDGES_TOOL,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "set": {
+                    "type": "object",
+                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_tone (soft, straight, harsh), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool); an empty text restores the default.",
+                    "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
+                },
+                "pause_until": {"type": "string", "description": "YYYY-MM-DD or today; empty resumes."}
+            }
+        }
+    })
 }
 
 /// The host's [`SETTINGS_TOOL`] as `tools/list` shows it, its description in `lang`.
