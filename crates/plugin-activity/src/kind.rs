@@ -13,7 +13,7 @@ use crate::tools::{
     Ctx, Fail, Goal, Kind, PERIODS, UNITS, all_kinds, find_kind, goal_on, internal, invalid,
     judged_on, kind_by_id, not_found, unit_label, unit_of,
 };
-use crate::{amount, report, time};
+use crate::{amount, report, source, time};
 
 /// The longest name of a kind.
 const NAME_MAX: usize = 60;
@@ -55,6 +55,9 @@ pub struct UpsertArgs {
     /// The form sends back the unit's label it showed; it is not stored.
     #[serde(default, rename = "unit_label")]
     _unit_label: Option<String>,
+    /// The built-in kind (`steps`, `running`) the form offers to turn on (ADR-0152).
+    #[serde(default)]
+    builtin: Option<String>,
 }
 
 /// The arguments of `activity_goal_set`.
@@ -221,6 +224,7 @@ const ORDER: [&str; 8] = [
 /// # Errors
 /// A store error.
 pub fn kind_json(conn: &Connection, ctx: &Ctx, k: &Kind) -> Result<Value, Fail> {
+    // The form sends every field back; `builtin` is shown by the name only.
     let goal = |period: &str| -> Result<Value, Fail> {
         Ok(goal_on(conn, k.id, period, &ctx.day)?
             .and_then(|g| g.min.or(g.max))
@@ -237,18 +241,23 @@ pub fn kind_json(conn: &Connection, ctx: &Ctx, k: &Kind) -> Result<Value, Fail> 
         "aliases": k.aliases.join(", "),
         "one_go": k.one_go,
         "archived": k.archived,
+        "builtin": k.builtin,
         "labels": labels(ctx),
         "choices": choices(ctx, &k.unit),
         "order": ORDER,
     }))
 }
 
-/// A kind the owner has not got, as the form offers it to fill in and save.
+/// A kind the owner has not got, as the form offers it to fill in and save; a built-in kind's
+/// name comes with its unit and its key.
 fn new_kind_json(ctx: &Ctx, name: &str) -> Value {
+    let builtin = source::builtin_of_name(name);
+    let unit = builtin.map_or("count", |b| b.unit);
     json!({
         "id": null,
         "name": name,
-        "unit": "count",
+        "unit": unit,
+        "builtin": builtin.map(|b| b.key),
         "aggregate": "sum",
         "goal_day": null,
         "goal_week": null,
@@ -256,9 +265,46 @@ fn new_kind_json(ctx: &Ctx, name: &str) -> Value {
         "one_go": false,
         "archived": false,
         "labels": labels(ctx),
-        "choices": choices(ctx, "count"),
+        "choices": choices(ctx, unit),
         "order": ORDER,
     })
+}
+
+/// The built-in kinds the owner may turn on by hand and has not (ADR-0152): «Шаги».
+fn offers(conn: &Connection, ctx: &Ctx) -> Result<Vec<Value>, Fail> {
+    let mut out = Vec::new();
+    for b in source::BUILTINS.iter().filter(|b| b.manual) {
+        if source::kind_of_builtin(conn, b.key)?.is_none()
+            && find_kind(conn, b.name(ctx.ru))?.is_none()
+        {
+            out.push(new_kind_json(ctx, b.name(ctx.ru)));
+        }
+    }
+    Ok(out)
+}
+
+/// Marks the kind `id` named `name` (of `unit`) as the built-in kind its name means, or `asked`,
+/// when that built-in kind is not on yet and the unit can hold it.
+fn mark_builtin(
+    conn: &Connection,
+    id: i64,
+    name: &str,
+    unit: &str,
+    asked: Option<&str>,
+) -> Result<(), Fail> {
+    let Some(b) = asked
+        .and_then(source::builtin)
+        .or_else(|| source::builtin_of_name(name))
+    else {
+        return Ok(());
+    };
+    if b.fits(unit) && source::kind_of_builtin(conn, b.key)?.is_none() {
+        conn.execute(
+            "UPDATE kind SET builtin = ?2 WHERE id = ?1",
+            params![id, b.key],
+        )?;
+    }
+    Ok(())
 }
 
 /// Every kind as [`kind_json`], archived ones last.
@@ -295,6 +341,16 @@ pub fn kinds(conn: &Connection, ctx: &Ctx, args: &KindsArgs) -> Result<Value, Fa
         "Найдите вид по названию или введите новое, чтобы создать вид; цели на день и неделю — в «Изменить».",
         "Find a kind by its name, or type a new one to create it; the daily and weekly goals are under «Edit».",
     );
+    if query.is_empty() {
+        let offered = offers(conn, ctx)?;
+        if !offered.is_empty() {
+            hint = ctx.say(
+                "«Шаги» и «Бег» — встроенные виды: с часов они появляются сами. «Шаги» можно включить и вручную: «Изменить» → «Сохранить». Новый вид — введите его название в поиск.",
+                "«Steps» and «Running» are built in: they appear by themselves with a watch. Turn «Steps» on by hand with «Edit» → «Save». For a new kind, type its name in the search.",
+            );
+        }
+        out.extend(offered);
+    }
     if !query.is_empty() && !exact {
         let name = args.query.as_deref().map_or_else(String::new, |q| {
             q.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -411,6 +467,16 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
         .transpose()?;
     let encode =
         |a: &Vec<String>| serde_json::to_string(a).map_err(|e| internal(format!("encode: {e}")));
+    if let Some(k) = &found
+        && let Some(b) = k.builtin.as_deref().and_then(source::builtin)
+        && let Some(unit) = &unit
+        && !b.fits(unit)
+    {
+        return Err(invalid(format!(
+            "{:?} is built in: its unit is steps (or times)",
+            k.name
+        )));
+    }
     let (id, created) = if let Some(k) = &found {
         tx.execute(
             "UPDATE kind SET key = ?2, name = ?3, unit = ?4, aggregate = ?5, aliases = ?6,
@@ -448,7 +514,13 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
                 ctx.now
             ],
         )?;
-        (tx.last_insert_rowid(), true)
+        let id = tx.last_insert_rowid();
+        let unit: String =
+            tx.query_row("SELECT unit FROM kind WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })?;
+        mark_builtin(&tx, id, &name, &unit, args.builtin.as_deref())?;
+        (id, true)
     };
     if let Some(value) = &args.goal_day {
         form_goal(&tx, ctx, id, "day", value)?;
@@ -574,5 +646,7 @@ pub fn create(
          VALUES (?1, ?2, '[]', ?3, ?4, 0, 0, ?5, 'owner', ?6)",
         params![key, name, unit, aggregate, position, ctx.now],
     )?;
-    Ok(conn.last_insert_rowid())
+    let id = conn.last_insert_rowid();
+    mark_builtin(conn, id, &name, &unit, None)?;
+    Ok(id)
 }
