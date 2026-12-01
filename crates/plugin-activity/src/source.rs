@@ -170,8 +170,8 @@ fn ensure_builtin(conn: &Connection, ctx: &Ctx, b: &Builtin) -> Result<Option<Ki
     kind_by_id(conn, id)
 }
 
-/// The figures of a run from a source entry's record: distance, duration and pace, whatever the
-/// source.
+/// The figures of a run from a source entry's record: distance, duration, pace, average heart
+/// rate and elevation gain (those two when the source sent them), whatever the source.
 pub fn run_of(data: &str) -> Option<Value> {
     let r: Record = serde_json::from_str(data).ok()?;
     let mut out = Map::new();
@@ -192,13 +192,20 @@ pub fn run_of(data: &str) -> Option<Value> {
             );
         }
     }
+    if let Some(hr) = r.avg_hr.filter(|hr| *hr > 0) {
+        out.insert("avg_hr".to_owned(), json!(hr));
+    }
+    if let Some(m) = r.elevation_gain_m.filter(|m| *m > 0) {
+        out.insert("elevation_gain_m".to_owned(), json!(m));
+    }
     if let Some(start) = r.start_local {
         out.insert("start_local".to_owned(), json!(start));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// A run's duration and pace as the ledger shows them: `28 мин, 5:23 /км`.
+/// A run's duration, pace, heart rate and climb as the ledger shows them:
+/// `28 мин, 5:23 /км, пульс 146, набор высоты 12 м`; each part only when the run has it.
 pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(min) = run.get("duration_min").and_then(Value::as_f64) {
@@ -207,6 +214,16 @@ pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     }
     if let Some(pace) = run.get("pace_per_km").and_then(Value::as_str) {
         parts.push(format!("{pace} /{}", if ru { "км" } else { "km" }));
+    }
+    if let Some(hr) = run.get("avg_hr").and_then(Value::as_i64) {
+        parts.push(format!("{} {hr}", if ru { "пульс" } else { "HR" }));
+    }
+    if let Some(m) = run.get("elevation_gain_m").and_then(Value::as_i64) {
+        parts.push(if ru {
+            format!("набор высоты {m} м")
+        } else {
+            format!("elevation gain {m} m")
+        });
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -217,6 +234,7 @@ const TITLE_MAX: usize = 200;
 pub fn source_label(source: &str) -> String {
     match source {
         GARMIN => "Garmin".to_owned(),
+        "strava" => "Strava".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -250,6 +268,12 @@ pub struct Record {
     pub steps: Option<i64>,
     /// The device's title: data.
     pub title: Option<String>,
+    /// Average heart rate, beats a minute, when the source measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_hr: Option<i64>,
+    /// Elevation gain, metres, when the source measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_gain_m: Option<i64>,
 }
 
 /// A device type as the owner reads it, and the unit a new kind of it gets.
@@ -294,6 +318,127 @@ pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
         }
     };
     ((if ru { r } else { e }).to_owned(), unit)
+}
+
+/// One line on what a device type is, for the owner who does not know the word (a type Paseka
+/// does not know has none).
+pub fn type_note(device_type: &str, ru: bool) -> Option<&'static str> {
+    let (r, e) = match device_type {
+        STEPS => (
+            "сколько шагов за день насчитали часы",
+            "how many steps your watch counted in the day",
+        ),
+        "running" | "street_running" | "run" => (
+            "бег по улице или по парку",
+            "running outdoors, on streets or in a park",
+        ),
+        "trail_running" | "trailrun" => (
+            "бег по тропам, лесу и горам, по неровной земле",
+            "running on trails, in woods or hills, on rough ground",
+        ),
+        "treadmill_running" | "indoor_running" => (
+            "бег в помещении, обычно на беговой дорожке",
+            "running indoors, usually on a treadmill",
+        ),
+        "walking" | "casual_walking" | "speed_walking" | "walk" => (
+            "прогулка пешком, которую часы записали как тренировку",
+            "a walk your watch recorded as a workout",
+        ),
+        "hiking" | "hike" => (
+            "долгая пешая прогулка по тропам или горам, с подъёмами",
+            "a long walk on trails or in the hills, with climbs",
+        ),
+        "cycling" | "road_biking" | "gravel_cycling" => {
+            ("езда на велосипеде по дорогам", "riding a bike on roads")
+        }
+        "mountain_biking" => (
+            "езда на велосипеде по горным тропам и бездорожью",
+            "riding a bike on mountain trails and off road",
+        ),
+        "indoor_cycling" => (
+            "велотренажёр или сайкл-класс в зале",
+            "an exercise bike or a spin class",
+        ),
+        "lap_swimming" | "open_water_swimming" | "swimming" => (
+            "плавание в бассейне или в открытой воде",
+            "swimming in a pool or in open water",
+        ),
+        "strength_training" | "weighttraining" => (
+            "упражнения с весом: штанга, гантели, тренажёры или своё тело",
+            "exercises with weight: barbell, dumbbells, machines or your own body",
+        ),
+        "yoga" => (
+            "йога: позы, растяжка и спокойное дыхание",
+            "yoga: poses, stretching and calm breathing",
+        ),
+        "pilates" => (
+            "упражнения на мышцы корпуса, осанку и гибкость, на коврике или тренажёре",
+            "exercises for the core, posture and flexibility, on a mat or a machine",
+        ),
+        "cardio" | "indoor_cardio" => (
+            "кардио в помещении: нагрузка на сердце и дыхание, например степ, прыжки, круговая",
+            "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
+        ),
+        "breathwork" => (
+            "упражнения на медленное ровное дыхание; часы следят за дыханием и пульсом",
+            "exercises in slow, even breathing; the watch follows the breath and the pulse",
+        ),
+        "bouldering" => (
+            "лазание по невысоким скалам или стенке без верёвки, над матами",
+            "climbing low rocks or a wall without a rope, over crash pads",
+        ),
+        "mountaineering" => (
+            "восхождение в горы, часто со снаряжением: верёвка, кошки, ледоруб",
+            "climbing mountains, often with gear: rope, crampons, an ice axe",
+        ),
+        "rock_climbing" | "rockclimbing" => (
+            "лазание по скалам с верёвкой и страховкой",
+            "climbing rocks with a rope and a belay",
+        ),
+        "indoor_climbing" => (
+            "лазание по стене в зале с верёвкой",
+            "climbing an indoor wall with a rope",
+        ),
+        "meditation" => (
+            "медитация: спокойное сосредоточение, без нагрузки",
+            "meditation: calm focus, no exertion",
+        ),
+        "stretching" => (
+            "растяжка мышц и суставов",
+            "stretching the muscles and joints",
+        ),
+        "floor_climbing" | "stair_climbing" => (
+            "подъём пешком по лестнице, этажи",
+            "walking up stairs, floors climbed",
+        ),
+        "resort_skiing" | "resort_skiing_snowboarding" | "alpineski" => (
+            "катание на горных лыжах или сноуборде на склоне",
+            "downhill skiing or snowboarding on a slope",
+        ),
+        "cross_country_skiing" | "nordicski" => (
+            "бег на лыжах по лыжне",
+            "skiing along a cross-country track",
+        ),
+        "tennis" => ("игра в теннис на корте", "playing tennis on a court"),
+        "multi_sport" => (
+            "несколько видов подряд в одной записи, например триатлон",
+            "several sports in a row in one record, such as a triathlon",
+        ),
+        "hiit" => (
+            "интервалы: короткие рывки на пределе и отдых между ними",
+            "intervals: short all-out bursts with rest between them",
+        ),
+        "elliptical" => (
+            "эллиптический тренажёр: шаг без ударов по ногам",
+            "an elliptical trainer: striding with no impact",
+        ),
+        "indoor_rowing" | "rowing" => (
+            "гребля на тренажёре или в лодке",
+            "rowing on a machine or in a boat",
+        ),
+        _ => return None,
+    };
+    Some(if ru { r } else { e })
 }
 
 /// A device type kept as `[a-z0-9_]`, at most 64 characters; none when nothing is left.
@@ -350,6 +495,8 @@ fn garmin_records(day: &str, steps: Option<&Value>, activities: Option<&Value>) 
             distance_m: whole(answer.get("distance_m")),
             steps: Some(n),
             title: None,
+            avg_hr: None,
+            elevation_gain_m: None,
         });
     }
     let items = activities
@@ -398,6 +545,8 @@ fn garmin_records(day: &str, steps: Option<&Value>, activities: Option<&Value>) 
             distance_m: whole(item.get("distance_m")),
             steps: whole(item.get("steps")),
             title,
+            avg_hr: whole(item.get("avg_hr")).filter(|hr| *hr > 0),
+            elevation_gain_m: whole(item.get("elevation_gain_m")).filter(|m| *m >= 0),
         });
     }
     out
@@ -686,8 +835,10 @@ fn type_question(
             1 => format!(" от {first}"),
             _ => format!(", первая {first}"),
         };
+        let note = type_note(device_type, true)
+            .map_or_else(String::new, |line| format!(" {title} — это {line}."));
         format!(
-            "С часов {name}: {what}{since}. Куда их записать? Выбор запомнится: следующие записи \
+            "С часов {name}: {what}{since}.{note} Куда их записать? Выбор запомнится: следующие записи \
              этого типа пойдут туда сами, без вопроса. Изменить можно в Настройки → Плагины → \
              «Спорт и движение»."
         )
@@ -702,8 +853,10 @@ fn type_question(
             1 => format!(" on {first}"),
             _ => format!(", the first on {first}"),
         };
+        let note = type_note(device_type, false)
+            .map_or_else(String::new, |line| format!(" {title}: {line}."));
         format!(
-            "From your {name} watch: {what}{since}. Where should they go? The choice is kept: \
+            "From your {name} watch: {what}{since}.{note} Where should they go? The choice is kept: \
              later ones of this type go there by themselves, with no question. Change it in \
              Settings → Plugins → «Sport and movement»."
         )
@@ -1601,7 +1754,11 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
     let title = capital(&label);
     let mapping = mapped(conn, source, device_type)?;
     let (n, _) = waiting_of(conn, source, device_type)?;
-    let mut shown = format!("{title} — {}", source_label(source));
+    // The type in the owner's words with one line on what it is, then the source.
+    let mut shown = type_note(device_type, ctx.ru).map_or_else(
+        || format!("{title} · {}", source_label(source)),
+        |line| format!("{title} — {line} · {}", source_label(source)),
+    );
     if n > 0 {
         let what = match mapping {
             Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),
