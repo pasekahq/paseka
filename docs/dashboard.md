@@ -18,13 +18,15 @@ Home (ADR-0130 section 8) shows what the assistant is doing from the hive: the a
 waits for you, your goals and "next", the plugins' and your own reminder series. The board opens
 from a cache at once and refreshes behind. Every plugin that is on adds a tab drawn from its view
 spec ([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
-The core prompts are edited here too: they are kept in a store with the history of versions, the
-web edits them, and the assistant can only propose a change (ADR-0138).
+The core prompts are edited in Settings → "Assistant settings", behind the warning: they are kept
+in a store with the history of versions, the web edits them, and the assistant can only propose a
+change (ADR-0138).
 
 ## Settings
 
 Every setting lives in Settings (ADR-0130 section 10): General (look, time, server, session),
-Plugins (each plugin's switch and, on its own page, its settings) and Models and subscriptions.
+Plugins (each plugin's switch and, on its own page, its settings), Models and subscriptions, and
+Assistant settings (the prompts of the core and the plugins, behind the warning).
 A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
 any setting, general or of a plugin, and a plugin setting found there can be saved in place.
 
