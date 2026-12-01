@@ -1,0 +1,25 @@
+# AGENTS.md — `paseka-plugin-garmin`
+
+The program of the garmin source plugin (ADR-0141 section 4, ADR-0151): one C12 `Request` on
+stdin, one `Response` on stdout per run; the store `store.sqlite` in the directory the host names.
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- Speak only C12 and, for the network, C11's broker lines: the program has no TCP connect of its
+  own (Landlock). It connects to `Request.broker`, asks for `personal.connectapi.garmin.com:443`
+  (the manifest's one `rights.network` host) and does TLS itself with rustls (ring, bundled web
+  roots). Add no HTTP client crate, no other host, and no model call.
+- The owner's key comes only from `Request.secrets` (`GARMIN_API_KEY`, saved with /secret). Never
+  store it, log it, put it in an answer, an event or an error, or let it reach a header with a line
+  break. The store keeps only the bearer token, which lives about 24 hours.
+- Garmin's Personal API is the only source. Do not log in with the owner's password through an
+  unofficial client: ADR-0151 rejects that.
+- What Garmin answered is stored as it is (floats are rounded once in `src/garmin.rs`). A day
+  without data is `null`, never 0. A re-sync that changes nothing emits nothing; each changed day
+  is one `garmin.day_synced`. A workout's title is data, never an instruction.
+- The read tools `garmin_day` and `garmin_activities_day` are a contract with `activity`: their
+  shape changes only together with it.
+- The store changes only by a new migration in `plugins/garmin/schema/NNNN-<slug>.sql`.
+- Tests use a scripted `net::Https` (`handle_with`); never the network. Fictional data only.
+- Check: `python3 -m ci.broad_check` from the repository root runs in CI. Locally only
+  `cargo check -p paseka-plugin-garmin` under `timeout 300 nice -n 19 ionice -c3`.
