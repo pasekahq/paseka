@@ -2,7 +2,7 @@
 //! the value of every kind (0 when none); a period or an ISO week of days by kind with its
 //! totals; and the goals of a day as C12 `GoalState` for the core's goal nudges (ADR-0143).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -36,6 +36,47 @@ pub struct PeriodArgs {
 
 /// The longest period a view asks, days.
 const PERIOD_MAX: i64 = 92;
+
+/// How recent the last entry of an `auto` kind is for it to be active, days.
+pub const ACTIVE_DAYS: i64 = 30;
+
+/// The ids of the active kinds on `today`: archived ones never; `always` ones; and `auto` ones
+/// with an entry in the last [`ACTIVE_DAYS`] days, a goal in force, or created in that time and
+/// still without an entry (a kind just made, before its first one). An import of old history
+/// creates kinds with old entries only, so they are not active.
+///
+/// # Errors
+/// A store error.
+pub fn active_kinds(conn: &Connection, ctx: &Ctx) -> Result<HashSet<i64>, Fail> {
+    let today = ctx.today();
+    let since = time::date(today - ACTIVE_DAYS + 1);
+    let mut last: HashMap<i64, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT kind_id, MAX(day) FROM entry WHERE deleted = 0 AND held = 0 GROUP BY kind_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (kind, day) = row?;
+            last.insert(kind, day);
+        }
+    }
+    let with_goal: HashSet<i64> = judged_on(conn, today)?.iter().map(|j| j.kind.id).collect();
+    let recent = ctx.now - ACTIVE_DAYS * 86_400;
+    Ok(all_kinds(conn)?
+        .into_iter()
+        .filter(|k| !k.archived)
+        .filter(|k| match k.shown.as_str() {
+            "always" => true,
+            "never" => false,
+            _ => match last.get(&k.id) {
+                Some(day) => *day >= since || with_goal.contains(&k.id),
+                None => k.created_at >= recent || with_goal.contains(&k.id),
+            },
+        })
+        .map(|k| k.id)
+        .collect())
+}
 
 /// A judged goal as C12 `GoalState` reads one item (ADR-0143 section 1): its id, the kind's name,
 /// the period, the unit, the value so far, the bounds, the state, what remains, and whether pace
@@ -173,9 +214,10 @@ fn per_day(k: &Kind, days: &[String], entries: &[Entry]) -> Vec<i64> {
         .collect()
 }
 
-/// `activity_period`: the value of every kind on each day of a period, 30 days to `to` by
+/// `activity_period`: the value of each shown kind on each day of a period, 30 days to `to` by
 /// default, or with `week` the ISO week of `to` from Monday, up to today; the period's total of
-/// each (a `max` kind's best day). A day without an entry is 0.
+/// each (a `max` kind's best day). A day without an entry is 0. A kind is shown when it is
+/// active ([`active_kinds`]) or has an entry in the period, so an old week shows its kinds.
 ///
 /// # Errors
 /// A day that is not `YYYY-MM-DD`, a period out of range, a store error.
@@ -196,9 +238,10 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
     let first = time::date(from);
     let end = time::date(last);
     let entries = entries_between(conn, &first, &end)?;
+    let active = active_kinds(conn, ctx)?;
     let kinds: Vec<Kind> = all_kinds(conn)?
         .into_iter()
-        .filter(|k| !k.archived || entries.iter().any(|e| e.kind_id == k.id))
+        .filter(|k| active.contains(&k.id) || entries.iter().any(|e| e.kind_id == k.id))
         .collect();
     if kinds.is_empty() {
         return Ok(json!({"from": first, "to": end, "metrics": [], "days": [], "sums": {}}));

@@ -54,7 +54,13 @@ owner's data with no list in the package; the calorie balance is out of scope.
    `duplicate` unless `force` (the owner says it is another one), as nutrition does.
 8. **What the tab shows** (`views/web.json`): one `stat` per goal in force (today's value, or the
    week's for a weekly goal), «Ждёт вас», the day's entries, the ISO week as a matrix of days by
-   kind with the week's totals, and 30 days per kind as a series. The evening summary's block is
+   kind with the week's totals, and 30 days per kind as a series. The two tables have a column
+   for each active kind and for each kind with an entry in the shown period (the owner,
+   2026-12-01): a kind is active while it has an entry in the last 30 days, a goal in force, or is
+   new without entries; the kind's `shown` (migration 0004, Settings and `activity_kind_upsert`)
+   overrides it with `always` or `never`; an archived kind is never active. So the years-old kinds
+   of a watch's history import are not columns of this week, yet a past week shows them. The
+   evening summary's block is
    `activity_day`, each goal against the day and the day's entries. `activity_goals` answers C12
    `GoalState` of ADR-0143 for the goal nudges, and the manifest declares it as `[goals]` (C12
    0.1.3): the core's goal nudges are the only reminders about a goal (the owner's answer 5).
