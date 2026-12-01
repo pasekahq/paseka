@@ -6,6 +6,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use paseka_contracts::config::Language;
+
 use crate::config::{self, Config, Fault};
 use crate::tools::py_strip;
 
@@ -78,15 +80,19 @@ const DEFAULTS: [(&str, Kind, &str); 6] = [
 
 /// The id of the guidance on finishing the job with real results.
 pub const TASK_COMPLETION: &str = "task_completion";
+/// The id of the guidance on long tasks and the work the machinery moves to the background.
+pub const BACKGROUND_WORK: &str = "background_work";
 /// The id of the guidance on batching independent tool calls.
 pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order. The last one never reaches the system prompt: it frames the
-/// `<goals-today>` block of an owner turn with an offer (ADR-0143 section 6).
-const GUIDANCE: [(&str, &str); 4] = [
+/// The guidance texts in prompt order; the background-work text is set by [`Core::defaults`]. The
+/// last one never reaches the system prompt: it frames the `<goals-today>` block of an owner turn
+/// with an offer (ADR-0143 section 6).
+const GUIDANCE: [(&str, &str); 5] = [
     (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
+    (BACKGROUND_WORK, ""),
     (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
     (MEMORY_GUIDANCE, super::MEMORY_GUIDANCE),
     (crate::goals::PROMPT_RULES, GOAL_NUDGES),
@@ -142,6 +148,25 @@ an error, a refusal or a file.
 \"not today\" or asks for fewer nudges, call goal_nudges with pause_until or set. When he asks for a softer or \
 harsher line, that is your voice: keep it in memory, not in a setting.";
 
+/// The seed of `background_work` in English: the owner's flow for long work (ADR-0140 section 8).
+const BACKGROUND_WORK_EN: &str = "# Long and background work
+A clearly big task: create a hive card for it at once with hive_create and say that the result \
+will come. Otherwise do the task yourself, fully. Do not count time and do not mention seconds \
+or time limits. The machinery may move a long turn to the background on its own; the result of \
+its card then comes back to you as an event, and you retell it. Do not say that background work \
+is done before its result has arrived.";
+
+/// The seed of `background_work` in Russian, a locale file.
+const BACKGROUND_WORK_RU: &str = include_str!("background_work.ru.md");
+
+/// The seed of `background_work` in `language`.
+fn background_work(language: Language) -> &'static str {
+    match language {
+        Language::En => BACKGROUND_WORK_EN,
+        Language::Ru => py_strip(BACKGROUND_WORK_RU),
+    }
+}
+
 const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read {task_board_file} \
                           with read_file. It gives the address of the task board and the commands \
                           to use.";
@@ -158,8 +183,8 @@ pub struct Core {
 
 impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
-    /// or says that no task board is configured.
-    pub fn defaults(task_board: Option<&Path>) -> Self {
+    /// or says that no task board is configured, and the background-work text is in `language`.
+    pub fn defaults(task_board: Option<&Path>, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
             .map(|&(id, kind, text)| Item {
@@ -173,10 +198,17 @@ impl Core {
                     _ => text.to_owned(),
                 },
             })
-            .chain(GUIDANCE.iter().map(|&(id, text)| Item {
-                id,
-                kind: Kind::Guidance,
-                text: text.to_owned(),
+            .chain(GUIDANCE.iter().map(|&(id, text)| {
+                Item {
+                    id,
+                    kind: Kind::Guidance,
+                    text: if id == BACKGROUND_WORK {
+                        background_work(language)
+                    } else {
+                        text
+                    }
+                    .to_owned(),
+                }
             }))
             .collect();
         Self { items }
@@ -199,8 +231,9 @@ impl Core {
             .map(|item| item.text.as_str())
     }
 
-    /// The defaults under the settings of `config`: [`config::TASK_BOARD_FILE`], then for each
-    /// id [`config::CORE_ENABLED`] and [`config::CORE_FILE`], whose stripped text replaces it.
+    /// The defaults under the settings of `config`: [`config::TASK_BOARD_FILE`] and
+    /// `engine.language`, then for each id [`config::CORE_ENABLED`] and [`config::CORE_FILE`],
+    /// whose stripped text replaces it.
     ///
     /// # Errors
     /// Those of [`Core::seeds`].
@@ -221,7 +254,8 @@ impl Core {
     /// # Errors
     /// [`config::Error::UnknownItem`] for a key or section of an id that is not shipped,
     /// [`config::Error::Item`] for an empty setting or a blank file, and
-    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text.
+    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text, and the error
+    /// of [`Config::language`].
     pub fn seeds(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
@@ -234,8 +268,9 @@ impl Core {
                 Err(config::Error::Missing(_)) => None,
                 Err(e) => return Err(e),
             };
+        let language = config.language()?;
         let mut items = Vec::new();
-        for mut item in Self::defaults(task_board.as_deref()).items {
+        for mut item in Self::defaults(task_board.as_deref(), language).items {
             if item.kind == Kind::Guidance {
                 items.push((item, true));
                 continue;
