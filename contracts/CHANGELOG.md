@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.18.0
+- `TurnEventType` value `detached` and `TurnEvent.card` (additive, ADR-0140 section 2): a top-level
+  owner turn still running at `engine.detach_after` goes on in the background, and its events end
+  with `detached`, the fixed hand-off line in `text` and the turn's hive card in `card` when it has
+  one; the turn has no more events on that stream, and its session takes its next turn.
+
+## C9 0.30.0
+- `engine.detach_after` (`["integer", "string"]`, seconds; additive, ADR-0140 section 1): how long a
+  top-level owner turn of `paseka-engine serve` runs attached before it goes on in the background;
+  default 30, 0 or less turns the detach off.
+
 ## C12 0.1.6
 - Additive (ADR-0151, source plugins): `Rights.secrets` names the owner's stash secrets (saved
   with /secret) the host passes to the program, and `Request.secrets` carries their values on a

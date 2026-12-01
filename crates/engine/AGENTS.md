@@ -106,8 +106,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   only as `custom`: the owner's server and route names never leave. `paseka-engine report export` applies the allowlist
   again and writes the owner's report file; it sends nothing.
 - The owner call budget (`src/jobs.rs`, ADR-0102) is an owner-designed addition, not a port: in
-  `serve`, each tool call of a top-level owner turn keeps the turn waiting at most
-  `engine.owner_call_budget` (45 s), the calls of a parallel segment from the segment's start.
+  `serve`, each tool call of an attached top-level owner turn keeps the turn waiting at most
+  `engine.owner_call_budget` (45 s), the calls of a parallel segment from the segment's start;
+  once the turn is detached the budget bounds none of its calls, a call it waits for included.
   Only a tool whose `Tool::detach` hands over owned work (`terminal`) goes on past it as a
   background job, and only with `inbox.socket` set; any other call is stopped through its own
   interrupt and gets the typed `timeout` result. A job is a journal row (table `jobs`) until the
@@ -115,6 +116,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   content, and the engine holds no producer key. A job's thread and the pull thread exist only
   while there is work. `interrupt` leaves jobs alone; a start ends the jobs the journal still
   holds running `lost`. Its tests are `tests/budget.rs` (half a second budget, a fake inbox).
+- The detach (`src/serve.rs` `detach_at`, ADR-0140 sections 1 to 3) is an owner-designed addition,
+  not a port: in `serve`, a top-level owner turn still running `engine.detach_after` (30 s, 0 off)
+  after its start, whose runner still holds its seat (`Detach::seat`, held until the runner
+  returns) and that no `interrupt` claimed, goes on without being stopped. Under the lanes lock
+  `journal::Home::detach` moves its writes to a background child session and appends the request
+  and the fixed hand-off (`serve::hand_off`, by `engine.language`) to the owner session in one
+  transaction; its events end with `detached`; its later interims, reactions and answer reach no
+  stream, its ending only its `serve::DetachedTurn` record; the session's next queued turn starts
+  at once. `Runner::register_card` is the seam of its hive card. Tests: `tests/detach.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:
   every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
   read-write `Journal`, made, migrated and switched to WAL at the start of `serve` and `run`),
