@@ -47,13 +47,13 @@
     },
     {
       "name": "detached_turn",
-      "description": "The detached turn `turn` names, by its id alone (ADR-0140 section 4); a turn the runtime does not hold as detached is `not_found`.",
+      "description": "The detached turn `turn` names, by its id alone (ADR-0140 section 4): from the runtime's memory, else, after a restart or once it keeps the turn no longer, from its journal, a turn stopped with the runtime `lost`; a turn it never detached is `not_found`.",
       "input": "#/$defs/DetachedTurnRequest",
       "output": "#/$defs/DetachedTurn"
     },
     {
       "name": "rerun_detached",
-      "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn not held as detached is `not_found`; one that runs, or that ended other than `interrupted`, is `bad_request`.",
+      "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn it never detached is `not_found`; one that runs, that ended other than `interrupted` (a `lost` one among them: it never runs again), or that it holds only in its journal is `bad_request`.",
       "input": "#/$defs/DetachedTurnRequest",
       "output": "#/$defs/DetachedTurn"
     },
@@ -315,7 +315,7 @@
     },
     "TurnOutcome": {
       "type": "string",
-      "description": "How an ended turn ended: `completed` the model answered and stopped, `max_steps` the turn reached its step limit, `halted` a policy ended the turn, `interrupted` `interrupt` stopped it, `context_exhausted` compaction could not make a step fit, `quota_exhausted` every login of the route is out of quota, `failed` any other gateway, transport or runtime failure.",
+      "description": "How an ended turn ended: `completed` the model answered and stopped, `max_steps` the turn reached its step limit, `halted` a policy ended the turn, `interrupted` `interrupt` stopped it, `context_exhausted` compaction could not make a step fit, `quota_exhausted` every login of the route is out of quota, `failed` any other gateway, transport or runtime failure, `lost` the runtime stopped or restarted while a detached turn ran (ADR-0140 section 3), an outcome only a detached turn ends with.",
       "enum": [
         "completed",
         "max_steps",
@@ -323,7 +323,8 @@
         "interrupted",
         "context_exhausted",
         "quota_exhausted",
-        "failed"
+        "failed",
+        "lost"
       ]
     },
     "Delivery": {
@@ -966,7 +967,7 @@
         },
         "answer": {
           "type": "string",
-          "description": "The text of the message that ended a `completed`, `max_steps` or `halted` turn; absent for the other outcomes and while it runs.",
+          "description": "The text of the message that ended a `completed`, `max_steps` or `halted` turn, or the fixed text of a `lost` one in the runtime's install language; absent for the other outcomes and while it runs.",
           "minLength": 1
         },
         "line": {

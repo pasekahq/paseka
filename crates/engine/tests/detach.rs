@@ -1,8 +1,9 @@
 //! The detach of a long top-level owner turn in `paseka-engine serve` (ADR-0140) through the
 //! built binary on its C6 socket, its turns on the fake gateway: the `detached` event within the
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
-//! end in its background session, the turns that stay attached, the owner call budget and the
-//! marks of both turns.
+//! end in its background session, the turns that stay attached, the owner call budget, the
+//! marks of both turns, and the journal answering for a detached turn after a restart, which ends
+//! it `lost`, and once memory keeps it no longer.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -24,13 +25,14 @@ use fake_gateway::{
     text_step, tool_step, turns, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
+use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{
     BlockType, ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::agent::{Ended, Outcome, text_message};
 use paseka_engine::journal::Journal;
-use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, RERUN_PROMPT};
+use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, RERUN_PROMPT, lost};
 use serde_json::{Value, json};
 
 /// The detach time of every engine of these tests but the ones that turn it off.
@@ -935,5 +937,106 @@ fn the_cheap_tier_s_title_and_description_re_register_the_card_once() {
         serde_json::to_string(&sent.messages)
             .unwrap()
             .contains("Count the stars over the garden tonight")
+    );
+}
+
+#[test]
+fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_never_runs_it() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![
+            tool_step(vec![call(
+                "c1",
+                "terminal",
+                json!({"command": "echo first >> calls.txt"}),
+            )]),
+            Answer::Hang(vec![route()]),
+        ],
+        "language = \"ru\"",
+        |_| {},
+    );
+    let turn = owner(&engine.socket, "Посчитай звёзды.");
+    until_detached(&engine.socket, SESSION, &turn);
+    assert!(fake.wait_hanging("s1-t1-"));
+    assert_eq!(client(&dir, "get", &turn).0, 2);
+    drop(engine);
+
+    let config = dir.path("paseka.toml");
+    let restarted = start(&dir.0, &config);
+    let answer = json!({"text": lost(Language::Ru), "files": []});
+    assert_eq!(got(&dir, &turn), answer);
+    let (code, out) = client(&dir, "status", &turn);
+    assert_eq!(code, 0, "{out}");
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (&status["state"], &status["outcome"], &status["card"]),
+        (&json!("ended"), &json!("lost"), &json!(CARD))
+    );
+    assert_eq!(client(&dir, "rerun", &turn).0, 1);
+    let background = [
+        said(1, "user", "Посчитай звёзды."),
+        said(1, "assistant", lost(Language::Ru)),
+    ];
+    assert_eq!(texts(&journal(&dir), 2), background);
+    drop(restarted);
+
+    let _again = start(&dir.0, &config);
+    assert_eq!(got(&dir, &turn), answer);
+    assert_eq!(texts(&journal(&dir), 2), background);
+    assert_eq!(
+        fs::read_to_string(dir.path("calls.txt")).unwrap(),
+        "first\n"
+    );
+    assert_eq!(turns(&fake).len(), 2);
+}
+
+#[test]
+fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answer() {
+    let fake = FakeGateway::start((0..=KEPT_REPORTS).map(|_| held("The answer.")).collect());
+    let dir = Scratch::new();
+    let hive = hive();
+    let engine = start(
+        &dir.0,
+        &settings(&dir, &fake, Some(&hive), "detach_after = \"2\""),
+    );
+    let s = &engine.socket;
+    let turns: Vec<(String, String)> = (0..=KEPT_REPORTS)
+        .map(|n| {
+            let session = format!("chat-{n}");
+            let answer = submit(
+                s,
+                &json!({"session": session, "prompt": "A long task.", "channel": CHANNEL}),
+            );
+            (session, answer.turn.unwrap())
+        })
+        .collect();
+    for (session, turn) in &turns {
+        until_detached(s, session, turn);
+    }
+    for _ in &turns {
+        fake.release();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let states = loop {
+        let states: Vec<TurnState> = turns
+            .iter()
+            .map(|(session, turn)| report(s, session, turn).state)
+            .collect();
+        if states.iter().all(|state| *state != TurnState::Running) {
+            break states;
+        }
+        assert!(Instant::now() < deadline, "{states:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let evicted: Vec<&String> = turns
+        .iter()
+        .zip(&states)
+        .filter(|(_, state)| **state == TurnState::Unknown)
+        .map(|((_, turn), _)| turn)
+        .collect();
+
+    assert_eq!(evicted.len(), 1);
+    assert_eq!(
+        got(&dir, evicted[0]),
+        json!({"text": "The answer.", "files": []})
     );
 }
