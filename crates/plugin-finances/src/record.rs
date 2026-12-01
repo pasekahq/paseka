@@ -151,25 +151,25 @@ fn resolve_category(conn: &Connection, name: &str, kind: &str) -> Result<Categor
 
 /// A record checked and ready to store.
 #[derive(Debug, Clone, PartialEq)]
-struct Ready {
-    kind: String,
-    direction: Option<String>,
-    amount: i64,
-    currency: String,
-    when: When,
-    category: Option<Category>,
-    counterparty: Option<String>,
-    what: Option<String>,
-    words: String,
-    origin: String,
-    source_ref: Option<String>,
-    photo_ref: Option<String>,
-    items: Vec<Line>,
+pub(crate) struct Ready {
+    pub(crate) kind: String,
+    pub(crate) direction: Option<String>,
+    pub(crate) amount: i64,
+    pub(crate) currency: String,
+    pub(crate) when: When,
+    pub(crate) category: Option<Category>,
+    pub(crate) counterparty: Option<String>,
+    pub(crate) what: Option<String>,
+    pub(crate) words: String,
+    pub(crate) origin: String,
+    pub(crate) source_ref: Option<String>,
+    pub(crate) photo_ref: Option<String>,
+    pub(crate) items: Vec<Line>,
 }
 
 /// What the checks of a record give: ready, or the amount and currency it still lacks.
 #[derive(Debug, Clone, PartialEq)]
-enum Checked {
+pub(crate) enum Checked {
     Ready(Box<Ready>),
     Missing {
         amount: Option<String>,
@@ -298,7 +298,7 @@ fn check_source(args: &LogArgs, has_counterparty: bool) -> Result<(), Fail> {
 }
 
 /// The checks of a record (ADR-0144 sections 3 and 4), in the order the owner would be asked.
-fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> {
+pub(crate) fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> {
     let words = text_of(Some(&args.words), "words", 2000)?
         .ok_or_else(|| invalid("words are the owner's words verbatim, never empty"))?;
     let direction = check_kind(args)?;
@@ -375,7 +375,7 @@ fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> 
 
 /// Why a record is taken for one already logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Repeat {
+pub(crate) enum Repeat {
     /// The same kind, amount, currency and category within ten minutes.
     Near,
     /// The same photo of a receipt.
@@ -389,7 +389,7 @@ enum Repeat {
 
 /// A record already logged that `r` repeats, and why (ADR-0144 section 6, ADR-0148 section 3);
 /// `same_only` looks only for the same photo or the same receipt or order (a correction).
-fn duplicate_of(
+pub(crate) fn duplicate_of(
     conn: &Connection,
     r: &Ready,
     except: Option<i64>,
@@ -549,7 +549,12 @@ pub fn open_balance(
 }
 
 /// A return is refused when it is more than what is open with that counterparty.
-fn check_back(conn: &Connection, ctx: &Ctx, r: &Ready, except: Option<i64>) -> Result<(), Fail> {
+pub(crate) fn check_back(
+    conn: &Connection,
+    ctx: &Ctx,
+    r: &Ready,
+    except: Option<i64>,
+) -> Result<(), Fail> {
     if !r.kind.ends_with("_back") {
         return Ok(());
     }
@@ -586,7 +591,7 @@ fn insert_items(conn: &Connection, id: i64, items: &[Line]) -> Result<(), Fail> 
     Ok(())
 }
 
-fn insert(conn: &Connection, ctx: &Ctx, r: &Ready) -> Result<i64, Fail> {
+pub(crate) fn insert(conn: &Connection, ctx: &Ctx, r: &Ready) -> Result<i64, Fail> {
     conn.execute(
         "INSERT INTO txn (kind, direction, amount_minor, currency, at, local_at, day, category_id,
                           counterparty, what, words, origin, source_ref, photo_ref, created_at)

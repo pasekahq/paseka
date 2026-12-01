@@ -94,7 +94,8 @@ plugin has no network.
 One tool, `finances_import`, reads the assistant's ledger lines (the format of section 2). It
 shows a preview (records, kinds, currencies, lines it could not read) and writes only after the
 owner confirms. After the import, the ledger in the notes is frozen and new records go only to
-the plugin. Whether to import at all is open question 1.
+the plugin. Whether to import at all is open question 1 (the owner: yes). The tool is specified in
+ADR-0144 item 11.
 
 ### 7. Evals (ADR-0125)
 
