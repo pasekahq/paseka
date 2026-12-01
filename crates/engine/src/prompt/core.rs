@@ -83,25 +83,17 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order. The last four never reach the system prompt: they frame the
+/// The guidance texts in prompt order. The last one never reaches the system prompt: it frames the
 /// `<goals-today>` block of an owner turn with an offer (ADR-0143 section 6).
-const GUIDANCE: [(&str, &str); 7] = [
+const GUIDANCE: [(&str, &str); 4] = [
     (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
     (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
     (MEMORY_GUIDANCE, super::MEMORY_GUIDANCE),
     (crate::goals::PROMPT_RULES, GOAL_NUDGES),
-    (crate::goals::PROMPT_SOFT, GOAL_NUDGES_TONE_SOFT),
-    (crate::goals::PROMPT_STRAIGHT, GOAL_NUDGES_TONE_STRAIGHT),
-    (crate::goals::PROMPT_HARSH, GOAL_NUDGES_TONE_HARSH),
 ];
 
 /// The ids of the guidance texts that only frame the turn's `<goals-today>` block.
-pub const TURN_ONLY: [&str; 4] = [
-    crate::goals::PROMPT_RULES,
-    crate::goals::PROMPT_SOFT,
-    crate::goals::PROMPT_STRAIGHT,
-    crate::goals::PROMPT_HARSH,
-];
+pub const TURN_ONLY: [&str; 1] = [crate::goals::PROMPT_RULES];
 
 /// The seed of `goal_nudges`: the rules and the serious topics of ADR-0143 sections 6 and 7.
 const GOAL_NUDGES: &str =
@@ -111,6 +103,8 @@ or nothing; nothing is always a good answer.
 - Answer the message in full first. Never skip or shorten the answer for this line; the line \
 comes last, at the end of the reply, in the reply's language. One line, which may name several \
 gaps.
+- Say it in your usual voice, the one the owner shaped in your character and memory: no \
+tone of its own for this line.
 - Use only the numbers given, rounded as given. No new number, no advice beyond the obvious \
 (eat some cottage cheese, go do the push-ups).
 - No question, no second message and no tool call for this line.
@@ -145,24 +139,8 @@ message, any reply not addressed to the owner alone;
   14. no room: the owner said he is busy or in a hurry, asked for brevity, or the reply is only \
 an error, a refusal or a file.
 - After topics 1 to 3 also call goal_nudges with pause_until today. When the owner says \
-\"not today\" or asks for fewer or harsher nudges, call goal_nudges with pause_until or set.";
-
-/// The seed of `goal_nudges_tone_soft`.
-const GOAL_NUDGES_TONE_SOFT: &str = "Tone: soft. Friendly and encouraging, no pressure: a light \
-reminder that leaves the choice to the owner. Example: \"By the way, 15 g of protein to go today, \
-a yoghurt would close it.\"";
-
-/// The seed of `goal_nudges_tone_straight`.
-const GOAL_NUDGES_TONE_STRAIGHT: &str = "Tone: straight. Plain facts and a short call to act, no \
-jokes and no softening. Example: \"Today: 15 g of protein and 50 push-ups to go. Time to close \
-them.\"";
-
-/// The seed of `goal_nudges_tone_harsh`, with the owner's own example (ADR-0143, msg 15146).
-const GOAL_NUDGES_TONE_HARSH: &str = "Tone: harsh. The owner's own rough banter, in the register \
-of his example: \"Да, Париж — столица Франции. А ты жирный мудак, иди побегай.\" Swearing and \
-teasing are allowed; the owner chose this tone for himself. Mock the laziness, never a health \
-condition, an injury or a body the owner is unhappy about in this conversation. Only in a reply \
-to the owner himself.";
+\"not today\" or asks for fewer nudges, call goal_nudges with pause_until or set. When he asks for a softer or \
+harsher line, that is your voice: keep it in memory, not in a setting.";
 
 const TASK_BOARD: &str = "Task delegation: to file a task or hand one out, read {task_board_file} \
                           with read_file. It gives the address of the task board and the commands \

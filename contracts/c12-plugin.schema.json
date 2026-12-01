@@ -1355,7 +1355,7 @@
     },
     "GoalTone": {
       "type": "string",
-      "description": "How a goal nudge sounds, the core setting `goal_nudges_tone`.",
+      "description": "Deprecated (ADR-0143, amendment of the tone): the removed core setting `goal_nudges_tone`. A host never sends it; a reader ignores it. The goal line speaks in the agent's usual voice.",
       "enum": [
         "soft",
         "straight",
@@ -1413,7 +1413,6 @@
       "required": [
         "id",
         "lang",
-        "tone",
         "items"
       ],
       "additionalProperties": false,
