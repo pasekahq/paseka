@@ -7,7 +7,9 @@ host's network broker. The key is created in Garmin Connect (Settings → Person
 with `/secret` as `GARMIN_API_KEY`; it reaches the program only in `Request.secrets` and is never
 stored by it. The plugin syncs every hour (a host job), keeps what Garmin answered, and emits
 `garmin.day_synced` for each changed day. The activity plugin «Спорт и движение» listens and
-imports the day's steps and workouts once each (`source_ref`), so nothing is doubled.
+imports the day's steps and workouts once each (`source_ref`), so nothing is doubled. A workout
+carries its distance, duration, steps, and its average heart rate and elevation gain when the
+watch measured them (`avg_hr`, `elevation_gain_m`; ADR-0152 section 3).
 
 - `plugin.toml`: the manifest (C12 0.1.6): `rights.network` (one host), `rights.secrets`, the
   hourly job, the setting `history_days`.
