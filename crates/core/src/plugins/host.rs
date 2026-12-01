@@ -424,15 +424,19 @@ impl Host {
         let (settings, dated) = self.request_settings(package, &context.day);
         let seq = self.runs.fetch_add(1, Ordering::Relaxed);
         let may_call = on_behalf_of.is_none();
-        // A relayed call reads the callee's store only: no network and no secret (ADR-0151).
-        let secrets = if may_call {
+        // A relayed call reads the callee's store only: no network and no secret (ADR-0151). A
+        // package that declares C12 before 0.1.6 gets neither field: its program, built before
+        // them, refuses a request with a field it does not know.
+        let sources =
+            may_call && manifest::at_least(&package.manifest.contract, manifest::SOURCES_SINCE);
+        let secrets = if sources {
             self.secrets_of(package)
         } else {
             None
         };
         let one = self.plugin_lock(&name);
         let held = lock(&one);
-        let broker = if may_call {
+        let broker = if sources {
             Self::broker_of(package, &store)?
         } else {
             None

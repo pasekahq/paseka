@@ -18,6 +18,23 @@ pub const CONTRACT: &str = "0.1.6";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
+/// The first C12 version with `Request.broker` and `Request.secrets` (ADR-0151): only a package
+/// declaring it or later gets them.
+pub const SOURCES_SINCE: &str = "0.1.6";
+
+/// Whether the C12 version `theirs` is `min` or later, compared number by number; false for a
+/// version that is not three numbers.
+pub fn at_least(theirs: &str, min: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u64>> {
+        let p: Vec<u64> = v
+            .split('.')
+            .map(|x| x.parse().ok())
+            .collect::<Option<_>>()?;
+        (p.len() == 3).then_some(p)
+    };
+    matches!((parts(theirs), parts(min)), (Some(a), Some(b)) if a >= b)
+}
+
 /// The shortest interval of a job (ADR-0151): a source is not polled more often.
 pub const MIN_JOB_SECONDS: i64 = 900;
 
@@ -535,6 +552,14 @@ tool = "example_add"
         );
         assert!(compatible("0.1.0") && compatible("0.1.7"));
         assert!(!compatible("0.2.0") && !compatible("1.1.0") && !compatible("0.1"));
+    }
+
+    #[test]
+    fn only_a_package_of_c12_0_1_6_or_later_speaks_sources() {
+        assert!(at_least("0.1.6", SOURCES_SINCE) && at_least("0.1.10", SOURCES_SINCE));
+        assert!(at_least("0.2.0", SOURCES_SINCE) && at_least("1.0.0", SOURCES_SINCE));
+        assert!(!at_least("0.1.5", SOURCES_SINCE) && !at_least("0.1.3", SOURCES_SINCE));
+        assert!(!at_least("0.1", SOURCES_SINCE) && !at_least("x.1.6", SOURCES_SINCE));
     }
 
     #[test]
