@@ -448,7 +448,10 @@ through that owner's tool.
 | `day_summary` | per closed day: totals, completeness, the targets in force, the expenditure from `garmin` with its source if it answered (section 10) | a past day is judged as it was; a late device sync updates only its own columns |
 
 The seven values are required on every item, each either known or marked an estimate; null means
-unknown and is never summed as zero. Caffeine is optional and absent means unknown. A weight
+unknown and is never summed as zero. Amended 2026-12-01 by the owner: no value is left unknown,
+the agent always gives its best guess marked an estimate, so `nutrition_log` and the catalogue
+refuse `null` among the seven and an empty day is 0, not "unknown" (ADR-0133 section 4); the
+web shows no "unknown" for them. Caffeine is optional and absent means unknown. A weight
 without a qualifier is raw. All of these are checks in the program, not in the prompt.
 
 #### 11.2 Tools

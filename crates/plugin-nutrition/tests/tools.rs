@@ -1,5 +1,5 @@
 //! The nutrition program on a scratch store with the package of this repository: migrate and
-//! seed, the seven values and unknown never summed as zero, duplicates, corrections in place,
+//! seed, the seven values always numbers and an empty day zero, duplicates, corrections in place,
 //! product versions, the day boundary, dated targets and the closing of a day (ADR-0126 sections
 //! 11 and 12, ADR-0133). Fictional data only.
 
@@ -174,39 +174,68 @@ fn a_catalogue_meal_answers_its_values_and_the_day_totals_equal_the_sum() {
 }
 
 #[test]
-fn unknown_is_never_zero_and_a_free_item_needs_its_seven_values() {
+fn an_empty_day_is_zero_and_a_free_item_needs_its_seven_numbers() {
+    // The owner (2026-12-01): no value is unknown. Every item carries a best guess, so an empty
+    // day is 0 and an item with a missing or null value is refused.
     let store = Store::new("unknown");
+    let day = store.ok("nutrition_day", json!({}));
+    for key in [
+        "energy_kcal",
+        "protein_g",
+        "fat_g",
+        "carbs_g",
+        "fibre_g",
+        "free_sugar_share",
+        "sat_fat_share",
+    ] {
+        assert_eq!(
+            value(&day, &format!("/stats/{key}/value")),
+            json!(0.0),
+            "{key}"
+        );
+    }
+    assert_eq!(value(&day, "/totals/sat_fat_g/value"), json!(0.0));
+    let week = store.ok("nutrition_period", json!({"days": 2}));
+    assert_eq!(value(&week, "/days/1/totals/energy_kcal"), json!(0.0));
+    assert_eq!(
+        value(&week, "/averages"),
+        json!({}),
+        "an empty day is no average"
+    );
     let (code, message) = store.refused(
         "nutrition_log",
         json!({"words": "a pie", "items": [{"description": "pie", "values": {"energy_kcal": 300}}]}),
     );
     assert_eq!(code, RefusalCode::Invalid);
     assert!(message.contains("protein_g"), "{message}");
-    let logged = store.ok(
+    let (code, message) = store.refused(
         "nutrition_log",
         json!({"words": "a pie", "items": [{"description": "pie", "estimate": true, "values": {
             "energy_kcal": 300, "protein_g": 5, "fat_g": 12, "carbs_g": 40, "sat_fat_g": null,
             "free_sugar_g": 18, "fibre_g": 2}}]}),
     );
-    assert_eq!(value(&logged, "/day/totals/sat_fat_g/value"), Value::Null);
-    assert_eq!(
-        value(&logged, "/day/totals/sat_fat_g/complete"),
-        json!(false)
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(
+        message.contains("sat_fat_g") && message.contains("best guess"),
+        "{message}"
     );
-    assert_eq!(value(&logged, "/day/complete"), json!(false));
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "a pie", "items": [{"description": "pie", "estimate": true, "values": {
+            "energy_kcal": 300, "protein_g": 5, "fat_g": 12, "carbs_g": 40, "sat_fat_g": 5,
+            "free_sugar_g": 18, "fibre_g": 2}}]}),
+    );
+    assert_eq!(value(&logged, "/day/totals/sat_fat_g/value"), json!(5.0));
+    assert_eq!(value(&logged, "/day/complete"), json!(true));
     assert_eq!(
         value(&logged, "/day/stats/sat_fat_share/value"),
-        Value::Null
-    );
-    assert_eq!(
-        value(&logged, "/day/stats/sat_fat_share/state"),
-        json!("unknown")
+        json!(15.0)
     );
     assert_eq!(
         value(&logged, "/meal/items/0/estimates")
             .as_array()
             .map(Vec::len),
-        Some(6)
+        Some(7)
     );
 }
 
