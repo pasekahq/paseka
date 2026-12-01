@@ -1,0 +1,9 @@
+id = "plugin.activity.toggle"
+title = "On, entries, off (tools gone, data kept), on again with the same entries"
+tags = ["plugin", "plugin:activity", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261215
+timeout_s = 600
+# crates/core/tests/plugins.rs: the_activity_package_is_a_plugin_of_the_host

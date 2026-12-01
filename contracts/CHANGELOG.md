@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.4
+- Additive (ADR-0147): `ViewKind` value `settings`, `views/settings.json`, the form of a plugin's
+  own data (the activity plugin's kinds and goals) that a client draws on the plugin's page in
+  Settings → Plugins; `PluginEntry.tabs` lists it. The description of `Component.metric` says that
+  a `stat` without one whose answer has an array `stats` shows one stat per item.
+
 ## C12 0.1.3
 - Additive (ADR-0143, goal nudges of the core): `Manifest.goals` (`GoalsDecl`: a `read` `tool`),
   the plugin's goals; that tool answers `GoalState` (`day`, `items` of `GoalItem`: `id`, `label`,

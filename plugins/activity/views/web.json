@@ -1,0 +1,75 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "stat",
+      "id": "goals",
+      "title": {
+        "en": "Goals",
+        "ru": "Цели"
+      },
+      "tool": "activity_day",
+      "args": {
+        "day": "$day"
+      }
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "activity_waiting",
+      "args": {},
+      "write_tool": "activity_waiting"
+    },
+    {
+      "type": "ledger",
+      "id": "entries",
+      "title": {
+        "en": "Entries of the day",
+        "ru": "Записи дня"
+      },
+      "tool": "activity_day",
+      "args": {
+        "day": "$day"
+      },
+      "write_tool": "activity_correct"
+    },
+    {
+      "type": "matrix",
+      "id": "week",
+      "title": {
+        "en": "The week by kind",
+        "ru": "Неделя по видам"
+      },
+      "tool": "activity_period",
+      "args": {
+        "to": "$day",
+        "week": true
+      }
+    },
+    {
+      "type": "series",
+      "id": "days",
+      "title": {
+        "en": "30 days by kind",
+        "ru": "30 дней по видам"
+      },
+      "tool": "activity_period",
+      "args": {
+        "to": "$day",
+        "days": 30
+      }
+    },
+    {
+      "type": "settings",
+      "id": "settings",
+      "title": {
+        "en": "Kinds and goals",
+        "ru": "Виды и цели"
+      }
+    }
+  ]
+}

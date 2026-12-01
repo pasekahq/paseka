@@ -100,7 +100,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
   `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
   tested with a fake clock. `tests/plugins.rs` runs it with the real
-  `paseka-plugin-nutrition` and `paseka-plugin-finances` and the
+  `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

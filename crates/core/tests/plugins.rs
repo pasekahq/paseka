@@ -1424,3 +1424,106 @@ fn the_finances_package_is_a_plugin_of_the_host() {
         .unwrap();
     assert_eq!(month["records"].as_array().map(Vec::len), Some(1));
 }
+
+/// The activity package of this repository with its real program (ADR-0147, evals
+/// `plugin.activity.toggle` and `.rights`): enable copies the skill and seeds no kind, its views
+/// are the tab and the settings form, a kind the owner has not got is a question on Home and its
+/// yes logs the entry, an entry from the agent's face reads the same on the client's, off answers
+/// `off` and keeps the store byte for byte, on again shows the entry.
+#[test]
+fn the_activity_package_is_a_plugin_of_the_host() {
+    let (scratch, settings) = install("activity");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &settings.dir.join("activity"),
+    );
+    assert!(
+        settings.bin_dir.join("paseka-plugin-activity").is_file(),
+        "no paseka-plugin-activity in {}; build the workspace (cargo test --workspace)",
+        settings.bin_dir.display()
+    );
+    let host = Host::open(settings).unwrap();
+    let entry = host.enable("activity", "ru").unwrap();
+    assert!(entry.enabled);
+    assert_eq!(entry.title, "Спорт и движение");
+    assert_eq!(entry.tabs, [ViewKind::Web, ViewKind::Settings]);
+    assert!(
+        scratch
+            .0
+            .join("skills/plugin-activity/activity-logging/SKILL.md")
+            .is_file()
+    );
+    let kinds = host
+        .call("activity", "activity_kinds", Map::new(), Face::Client, "ru")
+        .unwrap();
+    assert_eq!(kinds["items"], json!([]));
+
+    let asked = host
+        .call(
+            "activity",
+            "activity_log",
+            args(json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": 30})),
+            Face::Agent,
+            "ru",
+        )
+        .unwrap();
+    assert_eq!(asked["logged"], Value::Null);
+    let waiting: Vec<_> = host
+        .waiting("ru")
+        .into_iter()
+        .filter(|w| w.plugin == "activity")
+        .collect();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].options[0], "Создать и записать");
+    let answered = host
+        .call(
+            "activity",
+            "activity_waiting",
+            args(json!({"answer": {"id": waiting[0].id, "option": "Создать и записать"}})),
+            Face::Client,
+            "ru",
+        )
+        .unwrap();
+    assert_eq!(answered["answered"]["applied"], json!(true));
+    host.call(
+        "activity",
+        "activity_goal_set",
+        args(json!({"kind": "отжимания", "period": "day", "min": 100})),
+        Face::Agent,
+        "ru",
+    )
+    .unwrap();
+    let day = host
+        .call("activity", "activity_day", Map::new(), Face::Client, "ru")
+        .unwrap();
+    assert_eq!(day["entries"].as_array().map(Vec::len), Some(1));
+    assert_eq!(day["stats"][0]["stat"]["value"], json!(30));
+    assert_eq!(day["stats"][0]["stat"]["state"], json!("under"));
+    let view = host.view("activity", ViewKind::Web).unwrap();
+    assert!(
+        view.components
+            .iter()
+            .any(|c| c.tool.as_deref() == Some("activity_period"))
+    );
+    let form = host.view("activity", ViewKind::Settings).unwrap();
+    assert_eq!(form.components[0].tool.as_deref(), Some("activity_kinds"));
+    assert_eq!(
+        form.components[0].write_tool.as_deref(),
+        Some("activity_kind_upsert")
+    );
+
+    let store = host.store_dir("activity");
+    let bytes = fs::read(store.join("store.sqlite")).unwrap();
+    host.disable("activity", "en").unwrap();
+    assert!(!scratch.0.join("skills/plugin-activity").exists());
+    let off = host
+        .call("activity", "activity_day", Map::new(), Face::Agent, "en")
+        .unwrap_err();
+    assert_eq!(off.code, RefusalCode::Off);
+    assert_eq!(fs::read(store.join("store.sqlite")).unwrap(), bytes);
+    host.enable("activity", "en").unwrap();
+    let day = host
+        .call("activity", "activity_day", Map::new(), Face::Agent, "en")
+        .unwrap();
+    assert_eq!(day["entries"].as_array().map(Vec::len), Some(1));
+}

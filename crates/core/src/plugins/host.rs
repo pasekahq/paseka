@@ -249,7 +249,7 @@ impl Host {
     /// The entry of `package` in `lang`.
     pub fn entry(&self, package: &Package, lang: &str) -> PluginEntry {
         let m = &package.manifest;
-        let tabs = [ViewKind::Web, ViewKind::Card]
+        let tabs = [ViewKind::Web, ViewKind::Card, ViewKind::Settings]
             .into_iter()
             .filter(|kind| {
                 package
