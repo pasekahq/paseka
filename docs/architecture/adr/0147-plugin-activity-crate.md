@@ -58,6 +58,9 @@ owner's data with no list in the package; the calorie balance is out of scope.
    `activity_day`, each goal against the day and the day's entries. `activity_goals` answers C12
    `GoalState` of ADR-0143 for the goal nudges, and the manifest declares it as `[goals]` (C12
    0.1.3): the core's goal nudges are the only reminders about a goal (the owner's answer 5).
+   Each item is `kind:<id>:<period>`, its label the kind's name, `pace` false for a kind marked
+   one go. C12 holds at most 64 items and kinds have no limit, so past 64 goals the ones still
+   `under` are kept first, in the owner's order (ADR-0143 phase 4 amendment).
 9. **Kinds and goals in Settings → Plugins.** The kinds and goals form lives on the plugin's page
    in Settings → Plugins, never on the tab (ADR-0130 section 10, the owner's remark 9). C12 0.1.4
    (additive) adds the view kind `settings` (`views/settings.json`): the host lists it in
