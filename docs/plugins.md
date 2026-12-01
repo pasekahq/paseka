@@ -34,10 +34,14 @@ turning a plugin on sends nothing unasked.
 
 ## Finances («Финансы»)
 
-The plugin `finances` (ADR-0142, ADR-0144, [`plugins/finances`](../plugins/finances/README.md)) is a
+The plugin `finances` (ADR-0142, ADR-0144, ADR-0148, [`plugins/finances`](../plugins/finances/README.md)) is a
 money journal. Tell the assistant what you spent or got ("такси 12 евро"), and it stores the record
 with your words, its category and its currency. It never guesses: without an amount or a currency it
-stores nothing and asks, and the question also waits under «Ждёт вас». Deposits you paid and debts
+stores nothing and asks, and the question also waits under «Ждёт вас». Send a photo of a receipt and
+the assistant logs it once with its shop, number and lines (the photo stays in your archive; the
+same receipt twice is refused, and a purchase you already named gets the receipt attached). An
+order the assistant places for you (food, a taxi) is logged by it once delivered or over, with the
+final amount and its lines, marked «заказ секретаря» on the tab. Deposits you paid and debts
 are balances («Мне должны», «Я должен»), never expenses. Every record keeps its own currency; the
 totals are in the main currency, a setting of the plugin in Settings → Plugins → «Финансы» (EUR by
 default), converted at the reference rate of the record's day (the ECB's; for the dinar the
@@ -46,7 +50,7 @@ A total that lacks a rate says which amounts it left out. Its tab shows the mont
 income, the records, the expenses by category, the open deposits and debts, the expenses of each
 day over 30 days and six months by category, all in whole units with the currency. Its block in the
 evening summary is the day's expenses and open questions. Amounts never leave the install.
-The salary (ADR-0148): name its day of the month and currency in Settings → Plugins → «Финансы»
+The salary (ADR-0149): name its day of the month and currency in Settings → Plugins → «Финансы»
 (or tell the assistant), and on that day the assistant asks whether it came in, how much and on
 which day; unanswered, it asks again the next day, three times at most, and stops once the salary
 is logged. It never writes an amount you did not name, not even the usual one.

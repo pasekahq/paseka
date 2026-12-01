@@ -1,4 +1,4 @@
-//! The salary of ADR-0142 phase 3 (ADR-0148): the plan is three settings of the plugin (the day
+//! The salary of ADR-0142 phase 3 (ADR-0149): the plan is three settings of the plugin (the day
 //! of the month, the currency, the time of the question), the host's monthly schedule calls
 //! `finances_salary` on that day and the two after it, and the tool opens one question per month
 //! holding a draft income without an amount. The owner's answer logs the income; the amount is

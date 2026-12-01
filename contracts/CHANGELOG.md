@@ -6,7 +6,7 @@ enum value or operation; a field becoming required; a type or validation keyword
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
 ## C12 0.1.5
-- Additive (ADR-0148): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
+- Additive (ADR-0149): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
   of the month) and `Schedule.days` (1 to 7, the days in a row it falls on); with `at_setting` the
   host makes a monthly hive series on those days, none while a value is empty. The finances
   plugin's salary question is the first.

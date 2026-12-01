@@ -1,4 +1,4 @@
--- The salary of ADR-0142 phase 3 (ADR-0148). Its plan is three settings of the plugin
+-- The salary of ADR-0142 phase 3 (ADR-0149). Its plan is three settings of the plugin
 -- (`salary_day`, `salary_currency`, `salary_time`); this table counts the questions of each month,
 -- at most three, and names the open one. No amount is ever stored here.
 CREATE TABLE salary_ask (

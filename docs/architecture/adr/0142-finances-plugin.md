@@ -140,8 +140,8 @@ Through the secretary, msg 15140 and 15142:
 6. Budgets: out of scope (default).
 7. Bank statements: later, their own card (default).
 
-Phase 1 is ADR-0144. Phase 3, the salary, is ADR-0148: the `income_plan` is the plugin's salary
-settings in Settings → Plugins, its schedule a monthly one of C12 0.1.5.
+Phase 1 is ADR-0144. Phase 2 is ADR-0148. Phase 3, the salary, is ADR-0149: the `income_plan` is the
+plugin's salary settings in Settings → Plugins, its schedule a monthly one of C12 0.1.5.
 
 ## Consequences
 

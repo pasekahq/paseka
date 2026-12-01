@@ -103,7 +103,7 @@
     "version": "0.1.5",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0148"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0149"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",
