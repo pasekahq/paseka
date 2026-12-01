@@ -567,6 +567,7 @@ fn install_source(tag: &str) -> (Scratch, Settings) {
     .unwrap();
     let toml = FAKE_TOML
         .replace("name = \"fake\"", "name = \"source\"")
+        .replace("contract = \"0.1.0\"", "contract = \"0.1.6\"")
         .replace(
             "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.1\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
             "",
@@ -1805,4 +1806,25 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
     assert_eq!(synced["synced"], json!(false));
     host.disable("garmin", "ru").unwrap();
     assert_eq!(host.run_jobs(start + 3_600), None);
+}
+
+/// A package declaring C12 before 0.1.6 (nutrition declares 0.1.3 with a network host) gets
+/// neither `broker` nor `secrets`: its program, built before them, refuses an unknown field.
+#[test]
+fn a_package_before_c12_0_1_6_gets_no_broker_and_no_secret() {
+    let (_scratch, settings) = install_source("source-old");
+    let toml = settings.dir.join("source/plugin.toml");
+    let text = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("contract = \"0.1.6\"", "contract = \"0.1.5\"");
+    fs::write(&toml, text).unwrap();
+    let host = Host::open(settings).unwrap();
+    host.enable("source", "en").unwrap();
+    let context = host
+        .call("source", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(
+        (&context["broker"], &context["secrets"]),
+        (&Value::Null, &Value::Null)
+    );
 }

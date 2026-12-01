@@ -29,7 +29,7 @@ use fake_gateway::{
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c4g::{
-    ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
@@ -37,10 +37,12 @@ use paseka_contracts::generated::c6::{
     TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use paseka_engine::agent::text_message;
 use paseka_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
-use paseka_engine::journal::{Journal, Writer};
+use paseka_engine::journal::{Home, Journal, Writer};
 use paseka_engine::serve::{
-    Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner, Server,
+    Detach, Detaching, Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner,
+    Server,
 };
 use paseka_engine::tools::{Interrupt, Reaction};
 use serde_json::{Value, json};
@@ -826,7 +828,7 @@ fn a_missing_or_invalid_serve_setting_names_its_key_and_variable_and_exits_2() {
 struct Instantly;
 
 impl Runner for Instantly {
-    fn run(&self, _: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         Ending {
             outcome: TurnOutcome::Completed,
             line: None,
@@ -1791,7 +1793,7 @@ struct Lingering {
 }
 
 impl Runner for Lingering {
-    fn run(&self, _: &Input, interrupt: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, _: &Input, interrupt: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let first = {
             let mut handles = self.handles.lock().unwrap();
             handles.push(interrupt.clone());
@@ -1876,7 +1878,7 @@ struct Panicking {
 }
 
 impl Runner for Panicking {
-    fn run(&self, _: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let first = {
             let mut runs = self.runs.lock().unwrap();
             *runs += 1;
@@ -1968,7 +1970,7 @@ struct Deciding {
 }
 
 impl Runner for Deciding {
-    fn run(&self, _: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let first = {
             let mut runs = self.runs.lock().unwrap();
             *runs += 1;
@@ -2043,7 +2045,13 @@ fn a_turn_an_interrupt_claims_after_its_runner_decided_ends_interrupted() {
 struct Narrating;
 
 impl Runner for Narrating {
-    fn run(&self, _: &Input, interrupt: &Interrupt, interim: &mut dyn FnMut(&str)) -> Ending {
+    fn run(
+        &self,
+        _: &Input,
+        interrupt: &Interrupt,
+        _: &Detach,
+        interim: &mut dyn FnMut(&str),
+    ) -> Ending {
         interim("before");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !interrupt.is_interrupted() {
@@ -2507,7 +2515,7 @@ fn a_newer_request_for_a_turn_releases_the_held_one_at_once_with_what_it_has() {
 struct Sized;
 
 impl Runner for Sized {
-    fn run(&self, input: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         Ending {
             outcome: TurnOutcome::Completed,
             line: None,
@@ -2578,7 +2586,7 @@ fn a_page_carries_the_events_that_fit_512_kib_and_an_event_too_big_alone_answers
 struct Reacting;
 
 impl Runner for Reacting {
-    fn run(&self, input: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let message_id = input.request.message_id.unwrap();
         Ending {
             outcome: TurnOutcome::Completed,
@@ -2628,6 +2636,190 @@ fn a_turn_hands_its_reactions_over_as_reaction_events_before_final() {
     );
 }
 
+/// Seats every turn on the journal at `path`, registers card `card-7` for it, then waits for a
+/// release and ends with an interim, a reaction and an answer.
+struct Carded {
+    path: std::path::PathBuf,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Runner for Carded {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        interim: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let writer = Writer::open(&self.path).unwrap();
+        let start = writer
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        let _seated = detach.seat(
+            Home::new(start),
+            vec![text_message(Role::User, &input.request.prompt)],
+        );
+        self.release.lock().unwrap().recv().unwrap();
+        interim("Still counting.");
+        Ending {
+            outcome: TurnOutcome::Completed,
+            line: None,
+            answer: Some("There are 42.".to_owned()),
+            reactions: vec![Reaction {
+                message_id: 7,
+                emoji: "👍".to_owned(),
+            }],
+            resets_at: None,
+            tools_ran: Some(false),
+        }
+    }
+
+    fn register_card(&self, _: &str, _: &Input) -> Option<String> {
+        Some("card-7".to_owned())
+    }
+}
+
+#[test]
+fn a_detached_turn_carries_its_card_and_ends_in_its_record_with_nothing_more_on_its_stream() {
+    let dir = Scratch::new();
+    let (release, on_release) = mpsc::sync_channel(1);
+    let runner = Arc::new(Carded {
+        path: dir.path("journal.sqlite3"),
+        release: Mutex::new(on_release),
+    });
+    let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+        after: Duration::from_millis(100),
+        hand_off: "It goes on.".to_owned(),
+    }));
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw).body
+    };
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    let page = |after: u64| -> TurnEventsPage {
+        serde_json::from_slice(&call(
+            "turn_events",
+            json!({"session": "chat", "turn": id, "after": after}),
+        ))
+        .unwrap()
+    };
+    let detached = page(1);
+
+    let record = server.detached();
+    assert_eq!(
+        serde_json::to_value(&detached.events).unwrap(),
+        json!([{"seq": 2, "type": "detached", "text": "It goes on.", "card": "card-7"}])
+    );
+    assert_eq!(record.len(), 1);
+    assert_eq!(
+        (
+            record[0].turn.as_str(),
+            record[0].card.as_deref(),
+            &record[0].ending
+        ),
+        (id.as_str(), Some("card-7"), &None)
+    );
+    release.send(()).unwrap();
+    let ended = page(2);
+    assert_eq!((ended.state, ended.events.len()), (TurnState::Ended, 0));
+    let (ending, _) = server.detached()[0].ending.clone().unwrap();
+    assert_eq!(ending.answer.as_deref(), Some("There are 42."));
+    assert_eq!(page(0).events.len(), 2);
+}
+
+/// Seats its turn on the journal at `path` and withdraws the seat at once, as a runner whose
+/// work is over does, then waits for a release and fails.
+struct Spent {
+    path: std::path::PathBuf,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Runner for Spent {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let start = Writer::open(&self.path)
+            .unwrap()
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        let prompt = text_message(Role::User, &input.request.prompt);
+        drop(detach.seat(Home::new(start), vec![prompt]));
+        self.release.lock().unwrap().recv().unwrap();
+        Ending {
+            outcome: TurnOutcome::Failed,
+            line: Some("paseka-engine: gateway error".to_owned()),
+            answer: None,
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: None,
+        }
+    }
+}
+
+#[test]
+fn a_turn_whose_runner_withdrew_its_seat_stays_attached_past_n_and_ends_as_it_ended() {
+    let dir = Scratch::new();
+    let (release, on_release) = mpsc::sync_channel(1);
+    let runner = Arc::new(Spent {
+        path: dir.path("journal.sqlite3"),
+        release: Mutex::new(on_release),
+    });
+    let after = Duration::from_millis(100);
+    let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+        after,
+        hand_off: "It goes on.".to_owned(),
+    }));
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw).body
+    };
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    let status = || -> TurnReport {
+        let status: SessionStatus =
+            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
+                .unwrap();
+        status.turn.unwrap()
+    };
+    std::thread::sleep(after * 3);
+
+    assert_eq!(status().state, TurnState::Running);
+    assert_eq!(server.detached(), []);
+    release.send(()).unwrap();
+    assert_eq!(until_ended(&id, status).outcome, Some(TurnOutcome::Failed));
+    let page: Value = serde_json::from_slice(&call(
+        "turn_events",
+        json!({"session": "chat", "turn": id, "after": 0}),
+    ))
+    .unwrap();
+    assert_eq!(
+        page["events"],
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "end", "outcome": "failed", "line": "paseka-engine: gateway error"},
+        ])
+    );
+}
+
 /// A synthetic vendor-prefixed token, assembled so no source line holds the key shape.
 fn vendor_token() -> String {
     format!("{}-ant-{}", "sk", "fakefakefakefake0123")
@@ -2638,7 +2830,7 @@ fn vendor_token() -> String {
 struct Leaking;
 
 impl Runner for Leaking {
-    fn run(&self, input: &Input, _: &Interrupt, _: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
         let leak = format!(
             "key {} sent with Authorization: Bearer {}",
             vendor_token(),
@@ -2724,7 +2916,7 @@ fn bare_bearer() -> String {
 struct Chatty;
 
 impl Runner for Chatty {
-    fn run(&self, _: &Input, _: &Interrupt, interim: &mut dyn FnMut(&str)) -> Ending {
+    fn run(&self, _: &Input, _: &Interrupt, _: &Detach, interim: &mut dyn FnMut(&str)) -> Ending {
         interim(&format!("checking key {}", vendor_token()));
         Ending {
             outcome: TurnOutcome::Completed,

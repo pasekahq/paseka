@@ -435,6 +435,24 @@ because the text as written did not fit the engine:
    stays the model's judgement under the seed of section 7, checked live on the reference
    deployment until the scenarios exist.
 
+## Amendment of 2026-12-01: phase 3, the web
+
+Phase 3 (`paseka-api`'s web client) follows section 4. What the text did not say, and how it is done:
+
+1. **Where the evening summary's time goes.** It stays in the block Time, as a row beside the day
+   start and the quiet window, not in «Подсказки по целям»: it is not a goal nudge (ADR-0139).
+2. **«Не напоминать про» and a plugin that is off.** The host lists the installed plugins with
+   `[goals]`; the web shows a checkbox only for those that are on. A plugin that is off and was
+   excluded stays in `goal_nudges_exclude` when another box changes, so turning it on again does
+   not silently start nudges about it.
+3. **Saving.** Every value of the block is saved as soon as it changes (one `core_settings_set`
+   each); the quiet window has one save for both ends and sends them in the order that never makes
+   the window empty on the way (the host refuses `quiet_start` equal to `quiet_end`). A refusal
+   (N or M out of range) is shown under the block.
+4. **One screen.** Settings → General keeps to one 1440×900 screen in the two-column themes: look,
+   server and session stack on the left, time and goal nudges on the right. The theme «Список» is
+   one column by design and scrolls, as it did before this block.
+
 ## Amendment of 2026-12-01: phase 4, activity
 
 `activity_goals` (ADR-0147 section 8) follows section 1 with one change:

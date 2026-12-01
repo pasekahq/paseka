@@ -180,13 +180,13 @@ impl Journal {
     }
 
     /// At most `limit` sessions other than `except` that have visible messages, the most
-    /// recently active first.
+    /// recently active first; a background session, the work of a detached turn, is not one.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
     pub fn recent(&self, except: u64, limit: usize) -> Result<Vec<Listed>, Error> {
         let sql = format!(
-            "SELECT s.id, s.key, min(v.at), max(v.at), count(*), (SELECT f.content {VISIBLE} AND m.session = s.id AND f.role = 'user' ORDER BY m.n LIMIT 1) FROM sessions s JOIN (SELECT m.session, m.at {VISIBLE}) v ON v.session = s.id WHERE s.id != ?1 GROUP BY s.id ORDER BY max(v.at) DESC, min(v.at) DESC, s.id DESC LIMIT ?2"
+            "SELECT s.id, s.key, min(v.at), max(v.at), count(*), (SELECT f.content {VISIBLE} AND m.session = s.id AND f.role = 'user' ORDER BY m.n LIMIT 1) FROM sessions s JOIN (SELECT m.session, m.at {VISIBLE}) v ON v.session = s.id WHERE s.id != ?1 AND s.parent IS NULL GROUP BY s.id ORDER BY max(v.at) DESC, min(v.at) DESC, s.id DESC LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(

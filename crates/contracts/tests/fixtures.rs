@@ -325,6 +325,8 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.queue_full.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.queued.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.started.json");
+    roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.detached.json");
+    roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.detached_card.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.dropped.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.end_completed.json");
     roundtrip::<c::TurnEvent>("c6/valid/TurnEvent.end_quota_exhausted.json");
