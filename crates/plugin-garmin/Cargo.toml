@@ -1,0 +1,33 @@
+[package]
+name = "paseka-plugin-garmin"
+description = "The program of the garmin source plugin (C12): the owner's Garmin days and activities through Garmin's Personal API, over the host's network broker (ADR-0151)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-plugin-garmin"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+# ADR-0151: the connected socket arrives from the host's broker by SCM_RIGHTS (C11 BrokerReply).
+rustix.workspace = true
+# ADR-0151: TLS over the brokered socket, the ADR-0015 stack (rustls with ring, bundled roots)
+# without an HTTP client crate: three GET/POST requests with `Connection: close`.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = { version = "1", default-features = false }
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Source plugin: the garmin program of C12, the owner's Garmin days and activities through Garmin's Personal API over the host's broker (ADR-0151)."
+contracts = ["C11", "C12"]
