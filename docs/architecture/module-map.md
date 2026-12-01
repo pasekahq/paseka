@@ -8,7 +8,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
-| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-contracts` | rustix, serde_json, sha2 |
+| `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-contracts` | miniz_oxide, rustix, serde_json, sha2 |
 | `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts`, `paseka-stash` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |

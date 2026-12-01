@@ -13,6 +13,7 @@ name = "paseka-api"
 path = "src/main.rs"
 
 [dependencies]
+miniz_oxide.workspace = true
 paseka-contracts.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
