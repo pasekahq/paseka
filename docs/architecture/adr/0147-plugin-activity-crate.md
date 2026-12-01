@@ -3,14 +3,14 @@
 Status: proposed
 Date: 2026-12-01
 Affects: crates/plugin-activity, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/activity, contract:C12, crates/api, crates/core, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/architecture/module-map.md
-Relates to: ADR-0141 (the activity plugin «Спорт и движение», its phases and the owner's answers),
+Relates to: ADR-0141 (the activity plugin "Sport and movement", its phases and the owner's answers),
 ADR-0133 and ADR-0144 (the nutrition and finances crates, the pattern), ADR-0129 (C12 and the
 host), ADR-0130 (paseka-api and the web client, section 10: a plugin's settings have one place),
 ADR-0139 (one evening summary), ADR-0143 (goal nudges: `activity_goals`)
 
 ## Context
 
-ADR-0141 makes «Спорт и движение» a product plugin and asks for its program as the crate
+ADR-0141 makes "Sport and movement" a product plugin and asks for its program as the crate
 `crates/plugin-activity`, with a record like ADR-0133. Its phase 1 is manual only: the owner's
 own kinds of activity, goals per kind by day or week, entries from the chat and the web, the web
 tab and the block of the evening summary. The owner's answers (2026-12-01, msg 15171 and 15173,
@@ -53,7 +53,7 @@ owner's data with no list in the package; the calorie balance is out of scope.
 7. **Duplicates.** An entry of the same kind and amount within the hour of another is refused as
    `duplicate` unless `force` (the owner says it is another one), as nutrition does.
 8. **What the tab shows** (`views/web.json`): one `stat` per goal in force (today's value, or the
-   week's for a weekly goal), «Ждёт вас», the day's entries, the ISO week as a matrix of days by
+   week's for a weekly goal), "Waiting for you", the day's entries, the ISO week as a matrix of days by
    kind with the week's totals, and 30 days per kind as a series. The two tables have a column
    for each active kind and for each kind with an entry in the shown period (the owner,
    2026-12-01): a kind is active while it has an entry in the last 30 days, a goal in force, or is
@@ -109,7 +109,7 @@ through that plugin's declared read tools, relayed by the host.
     `unavailable`: nothing is imported and the run succeeds (unknown, not zero); any other failure
     is a refusal, so the host delivers the event again.
 13. **A device type is a question.** A type with no `source_map` row (the day's steps are the type
-    `steps`) is one question per type on «Ждёт вас»: one of the owner's kinds (for steps, those
+    `steps`) is one question per type on "Waiting for you": one of the owner's kinds (for steps, those
     counted in steps or times), a new kind named from the type (created only by this answer), or
     "don't record". The records of the type wait in `source_pending` and are imported by the
     answer, which is kept in `source_map`.

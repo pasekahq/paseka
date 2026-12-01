@@ -1,4 +1,4 @@
-# The activity product plugin «Спорт и движение» (ADR-0141, ADR-0147). Its JSON form is C12
+# The activity product plugin "Sport and movement" (ADR-0141, ADR-0147). Its JSON form is C12
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"

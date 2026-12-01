@@ -1,6 +1,6 @@
 # AGENTS.md — `paseka-plugin-finances`
 
-The program of the finances product plugin «Финансы» (ADR-0142, ADR-0144, ADR-0148, the salary ADR-0150): one C12 `Request` on
+The program of the finances product plugin "Finances" (ADR-0142, ADR-0144, ADR-0148, the salary ADR-0150): one C12 `Request` on
 stdin, one `Response` on stdout per run; the store `store.sqlite` in the directory the host names.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
