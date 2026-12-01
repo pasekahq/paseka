@@ -1,0 +1,9 @@
+id = "plugin.garmin.history"
+title = "The history: a preview stores nothing; the import once, re-import adds nothing"
+tags = ["plugin", "plugin:garmin", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261225
+timeout_s = 600
+# crates/plugin-garmin/tests/tools.rs

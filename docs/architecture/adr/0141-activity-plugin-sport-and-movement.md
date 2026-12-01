@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
-Amended by: ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
+Amended by: ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
 Relates to: ADR-0126 (product plugins; `garmin` worked through in section 10, `body` in phase 5),
 ADR-0129 (C12 and the host), ADR-0130 (paseka-api and the web client), ADR-0133 (the crate of a
 plugin's program, the pattern for `plugin-activity`), ADR-0139 (one evening summary with a block
@@ -136,6 +136,9 @@ Through the secretary, msg 15171 with its defaults, confirmed by msg 15173 («З
 3. A manual entry and a device's of the same thing: ask which record to keep (default; phase 2).
 4. Garmin: optional, through the unofficial client, with the warning on its settings page
    (default; its own record).
+   (Amended by ADR-0151: Garmin opened an official Personal API to individuals in October 2026;
+   `garmin` uses it with the owner's own key from /secret, and the warning on its settings page
+   is about the key's expiry and the API being new.)
 5. Reminders: none of its own. Goals feed the core's goal nudges (ADR-0143, `activity_goals`);
    the evening summary's block stays.
 6. Garmin history from the reference deployment: imported once, with a preview (phase 2).
