@@ -655,7 +655,7 @@ impl Host {
     /// an answer that files a hundred days is one commit, not a hundred (each a few fsyncs).
     fn take_events(&self, package: &Package, response: &Response, now: i64) {
         let declared = package.manifest.event.as_deref().unwrap_or_default();
-        let mut taken: Vec<(&str, Option<&str>, String, Vec<(String, String)>)> = Vec::new();
+        let mut kept = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
             if !declared.iter().any(|d| d.name == event.name) {
                 eprintln!(
@@ -665,24 +665,27 @@ impl Host {
                 );
                 continue;
             }
-            let payload = Value::Object(event.payload.clone()).to_string();
-            let listeners = self.listeners(package.name(), &event.name);
-            taken.push((
-                event.name.as_str(),
-                event.day.as_deref(),
-                payload,
-                listeners,
-            ));
+            kept.push(event);
         }
-        if taken.is_empty() {
+        if kept.is_empty() {
             return;
         }
-        let events: Vec<Emitted<'_>> = taken
+        let payloads: Vec<String> = kept
             .iter()
-            .map(|(name, day, payload, listeners)| Emitted {
+            .map(|e| Value::Object(e.payload.clone()).to_string())
+            .collect();
+        let listeners: Vec<Vec<(String, String)>> = kept
+            .iter()
+            .map(|e| self.listeners(package.name(), &e.name))
+            .collect();
+        let events: Vec<Emitted<'_>> = kept
+            .iter()
+            .zip(&payloads)
+            .zip(&listeners)
+            .map(|((e, payload), listeners)| Emitted {
                 emitter: package.name(),
-                name,
-                day: *day,
+                name: &e.name,
+                day: e.day.as_deref(),
                 payload,
                 at: now,
                 listeners,
