@@ -281,6 +281,25 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .bcol-waiting .bcard { border-left: 3px solid var(--attn); }
 .bcol-check .bcard { border-left: 3px solid var(--text); }
 .bcol-done .bcard { opacity: .85; }
+.bcard-open { color: inherit; text-decoration: none; }
+.bcard-open:hover, .bcard-open:focus-visible { text-decoration: underline; }
+.bcard:has(.bcard-open:hover) { border-color: var(--text); }
+/* One card of the board (read only): status, task, now and rounds beside the report. */
+.card-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .card-grid { grid-template-columns: minmax(0, 1fr); } }
+.card-side { display: grid; gap: 12px; min-width: 0; }
+.card-goal { white-space: pre-wrap; max-height: 12em; overflow-y: auto; }
+.card-pre { margin: 6px 0 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); max-height: 40vh; overflow-y: auto; }
+.card-report-text { max-height: calc(100vh - 220px); }
+.card-long > summary { cursor: pointer; margin-top: 6px; }
+.card-round-list, .card-runs, .card-steers, .card-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.card-round { padding: 6px 0; border-top: 1px solid var(--line); }
+.card-round:first-child { border-top: 0; }
+.card-run { padding-left: 10px; border-left: 2px solid var(--line); }
+.card-who { font-weight: 600; }
+.card-result { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.card-sub { margin: 10px 0 4px; }
+.card-event { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /* ---------- home ---------- */
 .home-list > li { display: grid; grid-template-columns: 6.6em minmax(0, 1fr); gap: 2px 8px; }
