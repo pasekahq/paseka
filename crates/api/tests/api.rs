@@ -1382,4 +1382,11 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
         css.contains(".blk-goals {"),
         "the block's place on the page"
     );
+    // Live on 5wce with a real version string the page was 915 px tall at 24 px between the
+    // blocks; 16 px keeps it within one 1440×900 screen.
+    let wide = css
+        .lines()
+        .find(|l| l.starts_with("  .main[data-page=\"settings\"] { grid-template-columns"))
+        .expect("the settings' two columns");
+    assert!(wide.contains("row-gap: 16px"), "{wide}");
 }

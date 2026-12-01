@@ -154,8 +154,9 @@ millisecond. The operation also records the time of the owner's last turn (secti
 id unique per offer.
 
 **The engine.** At the start of every turn whose input the owner sent, and only then, the engine
-asks `goals_context` on `plugins.socket`, bounded by 150 ms in total as the garden's pointers are
-(ADR-0077 section 2). Turns that never ask:
+asks `goals_context` on `plugins.socket`, bounded by 400 ms in total as the garden's pointers are
+(ADR-0077 section 2; first 150 ms, raised after the host took 157 ms on two real turns and the offers
+were lost). Turns that never ask:
 
 - event turns of the owner inbox: reminders, the evening summary, watchdog alerts;
 - reaction wake-ups;
@@ -453,3 +454,15 @@ Phase 3 (`paseka-api`'s web client) follows section 4. What the text did not say
    server and session stack on the left, time and goal nudges on the right. The theme «Список» is
    one column by design and scrolls, as it did before this block.
 
+## Amendment of 2026-12-01: phase 4, activity
+
+`activity_goals` (ADR-0147 section 8) follows section 1 with one change:
+
+1. **At most 64 items (section 1, "one per goal in force").** C12 `GoalState.items` holds at most
+   64, and the activity plugin's kinds have no limit, so a day and a week goal of 33 kinds would
+   already break the contract. A plugin with more goals than that keeps the ones still `under`
+   first, in its own order, then the others up to 64. Only an `under` item can be a nudge
+   (section 3, rule 1), so nothing the core could say is lost.
+2. **Language.** The host fetches the state in the install language (`engine.language`); the
+   labels and units of the offer are in that language, whatever the turn's language.
+3. **Open questions.** Phase 4 touches none of them.

@@ -375,6 +375,32 @@ fn only_a_top_level_owner_turn_asks_and_none_without_the_socket() {
 }
 
 #[test]
+fn an_offer_after_the_old_150_ms_deadline_still_reaches_the_turn() {
+    let fake = FakeGateway::start(vec![text_step("Берлин.\n\n⟦goal⟧ Белка ещё 15 г.")]);
+    let dir = Scratch::new();
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::from_millis(250),
+        Box::new(|asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => offer("slow"),
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+    let (_, reply) = owner_turn(&engine, "А Германии?", "telegram");
+    assert_eq!(reply.as_deref(), Some("Берлин.\n\nБелка ещё 15 г."));
+    let input = sent_input(&fake, 0);
+    assert!(input.contains("<goals-today>"), "{input}");
+    assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
+    assert_eq!(
+        reports(&host),
+        [json!({"op": "goals_nudged", "offer_id": "slow", "used": true})]
+    );
+}
+
+#[test]
 fn a_host_that_is_down_or_slow_leaves_the_turn_without_the_block_and_one_stderr_line() {
     let fake = FakeGateway::start(vec![text_step("fine."), text_step("still fine.")]);
     let dir = Scratch::new();

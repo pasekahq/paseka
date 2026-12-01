@@ -84,7 +84,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   until the owner confirms it. Tests: `tests/core_prompts.rs` and the unit tests of the store.
 - The goal nudges (`src/goals.rs`, ADR-0143 section 5) are an owner-designed addition, not a
   port: only a top-level owner turn (`Origin::TopLevelOwner`) with `plugins.socket` set asks the
-  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (150 ms); a late or
+  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (400 ms, as the garden's pointers); a late or
   failed call is one stderr line and the turn runs without it. An offer becomes the
   `<goals-today>` block after the garden's pointers in the turn's ephemeral context, never
   journaled, framed by the core prompts `goal_nudges` and the tone's `goal_nudges_tone_*` in

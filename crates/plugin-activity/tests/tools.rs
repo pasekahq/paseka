@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Context, ContextLang, Op, RefusalCode, Request, RequestFace, RequestType, Response,
+    Context, ContextLang, GoalState, Op, RefusalCode, Request, RequestFace, RequestType, Response,
 };
 use paseka_plugin_activity::{handle, time};
 use serde_json::{Map, Value, json};
@@ -590,4 +590,108 @@ fn english_labels_and_unknown_tools() {
     assert_eq!(code, RefusalCode::UnknownTool);
     let (code, _) = s.refused("activity_day", json!({"day": "yesterday"}));
     assert_eq!(code, RefusalCode::Invalid);
+}
+
+/// `activity_goals` is the C12 `GoalState` of the goal nudges (ADR-0143 section 1, phase 4): an
+/// empty day is 0 and under with the whole minimum left, a goal done in one go has no pace, a day
+/// goal is met and then over its maximum, and a week goal adds the days from Monday.
+#[test]
+fn activity_goals_is_the_goal_state_of_the_nudges() {
+    let s = Store::new("goal-state");
+    let state = |args: Value| {
+        let answer = s.ok("activity_goals", args);
+        let parsed: GoalState = serde_json::from_value(answer.clone()).unwrap();
+        assert_eq!(
+            parsed.items.len(),
+            answer["items"].as_array().unwrap().len()
+        );
+        answer
+    };
+    assert_eq!(state(json!({})), json!({"day": "2026-01-15", "items": []}));
+    s.kind("отжимания", "count", "sum");
+    s.ok(
+        "activity_kind_upsert",
+        json!({"name": "бег", "unit": "km", "aggregate": "max", "one_go": true}),
+    );
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "day", "min": 50, "max": 80}),
+    );
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "бег", "period": "week", "min": 5}),
+    );
+    let empty = state(json!({}));
+    assert_eq!(
+        empty["items"][0],
+        json!({"id": "kind:1:day", "label": "отжимания", "period": "day", "unit": "раз",
+               "value": 0, "min": 50, "max": 80, "state": "under", "remaining": 50, "pace": true})
+    );
+    assert_eq!(
+        empty["items"][1],
+        json!({"id": "kind:2:week", "label": "бег", "period": "week", "unit": "км",
+               "value": 0, "min": 5, "state": "under", "remaining": 5, "pace": false})
+    );
+    // Met at the minimum, over above the maximum; the run's week holds its best day from Monday.
+    s.ok(
+        "activity_log",
+        json!({"words": "50 отжиманий", "kind": "отжимания", "amount": 50, "at": "07:00"}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "пробежал 3,5 км", "kind": "бег", "amount": "3.5", "at": "2026-01-12 08:00"}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "пробежал 2 км", "kind": "бег", "amount": 2, "at": "2026-01-14 08:00"}),
+    );
+    let met = state(json!({}));
+    assert_eq!(met["items"][0]["state"], json!("met"));
+    assert_eq!(met["items"][0]["remaining"], json!(0));
+    assert_eq!(met["items"][1]["value"], json!(3.5));
+    assert_eq!(met["items"][1]["remaining"], json!(1.5));
+    s.ok(
+        "activity_log",
+        json!({"words": "ещё 40 отжиманий", "kind": "отжимания", "amount": 40, "at": "08:30"}),
+    );
+    let over = state(json!({}));
+    assert_eq!(over["items"][0]["value"], json!(90));
+    assert_eq!(over["items"][0]["state"], json!("over"));
+    // The Sunday before is another week; its day goal was not set yet.
+    let sunday = state(json!({"day": "2026-01-11"}));
+    assert_eq!(sunday["items"], json!([]));
+}
+
+/// C12 `GoalState.items` holds at most 64 goals; kinds have no limit of their own. With more, the
+/// goals still under are kept first, as only they can be a nudge (ADR-0143 section 3).
+#[test]
+fn activity_goals_keep_within_the_contract_and_keep_the_gaps() {
+    let s = Store::new("goal-cap");
+    for i in 0..40 {
+        let name = format!("вид {i}");
+        s.kind(&name, "count", "sum");
+        s.ok(
+            "activity_goal_set",
+            json!({"kind": name, "period": "day", "min": 10}),
+        );
+        s.ok(
+            "activity_goal_set",
+            json!({"kind": name, "period": "week", "min": 70}),
+        );
+    }
+    // The first five kinds meet their day goal; their week goals stay under.
+    for i in 0..5 {
+        s.ok(
+            "activity_log",
+            json!({"words": "10", "kind": format!("вид {i}"), "amount": 10}),
+        );
+    }
+    let answer = s.ok("activity_goals", json!({}));
+    let items = answer["items"].as_array().unwrap();
+    assert_eq!(items.len(), 64);
+    assert!(items.iter().all(|i| i["state"] == json!("under")));
+    // In the owner's order: the first kind's met day goal is out, its week goal is first.
+    assert_eq!(items[0]["id"], json!("kind:1:week"));
+    // 5 week goals, then 59 of kind 6 on: the day and the week of 29 kinds and the day of kind 35.
+    assert_eq!(items[63]["id"], json!("kind:35:day"));
 }
