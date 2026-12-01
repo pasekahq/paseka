@@ -31,11 +31,14 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
    values in force on it, and `day_summary` keeps the targets it was closed with.
 4. **The values.** The seven values are energy (kcal), protein, fat, carbohydrate, saturated fat,
    free sugar and fibre (g); caffeine (mg) and salt (g) are optional. Every item must have all
-   seven, each a number or `null` (unknown); a free item without them is refused, and its numbers
-   count as known only unless the item or the value is marked an estimate. A total is the sum of
-   the known values with `complete = false` when any item's value is unknown, never a zero for
-   unknown; its state against a target is `unknown` when incomplete and under, `over` when the
-   known part is already over.
+   seven, each a number; a free item or a product without them, or with one of them `null`, is
+   refused (the owner, 2026-12-01: there are no missing values, a value not given is the agent's
+   best guess marked an estimate), and its numbers count as known only unless the item or the
+   value is marked an estimate. A total over no item is 0 (an empty day ate nothing) and so is a
+   share of energy of an empty day. A `null` stored before 2026-12-01 still counts: a total is
+   the sum of the known values with `complete = false` when any item's value is unknown, never a
+   zero for unknown; its state against a target is `unknown` when incomplete and under, `over`
+   when the known part is already over.
 5. **The day.** The host passes the day of `now`. A meal eaten at another time names `at` as
    local `HH:MM` or `YYYY-MM-DD HH:MM`; its day is the date of `at - day_start` in local time, its
    Unix time `at - utc_offset` with the offset of `now` (an `at` across a change of the offset

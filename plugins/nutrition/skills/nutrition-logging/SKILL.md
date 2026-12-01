@@ -43,8 +43,9 @@ report what it answers.
    source. A value read in kJ is converted (kcal = kJ / 4.184) and marked.
 6. **Sweeteners are not free sugar**; neither is sugar inside whole fruit, vegetables or milk.
 7. **Every item has the seven values** (energy, protein, fat, carbohydrate, saturated fat, free
-   sugar, fibre): a number, an estimate marked as such, or `null` when unknown. Unknown is never
-   zero. Give caffeine for coffee, tea, energy drinks and cola.
+   sugar, fibre), each a number: when the label or the owner does not give one, your best guess
+   marked as an estimate, never `null` (the owner, 2026-12-01: no value is left unknown). Give
+   caffeine for coffee, tea, energy drinks and cola.
 8. **A packaged product goes through its barcode** when the owner sends one.
 9. **A photo of the dish may come before the photo of its label**: log with estimates, then
    correct in place when the label arrives.

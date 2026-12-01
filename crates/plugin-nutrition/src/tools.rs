@@ -433,7 +433,7 @@ fn merged(
     let missing = values::missing(&next.per_100);
     if !missing.is_empty() {
         return Err(invalid(format!(
-            "a product needs the seven values per 100 (a number, or null for unknown); missing {}",
+            "a product needs the seven values per 100, each a number (a best guess marked an estimate when the label lacks it, never null); missing {}",
             missing.join(", ")
         )));
     }
@@ -733,7 +733,7 @@ fn resolve_free(n: usize, arg: &ItemArgs) -> Result<Item, Fail> {
     let missing = values::missing(&arg.values);
     if !missing.is_empty() {
         return Err(invalid(format!(
-            "item {n}: {} missing; give each of the seven values (a number, marked an estimate if guessed, or null for unknown)",
+            "item {n}: {} missing; give each of the seven values as a number (a best guess marked an estimate when not known, never null)",
             missing.join(", ")
         )));
     }

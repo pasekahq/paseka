@@ -836,3 +836,22 @@ fn the_assistants_settings_live_in_settings_with_the_warning() {
     assert!(!i18n.contains("nav_advanced"));
     assert!(i18n.contains("МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ"));
 }
+
+#[test]
+fn a_stat_never_says_unknown_twice() {
+    // The owner's remark 10 (2026-12-01): an empty day's tile said «неизвестно» and, under its
+    // target, «не известно» again. No value is a dash with the word only as its title, and a
+    // state the plugin could not judge gets no line.
+    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
+    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let stat = views
+        .split("RENDERERS.stat = ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  };").next())
+        .expect("the stat renderer");
+    assert!(!stat.contains("{ text: t('unknown') }"), "{stat}");
+    assert!(
+        stat.contains("state !== 'unknown' ? h('p.stat-state'"),
+        "{stat}"
+    );
+}
