@@ -1,0 +1,8 @@
+{
+  "title": "Synthetic card on its own access path",
+  "goal": "Do a synthetic thing through the configured path.",
+  "acceptance": "test -f out.txt",
+  "step": 2,
+  "source": "msg:1003",
+  "via": "paid_key"
+}

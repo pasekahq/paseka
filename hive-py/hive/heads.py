@@ -128,9 +128,20 @@ def tag_capable(cfg, vendor):
     return bool(vc) and not vc.get('disabled') and vc['tag_launcher']
 
 
-def allowed_vendors(conn, cfg, step, limits, now=None, *, tag):
+def cooldown_key(vendor, via=None):
+    """The meta key of a provider cooldown: the vendor's own heads, or a via card's heads on that vendor (a name of
+    C2's cooldown pattern, `<vendor>-via-<via>`), so that a failure of one path never holds the other back."""
+    return f'provider_cooldown:{vendor}' if via is None else f'provider_cooldown:{vendor}-via-{via}'
+
+
+def no_via_vendor(via, vendor):
+    return f'via {via} runs heads only on vendor {vendor}'
+
+
+def allowed_vendors(conn, cfg, step, limits, now=None, *, tag, via=None):
     """Vendors that may run a head for this step now, plus reasons for the others; for a tagged card only
-    tag-capable vendors."""
+    tag-capable vendors; for a via card only the via's vendor, under the via's own cooldown and without the vendor's
+    weekly-limit rule (the via does not spend that subscription). A missing via config allows no vendor."""
     now = time.time() if now is None else now
     b = cfg.get('budget', {})
     low, low_max = b.get('low_weekly_left_pct', 20), b.get('low_max_step', 2)
@@ -143,7 +154,11 @@ def allowed_vendors(conn, cfg, step, limits, now=None, *, tag):
         if tag is not None and not vc['tag_launcher']:
             why[v] = no_tag_launcher(tag)
             continue
-        cooldown, _ = store.meta_get(conn, f'provider_cooldown:{v}')
+        if via is not None and cfg.get('via', {}).get(via, {}).get('vendor') != v:
+            why[v] = (no_via_vendor(via, cfg['via'][via]['vendor']) if via in cfg.get('via', {})
+                      else f'via {via} is not configured')
+            continue
+        cooldown, _ = store.meta_get(conn, cooldown_key(v, via))
         if cooldown and cooldown['until'] > now:
             why[v] = f"provider cooldown until {cooldown['until']:.0f} ({cooldown['failures']} failures)"
             continue
@@ -151,7 +166,7 @@ def allowed_vendors(conn, cfg, step, limits, now=None, *, tag):
         if cap and runs_today(conn, v, cfg['owner_tz'], now) >= cap:
             why[v] = f'daily runs limit {cap} reached'
             continue
-        left = limits.get(v)
+        left = None if via is not None else limits.get(v)
         if left is not None and left < low and int(step) > low_max:
             why[v] = f'weekly left {left:.0f}% < {low}%: only steps 1-{low_max}'
             continue
@@ -186,11 +201,14 @@ CLAUDE_DENIED_TOOLS = {
 }
 
 
-def command(cfg, vendor, model, effort, workdir, run_dir, deny_tools, live=False):
-    """Build a non-interactive vendor command with the card's tool policy."""
+def command(cfg, vendor, model, effort, workdir, run_dir, deny_tools, live=False, via=None):
+    """Build a non-interactive vendor command with the card's tool policy; a via card's model goes through the via's
+    `models` map (a ladder model it does not name is passed as it is)."""
     deny_tools = api.normalize_deny_tools(deny_tools)
     vc = cfg['vendors'][vendor]
     base = resolve_binary(vc['binary'], path_env=head_env(cfg, vendor, None)['PATH'])
+    if via is not None:
+        model = cfg['via'][via]['models'].get(model, model)
     if live and vendor == 'codex':
         search = 'disabled' if set(deny_tools) & {'browser', 'network'} else 'live'
         return base + ['-c', f'web_search="{search}"', 'app-server', '--listen', 'stdio://']
@@ -216,9 +234,16 @@ def command(cfg, vendor, model, effort, workdir, run_dir, deny_tools, live=False
                    '-o', str(Path(run_dir) / 'last-message.txt'), '-']
 
 
-def head_env(cfg, vendor, tag):
+def via_env_files(cfg, via):
+    """{variable: absolute path} of a via card's secret keys: the runner reads each file at launch, so no secret is
+    written into the run's job file."""
+    return dict(cfg['via'][via]['env_files']) if via is not None else {}
+
+
+def head_env(cfg, vendor, tag, via=None):
     """The vendor's home and PATH, locale and terminal keys, the keys config `head_env` grants, the TLS and user-bus
-    keys of this process and TAG_ENV holding a tagged card's tag; nothing else of the dispatcher's environment."""
+    keys of this process, TAG_ENV holding a tagged card's tag and a via card's `env` keys (its `env_files` keys are
+    added by the runner); nothing else of the dispatcher's environment."""
     home = cfg['vendors'][vendor]['home']
     path = ':'.join([f'{home}/.local/bin', '/usr/local/bin', '/usr/bin', '/bin'])
     user = os.environ['USER'] if 'USER' in os.environ else pwd.getpwuid(os.getuid()).pw_name
@@ -229,6 +254,8 @@ def head_env(cfg, vendor, tag):
             env[k] = os.environ[k]
     if tag is not None:
         env[TAG_ENV] = tag
+    if via is not None:
+        env.update(cfg['via'][via]['env'])
     return env
 
 

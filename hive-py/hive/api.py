@@ -104,6 +104,27 @@ def validate_tag(tag):
         raise CardError(f'tag must match ^[a-z][a-z0-9_-]{{0,63}}$, got {tag!r}')
 
 
+def validate_via(cfg, via, assignee=None, executor=None, script=None, reminder=None, panel=None):
+    """Refuse a `via` (the card's own access path of its heads, config [via.<name>]) that the config does not name,
+    and one on a card that runs no head of the via's vendor: an external executor, a script, a reminder, an assignee
+    or a panel member of another vendor."""
+    if via is None:
+        return
+    if not isinstance(via, str) or not store.VIA_NAME.fullmatch(via):
+        raise CardError(f'via must match ^[a-z][a-z0-9_]{{0,31}}$, got {via!r}')
+    known = cfg.get('via', {})
+    if via not in known:
+        raise CardError(f"via {via} is not configured; known: {', '.join(sorted(known)) or 'none'}")
+    if executor is not None or script is not None or reminder is not None:
+        raise CardError('via applies only to a card run by heads: no executor, script or reminder')
+    vendor = known[via]['vendor']
+    if assignee is not None and assignee != vendor:
+        raise CardError(f'via {via} runs heads only on vendor {vendor}, not the assignee {assignee}')
+    others = sorted({m['vendor'] for m in panel or [] if m['vendor'] != vendor})
+    if others:
+        raise CardError(f"via {via} runs heads only on vendor {vendor}, not the panel's {', '.join(others)}")
+
+
 def validate_assignment(assignee, on_unavailable, executors):
     """Reject an assignee that is not a configured executor and an unknown unavailability policy."""
     if on_unavailable not in ON_UNAVAILABLE:
@@ -356,7 +377,7 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
            assignee=None, on_unavailable='wait', executors=(), every=None, max_runs=None, until=None,
            overlap=None, model=None, effort=None, cfg=None, panel=None, executor=None,
            cron=None, tz=None, misfire=None, start_window=None, script=None, script_timeout=None, deliver=None, gate_timeout=None,
-           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False):
+           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False, via=None):
     """Return (card_id, created), inserting a validated card and its initial dependency or schedule waits atomically.
     A model pin resolves vendor and effort from cfg (or the loaded config); assignee alone uses executors.
     An external executor must be configured under [executors.*] in cfg and excludes every head pin.
@@ -445,6 +466,11 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
         executors = heads.executors(cfg)
     validate_assignment(assignee, on_unavailable, executors)
     validate_tag(tag)
+    if via is not None:
+        cfg = store.load_config() if cfg is None else cfg
+        validate_via(cfg, via, assignee, executor, script, reminder, members)
+        if kind == 'epic':
+            raise CardError('via applies only to a card run by heads, not an epic')
     validate(title, goal, acceptance, step, source, created_by, kind, acceptance_kind, judge_criteria, deny_tools, review)
     if gate_timeout is not None and (isinstance(gate_timeout, bool) or not isinstance(gate_timeout, (int, float))
                                      or not math.isfinite(gate_timeout) or gate_timeout <= 0):
@@ -491,7 +517,7 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
                   idem_key=idem_key, priority=int(priority) if priority is not None else (100 if card_class == 'owner_task' and kind == 'task' else 0), assignee=assignee, on_unavailable=on_unavailable,
                   model=model, effort=effort, panel=json.dumps(members) if members is not None else None,
                   executor=executor, script=script, script_timeout=script_timeout, gate_timeout=gate_timeout,
-                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent))
+                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent), via=via)
     with store.tx(conn):
         cid, created = insert_card(conn, card_id or 'h_' + secrets.token_hex(4), fields, blocked_by, parent, optional, now)
         if created and followup_of is not None:
@@ -518,7 +544,7 @@ def turn_fields(turn, title, goal, description, details, created_by):
                 body=turn_body(description, details), step=1, review=0, task_type='general', source=f'turn:{turn}',
                 created_by=created_by.strip(), idem_key=f'turn:{turn}', priority=100, not_before=None, assignee=None,
                 on_unavailable='wait', model=None, effort=None, panel=None, executor=store.ENGINE, script=None,
-                script_timeout=None, gate_timeout=None, deliver='owner-inbox', tag=None, reminder=None, urgent=0)
+                script_timeout=None, gate_timeout=None, deliver='owner-inbox', tag=None, reminder=None, urgent=0, via=None)
 
 
 def describe_turn(conn, card, title, description, actor):
