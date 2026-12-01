@@ -1,12 +1,14 @@
-//! The values of food (ADR-0133 section 4): the seven required nutrients and the optional ones,
-//! a value `null` when unknown, totals that never count unknown as zero, and the state of a
+//! The values of food (ADR-0133 section 4): the seven required nutrients, each always a number
+//! (a best guess marked an estimate when not known; the owner, 2026-12-01), and the optional ones;
+//! totals where no item is zero and a legacy `null` is never counted as zero, and the state of a
 //! total against its target.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-/// The seven values every item carries, each a number or `null`.
+/// The seven values every item carries, each a number (`null` only in rows stored before
+/// 2026-12-01).
 pub const SEVEN: [&str; 7] = [
     "energy_kcal",
     "protein_g",
@@ -58,12 +60,13 @@ pub fn check(values: &Values, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The seven keys missing from `values`.
+/// The seven keys missing from `values` or given as `null`: every one needs a number, a best
+/// guess marked an estimate when it is not known (the owner, 2026-12-01).
 pub fn missing(values: &Values) -> Vec<&'static str> {
     SEVEN
         .iter()
         .copied()
-        .filter(|k| !values.contains_key(*k))
+        .filter(|k| values.get(*k).copied().flatten().is_none())
         .collect()
 }
 
@@ -93,7 +96,8 @@ pub struct Total {
 }
 
 /// Totals over items given as `(values, estimates)`; a nutrient of [`SEVEN`] or present in an
-/// item is totalled, an item missing it makes it incomplete.
+/// item is totalled, an item missing it makes it incomplete. A nutrient of [`SEVEN`] over no
+/// item is 0: an empty day ate nothing (the owner, 2026-12-01).
 pub fn totals<'a>(
     items: impl IntoIterator<Item = (&'a Values, &'a BTreeSet<String>)>,
 ) -> BTreeMap<String, Total> {
@@ -105,7 +109,7 @@ pub fn totals<'a>(
     let mut out = BTreeMap::new();
     for key in keys {
         let mut total = Total {
-            value: None,
+            value: SEVEN.contains(&key.as_str()).then_some(0.0),
             complete: true,
             estimated: false,
         };
@@ -198,12 +202,14 @@ pub fn stat(value: Option<f64>, complete: bool, target: Target, unit: &str) -> V
 }
 
 /// The share of energy (percent) of `grams` of a nutrient of `kcal_per_g`; none unless both
-/// totals are complete and energy is above zero.
+/// totals are complete; 0 when there is no energy (an empty day).
 pub fn share(nutrient: &Total, kcal_per_g: f64, energy: &Total) -> Option<f64> {
     match (nutrient.value, energy.value) {
-        (Some(g), Some(e)) if nutrient.complete && energy.complete && e > 0.0 => {
-            Some(round(g * kcal_per_g / e * 100.0))
-        }
+        (Some(g), Some(e)) if nutrient.complete && energy.complete => Some(if e > 0.0 {
+            round(g * kcal_per_g / e * 100.0)
+        } else {
+            0.0
+        }),
         _ => None,
     }
 }
@@ -226,7 +232,18 @@ mod tests {
         assert!(t["energy_kcal"].complete);
         assert_eq!(t["protein_g"].value, Some(10.0));
         assert!(!t["protein_g"].complete);
-        assert!(!t["fat_g"].complete && t["fat_g"].value.is_none());
+        assert!(!t["fat_g"].complete && t["fat_g"].value == Some(0.0));
+    }
+
+    #[test]
+    fn an_empty_day_is_zero_not_unknown() {
+        let t = totals(std::iter::empty::<(&Values, &BTreeSet<String>)>());
+        for key in SEVEN {
+            assert_eq!(t[key].value, Some(0.0), "{key}");
+            assert!(t[key].complete, "{key}");
+        }
+        assert!(!t.contains_key("caffeine_mg"));
+        assert_eq!(share(&t["free_sugar_g"], 4.0, &t["energy_kcal"]), Some(0.0));
     }
 
     #[test]
@@ -249,5 +266,10 @@ mod tests {
         assert!(check(&values(&[("vitamin_c", Some(1.0))]), "item 1").is_err());
         assert!(check(&values(&[("fibre_g", None)]), "item 1").is_ok());
         assert_eq!(missing(&values(&[("energy_kcal", Some(1.0))])).len(), 6);
+        assert_eq!(
+            missing(&values(&[("energy_kcal", Some(1.0)), ("fibre_g", None)])).len(),
+            6,
+            "null is not a value"
+        );
     }
 }

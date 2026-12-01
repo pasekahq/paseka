@@ -97,62 +97,41 @@
         },
         "per_100": {
           "type": "object",
-          "description": "Values per 100 g (or ml); a new product needs all seven, null when unknown.",
+          "description": "Values per 100 g (or ml); a new product needs all seven as numbers: a best guess, marked an estimate, when the label does not give one.",
           "additionalProperties": false,
           "properties": {
             "energy_kcal": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "energy, kcal"
             },
             "protein_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "protein, g"
             },
             "fat_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "fat, g"
             },
             "carbs_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "carbohydrate, g"
             },
             "sat_fat_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "saturated fat, g"
             },
             "free_sugar_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
             },
             "fibre_g": {
-              "type": [
-                "number",
-                "null"
-              ],
+              "type": "number",
               "minimum": 0,
               "description": "fibre, g"
             },
@@ -252,62 +231,41 @@
               },
               "values": {
                 "type": "object",
-                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, a best guess marked an estimate when not known (never null). A value named by the owner overrides the catalogue's.",
                 "additionalProperties": false,
                 "properties": {
                   "energy_kcal": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "energy, kcal"
                   },
                   "protein_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "protein, g"
                   },
                   "fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fat, g"
                   },
                   "carbs_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "carbohydrate, g"
                   },
                   "sat_fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "saturated fat, g"
                   },
                   "free_sugar_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
                   },
                   "fibre_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fibre, g"
                   },
@@ -453,62 +411,41 @@
               },
               "values": {
                 "type": "object",
-                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, a best guess marked an estimate when not known (never null). A value named by the owner overrides the catalogue's.",
                 "additionalProperties": false,
                 "properties": {
                   "energy_kcal": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "energy, kcal"
                   },
                   "protein_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "protein, g"
                   },
                   "fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fat, g"
                   },
                   "carbs_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "carbohydrate, g"
                   },
                   "sat_fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "saturated fat, g"
                   },
                   "free_sugar_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
                   },
                   "fibre_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fibre, g"
                   },
@@ -634,62 +571,41 @@
               },
               "values": {
                 "type": "object",
-                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, or null when unknown. A value named by the owner overrides the catalogue's.",
+                "description": "The item's own values for the eaten amount (not per 100 g). A free item gives all seven (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g): a number, a best guess marked an estimate when not known (never null). A value named by the owner overrides the catalogue's.",
                 "additionalProperties": false,
                 "properties": {
                   "energy_kcal": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "energy, kcal"
                   },
                   "protein_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "protein, g"
                   },
                   "fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fat, g"
                   },
                   "carbs_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "carbohydrate, g"
                   },
                   "sat_fat_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "saturated fat, g"
                   },
                   "free_sugar_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "free sugar, g (sweeteners and sugar naturally in whole fruit, vegetables and milk are not free sugar)"
                   },
                   "fibre_g": {
-                    "type": [
-                      "number",
-                      "null"
-                    ],
+                    "type": "number",
                     "minimum": 0,
                     "description": "fibre, g"
                   },
