@@ -145,6 +145,8 @@ pub fn call(
         "activity_day" => report::day(conn, ctx, &parse(args)?).map(Done::only),
         "activity_period" => report::period(conn, ctx, &parse(args)?).map(Done::only),
         "activity_goals" => report::goals(conn, ctx, &parse(args)?).map(Done::only),
+        "activity_source_types" => crate::source::types(conn, ctx, &parse(args)?).map(Done::only),
+        "activity_source_type_set" => crate::source::type_set(conn, ctx, &parse(args)?),
         "activity_source_sync" => Err(invalid(
             "activity_source_sync is called by the host with an event and a relay",
         )),
@@ -230,6 +232,8 @@ pub struct Kind {
     pub one_go: bool,
     /// Whether the owner archived it.
     pub archived: bool,
+    /// The built-in kind it is (`steps`, `running`, ADR-0152), none for the owner's own.
+    pub builtin: Option<String>,
 }
 
 impl Kind {
@@ -245,7 +249,7 @@ impl Kind {
 }
 
 const KIND_SELECT: &str =
-    "SELECT id, key, name, aliases, unit, aggregate, one_go, archived FROM kind";
+    "SELECT id, key, name, aliases, unit, aggregate, one_go, archived, builtin FROM kind";
 
 fn kind_row(r: &Row<'_>) -> rusqlite::Result<Kind> {
     let aliases: String = r.get(3)?;
@@ -258,6 +262,7 @@ fn kind_row(r: &Row<'_>) -> rusqlite::Result<Kind> {
         aggregate: r.get(5)?,
         one_go: r.get(6)?,
         archived: r.get(7)?,
+        builtin: r.get(8)?,
     })
 }
 
@@ -345,6 +350,8 @@ pub struct Entry {
     pub revision: i64,
     /// A device's title of the activity: data, never the owner's words.
     pub title: Option<String>,
+    /// A source entry's record (JSON, data): the figures of a run (ADR-0152).
+    pub source_data: Option<String>,
 }
 
 impl Entry {
@@ -354,7 +361,7 @@ impl Entry {
     }
 }
 
-const ENTRY_SELECT: &str = "SELECT id, kind_id, amount_milli, at, local_at, day, words, origin, revision, title FROM entry";
+const ENTRY_SELECT: &str = "SELECT id, kind_id, amount_milli, at, local_at, day, words, origin, revision, title, source_data FROM entry";
 
 fn entry_row(r: &Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -368,6 +375,7 @@ fn entry_row(r: &Row<'_>) -> rusqlite::Result<Entry> {
         origin: r.get(7)?,
         revision: r.get(8)?,
         title: r.get(9)?,
+        source_data: r.get(10)?,
     })
 }
 
@@ -423,6 +431,15 @@ pub fn entry_json(e: &Entry, k: Option<&Kind>, ctx: &Ctx) -> Value {
         out["source"] = json!(source);
         if let Some(title) = &e.title {
             out["title"] = json!(title);
+        }
+        if k.is_some_and(|k| k.builtin.as_deref() == Some(crate::source::RUNNING))
+            && let Some(run) = e.source_data.as_deref().and_then(crate::source::run_of)
+        {
+            if let Some(more) = crate::source::run_detail(&run, ctx.ru) {
+                detail.push_str(" · ");
+                detail.push_str(&more);
+            }
+            out["run"] = run;
         }
     }
     out["detail"] = json!(detail);

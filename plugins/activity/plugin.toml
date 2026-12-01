@@ -8,8 +8,8 @@ class = "product"
 default_enabled = false
 title_en = "Sport and movement"
 title_ru = "Спорт и движение"
-summary_en = "The bot keeps your activity journal: create your own kinds (push-ups, steps, runs) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0."
-summary_ru = "Бот ведёт журнал активности: заведите свои виды (отжимания, шаги, бег) и цели на день или неделю, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0."
+summary_en = "The bot keeps your activity journal: Steps and Running are built in and fill themselves from a connected watch (Steps can also be turned on by hand); create your own kinds (push-ups, yoga) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0."
+summary_ru = "Бот ведёт журнал активности: «Шаги» и «Бег» встроены и заполняются сами с подключённых часов («Шаги» можно включить и вручную); свои виды (отжимания, йога) и цели на день или неделю заводите сами, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0."
 program = "paseka-plugin-activity"
 evals = "evals"
 
@@ -64,7 +64,7 @@ output = "schema/tools.json#/activity_kinds/output"
 name = "activity_kind_upsert"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Create a kind only when the owner asks for it in so many words, or change one of his (by id or name): its name, unit (count, steps, min, km, m or the owner's own word), aggregate (sum, or max for a best result), other names, one_go (a goal done at once), archived. Archiving keeps its entries. goal_day and goal_week set or clear the minimum of that goal from today."
+description_en = "Create a kind only when the owner asks for it in so many words, or change one of his (by id or name): its name, unit (count, steps, min, km, m or the owner's own word), aggregate (sum, or max for a best result), other names, one_go (a goal done at once), archived. Archiving keeps its entries. goal_day and goal_week set or clear the minimum of that goal from today. Steps and running are built-in kinds: «включи шаги» creates the kind named «Шаги» (unit steps), which a watch then fills."
 description_ru = "Создать вид только по прямой просьбе владельца или изменить его вид: название, единица, как считать день, другие названия, в архив. Архив сохраняет записи."
 input = "schema/tools.json#/activity_kind_upsert/input"
 output = "schema/tools.json#/activity_kind_upsert/output"
@@ -115,10 +115,28 @@ input = "schema/tools.json#/activity_waiting/input"
 output = "schema/tools.json#/activity_waiting/output"
 
 [[tool]]
+name = "activity_source_types"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "Each workout type a watch has sent (garmin) and where it goes: one of the owner's kinds, never, or not decided yet (a question in activity_waiting). Steps and runs go to the built-in kinds «Шаги» and «Бег» by themselves."
+description_ru = "Типы тренировок с часов и куда каждый записывается: в вид владельца, никогда или ещё не решено. Шаги и бег идут во встроенные виды сами."
+input = "schema/tools.json#/activity_source_types/input"
+output = "schema/tools.json#/activity_source_types/output"
+
+[[tool]]
+name = "activity_source_type_set"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Change where a watch's workout type goes, for good, when the owner asks: kind:<id> of his kind, new (a new kind of the type's name) or ignore (never record). The type's entries already recorded move with it, those that waited are filed, and later ones follow without a question."
+description_ru = "Изменить, куда записываются тренировки типа с часов, по просьбе владельца: в его вид, в новый вид или никогда. Уже записанные переносятся, будущие идут туда сами."
+input = "schema/tools.json#/activity_source_type_set/input"
+output = "schema/tools.json#/activity_source_type_set/output"
+
+[[tool]]
 name = "activity_source_sync"
 kind = "write"
 faces = []
-description_en = "On a source's day_synced (garmin), read the day through the source's read tools and write its steps and workouts as entries with origin source:garmin and the device's id; a re-sync updates in place; a device type without a kind, or a manual entry and a device's of one kind and day, becomes one question. Idempotent on the event id."
+description_en = "On a source's day_synced (garmin), read the day through the source's read tools and write its steps and workouts as entries with origin source:garmin and the device's id; steps and runs go to the built-in kinds «Шаги» and «Бег»; a re-sync updates in place; another device type without a kind, or a manual entry and a device's of one kind and day, becomes one question. Idempotent on the event id."
 description_ru = "По событию источника (garmin) прочитать день его инструментами чтения и записать шаги и тренировки с origin source:garmin и id устройства; повторная синхронизация обновляет на месте; тип без вида или ручная запись рядом с записью с часов — один вопрос."
 input = "schema/tools.json#/activity_source_sync/input"
 output = "schema/tools.json#/activity_source_sync/output"
