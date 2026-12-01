@@ -4,7 +4,8 @@
 //! the forget marks on messages (ADR-0051), the record of each inbox event the C6 server
 //! accepted and the background jobs of owner turns (ADR-0102), in one `SQLite` file. A turn sends the live set and numbers its request ids from
 //! journal state, so a turn after a restart sends the bytes an engine that never stopped would
-//! send, but for the random tag of its request ids.
+//! send, but for the random tag of its request ids. A running turn writes through its [`Home`],
+//! which a detach moves to a background child session (ADR-0149).
 
 pub mod history;
 pub mod jobs;
@@ -18,7 +19,7 @@ use std::fs::{DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_contracts::generated::c4g::{Message, Usage};
@@ -26,7 +27,8 @@ use paseka_contracts::generated::c8::{
     self, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session, Step,
 };
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Statement, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Statement, TransactionBehavior,
+    params,
 };
 use serde_json::{Map, Value};
 
@@ -34,9 +36,9 @@ use crate::agent::Outcome;
 use crate::compress;
 use crate::tools::random_hex;
 
-/// Schema version of the file, kept in `PRAGMA user_version`; files of versions 1 to 9 are
+/// Schema version of the file, kept in `PRAGMA user_version`; files of versions 1 to 10 are
 /// migrated.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 /// Longest session key, as the C4G `session_key`.
 pub const MAX_KEY_CHARS: usize = 128;
 
@@ -44,7 +46,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Settings of the read-write connection after `journal_mode=WAL` (ADR-0108).
 const PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA cache_size=-512; PRAGMA foreign_keys=ON;";
 const SCHEMA: &str = "CREATE TABLE sessions (
-  id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT);
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT, parent INTEGER,
+  detached_turn TEXT);
 CREATE INDEX sessions_key ON sessions (key, id);
 CREATE TABLE steps (
   session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
@@ -96,6 +99,12 @@ const MIGRATE_4: &str = "CREATE TABLE deliveries (
 PRAGMA user_version=5;";
 /// Version 5 to 6, first half: the version 5 messages set aside for [`migrate_5`].
 const MIGRATE_5: &str = "ALTER TABLE messages RENAME TO messages5; DROP INDEX messages_live;";
+/// Version 10 to 11: sessions gain the background session's parent and detached turn, absent for
+/// the existing ones.
+const MIGRATE_10: &str = "ALTER TABLE sessions ADD COLUMN parent INTEGER;
+ALTER TABLE sessions ADD COLUMN detached_turn TEXT;";
+/// The columns of a [`Session`], as [`session_row`] reads them.
+const SESSION: &str = "SELECT id, key, system_prompt, route, parent, detached_turn FROM sessions";
 
 /// Failure of a journal operation.
 #[derive(Debug)]
@@ -394,7 +403,10 @@ impl Journal {
                 if found < 9 {
                     tx.execute_batch(SETTINGS)?;
                 }
-                tx.execute_batch(jobs::SCHEMA)?;
+                if found < 10 {
+                    tx.execute_batch(jobs::SCHEMA)?;
+                }
+                tx.execute_batch(MIGRATE_10)?;
             }
             found => return Err(Error::SchemaVersion(found)),
         }
@@ -511,23 +523,31 @@ impl Journal {
         stored.map(drop).map_err(Error::from)
     }
 
-    /// The session of `key` with the highest id, if any.
+    /// The session of `key` with the highest id that is not a background session, if any.
     fn current(&self, key: &str) -> Result<Option<Session>, Error> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, system_prompt, route FROM sessions WHERE key=?1 ORDER BY id DESC LIMIT 1",
+                &format!("{SESSION} WHERE key=?1 AND parent IS NULL ORDER BY id DESC LIMIT 1"),
                 [key],
-                |r| {
-                    Ok(Session {
-                        id: r.get::<_, i64>(0)?.cast_unsigned(),
-                        key: key.to_owned(),
-                        system_prompt: r.get(1)?,
-                        route: r.get(2)?,
-                    })
-                },
+                session_row,
             )
             .optional()?)
+    }
+
+    /// The session `id`, a background one included.
+    ///
+    /// # Errors
+    /// [`Error::UnknownSession`] or [`Error::Sqlite`].
+    pub fn session_by_id(&self, id: u64) -> Result<Session, Error> {
+        self.conn
+            .query_row(
+                &format!("{SESSION} WHERE id=?1"),
+                [id.cast_signed()],
+                session_row,
+            )
+            .optional()?
+            .ok_or(Error::UnknownSession(id))
     }
 
     /// Starts an empty session that becomes the current one of `key`; older sessions of the
@@ -544,7 +564,48 @@ impl Journal {
             key: key.to_owned(),
             system_prompt: None,
             route: None,
+            parent: None,
+            detached_turn: None,
         })
+    }
+
+    /// Starts the background session of `turn`, the detached turn `detached`, in one
+    /// transaction: a child of the turn's session with its key, system prompt and route, never the
+    /// key's current session, whose turn 1 is a copy of the parent's live set with origin
+    /// `compaction`.
+    ///
+    /// # Errors
+    /// [`Error::UnknownSession`], [`Error::StaleTurn`] when `turn` is no longer its session's
+    /// next turn, or [`Error::Sqlite`].
+    pub fn background_session(&mut self, turn: Turn, detached: &str) -> Result<Session, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !exists(&tx, turn.session)? {
+            return Err(Error::UnknownSession(turn.session));
+        }
+        let next = next_turn(&tx, turn.session)?;
+        if turn.number != next {
+            return Err(Error::StaleTurn {
+                turn: turn.number,
+                next,
+            });
+        }
+        tx.execute(
+            "INSERT INTO sessions (key, system_prompt, route, parent, detached_turn)
+             SELECT key, system_prompt, route, id, ?2 FROM sessions WHERE id=?1",
+            params![turn.session.cast_signed(), detached],
+        )?;
+        let child = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO messages (session, seq, turn, message, active, compacted, n, at, origin)
+             SELECT ?2, row_number() OVER (ORDER BY seq) - 1, 1, message, 1, 0,
+               ?3 + row_number() OVER (ORDER BY seq) - 1, at, 'compaction'
+             FROM messages WHERE session=?1 AND active=1",
+            params![turn.session.cast_signed(), child, next_n(&tx)?],
+        )?;
+        tx.commit()?;
+        self.session_by_id(child.cast_unsigned())
     }
 
     /// Stores `prompt` as the system prompt of session `session`.
@@ -700,9 +761,9 @@ impl Journal {
         })
     }
 
-    /// The last stored turn of `key`: the highest turn of its newest session that has one;
-    /// `None` when no session of the key has a stored turn. Waits at most `within` for a lock
-    /// another connection holds.
+    /// The last stored turn of `key`: the highest turn of its newest session that has one and is
+    /// not a background session; `None` when no such session has a stored turn. Waits at most
+    /// `within` for a lock another connection holds.
     ///
     /// # Errors
     /// [`Error::Sqlite`], `SQLITE_BUSY` when the lock outlasts `within`.
@@ -711,7 +772,7 @@ impl Journal {
         let last = self
             .conn
             .query_row(
-                "SELECT s.id, max(t.turn) FROM sessions s JOIN (SELECT session, turn FROM messages UNION ALL SELECT session, turn FROM steps) t ON t.session=s.id WHERE s.key=?1 GROUP BY s.id ORDER BY s.id DESC LIMIT 1",
+                "SELECT s.id, max(t.turn) FROM sessions s JOIN (SELECT session, turn FROM messages UNION ALL SELECT session, turn FROM steps) t ON t.session=s.id WHERE s.key=?1 AND s.parent IS NULL GROUP BY s.id ORDER BY s.id DESC LIMIT 1",
                 [key],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
             )
@@ -741,6 +802,19 @@ impl Journal {
     pub fn append(
         &mut self,
         turn: Turn,
+        input: &[Message],
+        outcome: &Outcome,
+        at: i64,
+    ) -> Result<(), Error> {
+        self.append_as(turn, turn, input, outcome, at)
+    }
+
+    /// [`Journal::append`] of the turn that started as `start` under `turn`, signing the marks
+    /// it made under `start` with `turn`.
+    fn append_as(
+        &mut self,
+        turn: Turn,
+        start: Turn,
         input: &[Message],
         outcome: &Outcome,
         at: i64,
@@ -814,7 +888,7 @@ impl Journal {
             }
         }
         if !input.is_empty() {
-            marks::sign(&tx, turn, prompt)?;
+            marks::sign(&tx, start, turn, prompt)?;
         }
         tx.commit()?;
         Ok(())
@@ -987,6 +1061,92 @@ impl Journal {
         } else {
             Err(Error::UnknownSession(session))
         }
+    }
+}
+
+/// The [`Session`] of a row of [`SESSION`].
+fn session_row(r: &Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: r.get::<_, i64>(0)?.cast_unsigned(),
+        key: r.get(1)?,
+        system_prompt: r.get(2)?,
+        route: r.get(3)?,
+        parent: r.get::<_, Option<i64>>(4)?.map(i64::cast_unsigned),
+        detached_turn: r.get(5)?,
+    })
+}
+
+/// Where a running turn writes in the journal: the turn it took at its start, until
+/// [`Home::rehome`] moves it to a background child session. A write and a re-home never
+/// interleave; clones share the target.
+#[derive(Debug, Clone)]
+pub struct Home(Arc<Mutex<Homes>>);
+
+#[derive(Debug)]
+struct Homes {
+    start: Turn,
+    target: Turn,
+}
+
+impl Home {
+    /// The home of the turn that started as `start`.
+    pub fn new(start: Turn) -> Self {
+        Self(Arc::new(Mutex::new(Homes {
+            start,
+            target: start,
+        })))
+    }
+
+    /// The turn the next write goes under.
+    pub fn turn(&self) -> Turn {
+        self.lock().target
+    }
+
+    /// Moves every later write to a new background session of the target's session holding the
+    /// detached turn `detached` ([`Journal::background_session`]), under that session's next
+    /// turn; returns the new session.
+    ///
+    /// # Errors
+    /// Those of [`Journal::background_session`] and [`Journal::next_turn`]; the target is then
+    /// unchanged.
+    pub fn rehome(&self, journal: &mut Journal, detached: &str) -> Result<Session, Error> {
+        let mut homes = self.lock();
+        let child = journal.background_session(homes.target, detached)?;
+        homes.target = journal.next_turn(child.id)?;
+        Ok(child)
+    }
+
+    /// [`Journal::append`] of the turn under the target.
+    ///
+    /// # Errors
+    /// Those of [`Journal::append`].
+    pub fn append(
+        &self,
+        journal: &mut Journal,
+        input: &[Message],
+        outcome: &Outcome,
+        at: i64,
+    ) -> Result<(), Error> {
+        let homes = self.lock();
+        journal.append_as(homes.target, homes.start, input, outcome, at)
+    }
+
+    /// [`Journal::compact`] of the target's session.
+    ///
+    /// # Errors
+    /// Those of [`Journal::compact`].
+    pub fn compact(
+        &self,
+        journal: &mut Journal,
+        compacted: &[Message],
+        at: i64,
+    ) -> Result<(), Error> {
+        let homes = self.lock();
+        journal.compact(homes.target.session, compacted, at)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Homes> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

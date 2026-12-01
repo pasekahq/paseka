@@ -21,7 +21,7 @@ use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::marks::{Marking, Target};
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
-use paseka_engine::journal::{Error, Journal, SCHEMA_VERSION, Turn};
+use paseka_engine::journal::{Error, Home, Journal, SCHEMA_VERSION, Turn};
 use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
@@ -202,7 +202,9 @@ fn a_new_file_reopens_with_its_session_messages_and_steps() {
             id: 1,
             key: KEY.into(),
             system_prompt: None,
-            route: None
+            route: None,
+            parent: None,
+            detached_turn: None,
         }
     );
     assert_eq!(journal.messages(1).unwrap(), []);
@@ -468,7 +470,7 @@ fn a_version_8_file_migrates_without_a_default_route_and_keeps_its_sessions() {
     drop(journal);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; DROP TABLE settings; PRAGMA user_version=8;")
+        .execute_batch("DROP TABLE jobs; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=8;")
         .unwrap();
 
     let mut journal = Journal::open(&path).unwrap();
@@ -500,7 +502,7 @@ fn a_version_9_file_migrates_with_no_jobs_and_keeps_its_routes() {
     drop(journal);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; PRAGMA user_version=9;")
+        .execute_batch("DROP TABLE jobs; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=9;")
         .unwrap();
 
     let mut journal = Journal::open(&path).unwrap();
@@ -540,6 +542,152 @@ fn new_session_becomes_current_and_the_old_one_stays_readable() {
         journal.new_session(&"k".repeat(129)),
         Err(Error::InvalidKey)
     ));
+}
+
+#[test]
+fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current() {
+    let dir = Scratch::new();
+    let path = db(&dir);
+    let mut journal = Journal::open(&path).unwrap();
+    let owner = journal.session(KEY).unwrap().id;
+    journal
+        .store_system_prompt(owner, "You are a test.")
+        .unwrap();
+    journal.store_route(KEY, "deep", SLOW).unwrap();
+    append_text_turn(&mut journal, owner, "first", "one");
+    let start = journal.next_turn(owner).unwrap();
+
+    let child = journal.background_session(start, "s1-t2").unwrap();
+
+    assert_eq!(
+        child,
+        Session {
+            id: child.id,
+            key: KEY.into(),
+            system_prompt: Some("You are a test.".into()),
+            route: Some("deep".into()),
+            parent: Some(owner),
+            detached_turn: Some("s1-t2".into()),
+        }
+    );
+    assert_eq!(journal.session(KEY).unwrap().id, owner);
+    assert_eq!(
+        journal.messages(child.id).unwrap(),
+        journal.messages(owner).unwrap()
+    );
+    assert!(
+        journal
+            .records(child.id)
+            .unwrap()
+            .iter()
+            .all(|r| { (r.turn, r.origin) == (1, Some(MessageOrigin::Compaction)) })
+    );
+    assert_eq!(journal.next_turn(child.id).unwrap().number, 2);
+    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    drop(journal);
+
+    let mut journal = Journal::open(&path).unwrap();
+    assert_eq!(journal.session_by_id(child.id).unwrap(), child);
+    assert_eq!(
+        journal.last_turn(KEY, SLOW).unwrap(),
+        Some(Turn {
+            session: owner,
+            number: 1
+        })
+    );
+    append_text_turn(&mut journal, owner, "second", "two");
+    assert!(matches!(
+        journal.background_session(start, "s1-t2"),
+        Err(Error::StaleTurn { turn: 2, next: 3 })
+    ));
+}
+
+#[test]
+fn a_home_never_rehomed_writes_what_the_journal_writes() {
+    let dir = Scratch::new();
+    let write = |name: &str, through_home: bool| {
+        let mut journal = Journal::open(&dir.0.join(name)).unwrap();
+        let session = journal.session(KEY).unwrap().id;
+        let first = journal.next_turn(session).unwrap();
+        let out = outcome(vec![assistant("one")], vec![step("s1-t1-0")]);
+        journal.append(first, &[user("first")], &out, AT).unwrap();
+        let turn = journal.next_turn(session).unwrap();
+        let out = outcome(vec![assistant("two")], vec![step("s1-t2-0")]);
+        let summary = [user("Summary.")];
+        if through_home {
+            let home = Home::new(turn);
+            home.compact(&mut journal, &summary, AT + 1).unwrap();
+            home.append(&mut journal, &[user("second")], &out, AT + 2)
+                .unwrap();
+        } else {
+            journal.compact(session, &summary, AT + 1).unwrap();
+            journal
+                .append(turn, &[user("second")], &out, AT + 2)
+                .unwrap();
+        }
+        (
+            journal.records(session).unwrap(),
+            journal.steps(session).unwrap(),
+        )
+    };
+
+    assert_eq!(write("home.sqlite3", true), write("journal.sqlite3", false));
+}
+
+#[test]
+fn a_version_10_file_migrates_with_no_background_session_and_its_key_current() {
+    let dir = Scratch::new();
+    let path = db(&dir);
+    let mut journal = Journal::open(&path).unwrap();
+    let owner = journal.session(KEY).unwrap().id;
+    append_text_turn(&mut journal, owner, "first", "one");
+    drop(journal);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=10;")
+        .unwrap();
+
+    let mut journal = Journal::open(&path).unwrap();
+    let session = journal.session(KEY).unwrap();
+    assert_eq!(
+        (session.id, session.parent, session.detached_turn),
+        (owner, None, None)
+    );
+    let start = journal.next_turn(owner).unwrap();
+    let child = journal.background_session(start, "s1-t2").unwrap();
+    assert_eq!(child.parent, Some(owner));
+    assert_eq!(journal.session(KEY).unwrap().id, owner);
+}
+
+#[test]
+fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let owner = journal.session(KEY).unwrap().id;
+    append_text_turn(&mut journal, owner, "Seedlings by the fence.", "Fine.");
+    let start = journal.next_turn(owner).unwrap();
+    journal
+        .mark(&[Target::Message(1)], "Withdrawn.", start, AT)
+        .unwrap();
+    let home = Home::new(start);
+
+    let child = home.rehome(&mut journal, "s1-t2").unwrap().id;
+    let out = outcome(vec![assistant("Forgotten.")], vec![step("s1-t2-0")]);
+    home.append(&mut journal, &[user("Forget the fence.")], &out, AT + 1)
+        .unwrap();
+
+    let prompt = journal
+        .records(child)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.turn == 2)
+        .and_then(|r| r.n)
+        .unwrap();
+    assert_eq!(
+        journal.marks(1).unwrap()[0].provenance,
+        format!("s{child}-t2-n{prompt}")
+    );
+    assert_eq!(journal.next_turn(owner).unwrap(), start);
 }
 
 #[test]
@@ -1029,6 +1177,8 @@ PRAGMA user_version=3;",
             key: KEY.to_owned(),
             system_prompt: Some("You are a test.".to_owned()),
             route: None,
+            parent: None,
+            detached_turn: None,
         }
     );
     assert_eq!(
@@ -1682,7 +1832,7 @@ fn compaction_rows_are_never_found_and_archived_turn_rows_are() {
 fn downgrade_to_version_6(path: &Path) {
     rusqlite::Connection::open(path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; DROP TABLE messages_fts; PRAGMA user_version=6;")
+        .execute_batch("DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; DROP TABLE messages_fts; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=6;")
         .unwrap();
 }
 
@@ -1766,7 +1916,7 @@ fn downgrade_to_version_7(path: &Path) {
     rusqlite::Connection::open(path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; PRAGMA user_version=7;",
+            "DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=7;",
         )
         .unwrap();
 }
