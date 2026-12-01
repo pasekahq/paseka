@@ -435,7 +435,7 @@ class Dispatcher:
                                     'deny_tools', 'body', 'step', 'review', 'task_type', 'source', 'created_by',
                                     'priority', 'assignee', 'on_unavailable', 'model', 'effort', 'panel', 'executor',
                                     'script', 'script_timeout', 'deliver', 'gate_timeout', 'owner_visible', 'tag',
-                                    'reminder')}
+                                    'reminder', 'via')}
         fields.update(card_class='series_run', kind='task', lane=api.KINDS['task'], idem_key=f"series:{s['id']}:{period}", not_before=start,
                       series_period=period, urgent=0)
         if s['series_start_window'] is not None:
@@ -531,9 +531,9 @@ class Dispatcher:
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
                 if r['provider_failure']:
-                    self.record_provider_failure(r)
+                    self.record_provider_failure(r, c['via'])
                 elif r['status'] == 'exited' and r['exit_code'] == 0:
-                    self.conn.execute('DELETE FROM meta WHERE key=?', (f"provider_cooldown:{r['vendor']}",))
+                    self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))
                 if r['provider_failure'] and c['assignee'] is not None and c['on_unavailable'] == 'wait':
                     if store.cas_card(self.conn, c, 'queued'):
                         store.event(self.conn, c['id'], 'assignee_provider_wait',
@@ -543,7 +543,7 @@ class Dispatcher:
                     return 1
                 if r['provider_failure']:
                     allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(),
-                                                         tag=c['tag'])
+                                                         tag=c['tag'], via=c['via'])
                     vendors = [v for v in self.cfg['ladder'][c['step']]
                                if v in self.cfg['vendors'] and not self.cfg['vendors'][v].get('disabled')]
                     if len(vendors) > 1 and not any(v in allowed for v in vendors) and all(
@@ -595,7 +595,7 @@ class Dispatcher:
     def handle_panel_run(self, c, r):
         """Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
         if r['provider_failure']:
-            self.record_provider_failure(r)
+            self.record_provider_failure(r, c['via'])
         report = api.fresh_report(self.conn, r['id'])
         if r['status'] != 'exited' or r['exit_code'] != 0 or r['provider_failure'] or not report or not report.strip():
             reason = f"panel {r['member']} {r['provider_failure'] or r['error'] or r['outcome'] or r['status']}"
@@ -603,7 +603,7 @@ class Dispatcher:
                 reason = f"panel {r['member']} missing report"
             self.fail(c, reason, retry_state='running', backoff=not r['provider_failure'])
             return 1
-        self.conn.execute('DELETE FROM meta WHERE key=?', (f"provider_cooldown:{r['vendor']}",))
+        self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))
         if r['member'] == store.SYNTHESIS:
             missing = [m['label'] for m in json.loads(c['panel'])
                        if not re.search(r'(?<![\w-])' + re.escape(m['label']) + r'(?![\w-])', report)]
@@ -632,9 +632,10 @@ class Dispatcher:
         return (r['status'] == 'exited' and r['exit_code'] == 0 and not r['provider_failure']
                 and bool((api.fresh_report(self.conn, r['id']) or '').strip()))
 
-    def record_provider_failure(self, r):
-        """Persist the vendor's next eligible time after a handled worker failure."""
-        key = f"provider_cooldown:{r['vendor']}"
+    def record_provider_failure(self, r, via=None):
+        """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
+        only that vendor's via path (heads.cooldown_key), never the vendor's own heads."""
+        key = heads.cooldown_key(r['vendor'], via)
         prior, _ = store.meta_get(self.conn, key)
         failures = (prior['failures'] if prior else 0) + 1
         cooldown = self.cfg.get('provider_cooldown', {})
@@ -648,13 +649,13 @@ class Dispatcher:
         attempts = self.conn.execute("SELECT count(*) FROM runs WHERE card_id=? AND round=? AND role='worker'",
                                      (c['id'], c['round'])).fetchone()[0]
         other = heads.OTHER[r['vendor']]
-        allowed, _ = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'])
+        allowed, _ = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
         if attempts != 1 or other not in allowed or other not in self.cfg['ladder'][c['step']]:
             return False
         head = heads.worker_head(self.cfg, c, other)
         try:
             heads.command(self.cfg, other, head['model'], head['effort'], c['workdir'], r['run_dir'],
-                          json.loads(c['deny_tools']))
+                          json.loads(c['deny_tools']), via=c['via'])
         except FileNotFoundError:
             return False
         if store.cas_card(self.conn, c, 'queued'):
@@ -1290,8 +1291,9 @@ class Dispatcher:
 
     def reopen_for_steer(self, c, stopped=None):
         """Inside a tx. Unseen steers queue another worker without spending a failure.
-        A stopped worker's feedback still applies. Return False when no steer is unseen."""
-        if c['panel'] is not None:
+        A stopped worker's feedback still applies. Return False when no steer is unseen, and for a panel or a `turn`
+        card, whose running turn alone takes its steers."""
+        if c['panel'] is not None or c['card_class'] == api.TURN:
             return False
         worker = stopped if stopped is not None else self.conn.execute(
             "SELECT * FROM runs WHERE card_id=? AND round=? AND role='worker' ORDER BY id DESC LIMIT 1",
@@ -1349,11 +1351,15 @@ class Dispatcher:
 
     def stop_for_steers(self):
         """Give live runners time to acknowledge input, then restart unavailable/unresponsive heads.
-        Legacy one-shot runners have no input channel. Repeated stops recover lost signals."""
+        Legacy one-shot runners have no input channel. Repeated stops recover lost signals.
+        A `turn` card's running turn takes its steers through the engine client instead (steer_turn), never stopped."""
         n = 0
-        for r in self.conn.execute("""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id WHERE c.state='running'
-                                      AND c.panel IS NULL AND r.role='worker' AND r.round=c.round
+        for r in self.conn.execute("""SELECT r.*, c.card_class FROM runs r JOIN cards c ON c.id=r.card_id
+                                      WHERE c.state='running' AND c.panel IS NULL AND r.role='worker' AND r.round=c.round
                                       AND r.status IN ('starting','running')""").fetchall():
+            if r['card_class'] == api.TURN:
+                n += self.steer_turn(r)
+                continue
             unseen = [s['id'] for s in store.unseen_steers(self.conn, r['id'])]
             if not unseen:
                 continue
@@ -1386,10 +1392,44 @@ class Dispatcher:
             self.kill(cur)
         return n
 
+    def steer_turn(self, r):
+        """Hand each steer of the turn card the running turn `r` has not taken to the engine client's `steer JOB`, text
+        on stdin, oldest first, and journal `steer_queued` once it answered exit 0. A failed call, journalled as
+        turn_steer_failed, leaves that steer and the later ones for the next tick. Returns the number queued."""
+        if r['status'] != 'running':
+            return 0
+        n = 0
+        for s in store.steers(self.conn, r['card_id']):
+            if s['id'] in store.queued_steers(self.conn, r['id']):
+                continue
+            failure = self.turn_input(r, s['text'])
+            with store.tx(self.conn):
+                if self.conn.execute('SELECT status FROM runs WHERE id=?', (r['id'],)).fetchone()['status'] != 'running':
+                    return n
+                if failure is not None:
+                    store.event(self.conn, r['card_id'], 'turn_steer_failed', {'run': r['id'], 'job': r['job'],
+                                                                               'steer': s['id'], 'error': failure})
+                    return n
+                store.event(self.conn, r['card_id'], 'steer_queued', {'run': r['id'], 'steer': s['id'],
+                                                                      'vendor': store.ENGINE, 'session': r['job']})
+            n += 1
+        return n
+
+    def turn_input(self, r, text):
+        """One `steer JOB` call of the engine client with `text` on stdin for the turn of run `r`: None once it
+        answered exit 0, else the failure."""
+        try:
+            p = api.call_executor(self.cfg, store.ENGINE, 'steer', r['job'], stdin_text=text)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f'{type(e).__name__}: {e}'
+        return None if p.returncode == 0 else f'exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}'
+
     def nudge_waits(self):
         """Journal a `wait_nudge` for every running worker whose head has run one command `head_wait_nudge.interval_s`
         or longer, again every interval while that command runs (hive/wait_nudge.py); at most once per CHECK_S.
-        Reads the units' cgroups and /proc only; never stops a head. Returns the number of nudges journaled."""
+        Reads the units' cgroups and /proc only; never stops a head. A running turn, which has no unit, is nudged on
+        its own running time, each nudge one `steer JOB` of the engine client (nudge_turns). Returns the number of
+        nudges journaled."""
         section = self.cfg.get('head_wait_nudge') or wait_nudge.config(self.cfg)
         now = self.clock()
         if not section['interval_s'] or (self._nudged_at is not None and now - self._nudged_at < wait_nudge.CHECK_S):
@@ -1404,7 +1444,31 @@ class Dispatcher:
             with store.tx(self.conn):
                 if self.conn.execute('SELECT status FROM runs WHERE id=?', (r['id'],)).fetchone()['status'] != 'running':
                     continue
-                n += wait_nudge.nudge(self.conn, section, r, command, now) is not None
+                n += wait_nudge.nudge(self.conn, section, r, command, now, store.run_live_input(r)) is not None
+        return n + self.nudge_turns(section, now)
+
+    def nudge_turns(self, section, now):
+        """Nudge every running turn that has run `interval_s` or longer, again every interval: the turn stands for the
+        command it waits on. Each nudge is handed to the engine client's `steer JOB` once and journalled
+        `wait_nudge_live` or `wait_nudge_failed`, never retried. Returns the number of nudges journaled."""
+        n = 0
+        for r in self.conn.execute(wait_nudge.ACTIVE_TURNS, (now - section['interval_s'],)).fetchall():
+            command = {'pid': None, 'cmdline': f"{store.ENGINE} turn {r['job']}", 'age_s': now - r['started_at']}
+            with store.tx(self.conn):
+                if self.conn.execute('SELECT status FROM runs WHERE id=?', (r['id'],)).fetchone()['status'] != 'running':
+                    continue
+                data = wait_nudge.nudge(self.conn, section, r, command, now, True)
+            if data is None:
+                continue
+            n += 1
+            failure = self.turn_input(r, data['text'])
+            with store.tx(self.conn):
+                if failure is None:
+                    store.event(self.conn, r['card_id'], 'wait_nudge_live', {'run': r['id'], 'nudge': data['id'],
+                                                                             'vendor': store.ENGINE, 'session': r['job']})
+                else:
+                    store.event(self.conn, r['card_id'], 'wait_nudge_failed', {'run': r['id'], 'nudge': data['id'],
+                                                                               'error': failure})
         return n
 
     def clear_cooldown(self, name, reason, actor='secretary'):
@@ -1868,7 +1932,7 @@ class Dispatcher:
                                 wait_reason=api.WAIT_TAG)
                 return None
         fallback_reason = None
-        allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'])
+        allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
         if synthesis:
             prior = self.panel_runs(c, c['round']).get(store.SYNTHESIS)
             if prior is not None and not prior['handled']:
@@ -1960,7 +2024,7 @@ class Dispatcher:
                       and self.cfg['vendors'][vendor].get('live_input', True))
         try:
             argv = heads.command(self.cfg, vendor, head['model'], head['effort'], workdir, run_dir,
-                                json.loads(c['deny_tools']), live=live_input)
+                                json.loads(c['deny_tools']), live=live_input, via=c['via'])
         except FileNotFoundError as e:
             if member is not None:
                 self.wait_for_panel_member(c, member, str(e))
@@ -1982,7 +2046,7 @@ class Dispatcher:
                 latest = self.panel_runs(cur, round_no).get(store.SYNTHESIS)
                 if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
                     return None
-                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
+                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])
                 if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = store.SYNTHESIS
@@ -1994,7 +2058,7 @@ class Dispatcher:
                 latest = self.panel_runs(cur, round_no).get(member['label'])
                 if latest is not None and (not latest['handled'] or self.panel_success(latest)):
                     return None
-                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
+                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])
                 if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = member['label']
@@ -2055,7 +2119,8 @@ class Dispatcher:
                 self.record_urgent(c['id'], rid, bypass)
             if member is not None:
                 self.conn.execute('DELETE FROM meta WHERE key=?', (f"panel_wait:{c['id']}:{member['label']}",))
-        job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag']), 'prompt': prompt,
+        job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag'], c['via']),
+               'env_files': heads.via_env_files(self.cfg, c['via']), 'prompt': prompt,
                'timeout': self.cfg['timeouts'].get(c['step'], 3600), 'vendor': vendor, 'role': role,
                'report_file': report_file, 'live_input': live_input,
                'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools'])}
@@ -2270,9 +2335,10 @@ class Dispatcher:
             store.event(self.conn, c['id'], 'turn_rerun', {'run': rid, 'job': prior['job']})
         return rid
 
-    def stop_turn(self, r, error):
+    def stop_turn(self, r, error, status='interrupted'):
         """Ask the engine client to `cancel` the turn of a turn card's run `r`. True once it answered exit 0: the run
-        ends `interrupted` with `error`. False, journalled as turn_stop_failed, while the turn may still run."""
+        ends `status` (`interrupted` or `timeout`, its outcome too) with `error`. False, journalled as
+        turn_stop_failed, while the turn may still run."""
         try:
             p = api.call_executor(self.cfg, store.ENGINE, 'cancel', r['job'])
             failure = None if p.returncode == 0 else f'exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}'
@@ -2281,9 +2347,9 @@ class Dispatcher:
         now = self.clock()
         with store.tx(self.conn):
             if failure is None:
-                self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, duration_s=round(?-started_at, 1),
-                                     outcome='interrupted', error=? WHERE id=? AND status='running'""",
-                                  (now, now, error, r['id']))
+                self.conn.execute("""UPDATE runs SET status=?, ended_at=?, duration_s=round(?-started_at, 1),
+                                     outcome=?, error=? WHERE id=? AND status='running'""",
+                                  (status, now, now, status, error, r['id']))
             else:
                 store.event(self.conn, r['card_id'], 'turn_stop_failed', {'run': r['id'], 'job': r['job'],
                                                                           'error': failure})
@@ -2306,10 +2372,11 @@ class Dispatcher:
     def poll_external(self, now):
         """One non-blocking `get` per external run whose poll interval elapsed; a ready answer becomes REPORT.md.
         A run left 'starting' by an earlier tick ends with an unknown send outcome; a run older than the executor's
-        timeout_s ends as 'timeout'. A failed `get` keeps the run polling and holds its class and text in
-        outcome/error until the next answered poll."""
+        timeout_s ends as 'timeout', a turn's only once the engine client's `cancel JOB` stopped it (stop_turn, asked
+        again each tick). A failed `get` keeps the run polling and holds its class and text in outcome/error until the
+        next answered poll."""
         n = 0
-        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir FROM runs r JOIN cards c ON c.id=r.card_id
+        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor = c.executor
                                       ORDER BY r.id""").fetchall():
             name = r['executor']
@@ -2320,8 +2387,11 @@ class Dispatcher:
                 n += 1
                 continue
             if now - r['started_at'] > ec['timeout_s']:
-                self.end_external(r['id'], 'timeout', None, 'timeout',
-                                  f'{name} job {r["job"]} unanswered after {ec["timeout_s"]}s')
+                error = f'{name} job {r["job"]} unanswered after {ec["timeout_s"]}s'
+                if r['card_class'] == api.TURN:
+                    self.stop_turn(r, error, 'timeout')
+                else:
+                    self.end_external(r['id'], 'timeout', None, 'timeout', error)
                 n += 1
                 continue
             if now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:

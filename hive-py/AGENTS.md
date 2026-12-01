@@ -50,6 +50,15 @@ outside sources, without which their condition is off (Watchdog, below). `[head_
 a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge). `HIVE_DB` overrides `db`. The live config and texts
 are the deployment's and are never in the tree; `config.example.toml` lists every key.
 
+## Via: a card's own access path of its heads (ADR-0157)
+
+`create --via NAME` (C2 `hive_create` `via`) names a `[via.<name>]` of the config, checked at load by `store.check_via`
+(`vendor`, `env`, `env_files`, `models`). A via card's heads run only on the via's vendor (`heads.allowed_vendors`),
+with the via's `env` (`heads.head_env`), its `env_files` read by the runner at launch (`runner.read_env_files`; never
+in `job.json`, a missing or empty file fails the launch) and its ladder model mapped by `models` (`heads.command`). It
+has its own provider cooldown (`heads.cooldown_key`, `<vendor>-via-<name>`), the vendor's weekly-limit rule does not
+hold it, and it never falls back to the plain vendor or another one. A card without `via` runs as before.
+
 ## Admission and head classes (ADR-0103)
 
 `hive/RESULTS_AND_GATES.md` (Admission) is the canonical description. In short: `api.admission_class` ranks
@@ -100,6 +109,7 @@ Every other card is placed by the first matching row:
 
 | State | Also | Place | Badge | `cause` | Reason fields |
 |---|---|---|---|---|---|
+| `running`, `review` | a `turn` card with a `starting` or `running` run of its `executor` (the engine runs the turn, not probed) | `in_progress` | | | |
 | `running`, `review` | a `starting` or `running` run with `vendor` the card's `executor` (an external executor job, not probed) | `waiting` | `external` | `executor` | `reason`: the executor |
 | `running`, `review` | a `starting` or `running` run whose process the probe finds alive | `in_progress` | | | |
 | `running`, `review` | otherwise, `retry_at` after `now` (backoff) | `waiting` | `external` | `retry` | `until`: `retry_at` |

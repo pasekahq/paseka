@@ -165,3 +165,128 @@ def test_accept_review_gives_a_registered_turn_a_judge(turns, monkeypatch, capsy
     [request] = gateway.requests
     assert 'names the fare and the day' in request['messages'][0]['content'][0]['text']
     assert api.card_row(conn, cid)['state'] == 'done'
+
+
+def client_calls(cfg, verb):
+    """The fake client's calls of `verb` as (args, stdin)."""
+    path = engine_state(cfg) / 'calls.jsonl'
+    return [(c['args'], c.get('stdin')) for c in map(json.loads, path.read_text().splitlines()) if c['cmd'] == verb]
+
+
+def fail_verb(cfg, verb, failing=True):
+    engine_state(cfg).mkdir(exist_ok=True)
+    mode = engine_state(cfg) / f'{verb}-mode'
+    if failing:
+        mode.write_text('fail')
+    else:
+        mode.unlink()
+
+
+def kinds_of(conn, cid, kind):
+    return [e['data'] for e in api.get(conn, cid)['events'] if e['kind'] == kind]
+
+
+def test_a_steer_reaches_the_running_turn_once_through_the_engine_client_and_never_stops_it(turns, monkeypatch,
+                                                                                               capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'steer', cid, 'only direct flights, please', '--by', 'owner') == 0
+    assert 'through the engine client' in capsys.readouterr().out
+    d.tick()
+    assert client_calls(cfg, 'steer') == [(['turn-7'], 'only direct flights, please')]
+    [run] = worker_runs(conn, cid)
+    [steer] = api.steer_deliveries(conn, cid)
+    assert (steer['delivery'], steer['run']) == ('queued-live', run['id'])
+    assert kinds_of(conn, cid, 'steer_queued') == [{'run': run['id'], 'steer': steer['id'], 'vendor': 'engine',
+                                                     'session': 'turn-7'}]
+    clock.offset = 600  # past live_steer_grace_s: a turn is never stopped for a steer
+    d.tick()
+    assert len(client_calls(cfg, 'steer')) == 1
+    assert [c for c, _ in calls(cfg) if c != 'get'] == ['steer']
+    assert [(r['status'], r['job']) for r in worker_runs(conn, cid)] == [('running', 'turn-7')]
+    assert api.card_row(conn, cid)['state'] == 'running'
+    assert kinds_of(conn, cid, 'steer_stop') == [] and kinds_of(conn, cid, 'steer_restart') == []
+    reply(cfg, 'turn-7', 'Direct only: 120 EUR on Wednesday.')
+    clock.offset = 700
+    d.tick()
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert [c for c, _ in calls(cfg) if c != 'get'] == ['steer']
+    assert len(worker_runs(conn, cid)) == 1
+
+
+def test_a_failed_steer_call_stays_pending_without_a_stop_and_the_next_tick_delivers_it(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    api.steer(conn, cid, 'return trip too', actor='owner')
+    fail_verb(cfg, 'steer')
+    d.tick()
+    assert client_calls(cfg, 'steer') and all(c == (['turn-7'], 'return trip too') for c in client_calls(cfg, 'steer'))
+    assert [s['delivery'] for s in api.steer_deliveries(conn, cid)] == ['pending-live']
+    assert kinds_of(conn, cid, 'turn_steer_failed')[0]['error'].startswith('exit 1')
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+    assert (api.card_row(conn, cid)['state'], api.card_row(conn, cid)['round']) == ('running', 1)
+    failed = len(client_calls(cfg, 'steer'))
+    fail_verb(cfg, 'steer', failing=False)
+    d.tick()
+    assert client_calls(cfg, 'steer')[failed:] == [(['turn-7'], 'return trip too')]
+    assert [s['delivery'] for s in api.steer_deliveries(conn, cid)] == ['queued-live']
+    assert len(kinds_of(conn, cid, 'steer_queued')) == 1
+    assert not any(cmd in ('cancel', 'rerun') for cmd, _ in calls(cfg))
+
+
+def test_a_turn_card_that_is_not_running_refuses_a_steer(turns, monkeypatch, capsys):
+    cfg, conn, _, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'cancel', '--reason=owner changed plans', cid) == 0
+    with pytest.raises(api.CardError, match='only its running turn'):
+        api.steer(conn, cid, 'too late', actor='owner')
+    assert kinds_of(conn, cid, 'steer') == []
+
+
+def test_the_wait_nudge_of_a_long_turn_is_one_engine_client_steer(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    clock.offset = cfg['head_wait_nudge']['interval_s'] + 5
+    d.tick()
+    [nudge] = kinds_of(conn, cid, 'wait_nudge')
+    [run] = worker_runs(conn, cid)
+    assert (nudge['run'], nudge['count'], nudge['live'], nudge['pid']) == (run['id'], 1, True, None)
+    assert client_calls(cfg, 'steer') == [(['turn-7'], nudge['text'])]
+    [live] = kinds_of(conn, cid, 'wait_nudge_live')
+    assert (live['run'], live['vendor'], live['session']) == (run['id'], 'engine', 'turn-7')
+    clock.offset += 120
+    d.tick()
+    assert len(client_calls(cfg, 'steer')) == 1
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+
+
+def test_the_board_places_a_running_turn_in_progress(turns, monkeypatch, capsys):
+    cfg, _, _, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'board', '--json') == 0
+    columns = json.loads(capsys.readouterr().out)['columns']
+    assert [e['id'] for e in columns['in_progress']] == [cid]
+    assert columns['waiting'] == []
+
+
+def test_a_turn_past_its_timeout_is_cancelled_through_the_engine_client_before_its_run_ends(turns, monkeypatch,
+                                                                                            capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    cfg['head_wait_nudge']['interval_s'] = 0
+    fail_verb(cfg, 'cancel')
+    clock.offset = cfg['executors']['engine']['timeout_s'] + 1
+    d.tick()
+    assert client_calls(cfg, 'cancel')
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+    assert api.card_row(conn, cid)['state'] == 'running'
+    refused = len(client_calls(cfg, 'cancel'))
+    fail_verb(cfg, 'cancel', failing=False)
+    d.tick()
+    assert client_calls(cfg, 'cancel')[refused:] == [(['turn-7'], None)]
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome']) == ('timeout', 'timeout')
+    assert run['error'] == 'engine job turn-7 unanswered after 86400s'
+    d.tick()
+    assert len(client_calls(cfg, 'cancel')) == refused + 1
+    assert not any(cmd == 'rerun' for cmd, _ in calls(cfg))
