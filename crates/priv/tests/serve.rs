@@ -220,6 +220,15 @@ fn serve(dir: &Path, policy: &Path) -> Command {
     cmd
 }
 
+/// Polls `ready` every 20 ms; panics with `what` when it does not hold within 10 s.
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < until, "{what} within 10 s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
@@ -268,16 +277,15 @@ fn runs_a_listed_command_and_audits_it() {
         .mode()
         & 0o777;
     assert_eq!(sock, 0o666);
-    // The same line on stderr, for the journal.
-    let line = a.to_string();
-    let log = d.log.lock().expect("log").clone();
-    assert!(
-        log.iter().any(|l| l
-            .strip_prefix("paseka-priv: audit ")
-            .and_then(|j| serde_json::from_str::<Value>(j).ok())
-            == Some(a.clone())),
-        "{line} in {log:?}"
-    );
+    // The same line on stderr, for the journal; the log thread may not have read it yet.
+    let in_log = || {
+        d.log.lock().expect("log").iter().any(|l| {
+            l.strip_prefix("paseka-priv: audit ")
+                .and_then(|j| serde_json::from_str::<Value>(j).ok())
+                == Some(a.clone())
+        })
+    };
+    wait_until(&format!("{a} in the daemon's stderr"), in_log);
 
     let out = d.client(&["run", "echo-arg", "b"]);
     assert_eq!(
@@ -402,11 +410,20 @@ fn refuses_oversized_malformed_and_crowded_requests() {
         assert_eq!(d.raw(bad)["reason"], "malformed");
         assert_eq!(d.last_audit()["decision"], "refused:malformed");
     }
+    // Each handled connection is one thread named "call"; it frees its slot after its reply.
+    let calls = || {
+        fs::read_dir(format!("/proc/{}/task", d.child.id()))
+            .expect("daemon tasks")
+            .flatten()
+            .filter(|t| fs::read(t.path().join("comm")).is_ok_and(|c| c == b"call\n"))
+            .count()
+    };
+    wait_until("the daemon handling no connection", || calls() == 0);
     // Four connections that send nothing hold every slot; the fifth is busy at once.
     let held: Vec<UnixStream> = (0..4)
         .map(|_| UnixStream::connect(d.socket()).expect("connect"))
         .collect();
-    std::thread::sleep(Duration::from_millis(200));
+    wait_until("the daemon holding four connections", || calls() == 4);
     let started = Instant::now();
     assert_eq!(d.raw(b"{\"op\":\"list\"}\n")["reason"], "busy");
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -553,7 +570,9 @@ fn shipped_example_parses_once_filled() {
     );
 }
 
-/// Commands whose stdout is the caller's, under the daemon's directory `dir`.
+/// Commands whose stdout is the caller's, under the daemon's directory `dir`. `caller-fail` is the
+/// client without arguments: its usage in one write longer than the cap, then exit 2, so closing
+/// the pipe at the cap cannot meet a later write.
 fn caller_commands(dir: &Path) -> String {
     format!(
         r#"
@@ -570,7 +589,7 @@ stdout = "caller"
 
 [[command]]
 id = "caller-fail"
-argv = ["/bin/ls", "/nonexistent-paseka-priv"]
+argv = ["{bin}"]
 stdout = "caller"
 max_output_bytes = 10
 
@@ -586,6 +605,7 @@ stdout = "caller"
 timeout_s = 20
 "#,
         big = dir.join("big").display(),
+        bin = BIN,
         touched = dir.join("caller-touched").display(),
     )
 }
