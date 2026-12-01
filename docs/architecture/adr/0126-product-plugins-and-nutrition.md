@@ -219,7 +219,7 @@ exist once, in the plugin program**, and be reached two ways:
 | Need | Core service | Not allowed in a plugin |
 |---|---|---|
 | The day a record belongs to | the owner's time zone is the existing `engine.timezone`; the day boundary is a new C9 key `engine.day_start` (default `00:00`; the reference deployment uses `02:00`); the host computes `day` and passes it with every request | its own day rule |
-| Reminders and periodic jobs | hive series created by the host from `[[schedule]]` on enable, tagged `plugin:<name>`, removed on disable (ADR-0082, ADR-0100); language from `engine.language`; quiet hours a core setting of the dashboard (phase 2) | its own timer or daemon |
+| Reminders and periodic jobs | hive series created by the host from `[[schedule]]` on enable, tagged `plugin:<name>`, removed on disable (ADR-0082, ADR-0100); language from `engine.language`; quiet hours a core setting of the dashboard (phase 2; the keys `quiet_start` and `quiet_end` of ADR-0143); a reminder that only says a goal is behind is a `[goals]` item of ADR-0143, not a schedule | its own timer or daemon |
 | Photos, voice, receipts | the channel stores the original in the archive (C10); the model sees the image (ADR-0085); a record keeps the archive item id | keeping its own copy of an original |
 | Long-term facts | `garden_propose` of the fact kinds in `rights.garden` only (nutrition: none in phase 1; a dislike or an allergy the owner states is a garden fact the core agent writes, not the plugin) | writing its ledger into the garden |
 | Web lookups | the broker to the declared hosts; menu search through the agent's web tool in the turn | any other host |

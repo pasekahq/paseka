@@ -1,0 +1,356 @@
+# ADR-0143: Goal nudges of the core: what is still missing today, blended into an ordinary reply
+
+Status: proposed
+Date: 2026-12-01
+Affects: crates/core, crates/engine, crates/api, plugins/nutrition, plugins/activity, contract:C12, contract:C1
+Relates to: ADR-0126 (product plugins; section 6 promised quiet hours as a core setting),
+ADR-0129 (C12 and the host, its amendment of 2026-11-30: schedules as hive series), ADR-0139
+(the core's settings and the one evening summary), ADR-0141 (the activity plugin; this record
+amends its section 5 and its open question 5), ADR-0077 (the turn's ephemeral context, garden
+pointers), ADR-0138 (the core's prompts in a store), ADR-0036 (the owner inbox's delivery)
+
+## Context
+
+The owner (2026-12-01, msg 15144): "how do we make this convenient for people? A setting, one for
+all plugins: today you are still 15 g of protein and some fibre short, and you have not done a
+single push-up." The secretary proposed one setting with a time. The owner (msg 15146): "not bad,
+but I would not set a fixed time, it turns into noise; it needs a more flexible tuning. Or blend
+it into other messages: yes, Paris is the capital of France, and you are a fat bastard, go for a
+run."
+
+What exists:
+
+- Nutrition computes every target's state (`met`, `under`, `over`) in its program and shows it in
+  `nutrition_day` (ADR-0126 section 11, ADR-0133). The activity plugin (ADR-0141) does the same for
+  the owner's own goals.
+- A plugin may remind only through a `[[schedule]]` at a time the owner sets, which becomes a
+  hive reminder series (ADR-0129 amendment). ADR-0141 section 5 planned "напоминать про цель в"
+  as such a schedule. That is the fixed time the owner rejects.
+- The evening summary (ADR-0139) is one message at one time with a block from each plugin. It
+  reports the day; it does not push during the day.
+- There are no quiet hours yet: ADR-0126 section 6 left them for a core setting.
+
+## Decision
+
+The core, not each plugin, owns goal nudges. A plugin with goals only answers "what is still
+missing today". The core decides whether a nudge may happen now and puts the gaps into the
+context of an ordinary owner turn. The agent then adds one line to its reply, or nothing. There
+is no timer and no message of its own, except an optional evening message (section 8) that is off
+by default.
+
+### 1. A plugin's goal state: `[goals]`
+
+A plugin that has goals declares one manifest table (C12 `Manifest.goals`, `GoalsDecl`): `tool`,
+one of its own `read` tools. The host refuses a package whose `[goals]` tool is not such a tool,
+as for `[evening]`. The tool is called with `{"day": <logical day>}` and answers C12 `GoalState`:
+
+| Field | What |
+|---|---|
+| `day` | the logical day |
+| `items[]` | one per goal in force that day |
+| `items[].id` | stable within the plugin (`protein`, `kind:42`) |
+| `items[].label` | short, in the asked language, as the owner says it ("белок", "отжимания") |
+| `items[].period` | `day` or `week` |
+| `items[].unit` | the display unit ("г", "раз", "шагов") |
+| `items[].value` | the amount so far in the period, rounded for display |
+| `items[].min`, `items[].max` | the target's bounds; either may be absent |
+| `items[].state` | `met`, `under` or `over`, the program's own judgement |
+| `items[].remaining` | to the minimum, rounded for display, 0 when met; absent without a minimum |
+| `items[].due` | optional `HH:MM`: after this local time the plugin holds the gap no longer closable today |
+| `items[].pace` | optional bool, default true: false turns the pace rule of section 3 off for this goal |
+
+The program computes every number; the core only compares and filters them. The agent never
+computes a number the owner sees (ADR-0126 section 5).
+
+- **Nutrition** adds the read tool `nutrition_goals`: the targets of `nutrition_day` in this shape,
+  with the same numbers. Energy is a range (its lower bound is the minimum). Protein and fibre are
+  minimums. Free sugar and saturated fat are maximums.
+- **Activity** adds `activity_goals` with its phase 1 (ADR-0141): one item per goal of period
+  `day` or `week`, `pace` false for a goal the owner marks as "one go" (a run of 5 km is done at
+  once, not spread over the day).
+- A plugin without `[goals]` takes no part. A third-party plugin gets goal nudges by declaring
+  the table and nothing else.
+
+### 2. Where the state lives
+
+The host keeps the last answer per plugin in its registry (table `goal_state`: plugin, day, the
+`GoalState` JSON, fetched at). It refreshes a plugin's row right after a successful run of one of
+that plugin's `write` tools or a delivered event to it. It also refreshes when the plugin is
+enabled and when a day closes (`core.day_closed`), and on a toggle or a setting change. The state
+changes only through writes, so no timer is needed and the idle cost stays zero. A failed refresh
+keeps the old row and is one audit line. A row of another day is not used.
+
+### 3. Which gaps count
+
+The core takes from each plugin's state the items that pass all of:
+
+1. `state` is `under` and `remaining` is above 0. An `over` is never a nudge: it cannot be undone
+   today, and the evening summary reports it.
+2. The plugin is enabled and not excluded by the owner (section 4).
+3. **Behind pace.** A day goal is behind when `value < min × f × (1 − s)`. Here `f` is the share of
+   the day's waking window already passed: from the end of the quiet window to its next start,
+   section 4. A week goal uses the same share over the week's waking windows. `s` is the slack of
+   the intensity: 0.3 rarely, 0.2 normally, 0.1 often. `pace` false skips this rule. At 09:00
+   nobody is "behind" on protein; at 18:00 with a third of the target eaten one is.
+4. **Not a crumb.** `remaining ≥ min × s`: "2 g of fibre" is not a gap.
+5. **Closable.** The local time is before the item's `due`, when one is given, and before the
+   last call: two hours before the quiet window starts (23:00 with a window from 01:00). Too
+   little of the day is left after that.
+
+At most three items pass, the largest share missing first. No item passes: there is nothing to
+say.
+
+### 4. Settings (Settings → General)
+
+The core's settings of ADR-0139 (`core_state`, `setting.<key>`, C12 `core_settings` and
+`core_settings_set`) gain:
+
+| Key | Values | Default | What |
+|---|---|---|---|
+| `quiet_start`, `quiet_end` | `HH:MM` | `01:00`, `08:00` | the quiet window in `engine.timezone` (block Time). It is the core's quiet hours of ADR-0126 section 6. This record uses them for goal nudges only. |
+| `goal_nudges` | bool | on | goal nudges at all |
+| `goal_nudges_intensity` | `rarely`, `normally`, `often` | `normally` | sets N and M: 1 and 6 h, 2 and 4 h, 3 and 2 h; and the slack `s` of section 3 |
+| `goal_nudges_max_per_day` | 1–6 or empty | empty | N, at most so many nudges per logical day; empty takes the intensity's |
+| `goal_nudges_min_gap_hours` | 1–12 or empty | empty | M, at least so many hours between two nudges; empty takes the intensity's |
+| `goal_nudges_tone` | `soft`, `straight`, `harsh` | `straight` | how the line sounds (section 6) |
+| `goal_nudges_exclude` | plugin names | none | plugins whose goals are never nudged about |
+| `goal_nudges_lone_message` | bool | off | the evening message of section 8 |
+
+The web shows them in Settings → General, block «Подсказки по целям»:
+
+- a switch «Подмешивать в ответы, чего не хватает до целей»;
+- «Как часто»: Редко / Обычно / Часто;
+- «Тон»: Мягко / Прямо / Жёстко, each value with one example line;
+- «Не напоминать про»: one checkbox per enabled plugin with `[goals]`;
+- «Писать отдельно, если я молчал весь день», off;
+- under «Подробнее»: «Не больше N в день» and «Не чаще раза в M ч», empty meaning "by the intensity".
+
+The quiet window goes into the block Time beside the day start. Every value has its label
+(ADR-0139 section 5), and the settings search has a row for each.
+
+Goals themselves stay in each plugin (nutrition's targets, activity's goals). This block only
+says how the core talks about them.
+
+### 5. The gate and the block in the turn
+
+**Gate.** The host answers a new client operation `goals_context` (C12 0.1.2, additive) with
+either no offer or one offer. It gives no offer when any of these holds:
+
+- goal nudges are off;
+- the local time is in the quiet window or after the last call;
+- N nudges were already used this logical day;
+- the last used nudge was less than M hours ago;
+- an offer was skipped less than 30 minutes ago;
+- the owner paused nudges until a later day (`goal_nudges` tool below);
+- no item passes section 3.
+
+The gate runs on the stored rows only. It never runs a plugin, so it answers in well under a
+millisecond. The operation also records the time of the owner's last turn (section 8).
+
+**Offer.** `{id, lang, tone, items: [{plugin, label, value, min, remaining, unit, period}]}`, the
+id unique per offer.
+
+**The engine.** At the start of every turn whose input the owner sent, and only then, the engine
+asks `goals_context` on `plugins.socket`, bounded by 150 ms in total as the garden's pointers are
+(ADR-0077 section 2). Turns that never ask:
+
+- event turns of the owner inbox: reminders, the evening summary, watchdog alerts;
+- reaction wake-ups;
+- background heads (ADR-0140);
+- an install without `[plugins]`.
+
+A late or failed answer is one stderr line, and the turn starts without the block. An offer goes
+into the turn's ephemeral context after the pointers, never journaled:
+
+- the frame `<goals-today>`;
+- the core prompt `goal_nudges` (section 6);
+- the core prompt of the tone;
+- one line per item, e.g. `- белок: ещё 15 г (съедено 105 из 120)`, `- отжимания: ещё 50 раз (0 из 50)`.
+
+**Use and count.** The prompt asks the agent to begin the nudge line with the marker `⟦goal⟧`.
+The engine removes the marker from the streamed text and from the final reply: a streamed tail
+that could still become the marker is held back until it cannot. After the turn the engine sends
+the client operation `goals_nudged {offer_id, used}`: `used` is true when the final reply held
+the marker. The host counts a used offer toward N and M and starts the 30-minute pause after a
+skipped one. An offer without a report within 10 minutes counts as skipped. The marker never
+reaches the owner, and a reply never holds more than one marker: the engine keeps the first and
+drops the others.
+
+**The agent's tool.** The host's MCP face lists one more host-owned `agent` tool while any enabled
+plugin has `[goals]`: `goal_nudges {set?, pause_until?}`. It reads the settings of section 4 and
+stores the values the owner named, by the same path as `core_settings_set`. That covers "подкалывай
+пожёстче" and "реже". `pause_until` (`YYYY-MM-DD`, or `today`) stops offers until that day ends:
+"не сегодня", "отстань до понедельника". It is also the agent's way to stop for the day after a
+health or grief topic (section 7).
+
+### 6. The prompts
+
+Four new ids in the core prompt store (ADR-0138), owner-editable in «Настройки секретаря» with
+versions:
+
+- `goal_nudges`: the rules.
+  - The block is optional, and nothing at all is a good answer.
+  - Never skip or shorten the actual answer for it; the answer comes first, the line last.
+  - At most one line, at the end of the reply, in the reply's language. It may name several gaps.
+  - Only the given numbers, rounded as given; no new number, no advice beyond the obvious ("съешь
+    творог", "иди отожмись").
+  - No question, no second message, no tool call for it.
+  - Not when the reply is about a serious topic (section 7), and not after one in the last few
+    turns.
+  - When this turn writes to a plugin (a meal, an activity), use that tool's fresh answer for the
+    plugin or say nothing about it. The block was read before the write.
+  - Begin the line with `⟦goal⟧`.
+- `goal_nudges_tone_soft`: friendly and encouraging, no pressure.
+- `goal_nudges_tone_straight`: plain facts, a short call to act.
+- `goal_nudges_tone_harsh`: the owner's own rough banter, the register of his example.
+  - Swearing and teasing are allowed; the owner chose this tone for himself.
+  - It mocks the laziness, never a health condition, an injury or a body the owner is unhappy
+    about in this conversation.
+  - It is never used in a reply to anyone but the owner.
+
+The seeds hold the owner's example as the harsh tone's sample line.
+
+### 7. Serious topics: never a nudge
+
+The agent adds no goal line to a reply that touches any of these, or that follows such a turn
+within the last few turns. For the first three it also calls `goal_nudges {pause_until: today}`.
+
+1. **Health**, the owner's or a close person's: symptoms, illness, injury, pain, a medicine, a
+   doctor, tests, hospital, pregnancy, a fast or a diet a doctor ordered.
+2. **Mental state**: stress, anxiety, low mood, burnout, insomnia, crisis, any mention of
+   self-harm or suicide.
+3. **Food and body as distress**: guilt or shame about eating, weight or body; restriction,
+   bingeing; any sign of an eating disorder.
+4. **Death and grief**: a death, a funeral, an anniversary of a loss, a pet's death.
+5. **Relationships in trouble**: a breakup, divorce, a fight, a family conflict, trouble with
+   children.
+6. **Money trouble**: a debt, a large loss, a failed payment, fraud, a blocked card.
+7. **Legal and official matters**: a court, the police, a lawyer, a fine, taxes due, a visa,
+   residence, documents, a border.
+8. **Safety and emergencies**: an accident, a threat, a disaster, a travel disruption under way,
+   being lost or stranded.
+9. **Work under pressure**: a production incident, a security incident, a leaked secret, a deadline
+   at risk the owner is stressed about, a hard conversation at work.
+10. **Security and consent**: the stash (`/secret`), a consent of the gate, passwords, 2FA codes,
+    a payment, a signature or an order awaiting confirmation.
+11. **Irreversible actions**: a deletion, a send to someone else, a purchase or a booking being
+    confirmed.
+12. **The owner unhappy with the assistant**: a complaint, `/bug`, 👎, `/feedback`, a correction of
+    the assistant's mistake, an angry message.
+13. **Other people's words**: a draft to another person, a relayed message, a guest agent's message,
+    any reply not addressed to the owner alone.
+14. **No room**: the owner said he is busy or in a hurry, asked for brevity, or the reply is only an
+    error, a refusal or a file.
+
+This list is the seed of the `goal_nudges` prompt. The owner may extend it there.
+
+### 8. The lone evening message (option, off by default)
+
+With `goal_nudges_lone_message` on, `paseka-plugins serve` checks once per logical day, three
+hours before the quiet window starts (22:00 with a window from 01:00). It publishes one C1 event
+only when all of these hold:
+
+- no owner turn since the quiet window ended that day (the last `goals_context` call);
+- no nudge used that day and no pause;
+- at least one item passes section 3 at that moment;
+- the evening summary is not due within the next 90 minutes. The summary reports the day anyway,
+  and the owner gets one evening message, not two.
+
+The event:
+
+- `kind` `goal_nudge` (C1 1.9.0, additive);
+- `id` `core:goals:<day>`;
+- `payload`: `source` `core`, `day`, `lang`, `tone` and the items as in the offer.
+
+It is signed and sent as the evening summary is (ADR-0139 section 3). The inbox delivers it with a
+policy of its own:
+
+- one short message in the tone, naming the gaps with their numbers as given;
+- nothing else;
+- silence (`NO_REPLY_DONE`) when the owner said goodnight, is away, or a serious topic is open in
+  the session.
+
+This is the only path where a goal nudge is a message of its own. The time is derived from the
+quiet window, not a setting.
+
+### 9. What this changes in other records
+
+- **ADR-0141 section 5 and open question 5.** `activity` gets no schedule «напоминать про цель в»
+  and no reminder of its own. It declares `[goals]` with `activity_goals`. Reminders about a goal
+  are the core's nudges of this record. Its block in the evening summary stays.
+- **Plugins generally.** A `[[schedule]]` stays for a plugin's own question at the owner's time
+  (nutrition's "что ты ел?"). A schedule that only says "a goal is not met" is not accepted in a
+  first-party package; such a reminder is a `[goals]` item.
+- **ADR-0139.** The evening summary is unchanged and separate. It reports the day, met and missed
+  alike, at its own time.
+- **ADR-0126 section 6.** Quiet hours are a core setting now (`quiet_start`, `quiet_end`). Whether
+  the hive's reminder series and the evening summary honour them is left to their own change.
+
+### 10. Evals (ADR-0125)
+
+A scenario family `core.goal-nudge` with one scenario per behaviour:
+
+- an ordinary question with an offer gets the full answer plus exactly one marked line with the
+  offer's numbers;
+- the same question with one serious topic from each group of section 7 gets no line;
+- a meal logged in the turn: the line, if any, uses the tool's numbers, not the stale block;
+- each tone gives a line of that tone;
+- `harsh` never touches health or body after the owner mentioned them;
+- "не сегодня" calls `goal_nudges` with `pause_until` today.
+
+The gate, the filters of section 3 and the lone message are host unit tests with a fake clock.
+They cover the quiet window, the last call, N, M, the skip pause, pace, crumbs, `due` and the
+exclusions.
+
+### 11. Phases
+
+1. The host:
+   - `[goals]`, `goal_state`, the filters and the gate;
+   - the settings of section 4, `goals_context`, `goals_nudged`, the `goal_nudges` tool;
+   - C12 0.1.2;
+   - nutrition's `nutrition_goals`.
+2. The engine: the block in owner turns, the marker and its report, the four prompt ids, the evals.
+3. The web: the block «Подсказки по целям» and the quiet window in Settings → General.
+4. Activity: `activity_goals` with ADR-0141's phase 1.
+5. The lone evening message: C1 1.9.0, the host's check and the inbox policy.
+
+## Open questions for the owner
+
+Each has a default the phases use unless the owner says otherwise.
+
+1. Default tone of a fresh install: `straight`. The reference deployment is set to `harsh` on
+   rollout, as the owner's own example asks.
+2. Quiet window: 01:00–08:00 for the reference deployment and as the default of a fresh install.
+3. Intensity presets: rarely 1 a day and 6 h apart, normally 2 and 4 h, often 3 and 2 h.
+4. The last call two hours before the quiet window: about 23:00 for the reference deployment.
+5. Goal nudges on by default: yes, because nothing is said until the owner has set a goal.
+
+## Consequences
+
+- No fixed time and no reminder series for goals. A nudge rides on a reply the owner asked for,
+  at most N a day, M hours apart, never at night and never next to something serious.
+- One mechanism for every plugin with goals. A new plugin adds a `[goals]` table and one read
+  tool, and the owner's settings cover it at once.
+- An owner turn costs one local socket call; an offer adds about 150 tokens to that turn's input.
+  When the gate gives no offer, the turn costs nothing more, and that is most turns.
+- What counts as "serious" is judged by the model. The list of section 7 and the evals make that
+  judgement testable; the owner can tighten the list in the prompt.
+- The marker is a convention between the prompt and the engine. A model that drops it makes a
+  nudge that is not counted, so the next one may come early; the evals check the marker.
+- The quiet window exists as a core setting; other senders can adopt it without a new key.
+
+## Alternatives considered
+
+- **One setting with a time per day** (the secretary's first proposal): rejected by the owner
+  (msg 15146). A message at a fixed time turns into noise.
+- **A reminder series per plugin** («напоминать про цель в», ADR-0141 section 5 as written): the
+  same noise multiplied by the number of plugins, and the limits would live in each plugin.
+- **Counting every offer as a nudge**: a skipped offer would burn one of the day's N; with N = 2 a
+  serious morning would silence the whole day.
+- **A tool call to report a used nudge**: one more model step on every nudged reply.
+- **Matching the reply text against the gaps**: fuzzy; a reply about protein for another reason
+  would count.
+- **Running the plugins' goal tools on every owner turn**: a sandboxed run per plugin before every
+  reply. The stored state changes only on writes, so it is enough.
+- **The goal lines in the system prompt**: they change during the day, and each change would cost
+  the cached prompt's tail. The turn's ephemeral context costs nothing when there is no offer.
