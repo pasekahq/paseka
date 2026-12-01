@@ -190,7 +190,7 @@ fn change_counter(db: &Path) -> u32 {
     u32::from_be_bytes([bytes[24], bytes[25], bytes[26], bytes[27]])
 }
 
-/// An answer that changes many days (a Garmin type filed at once, h_d7bbef9a: 128 days took
+/// An answer that changes many days (a Garmin type filed at once, card `h_d7bbef9a`: 128 days took
 /// 8.5 s on a busy disk) writes its events to the outbox in one transaction, not one each.
 #[test]
 fn the_events_of_one_response_are_one_commit() {
