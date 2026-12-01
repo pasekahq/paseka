@@ -173,7 +173,7 @@ def test_classes_launch_in_one_order_in_every_pool(env, tmp_path, monkeypatch, p
         ids[title] = make_pool_card(pool, cfg, conn, tmp_path, title, kw)
         conn.execute('UPDATE cards SET created_at=? WHERE id=?', (at, ids[title]))
     monkeypatch.setattr(d, 'spawn', lambda *a: None)
-    monkeypatch.setattr(d, 'external', lambda name, *args: subprocess.CompletedProcess(args, 0, 'job-1\n', ''))
+    monkeypatch.setattr(api, 'call_executor', lambda cfg, name, *args: subprocess.CompletedProcess(args, 0, 'job-1\n', ''))
     d.tick()
     title_of = {cid: title for title, cid in ids.items()}
     assert [title_of[r[0]] for r in conn.execute('SELECT card_id FROM runs ORDER BY id')] == LAUNCH_ORDER
