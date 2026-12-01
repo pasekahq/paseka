@@ -6,6 +6,11 @@
 //! case is refused by its closed type. Every invalid fixture is checked against the full
 //! schema by `cargo xtask contracts`.
 
+#![allow(
+    clippy::too_many_lines,
+    reason = "each contract's test has one line per fixture"
+)]
+
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
