@@ -5,7 +5,7 @@
 //! accepted and the background jobs of owner turns (ADR-0102), in one `SQLite` file. A turn sends the live set and numbers its request ids from
 //! journal state, so a turn after a restart sends the bytes an engine that never stopped would
 //! send, but for the random tag of its request ids. A running turn writes through its [`Home`],
-//! which a detach moves to a background child session (ADR-0145).
+//! which a detach moves to a background child session (ADR-0148).
 
 pub mod history;
 pub mod jobs;
