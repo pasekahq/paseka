@@ -240,7 +240,7 @@ mod tests {
                 .gzip()
                 .unwrap_or_else(|| panic!("{} is not compressed", a.path));
             let inflated = miniz_oxide::inflate::decompress_to_vec(&gz[10..gz.len() - 8]).unwrap();
-            assert_eq!(inflated, s.bytes, "{}", a.path);
+            assert_eq!(inflated.as_slice(), &*s.bytes, "{}", a.path);
             raw += s.bytes.len();
             zipped += gz.len();
         }
