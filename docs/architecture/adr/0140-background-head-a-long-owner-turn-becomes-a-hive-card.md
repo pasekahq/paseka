@@ -144,22 +144,29 @@ is it going" from it and steers the turn through the card (section 6).
   message the owner directly are off. Its final answer is the card's result (section 5), which the
   active head retells; a question it has for the owner goes through its card (section 11).
 - A detached turn has no cap of its own. Its card is an ordinary hive card and holds a slot of the
-  hive's common slot limit, the one every head run of the hive counts in. The limit lives in the
-  hive; the engine keeps no number of its own in code or config.
+  hive's common slot limit. The limit lives in the hive; the engine keeps no number of its own in
+  code or config.
+- The common slot limit is one count of every run holding a head slot of the hive's task lane:
+  ordinary head runs, urgent cards' runs and `turn` cards of detached turns alike. An ordinary start
+  needs the count below `concurrency`. A start through the urgent lane needs it below `concurrency`
+  plus the urgent headroom, the hive's constant `URGENT_HEADROOM` (2; no config key, nothing the
+  engine reads). The headroom is shared by both kinds and bounds no number of urgent cards: urgent
+  runs fill free ordinary slots first, and ordinary cards never use the headroom.
 - A detached turn is already running, so it never waits for a slot: at the detach its card takes one
   unconditionally, the way an urgent card takes one, through the hive's existing urgent lane
   (`hive-py/hive/dispatcher.py` `urgent_room`, `urgent_bypass`, `record_urgent`, `URGENT_SLICE`),
   not a mechanism of its own (section 4).
 - One overload rule covers every start through the urgent lane, a detached turn's registration and
-  an urgent card's launch alike. Such a start always takes its slot; the urgent lane's own bound
-  (`URGENT_MAX` cards) gives way to this rule. When such a start puts the hive above its common
-  slot limit, the newest head holding its slot through the urgent lane is hard-stopped, its card
-  goes back to the queue ahead of ordinary cards with its context kept, and the hive starts it again
-  when a slot frees. Several such starts in a row above the limit therefore never keep more heads
-  running than the limit. A stopped `turn` card keeps its background session and the stopped turn's
-  journal; the engine runs it again as a new turn of that background session, which may resume
-  from the stopped turn's recorded steps instead of starting over where that is cheap. The stop is a
-  guard against overload and must be rare.
+  an urgent card's launch alike. Whenever the count is above `concurrency` plus the headroom, the
+  newest head holding its slot through the urgent lane is hard-stopped and its card goes back to
+  the queue ahead of ordinary cards with its context kept. An urgent card that has not started is
+  simply not started and stays first in the queue; only a detached turn, already running, is
+  registered and then stopped. The card starts again as soon as the count is below the limit,
+  before any ordinary card. The count therefore never stays above `concurrency` plus the headroom,
+  and an ordinary head is never stopped by this rule. A stopped `turn` card keeps its background
+  session and the stopped turn's journal; the engine runs it again as a new turn of that background
+  session, which may resume from the stopped turn's recorded steps instead of starting over where
+  that is cheap. The stop is a guard against overload and must be rare.
 - An engine stop or restart ends the detached turn with the engine. At the next start the engine
   ends every detached turn it still holds running as `lost` with a fixed text, and that result is
   delivered as any other, so the owner always hears of it. A lost turn is never run again
@@ -243,9 +250,9 @@ session's parent and the detached turn's record), C9 (`engine.detach_after`) and
 contract change additively. The hive's typed tools gain the class `turn`, the call of section 4 that
 registers a running card and takes its slot through the urgent lane, and the owner question of
 section 11 (a head's question on its card and the owner's answer back to it). The hive's urgent lane
-gains the overload rule of section 3: an urgent start always takes its slot, and when it puts the
-hive above its common slot limit the newest head on the urgent lane is hard-stopped, its card goes
-back to the queue with its context kept and starts again when a slot frees.
+takes the one count and the overload rule of section 3: C2 0.8.1 (descriptions only), whose
+`hive_health` and `hive_inspect` snapshots become version 3 of the hive's `health --json` and
+`inspect --json`, their `slots` giving `concurrency`, `headroom` and `used`, the one count.
 Each implementing change records its contract versions in an ADR of its own, as the ADR gate
 requires.
 

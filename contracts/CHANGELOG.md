@@ -46,6 +46,14 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   Additive: the same optional `quota` of `AdminLoginsReset` and the description of
   `LoginReset.cleared`. The engine calls neither.
 
+## C2 0.8.1
+- Descriptions only (no keyword changes, ADR-0140 sections 3 and 9): `hive_create`'s `urgent`
+  takes a free head slot or the hive's urgent headroom above `concurrency`, with no bound on the
+  number of urgent cards; `HiveHealthOutput` and `HiveInspectOutput` describe version 3 of the
+  hive's `health --json` and `inspect --json`, whose `slots` give `concurrency`, `headroom` and
+  `used`, one count of every head run, urgent-lane runs included, in place of `urgent_max` and
+  `urgent_used`; `slots_used` counts the urgent-lane runs too.
+
 ## C2 0.8.0
 - New tool `hive_cooldown_clear` (additive, ADR-0071 amendment): `HiveCooldownClearInput` (`name`,
   a vendor or external executor name `^[a-z0-9][a-z0-9_-]*$` of 1 to 64 characters, and `reason`,
