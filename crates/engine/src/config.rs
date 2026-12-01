@@ -179,6 +179,13 @@ pub const OWNER_CALL_BUDGET: Setting = Setting {
     env: "PASEKA_ENGINE_OWNER_CALL_BUDGET",
 };
 
+/// Seconds after its start at which a top-level owner turn of `serve` that still runs is detached
+/// onto a background session; `0` or less keeps every turn attached (ADR-0140).
+pub const DETACH_AFTER: Setting = Setting {
+    key: "engine.detach_after",
+    env: "PASEKA_ENGINE_DETACH_AFTER",
+};
+
 /// Unix socket of the owner inbox, whose C1 `pull` `serve` calls when a background job ended;
 /// unset, no tool call is offloaded.
 pub const INBOX_SOCKET: Setting = Setting {
@@ -835,6 +842,14 @@ impl Config {
             }),
             None => Ok(config),
         }
+    }
+
+    /// The install language of `engine.language`, English when it is unset.
+    ///
+    /// # Errors
+    /// [`Error::File`] for a value other than `ru` or `en`.
+    pub fn language(&self) -> Result<file::Language, Error> {
+        self.0.language().map_err(Error::File)
     }
 
     /// Checks that every key and section header of the file under `section` names an item of

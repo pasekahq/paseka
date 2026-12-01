@@ -267,9 +267,9 @@ impl Writer {
         Ok(Self(journal))
     }
 
-    /// Runs the write `op` on the writer, holding it only while `op` runs. A failure on a lock
-    /// another process holds (`SQLITE_BUSY`) writes one stderr line naming `what` and the wait;
-    /// it is not retried.
+    /// Runs the write `op` on the writer, holding it while `op` runs and `what` is formatted. A
+    /// failure on a lock another process holds (`SQLITE_BUSY`) writes one stderr line naming
+    /// `what` and the wait; it is not retried.
     ///
     /// # Errors
     /// Those of `op`.
@@ -279,10 +279,12 @@ impl Writer {
         op: impl FnOnce(&mut Journal) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let start = Instant::now();
-        let out = op(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut journal = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let out = op(&mut journal);
         if let Err(e) = &out {
             busy_line(e, what, start);
         }
+        drop(journal);
         out
     }
 }
@@ -581,31 +583,34 @@ impl Journal {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !exists(&tx, turn.session)? {
-            return Err(Error::UnknownSession(turn.session));
-        }
-        let next = next_turn(&tx, turn.session)?;
-        if turn.number != next {
-            return Err(Error::StaleTurn {
-                turn: turn.number,
-                next,
-            });
-        }
-        tx.execute(
-            "INSERT INTO sessions (key, system_prompt, route, parent, detached_turn)
-             SELECT key, system_prompt, route, id, ?2 FROM sessions WHERE id=?1",
-            params![turn.session.cast_signed(), detached],
-        )?;
-        let child = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO messages (session, seq, turn, message, active, compacted, n, at, origin)
-             SELECT ?2, row_number() OVER (ORDER BY seq) - 1, 1, message, 1, 0,
-               ?3 + row_number() OVER (ORDER BY seq) - 1, at, 'compaction'
-             FROM messages WHERE session=?1 AND active=1",
-            params![turn.session.cast_signed(), child, next_n(&tx)?],
-        )?;
+        let child = background(&tx, turn, detached)?;
         tx.commit()?;
-        self.session_by_id(child.cast_unsigned())
+        self.session_by_id(child)
+    }
+
+    /// [`Journal::background_session`] of `turn` and, in the same transaction, `turn` itself
+    /// appended to its session as `input` and the assistant message `hand_off` at Unix time
+    /// `at`, with no step; the marks made under `turn` stay unsigned for the background turn's
+    /// append.
+    ///
+    /// # Errors
+    /// Those of [`Journal::background_session`], [`Error::Json`] or [`Error::Sqlite`].
+    pub fn detach(
+        &mut self,
+        turn: Turn,
+        detached: &str,
+        (input, hand_off): (&[Message], &Message),
+        at: i64,
+    ) -> Result<Session, Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let child = background(&tx, turn, detached)?;
+        let messages = || input.iter().chain([hand_off]);
+        let names = compress::tool_names(messages());
+        insert_messages(&tx, turn, at, true, MessageOrigin::Turn, messages(), &names)?;
+        tx.commit()?;
+        self.session_by_id(child)
     }
 
     /// Stores `prompt` as the system prompt of session `session`.
@@ -1076,6 +1081,36 @@ fn session_row(r: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
+/// Creates the background session of `turn`, the detached turn `detached`, inside `tx`: a child
+/// of the turn's session with its key, system prompt and route, whose turn 1 is a copy of the
+/// parent's live set with origin `compaction`; its id.
+fn background(tx: &Connection, turn: Turn, detached: &str) -> Result<u64, Error> {
+    if !exists(tx, turn.session)? {
+        return Err(Error::UnknownSession(turn.session));
+    }
+    let next = next_turn(tx, turn.session)?;
+    if turn.number != next {
+        return Err(Error::StaleTurn {
+            turn: turn.number,
+            next,
+        });
+    }
+    tx.execute(
+        "INSERT INTO sessions (key, system_prompt, route, parent, detached_turn)
+         SELECT key, system_prompt, route, id, ?2 FROM sessions WHERE id=?1",
+        params![turn.session.cast_signed(), detached],
+    )?;
+    let child = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO messages (session, seq, turn, message, active, compacted, n, at, origin)
+         SELECT ?2, row_number() OVER (ORDER BY seq) - 1, 1, message, 1, 0,
+           ?3 + row_number() OVER (ORDER BY seq) - 1, at, 'compaction'
+         FROM messages WHERE session=?1 AND active=1",
+        params![turn.session.cast_signed(), child, next_n(tx)?],
+    )?;
+    Ok(child.cast_unsigned())
+}
+
 /// Where a running turn writes in the journal: the turn it took at its start, until
 /// [`Home::rehome`] moves it to a background child session. A write and a re-home never
 /// interleave; clones share the target.
@@ -1116,6 +1151,25 @@ impl Home {
         Ok(child)
     }
 
+    /// [`Home::rehome`] that also appends the turn's start, in the same transaction, as `input`
+    /// and the assistant message `hand_off` ([`Journal::detach`]): the session the turn started in
+    /// gets the request and its hand-off as one completed turn.
+    ///
+    /// # Errors
+    /// Those of [`Journal::detach`] and [`Journal::next_turn`]; the target is then unchanged.
+    pub fn detach(
+        &self,
+        journal: &mut Journal,
+        detached: &str,
+        turn: (&[Message], &Message),
+        at: i64,
+    ) -> Result<Session, Error> {
+        let mut homes = self.lock();
+        let child = journal.detach(homes.target, detached, turn, at)?;
+        homes.target = journal.next_turn(child.id)?;
+        Ok(child)
+    }
+
     /// [`Journal::append`] of the turn under the target.
     ///
     /// # Errors
@@ -1147,6 +1201,15 @@ impl Home {
 
     fn lock(&self) -> MutexGuard<'_, Homes> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The target as `session=<id> turn=<n>`, read when formatted; inside [`Writer::write`] the
+/// target a write went under, as the writer moves it only while it holds the journal.
+impl fmt::Display for Home {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let target = self.turn();
+        write!(f, "session={} turn={}", target.session, target.number)
     }
 }
 

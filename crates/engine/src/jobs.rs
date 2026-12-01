@@ -3,9 +3,12 @@
 //! budget: an offloadable call still running then goes on as a job and the turn gets an
 //! `offloaded` result at once; any other call is stopped and gets a `timeout` result. A job's
 //! end is kept in the journal until the owner inbox confirmed it, and every new end wakes the
-//! inbox through C1 `pull`, so the inbox signs and publishes it as a `job_result` event.
+//! inbox through C1 `pull`, so the inbox signs and publishes it as a `job_result` event. Once the
+//! turn is detached (ADR-0140) the budget no longer bounds its calls: a call it waits for runs to
+//! its end.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -52,6 +55,15 @@ pub struct OwnerBudget<'a> {
     pub limit: Duration,
     /// The engine's jobs.
     pub jobs: Option<&'a Jobs>,
+    /// Set once the turn is detached; from then on the budget bounds none of its calls.
+    pub detached: &'a AtomicBool,
+}
+
+impl OwnerBudget<'_> {
+    /// Whether the budget still bounds the turn's calls.
+    pub fn binds(&self) -> bool {
+        !self.detached.load(Ordering::SeqCst)
+    }
 }
 
 /// The engine's background jobs: their journal, the inbox socket their ends wake and the jobs
@@ -303,6 +315,9 @@ pub(crate) fn owner_call(
     deadline: Instant,
     budget: OwnerBudget<'_>,
 ) -> Output {
+    if !budget.binds() {
+        return tools.execute(&call.name, &call.input, ctx);
+    }
     if Instant::now() >= deadline {
         return over_budget(&call.name, budget.limit, Stop::NotStarted);
     }
@@ -325,14 +340,14 @@ pub(crate) fn owner_call(
                 &interrupt,
                 work,
                 jobs,
-                (deadline, budget.limit),
+                (deadline, budget),
                 unlink,
             ) {
                 Ok(output) => output,
-                Err(()) => stoppable(tools, call, ctx.cwd, &interrupt, deadline, budget.limit),
+                Err(()) => stoppable(tools, call, ctx.cwd, &interrupt, (deadline, budget)),
             }
         }
-        None => stoppable(tools, call, ctx.cwd, &interrupt, deadline, budget.limit),
+        None => stoppable(tools, call, ctx.cwd, &interrupt, (deadline, budget)),
     };
     ctx.interrupt.unlink(&link);
     output
@@ -340,14 +355,15 @@ pub(crate) fn owner_call(
 
 /// Runs `work` of `call` on a thread of its own and waits for it until `deadline`; past it the
 /// call goes on as a job of `jobs`, with `unlink` cutting it from the turn's interrupt, or is
-/// stopped when no job can be admitted. `Err` when the thread did not start.
+/// stopped when no job can be admitted, unless the turn was detached by then, which waits for
+/// its end. `Err` when the thread did not start.
 fn offloadable(
     tools: &Registry,
     call: &ToolCall,
     interrupt: &Interrupt,
     work: Detached,
     jobs: &Jobs,
-    (deadline, limit): (Instant, Duration),
+    (deadline, budget): (Instant, OwnerBudget<'_>),
     unlink: impl FnOnce(),
 ) -> Result<Output, ()> {
     let begun = Instant::now();
@@ -369,6 +385,10 @@ fn offloadable(
         })
         .map_err(|_| ())?;
     let mut state = slot.wait_until(deadline);
+    if !budget.binds() {
+        drop(state);
+        state = slot.wait_until_done();
+    }
     if let Some(output) = state.take() {
         return Ok(output);
     }
@@ -387,19 +407,19 @@ fn offloadable(
     };
     drop(state);
     interrupt.interrupt();
-    slot.wait_until_done();
-    Ok(over_budget(&call.name, limit, stop))
+    drop(slot.wait_until_done());
+    Ok(over_budget(&call.name, budget.limit, stop))
 }
 
 /// Runs `call` in `cwd` under `interrupt` on a scoped thread and waits for it until `deadline`;
-/// past it the interrupt stops the call, whose thread is waited for and whose result is dropped.
+/// past it the interrupt stops the call, whose thread is waited for and whose result is dropped,
+/// unless the turn was detached by then, which waits for its result.
 fn stoppable(
     tools: &Registry,
     call: &ToolCall,
     cwd: &Path,
     interrupt: &Interrupt,
-    deadline: Instant,
-    limit: Duration,
+    (deadline, budget): (Instant, OwnerBudget<'_>),
 ) -> Output {
     let ctx = Context { cwd, interrupt };
     thread::scope(|scope| {
@@ -414,9 +434,12 @@ fn stoppable(
         }
         match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(output) => output,
+            Err(RecvTimeoutError::Timeout) if !budget.binds() => receive
+                .recv()
+                .unwrap_or_else(|_| Output::error("no result")),
             Err(RecvTimeoutError::Timeout) => {
                 interrupt.interrupt();
-                over_budget(&call.name, limit, Stop::Stopped)
+                over_budget(&call.name, budget.limit, Stop::Stopped)
             }
             // The thread panicked; the scope carries the panic on.
             Err(RecvTimeoutError::Disconnected) => Output::error("no result"),
@@ -483,14 +506,12 @@ impl Slot {
         }
     }
 
-    /// Waits until the call ended.
-    fn wait_until_done(&self) {
+    /// The state once the call ended, locked.
+    fn wait_until_done(&self) -> MutexGuard<'_, SlotState> {
         let state = lock(&self.state);
-        drop(
-            self.done
-                .wait_while(state, |state| !matches!(state, SlotState::Done(_)))
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        self.done
+            .wait_while(state, |state| !matches!(state, SlotState::Done(_)))
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -26,11 +26,19 @@ change (ADR-0138).
 
 ## Settings
 
-Every setting lives in Settings (ADR-0130 section 10): General (look, time, server, session),
-Plugins (each plugin's switch and, on its own page, its settings), Models and subscriptions, and
+Every setting lives in Settings (ADR-0130 section 10): General (look, time, goal nudges, server,
+session), Plugins (each plugin's switch and, on its own page, its settings), Models and subscriptions, and
 Assistant settings (the prompts of the core and the plugins, behind the warning).
 A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
 any setting, general or of a plugin, and a plugin setting found there can be saved in place.
+
+General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window
+and the evening summary's time. The block "Goal nudges" (ADR-0143 section 4) says how the assistant
+blends what is still missing for the owner's goals into its replies: on or off, how often, the
+tone (each with an example line), which plugins with goals it never nudges about (one checkbox per
+plugin that is on), the lone evening message, and under "More" the limits N a day and M hours apart
+(empty means by how often). Every value is saved as soon as it is changed; the plugin host checks
+it and refuses what is out of range. Goals themselves stay in each plugin's settings.
 
 ## Models and subscriptions
 
