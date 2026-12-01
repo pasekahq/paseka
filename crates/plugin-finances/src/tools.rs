@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::money::{self, Rate};
-use crate::{record, report, time};
+use crate::{import, record, report, time};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +143,7 @@ pub fn call(
         "finances_correct" => record::correct(conn, ctx, &parse(args)?),
         "finances_waiting" => record::waiting(conn, ctx, &parse(args)?),
         "finances_category" => record::category(conn, ctx, &parse(args)?).map(Done::only),
+        "finances_import" => import::import(conn, ctx, &parse(args)?),
         "finances_rate" => record::rate(conn, ctx, &parse(args)?).map(Done::only),
         "finances_month" => report::month(conn, ctx, &parse(args)?).map(Done::only),
         "finances_by_category" => report::by_category(conn, ctx, &parse(args)?).map(Done::only),
