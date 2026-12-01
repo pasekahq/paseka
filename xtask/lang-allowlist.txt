@@ -15,6 +15,7 @@
 # Locale files.
 locale README.ru.md
 locale crates/api/src/web/i18n.js
+locale crates/engine/src/prompt/background_work.ru.md
 
 # Russian input: fixtures, evals, seeds, the eval banks.
 input  ci/encoder-ref/
