@@ -25,13 +25,16 @@
     day: null,
     waitingCount: null,
     justOn: null,
+    views: {},
   };
 
   // ---------- theme and language ----------
 
   function applyTheme(name) {
     const theme = THEMES.indexOf(name) >= 0 ? name : THEMES[0];
-    document.getElementById('theme').setAttribute('href', '/theme-' + theme + '.css');
+    // The index links its own theme with the build's version (kept immutable by the browser);
+    // another theme is linked without it and revalidated by its ETag.
+    if (theme !== currentTheme()) document.getElementById('theme').setAttribute('href', '/theme-' + theme + '.css');
     document.documentElement.setAttribute('data-theme', theme);
     return theme;
   }
@@ -49,13 +52,39 @@
 
   // ---------- the API ----------
 
+  function apiUrl(path) {
+    return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'lang=' + I.lang();
+  }
+
+  // A page's data asked before the page is drawn (at start, beside the bootstrap; on a tab
+  // change, beside the shell's refresh), taken by the page's own `api` call of the same URL.
+  const PREFETCH_MS = 10000;
+  const prefetched = {};
+
+  function prefetch(path) {
+    const url = apiUrl(path);
+    if (prefetched[url]) return;
+    const promise = send('GET', url);
+    promise.catch(function () {});
+    prefetched[url] = { at: performance.now(), promise: promise };
+  }
+
   function api(method, path, body) {
+    const url = apiUrl(path);
+    const early = method === 'GET' ? prefetched[url] : null;
+    if (early) {
+      delete prefetched[url];
+      if (performance.now() - early.at < PREFETCH_MS) return early.promise;
+    }
+    return send(method, url, body);
+  }
+
+  function send(method, url, body) {
     const opts = { method: method, headers: { Accept: 'application/json' }, credentials: 'same-origin' };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
-    const url = path + (path.indexOf('?') >= 0 ? '&' : '?') + 'lang=' + I.lang();
     return fetch(url, opts).then(function (response) {
       if (response.status === 204) return null;
       return response.text().then(function (text) {
@@ -81,6 +110,69 @@
 
   function callTool(plugin, tool, args) {
     return api('POST', '/api/plugins/' + encodeURIComponent(plugin) + '/call/' + encodeURIComponent(tool), args || {});
+  }
+
+  function refusalError(status, body) {
+    const refusal = body && body.refusal ? body.refusal : { code: 'http_' + status, message: 'HTTP ' + status };
+    const err = new Error(refusal.message || refusal.code);
+    err.code = refusal.code;
+    err.status = status;
+    return err;
+  }
+
+  // The reading calls one drawing of a view makes: those made in the same turn go as one
+  // `POST /api/plugins/<p>/calls` per plugin, and identical ones (same tool and arguments) are
+  // asked once, each component getting its own copy of the answer. A single call goes alone.
+  const MAX_BATCH = 32;
+  function callBatcher() {
+    const queue = {};
+    let scheduled = false;
+    function settle(item, ok, value) {
+      item.waiters.forEach(function (w, i) {
+        if (!ok) w.reject(value);
+        else w.resolve(i === 0 ? value : JSON.parse(JSON.stringify(value)));
+      });
+    }
+    function flush() {
+      scheduled = false;
+      Object.keys(queue).forEach(function (plugin) {
+        const items = queue[plugin];
+        delete queue[plugin];
+        if (items.length === 1) {
+          callTool(plugin, items[0].tool, items[0].args).then(function (r) { settle(items[0], true, r); }, function (e) { settle(items[0], false, e); });
+          return;
+        }
+        for (let at = 0; at < items.length; at += MAX_BATCH) {
+          const chunk = items.slice(at, at + MAX_BATCH);
+          api('POST', '/api/plugins/' + encodeURIComponent(plugin) + '/calls', {
+            calls: chunk.map(function (it) { return { tool: it.tool, args: it.args }; }),
+          }).then(function (answer) {
+            const results = (answer && answer.results) || [];
+            chunk.forEach(function (it, i) {
+              const r = results[i] || { status: 502, body: null };
+              if (r.status >= 200 && r.status < 300) settle(it, true, r.body);
+              else settle(it, false, refusalError(r.status, r.body));
+            });
+          }, function (err) { chunk.forEach(function (it) { settle(it, false, err); }); });
+        }
+      });
+    }
+    return function (plugin, tool, args) {
+      return new Promise(function (resolve, reject) {
+        const key = tool + '\n' + JSON.stringify(args);
+        const items = queue[plugin] || (queue[plugin] = []);
+        let item = items.find(function (x) { return x.key === key; });
+        if (!item) {
+          item = { key: key, tool: tool, args: args, waiters: [] };
+          items.push(item);
+        }
+        item.waiters.push({ resolve: resolve, reject: reject });
+        if (!scheduled) {
+          scheduled = true;
+          Promise.resolve().then(flush);
+        }
+      });
+    };
   }
 
   // ---------- days ----------
@@ -573,6 +665,7 @@
       const want = input.checked;
       input.disabled = true;
       api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
+        state.views = {};
         const fresh = entry && typeof entry === 'object' ? Object.assign({}, p, entry) : Object.assign({}, p, { enabled: want });
         const list = state.plugins || [];
         const at = list.findIndex(function (x) { return x.name === p.name; });
@@ -638,6 +731,7 @@
       onclick: function () {
         button.disabled = true;
         api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: true }).then(function (entry) {
+          state.views = {};
           Object.assign(p, entry || { enabled: true });
           state.justOn = p.name;
           render();
@@ -663,10 +757,17 @@
     const dayBar = h('div.daybar');
     const body = h('div.view');
     V.append(main, [dayBar, body]);
-    api('GET', '/api/plugins/' + encodeURIComponent(name) + '/view/web').then(function (spec) {
+    // A view spec changes only with the plugin's version: kept for this page's life, dropped
+    // when a plugin is turned on or off.
+    const viewKey = name + '/' + I.lang();
+    const view = state.views[viewKey]
+      ? Promise.resolve(state.views[viewKey])
+      : api('GET', viewPath(name)).then(function (spec) { state.views[viewKey] = spec; return spec; });
+    view.then(function (spec) {
       const today = logicalToday();
       if (!state.day) state.day = today;
       const draw = function () {
+        const batched = callBatcher();
         const ctx = {
           plugin: name,
           day: state.day,
@@ -677,7 +778,7 @@
           substitute: function (args) { return substitute(args, state.day, today); },
           call: function (comp, extra) {
             const args = Object.assign({}, substitute(comp.args || {}, state.day, today), extra || {});
-            return callTool(comp.plugin || name, comp.tool, args);
+            return batched(comp.plugin || name, comp.tool, args);
           },
           refresh: draw,
         };
@@ -690,6 +791,20 @@
       if (err.code === 'off') { p.enabled = false; renderNav(); renderOff(p); return; }
       body.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
     });
+  }
+
+  function viewPath(name) {
+    return '/api/plugins/' + encodeURIComponent(name) + '/view/web';
+  }
+
+  // The data a page asks for first, when it does not depend on the settings: asked at once.
+  function prefetchPage(parts) {
+    const p = parts[0] || '';
+    if (p === '') prefetch('/api/home');
+    else if (p === 'board' && parts[1]) prefetch('/api/board/card/' + encodeURIComponent(parts[1]));
+    else if (p === 'board') prefetch('/api/board');
+    else if (p === 'tab' && parts[1] && !state.views[parts[1] + '/' + I.lang()]) prefetch(viewPath(parts[1]));
+    else if (p === 'settings' && parts[1] === 'models') prefetch('/api/models');
   }
 
   function drawDayBar(bar, today, redraw) {
@@ -1483,21 +1598,26 @@
     if (parts[0] === 'login' && parts[1]) { login(parts[1]); return; }
     renderTop();
     page(t('brand'), t('loading'));
-    // The three requests are independent, except that the owner's language (the session's) goes into
-    // the other two as `lang`: with a language already chosen in this browser all three go at once,
-    // otherwise the session goes first.
-    const sessionReq = api('GET', '/api/session').then(function (session) {
-      state.session = session;
-      if (!store.get('lang')) applyLang(session.language);
-      return session;
-    });
-    const settingsReq = function () {
-      return api('GET', '/api/settings').then(function (settings) { state.settings = settings; });
-    };
-    const rest = store.get('lang')
-      ? Promise.all([sessionReq, settingsReq(), loadPlugins()])
-      : sessionReq.then(function () { return Promise.all([settingsReq(), loadPlugins()]); });
-    rest.then(render, function (err) {
+    // One round trip gives the session, the settings and the plugins' list (ADR-0146); the
+    // page's own data goes beside it, in this browser's language (the page's own without a
+    // choice). Without a language chosen here the bootstrap asks in the install's; when that is
+    // another one, the page asks again in it and the early answer is not used.
+    const chosen = store.get('lang');
+    prefetchPage(parts);
+    send('GET', chosen ? apiUrl('/api/bootstrap') : '/api/bootstrap').then(function (boot) {
+      state.session = boot.session;
+      if (!chosen) applyLang(boot.session.language);
+      state.settings = boot.settings;
+      if (Array.isArray(boot.plugins)) {
+        state.plugins = boot.plugins;
+        state.pluginsError = null;
+      } else {
+        state.plugins = null;
+        const r = boot.plugins_refusal || {};
+        state.pluginsError = refusalError(r.status || 503, r);
+      }
+      render();
+    }, function (err) {
       if (err.status === 401) return;
       page(t('brand'), t('error', { m: err.message }));
     });
@@ -1516,6 +1636,7 @@
     const parts = route();
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
+    prefetchPage(parts);
     if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && parts[1] === 'plugins')) {
       refreshShell().then(render, render);
     } else {

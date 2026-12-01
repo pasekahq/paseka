@@ -20,6 +20,7 @@ use crate::assets;
 use crate::board::{self, Board};
 use crate::config::Settings;
 use crate::engine::{self, Engine};
+use crate::gzip;
 use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
 use crate::models;
@@ -30,6 +31,17 @@ use crate::zone::{self, Zone};
 pub const MAX_CONNECTIONS: usize = 8;
 /// The longest wait for one read or write of a connection.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a kept-alive connection waits for its next request (ADR-0146).
+pub const KEEP_ALIVE_IDLE: Duration = Duration::from_secs(5);
+/// The most requests one connection serves.
+pub const KEEP_ALIVE_MAX: usize = 100;
+/// Connections kept open while fewer than this many are served at once; above it each answer
+/// closes its connection, so idle ones never hold the last threads.
+pub const KEEP_ALIVE_BELOW: usize = MAX_CONNECTIONS - 2;
+/// The most tool calls of one `POST /api/plugins/<p>/calls`.
+pub const MAX_CALLS: usize = 32;
+/// The `Cache-Control` of a file named with this build's version: kept a year, never revalidated.
+pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// The `Content-Security-Policy` of every answer: the client's own files only.
 pub const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
@@ -120,38 +132,66 @@ impl Server {
         }
     }
 
+    /// Serves the requests of one connection: kept open after an answer while the client asks
+    /// for it, fewer than [`KEEP_ALIVE_BELOW`] connections are served and it has served fewer
+    /// than [`KEEP_ALIVE_MAX`]; an idle one closes after [`KEEP_ALIVE_IDLE`].
     fn connection(&self, mut stream: TcpStream) {
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        let (response, head_only) = match http::read_request(&mut stream) {
-            Ok(request) => {
-                let started = Instant::now();
-                let response = self.handle(&request);
-                if request.path.starts_with("/api/") {
-                    eprintln!(
-                        "paseka-api: {} {} {} {} ms",
-                        request.method,
-                        request.path,
-                        response.status,
-                        started.elapsed().as_millis()
-                    );
+        let mut carry = Vec::new();
+        for served in 1..=KEEP_ALIVE_MAX {
+            let (response, head_only, keep) = match http::read_next(&mut stream, &mut carry) {
+                Ok((request, keep)) => {
+                    let started = Instant::now();
+                    let response = self.handle(&request);
+                    if request.path.starts_with("/api/") {
+                        eprintln!(
+                            "paseka-api: {} {} {} {} ms",
+                            request.method,
+                            request.path,
+                            response.status,
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    let keep = keep
+                        && served < KEEP_ALIVE_MAX
+                        && self.connections.load(Ordering::Acquire) < KEEP_ALIVE_BELOW;
+                    (response, request.method == "HEAD", keep)
                 }
-                (response, request.method == "HEAD")
+                Err(Some(status)) => (Response::empty(status), false, false),
+                Err(None) => return,
+            };
+            if response.write_on(&mut stream, head_only, keep).is_err() || !keep {
+                return;
             }
-            Err(Some(status)) => (Response::empty(status), false),
-            Err(None) => return,
-        };
-        let _ = response.write(&mut stream, head_only);
+            let _ = stream.set_read_timeout(Some(KEEP_ALIVE_IDLE));
+        }
     }
 
     /// The answer to one request.
     pub fn handle(&self, request: &Request) -> Response {
-        let answer = self.route(request);
-        answer
+        let mut answer = self.route(request);
+        // A JSON answer of 1 KiB or more goes gzip-compressed to a client that takes it: the
+        // board, a card and a plugin's lists shrink four to eight times (ADR-0146).
+        if answer.content_type == Some("application/json")
+            && answer.body.len() >= gzip::MIN_BYTES
+            && gzip::accepted(request.header("accept-encoding"))
+        {
+            answer.body = gzip::compress(&answer.body, gzip::ANSWER_LEVEL);
+            answer = answer
+                .with("Content-Encoding", "gzip")
+                .with("Vary", "Accept-Encoding");
+        }
+        let cached = answer.headers.iter().any(|(n, _)| *n == "Cache-Control");
+        let answer = answer
             .with("Content-Security-Policy", CSP)
             .with("X-Content-Type-Options", "nosniff")
-            .with("Referrer-Policy", "no-referrer")
-            .with("Cache-Control", "no-cache")
+            .with("Referrer-Policy", "no-referrer");
+        if cached {
+            answer
+        } else {
+            answer.with("Cache-Control", "no-cache")
+        }
     }
 
     fn route(&self, request: &Request) -> Response {
@@ -211,6 +251,8 @@ impl Server {
                 Response::empty(204).with("Set-Cookie", self.cookie("", 0))
             }
             ("GET", ["session"]) => Response::json(200, &self.session_info()),
+            // What the client needs before it draws any page, in one round trip (ADR-0146).
+            ("GET", ["bootstrap"]) => Response::json(200, &self.bootstrap(lang)),
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
             ("GET", ["board"]) => self.board(),
             ("GET", ["board", "card", id]) => self.board_card(id),
@@ -269,6 +311,9 @@ impl Server {
                         "the body must be the tool's arguments, a JSON object",
                     ),
                 }
+            }
+            ("POST", ["plugins", name, "calls"]) if plugin_name(name) => {
+                self.calls(name, body().as_ref(), lang)
             }
             ("GET", ["plugins", name, "settings"]) if plugin_name(name) => self.ask(
                 "settings",
@@ -509,6 +554,68 @@ impl Server {
                 ("lang", json!(lang)),
             ],
         )
+    }
+
+    /// The session, the core settings and the plugins' list at once; the list's refusal in
+    /// `plugins_refusal` with its status, as `GET /api/plugins` would answer.
+    fn bootstrap(&self, lang: &str) -> Value {
+        let plugins = self.ask("plugins", &[("lang", json!(lang))]);
+        let list = serde_json::from_slice::<Value>(&plugins.body).unwrap_or(Value::Null);
+        let (plugins, refusal) = if plugins.status == 200 {
+            (list, Value::Null)
+        } else {
+            (
+                Value::Null,
+                json!({"status": plugins.status, "refusal": list["refusal"].clone()}),
+            )
+        };
+        json!({
+            "session": self.session_info(),
+            "settings": self.core_settings(),
+            "plugins": plugins,
+            "plugins_refusal": refusal,
+        })
+    }
+
+    /// Several `client` tool calls of one plugin in one request, in order, each as its own
+    /// `POST /api/plugins/<p>/call/<tool>` would answer it: `{"results": [{"status", "body"}]}`.
+    /// The calls are passed to the host one by one and unchanged: no argument is substituted and
+    /// no answer kept (a view's identical calls are merged by the client).
+    fn calls(&self, plugin: &str, body: Option<&Value>, lang: &str) -> Response {
+        let Some(calls) = body
+            .and_then(|b| b.get("calls"))
+            .and_then(Value::as_array)
+            .filter(|c| !c.is_empty() && c.len() <= MAX_CALLS)
+        else {
+            return refusal(
+                400,
+                "invalid",
+                "the body must be {\"calls\": [{\"tool\": NAME, \"args\": {...}}, ...]}, 1 to 32 calls",
+            );
+        };
+        let mut results = Vec::with_capacity(calls.len());
+        for call in calls {
+            let tool = call["tool"].as_str().filter(|t| tool_name(t));
+            let answer = match (tool, &call["args"]) {
+                (Some(tool), args @ Value::Object(_)) => self.ask(
+                    "call",
+                    &[
+                        ("plugin", json!(plugin)),
+                        ("tool", json!(tool)),
+                        ("args", args.clone()),
+                        ("lang", json!(lang)),
+                    ],
+                ),
+                _ => refusal(
+                    400,
+                    "invalid",
+                    "each call is {\"tool\": NAME, \"args\": a JSON object}",
+                ),
+            };
+            let body = serde_json::from_slice::<Value>(&answer.body).unwrap_or(Value::Null);
+            results.push(json!({"status": answer.status, "body": body}));
+        }
+        Response::json(200, &json!({ "results": results }))
     }
 
     fn session_info(&self) -> Value {
@@ -774,16 +881,45 @@ fn asset(request: &Request) -> Response {
     let Some((index, file)) = assets::find(&request.path) else {
         return Response::empty(404);
     };
-    let tag = assets::etag(index);
-    if request.header("if-none-match") == Some(tag) {
-        return Response::empty(304).with("ETag", tag);
+    let Some(served) = assets::served(index) else {
+        return Response::empty(404);
+    };
+    // A file the index of this build names (`?v=<version>`) never changes under that name: the
+    // browser keeps it without asking again. The index, and a file asked for without the
+    // version, are revalidated by their ETag.
+    let cache = if file.path != "/index.html" && request.param("v") == Some(assets::version()) {
+        IMMUTABLE
+    } else {
+        "no-cache"
+    };
+    let gzip = if gzip::accepted(request.header("accept-encoding")) {
+        served.gzip()
+    } else {
+        None
+    };
+    // The compressed body is another representation: its own ETag.
+    let tag = if gzip.is_some() {
+        format!("{}-gz\"", served.etag.trim_end_matches('"'))
+    } else {
+        served.etag.clone()
+    };
+    let known = request
+        .header("if-none-match")
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    let mut answer = Response {
+        status: if known { 304 } else { 200 },
+        headers: vec![("ETag", tag), ("Vary", "Accept-Encoding".to_owned())],
+        content_type: (!known).then_some(file.content_type),
+        body: Vec::new(),
     }
-    Response {
-        status: 200,
-        headers: vec![("ETag", tag.to_owned())],
-        content_type: Some(file.content_type),
-        body: file.bytes.to_vec(),
+    .with("Cache-Control", cache);
+    if !known {
+        answer.body = gzip.unwrap_or(&served.bytes).to_vec();
+        if gzip.is_some() {
+            answer = answer.with("Content-Encoding", "gzip");
+        }
     }
+    answer
 }
 
 /// `^[a-z][a-z0-9_-]{0,31}$`, the plugin names of C12.
