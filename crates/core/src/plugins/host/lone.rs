@@ -300,8 +300,8 @@ mod tests {
         )]
     }
 
-    fn last_night(t: &Moment) -> Option<i64> {
-        Some(t.now - 22 * 3_600 - 30 * 60)
+    fn last_night(t: &Moment) -> i64 {
+        t.now - 22 * 3_600 - 30 * 60
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
         let items = lone(
             &n,
             &t,
-            last_night(&t),
+            Some(last_night(&t)),
             &OfferLedger::default(),
             false,
             None,
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(with(Some(t.now - 60)), Err(LoneSkip::Spoke));
         // A turn inside the quiet window (07:59) or last night does not count.
         assert!(with(Some(quiet_end - 60)).is_ok());
-        assert!(with(last_night(&t)).is_ok());
+        assert!(with(Some(last_night(&t))).is_ok());
         // No turn ever recorded: the engine does not ask, so nothing is known.
         assert_eq!(with(None), Err(LoneSkip::Unknown));
     }
@@ -359,7 +359,7 @@ mod tests {
             ..OfferLedger::default()
         };
         let none = OfferLedger::default();
-        let turn = last_night(&t);
+        let turn = Some(last_night(&t));
         assert_eq!(
             lone(&n, &t, turn, &used, false, None, &protein(30.0)),
             Err(LoneSkip::Nudged)
@@ -392,7 +392,7 @@ mod tests {
             lone(
                 &n,
                 &t,
-                last_night(&t),
+                Some(last_night(&t)),
                 &OfferLedger::default(),
                 false,
                 summary,
@@ -416,7 +416,7 @@ mod tests {
     fn lone_nudge_needs_a_gap_that_passes_the_filters() {
         let n = Nudging::default();
         let t = at(22, 0);
-        let turn = last_night(&t);
+        let turn = Some(last_night(&t));
         let none = OfferLedger::default();
         // Met, or ahead of pace at 22:00 (f = 14/17, less the slack: 0.62 of 120 g = 75 g).
         assert_eq!(
@@ -451,7 +451,7 @@ mod tests {
             lone(
                 &n,
                 &late,
-                last_night(&late),
+                Some(last_night(&late)),
                 &none,
                 false,
                 None,
