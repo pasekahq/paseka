@@ -74,6 +74,10 @@
           "type": ["integer", "string"],
           "description": "Seconds one tool call of a top-level owner turn may keep the turn waiting (ADR-0102): an offloadable call still running then goes on as a background job, any other is stopped; 45 by default, 0 or less for no budget."
         },
+        "detach_after": {
+          "type": ["integer", "string"],
+          "description": "Seconds after its start at which a top-level owner turn of `paseka-engine serve` that still runs goes on in the background without being stopped, and its session takes its next turn (ADR-0140); 30 by default, 0 or less keeps every turn attached. The owner call budget bounds an attached turn only."
+        },
         "max_steps": {
           "type": ["integer", "string"],
           "description": "Steps of one turn: a count or an unlimited spelling."

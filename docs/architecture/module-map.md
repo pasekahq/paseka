@@ -109,10 +109,10 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |
 | C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-api`, `paseka-core`, `paseka-engine`, `hive-py` |
 | C5 | 0.1.1 | draft | openapi | `contracts/c5-gate.openapi.json` | A2A gate owner side | `paseka-glue` |
-| C6 | 0.17.0 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
+| C6 | 0.18.0 | draft | json-schema | `contracts/c6-runtime-adapter.schema.json` | Runtime adapter | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-memory`, `paseka-runtime-adapters` |
 | C7 | 0.14.1 | draft | json-schema | `contracts/c7-garden.schema.json` | Garden | `paseka-engine`, `paseka-garden`, `paseka-glue` |
 | C8 | 0.12.0 | draft | json-schema | `contracts/c8-session-journal.schema.json` | Session journal | `paseka-engine` |
-| C9 | 0.29.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
+| C9 | 0.30.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
 | C12 | 0.1.4 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-activity`, `paseka-plugin-finances`, `paseka-plugin-nutrition` |
