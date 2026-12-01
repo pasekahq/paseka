@@ -17,4 +17,7 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
 activity`; turn it off with `paseka plugin disable activity` (the data is kept). Devices such as
-Garmin are optional plugins of their own (phase 2).
+Garmin are optional plugins of their own: with `garmin` on, its steps and workouts arrive on
+`garmin.day_synced` (`activity_source_sync`), each device type and each manual entry next to the
+watch's of the same kind and day asked once on «Ждёт вас» (ADR-0147 phase 2). Without it nothing
+changes.
