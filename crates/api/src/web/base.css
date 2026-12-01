@@ -242,6 +242,22 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .setting-row input[type="number"] { width: 5.5em; }
 .settings-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 0 28px; }
 .settings-list > .field { margin-top: 10px; }
+/* The quiet window beside the day start, and the block of goal nudges (ADR-0143 section 4). */
+.quiet-window .setting-row, .summary-time .setting-row { display: inline-flex; flex-wrap: nowrap; }
+.quiet-window input[type="time"], .summary-time input[type="time"] { width: auto; flex: none; }
+.quiet-note { display: block; }
+.gn-switch { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+.gn-body { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; align-items: baseline; margin-top: 6px; }
+.gn-label { color: var(--muted); font-size: 14px; }
+.gn-tone .choice-text .small { font-size: 13px; }
+.gn-group .choice-item { padding: 2px 0; }
+.gn-often .choice-item, .gn-exclude .choice-item { display: inline-flex; margin-right: 22px; }
+.gn-body > .gn-lone, .gn-body > .gn-more { grid-column: 2; }
+.gn-more { margin-top: 2px; }
+.gn-more > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.gn-nums { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 4px; }
+.gn-num input[type="number"] { width: 3.5em; }
+.blk-goals.is-off .gn-body { opacity: .55; }
 
 /* ---------- settings: one place, sub-tabs, search, plugins (ADR-0130 section 10) ---------- */
 .main > [hidden] { display: none !important; }
@@ -400,8 +416,16 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 
 @media (min-width: 1000px) {
   .view-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .main[data-page="settings"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .main[data-page="settings"] > .page-head { grid-column: 1 / -1; }
+  /* Two stacks, look, server and session on the left, time and goals on the right: the page fits
+     one 1440×900 screen (ADR-0130 §8). */
+  .main[data-page="settings"] { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+  .main[data-page="settings"] > .blk-look { grid-column: 1; grid-row: 2 / span 2; }
+  .main[data-page="settings"] > .blk-time { grid-column: 2; grid-row: 2; }
+  .main[data-page="settings"] > .blk-goals { grid-column: 2; grid-row: 3 / span 3; }
+  .main[data-page="settings"] > .blk-server { grid-column: 1; grid-row: 4; }
+  .main[data-page="settings"] > .blk-session { grid-column: 1; grid-row: 5; }
+  .main[data-page="settings"] > .blk-search { grid-row: 2; }
   .main[data-page="advanced"] { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
   .main[data-page="advanced"] > .page-head, .main[data-page="advanced"] > .warn, .main[data-page="advanced"] > .lead { grid-column: 1 / -1; }
   .main[data-page="core-prompt"] { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }

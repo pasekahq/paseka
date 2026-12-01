@@ -1,0 +1,9 @@
+id = "plugin.garmin.rights"
+title = "The program reaches Garmin's Personal API only through the host's broker, and gets only its own secret"
+tags = ["plugin", "plugin:garmin", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261221
+timeout_s = 600
+# crates/core/tests/plugins.rs: a_source_plugin_gets_its_broker_its_own_secrets_and_its_hourly_job (an unlisted host is not_allowed, only the declared secret, none in a relayed call)

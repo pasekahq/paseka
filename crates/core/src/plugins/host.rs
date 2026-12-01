@@ -7,6 +7,7 @@
 pub mod core_settings;
 pub mod evening;
 pub mod goals;
+pub mod jobs;
 pub mod lone;
 
 use std::collections::HashMap;
@@ -425,6 +426,23 @@ impl Host {
         let (settings, dated) = self.request_settings(package, &context.day);
         let seq = self.runs.fetch_add(1, Ordering::Relaxed);
         let may_call = on_behalf_of.is_none();
+        // A relayed call reads the callee's store only: no network and no secret (ADR-0151). A
+        // package that declares C12 before 0.1.6 gets neither field: its program, built before
+        // them, refuses a request with a field it does not know.
+        let sources =
+            may_call && manifest::at_least(&package.manifest.contract, manifest::SOURCES_SINCE);
+        let secrets = if sources {
+            self.secrets_of(package)
+        } else {
+            None
+        };
+        let one = self.plugin_lock(&name);
+        let held = lock(&one);
+        let broker = if sources {
+            Self::broker_of(package, &store)?
+        } else {
+            None
+        };
         let request = Request {
             r#type: RequestType::Request,
             id: format!("{name}-{now}-{seq}"),
@@ -440,6 +458,8 @@ impl Host {
             event,
             on_behalf_of: on_behalf_of.map(str::to_owned),
             may_call,
+            broker: broker.as_ref().map(|(_, path)| path.clone()),
+            secrets,
         };
         let program = Program {
             launcher: &self.settings.launcher,
@@ -448,11 +468,12 @@ impl Host {
             package: &package.dir,
             store: &store,
         };
-        let one = self.plugin_lock(&name);
         let response = {
-            let _held = lock(&one);
             let mut relay = |call: &Call| self.relay(package, call, lang, deadline);
-            run::run(&program, &request, deadline, &mut relay)?
+            let response = run::run(&program, &request, deadline, &mut relay);
+            drop(broker);
+            drop(held);
+            response?
         };
         if response.ok {
             self.take_events(package, &response, now);

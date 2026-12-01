@@ -50,10 +50,10 @@
   "C6": {
     "file": "c6-runtime-adapter.schema.json",
     "kind": "json-schema",
-    "version": "0.17.0",
+    "version": "0.18.0",
     "status": "draft",
     "title": "Runtime adapter",
-    "source": "product shape §2.3, ADR-0102, ADR-0109, ADR-0138"
+    "source": "product shape §2.3, ADR-0102, ADR-0109, ADR-0138, ADR-0140"
   },
   "C7": {
     "file": "c7-garden.schema.json",
@@ -74,10 +74,10 @@
   "C9": {
     "file": "c9-paseka-toml.schema.json",
     "kind": "json-schema",
-    "version": "0.29.0",
+    "version": "0.30.0",
     "status": "draft",
     "title": "paseka.toml",
-    "source": "ADR-0040, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129, ADR-0130",
+    "source": "ADR-0040, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129, ADR-0130, ADR-0140",
     "generate": "keys",
     "example": "docs/paseka.example.toml"
   },
@@ -100,10 +100,10 @@
   "C12": {
     "file": "c12-plugin.schema.json",
     "kind": "json-schema",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",

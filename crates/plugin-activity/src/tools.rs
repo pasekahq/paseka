@@ -145,6 +145,9 @@ pub fn call(
         "activity_day" => report::day(conn, ctx, &parse(args)?).map(Done::only),
         "activity_period" => report::period(conn, ctx, &parse(args)?).map(Done::only),
         "activity_goals" => report::goals(conn, ctx, &parse(args)?).map(Done::only),
+        "activity_source_sync" => Err(invalid(
+            "activity_source_sync is called by the host with an event and a relay",
+        )),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
             message: format!("no tool {other}"),
@@ -336,14 +339,22 @@ pub struct Entry {
     pub day: String,
     /// The owner's words verbatim.
     pub words: String,
-    /// `chat` or `web` (a source's `source:<name>` in phase 2).
+    /// `chat`, `web`, or a source's `source:<name>` (phase 2).
     pub origin: String,
     /// Its revision, 1 when never corrected.
     pub revision: i64,
+    /// A device's title of the activity: data, never the owner's words.
+    pub title: Option<String>,
 }
 
-const ENTRY_SELECT: &str =
-    "SELECT id, kind_id, amount_milli, at, local_at, day, words, origin, revision FROM entry";
+impl Entry {
+    /// The source plugin of a device entry (`garmin`), none for the owner's own.
+    pub fn source(&self) -> Option<&str> {
+        self.origin.strip_prefix("source:")
+    }
+}
+
+const ENTRY_SELECT: &str = "SELECT id, kind_id, amount_milli, at, local_at, day, words, origin, revision, title FROM entry";
 
 fn entry_row(r: &Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
@@ -356,29 +367,31 @@ fn entry_row(r: &Row<'_>) -> rusqlite::Result<Entry> {
         words: r.get(6)?,
         origin: r.get(7)?,
         revision: r.get(8)?,
+        title: r.get(9)?,
     })
 }
 
-/// The live entries of the days `from..=to`, oldest first.
+/// The live entries of the days `from..=to`, oldest first; a device entry held for the owner's
+/// answer (ADR-0147 phase 2) is not one of them.
 ///
 /// # Errors
 /// A store error.
 pub fn entries_between(conn: &Connection, from: &str, to: &str) -> Result<Vec<Entry>, Fail> {
     let mut stmt = conn.prepare(&format!(
-        "{ENTRY_SELECT} WHERE deleted = 0 AND day >= ?1 AND day <= ?2 ORDER BY at, id"
+        "{ENTRY_SELECT} WHERE deleted = 0 AND held = 0 AND day >= ?1 AND day <= ?2 ORDER BY at, id"
     ))?;
     let rows = stmt.query_map(params![from, to], entry_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// The live entry `id`, if any.
+/// The live entry `id`, if any (a held one is not live until the owner answers).
 ///
 /// # Errors
 /// A store error.
 pub fn entry_by_id(conn: &Connection, id: i64) -> Result<Option<Entry>, Fail> {
     Ok(conn
         .query_row(
-            &format!("{ENTRY_SELECT} WHERE deleted = 0 AND id = ?1"),
+            &format!("{ENTRY_SELECT} WHERE deleted = 0 AND held = 0 AND id = ?1"),
             params![id],
             entry_row,
         )
@@ -391,7 +404,8 @@ pub fn entry_json(e: &Entry, k: Option<&Kind>, ctx: &Ctx) -> Value {
         || ("?".to_owned(), String::new()),
         |k| (k.name.clone(), unit_label(&k.unit, ctx.ru)),
     );
-    json!({
+    let mut detail = format!("{} {unit} · {name}", amount::shown(e.milli, ctx.ru));
+    let mut out = json!({
         "id": e.id,
         "kind": name,
         "kind_id": e.kind_id,
@@ -402,8 +416,17 @@ pub fn entry_json(e: &Entry, k: Option<&Kind>, ctx: &Ctx) -> Value {
         "local_at": e.local_at,
         "origin": e.origin,
         "revision": e.revision,
-        "detail": format!("{} {unit} · {name}", amount::shown(e.milli, ctx.ru)),
-    })
+    });
+    if let Some(source) = e.source() {
+        detail.push_str(" · ");
+        detail.push_str(&crate::source::source_label(source));
+        out["source"] = json!(source);
+        if let Some(title) = &e.title {
+            out["title"] = json!(title);
+        }
+    }
+    out["detail"] = json!(detail);
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
