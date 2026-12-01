@@ -526,13 +526,24 @@ impl Server {
     }
 
     fn home(&self, lang: &str) -> Value {
-        let (waiting, waiting_refusal) = match host::request("waiting", &[("lang", json!(lang))])
-            .and_then(|request| self.host.ask(&request))
-        {
+        // The host's waiting questions, the board's snapshot and the engine's proposals do not
+        // depend on each other: asked at once, Home waits for the slowest, not for their sum.
+        let (waiting, (snapshot, proposals)) = thread::scope(|scope| {
+            let proposals = scope.spawn(|| self.prompt_proposals());
+            let snapshot = scope.spawn(|| self.board.as_deref().map(Board::snapshot));
+            let waiting = host::request("waiting", &[("lang", json!(lang))])
+                .and_then(|request| self.host.ask(&request));
+            let snapshot = snapshot
+                .join()
+                .unwrap_or_else(|_| Some(Err("the board's read panicked".into())));
+            let proposals = proposals.join().unwrap_or(None);
+            (waiting, (snapshot, proposals))
+        });
+        let (waiting, waiting_refusal) = match waiting {
             Ok(list) => (self.with_local_times(list), Value::Null),
             Err(refused) => (Value::Null, refused.body()["refusal"].clone()),
         };
-        let (done, next, why) = match self.board.as_deref().map(Board::snapshot) {
+        let (done, next, why) = match snapshot {
             None => (Value::Null, Value::Null, "not_available"),
             Some(Err(e)) => {
                 eprintln!("paseka-api: board: {e}");
@@ -549,7 +560,7 @@ impl Server {
             }
         };
         let reason = |v: &Value| if v.is_null() { json!(why) } else { Value::Null };
-        let (proposals, proposals_refusal) = match self.prompt_proposals() {
+        let (proposals, proposals_refusal) = match proposals {
             None => (Value::Null, Value::Null),
             Some(Ok(list)) => (list, Value::Null),
             Some(Err(refused)) => (Value::Null, refused.body()["refusal"].clone()),
@@ -564,7 +575,18 @@ impl Server {
             "next_reason": reason(&next),
             "done": done,
             "next": next,
+            // The snapshot is older than its fresh time and a newer one is being read: the client
+            // asks again soon, as the board's page does.
+            "board_refreshing": self.board.as_deref().is_some_and(Board::refreshing),
         })
+    }
+
+    /// Reads what the first requests would wait for (the hive's first board snapshot) in the
+    /// background.
+    pub fn warm(&self) {
+        if let Some(board) = self.board.as_deref() {
+            board.warm();
+        }
     }
 
     /// The agents' board: the hive's board in five columns (`board::columns`).
@@ -578,8 +600,15 @@ impl Server {
         };
         match board.snapshot() {
             Ok(snapshot) => {
-                let mut answer = board::columns(&snapshot, self.now(), &|t| self.local_time(t));
+                let now = self.now();
+                let mut answer = board::columns(&snapshot, now, &|t| self.local_time(t));
                 answer["refreshing"] = json!(board.refreshing());
+                // When the snapshot was read: the page says how current the board is.
+                let age = board
+                    .age()
+                    .map_or(0, |a| i64::try_from(a.as_secs()).unwrap_or(0));
+                answer["age_s"] = json!(age);
+                answer["updated_local"] = json!(self.local_time(now - age));
                 Response::json(200, &answer)
             }
             Err(e) => {

@@ -1,35 +1,39 @@
-//! The hive's board for the dashboard (ADR-0130, amendment of 2026-11-30): one run of the hive's
-//! CLI `board --json` (`hive_mcp.hive_command` with `HIVE_CONFIG=hive_mcp.hive_config`, the
-//! keys `paseka-hive-mcp` reads), kept for [`FRESH`], read only; and the plain views the client
-//! shows of it: the agents' board in five columns, and Home's "done today" and "next" (held cards
-//! and the next start of the owner's series from the board's `series`).
+//! The hive's board for the dashboard (ADR-0130, amendment of 2026-11-30; ADR-0145): the hive read
+//! only through its long-lived reader `<hive_mcp.hive_command> reader` (`HIVE_CONFIG=hive_mcp.hive_config`,
+//! the keys `paseka-hive-mcp` reads), started once and asked over its stdin and stdout, so a read
+//! costs no process start; the CLI's `board --json`, `inspect` and `file` only while the hive has
+//! no reader. The board snapshot is kept for [`FRESH`]; and the plain views the client shows of
+//! it: the agents' board in five columns, and Home's "done today" and "next" (held cards and the
+//! next start of the owner's series from the board's `series`).
 //!
-//! A snapshot older than [`FRESH`] is still served at once while one run refreshes it in the
-//! background (stale-while-revalidate); only a request without a snapshot younger than
-//! [`STALE_MAX`] waits for the CLI, whose run takes 0.3 s on an idle host and seconds on a busy
-//! one (before, the board page waited for it on nearly every open and poll).
+//! Once there is a snapshot, every request is answered from it at once, however old it is, while
+//! one background read refreshes it when it is older than [`FRESH`] (the answer says
+//! `refreshing` and the snapshot's age); only the first request after a start waits, and
+//! [`Board::warm`] reads the first snapshot before any request comes.
 //!
 //! The hive decides where a card stands (`hive-py`, `api.board`); this module only splits the
 //! hive's columns `in_progress` and `waiting` by the card's state and wait cause, and writes each
 //! time as the install's wall time, so the client converts no epoch (ADR-0130 section 4).
 
-use std::io::Read as _;
+use std::collections::HashMap;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-/// How long one snapshot is served before the CLI runs again.
+/// How long one snapshot is served before a background read refreshes it.
 pub const FRESH: Duration = Duration::from_secs(15);
-/// The oldest snapshot served while a background run refreshes it; an older one is refreshed
-/// before the answer, so a failing CLI shows as a failure, not as an old board.
-pub const STALE_MAX: Duration = Duration::from_secs(10 * 60);
-/// The longest one CLI run may take before it is killed.
+/// The longest one CLI run, or one answer of the reader, may take before it is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
-/// The most bytes of stdout read.
+/// After the reader ended without one answer (a hive without `reader`, a broken install), the
+/// CLI serves for this long before the reader is started again.
+pub const READER_BACKOFF: Duration = Duration::from_secs(60);
+/// The most bytes of stdout read (of one CLI run, or of one answer line of the reader).
 pub const MAX_STDOUT: usize = 4 * 1024 * 1024;
 /// The most bytes of stderr read.
 pub const MAX_STDERR: usize = 16 * 1024;
@@ -62,9 +66,9 @@ pub struct HiveCli {
     pub config: PathBuf,
 }
 
-/// What gives the hive's board snapshot: the CLI, or a stand-in in tests.
+/// What gives the hive's board snapshot: the hive, or a stand-in in tests.
 pub trait Board: Send + Sync {
-    /// The output of `board --json`.
+    /// The hive's board (`api.board`, the CLI's `board --json`).
     ///
     /// # Errors
     /// One line saying why there is no snapshot.
@@ -75,9 +79,17 @@ pub trait Board: Send + Sync {
         false
     }
 
-    /// One card from the inside, read only: the output of `inspect <id> --json --no-github`
-    /// and, when the card's workspace has one, of `file <id> REPORT.md`; none for a card the
-    /// hive does not know.
+    /// How old the snapshot [`Board::snapshot`] gave is; none when it is read for the request.
+    fn age(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Reads the first snapshot in the background, so that no request waits for it.
+    fn warm(&self) {}
+
+    /// One card from the inside, read only: the hive's `inspect` of the card (its dashboard view)
+    /// and, when the card's workspace has one, its `REPORT.md`; none for a card the hive does not
+    /// know.
     ///
     /// # Errors
     /// One line saying why the card cannot be read.
@@ -87,12 +99,12 @@ pub trait Board: Send + Sync {
     }
 }
 
-/// What the hive's CLI gives of one card.
+/// What the hive gives of one card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardRead {
-    /// The output of `inspect <id> --json --no-github`.
+    /// The card's `inspect` snapshot.
     pub inspect: Value,
-    /// The output of `file <id> REPORT.md`, none when the card has no report file.
+    /// Its `REPORT.md` as `file <id> REPORT.md` gives it, none when the card has no report file.
     pub report: Option<Value>,
 }
 
@@ -106,7 +118,8 @@ pub fn card_id(id: &str) -> bool {
     })
 }
 
-/// The board of the hive's CLI, one run per [`FRESH`] at most, one run at a time.
+/// The board of the hive: its reader, else its CLI; one board read at a time, at most one per
+/// [`FRESH`]; cards read in parallel.
 pub struct Cli {
     inner: Arc<Inner>,
 }
@@ -114,34 +127,41 @@ pub struct Cli {
 struct Inner {
     cli: HiveCli,
     fresh: Duration,
-    stale_max: Duration,
-    /// The last snapshot and when its run ended.
+    reader: Reader,
+    /// The last snapshot and when its read ended.
     cache: Mutex<Option<(Instant, Value)>>,
-    /// Held for the whole of a run: one run at a time.
+    /// Held for the whole of a board read: one at a time.
     run: Mutex<()>,
-    /// Whether a background run is going.
+    /// Whether a background read is going.
     refreshing: Mutex<bool>,
-    /// Held for the reading of one card: one card read at a time.
-    card: Mutex<()>,
+    /// Held for a card read through the CLI (two Python processes of 30 to 40 MB under the
+    /// unit's memory cap), never for one through the reader.
+    cli_card: Mutex<()>,
 }
 
 impl Cli {
     /// The board of `cli`.
     pub fn new(cli: HiveCli) -> Self {
-        Self::with_ages(cli, FRESH, STALE_MAX)
+        Self::with_ages(cli, FRESH)
     }
 
-    /// The board of `cli` with its snapshot fresh for `fresh` and served stale until `stale_max`.
-    pub fn with_ages(cli: HiveCli, fresh: Duration, stale_max: Duration) -> Self {
+    /// The board of `cli` with its snapshot fresh for `fresh`.
+    pub fn with_ages(cli: HiveCli, fresh: Duration) -> Self {
+        Self::with_timeouts(cli, fresh, TIMEOUT)
+    }
+
+    /// The board of `cli` with its snapshot fresh for `fresh` and the reader's answers awaited
+    /// for `timeout`.
+    pub fn with_timeouts(cli: HiveCli, fresh: Duration, timeout: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
+                reader: Reader::new(cli.clone(), timeout),
                 cli,
                 fresh,
-                stale_max,
                 cache: Mutex::new(None),
                 run: Mutex::new(()),
                 refreshing: Mutex::new(false),
-                card: Mutex::new(()),
+                cli_card: Mutex::new(()),
             }),
         }
     }
@@ -159,8 +179,8 @@ impl Inner {
             .map(|(at, value)| (at.elapsed(), value.clone()))
     }
 
-    /// One run of the CLI that stores its snapshot; a request that finds a run going waits for
-    /// it and takes its snapshot when it is fresh.
+    /// One read of the board that stores its snapshot; a request that finds a read going waits
+    /// for it and takes its snapshot when it is fresh.
     fn refresh(&self) -> Result<Value, String> {
         let _run = lock(&self.run);
         if let Some((age, value)) = self.cached()
@@ -168,13 +188,18 @@ impl Inner {
         {
             return Ok(value);
         }
-        let value = run(&self.cli)?;
+        let value = match self.reader.ask(json!({"op": "board"})) {
+            Some(Ok(Answer::Ok(value))) => value,
+            Some(Ok(Answer::None)) => return Err("the hive's reader gave no board".into()),
+            Some(Err(e)) => return Err(e),
+            None => run(&self.cli)?,
+        };
         *lock(&self.cache) = Some((Instant::now(), value.clone()));
         Ok(value)
     }
 }
 
-/// Starts one background run of `inner`, which clears `refreshing` when it ends; whether it
+/// Starts one background read of `inner`, which clears `refreshing` when it ends; whether it
 /// started.
 fn background(inner: Arc<Inner>) -> bool {
     thread::Builder::new()
@@ -188,30 +213,17 @@ fn background(inner: Arc<Inner>) -> bool {
         .is_ok()
 }
 
-impl Board for Cli {
-    fn snapshot(&self) -> Result<Value, String> {
-        match self.inner.cached() {
-            Some((age, value)) if age < self.inner.fresh => Ok(value),
-            Some((age, value)) if age < self.inner.stale_max => {
-                let mut refreshing = lock(&self.inner.refreshing);
-                if !*refreshing {
-                    *refreshing = background(Arc::clone(&self.inner));
-                }
-                Ok(value)
-            }
-            _ => self.inner.refresh(),
+impl Cli {
+    fn refresh_behind(&self) {
+        let mut refreshing = lock(&self.inner.refreshing);
+        if !*refreshing {
+            *refreshing = background(Arc::clone(&self.inner));
         }
     }
 
-    fn refreshing(&self) -> bool {
-        *lock(&self.inner.refreshing)
-    }
-
-    fn card(&self, id: &str) -> Result<Option<CardRead>, String> {
-        if !card_id(id) {
-            return Ok(None);
-        }
-        let _one = lock(&self.inner.card);
+    /// A card through the CLI: `inspect <id> --json --no-github` and `file <id> REPORT.md`.
+    fn cli_card(&self, id: &str) -> Result<Option<CardRead>, String> {
+        let _one = lock(&self.inner.cli_card);
         let cli = &self.inner.cli;
         let inspect = match run_args(cli, &["inspect", id, "--json", "--no-github"]) {
             Ok(out) => serde_json::from_slice::<Value>(&out)
@@ -227,6 +239,282 @@ impl Board for Cli {
             .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
             .filter(|v| v["text"].is_string());
         Ok(Some(CardRead { inspect, report }))
+    }
+}
+
+impl Board for Cli {
+    fn snapshot(&self) -> Result<Value, String> {
+        match self.inner.cached() {
+            Some((age, value)) => {
+                if age >= self.inner.fresh {
+                    self.refresh_behind();
+                }
+                Ok(value)
+            }
+            None => self.inner.refresh(),
+        }
+    }
+
+    fn refreshing(&self) -> bool {
+        *lock(&self.inner.refreshing)
+    }
+
+    fn age(&self) -> Option<Duration> {
+        self.inner.cached().map(|(age, _)| age)
+    }
+
+    fn warm(&self) {
+        if self.inner.cached().is_none() {
+            self.refresh_behind();
+        }
+    }
+
+    fn card(&self, id: &str) -> Result<Option<CardRead>, String> {
+        if !card_id(id) {
+            return Ok(None);
+        }
+        let request = json!({"op": "card", "card": id, "report_limit": MAX_REPORT});
+        match self.inner.reader.ask(request) {
+            Some(Ok(Answer::Ok(mut read))) => {
+                let report = Some(read["report"].take()).filter(|v| v["text"].is_string());
+                let inspect = read["inspect"].take();
+                if inspect.is_object() {
+                    Ok(Some(CardRead { inspect, report }))
+                } else {
+                    Err("the hive's reader gave a card without its snapshot".into())
+                }
+            }
+            Some(Ok(Answer::None)) => Ok(None),
+            Some(Err(e)) => Err(e),
+            None => self.cli_card(id),
+        }
+    }
+}
+
+/// One answer of the reader.
+#[derive(Debug)]
+enum Answer {
+    /// `ok`: the value asked for.
+    Ok(Value),
+    /// `none`: the hive does not know the card.
+    None,
+}
+
+/// What the reader's stdout thread hands a waiting request.
+#[derive(Debug)]
+enum Handed {
+    /// The reader's answer.
+    Answer(Answer),
+    /// The reader's `error` line.
+    Failed(String),
+    /// The reader ended before it answered; the request goes to the CLI.
+    Gone,
+}
+
+/// The hive's long-lived reader `<argv> reader` (hive-py `hive/reader.py`): one JSON request per
+/// line on its stdin, one answer per line on its stdout, matched by `id`, several at once.
+/// Started on the first read and kept; started again after it ends; while it cannot start or
+/// ends without one answer, [`Reader::ask`] gives none and the CLI serves.
+struct Reader {
+    cli: HiveCli,
+    timeout: Duration,
+    proc: Mutex<Option<Proc>>,
+    next: AtomicU64,
+    /// Until when the CLI serves instead (the reader ended without an answer).
+    off_until: Arc<Mutex<Option<Instant>>>,
+}
+
+struct Proc {
+    child: Child,
+    stdin: ChildStdin,
+    /// The requests sent and not answered yet.
+    pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Handed>>>>,
+    /// Cleared by the stdout thread when the reader's stdout ends.
+    alive: Arc<AtomicBool>,
+}
+
+impl Proc {
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Reader {
+    fn new(cli: HiveCli, timeout: Duration) -> Self {
+        Self {
+            cli,
+            timeout,
+            proc: Mutex::new(None),
+            next: AtomicU64::new(1),
+            off_until: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The reader's answer to `request` (without `id`); none when the reader is not available, so
+    /// the CLI serves this request.
+    fn ask(&self, mut request: Value) -> Option<Result<Answer, String>> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        request["id"] = json!(id);
+        let mut line = request.to_string();
+        line.push('\n');
+        let (tx, rx) = mpsc::channel();
+        let (pending, alive) = {
+            let mut slot = lock(&self.proc);
+            if let Some(p) = slot.take_if(|p| !p.alive.load(Ordering::Acquire)) {
+                p.stop();
+            }
+            if slot.is_none() {
+                *slot = Some(self.start()?);
+            }
+            let proc = slot.as_mut()?;
+            lock(&proc.pending).insert(id, tx);
+            if proc
+                .stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| proc.stdin.flush())
+                .is_err()
+            {
+                if let Some(p) = slot.take() {
+                    p.stop();
+                }
+                return None;
+            }
+            (Arc::clone(&proc.pending), Arc::clone(&proc.alive))
+        };
+        match rx.recv_timeout(self.timeout) {
+            Ok(Handed::Answer(answer)) => Some(Ok(answer)),
+            Ok(Handed::Failed(e)) => Some(Err(e)),
+            Ok(Handed::Gone) | Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock(&pending).remove(&id);
+                // A reader that does not answer in time is stopped; the next read starts another.
+                let mut slot = lock(&self.proc);
+                if let Some(p) = slot.take_if(|p| Arc::ptr_eq(&p.alive, &alive)) {
+                    p.stop();
+                }
+                Some(Err(format!(
+                    "the hive's reader did not answer within {} s",
+                    self.timeout.as_secs()
+                )))
+            }
+        }
+    }
+
+    /// Starts the reader with its stdout and stderr threads; none while it is off.
+    fn start(&self) -> Option<Proc> {
+        if lock(&self.off_until).is_some_and(|until| Instant::now() < until) {
+            return None;
+        }
+        let mut command = command(&self.cli, &["reader"])
+            .map_err(|e| eprintln!("paseka-api: board: {e}"))
+            .ok()?;
+        command.stdin(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                eprintln!("paseka-api: board: the hive's reader could not be started: {e}");
+                *lock(&self.off_until) = Some(Instant::now() + READER_BACKOFF);
+                return None;
+            }
+        };
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Handed>>>> = Arc::default();
+        let alive = Arc::new(AtomicBool::new(true));
+        let (p, a, off) = (
+            Arc::clone(&pending),
+            Arc::clone(&alive),
+            Arc::clone(&self.off_until),
+        );
+        let started = thread::Builder::new()
+            .name("hive-reader".into())
+            .spawn(move || answers(stdout, &p, &a, &off))
+            .is_ok();
+        let _ = thread::Builder::new()
+            .name("hive-reader-err".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr.take(MAX_STDERR as u64)).lines() {
+                    let Ok(line) = line else { break };
+                    let line: String = line.chars().take(200).collect();
+                    eprintln!("paseka-api: board: hive reader: {line}");
+                }
+            });
+        let proc = Proc {
+            child,
+            stdin,
+            pending,
+            alive,
+        };
+        if started {
+            Some(proc)
+        } else {
+            proc.stop();
+            None
+        }
+    }
+}
+
+/// The reader's stdout thread: hands each answer to its request; at the end of stdout, hands
+/// every waiting request [`Gone`] and, when the reader never answered, turns it off for
+/// [`READER_BACKOFF`].
+fn answers(
+    stdout: std::process::ChildStdout,
+    pending: &Mutex<HashMap<u64, mpsc::Sender<Handed>>>,
+    alive: &AtomicBool,
+    off_until: &Mutex<Option<Instant>>,
+) {
+    let mut out = BufReader::new(stdout);
+    let mut answered = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut out)
+            .take(MAX_STDOUT as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(n) if n > MAX_STDOUT => {
+                eprintln!("paseka-api: board: the hive's reader wrote a line longer than is read");
+                break;
+            }
+            Ok(_) => {}
+        }
+        let Ok(mut v) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = v["id"].as_u64() else { continue };
+        answered = true;
+        let handed = if v.get("ok").is_some() {
+            Handed::Answer(Answer::Ok(v["ok"].take()))
+        } else if v["none"] == json!(true) {
+            Handed::Answer(Answer::None)
+        } else {
+            let e = v["error"].as_str().unwrap_or("no answer").chars().take(300);
+            Handed::Failed(format!(
+                "the hive's reader failed: {}",
+                e.collect::<String>()
+            ))
+        };
+        if let Some(tx) = lock(pending).remove(&id) {
+            let _ = tx.send(handed);
+        }
+    }
+    alive.store(false, Ordering::Release);
+    if !answered {
+        eprintln!(
+            "paseka-api: board: the hive's reader ended without an answer; the CLI serves for {} s",
+            READER_BACKOFF.as_secs()
+        );
+        *lock(off_until) = Some(Instant::now() + READER_BACKOFF);
+    }
+    for (_, tx) in lock(pending).drain() {
+        let _ = tx.send(Handed::Gone);
     }
 }
 
@@ -248,13 +536,13 @@ enum Failure {
     Other(String),
 }
 
-/// Runs `<argv> <args>` with the environment cleared to [`KEPT_ENV`] and `HIVE_CONFIG`; its
-/// stdout of at most [`MAX_STDOUT`] bytes.
-fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
+/// `<argv> <extra>` with the environment cleared to [`KEPT_ENV`] and `HIVE_CONFIG`, stdout and
+/// stderr piped, stdin closed.
+fn command(cli: &HiveCli, extra: &[&str]) -> Result<Command, String> {
     let (program, args) = cli
         .argv
         .split_first()
-        .ok_or_else(|| Failure::Other("hive_mcp.hive_command is empty".to_owned()))?;
+        .ok_or_else(|| "hive_mcp.hive_command is empty".to_owned())?;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -269,7 +557,14 @@ fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
             command.env(name, value);
         }
     }
-    let mut child = command
+    Ok(command)
+}
+
+/// Runs `<argv> <args>` with the environment cleared to [`KEPT_ENV`] and `HIVE_CONFIG`; its
+/// stdout of at most [`MAX_STDOUT`] bytes.
+fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
+    let mut child = command(cli, extra)
+        .map_err(Failure::Other)?
         .spawn()
         .map_err(|e| Failure::Other(format!("the hive's CLI could not be started: {e}")))?;
     let stdout = reader(child.stdout.take(), MAX_STDOUT);
@@ -900,7 +1195,8 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "n=$(( $(cat {c} 2>/dev/null || echo 0) + 1 )); echo $n > {c}; sleep {delay}; \
+                "[ \"$1\" = reader ] && exit 2; \
+                 n=$(( $(cat {c} 2>/dev/null || echo 0) + 1 )); echo $n > {c}; sleep {delay}; \
                  printf '{{\"n\": %s}}' $n\n",
                 c = count.display()
             ),
@@ -922,11 +1218,7 @@ mod tests {
 
     #[test]
     fn a_stale_board_is_served_at_once_and_refreshed_behind() {
-        let board = Cli::with_ages(
-            counting_cli("swr", "1"),
-            Duration::ZERO,
-            Duration::from_secs(600),
-        );
+        let board = Cli::with_ages(counting_cli("swr", "1"), Duration::ZERO);
         assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
         let started = Instant::now();
         assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
@@ -944,11 +1236,22 @@ mod tests {
     }
 
     #[test]
-    fn a_board_older_than_stale_max_waits_for_a_run() {
-        let board = Cli::with_ages(counting_cli("old", "0"), Duration::ZERO, Duration::ZERO);
+    fn an_old_board_is_served_at_once_and_warm_reads_the_first_one_behind() {
+        let board = Cli::with_ages(counting_cli("old", "1"), Duration::ZERO);
+        let started = Instant::now();
+        board.warm();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(board.refreshing() && board.age().is_none());
+        settle(&board);
+        // However old the snapshot is, the request does not wait for the hive.
+        thread::sleep(Duration::from_millis(1100));
+        let started = Instant::now();
         assert_eq!(board.snapshot().unwrap(), json!({"n": 1}));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(board.age().unwrap() >= Duration::from_secs(1));
+        settle(&board);
         assert_eq!(board.snapshot().unwrap(), json!({"n": 2}));
-        assert!(!board.refreshing());
+        settle(&board);
     }
 
     #[test]
@@ -1270,6 +1573,96 @@ mod tests {
         assert!(e.contains("database is locked"), "{e}");
         let bare = board.card("h_00000e00").unwrap().unwrap();
         assert_eq!(bare.report, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hive whose `reader` answers board and card requests (a card `h_0000abcd` after 1 s, in
+    /// the background, so two of them run at once) and counts its starts in `starts`.
+    fn reader_hive(name: &str) -> (PathBuf, HiveCli) {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-api-reader-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("hive.sh");
+        std::fs::write(
+            &script,
+            r#"[ "$1" = reader ] || { echo "cli $*" >&2; exit 9; }
+echo started >> "$(dirname "$HIVE_CONFIG")/starts"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+    *'"op":"board"'*) printf '{"id":%s,"ok":{"columns":{},"n":%s}}\n' "$id" "$id" ;;
+    *'"card":"h_0000abcd"'*) (sleep 1; printf '{"id":%s,"ok":{"inspect":{"card_id":"h_0000abcd","card":{"title":"t"}},"report":{"text":"RESULT: done","truncated":false}}}\n' "$id") & ;;
+    *'"card":"h_00000e00"'*) printf '{"id":%s,"ok":{"inspect":{"card_id":"h_00000e00"},"report":null}}\n' "$id" ;;
+    *'"card":"h_0000dead"'*) printf '{"id":%s,"error":"OperationalError: disk I/O error"}\n' "$id" ;;
+    *'"card":"h_0000beef"'*) exit 1 ;;
+    *) printf '{"id":%s,"none":true}\n' "$id" ;;
+  esac
+done
+wait
+"#,
+        )
+        .unwrap();
+        let cli = HiveCli {
+            argv: vec!["/bin/sh".into(), script.display().to_string()],
+            config: dir.join("hive.toml"),
+        };
+        (dir, cli)
+    }
+
+    fn starts(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("starts"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
+    #[test]
+    fn the_reader_is_started_once_and_reads_cards_in_parallel() {
+        let (dir, cli) = reader_hive("once");
+        let board = Arc::new(Cli::new(cli));
+        assert_eq!(board.snapshot().unwrap()["n"], 1);
+        let started = Instant::now();
+        let both: Vec<_> = (0..2)
+            .map(|_| {
+                let board = Arc::clone(&board);
+                thread::spawn(move || board.card("h_0000abcd").unwrap().unwrap())
+            })
+            .collect();
+        for read in both {
+            let read = read.join().unwrap();
+            assert_eq!(read.inspect["card"]["title"], "t");
+            assert_eq!(read.report.unwrap()["text"], "RESULT: done");
+        }
+        // No card waits for another: two reads of 1 s take about 1 s, not 2.
+        assert!(
+            started.elapsed() < Duration::from_millis(1800),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(board.card("h_00000e00").unwrap().unwrap().report, None);
+        assert_eq!(board.card("h_00000bad").unwrap(), None);
+        assert_eq!(board.card("../x").unwrap(), None);
+        let e = board.card("h_0000dead").unwrap_err();
+        assert!(e.contains("disk I/O error"), "{e}");
+        assert_eq!(starts(&dir), 1, "one reader serves every read");
+        // A reader that ends mid-request hands that request to the CLI, and the next read starts
+        // a new reader.
+        let e = board.card("h_0000beef").unwrap_err();
+        assert!(e.contains("the hive's CLI failed"), "{e}");
+        assert_eq!(board.card("h_00000bad").unwrap(), None);
+        assert_eq!(starts(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reader_that_does_not_answer_in_time_is_stopped_and_started_again() {
+        let (dir, cli) = reader_hive("slow");
+        let board = Cli::with_timeouts(cli, FRESH, Duration::from_millis(300));
+        let e = board.card("h_0000abcd").unwrap_err();
+        assert!(e.contains("did not answer"), "{e}");
+        assert_eq!(board.card("h_00000bad").unwrap(), None);
+        assert_eq!(starts(&dir), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
