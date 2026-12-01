@@ -13,6 +13,20 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `hive.py answer`, the owner's answer back to that card, as a steer to a head still running or as
   the instructions of the card's next round, a `turn` card's through the engine client's `answer
   JOB`; refused for a card not waiting for the owner's answer.
+## C6 0.20.0
+- `TurnOutcome` value `lost` (additive, ADR-0140 sections 3 and 9): an engine stop or restart ends
+  every detached turn, and the next start ends it `lost`. `DetachedTurn.answer` of a `lost` turn is
+  its fixed text in the install language. `detached_turn` answers from the journal a turn the
+  runtime no longer holds in memory, after a restart or past the ended turns it keeps;
+  `rerun_detached` refuses a `lost` turn and one held only in the journal with `bad_request`.
+
+## C8 0.13.0
+- `Detached` (additive, ADR-0140 sections 3 and 9): the record of one detached turn, written with
+  its background session at the detach (`turn`, `session`, `parent_turn`, `card`, `since`), given
+  the end of its last run (`ended`, `outcome`, `answer`, `line`, `step`, `last_tool`) and cleared of
+  it when the turn runs again. A record without an `outcome` when the engine starts ends `lost`: its
+  background session gets the turn's request and the fixed lost text as one turn. The journal keeps
+  it in table `detached` of schema version 12; a version 11 journal migrates with no record.
 
 ## C6 0.19.0
 - `InterruptRequest.turn`, methods `detached_turn` and `rerun_detached` with `DetachedTurnRequest` and

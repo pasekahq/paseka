@@ -167,10 +167,13 @@ is it going" from it and steers the turn through the card (section 6).
   session and the stopped turn's journal; the engine runs it again as a new turn of that background
   session, which may resume from the stopped turn's recorded steps instead of starting over where
   that is cheap. The stop is a guard against overload and must be rare.
-- An engine stop or restart ends the detached turn with the engine. At the next start the engine
-  ends every detached turn it still holds running as `lost` with a fixed text, and that result is
-  delivered as any other, so the owner always hears of it. A lost turn is never run again
-  automatically.
+- An engine stop or restart ends the detached turn with the engine. The journal is the source of
+  truth across restarts: it keeps a record of each detached turn with the end of its last run. At
+  the next start the engine ends every detached turn whose record has no end as `lost`: its
+  background session gets the turn's request and a fixed text in `engine.language` as one turn,
+  and its record that text as its answer. That result is delivered as any other, through the
+  executor's `get`, so the owner always hears of it. A lost turn is never run again
+  automatically: `rerun` refuses it.
 
 ### 4. The card
 
@@ -273,8 +276,12 @@ creation (`hive.py accept-review`), and `hive_list` filters the class. The handl
 are C6 0.19.0: `interrupt` gains `turn`, a detached turn of the session to stop alone;
 `detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card,
 and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again
-under the same id. Every other change of this section records its contract versions in an ADR of
-its own, as the ADR gate requires.
+under the same id. The lost turn of section 3 is C6 0.20.0 and C8 0.13.0: `TurnOutcome` gains
+`lost`, `DetachedTurn.answer` of a `lost` turn is its fixed text, `detached_turn` answers from the
+journal a turn memory no longer holds (after a restart or past the ended turns kept in memory) and
+`rerun_detached` refuses a `lost` turn; C8 `Detached` is the record of a detached turn, table
+`detached` of journal schema version 12. Every other change of this section records its contract
+versions in an ADR of its own, as the ADR gate requires.
 
 ### 10. Differences from the reference
 
