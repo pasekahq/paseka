@@ -180,13 +180,15 @@ window.PasekaViews = (function () {
       const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
       const known = stat.value !== null && stat.value !== undefined;
       box.classList.add('state-' + state);
+      // No value is a dash, never 0 and never the word "unknown"; a state the plugin could not
+      // judge gets no line (the owner, 2026-12-01: "неизвестно" was shown twice).
       append(box, [
         h('p.stat-line', null,
           known
             ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
-            : h('span.stat-value.is-unknown', { text: t('unknown') })),
+            : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
         h('p.stat-target', { text: targetText(stat.target, unit) }),
-        h('p.stat-state', { text: t('state_' + state) }),
+        state !== 'unknown' ? h('p.stat-state', { text: t('state_' + state) }) : null,
       ]);
       if (stat.target && known && Number.isFinite(Number(stat.target.max || stat.target.min))) {
         const top = Number(stat.target.max || stat.target.min);

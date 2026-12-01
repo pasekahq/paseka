@@ -6,4 +6,4 @@ target = ["container", "vm"]
 model = "none"
 seed = 20261135
 timeout_s = 600
-# crates/plugin-nutrition/tests/tools.rs: totals equal the sum, unknown never zero, a duplicate refused
+# crates/plugin-nutrition/tests/tools.rs: totals equal the sum, an empty day zero, a null value refused, a duplicate refused

@@ -123,12 +123,13 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/advanced`,
-  `#/advanced/<plugin>/<id>`, `#/login/<token>`.
+- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
+  and `#/settings/secretary/<plugin>/<id>` (section 6; the former `#/advanced` paths redirect there), `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
-  `settings`); there is no page written for one plugin. `stat` shows "unknown" for `null`,
-  never `0`. An unknown component type renders a line naming it, so a newer C12 does not break
+  `settings`); there is no page written for one plugin. `stat` shows a dash for `null`
+  (the word "unknown" only as its title), never `0`, and no state line for state `unknown`
+  (the owner, 2026-12-01: the word was shown twice on an empty day). An unknown component type renders a line naming it, so a newer C12 does not break
   the page.
 - The theme is a client preference (`localStorage`), chosen on the Settings page; one DOM, the
   theme only sets the look. UI strings are Russian and English, the install language by default,
@@ -149,6 +150,11 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   An `enum` setting with a single option is not shown: it is no choice (the owner, remark 7).
 
 ### 6. Prompts
+
+The owner (2026-12-01, remark 13): the Advanced page is not a top tab; it is the sub-tab
+Settings → "the assistant's settings" (`#/settings/secretary`, «Настройки секретаря»), beside
+General, Plugins and Models, with the same warning verbatim at its top. An old `#/advanced` link
+is replaced by its `#/settings/secretary` path.
 
 The Advanced page lists the host's prompts, shows the edit form behind the warning verbatim, a
 line diff of the text against the factory text (computed in the client: it is presentation, not

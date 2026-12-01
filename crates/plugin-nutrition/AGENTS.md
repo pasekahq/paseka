@@ -9,8 +9,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0129 section 5); it has no network, no other file than its store and its package, and
   never a model.
 - Every number the owner sees about food is computed here, once: the agent and the clients only
-  show it. The seven values are required on every item (a number, or `null` for unknown); unknown
-  is never summed as zero; an estimate stays marked.
+  show it. The seven values are required on every item, each a number (a best guess marked an
+  estimate when not known; `null` is refused, owner 2026-12-01); a total over no item is 0, a
+  `null` stored before that is never summed as zero; an estimate stays marked.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The tools' input schemas live in
   `plugins/nutrition/schema/tools.json`; the argument types here deny unknown fields and must
