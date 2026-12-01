@@ -12,6 +12,15 @@ From another machine, open an SSH tunnel first (`ssh -L 8760:127.0.0.1:8760 <ser
 the link there. A public address is the owner's choice: a reverse proxy with TLS in front and
 `api.url` set to its address, which the link then uses. The session cookie lasts 30 days.
 
+## Home and the tabs
+
+Home (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board, what
+waits for you, your goals and "next", the plugins' and your own reminder series. The board opens
+from a cache at once and refreshes behind. Every plugin that is on adds a tab drawn from its view
+spec ([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
+The core prompts are edited here too: they are kept in a store with the history of versions, the
+web edits them, and the assistant can only propose a change (ADR-0138).
+
 ## Settings
 
 Every setting lives in Settings (ADR-0130 section 10): General (look, time, server, session),

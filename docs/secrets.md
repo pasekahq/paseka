@@ -4,11 +4,13 @@ Stash level 1 ([ADR-0128](architecture/adr/0128-stash-level-1.md)) keeps passwor
 and keys out of the chat, the engine's journal and the model's context:
 
 1. Send `/secret` to the bot. It answers with a button `🔐 Add a secret` (`🔐 Добавить секрет`);
-   the link works once, for 15 minutes.
+   the link works once, for 15 minutes. Open it in Telegram on a **phone or in Telegram
+   Desktop**; the form does not work from **Telegram Web**, so a secret cannot be saved there.
 2. The button opens a form (a static page on GitHub Pages, `stash.form_url` names another): a
    name such as `github_token`, an optional comment, and the value, multi-line for a key file.
    The value is encrypted on the phone to a one-time key of your server and comes back through
-   Telegram, which only carries the ciphertext. The bot answers that the secret is saved.
+   Telegram, which only carries the ciphertext. The bot answers that the secret is saved,
+   and the assistant is told only its name and comment, never the value.
 3. Ask the assistant to use it by name ("push with my github_token"). It writes
    `{{secret:github_token}}` where the value belongs; the value is filled in only when the command
    runs or the file is written, and any value in a tool's output comes back to the model as its
@@ -19,3 +21,17 @@ and keys out of the chat, the engine's journal and the model's context:
 encrypted under the key file beside it, both 0600, and backed up with the rest of the state. The
 key lies on the same host: this keeps values out of plain-text files, backups read as text, the
 chat and the model, but it does not stop root or the assistant itself, which level 1 trusts.
+
+## Limits of level 1
+
+- **Converted values are not masked.** A value coming back in a tool's output is replaced by its
+  `{{secret:NAME}}` only as it is (and as a JSON string writes it; each line of at least 8 bytes of a
+  multi-line value too). A converted form, such as base64, hex, URL-encoding, a hash, a reversed or
+  partial value, is not recognised and reaches the model as it is. Do not ask the assistant to
+  transform or print a secret. A value shorter than 4 bytes is not masked at all.
+- In a command, put `{{secret:NAME}}` unquoted or in double quotes, never in single quotes.
+- It trusts the host: the key file lies beside the store, and root or the assistant itself can read
+  both (see above).
+- A value is at most 2048 bytes (Telegram limits the form's answer to 4096 bytes).
+- No guest gate is needed on the bot's path: `telegram.guest_gate_url` and `guest_gate_token_file`
+  are optional and the secret form works without them ([install](install.md)).
