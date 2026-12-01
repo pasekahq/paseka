@@ -1254,3 +1254,132 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
     assert!(app.contains("function hasSettingsView(p)"));
     assert!(app.contains("if (hasSettings(p)) {"));
 }
+
+#[test]
+fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
+    // ADR-0143 section 4, phase 3: Settings → General shows the block «Подсказки по целям»
+    // (switch, how often, tone with an example line each, a checkbox per enabled plugin with
+    // goals, the lone message, N and M under «Подробнее»), and the quiet window sits in the block
+    // Time beside the day start; the settings search has a row for each of them.
+    let text = |name: &str| {
+        let (_, asset) = paseka_api::assets::find(name).unwrap();
+        String::from_utf8_lossy(asset.bytes).into_owned()
+    };
+    let body = |src: &str, head: &str| {
+        src.split(head)
+            .nth(1)
+            .and_then(|rest| rest.split("\n  }\n").next())
+            .unwrap_or_else(|| panic!("no {head}"))
+            .to_owned()
+    };
+    let app = text("/app.js");
+    let page = body(&app, "function renderSettings() {");
+    assert!(
+        page.contains("block(t('set_goals'), '.blk-goals')"),
+        "{page}"
+    );
+    assert!(page.contains("goalNudges(goals, byKey)"), "{page}");
+    // The quiet window is a row of the Time block's list, right after the day start.
+    let day = page.find("t('set_day_start')").expect("the day start");
+    let quiet = page
+        .find("h('dt', { text: t('set_quiet') })")
+        .expect("the quiet window");
+    let readonly = page.find("t('set_readonly')").expect("the read-only note");
+    assert!(day < quiet && quiet < readonly, "{page}");
+    // The Time block's generic form no longer lists the goal nudges' keys one under another.
+    assert!(page.contains("OWN_KEYS.indexOf(e.key) < 0"), "{page}");
+
+    let goals = body(&app, "function goalNudges(box, byKey) {");
+    for key in [
+        "byKey.goal_nudges.value",
+        "byKey.goal_nudges_intensity, t('goals_often')",
+        "byKey.goal_nudges_tone, t('goals_tone')",
+        "goalExclude(byKey.goal_nudges_exclude",
+        "byKey.goal_nudges_lone_message",
+        "number('goal_nudges_max_per_day'",
+        "number('goal_nudges_min_gap_hours'",
+    ] {
+        assert!(goals.contains(key), "{key}: {goals}");
+    }
+    assert!(
+        goals.contains("h('details.gn-more'"),
+        "N and M fold: {goals}"
+    );
+    let radios = body(&app, "function goalRadios(entry, legend, save, cls) {");
+    assert!(radios.contains("type: 'radio'"), "{radios}");
+    // One checkbox per plugin that is on; an excluded plugin that is off stays excluded.
+    let exclude = body(&app, "function goalExclude(entry, save) {");
+    assert!(exclude.contains("p.enabled"), "{exclude}");
+    assert!(exclude.contains("type: 'checkbox'"), "{exclude}");
+    assert!(exclude.contains("hidden.concat("), "{exclude}");
+    // The tone's labels carry their example line, shown apart from the value's name.
+    let tone = body(&app, "function toneLabel(text) {");
+    assert!(tone.contains("span.small.muted"), "{tone}");
+}
+
+#[test]
+fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
+    // ADR-0143 section 4: every value of the block has its label and its row in the search.
+    let text = |name: &str| {
+        let (_, asset) = paseka_api::assets::find(name).unwrap();
+        String::from_utf8_lossy(asset.bytes).into_owned()
+    };
+    let app = text("/app.js");
+    let index = app
+        .split("function generalSettings() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the index of the general settings");
+    for key in [
+        "set_quiet",
+        "goals_on",
+        "goals_often",
+        "goals_tone",
+        "goals_exclude",
+        "goals_lone",
+        "goals_n",
+        "goals_m",
+    ] {
+        assert!(
+            index.contains(&format!("title: t('{key}')")),
+            "{key}: {index}"
+        );
+    }
+
+    let i18n = text("/i18n.js");
+    for line in [
+        "set_goals: 'Подсказки по целям',",
+        "set_quiet: 'Тихие часы',",
+        "goals_on: 'Подмешивать в ответы, чего не хватает до целей',",
+        "goals_often: 'Как часто',",
+        "goals_tone: 'Тон',",
+        "goals_exclude: 'Не напоминать про',",
+        "goals_lone: 'Писать отдельно, если я молчал весь день',",
+        "goals_more: 'Подробнее',",
+        "goals_n: 'Не больше N в день',",
+        "goals_m: 'Не чаще раза в M ч',",
+    ] {
+        assert!(i18n.contains(line), "{line}");
+    }
+    for key in [
+        "set_goals:",
+        "set_quiet:",
+        "set_quiet_words:",
+        "goals_on:",
+        "goals_often:",
+        "goals_tone:",
+        "goals_exclude:",
+        "goals_lone:",
+        "goals_more:",
+        "goals_n:",
+        "goals_m:",
+        "goals_words:",
+    ] {
+        assert_eq!(i18n.matches(key).count(), 2, "{key}: ru and en");
+    }
+    let css = text("/base.css");
+    assert!(
+        css.contains(".blk-goals {"),
+        "the block's place on the page"
+    );
+}
