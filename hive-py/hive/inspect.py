@@ -28,6 +28,7 @@ FILE_CHARS = 256 * 1024   # the most bytes read_file returns per call
 LIST_ENTRIES = 200        # entries listed per workspace directory
 QUEUE_SHOWN = 30
 DISPATCHER_STALE_S = 120  # a tick older than this: the dispatcher is not ticking
+TURN_FIELDS = ('state', 'step', 'elapsed_s', 'last_tool')  # of the engine client's `status JOB --json`
 SECRET_NAME = re.compile(r'(^|[._-])(env|secrets?|token|credentials?|passwords?|key|pem|netrc)([._-]|$)|^id_[a-z0-9]+$',
                          re.IGNORECASE)
 # The events whose `data` explains a round's outcome.
@@ -694,15 +695,17 @@ def queue_order(conn, cfg, now):
 
 
 def slot_holders(conn):
-    """The active head runs (any card, board or not: series runs, reviewers, synthesis), the scripts and the external
-    jobs, each marked `urgent` when claimed on the urgent lane."""
+    """The active head runs (any card, board or not: series runs, reviewers, synthesis, a turn card's engine run), the
+    scripts and the other external jobs, each marked `urgent` when claimed on the urgent lane."""
     rows = conn.execute(f"""SELECT r.id AS run_id, r.card_id, r.role, r.vendor, r.model, r.effort, r.unit, r.started_at,
                                   c.title, c.card_class, c.kind, c.executor, c.script, {api.URGENT_RUN} AS urgent
                            FROM runs r JOIN cards c ON c.id=r.card_id
                            WHERE r.status IN ('starting','running') ORDER BY r.started_at""").fetchall()
-    heads = [dict(r) for r in rows if r['script'] is None and r['vendor'] != r['executor']]
+    def head(r):
+        return r['vendor'] != r['executor'] or r['card_class'] == api.TURN
+    heads = [dict(r) for r in rows if r['script'] is None and head(r)]
     scripts = [dict(r) for r in rows if r['script'] is not None]
-    external = [dict(r) for r in rows if r['script'] is None and r['vendor'] == r['executor']]
+    external = [dict(r) for r in rows if r['script'] is None and not head(r)]
     for group in (heads, scripts, external):
         for r in group:
             r.pop('script', None)
@@ -791,9 +794,31 @@ def card(conn, cfg, card_id, now, probe=None, adapter=None, view='full'):
         out['deliveries'] = deliveries(conn, card_id, adapter)
     if c['kind'] == 'recurring':
         out['series'] = series_entry(conn, c, now)
+    if c['card_class'] == api.TURN:
+        out['turn'] = turn(conn, cfg, c)
     if full:
         out['files'] = workspace(cfg, c)
     return out
+
+
+def turn(conn, cfg, c):
+    """The detached turn of turn card `c` as its engine client's `status JOB --json` answers now: its job and
+    TURN_FIELDS, or its job and the call's error; None without an active run."""
+    r = conn.execute("""SELECT job FROM runs WHERE card_id=? AND vendor=? AND status IN ('starting','running')
+                        ORDER BY id DESC LIMIT 1""", (c['id'], store.ENGINE)).fetchone()
+    if r is None:
+        return None
+    try:
+        p = api.call_executor(cfg, store.ENGINE, 'status', r['job'], '--json')
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {'job': r['job'], 'error': f'{type(e).__name__}: {e}'}
+    if p.returncode != 0:
+        return {'job': r['job'], 'error': f'status exit {p.returncode}: {cut((p.stderr or p.stdout).strip(), 500)}'}
+    try:
+        answer = json.loads(p.stdout)
+        return {'job': r['job'], **{k: answer[k] for k in TURN_FIELDS}}
+    except (ValueError, KeyError, TypeError) as e:
+        return {'job': r['job'], 'error': f'status answer unusable: {type(e).__name__}: {e}'}
 
 
 def report(cfg, c, limit=FILE_CHARS):

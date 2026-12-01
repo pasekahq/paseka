@@ -179,6 +179,19 @@ daily_sends = 20           # sends per local day
 cooldown_s = 3600          # no send after exit 3
 refuse_task_types = ["код", "code"]
 
+# The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
+# `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
+# `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
+# `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel and
+# the overload stop; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 = running).
+# No max_parallel, daily_sends or refuse_task_types: a turn is never refused.
+[executors.engine]
+command = ["/srv/hive/tools/engine-client"]
+poll_s = 15
+call_timeout_s = 30
+timeout_s = 86400
+cooldown_s = 300           # opened by a `get` exit 3
+
 [budget]
 low_weekly_left_pct = 0    # below this only steps <= low_max_step run
 low_max_step = 2

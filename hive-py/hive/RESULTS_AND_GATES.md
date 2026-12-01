@@ -198,6 +198,7 @@ the next class: external-executor sends, then head lanes, then the script pool.
   ADR-0103) in `queued` or `review`, at any step, or a card whose source is in
   `[admission] urgent_sources` or is such a source with `:conditional`. An urgent card is a
   one-off `owner_task` run by a head: no epic, series, script, reminder or external executor.
+  A `turn` card is `urgent` too (Turn cards, below).
 - `owner`: any other `owner_task`.
 - `followup`: card class `followup`.
 - `priority`: source in `[resources] priority_sources` or its `:conditional`.
@@ -233,6 +234,25 @@ ends its card goes back to the queue with its workspace, round and feedback (eve
 prompt says an earlier head of the round was stopped, a reviewer's card staying in `review`
 for a new reviewer. As an urgent card it starts again before any ordinary card once the
 count is below the limit. Ordinary runs and panel members are never stopped by this rule.
+
+Turn cards. The engine registers an owner turn it detached, already running, with
+`hive.py register-turn` (C2 `hive_register_turn`, ADR-0140 section 4): under the dispatch lock
+it creates a card of class `turn`, owner-visible, in state `running` with one worker run of
+the external executor `engine` whose job is the turn's id, claimed on the urgent lane. That run
+is in the one count, the one external run that is, and the registration never waits for room
+and stops no run; the overload rule above may stop it on the next tick. The card's `goal` is
+the owner's words verbatim, its body the description and the details (owner session and turn).
+Registering the same turn again changes only the title and the description (event
+`turn_described`). The dispatcher never sends a turn card and never starts a head for it: it
+polls the run with `get` like any external run, and the answer is the card's result. Its gate
+is `true` with no placeholder check, and it has no judge until `hive.py accept-review` (C2
+`hive_accept_review`) gives it criteria, after which the judge runs as for a head's round. A
+failed round, gate or judge blocks the card instead of a retry. The overload stop and `cancel`
+end the turn with the client's `cancel JOB` (`turn_stop_failed` while it does not answer exit
+0; the overload stop asks again each tick); a card the overload stop requeued runs again
+through the client's `rerun JOB`, with a new run of the same round and job, as soon as the
+urgent lane has room. `inspect` shows `turn`: the client's `status JOB --json` (`state`,
+`step`, `elapsed_s`, `last_tool`) or its error. A steer is refused.
 
 An urgent head or script counts against no other ceiling (`max_local_runs`,
 `script_concurrency`); an urgent script holds no head slot. An urgent launch passes the IO

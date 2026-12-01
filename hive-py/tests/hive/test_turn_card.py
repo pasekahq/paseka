@@ -1,0 +1,166 @@
+"""A detached owner turn registered as a `turn` card: its run on the `engine` executor holds an urgent-lane slot, the
+dispatcher only polls, stops, reruns and cancels it through the engine client, and never sends it or starts a head."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from test_hive import Clock, env, hive_cli  # noqa: F401
+from hive import api, dispatcher, store
+
+FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
+ENGINE_SECTION = """
+[executors.engine]
+command = ["{python}", "{fake}", "{state}"]
+poll_s = 60
+call_timeout_s = 30
+timeout_s = 86400
+cooldown_s = 300
+"""
+
+
+@pytest.fixture
+def turns(env):
+    """(cfg, conn, dispatcher on a test clock, clock) with [executors.engine] run by the fake engine client."""
+    cfg, conn, _ = env
+    path = Path(cfg['_path'])
+    path.write_text(path.read_text() + ENGINE_SECTION.format(python=sys.executable, fake=FAKE_ENGINE,
+                                                             state=engine_state(cfg)))
+    cfg = store.load_config(path)
+    cfg['budget']['limits_command'] = None
+    clock = Clock()
+    return cfg, conn, dispatcher.Dispatcher(cfg, conn, limits_fetcher=lambda c: {}, clock=clock), clock
+
+
+def engine_state(cfg):
+    return Path(cfg['db']).parent / 'engine'
+
+
+def calls(cfg):
+    path = engine_state(cfg) / 'calls.jsonl'
+    return [(c['cmd'], c['args']) for c in map(json.loads, path.read_text().splitlines())] if path.exists() else []
+
+
+def reply(cfg, job, text):
+    engine_state(cfg).mkdir(exist_ok=True)
+    (engine_state(cfg) / f'reply-{job}.json').write_text(json.dumps({'text': text, 'files': []}))
+
+
+def register(monkeypatch, capsys, cfg, turn, title='first words', description='first words of the owner'):
+    assert hive_cli(monkeypatch, cfg, 'register-turn', '--json', f'--turn={turn}', f'--title={title}',
+                    '--goal=  find the cheapest flight to Lisbon  ', f'--description={description}',
+                    f'--details=owner session s-1, turn {turn}', '--created-by=secretary') == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def worker_runs(conn, cid):
+    return conn.execute("SELECT * FROM runs WHERE card_id=? ORDER BY id", (cid,)).fetchall()
+
+
+def test_registration_creates_a_running_turn_card_whose_engine_run_holds_an_urgent_slot(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    out = register(monkeypatch, capsys, cfg, 'turn-7')
+    card = api.card_row(conn, out['id'])
+    assert (out['created'], out['state'], out['card_class'], out['owner_visible']) == (True, 'running', 'turn', True)
+    assert card['goal'] == '  find the cheapest flight to Lisbon  '
+    assert (card['executor'], card['acceptance_kind'], card['judge_criteria'], card['review']) == ('engine', 'command',
+                                                                                                    None, 0)
+    [run] = worker_runs(conn, out['id'])
+    assert (run['vendor'], run['job'], run['status'], run['role'], run['round']) == ('engine', 'turn-7', 'running',
+                                                                                    'worker', 1)
+    [claim] = [e['data'] for e in api.get(conn, out['id'])['events'] if e['kind'] == 'claimed']
+    assert claim['admission_class'] == 'urgent'
+    assert d.active_runs('task') == 1 and calls(cfg) == []
+
+
+def test_registration_is_never_refused_for_lack_of_room(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    limit = cfg['concurrency'] + api.URGENT_HEADROOM
+    for n in range(limit + 2):
+        assert register(monkeypatch, capsys, cfg, f'turn-{n}')['state'] == 'running'
+    assert d.active_runs('task') == limit + 2
+
+
+def test_a_second_registration_changes_only_the_title_and_the_description(turns, monkeypatch, capsys):
+    cfg, conn, _, _ = turns
+    first = register(monkeypatch, capsys, cfg, 'turn-7')
+    again = register(monkeypatch, capsys, cfg, 'turn-7', title='Lisbon flights', description='Compare fares')
+    card = api.card_row(conn, first['id'])
+    assert (again['id'], again['created']) == (first['id'], False)
+    assert card['title'] == 'Lisbon flights'
+    assert card['body'] == 'Compare fares\n\nowner session s-1, turn turn-7'
+    assert card['goal'] == '  find the cheapest flight to Lisbon  '
+    assert len(worker_runs(conn, first['id'])) == 1
+    other = register(monkeypatch, capsys, cfg, 'turn-8')
+    assert other['created'] and other['id'] != first['id']
+
+
+def test_the_dispatcher_only_polls_a_turn_and_ends_the_card_with_its_answer(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    d.tick()
+    clock.offset = 61
+    d.tick()
+    assert api.card_row(conn, cid)['state'] == 'running'
+    reply(cfg, 'turn-7', 'The cheapest is 84 EUR on Tuesday.')
+    clock.offset = 122
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['result']) == ('done', 'The cheapest is 84 EUR on Tuesday.')
+    assert calls(cfg) == [('get', ['turn-7', '--json'])] * 2
+    assert len(worker_runs(conn, cid)) == 1
+
+
+def test_an_overload_stop_requeues_the_turn_and_a_free_slot_reruns_it_with_the_same_job(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cfg['concurrency'] = 1
+    ids = [register(monkeypatch, capsys, cfg, f'turn-{n}')['id'] for n in range(1, 5)]
+    d.tick()
+    assert calls(cfg) == [('cancel', ['turn-4'])]
+    d.tick()
+    assert api.card_row(conn, ids[3])['state'] == 'queued'
+    assert [r['status'] for r in worker_runs(conn, ids[3])] == ['interrupted']
+    reply(cfg, 'turn-1', 'done')
+    clock.offset = 61
+    d.tick()
+    assert api.card_row(conn, ids[0])['state'] == 'done'
+    assert calls(cfg)[-1] == ('rerun', ['turn-4'])
+    runs = worker_runs(conn, ids[3])
+    assert [(r['status'], r['job'], r['round']) for r in runs] == [('interrupted', 'turn-4', 1), ('running', 'turn-4', 1)]
+    assert api.card_row(conn, ids[3])['state'] == 'running'
+    assert d.active_runs('task') == 3
+    assert not any(cmd == 'send' for cmd, _ in calls(cfg))
+
+
+def test_inspect_shows_the_turns_state_step_elapsed_time_and_last_tool(turns, monkeypatch, capsys):
+    cfg, _, _, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    (engine_state(cfg) / 'status.json').write_text(json.dumps({'state': 'running', 'step': 4, 'elapsed_s': 95.5,
+                                                               'last_tool': 'web_search', 'model': 'm'}))
+    assert hive_cli(monkeypatch, cfg, 'inspect', '--json', '--no-github', cid) == 0
+    snap = json.loads(capsys.readouterr().out)
+    assert snap['turn'] == {'job': 'turn-7', 'state': 'running', 'step': 4, 'elapsed_s': 95.5, 'last_tool': 'web_search'}
+    assert calls(cfg) == [('status', ['turn-7', '--json'])]
+
+
+def test_cancel_stops_the_turn_through_the_engine_client(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'cancel', '--reason=owner changed plans', cid) == 0
+    assert calls(cfg) == [('cancel', ['turn-7'])]
+    assert api.card_row(conn, cid)['state'] == 'cancelled'
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['interrupted']
+    assert d.active_runs('task') == 0
+
+
+def test_accept_review_gives_a_registered_turn_a_judge(turns, monkeypatch, capsys, gateway):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'accept-review', cid, 'names the fare and the day') == 0
+    capsys.readouterr()
+    reply(cfg, 'turn-7', 'The cheapest is 84 EUR on Tuesday.')
+    clock.offset = 61
+    d.tick()
+    [request] = gateway.requests
+    assert 'names the fare and the day' in request['messages'][0]['content'][0]['text']
+    assert api.card_row(conn, cid)['state'] == 'done'
