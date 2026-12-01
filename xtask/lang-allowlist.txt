@@ -1,0 +1,216 @@
+# English outside the locales (ADR-0155, `cargo xtask lang`): the files that may hold Cyrillic.
+#
+#   locale <path>          a locale file: the Russian of a translation
+#   input  <path>          Russian input that code reads or tests: fixtures, evals, seeds, word lists
+#   debt   <path> <lines>  still to be translated; at most <lines> lines with Cyrillic. A ratchet:
+#                          lower the number when you clean a line, remove the entry at 0. Never add
+#                          a debt entry or raise a budget; write English instead.
+#
+# A path ending in `/` covers its tree; `*` matches any run of characters, `/` included (it
+# also stands for the core's old name, which `cargo xtask names` keeps out of this file).
+# Every file passes two line rules without an entry: a Markdown quote (`> ...`) in an ADR, the
+# owner's words verbatim, and the Russian value of a locale key (`title_ru = ...`, `"ru": ...`)
+# in a `.toml` or `.json` under `plugins/`.
+
+# Locale files.
+locale README.ru.md
+locale crates/api/src/web/i18n.js
+
+# Russian input: fixtures, evals, seeds, the eval banks.
+input  ci/encoder-ref/
+input  ci/reconcile_eval/
+input  crates/*/tests/fixtures/
+input  contracts/fixtures/
+input  plugins/*/evals/
+input  plugins/*/seed/
+
+# Russian input in code and tests: messages, names and word lists the code reads, as string literals.
+input  crates/channels/tests/inbox.rs
+input  crates/channels/tests/media.rs
+input  crates/channels/tests/render_media.rs
+input  crates/channels/tests/render_send.rs
+input  crates/channels/tests/stash.rs
+input  crates/channels/tests/tg.rs
+input  crates/channels/tests/uncertain.rs
+input  crates/core/tests/inbox.rs
+input  crates/engine/tests/detach.rs
+input  crates/engine/tests/goals.rs
+input  crates/engine/tests/memory.rs
+input  crates/engine/tests/night.rs
+input  crates/feedback/src/guard.rs
+input  crates/feedback/tests/feedback.rs
+input  crates/garden-embed/tests/embed_backends.rs
+input  crates/garden/src/search.rs
+input  crates/garden/tests/api.rs
+input  crates/garden/tests/edge.rs
+input  crates/garden/tests/garden_eval.rs
+input  crates/garden/tests/places.rs
+input  crates/garden/tests/places_cli.rs
+input  crates/garden/tests/places_dedup.rs
+input  crates/garden/tests/places_search.rs
+input  crates/garden/tests/profile.rs
+input  crates/garden/tests/search.rs
+input  crates/garden/tests/serve.rs
+input  crates/garden/tests/tokenizer_golden.rs
+input  crates/hive-mcp/src/tools.rs
+input  crates/memory/tests/archive.rs
+input  crates/memory/tests/serve.rs
+input  crates/plugin-garmin/tests/tools.rs
+input  crates/plugin-nutrition/tests/tools.rs
+input  crates/stash/tests/form.rs
+input  crates/stash/tests/node.rs
+input  fuzz/make_seeds.py
+input  fuzz/src/lib.rs
+input  hive-py/hive/api.py
+input  hive-py/hive/dispatcher.py
+input  hive-py/tests/hive/golden_c1_packets.json
+input  hive-py/tests/hive/test_audit345.py
+input  hive-py/tests/hive/test_cancel.py
+input  hive-py/tests/hive/test_delivery.py
+input  hive-py/tests/hive/test_hive.py
+input  hive-py/tests/hive/test_live_steer.py
+input  hive-py/tests/hive/test_placeholder_gate.py
+input  hive-py/tests/hive/test_reminder.py
+input  hive-py/tests/hive/test_steward.py
+
+# Debt: Russian comments, docs, hard-coded UI text and model prompts still to be translated or moved
+# into a locale file (issues of the clean-up, ADR-0155 section 4).
+debt   README.md 1
+debt   THIRD_PARTY_NOTICES.md 1
+debt   ci/bootstrap_run.py 8
+debt   ci/encoder_golden.py 4
+debt   ci/garden_run.py 11
+debt   ci/judge_eval.py 2
+debt   contracts/c12-plugin.schema.json 2
+debt   crates/api/src/board.rs 18
+debt   crates/api/src/gzip.rs 1
+debt   crates/api/src/web/app.js 6
+debt   crates/api/src/web/base.css 1
+debt   crates/api/src/web/index.html 2
+debt   crates/api/src/web/views.js 4
+debt   crates/api/tests/api.rs 41
+debt   crates/api/tests/waiting_node.mjs 7
+debt   crates/api/tests/waiting_node.rs 2
+debt   crates/channels/src/alert.rs 5
+debt   crates/channels/src/ingress/command.rs 20
+debt   crates/channels/src/ingress/forward.rs 9
+debt   crates/channels/src/ingress/guest.rs 33
+debt   crates/channels/src/ingress/pipeline.rs 2
+debt   crates/channels/src/ingress/prepare.rs 1
+debt   crates/channels/src/ingress/reaction.rs 12
+debt   crates/channels/src/tg/feedback.rs 3
+debt   crates/channels/src/tg/follow.rs 3
+debt   crates/channels/src/tg/guest_gate.rs 1
+debt   crates/channels/src/tg/provider.rs 12
+debt   crates/channels/src/tg/stash.rs 38
+debt   crates/channels/tests/c6.rs 60
+debt   crates/channels/tests/e2e.rs 51
+debt   crates/channels/tests/ingress.rs 66
+debt   crates/contracts/src/generated/c12.rs 2
+debt   crates/core/AGENTS.md 1
+debt   crates/core/src/bin/paseka_plugins.rs 1
+debt   crates/core/src/plugins/host/core_settings.rs 10
+debt   crates/core/src/plugins/host/jobs.rs 1
+debt   crates/core/src/plugins/host/waiting.rs 1
+debt   crates/core/src/plugins/manifest.rs 2
+debt   crates/core/src/plugins/mcp.rs 10
+debt   crates/core/tests/plugins.rs 36
+debt   crates/engine/src/feedback.rs 5
+debt   crates/engine/src/goals.rs 13
+debt   crates/engine/src/night/render.rs 1
+debt   crates/engine/src/night/spend.rs 1
+debt   crates/engine/src/serve.rs 2
+debt   crates/feedback/src/report.rs 13
+debt   crates/feedback/src/text.rs 9
+debt   crates/garden/src/embed/tokenizer.rs 3
+debt   crates/garden/src/morph.rs 59
+debt   crates/garden/src/secret.rs 104
+debt   crates/garden/src/store.rs 7
+debt   crates/garden/src/translit.rs 51
+debt   crates/garden/tests/eval_synthetic.rs 4
+debt   crates/garden/tests/store.rs 23
+debt   crates/plugin-activity/AGENTS.md 3
+debt   crates/plugin-activity/src/entry.rs 11
+debt   crates/plugin-activity/src/kind.rs 20
+debt   crates/plugin-activity/src/lib.rs 1
+debt   crates/plugin-activity/src/report.rs 3
+debt   crates/plugin-activity/src/source.rs 70
+debt   crates/plugin-activity/src/tools.rs 11
+debt   crates/plugin-activity/tests/sources.rs 97
+debt   crates/plugin-activity/tests/tools.rs 92
+debt   crates/plugin-finances/AGENTS.md 1
+debt   crates/plugin-finances/src/import.rs 23
+debt   crates/plugin-finances/src/lib.rs 1
+debt   crates/plugin-finances/src/money.rs 19
+debt   crates/plugin-finances/src/payday.rs 51
+debt   crates/plugin-finances/src/record.rs 5
+debt   crates/plugin-finances/src/report.rs 9
+debt   crates/plugin-finances/src/time.rs 14
+debt   crates/plugin-finances/src/tools.rs 15
+debt   crates/plugin-finances/tests/tools.rs 126
+debt   crates/plugin-garmin/src/garmin.rs 2
+debt   crates/plugin-garmin/src/tools.rs 31
+debt   crates/plugin-nutrition/src/tools.rs 22
+debt   crates/stash/src/lib.rs 2
+debt   deploy/bootstrap.sh 8
+debt   docs/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
+debt   docs/architecture/adr/0033-*-tg-c6-client.md 2
+debt   docs/architecture/adr/0034-*-tg-turn-readers.md 2
+debt   docs/architecture/adr/0040-one-*-toml-and-*-status.md 1
+debt   docs/architecture/adr/0044-garden-store-on-sqlite.md 1
+debt   docs/architecture/adr/0045-garden-embedder-and-hybrid-search.md 3
+debt   docs/architecture/adr/0046-garden-edge-and-c7-api.md 8
+debt   docs/architecture/adr/0047-garden-daemon-and-garden-v1-cards.md 1
+debt   docs/architecture/adr/0071-hive-mcp-typed-hive-tools-for-the-engine.md 2
+debt   docs/architecture/adr/0080-places-bed.md 1
+debt   docs/architecture/adr/0082-hive-mcp-timed-cards-and-series.md 2
+debt   docs/architecture/adr/0083-*-tg-guest-gate-protocol-updates.md 4
+debt   docs/architecture/adr/0091-hardware-profiles.md 1
+debt   docs/architecture/adr/0094-global-default-route.md 2
+debt   docs/architecture/adr/0114-owner-bootstrap-installer.md 1
+debt   docs/architecture/adr/0125-paseka-evals.md 2
+debt   docs/architecture/adr/0126-product-plugins-and-nutrition.md 3
+debt   docs/architecture/adr/0130-paseka-api-and-the-web-client.md 2
+debt   docs/architecture/adr/0133-plugin-nutrition-crate.md 1
+debt   docs/architecture/adr/0139-one-evening-summary-and-enum-labels.md 4
+debt   docs/architecture/adr/0141-activity-plugin-sport-and-movement.md 17
+debt   docs/architecture/adr/0142-finances-plugin.md 10
+debt   docs/architecture/adr/0143-goal-nudges-blended-into-replies.md 31
+debt   docs/architecture/adr/0144-plugin-finances-crate.md 7
+debt   docs/architecture/adr/0146-dashboard-round-trips-compression-and-caching.md 2
+debt   docs/architecture/adr/0147-plugin-activity-crate.md 8
+debt   docs/architecture/adr/0148-finances-receipts-and-the-assistants-orders.md 3
+debt   docs/architecture/adr/0150-finances-salary-question.md 11
+debt   docs/architecture/adr/0151-garmin-source-plugin.md 5
+debt   docs/architecture/adr/0152-activity-built-in-steps-and-running.md 17
+debt   docs/architecture/adr/0154-plugin-distribution.md 1
+debt   docs/install.md 1
+debt   docs/modules.md 3
+debt   docs/plugins.md 18
+debt   docs/runbooks/engine-live-smoke.md 3
+debt   docs/runbooks/mvp-pilot-cutover.md 6
+debt   docs/secrets.md 1
+debt   docs/stash/index.html 15
+debt   hive-py/config.example.toml 1
+debt   hive-py/hive/__init__.py 1
+debt   hive-py/hive/steward.py 3
+debt   hive-py/scripts/hive.py 1
+debt   hive-py/texts/steward-prompt.txt.sample 2
+debt   plugins/activity/README.md 5
+debt   plugins/activity/plugin.toml 5
+debt   plugins/activity/schema/0003-builtin-kinds.sql 2
+debt   plugins/activity/schema/tools.json 1
+debt   plugins/activity/skills/activity-logging/SKILL.md 18
+debt   plugins/activity/skills/activity-logging/references/examples.md 8
+debt   plugins/finances/README.md 1
+debt   plugins/finances/plugin.toml 3
+debt   plugins/finances/schema/tools.json 2
+debt   plugins/finances/skills/finances-logging/SKILL.md 37
+debt   plugins/finances/skills/finances-logging/references/examples.md 29
+debt   plugins/garmin/README.md 4
+debt   plugins/garmin/plugin.toml 1
+debt   plugins/garmin/schema/0001-init.sql 1
+debt   plugins/nutrition/README.md 1
+debt   plugins/nutrition/plugin.toml 1
+debt   plugins/nutrition/skills/nutrition-logging/SKILL.md 19
+debt   plugins/nutrition/skills/nutrition-logging/references/examples.md 1
