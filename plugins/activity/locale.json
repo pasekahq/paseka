@@ -1,0 +1,18 @@
+{
+  "shown": {
+    "en": "Show in tables",
+    "ru": "Показывать в таблицах"
+  },
+  "shown_auto": {
+    "en": "if active (an entry in 30 days)",
+    "ru": "если активен (запись за 30 дней)"
+  },
+  "shown_always": {
+    "en": "always",
+    "ru": "всегда"
+  },
+  "shown_never": {
+    "en": "only in a period with its entries",
+    "ru": "только в периоде с его записями"
+  }
+}
