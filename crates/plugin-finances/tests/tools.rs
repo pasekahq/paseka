@@ -870,3 +870,126 @@ fn the_capture_gold_of_receipts_and_orders_replays() {
     assert!(replayed >= 5, "{replayed}");
     assert_eq!(store.count("SELECT COUNT(*) FROM txn"), stored);
 }
+
+/// A fictional ledger in the assistant's format (ADR-0142 section 6): a bare amount in the
+/// header's currency, an amount in RSD, a deposit without its counterparty, a category the owner
+/// does not have, an amount that is not a number, a line out of the format, and summaries.
+const LEDGER: &str = "# Деньги\n\
+\n\
+Формат: дата | тип | сумма € | категория | что | слова\n\
+\n\
+- 2026-01-10 | расход | 11 | транспорт | такси до клуба | «11 евро в ту сторону»\n\
+- 2026-01-10 | доход | 200 | покер | выигрыш | «200 плюс»\n\
+- 2026-01-11 | залог | 300 | жильё | залог за свет | «300 залог»\n\
+- 2026-01-12 | расход | 3500 RSD | налоги Сербия | взнос | «3500 динаров»\n\
+- 2026-01-12 | расход | остаток 50 € | Аня | остаток ей | «остальное ей»\n\
+- 2026-01-13 | расход | 9.40 | продукты | магазин, 13:06, наличными | фото чека\n\
+- 13.01: оплачен сервер — 20 € (сервер).\n\
+\n\
+## Итог\n\
+- Расходы: 20.40 €.\n";
+
+#[test]
+fn the_ledger_is_previewed_and_written_once_only_with_the_digest_seen() {
+    let store = Store::new("import");
+    let bare = store.ok("finances_import", json!({"text": LEDGER}));
+    assert_eq!(bare["written"], json!(false));
+    let lines = |v: &Value, key: &str| -> Vec<u64> {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines(&bare, "records"), vec![5, 10]);
+    assert_eq!(lines(&bare, "unread"), vec![6, 7, 8, 9, 11]);
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn"),
+        0,
+        "a preview stores nothing"
+    );
+
+    let args = json!({
+        "text": LEDGER,
+        "categories": {"покер": "прочие доходы", "налоги Сербия": "налоги"},
+        "fixes": {"7": {"counterparty": "Электросеть"}, "9": {"skip": true}},
+    });
+    let preview = store.ok("finances_import", args.clone());
+    assert_eq!(lines(&preview, "records"), vec![5, 6, 7, 8, 10]);
+    assert_eq!(lines(&preview, "unread"), vec![11]);
+    assert_eq!(lines(&preview, "skipped"), vec![9]);
+    let records = preview["records"].as_array().unwrap();
+    assert_eq!(records[0]["currency"], json!("EUR"));
+    assert_eq!(records[0]["currency_from_default"], json!(true));
+    assert_eq!(records[0]["at"], json!("2026-01-10 12:00"));
+    assert_eq!(records[2]["kind"], json!("deposit"));
+    assert_eq!(records[2]["category"], Value::Null);
+    assert_eq!(records[3]["currency"], json!("RSD"));
+    assert_eq!(records[3]["category"], json!("налоги"));
+    assert_eq!(records[4]["at"], json!("2026-01-13 13:06"));
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
+
+    let mut wrong = args.clone();
+    wrong["confirm"] = json!(true);
+    wrong["digest"] = json!("0000000000000000");
+    let (code, _) = store.refused("finances_import", wrong);
+    assert_eq!(code, RefusalCode::Conflict);
+    let mut unconfirmed = args.clone();
+    unconfirmed["confirm"] = json!(true);
+    let (code, _) = store.refused("finances_import", unconfirmed);
+    assert_eq!(
+        code,
+        RefusalCode::Conflict,
+        "a write names the digest it was shown"
+    );
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
+
+    let mut confirmed = args.clone();
+    confirmed["confirm"] = json!(true);
+    confirmed["digest"] = preview["digest"].clone();
+    let done = store.ok("finances_import", confirmed.clone());
+    assert_eq!(done["written"], json!(true));
+    assert_eq!(done["digest"], preview["digest"]);
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn WHERE origin = 'import'"),
+        5
+    );
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn WHERE origin = 'import' AND kind = 'expense'"),
+        3
+    );
+    let balances = store.ok("finances_balances", json!({}));
+    assert!(balances.to_string().contains("Электросеть"), "{balances}");
+
+    let again = store.ok("finances_import", args);
+    assert_eq!(lines(&again, "records"), Vec::<u64>::new());
+    assert_eq!(lines(&again, "already_imported").len(), 5);
+    let mut twice = confirmed;
+    twice["digest"] = again["digest"].clone();
+    store.ok("finances_import", twice);
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn"),
+        5,
+        "a line is imported once"
+    );
+}
+
+#[test]
+fn an_imported_line_like_a_record_of_its_day_is_held_out() {
+    let store = Store::new("import-dup");
+    store.ok(
+        "finances_log",
+        json!({"words": "такси 11", "amount": "11", "currency": "EUR", "category": "такси",
+               "at": "2026-01-10 21:40"}),
+    );
+    let preview = store.ok("finances_import", json!({"text": LEDGER}));
+    let held = preview["possible_duplicates"].as_array().unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["line"], json!(5));
+    let forced = store.ok(
+        "finances_import",
+        json!({"text": LEDGER, "fixes": {"5": {"force": true}}}),
+    );
+    assert_eq!(forced["records"][0]["line"], json!(5));
+}
