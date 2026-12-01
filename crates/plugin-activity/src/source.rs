@@ -320,125 +320,162 @@ pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
     ((if ru { r } else { e }).to_owned(), unit)
 }
 
+/// One line on what each device type is, Russian and English, by the types that share it.
+const TYPE_NOTES: &[(&[&str], &str, &str)] = &[
+    (
+        &[STEPS],
+        "сколько шагов за день насчитали часы",
+        "how many steps your watch counted in the day",
+    ),
+    (
+        &["running", "street_running", "run"],
+        "бег по улице или по парку",
+        "running outdoors, on streets or in a park",
+    ),
+    (
+        &["trail_running", "trailrun"],
+        "бег по тропам, лесу и горам, по неровной земле",
+        "running on trails, in woods or hills, on rough ground",
+    ),
+    (
+        &["treadmill_running", "indoor_running"],
+        "бег в помещении, обычно на беговой дорожке",
+        "running indoors, usually on a treadmill",
+    ),
+    (
+        &["walking", "casual_walking", "speed_walking", "walk"],
+        "прогулка пешком, которую часы записали как тренировку",
+        "a walk your watch recorded as a workout",
+    ),
+    (
+        &["hiking", "hike"],
+        "долгая пешая прогулка по тропам или горам, с подъёмами",
+        "a long walk on trails or in the hills, with climbs",
+    ),
+    (
+        &["cycling", "road_biking", "gravel_cycling"],
+        "езда на велосипеде по дорогам",
+        "riding a bike on roads",
+    ),
+    (
+        &["mountain_biking"],
+        "езда на велосипеде по горным тропам и бездорожью",
+        "riding a bike on mountain trails and off road",
+    ),
+    (
+        &["indoor_cycling"],
+        "велотренажёр или сайкл-класс в зале",
+        "an exercise bike or a spin class",
+    ),
+    (
+        &["lap_swimming", "open_water_swimming", "swimming"],
+        "плавание в бассейне или в открытой воде",
+        "swimming in a pool or in open water",
+    ),
+    (
+        &["strength_training", "weighttraining"],
+        "упражнения с весом: штанга, гантели, тренажёры или своё тело",
+        "exercises with weight: barbell, dumbbells, machines or your own body",
+    ),
+    (
+        &["yoga"],
+        "йога: позы, растяжка и спокойное дыхание",
+        "yoga: poses, stretching and calm breathing",
+    ),
+    (
+        &["pilates"],
+        "упражнения на мышцы корпуса, осанку и гибкость, на коврике или тренажёре",
+        "exercises for the core, posture and flexibility, on a mat or a machine",
+    ),
+    (
+        &["cardio", "indoor_cardio"],
+        "кардио в помещении: нагрузка на сердце и дыхание, например степ, прыжки, круговая",
+        "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
+    ),
+    (
+        &["breathwork"],
+        "упражнения на медленное ровное дыхание; часы следят за дыханием и пульсом",
+        "exercises in slow, even breathing; the watch follows the breath and the pulse",
+    ),
+    (
+        &["bouldering"],
+        "лазание по невысоким скалам или стенке без верёвки, над матами",
+        "climbing low rocks or a wall without a rope, over crash pads",
+    ),
+    (
+        &["mountaineering"],
+        "восхождение в горы, часто со снаряжением: верёвка, кошки, ледоруб",
+        "climbing mountains, often with gear: rope, crampons, an ice axe",
+    ),
+    (
+        &["rock_climbing", "rockclimbing"],
+        "лазание по скалам с верёвкой и страховкой",
+        "climbing rocks with a rope and a belay",
+    ),
+    (
+        &["indoor_climbing"],
+        "лазание по стене в зале с верёвкой",
+        "climbing an indoor wall with a rope",
+    ),
+    (
+        &["meditation"],
+        "медитация: спокойное сосредоточение, без нагрузки",
+        "meditation: calm focus, no exertion",
+    ),
+    (
+        &["stretching"],
+        "растяжка мышц и суставов",
+        "stretching the muscles and joints",
+    ),
+    (
+        &["floor_climbing", "stair_climbing"],
+        "подъём пешком по лестнице, этажи",
+        "walking up stairs, floors climbed",
+    ),
+    (
+        &["resort_skiing", "resort_skiing_snowboarding", "alpineski"],
+        "катание на горных лыжах или сноуборде на склоне",
+        "downhill skiing or snowboarding on a slope",
+    ),
+    (
+        &["cross_country_skiing", "nordicski"],
+        "бег на лыжах по лыжне",
+        "skiing along a cross-country track",
+    ),
+    (
+        &["tennis"],
+        "игра в теннис на корте",
+        "playing tennis on a court",
+    ),
+    (
+        &["multi_sport"],
+        "несколько видов подряд в одной записи, например триатлон",
+        "several sports in a row in one record, such as a triathlon",
+    ),
+    (
+        &["hiit"],
+        "интервалы: короткие рывки на пределе и отдых между ними",
+        "intervals: short all-out bursts with rest between them",
+    ),
+    (
+        &["elliptical"],
+        "эллиптический тренажёр: шаг без ударов по ногам",
+        "an elliptical trainer: striding with no impact",
+    ),
+    (
+        &["indoor_rowing", "rowing"],
+        "гребля на тренажёре или в лодке",
+        "rowing on a machine or in a boat",
+    ),
+];
+
 /// One line on what a device type is, for the owner who does not know the word (a type Paseka
 /// does not know has none).
 pub fn type_note(device_type: &str, ru: bool) -> Option<&'static str> {
-    let (r, e) = match device_type {
-        STEPS => (
-            "сколько шагов за день насчитали часы",
-            "how many steps your watch counted in the day",
-        ),
-        "running" | "street_running" | "run" => (
-            "бег по улице или по парку",
-            "running outdoors, on streets or in a park",
-        ),
-        "trail_running" | "trailrun" => (
-            "бег по тропам, лесу и горам, по неровной земле",
-            "running on trails, in woods or hills, on rough ground",
-        ),
-        "treadmill_running" | "indoor_running" => (
-            "бег в помещении, обычно на беговой дорожке",
-            "running indoors, usually on a treadmill",
-        ),
-        "walking" | "casual_walking" | "speed_walking" | "walk" => (
-            "прогулка пешком, которую часы записали как тренировку",
-            "a walk your watch recorded as a workout",
-        ),
-        "hiking" | "hike" => (
-            "долгая пешая прогулка по тропам или горам, с подъёмами",
-            "a long walk on trails or in the hills, with climbs",
-        ),
-        "cycling" | "road_biking" | "gravel_cycling" => {
-            ("езда на велосипеде по дорогам", "riding a bike on roads")
-        }
-        "mountain_biking" => (
-            "езда на велосипеде по горным тропам и бездорожью",
-            "riding a bike on mountain trails and off road",
-        ),
-        "indoor_cycling" => (
-            "велотренажёр или сайкл-класс в зале",
-            "an exercise bike or a spin class",
-        ),
-        "lap_swimming" | "open_water_swimming" | "swimming" => (
-            "плавание в бассейне или в открытой воде",
-            "swimming in a pool or in open water",
-        ),
-        "strength_training" | "weighttraining" => (
-            "упражнения с весом: штанга, гантели, тренажёры или своё тело",
-            "exercises with weight: barbell, dumbbells, machines or your own body",
-        ),
-        "yoga" => (
-            "йога: позы, растяжка и спокойное дыхание",
-            "yoga: poses, stretching and calm breathing",
-        ),
-        "pilates" => (
-            "упражнения на мышцы корпуса, осанку и гибкость, на коврике или тренажёре",
-            "exercises for the core, posture and flexibility, on a mat or a machine",
-        ),
-        "cardio" | "indoor_cardio" => (
-            "кардио в помещении: нагрузка на сердце и дыхание, например степ, прыжки, круговая",
-            "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
-        ),
-        "breathwork" => (
-            "упражнения на медленное ровное дыхание; часы следят за дыханием и пульсом",
-            "exercises in slow, even breathing; the watch follows the breath and the pulse",
-        ),
-        "bouldering" => (
-            "лазание по невысоким скалам или стенке без верёвки, над матами",
-            "climbing low rocks or a wall without a rope, over crash pads",
-        ),
-        "mountaineering" => (
-            "восхождение в горы, часто со снаряжением: верёвка, кошки, ледоруб",
-            "climbing mountains, often with gear: rope, crampons, an ice axe",
-        ),
-        "rock_climbing" | "rockclimbing" => (
-            "лазание по скалам с верёвкой и страховкой",
-            "climbing rocks with a rope and a belay",
-        ),
-        "indoor_climbing" => (
-            "лазание по стене в зале с верёвкой",
-            "climbing an indoor wall with a rope",
-        ),
-        "meditation" => (
-            "медитация: спокойное сосредоточение, без нагрузки",
-            "meditation: calm focus, no exertion",
-        ),
-        "stretching" => (
-            "растяжка мышц и суставов",
-            "stretching the muscles and joints",
-        ),
-        "floor_climbing" | "stair_climbing" => (
-            "подъём пешком по лестнице, этажи",
-            "walking up stairs, floors climbed",
-        ),
-        "resort_skiing" | "resort_skiing_snowboarding" | "alpineski" => (
-            "катание на горных лыжах или сноуборде на склоне",
-            "downhill skiing or snowboarding on a slope",
-        ),
-        "cross_country_skiing" | "nordicski" => (
-            "бег на лыжах по лыжне",
-            "skiing along a cross-country track",
-        ),
-        "tennis" => ("игра в теннис на корте", "playing tennis on a court"),
-        "multi_sport" => (
-            "несколько видов подряд в одной записи, например триатлон",
-            "several sports in a row in one record, such as a triathlon",
-        ),
-        "hiit" => (
-            "интервалы: короткие рывки на пределе и отдых между ними",
-            "intervals: short all-out bursts with rest between them",
-        ),
-        "elliptical" => (
-            "эллиптический тренажёр: шаг без ударов по ногам",
-            "an elliptical trainer: striding with no impact",
-        ),
-        "indoor_rowing" | "rowing" => (
-            "гребля на тренажёре или в лодке",
-            "rowing on a machine or in a boat",
-        ),
-        _ => return None,
-    };
-    Some(if ru { r } else { e })
+    TYPE_NOTES
+        .iter()
+        .find(|(types, _, _)| types.contains(&device_type))
+        .map(|(_, r, e)| if ru { *r } else { *e })
 }
 
 /// A device type kept as `[a-z0-9_]`, at most 64 characters; none when nothing is left.
