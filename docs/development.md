@@ -37,7 +37,7 @@ lines of [AGENTS.md, Commands](../AGENTS.md#commands-all-must-pass-before-you-pu
 The task hive that runs today (cards, heads, gate, schedules and series, delivery of results) is
 Python in [`hive-py/`](../hive-py/) until the Rust hive of step P6 replaces it
 ([ADR-0068](architecture/adr/0068-python-hive-in-hive-py.md)): the package `hive/`, its CLI and
-scripts `scripts/hive*.py`, the tests `tests/hive/`, the neutral texts `texts/` and
+scripts `scripts/hive*.py`, the tests `tests/hive/`, the neutral text samples `texts/*.sample` and
 `config.example.toml`. Every hive process reads its config from `--config` or `HIVE_CONFIG` and fails
 without one; the deployment's own config and texts live outside the repository.
 
