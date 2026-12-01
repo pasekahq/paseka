@@ -457,7 +457,9 @@ fn cut(text: &str, n: usize) -> String {
         return text.to_owned();
     }
     let mut out: String = text.chars().take(n).collect();
-    out.push_str(&format!("\n… [+{}]", count - n));
+    out.push_str("\n… [+");
+    out.push_str(&(count - n).to_string());
+    out.push(']');
     out
 }
 
