@@ -863,7 +863,7 @@ fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Res
     }
     if salary {
         if draft.words.trim().is_empty() {
-            draft.words = reply.to_owned();
+            reply.clone_into(&mut draft.words);
         }
         if let Some(day) = answer.at.as_deref().or(said_day.as_deref()) {
             draft.at = salary::at_of(day, &ctx.day)?;

@@ -230,51 +230,64 @@ pub fn salary(conn: &mut Connection, ctx: &Ctx, args: &SalaryArgs) -> Result<Don
         );
         out["question_id"] = json!(open.map(|q| q.to_string()));
     } else {
-        let text = question(ctx, &plan);
-        let id = if let Some(q) = open {
-            q
-        } else {
-            let draft = LogArgs {
-                words: String::new(),
-                kind: "income".to_owned(),
-                amount: None,
-                currency: Some(plan.currency.clone()),
-                category: Some(salary_category(&tx)?),
-                what: Some(ctx.say("зарплата", "salary").to_owned()),
-                counterparty: None,
-                direction: None,
-                at: None,
-                origin: "salary".to_owned(),
-                source_ref: Some(format!("salary:{month}")),
-                photo_ref: None,
-                items: Vec::new(),
-                force: false,
-            };
-            let draft =
-                serde_json::to_string(&draft).map_err(|e| internal(format!("encode: {e}")))?;
-            tx.execute(
-                "INSERT INTO waiting (created_at, question, options, draft) VALUES (?1, ?2, '[]', ?3)",
-                params![ctx.now, text, draft],
-            )?;
-            tx.last_insert_rowid()
-        };
-        tx.execute(
-            "INSERT INTO salary_ask (month, asks, waiting_id, first_at, last_at)
-             VALUES (?1, 1, ?2, ?3, ?3)
-             ON CONFLICT(month) DO UPDATE SET asks = asks + 1, waiting_id = ?2, last_at = ?3",
-            params![month, id, ctx.now],
-        )?;
-        out["ask"] = json!(true);
-        out["asks"] = json!(asks + 1);
-        out["question"] = json!(text);
-        out["question_id"] = json!(id.to_string());
-        out["note"] = json!(ctx.say(
-            "Задайте владельцу этот вопрос одной строкой. Его ответ — finances_waiting answer с id вопроса и словами владельца (text) или amount и at. Сумму не подставляйте сами и не берите из прошлого месяца.",
-            "Put this question to the owner in one line. His answer is finances_waiting answer with the question's id and his words (text), or amount and at. Never fill in the amount yourself or take last month's."
-        ));
+        ask(&tx, ctx, &plan, &month, open, asks, &mut out)?;
     }
     tx.commit()?;
     Ok(Done::only(out))
+}
+
+/// Opens the month's question, or repeats the open one, and counts the ask into `out`.
+fn ask(
+    tx: &Connection,
+    ctx: &Ctx,
+    plan: &Plan,
+    month: &str,
+    open: Option<i64>,
+    asks: i64,
+    out: &mut Value,
+) -> Result<(), Fail> {
+    let text = question(ctx, plan);
+    let id = if let Some(q) = open {
+        q
+    } else {
+        let draft = LogArgs {
+            words: String::new(),
+            kind: "income".to_owned(),
+            amount: None,
+            currency: Some(plan.currency.clone()),
+            category: Some(salary_category(tx)?),
+            what: Some(ctx.say("зарплата", "salary").to_owned()),
+            counterparty: None,
+            direction: None,
+            at: None,
+            origin: "salary".to_owned(),
+            source_ref: Some(format!("salary:{month}")),
+            photo_ref: None,
+            items: Vec::new(),
+            force: false,
+        };
+        let draft = serde_json::to_string(&draft).map_err(|e| internal(format!("encode: {e}")))?;
+        tx.execute(
+            "INSERT INTO waiting (created_at, question, options, draft) VALUES (?1, ?2, '[]', ?3)",
+            params![ctx.now, text, draft],
+        )?;
+        tx.last_insert_rowid()
+    };
+    tx.execute(
+        "INSERT INTO salary_ask (month, asks, waiting_id, first_at, last_at)
+         VALUES (?1, 1, ?2, ?3, ?3)
+         ON CONFLICT(month) DO UPDATE SET asks = asks + 1, waiting_id = ?2, last_at = ?3",
+        params![month, id, ctx.now],
+    )?;
+    out["ask"] = json!(true);
+    out["asks"] = json!(asks + 1);
+    out["question"] = json!(text);
+    out["question_id"] = json!(id.to_string());
+    out["note"] = json!(ctx.say(
+        "Задайте владельцу этот вопрос одной строкой. Его ответ — finances_waiting answer с id вопроса и словами владельца (text) или amount и at. Сумму не подставляйте сами и не берите из прошлого месяца.",
+        "Put this question to the owner in one line. His answer is finances_waiting answer with the question's id and his words (text), or amount and at. Never fill in the amount yourself or take last month's."
+    ));
+    Ok(())
 }
 
 const MONTHS: [(&str, i64); 26] = [
