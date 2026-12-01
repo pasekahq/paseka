@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-01
-Affects: crates/plugin-activity, plugins/activity, crates/core
+Affects: crates/plugin-activity, plugins/activity, crates/core, crates/plugin-garmin, plugins/garmin
 Amends: ADR-0141 (section 2, «the package ships no list of kinds», and section 4, «steps are a kind like any other»), ADR-0147 (phase 2, the device-type question)
 Relates to: ADR-0151 (the garmin source plugin), ADR-0130 (a plugin's settings have one place, Settings → Plugins)
 
@@ -34,9 +34,15 @@ The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268
    name in a unit that cannot hold steps leaves the type to the ordinary question. Records of these
    types that waited before (the reference deployment's 1230 step days and 129 runs) are filed the
    next time «Ждёт вас» is read or a source syncs, and their old questions are closed.
-3. **The run model is the source's, not Garmin's.** A run is a distance, a duration and a start;
-   the entry keeps its device type and its record (`entry.device_type`, `entry.source_data`), and
-   the tools show the run's distance, duration and pace. The run types are listed per source in
+3. **The run model is the source's, not Garmin's.** A run is a distance, a duration, a start (its
+   date), the source's id (`source_ref`), and, when the source measured them, the average heart
+   rate (`avg_hr`, beats a minute) and the elevation gain (`elevation_gain_m`, metres); those two
+   are optional fields of the source record and are left out when the source has none. The entry
+   keeps its device type and its record (`entry.device_type`, `entry.source_data`), and the tools
+   show the run's distance, duration, pace, heart rate and climb («7,507 км · Бег · Garmin · 51
+   мин, 6:44 /км, пульс 146, набор высоты 12 м»). Garmin sends them from its workout's
+   `averageHR` and `elevationGain` (garmin's store migration `0002-heart-rate-elevation.sql`,
+   `garmin_activities_day` answers `avg_hr` and `elevation_gain_m`). The run types are listed per source in
    one table: Garmin's (`running`, `trail_running`, `treadmill_running`, …) and Strava's (`run`,
    `trailrun`, `virtualrun`), for when Strava is built.
 4. **«Шаги» by hand.** While it is off, Settings → Plugins → «Спорт и движение» lists «Шаги» to
@@ -44,15 +50,17 @@ The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268
    Its unit stays steps (or times). «Бег» needs no switch: a source or the owner's words bring it.
 5. **The device-type question.** One question per source and type, worded from the type's
    Russian name (дыхательная практика, боулдеринг, альпинизм, силовая тренировка, …), with how
-   many records of the type wait and the day of the first, and the promise that the choice is
-   kept. Its options are «Записывать в „<вид>“ — сейчас и всегда» (the type's own name first, a
+   many records of the type wait and the day of the first, one line on what the type is
+   («Боулдеринг — это лазание по невысоким скалам или стенке без верёвки, над матами»; a type
+   Paseka does not know has none), and the promise that the choice is kept. Its options are «Записывать в „<вид>“ — сейчас и всегда» (the type's own name first, a
    new kind when the owner has none of that name, then his kinds that may take it) and «Не
    записывать никогда». The text is refreshed each time «Ждёт вас» is read, so the count stays
    true. The answer was already kept in `source_map` (ADR-0147 phase 2); now the records of a type
    never to record are kept unfiled too, so a later change can file them.
 6. **Changing the answer.** Settings → Plugins → «Спорт и движение» has a second list, «Типы
    тренировок с часов» (`activity_source_types`, `activity_source_type_set`): each type a source
-   has sent and where it goes (one of the owner's kinds, a new kind of the type's name, or never).
+   has sent, with the same one line on what it is, and where it goes (one of the owner's kinds, a
+   new kind of the type's name, or never).
    A change holds for later records and moves the type's entries already filed: each is retired
    with a revision and its record filed again, so nothing is counted twice; an entry the owner
    deleted stays deleted.
@@ -61,6 +69,6 @@ The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268
 
 - The owner answers one question per workout type; steps and runs ask nothing.
 - A Strava source plugin, when built, only has to name its run types in the table and send the
-  same record (distance, duration, start).
+  same record (distance, duration, start, and heart rate and climb when it has them).
 - The core test of the activity package sees one offered built-in kind (id null) instead of an
   empty list.
