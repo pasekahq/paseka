@@ -519,6 +519,50 @@ fn compare(old: &Contract, new: &Contract, adr_covers: &dyn Fn() -> bool, errors
 mod tests {
     use super::*;
 
+    /// The repository's `CHANGELOG.md` with `entry` added at the top, before the first entry.
+    fn with_top_entry(changelog: &str, entry: &str) -> String {
+        let at = changelog.find("\n## ").expect("CHANGELOG.md has an entry") + 1;
+        format!("{}{entry}\n{}", &changelog[..at], &changelog[at..])
+    }
+
+    #[test]
+    fn changelog_top_entries_of_two_branches_merge_clean() {
+        let repo = util::root();
+        let attributes = util::read(&repo.join(".gitattributes")).unwrap();
+        let changelog = util::read(&repo.join("contracts/CHANGELOG.md")).unwrap();
+        let dir = std::env::temp_dir().join(format!("xtask-changelog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("contracts")).unwrap();
+        let git = |args: &[&str]| util::output(&dir, "git", args);
+        let commit = |text: &str| {
+            std::fs::write(dir.join("contracts/CHANGELOG.md"), text).unwrap();
+            git(&["add", "-A"]).unwrap();
+            git(&["commit", "-q", "-m", "changelog"]).unwrap();
+        };
+        git(&["init", "-q"]).unwrap();
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&["config", key, value]).unwrap();
+        }
+        std::fs::write(dir.join(".gitattributes"), &attributes).unwrap();
+        commit(&changelog);
+        let first = "## C98 0.1.0\n- Synthetic entry of the first branch.\n";
+        let second = "## C99 0.2.0\n- Synthetic entry of the second branch.\n";
+        git(&["checkout", "-q", "-b", "first"]).unwrap();
+        commit(&with_top_entry(&changelog, first));
+        git(&["checkout", "-q", "-b", "second", "HEAD~1"]).unwrap();
+        commit(&with_top_entry(&changelog, second));
+        let merged = git(&["merge", "--no-edit", "first"]);
+        let result = util::read(&dir.join("contracts/CHANGELOG.md")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        merged.unwrap();
+        assert!(result.contains(first), "{result}");
+        assert!(result.contains(second), "{result}");
+    }
+
     #[test]
     fn ids_sort_by_number_then_suffix() {
         let mut ids = ["C11", "C4G", "C10", "C2", "C4", "C1", "C9", "C5"];

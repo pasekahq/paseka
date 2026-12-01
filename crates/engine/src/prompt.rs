@@ -200,6 +200,7 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
         brain.core.render(),
         index_pointer(&brain.index),
         guidance(&brain.core, self::core::TASK_COMPLETION),
+        guidance(&brain.core, self::core::BACKGROUND_WORK),
         guidance(&brain.core, self::core::PARALLEL_TOOL_CALLS),
         guidance(&brain.core, self::core::MEMORY_GUIDANCE),
         environment(host),

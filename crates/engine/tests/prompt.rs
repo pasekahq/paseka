@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fake_gateway::{Scratch, copy_tree};
+use paseka_contracts::config::Language;
 use paseka_engine::compress::estimate_tokens_rough;
 use paseka_engine::config::Config;
 use paseka_engine::prompt::core::{Core, Kind};
@@ -96,7 +97,7 @@ fn setup() -> Setup {
             disabled: vec!["pruning".to_owned()],
         },
         skills_index: false,
-        core: Core::defaults(None),
+        core: Core::defaults(None, Language::En),
     };
     let host = Host {
         system: "Linux (6.1.0-fixture)".to_owned(),
@@ -376,7 +377,7 @@ fn the_skills_index_switched_on_sits_between_the_context_and_the_memory_block() 
 fn the_shipped_core_holds_three_safeguards_and_three_meta_skills_by_id() {
     let dir = Scratch::new();
     let core = core_of(&dir, "", &|_| None).unwrap();
-    assert_eq!(core, Core::defaults(None));
+    assert_eq!(core, Core::defaults(None, Language::En));
     let ids = |kind: Kind| -> Vec<&str> {
         core.items
             .iter()
@@ -411,7 +412,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
     );
     let core = core_of(&dir, &text, &|_| None).unwrap();
     let rendered = core.render();
-    let safeguards = Core::defaults(None).items;
+    let safeguards = Core::defaults(None, Language::En).items;
     assert_eq!(
         rendered,
         format!(
@@ -443,6 +444,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "no_irreversible_deletion",
             "task_delegation",
             "task_completion",
+            "background_work",
             "parallel_tool_calls",
             "memory_guidance",
             "goal_nudges"
@@ -510,12 +512,16 @@ fn an_unknown_core_id_or_a_bad_override_file_is_an_error_naming_its_key() {
 
 #[test]
 fn the_core_tier_fits_its_token_ceiling() {
-    let shipped = estimate_tokens_rough(&Core::defaults(None).render());
+    let shipped = estimate_tokens_rough(&Core::defaults(None, Language::En).render());
     let soul = fs::read_to_string(Path::new(FIXTURE).join("brain/SOUL.md")).unwrap();
     let full = format!(
         "{}\n\n{}",
         soul.trim(),
-        Core::defaults(Some(Path::new("/srv/fixture/brain/task-board.md"))).render()
+        Core::defaults(
+            Some(Path::new("/srv/fixture/brain/task-board.md")),
+            Language::En
+        )
+        .render()
     );
     let full = estimate_tokens_rough(&full);
     println!(

@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fake_gateway::Scratch;
+use paseka_contracts::config::Language;
 use paseka_engine::prompt::Brain;
 use paseka_engine::prompt::core::Core;
 use paseka_engine::skills::Skills;
@@ -47,7 +48,7 @@ impl Stores {
                 disabled: Vec::new(),
             },
             skills_index: false,
-            core: Core::defaults(None),
+            core: Core::defaults(None, Language::En),
         };
         fs::create_dir_all(dir.path("memories")).unwrap();
         fs::write(&brain.memory, memory).unwrap();
