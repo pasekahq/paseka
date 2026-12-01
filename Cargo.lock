@@ -791,6 +791,7 @@ dependencies = [
  "hmac",
  "landlock",
  "paseka-contracts",
+ "paseka-stash",
  "paseka-toml-subset",
  "rusqlite",
  "rustix",
@@ -924,6 +925,18 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "paseka-plugin-garmin"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]

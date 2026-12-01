@@ -14,9 +14,41 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.1.5";
+pub const CONTRACT: &str = "0.1.6";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
+
+/// The shortest interval of a job (ADR-0151): a source is not polled more often.
+pub const MIN_JOB_SECONDS: i64 = 900;
+
+/// The seconds of an interval `<n>m`, `<n>h` or `<n>d` (`n` from 1); none for another text.
+pub fn every_seconds(text: &str) -> Option<i64> {
+    let unit = match text.chars().last()? {
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return None,
+    };
+    let number = &text[..text.len() - 1];
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: i64 = number.parse().ok()?;
+    (n > 0).then_some(n)?.checked_mul(unit)
+}
+
+/// A periodic job of the host (ADR-0151): a `[[schedule]]` with `every` and `tool` and no
+/// `cron`, `at_setting` or `text`. The host calls the tool with face `host` once per interval
+/// while the plugin is on, and tells the owner nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// The schedule's id.
+    pub id: String,
+    /// The plugin's `write` tool it calls.
+    pub tool: String,
+    /// The interval in seconds.
+    pub every: i64,
+}
 
 /// One installed package.
 #[derive(Debug, Clone, PartialEq)]
@@ -219,10 +251,72 @@ impl Package {
             ));
         }
         check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
+        for schedule in manifest.schedule.as_deref().unwrap_or_default() {
+            let job = schedule.cron.is_none()
+                && schedule.at_setting.is_none()
+                && schedule.text.is_none()
+                && schedule.tool.is_some();
+            let (Some(every), Some(tool), true) = (&schedule.every, &schedule.tool, job) else {
+                continue;
+            };
+            if every_seconds(every).is_none_or(|s| s < MIN_JOB_SECONDS) {
+                return Err(format!(
+                    "{}: [[schedule]] {} every {every:?} is not an interval of at least 15m",
+                    path.display(),
+                    schedule.id
+                ));
+            }
+            if !tools
+                .iter()
+                .any(|t| t.name == *tool && t.kind == ToolKind::Write)
+            {
+                return Err(format!(
+                    "{}: [[schedule]] {} tool {tool} is not a write tool of the plugin",
+                    path.display(),
+                    schedule.id
+                ));
+            }
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             manifest,
         })
+    }
+
+    /// Its periodic jobs (ADR-0151), each checked by [`Package::load`].
+    pub fn jobs(&self) -> Vec<Job> {
+        self.manifest
+            .schedule
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|s| s.cron.is_none() && s.at_setting.is_none() && s.text.is_none())
+            .filter_map(|s| {
+                Some(Job {
+                    id: s.id.clone(),
+                    tool: s.tool.clone()?,
+                    every: every_seconds(s.every.as_deref()?)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The `host:port` entries of its `rights.network`.
+    pub fn network(&self) -> &[String] {
+        self.manifest
+            .rights
+            .as_ref()
+            .and_then(|r| r.network.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// The names of its `rights.secrets`.
+    pub fn secrets(&self) -> &[String] {
+        self.manifest
+            .rights
+            .as_ref()
+            .and_then(|r| r.secrets.as_deref())
+            .unwrap_or_default()
     }
 
     /// The plugin's name.
@@ -441,5 +535,57 @@ tool = "example_add"
         );
         assert!(compatible("0.1.0") && compatible("0.1.7"));
         assert!(!compatible("0.2.0") && !compatible("1.1.0") && !compatible("0.1"));
+    }
+
+    #[test]
+    fn intervals_of_jobs() {
+        assert_eq!(every_seconds("15m"), Some(900));
+        assert_eq!(every_seconds("1h"), Some(3_600));
+        assert_eq!(every_seconds("2d"), Some(172_800));
+        for bad in ["", "h", "0h", "-1h", "1.5h", "1w", "60", "1 h"] {
+            assert_eq!(every_seconds(bad), None, "{bad}");
+        }
+    }
+
+    fn package_with(schedule: &str) -> Result<Package, String> {
+        let root = std::env::temp_dir().join(format!(
+            "paseka-manifest-job-{}-{}",
+            std::process::id(),
+            sha2::Sha256::digest(schedule.as_bytes())[0]
+        ));
+        let dir = root.join("example");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MANIFEST), format!("{TOML}\n{schedule}")).unwrap();
+        let loaded = Package::load(&dir);
+        let _ = fs::remove_dir_all(&root);
+        loaded
+    }
+
+    #[test]
+    fn a_job_is_every_and_a_write_tool_of_at_least_fifteen_minutes() {
+        let job = package_with("[[schedule]]\nid = \"sync\"\nevery = \"1h\"\ntool = \"example_add\"\nquiet_hours = true\n")
+            .unwrap();
+        assert_eq!(
+            job.jobs(),
+            vec![Job {
+                id: "sync".into(),
+                tool: "example_add".into(),
+                every: 3_600
+            }]
+        );
+        assert_eq!(job.network(), ["example.invalid:443"]);
+        assert_eq!(job.secrets(), Vec::<String>::new());
+        let fast = package_with(
+            "[[schedule]]\nid = \"sync\"\nevery = \"5m\"\ntool = \"example_add\"\nquiet_hours = true\n",
+        );
+        assert!(fast.unwrap_err().contains("at least 15m"));
+        let read = package_with(
+            "[[schedule]]\nid = \"sync\"\nevery = \"1h\"\ntool = \"example_day\"\nquiet_hours = true\n",
+        );
+        assert!(read.unwrap_err().contains("not a write tool"));
+        // A reminder with a text is not a job: the hive's series carry it, not the host.
+        let reminder = package_with("[[schedule]]\nid = \"ask\"\ncron = \"0 9 * * *\"\ntext_en = \"Hi\"\ntool = \"example_day\"\nquiet_hours = true\n")
+            .unwrap();
+        assert_eq!(reminder.jobs(), Vec::<Job>::new());
     }
 }

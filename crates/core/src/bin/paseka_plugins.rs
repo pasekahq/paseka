@@ -177,8 +177,9 @@ fn serve(flag: Option<&Path>) -> ExitCode {
 }
 
 /// Closes ended days, runs due deliveries, brings the hive series in line, sends the evening
-/// summary when its time has come (ADR-0139) and sleeps until the next boundary, the next due
-/// delivery, a retry, the summary's time or a wake-up, for ever.
+/// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151) and sleeps
+/// until the next boundary, the next due delivery, a retry, the summary's time, the next job or a
+/// wake-up, for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -195,6 +196,8 @@ fn run_loop(host: &Host) {
             }
         };
         let evening = host.evening(now);
+        // The source plugins' periodic jobs (ADR-0151): a sync, never a message to the owner.
+        let job = host.run_jobs(now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -204,6 +207,9 @@ fn run_loop(host: &Host) {
             next = next.min(due.max(now));
         }
         if let Some(at) = evening {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = job {
             next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);

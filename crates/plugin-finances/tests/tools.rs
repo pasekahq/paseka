@@ -92,6 +92,8 @@ impl Store {
             event: None,
             on_behalf_of: None,
             may_call: true,
+            broker: None,
+            secrets: None,
         }
     }
 

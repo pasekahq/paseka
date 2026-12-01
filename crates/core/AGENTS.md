@@ -87,7 +87,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled plugin whose time is set as one
   hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
   only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of
-  2026-11-30). Once a logical day at the core setting `summary_time` it publishes one C1
+  2026-11-30). A source plugin (ADR-0151, `plugins/host/jobs.rs`) gets, on every run that is not a
+  relayed call, a broker of its own run for the hosts of its `rights.network` (the connectors'
+  `broker::Broker`, its socket `broker.sock` in the plugin's state directory, path in
+  `Request.broker`), the values of its `rights.secrets` read from the stash (`paseka-stash`, a
+  reader only; `stash.dir` or the stash's default) in `Request.secrets`, and its jobs: a
+  `[[schedule]]` with `every` and `tool` only is called by the daemon's loop with face `host` once
+  per interval (`core_state` `job:<plugin>:<id>`), never as a hive series and never a message to
+  the owner. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal

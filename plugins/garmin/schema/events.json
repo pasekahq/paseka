@@ -1,0 +1,14 @@
+{
+ "day_synced": {
+  "type": "object",
+  "required": [
+   "day"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "day": {
+    "type": "string"
+   }
+  }
+ }
+}
