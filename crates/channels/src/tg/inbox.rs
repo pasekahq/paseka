@@ -193,7 +193,7 @@ impl Holder {
                     outcome = Some(*ended);
                     return Ok(true);
                 }
-                Event::Dropped => return Ok(true),
+                Event::Dropped | Event::Detached { .. } => return Ok(true),
                 Event::Start | Event::Interim(_) => {}
             }
             Ok(false)

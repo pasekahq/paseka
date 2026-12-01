@@ -133,7 +133,7 @@ struct Follow {
 
 /// How reading one turn ended.
 pub(super) enum Read {
-    /// `end`, `dropped`, or no more events.
+    /// `end`, `dropped`, `detached`, or no more events.
     Done,
     /// The engine went away or the turn is gone from it.
     Lost,
@@ -223,6 +223,11 @@ impl Follow {
             }
             Event::Dropped => {
                 self.stop_typing(typing)?;
+                Ok(true)
+            }
+            Event::Detached { text, .. } => {
+                self.stop_typing(typing)?;
+                self.reply(reply_to, text.as_str())?;
                 Ok(true)
             }
         }
