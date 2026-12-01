@@ -11,9 +11,10 @@
 //! also as the default route of every session that stores none (ADR-0094); `raw_sessions`
 //! pages through the journal's raw dialogue (ADR-0051); `job_results` and `jobs_done` hand the
 //! ended background jobs to the owner inbox (ADR-0102). A top-level owner turn still running
-//! `engine.detach_after` after its start is detached without being stopped: it goes on writing a
-//! background session, its events end with `detached` and its session takes its next turn
-//! (ADR-0140).
+//! `engine.detach_after` after its start is detached without being stopped once its hive card is
+//! registered: it goes on writing a background session, its events end with `detached` and its
+//! session takes its next turn; `detached_turn`, `interrupt` with a turn and `rerun_detached` reach
+//! it by its id (ADR-0140).
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -35,13 +36,13 @@ use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{Message, Role};
 use paseka_contracts::generated::c6::{
     Ack, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
-    CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport, DraftBugReport,
-    DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
-    InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
-    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
-    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SubmitTurnRequest,
-    SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId,
-    TurnOutcome, TurnReport, TurnState,
+    CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport, DetachedTurn as DetachedStatus,
+    DetachedTurnRequest, DetachedTurnState, DraftBugReport, DraftBugReportRequest, Empty,
+    Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
+    InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
+    RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped, RouteSet, SessionStatus,
+    SetRouteRequest, StatusRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent,
+    TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -85,6 +86,16 @@ pub const HAND_OFF_EN: &str = "This task is taking a while, so it goes on in the
 pub const HAND_OFF_RU: &str = "Задача оказалась долгой и продолжается в фоне. \
     Сообщу результат, когда она будет готова.";
 
+/// The input of a run again of a detached turn an `interrupt` stopped, in its background session.
+pub const RERUN_PROMPT: &str = "Your run of this task was stopped before it finished. Continue the \
+    task from where it stopped, without repeating the steps already done, and finish it.";
+/// Most characters of the first-words title of a turn's card.
+pub const TITLE_CHARS: usize = 80;
+/// Most characters of the first-words description of a turn's card.
+pub const DESCRIPTION_CHARS: usize = 400;
+/// Most tool names a turn's [`Progress`] keeps, the latest.
+pub const KEPT_TOOLS: usize = 32;
+
 /// The hand-off line of a detached turn in `language`.
 pub fn hand_off(language: Language) -> &'static str {
     match language {
@@ -103,11 +114,42 @@ pub struct Detaching {
 }
 
 /// What one running turn shares with the server for its detach: the journal home and input a
-/// runner seats for a turn that may detach, and whether the server detached it.
+/// runner seats for a turn that may detach, whether the server detached it and its progress.
 #[derive(Debug, Default)]
 pub struct Detach {
     seat: Mutex<Option<Seat>>,
     detached: AtomicBool,
+    progress: Arc<Progress>,
+}
+
+/// The model steps a run has sent and the tools it called, the latest [`KEPT_TOOLS`].
+#[derive(Debug, Default)]
+pub struct Progress(Mutex<(u64, VecDeque<String>)>);
+
+impl Progress {
+    /// Records that the run has sent `steps` model steps.
+    pub fn stepped(&self, steps: u64) {
+        self.lock().0 = steps;
+    }
+
+    /// Records a call of tool `name`.
+    pub fn called(&self, name: &str) {
+        let mut done = self.lock();
+        if done.1.len() == KEPT_TOOLS {
+            done.1.pop_front();
+        }
+        done.1.push_back(name.to_owned());
+    }
+
+    /// The steps sent and the tools called, oldest first.
+    pub fn read(&self) -> (u64, Vec<String>) {
+        let done = self.lock();
+        (done.0, done.1.iter().cloned().collect())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (u64, VecDeque<String>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The journal home of a turn that may detach and the input it journals.
@@ -131,6 +173,11 @@ impl Detach {
     /// Set once the server detached the turn.
     pub fn detached(&self) -> &AtomicBool {
         &self.detached
+    }
+
+    /// The turn's progress, which its runner records.
+    pub fn progress(&self) -> &Arc<Progress> {
+        &self.progress
     }
 
     fn seated(&self) -> bool {
@@ -167,8 +214,8 @@ pub struct DetachedTurn {
     pub turn: TurnId,
     /// The background session it writes.
     pub background: u64,
-    /// Its hive card, none while turns get no card.
-    pub card: Option<String>,
+    /// Its hive card.
+    pub card: String,
     /// Unix time it started.
     pub since: f64,
     /// Unix time it was detached.
@@ -190,10 +237,32 @@ pub trait Runner: Send + Sync {
         interim: &mut dyn FnMut(&str),
     ) -> Ending;
 
-    /// Registers the hive card turn `_turn` of `_input` goes on as once detached (ADR-0140
-    /// section 4) and gives its id; a runner that registers none gives none.
-    fn register_card(&self, _turn: &str, _input: &Input) -> Option<String> {
-        None
+    /// Registers `_card`, the hive card of a turn about to detach, or sets its title and
+    /// description when its turn is registered already (ADR-0140 section 4); the card's id, or
+    /// why it is not registered. A runner without a hive registers none, so its turns stay
+    /// attached.
+    ///
+    /// # Errors
+    /// The reason the card is not registered.
+    fn register_card(&self, _card: &TurnCard) -> Result<String, String> {
+        Err("this runtime reaches no hive".to_owned())
+    }
+
+    /// Withdraws card `_card`, registered for a detach that did not happen.
+    ///
+    /// # Errors
+    /// The reason the card could not be withdrawn.
+    fn withdraw_card(&self, _card: &str) -> Result<(), String> {
+        Err("this runtime reaches no hive".to_owned())
+    }
+
+    /// The title and description the cheap model tier writes for `_card` from the owner's words
+    /// and `_steps`, what the turn did so far.
+    ///
+    /// # Errors
+    /// The reason no title was written.
+    fn title_card(&self, _card: &TurnCard, _steps: &[String]) -> Result<(String, String), String> {
+        Err("this runtime writes no card titles".to_owned())
     }
 
     /// Whether the model gateway the turns run on lists the route alias `_alias`, checked
@@ -257,14 +326,67 @@ pub enum PromptAnswer {
     History(CorePromptHistory),
 }
 
-/// A turn the server runs: a prompt `submit_turn` took, or an inbox event `inject` took; the
-/// turn of an [`Sender::Event`] input is an inbox turn.
+/// A turn the server runs: a prompt `submit_turn` took, an inbox event `inject` took, or a run
+/// again of a detached turn; the turn of an [`Sender::Event`] input is an inbox turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {
     /// The session, the prompt, its channel and whether it starts a new session.
     pub request: SubmitTurnRequest,
-    /// Who wrote the prompt: the owner for `submit_turn`, an event for `inject`.
+    /// Who wrote the prompt: the owner for `submit_turn` and a run again, an event for `inject`.
     pub sender: Sender,
+    /// The journal session a run again of a detached turn writes, its background session; none
+    /// for every other turn, which writes the current session of its key.
+    pub background: Option<u64>,
+}
+
+/// The fields of the hive card of a detached turn (ADR-0140 section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnCard {
+    /// The turn's id, the job of the card's run.
+    pub turn: TurnId,
+    /// Its title.
+    pub title: String,
+    /// The owner's words, verbatim.
+    pub goal: String,
+    /// What the turn does.
+    pub description: String,
+    /// The owner session and the turn's id.
+    pub details: String,
+}
+
+impl TurnCard {
+    /// The card of turn `turn` of `input` as first registered: title and description are the
+    /// first words of the owner's message.
+    pub fn first_words(turn: &str, input: &Input) -> Self {
+        let prompt = &input.request.prompt;
+        Self {
+            turn: turn.to_owned(),
+            title: first_words(prompt, TITLE_CHARS),
+            goal: prompt.clone(),
+            description: first_words(prompt, DESCRIPTION_CHARS),
+            details: format!("Owner session: {}\nTurn: {turn}", input.request.session),
+        }
+    }
+}
+
+/// The words of `text` from its first, one space apart, as many as fit `max` characters; a first
+/// word longer than that is cut.
+pub fn first_words(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        let len = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
+        if len > max {
+            if out.is_empty() {
+                out = word.chars().take(max).collect();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 /// How a turn ended.
@@ -372,6 +494,7 @@ pub fn is_route_alias(text: &str) -> bool {
 #[derive(Debug, Clone, Copy)]
 enum Method {
     CorePrompt(PromptMethod),
+    DetachedTurn,
     DraftBugReport,
     InboxTurns,
     Inject,
@@ -381,6 +504,7 @@ enum Method {
     JobsDone,
     RawSessions,
     ReportDelivery,
+    RerunDetached,
     SetRoute,
     Status,
     SubmitTurn,
@@ -554,6 +678,11 @@ impl Lanes {
             .find(|d| d.record.session == session && d.record.turn == turn)
     }
 
+    /// The detached turn `turn`, by its id alone.
+    fn detached_by_id(&mut self, turn: &str) -> Option<&mut Detached> {
+        self.detached.iter_mut().find(|d| d.record.turn == turn)
+    }
+
     /// Records the end of detached turn `turn` with `ending` at `ended`, forgetting the oldest
     /// ended detached turn past [`KEPT_REPORTS`].
     fn end_detached(&mut self, turn: &str, ending: Ending, ended: f64) {
@@ -702,24 +831,24 @@ impl Running {
         }
     }
 
-    /// The detached turn this turn becomes at `at` in session `session`, writing `background`,
-    /// with `card`: its events end with `detached` carrying `hand_off`.
+    /// The detached turn this turn of `input`, run under `detach`, becomes at `at`, writing
+    /// `background`, with `card`: its events end with `detached` carrying `hand_off`.
     fn detach(
         self,
-        session: String,
-        (background, card): (u64, Option<String>),
+        (input, detach): (&Input, &Arc<Detach>),
+        (background, card): (u64, String),
         hand_off: &str,
         at: f64,
     ) -> Detached {
         let mut events = self.events;
         events.push(TurnEvent {
             text: Some(hand_off.to_owned()),
-            card: card.clone(),
+            card: Some(card.clone()),
             ..event(events.len() as u64 + 1, TurnEventType::Detached)
         });
         Detached {
             record: DetachedTurn {
-                session,
+                session: input.request.session.clone(),
                 turn: self.turn,
                 background,
                 card,
@@ -728,14 +857,21 @@ impl Running {
                 ending: None,
             },
             events,
+            interrupt: self.interrupt,
+            progress: Arc::clone(&detach.progress),
+            input: input.clone(),
         }
     }
 }
 
-/// A detached turn: its record and its events up to `detached`, its last on the stream.
+/// A detached turn: its record, its events up to `detached`, its last on the stream, the
+/// interrupt and progress of its current run and the input it was detached with.
 struct Detached {
     record: DetachedTurn,
     events: Vec<TurnEvent>,
+    interrupt: Interrupt,
+    progress: Arc<Progress>,
+    input: Input,
 }
 
 impl Detached {
@@ -744,6 +880,39 @@ impl Detached {
         match &self.record.ending {
             None => bare_report(self.record.turn.clone(), TurnState::Running),
             Some((ending, ended)) => ended_report(self.record.turn.clone(), ending, *ended),
+        }
+    }
+
+    /// Its C6 `DetachedTurn` at `now`.
+    fn status(&self, now: f64) -> DetachedStatus {
+        let record = &self.record;
+        let (steps, tools) = self.progress.read();
+        let (state, until, outcome, answer, line) = match &record.ending {
+            None => (DetachedTurnState::Running, now, None, None, None),
+            Some((ending, ended)) => (
+                DetachedTurnState::Ended,
+                *ended,
+                Some(ending.outcome),
+                ending
+                    .answer
+                    .as_deref()
+                    .filter(|a| !a.is_empty())
+                    .map(user_facing),
+                ending.line.as_deref().map(user_facing),
+            ),
+        };
+        DetachedStatus {
+            turn: record.turn.clone(),
+            session: record.session.clone(),
+            card: record.card.clone(),
+            state,
+            since: record.since,
+            elapsed_s: (until - record.since).max(0.0),
+            step: steps,
+            last_tool: tools.last().cloned(),
+            outcome,
+            answer,
+            line,
         }
     }
 }
@@ -1066,13 +1235,8 @@ impl Server {
                 }
                 serde_json::to_vec(&self.inject(event, deadline)?)
             }
-            Method::Interrupt => {
-                let request: InterruptRequest =
-                    serde_json::from_value(input).map_err(|_| invalid_body())?;
-                if journal::check_key(&request.session).is_err() {
-                    return Err(invalid_body());
-                }
-                serde_json::to_vec(&self.interrupt(&request.session))
+            Method::Interrupt | Method::DetachedTurn | Method::RerunDetached => {
+                return self.handle(method, input).map(Some);
             }
             Method::DraftBugReport => {
                 let request: DraftBugReportRequest =
@@ -1493,6 +1657,7 @@ impl Server {
         let input = Input {
             request: turn,
             sender: Sender::Owner,
+            background: None,
         };
         if busy {
             let lane = lanes
@@ -1579,6 +1744,7 @@ impl Server {
                 stt_ms: None,
             },
             sender: Sender::Event,
+            background: None,
         };
         let started = start(
             &self.shared,
@@ -1684,6 +1850,109 @@ impl Server {
     }
 }
 
+impl Server {
+    /// The `200` answer of `interrupt`, `detached_turn` or `rerun_detached` with its `input`, or
+    /// its C6 error.
+    fn handle(&self, method: Method, input: Value) -> Result<Reply, Reply> {
+        let out = if let Method::Interrupt = method {
+            let request: InterruptRequest =
+                serde_json::from_value(input).map_err(|_| invalid_body())?;
+            if journal::check_key(&request.session).is_err()
+                || request.turn.as_deref().is_some_and(|t| !is_turn_id(t))
+            {
+                return Err(invalid_body());
+            }
+            serde_json::to_vec(&match &request.turn {
+                None => self.interrupt(&request.session),
+                Some(turn) => self.interrupt_detached(&request.session, turn),
+            })
+        } else {
+            let request: DetachedTurnRequest =
+                serde_json::from_value(input).map_err(|_| invalid_body())?;
+            if !is_turn_id(&request.turn) {
+                return Err(invalid_body());
+            }
+            serde_json::to_vec(&match method {
+                Method::DetachedTurn => self.detached_status(&request.turn)?,
+                _ => self.rerun(&request.turn)?,
+            })
+        }
+        .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
+        Ok((200, out))
+    }
+
+    /// Interrupts detached turn `turn` of `session` while it runs; the session's running turn and
+    /// queue stay as they are.
+    fn interrupt_detached(&self, session: &str, turn: &str) -> InterruptResponse {
+        let lanes = lock(&self.shared.lanes);
+        let fired = lanes
+            .detached_turn(session, turn)
+            .filter(|d| d.record.ending.is_none())
+            .is_some_and(|d| d.interrupt.interrupt());
+        InterruptResponse {
+            interrupted: fired,
+            turn: fired.then(|| turn.to_owned()),
+            dropped: None,
+            queue_depth: lanes
+                .sessions
+                .get(session)
+                .map_or(0, |lane| lane.queue.len() as u64),
+        }
+    }
+
+    /// The C6 `DetachedTurn` of `turn`; `not_found` when no detached turn has that id.
+    fn detached_status(&self, turn: &str) -> Result<DetachedStatus, Reply> {
+        lock(&self.shared.lanes)
+            .detached_by_id(turn)
+            .map(|d| d.status(now()))
+            .ok_or_else(|| error(ErrorCode::NotFound, "no detached turn has this id"))
+    }
+
+    /// Runs detached turn `turn`, which an `interrupt` stopped, again under its id as a new turn
+    /// of its background session ([`RERUN_PROMPT`]) on a thread of its own; its status then.
+    fn rerun(&self, turn: &str) -> Result<DetachedStatus, Reply> {
+        let mut lanes = lock(&self.shared.lanes);
+        let detached = lanes
+            .detached_by_id(turn)
+            .ok_or_else(|| error(ErrorCode::NotFound, "no detached turn has this id"))?;
+        match &detached.record.ending {
+            None => return Err(error(ErrorCode::BadRequest, "the turn is running")),
+            Some((ending, _)) if ending.outcome != TurnOutcome::Interrupted => {
+                return Err(error(
+                    ErrorCode::BadRequest,
+                    "only a turn an interrupt stopped runs again",
+                ));
+            }
+            Some(_) => {}
+        }
+        let mut request = detached.input.request.clone();
+        RERUN_PROMPT.clone_into(&mut request.prompt);
+        request.new = None;
+        request.images = None;
+        let input = Input {
+            request,
+            sender: detached.input.sender,
+            background: Some(detached.record.background),
+        };
+        let detach = Arc::new(Detach::default());
+        detach.detached.store(true, Ordering::SeqCst);
+        let interrupt = Interrupt::new();
+        let (shared, id) = (Arc::clone(&self.shared), turn.to_owned());
+        let (run_detach, run_interrupt) = (Arc::clone(&detach), interrupt.clone());
+        std::thread::Builder::new()
+            .spawn(move || {
+                let ending = run(&shared, &input, &run_interrupt, &run_detach, &mut |_| {});
+                lock(&shared.lanes).end_detached(&id, ending, now());
+                shared.appended.notify_all();
+            })
+            .map_err(|_| error(ErrorCode::Internal, "cannot start the turn"))?;
+        detached.record.ending = None;
+        detached.interrupt = interrupt;
+        detached.progress = Arc::clone(&detach.progress);
+        Ok(detached.status(now()))
+    }
+}
+
 /// Starts `input` as turn `id` of its session, which runs none, on a thread that then runs the
 /// turns the session queues meanwhile; with `event` it is that event's inbox turn.
 fn start(
@@ -1735,23 +2004,7 @@ fn drive(shared: &Arc<Shared>, mut id: TurnId, mut input: Input, mut interrupt: 
                 shared.appended.notify_all();
             }
         };
-        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
-            shared.runner.run(&input, &interrupt, &detach, &mut interim)
-        }));
-        let finished = interrupt.finish();
-        let ending = match ran {
-            Err(payload) => panicked(payload.as_ref()),
-            Ok(ending) if finished => ending,
-            // An interrupted turn still hands over the reactions it recorded, as the reference
-            // set each one at its call, and whether its tools ran.
-            Ok(ending) => Ending {
-                outcome: TurnOutcome::Interrupted,
-                line: None,
-                answer: None,
-                resets_at: None,
-                ..ending
-            },
-        };
+        let ending = run(shared, &input, &interrupt, &detach, &mut interim);
         let ended = now();
         let mut lanes = lock(&shared.lanes);
         if detach.detached.load(Ordering::SeqCst) {
@@ -1774,6 +2027,35 @@ fn drive(shared: &Arc<Shared>, mut id: TurnId, mut input: Input, mut interrupt: 
             return;
         };
         (id, input) = next;
+    }
+}
+
+/// Runs `input` under `interrupt` and `detach`, handing `interim` its interim texts; its ending,
+/// decided as its handle is finished, under the handle's lock: a turn an `interrupt` claimed first
+/// ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds.
+fn run(
+    shared: &Shared,
+    input: &Input,
+    interrupt: &Interrupt,
+    detach: &Detach,
+    interim: &mut dyn FnMut(&str),
+) -> Ending {
+    let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+        shared.runner.run(input, interrupt, detach, interim)
+    }));
+    let finished = interrupt.finish();
+    match ran {
+        Err(payload) => panicked(payload.as_ref()),
+        Ok(ending) if finished => ending,
+        // An interrupted turn still hands over the reactions it recorded, as the reference set
+        // each one at its call, and whether its tools ran.
+        Ok(ending) => Ending {
+            outcome: TurnOutcome::Interrupted,
+            line: None,
+            answer: None,
+            resets_at: None,
+            ..ending
+        },
     }
 }
 
@@ -1804,17 +2086,16 @@ fn watch(shared: &Arc<Shared>, (id, input): (&TurnId, &Input), detach: &Arc<Deta
 }
 
 /// Waits without polling until `deadline` or the end of turn `id`; a turn still running in its
-/// lane then, whose runner still holds its seat and that no `interrupt` claimed, is detached
-/// (ADR-0140 section 2): its card registered first, then under the lanes lock its home moved to a
-/// background session with the request and `hand_off` journaled in its session as one turn, its
-/// events ended with `detached`, its record kept and its session's next queued turn started. Any
-/// other turn ends as it would attached. A failed journal write leaves the turn attached, said in
-/// one stderr line unless the turn had already appended.
+/// lane then, whose runner still holds its seat, is detached (ADR-0140 sections 2 and 4): its card
+/// is registered first, outside the lanes lock; a refused registration leaves the turn attached,
+/// said in one stderr line. Then [`commit`] detaches it under the lock, and a turn that ended, was
+/// interrupted or lost its seat meanwhile stays attached and its card is withdrawn. After a
+/// detach the cheap tier's title and description replace the first words on the card.
 fn detach_at(
     shared: &Arc<Shared>,
     (deadline, hand_off): (Instant, &str),
     (id, input): (&TurnId, &Input),
-    detach: &Detach,
+    detach: &Arc<Detach>,
 ) {
     let session = &input.request.session;
     let running = |lanes: &Lanes| {
@@ -1844,22 +2125,68 @@ fn detach_at(
     if !detach.seated() {
         return;
     }
-    let card = shared.runner.register_card(id, input);
-    let mut lanes = lock(&shared.lanes);
-    let Some(lane) = lanes.sessions.get_mut(session) else {
+    let card = TurnCard::first_words(id, input);
+    let registered = match shared.runner.register_card(&card) {
+        Ok(registered) => registered,
+        Err(e) => {
+            eprintln!(
+                "paseka-engine: turn {id} stays attached: card not registered: {}",
+                e.replace('\n', " ")
+            );
+            return;
+        }
+    };
+    let Some(steps) = commit(shared, (hand_off, &registered), (id, input), detach) else {
+        if let Err(e) = shared.runner.withdraw_card(&registered) {
+            eprintln!(
+                "paseka-engine: card {registered} of turn {id}, which stays attached, not withdrawn: {}",
+                e.replace('\n', " ")
+            );
+        }
         return;
     };
+    let titled = shared
+        .runner
+        .title_card(&card, &steps)
+        .and_then(|(title, description)| {
+            shared.runner.register_card(&TurnCard {
+                title,
+                description,
+                ..card
+            })
+        });
+    if let Err(e) = titled {
+        eprintln!(
+            "paseka-engine: card {registered} of turn {id} keeps its first words: {}",
+            e.replace('\n', " ")
+        );
+    }
+}
+
+/// Under the lanes lock, detaches turn `id` of `input` with its card `card`, when it still runs in
+/// its lane, its runner still holds its seat and no `interrupt` claimed it: its home moved to a
+/// background session with the request and `hand_off` journaled in its session as one turn, its
+/// events ended with `detached`, its record kept and its session's next queued turn started; the
+/// texts of its interim events and the tools it called, the steps it did so far. None leaves the
+/// turn attached; a failed journal write is said in one stderr line unless the turn had already
+/// appended.
+fn commit(
+    shared: &Arc<Shared>,
+    (hand_off, card): (&str, &str),
+    (id, input): (&TurnId, &Input),
+    detach: &Arc<Detach>,
+) -> Option<Vec<String>> {
+    let session = &input.request.session;
+    let mut lanes = lock(&shared.lanes);
+    let lane = lanes.sessions.get_mut(session)?;
     // Only a turn its runner still works on and no `interrupt` claimed: its runner holds the
     // seat until it returns, and an interrupted turn ends `interrupted`.
-    let Some(turn) = lane
+    let turn = lane
         .running
-        .take_if(|running| running.turn == *id && !running.interrupt.is_interrupted())
-    else {
-        return;
-    };
+        .take_if(|running| running.turn == *id && !running.interrupt.is_interrupted())?;
     let Some(seat) = detach.take() else {
         lane.running = Some(turn);
-        return;
+        return None;
     };
     let answer = text_message(Role::Assistant, hand_off);
     let moved = shared.writer.write(
@@ -1876,13 +2203,27 @@ fn detach_at(
                 eprintln!("paseka-engine: turn {id} stays attached: {e}");
             }
             lane.running = Some(turn);
-            return;
+            return None;
         }
     };
     detach.detached.store(true, Ordering::SeqCst);
     let at = now();
     let next = lane.queue.pop_front();
-    let detached = turn.detach(session.clone(), (background, card), hand_off, at);
+    let mut steps: Vec<String> = turn
+        .events
+        .iter()
+        .filter(|e| e.r#type == TurnEventType::Interim)
+        .filter_map(|e| e.text.clone())
+        .collect();
+    steps.extend(
+        detach
+            .progress
+            .read()
+            .1
+            .into_iter()
+            .map(|tool| format!("called {tool}")),
+    );
+    let detached = turn.detach((input, detach), (background, card.to_owned()), hand_off, at);
     lanes.detached.push_back(detached);
     if let Some((next, queued)) = next
         && let Err((_, body)) = start(shared, &mut lanes, next.clone(), queued, None)
@@ -1905,6 +2246,7 @@ fn detach_at(
             });
     }
     shared.appended.notify_all();
+    Some(steps)
 }
 
 /// The `failed` ending of a turn whose runner panicked with `payload`, its line also written to
@@ -2225,6 +2567,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         Some("core_prompt_set") => Method::CorePrompt(PromptMethod::Set),
         Some("core_prompt_restore") => Method::CorePrompt(PromptMethod::Restore),
         Some("core_prompt_decide") => Method::CorePrompt(PromptMethod::Decide),
+        Some("detached_turn") => Method::DetachedTurn,
         Some("draft_bug_report") => Method::DraftBugReport,
         Some("inbox_turns") => Method::InboxTurns,
         Some("inject") => Method::Inject,
@@ -2234,6 +2577,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         Some("jobs_done") => Method::JobsDone,
         Some("raw_sessions") => Method::RawSessions,
         Some("report_delivery") => Method::ReportDelivery,
+        Some("rerun_detached") => Method::RerunDetached,
         Some("set_route") => Method::SetRoute,
         Some("status") => Method::Status,
         Some("submit_turn") => Method::SubmitTurn,

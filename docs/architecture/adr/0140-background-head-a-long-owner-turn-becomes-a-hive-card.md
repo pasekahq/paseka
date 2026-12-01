@@ -186,6 +186,18 @@ is it going" from it and steers the turn through the card (section 6).
   title and description; the cheapest model tier of the qb gateway then writes the title and the
   description from the owner's message and the steps done so far, and they replace the first words
   when that call returns. A failed call leaves the first words.
+- The engine reaches the typed tools as its MCP server named `hive` (`[engine.mcp.hive]`); without
+  that server no turn detaches. The card is registered before the detach commits: a refused or
+  failed registration leaves the turn attached, said in one stderr line, and a turn that ended,
+  was interrupted or lost its seat meanwhile stays attached and its card is withdrawn with
+  `hive_cancel`. The title and description of the cheap tier come from the gateway's route alias
+  `small` with the owner's message, the turn's interim texts and the tools it called so far, and a
+  second `hive_register_turn` of the same turn sets them; without that route the first words stay.
+- The hive's executor `engine` runs `paseka-engine turn [--config PATH] VERB JOB [--json]`, JOB the
+  detached turn's id, over C6: `get` exits 2 while the turn runs and, once it ended, 0 with
+  `{"text", "files": []}`, the answer or a fixed line of its outcome; `status` prints `state`,
+  `step`, `elapsed_s`, `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
+  `rerun` is `rerun_detached`; any other verb exits 1.
 - The card belongs to its own class `turn`, one owner-visible card per detached turn: the same model
   as the turn, no judge and no ladder (no escalation to another model).
 - The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
@@ -257,8 +269,12 @@ The detach of sections 1 to 3 is C6 0.18.0 (the terminal turn event `detached` w
 in `text` and an optional `card`) and C9 0.30.0 (`engine.detach_after`). The card of section 4 is
 C2 0.9.0: `hive_register_turn` registers the running turn as a card of class `turn` on the hive's
 external executor `engine` (`hive.py register-turn`), `hive_accept_review` assigns its judge after
-creation (`hive.py accept-review`), and `hive_list` filters the class. Every other change of this
-section records its contract versions in an ADR of its own, as the ADR gate requires.
+creation (`hive.py accept-review`), and `hive_list` filters the class. The handles of section 4
+are C6 0.19.0: `interrupt` gains `turn`, a detached turn of the session to stop alone;
+`detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card,
+and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again
+under the same id. Every other change of this section records its contract versions in an ADR of
+its own, as the ADR gate requires.
 
 ### 10. Differences from the reference
 

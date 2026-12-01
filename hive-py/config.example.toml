@@ -186,9 +186,10 @@ refuse_task_types = ["код", "code"]
 # `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
 # `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel and
 # the overload stop; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 = running).
-# No max_parallel, daily_sends or refuse_task_types: a turn is never refused.
+# No max_parallel, daily_sends or refuse_task_types: a turn is never refused. The client is the engine's own
+# `paseka-engine turn [--config PATH] VERB JOB [--json]`, which reaches the turn over C6 on `engine.c6_socket`.
 [executors.engine]
-command = ["/srv/hive/tools/engine-client"]
+command = ["/srv/hive/bin/paseka-engine", "turn", "--config", "/srv/hive/account/.config/paseka/paseka.toml"]
 poll_s = 15
 call_timeout_s = 30
 timeout_s = 86400
