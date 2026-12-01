@@ -1204,6 +1204,10 @@
         "unit": {
           "type": "string",
           "description": "The unit."
+        },
+        "note": {
+          "type": "string",
+          "description": "A line a client shows under the value in place of the target when there is none, such as the period or a part left out of the value; absent for none."
         }
       }
     },

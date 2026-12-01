@@ -23,6 +23,8 @@
                  series, outbox
   hive.py file CARD PATH [--offset N] [--limit N]   one file (JSON) of the card's workspace, read-only; PATH is
                  relative to it, or @out/NAME for a results file the card's goal names
+  hive.py reader            the hive read only for one long-lived client (the dashboard's paseka-api): JSON lines of
+                 board and card requests on stdin, one answer line each on stdout, until stdin ends (hive/reader.py)
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
@@ -186,8 +188,8 @@ def print_health(h, tz):
     d = h['dispatcher']
     print(f"dispatcher: {'ticking' if d['ticking'] else 'NOT ticking'}, last tick {ts(d['last_tick_at'], tz)}")
     sl = h['slots']
-    print(f"slots: {sl['used']}/{sl['concurrency']} (urgent lane above them: {sl['urgent_used']}/{sl['urgent_max']} "
-          f"cards); scripts {len(sl['scripts'])}/{sl['script_concurrency']}")
+    print(f"slots: {sl['used']}/{sl['concurrency']} (urgent lane up to {sl['concurrency'] + sl['headroom']}); "
+          f"scripts {len(sl['scripts'])}/{sl['script_concurrency']}")
     if h['resource_gate'] and h['resource_gate']['reason']:
         print(f"resource gate: {h['resource_gate']['reason']}")
     for r in sl['heads']:
@@ -317,6 +319,7 @@ def main(argv=None):
     fl.add_argument('path')
     fl.add_argument('--offset', type=int, default=0)
     fl.add_argument('--limit', type=int, default=inspect.FILE_CHARS)
+    sub.add_parser('reader', help='the hive read only for one long-lived client: JSON lines on stdin and stdout')
     rl = sub.add_parser('release', help='lift the not_before hold of a created card (its trigger happened)')
     rl.add_argument('card')
     rl.add_argument('--by', default='secretary')
@@ -405,6 +408,10 @@ def main(argv=None):
     cancellers = (cfg['owner_actor'], 'secretary', 'steward')
     if a.cmd == 'cancel' and a.by not in cancellers:
         ap.error(f"argument --by: invalid choice: {a.by!r} (choose from {', '.join(map(repr, cancellers))})")
+    if a.cmd == 'reader':
+        # Read only, before the writer's connect: no schema check or migration on a long-lived read path.
+        from hive import reader
+        return reader.serve(cfg)
     # A CLI write waits busy_timeout (30 s) per attempt; ride out a stuck writer before failing.
     conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2,
                          owner_actor=cfg['owner_actor'])

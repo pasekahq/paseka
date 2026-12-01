@@ -1,0 +1,10 @@
+id = "plugin.finances.query"
+title = "The owner's questions about money in Russian and English"
+tags = ["plugin", "plugin:finances", "gated"]
+needs = "installed"
+target = ["container", "vm"]
+model = "live"
+seed = 20261203
+timeout_s = 2400
+budget_usd = 1
+# gold: query.json

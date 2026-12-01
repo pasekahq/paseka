@@ -1,0 +1,14 @@
+[
+  {"key": "groceries", "kind": "expense", "ru": "продукты", "en": "groceries", "aliases_ru": ["супермаркет", "магазин"], "aliases_en": ["supermarket", "food shop"]},
+  {"key": "eating-out", "kind": "expense", "ru": "еда вне дома", "en": "eating out", "aliases_ru": ["кафе", "ресторан", "доставка еды"], "aliases_en": ["cafe", "restaurant", "food delivery"]},
+  {"key": "transport", "kind": "expense", "ru": "транспорт", "en": "transport", "aliases_ru": ["такси", "автобус", "бензин", "парковка"], "aliases_en": ["taxi", "bus", "fuel", "parking"]},
+  {"key": "home", "kind": "expense", "ru": "дом", "en": "home", "aliases_ru": ["жильё", "аренда", "коммунальные", "электричество", "хозтовары"], "aliases_en": ["housing", "rent", "utilities", "electricity", "household"]},
+  {"key": "clothes", "kind": "expense", "ru": "одежда", "en": "clothes", "aliases_ru": ["обувь"], "aliases_en": ["shoes"]},
+  {"key": "health", "kind": "expense", "ru": "здоровье", "en": "health", "aliases_ru": ["аптека", "врач", "лекарства"], "aliases_en": ["pharmacy", "doctor", "medicine"]},
+  {"key": "telecom", "kind": "expense", "ru": "связь и подписки", "en": "phone and subscriptions", "aliases_ru": ["связь", "телефон", "интернет", "подписки", "подписка"], "aliases_en": ["phone", "internet", "subscriptions", "subscription"]},
+  {"key": "taxes", "kind": "expense", "ru": "налоги", "en": "taxes", "aliases_ru": ["налог", "взносы"], "aliases_en": ["tax", "contributions"]},
+  {"key": "fees", "kind": "expense", "ru": "комиссии", "en": "fees", "aliases_ru": ["комиссия", "обмен валюты"], "aliases_en": ["fee", "bank fee", "exchange fee"]},
+  {"key": "other", "kind": "expense", "ru": "прочее", "en": "other", "aliases_ru": ["другое"], "aliases_en": ["misc"]},
+  {"key": "salary", "kind": "income", "ru": "зарплата", "en": "salary", "aliases_ru": ["зп"], "aliases_en": ["wage", "pay"]},
+  {"key": "other-income", "kind": "income", "ru": "прочие доходы", "en": "other income", "aliases_ru": ["доход"], "aliases_en": ["income"]}
+]

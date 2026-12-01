@@ -69,7 +69,9 @@ fn main() -> ExitCode {
         settings.listen = bound;
     }
     eprintln!("paseka-api: ready: {}", settings.listen);
-    Arc::new(Server::new(settings)).serve(&listener);
+    let server = Arc::new(Server::new(settings));
+    server.warm();
+    server.serve(&listener);
     ExitCode::FAILURE
 }
 

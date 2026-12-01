@@ -1,0 +1,29 @@
+{
+  "view": "card",
+  "components": [
+    {
+      "type": "stat",
+      "id": "expenses",
+      "title": {
+        "en": "Expenses this month",
+        "ru": "Расходы за месяц"
+      },
+      "tool": "finances_month",
+      "args": {
+        "day": "$today"
+      },
+      "metric": "expenses"
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "finances_waiting",
+      "args": {},
+      "write_tool": "finances_waiting"
+    }
+  ]
+}

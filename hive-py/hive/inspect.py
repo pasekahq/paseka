@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import api, heads as heads_mod, liveness, store
 
-VERSION = 2
+VERSION = 3
 REPORT_CHARS = 6000       # a run's report and a judge's reason in the snapshot; the whole file through read_file
 OUTPUT_CHARS = 2000       # a gate's output
 GOAL_CHARS = 4000
@@ -361,9 +361,10 @@ def head_waits(probe, r, executor, looked=0):
     return entry, looked
 
 
-def pulse(conn, card, probe, now):
+def pulse(conn, card, probe, now, workspace_state=True):
     """What the card's active heads do now: per run its unit, its processes and the commands it waits on, the other
-    units those name, and the pull requests and checks they wait on."""
+    units those name, and the pull requests and checks they wait on. `workspace_state` adds the gate jobs and the
+    workspace's git repositories (six `git` runs per repository); the dashboard's view leaves them out."""
     runs = conn.execute("SELECT * FROM runs WHERE card_id=? AND status IN ('starting','running') ORDER BY id",
                         (card['id'],)).fetchall()
     heads, looked = [], 0
@@ -377,6 +378,8 @@ def pulse(conn, card, probe, now):
         entry['waiting_on'] = waiting_on(entry)
         entry.update(recent_actions(r['run_dir'], r['vendor']))
         heads.append(entry)
+    if not workspace_state:
+        return {'heads': heads}
     jobs = [dict(j) for j in conn.execute('SELECT version, mode, started_at FROM gate_jobs WHERE card_id=?',
                                           (card['id'],))]
     for j in jobs:
@@ -679,9 +682,9 @@ def inbox_status(adapter, event_id):
 def queue_order(conn, cfg, now):
     """The cards waiting for a head slot in the dispatcher's launch order: admission class, reviewers first, then
     priority and age; a card in backoff (`retry_at` ahead) is left out and listed by its card's `queue`."""
-    rows = conn.execute("""SELECT * FROM cards c WHERE script IS NULL AND (
+    rows = conn.execute(f"""SELECT * FROM cards c WHERE script IS NULL AND (
                              (state='review' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.card_id=c.id AND r.round=c.round
-                                                             AND r.role='reviewer'))
+                                                             AND r.role='reviewer' AND NOT {api.OVERLOAD_REQUEUED}))
                              OR state='queued') AND (retry_at IS NULL OR retry_at<=?)""", (now,)).fetchall()
     classes = {name: i for i, name in enumerate(api.ADMISSION_CLASSES)}
 
@@ -751,26 +754,26 @@ def queue(conn, cfg, card, now, cgroup_root=liveness.CGROUP_ROOT):
 
 
 def slots(cfg, card, heads):
-    """The slots the card waits for: an urgent card the urgent lane's URGENT_MAX cards, any other the concurrency
-    head runs outside it."""
-    urgent = api.admission_class(card, cfg) == 'urgent'
+    """The slots the card waits for: one count of the head runs, ordinary and urgent-lane alike, below `concurrency`
+    for an ordinary card and below `concurrency` plus `headroom` for an urgent one."""
     ceiling = int(cfg.get('concurrency', 2))
-    lane = [h for h in heads if bool(h['urgent']) == urgent]
-    limit, used = (api.URGENT_MAX, len({h['card_id'] for h in lane})) if urgent else (ceiling, len(lane))
-    return {'concurrency': ceiling, 'urgent_max': api.URGENT_MAX, 'limit_for_this_card': limit, 'used': used,
-            'free': max(0, limit - used),
-            'holders': [{k: h[k] for k in ('run_id', 'card_id', 'role', 'card_class', 'started_at', 'title')}
-                        for h in lane]}
+    limit = ceiling + (api.URGENT_HEADROOM if api.admission_class(card, cfg) == 'urgent' else 0)
+    return {'concurrency': ceiling, 'headroom': api.URGENT_HEADROOM, 'limit_for_this_card': limit, 'used': len(heads),
+            'free': max(0, limit - len(heads)),
+            'holders': [{k: h[k] for k in ('run_id', 'card_id', 'role', 'card_class', 'started_at', 'title', 'urgent')}
+                        for h in heads]}
 
 
-def card(conn, cfg, card_id, now, probe=None, adapter=None):
+def card(conn, cfg, card_id, now, probe=None, adapter=None, view='full'):
     """The whole card from the inside at `now`; None for an unknown card. `probe` (Probe) reads the processes,
-    `adapter` (the delivery adapter) the owner inbox."""
+    `adapter` (the delivery adapter) the owner inbox. `view='dashboard'` is the part the dashboard shows: no
+    deliveries (the outbox and the owner inbox), gate jobs, git repositories or workspace listing."""
     c = conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
     if c is None:
         return None
     probe = probe or Probe()
-    out = {'version': VERSION, 'now': now, 'card_id': c['id']}
+    full = view != 'dashboard'
+    out = {'version': VERSION, 'now': now, 'card_id': c['id'], 'view': 'full' if full else 'dashboard'}
     out['card'] = {k: c[k] for k in ('title', 'kind', 'card_class', 'owner_visible', 'state', 'wait_reason', 'round',
                                      'step', 'review', 'priority', 'tag', 'source', 'created_by', 'created_at',
                                      'updated_at', 'finished_at', 'acceptance', 'acceptance_kind', 'judge_criteria',
@@ -779,16 +782,27 @@ def card(conn, cfg, card_id, now, probe=None, adapter=None):
     out['card']['feedback'] = cut(c['feedback'], REPORT_CHARS)
     out['links'] = links(conn, card_id)
     out['rounds'] = rounds(conn, card_id)
-    out['heads'] = pulse(conn, c, probe, now)
+    out['heads'] = pulse(conn, c, probe, now, workspace_state=full)
     out['queue'] = queue(conn, cfg, c, now, probe.cgroup_root)
     out['steers'] = [{'id': s['id'], 'by': s.get('by'), 'text': cut(s.get('text'), STEER_CHARS),
                       'after_round': s['after_round'], 'delivery': s['delivery'], 'method': s['method'],
                       'reason': s['reason'], 'run': s['run']} for s in api.steer_deliveries(conn, card_id)]
-    out['deliveries'] = deliveries(conn, card_id, adapter)
+    if full:
+        out['deliveries'] = deliveries(conn, card_id, adapter)
     if c['kind'] == 'recurring':
         out['series'] = series_entry(conn, c, now)
-    out['files'] = workspace(cfg, c)
+    if full:
+        out['files'] = workspace(cfg, c)
     return out
+
+
+def report(cfg, c, limit=FILE_CHARS):
+    """The card row `c`'s REPORT.md as `read_file` gives it, or None when its workspace has none."""
+    try:
+        out = read_file(cfg, c, 'REPORT.md', 0, limit)
+    except (FileError, OSError):
+        return None
+    return out if 'text' in out else None
 
 
 # ── the workspace ─────────────────────────────────────────────────────────────
@@ -989,9 +1003,7 @@ def health(conn, cfg, now, adapter=None):
                                  'daily_runs': v.get('daily_runs'), 'disabled': bool(v.get('disabled'))}
                           for name, v in (cfg.get('vendors') or {}).items()},
         'cards_by_state': counts,
-        'slots': {'concurrency': int(cfg.get('concurrency', 2)), 'urgent_max': api.URGENT_MAX,
-                  'used': sum(not h['urgent'] for h in heads),
-                  'urgent_used': len({h['card_id'] for h in heads + scripts if h['urgent']}),
+        'slots': {'concurrency': int(cfg.get('concurrency', 2)), 'headroom': api.URGENT_HEADROOM, 'used': len(heads),
                   'heads': heads, 'scripts': scripts, 'external': external,
                   'script_concurrency': cfg.get('script_concurrency', 4), 'gate_jobs': gate_jobs},
         'queue': {'length': len(order),

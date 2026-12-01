@@ -1,0 +1,28 @@
+[package]
+name = "paseka-plugin-finances"
+description = "The program of the finances product plugin (C12): its store, its checks and every number of the owner's money (ADR-0142, ADR-0144)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-plugin-finances"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Product plugin: the finances program of C12, its store, records, balances, rates and totals (ADR-0144)."
+contracts = ["C12"]
