@@ -6,7 +6,8 @@
 //! evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
-//! offer, counts a used one and pauses after a skipped one. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
+//! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
+//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
 //! to it.
 //! Fictional data only.
 
@@ -135,6 +136,7 @@ fn install(tag: &str) -> (Scratch, Settings) {
         bin_dir: bin_dir(),
         hive: None,
         inbox: None,
+        stash: None,
     };
     (scratch, settings)
 }
@@ -550,6 +552,112 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
     let off = relay("nutrition_day");
     assert_eq!(off["refusal"]["code"], json!("off"));
     assert_eq!(off["refusal"]["message"], json!("unavailable: off"));
+}
+
+/// The source plugin of ADR-0151 as the fake: a network host, a declared secret and an hourly
+/// job, used by the fake package (which reads its context through a relayed call).
+fn install_source(tag: &str) -> (Scratch, Settings) {
+    let (scratch, mut settings) = install(tag);
+    let dir = settings.dir.join("source");
+    fs::create_dir_all(dir.join("schema")).unwrap();
+    fs::write(
+        dir.join("schema/tools.json"),
+        r#"{"any": {"type": "object"}}"#,
+    )
+    .unwrap();
+    let toml = FAKE_TOML
+        .replace("name = \"fake\"", "name = \"source\"")
+        .replace("contract = \"0.1.0\"", "contract = \"0.1.6\"")
+        .replace(
+            "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.1\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
+            "",
+        )
+        + "\n[[tool]]\nname = \"fake_connect\"\nkind = \"write\"\nfaces = [\"client\"]\n\
+           description_en = \"Asks the broker.\"\ninput = \"schema/tools.json#/any\"\n\
+           \n[[tool]]\nname = \"fake_touch\"\nkind = \"write\"\nfaces = []\n\
+           description_en = \"Syncs.\"\ninput = \"schema/tools.json#/any\"\n\
+           \n[rights]\nnetwork = [\"sync.example.invalid:443\"]\nsecrets = [\"SOURCE_KEY\"]\n\
+           \n[[schedule]]\nid = \"sync\"\nevery = \"1h\"\ntool = \"fake_touch\"\nquiet_hours = true\n";
+    fs::write(dir.join("plugin.toml"), toml).unwrap();
+    // The fake reads the source's context through a relayed call.
+    let fake = settings.dir.join("fake/plugin.toml");
+    let text = fs::read_to_string(&fake).unwrap()
+        + "\n[[uses]]\nplugin = \"source\"\nversion = \"^0.1\"\ntools = [\"fake_context\"]\nrequired = false\n";
+    fs::write(&fake, text).unwrap();
+    let stash = scratch.0.join("stash");
+    let store = paseka_stash::Store::new(&stash);
+    for (name, value) in [("SOURCE_KEY", "kk1"), ("OTHER", "kk2")] {
+        let secret = paseka_stash::Secret {
+            name: name.to_owned(),
+            comment: String::new(),
+            value: value.to_owned(),
+        };
+        store.put(&secret, 1).unwrap();
+    }
+    settings.stash = Some(stash);
+    (scratch, settings)
+}
+
+#[test]
+fn a_source_plugin_gets_its_broker_its_own_secrets_and_its_hourly_job() {
+    let (scratch, settings) = install_source("source");
+    let host = Host::open(settings).unwrap();
+    host.enable("source", "en").unwrap();
+    host.enable("fake", "en").unwrap();
+    let context = host
+        .call("source", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    let broker = context["broker"].as_str().unwrap_or_default();
+    assert!(broker.ends_with("/source/broker.sock"), "{context}");
+    // Only the declared secret, with its value from the stash.
+    assert_eq!(context["secrets"], json!({"SOURCE_KEY": "kk1"}));
+    // The broker answers the run, and only for the listed host.
+    let reply = host
+        .call(
+            "source",
+            "fake_connect",
+            args(json!({"connect": "elsewhere.example.invalid:443"})),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    assert_eq!(reply, json!({"error": "not_allowed"}));
+    // A plugin without rights gets neither; a relayed call into the source neither.
+    let fake = host
+        .call("fake", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(
+        (&fake["broker"], &fake["secrets"]),
+        (&Value::Null, &Value::Null)
+    );
+    let relayed = host
+        .call(
+            "fake",
+            "fake_call",
+            args(json!({"tool": "fake_context", "args": {}})),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    assert_eq!(relayed["ok"], json!(true), "{relayed}");
+    assert_eq!(relayed["result"]["on_behalf_of"], json!("fake"));
+    assert_eq!(
+        (&relayed["result"]["broker"], &relayed["result"]["secrets"]),
+        (&Value::Null, &Value::Null)
+    );
+    // The job runs at once, then once an hour, with face host.
+    let touched = scratch.0.join("state/source/touched");
+    let start = now();
+    assert_eq!(host.run_jobs(start), Some(start + 3_600));
+    assert_eq!(fs::read_to_string(&touched).unwrap(), "\"host\"\n");
+    assert_eq!(host.run_jobs(start + 60), Some(start + 3_600));
+    assert_eq!(fs::read_to_string(&touched).unwrap().lines().count(), 1);
+    assert_eq!(host.run_jobs(start + 3_600), Some(start + 7_200));
+    assert_eq!(fs::read_to_string(&touched).unwrap().lines().count(), 2);
+    // Off, no job runs.
+    host.disable("source", "en").unwrap();
+    assert_eq!(host.run_jobs(start + 7_200), None);
+    assert_eq!(fs::read_to_string(&touched).unwrap().lines().count(), 2);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1667,4 +1775,170 @@ fn the_activity_package_is_a_plugin_of_the_host() {
         .call("activity", "activity_day", Map::new(), Face::Agent, "en")
         .unwrap();
     assert_eq!(day["entries"].as_array().map(Vec::len), Some(1));
+}
+
+/// Phase 4 of ADR-0143 with the activity package and its real program: the host keeps the state
+/// of `activity_goals` after each write, an empty day is 0 and under, a goal done in one go has
+/// no pace, and `goals_context` offers the push-ups still missing with the program's numbers.
+#[test]
+fn activity_goals_feed_the_goal_nudges() {
+    let (_scratch, mut settings) = install("activity-goals");
+    // The goal state is fetched in the install language, Russian as on the reference deployment.
+    settings.lang = "ru";
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &settings.dir.join("activity"),
+    );
+    let host = Host::open(settings).unwrap();
+    let today = host.day_of(now());
+    host.enable("activity", "ru").unwrap();
+    assert_eq!(host.goal_states(&today)[0].1.items, []);
+    let write = |tool: &str, a: Value| {
+        host.call("activity", tool, args(a), Face::Agent, "ru")
+            .unwrap()
+    };
+    write(
+        "activity_kind_upsert",
+        json!({"name": "отжимания", "unit": "count", "aggregate": "sum"}),
+    );
+    write(
+        "activity_kind_upsert",
+        json!({"name": "бег", "unit": "km", "aggregate": "max", "one_go": true}),
+    );
+    write(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "day", "min": 100}),
+    );
+    write(
+        "activity_goal_set",
+        json!({"kind": "бег", "period": "week", "min": 5}),
+    );
+    let item = |label: &str| {
+        let states = host.goal_states(&today);
+        assert_eq!(states.len(), 1, "{states:?}");
+        assert_eq!(states[0].0, "activity");
+        states[0]
+            .1
+            .items
+            .iter()
+            .find(|i| i.label == label)
+            .cloned()
+            .unwrap()
+    };
+    let push_ups = item("отжимания");
+    assert_eq!(
+        (
+            push_ups.value,
+            push_ups.min,
+            push_ups.remaining,
+            push_ups.pace
+        ),
+        (0.0, Some(100.0), Some(100.0), Some(true))
+    );
+    assert_eq!(push_ups.state.as_str(), "under");
+    assert_eq!(push_ups.unit, "раз");
+    let run = item("бег");
+    assert_eq!(run.period.as_str(), "week");
+    assert_eq!(run.pace, Some(false));
+    write(
+        "activity_log",
+        json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": 30}),
+    );
+    assert_eq!(item("отжимания").remaining, Some(70.0));
+    // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too.
+    waking_now(&host, 600, 900);
+    let offer = host.goals_context(now(), "ru").offer.expect("an offer");
+    let gap = offer.items.iter().find(|i| i.label == "отжимания").unwrap();
+    assert_eq!(gap.plugin, "activity");
+    assert_eq!(
+        (gap.value, gap.min, gap.remaining),
+        (30.0, Some(100.0), 70.0)
+    );
+    assert_eq!(gap.unit, "раз");
+    assert!(
+        offer
+            .items
+            .iter()
+            .any(|i| i.label == "бег" && (i.remaining - 5.0).abs() < 1e-9)
+    );
+}
+
+/// The garmin package of this repository with its real program (ADR-0151, evals
+/// `plugin.garmin.toggle` and `.rights`): off by default, its only view is the settings page,
+/// the hourly job runs at once on enable and, without the owner's key in the stash, fetches
+/// nothing and says in the status to send /secret; its read tools answer a day without data as
+/// null; off, no job runs. No network is reached: a run without the key never asks the broker.
+#[test]
+fn the_garmin_package_is_a_source_plugin_of_the_host() {
+    let (scratch, mut settings) = install("garmin");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/garmin"),
+        &settings.dir.join("garmin"),
+    );
+    assert!(
+        settings.bin_dir.join("paseka-plugin-garmin").is_file(),
+        "no paseka-plugin-garmin in {}; build the workspace (cargo test --workspace)",
+        settings.bin_dir.display()
+    );
+    // A stash without the key: the plugin is told nothing.
+    let stash = scratch.0.join("stash");
+    paseka_stash::Store::new(&stash)
+        .put(
+            &paseka_stash::Secret {
+                name: "OTHER".to_owned(),
+                comment: String::new(),
+                value: "kk2".to_owned(),
+            },
+            1,
+        )
+        .unwrap();
+    settings.stash = Some(stash);
+    let host = Host::open(settings).unwrap();
+    let entry = host.enable("garmin", "ru").unwrap();
+    assert!(entry.enabled);
+    assert_eq!(entry.title, "Garmin");
+    assert_eq!(entry.tabs, [ViewKind::Settings]);
+    let start = now();
+    assert_eq!(host.run_jobs(start), Some(start + 3_600));
+    let status = host
+        .call("garmin", "garmin_status", Map::new(), Face::Client, "ru")
+        .unwrap();
+    assert_eq!(status["connected"], json!(false));
+    assert_eq!(status["trouble"], json!("no_key"));
+    let first = status["items"][0]["text"].as_str().unwrap();
+    assert!(
+        first.contains("/secret") && first.contains("GARMIN_API_KEY"),
+        "{first}"
+    );
+    let day = host
+        .call("garmin", "garmin_day", Map::new(), Face::Agent, "ru")
+        .unwrap();
+    assert_eq!(day["steps"], Value::Null);
+    let synced = host
+        .call("garmin", "garmin_sync", Map::new(), Face::Agent, "ru")
+        .unwrap();
+    assert_eq!(synced["synced"], json!(false));
+    host.disable("garmin", "ru").unwrap();
+    assert_eq!(host.run_jobs(start + 3_600), None);
+}
+
+/// A package declaring C12 before 0.1.6 (nutrition declares 0.1.3 with a network host) gets
+/// neither `broker` nor `secrets`: its program, built before them, refuses an unknown field.
+#[test]
+fn a_package_before_c12_0_1_6_gets_no_broker_and_no_secret() {
+    let (_scratch, settings) = install_source("source-old");
+    let toml = settings.dir.join("source/plugin.toml");
+    let text = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("contract = \"0.1.6\"", "contract = \"0.1.5\"");
+    fs::write(&toml, text).unwrap();
+    let host = Host::open(settings).unwrap();
+    host.enable("source", "en").unwrap();
+    let context = host
+        .call("source", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(
+        (&context["broker"], &context["secrets"]),
+        (&Value::Null, &Value::Null)
+    );
 }

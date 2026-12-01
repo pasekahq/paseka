@@ -20,6 +20,7 @@ use paseka_engine::agent::{
 use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::marks::{Marking, Target};
+use paseka_engine::journal::raw::Window;
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
 use paseka_engine::journal::{Error, Home, Journal, SCHEMA_VERSION, Turn};
 use paseka_engine::policy::{Chain, Origin};
@@ -688,6 +689,75 @@ fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
         format!("s{child}-t2-n{prompt}")
     );
     assert_eq!(journal.next_turn(owner).unwrap(), start);
+}
+
+/// A journal whose owner session had one turn when its second, "Count the stars.", was detached
+/// with the hand-off "It goes on." and ended in its background session with "There are 42.";
+/// the owner session's id and the background session's.
+fn detached_turn(journal: &mut Journal) -> (u64, u64) {
+    let owner = journal.session(KEY).unwrap().id;
+    append_text_turn(journal, owner, "Seedlings by the fence.", "Fine.");
+    let home = Home::new(journal.next_turn(owner).unwrap());
+    let prompt = [user("Count the stars.")];
+    let child = home
+        .detach(journal, "s1-t2", (&prompt, &assistant("It goes on.")), AT)
+        .unwrap()
+        .id;
+    let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
+    home.append(journal, &prompt, &out, AT + 1).unwrap();
+    (owner, child)
+}
+
+#[test]
+fn the_raw_dialogue_holds_a_detached_turn_once_in_its_background_session_without_the_copy() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let (owner, child) = detached_turn(&mut journal);
+
+    let mut raw = Vec::new();
+    journal
+        .raw(0, Window::default(), 100, SLOW, |r| {
+            raw.push((r.session, r.content));
+            true
+        })
+        .unwrap();
+
+    let said = |session: u64, text: &str| (session, text.to_owned());
+    assert_eq!(
+        raw,
+        [
+            said(owner, "Seedlings by the fence."),
+            said(owner, "Fine."),
+            said(owner, "Count the stars."),
+            said(owner, "It goes on."),
+            said(child, "Count the stars."),
+            said(child, "There are 42."),
+        ]
+    );
+}
+
+#[test]
+fn the_recent_sessions_leave_out_a_background_session_and_keep_its_owner_session() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let (owner, child) = detached_turn(&mut journal);
+    let other = journal.session("other").unwrap().id;
+    append_text_turn(&mut journal, other, "Water the plants.", "Done.");
+
+    let listed: Vec<u64> = journal
+        .recent(0, 10)
+        .unwrap()
+        .iter()
+        .map(|s| s.session)
+        .collect();
+
+    assert_eq!(listed, [other, owner]);
+    assert!(
+        journal
+            .messages(child)
+            .unwrap()
+            .contains(&assistant("There are 42."))
+    );
 }
 
 #[test]

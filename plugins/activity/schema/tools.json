@@ -298,7 +298,7 @@
   },
   "output": {
    "type": "object",
-   "description": "C12 GoalState of ADR-0143: {day, items: [{id, label, period, unit, value, min?, max?, state, remaining?, pace}]}"
+   "description": "C12 GoalState of ADR-0143: {day, items: [{id, label, period, unit, value, min?, max?, state, remaining?, pace}]}, at most 64 items, the under ones first"
   }
  },
  "activity_waiting": {
@@ -369,6 +369,22 @@
   "output": {
    "type": "object",
    "description": "{asked?, answered?: {id, answer, applied, logged?, progress?}, open: [{id, question, options, created_at, created_local, about}]}"
+  }
+ },
+ "activity_source_sync": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{day, imported, updated, held, pending, asked: [question ids]}, or {day, imported: 0, reason: \"unavailable\"} when the source is off, or {day, imported: 0, repeated: true} for an event already handled"
   }
  }
 }

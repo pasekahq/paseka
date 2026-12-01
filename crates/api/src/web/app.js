@@ -835,7 +835,7 @@
     main.setAttribute('data-page', 'settings');
     settingsTabs(main, 'general');
     // Look: theme and language, this browser's preferences.
-    const look = block(t('set_look'));
+    const look = block(t('set_look'), '.blk-look');
     const themes = h('fieldset.choice', null, h('legend.field-label', { text: t('set_theme') }), THEMES.map(function (name) {
       const input = h('input', { type: 'radio', name: 'theme', id: 'theme-' + name, value: name, checked: currentTheme() === name });
       input.addEventListener('change', function () { store.set('theme', applyTheme(name)); });
@@ -854,32 +854,48 @@
       h('p.small.muted', { text: t('set_language_note', { l: state.session ? state.session.language : '' }) }))]);
     main.appendChild(look);
 
-    // Time: the zone and the day's start from paseka.toml, read-only; the time of the one evening
-    // summary, a core setting kept by the plugin host (ADR-0139), editable here.
+    // Time: the zone and the day's start from paseka.toml, read-only; the quiet window and the time of
+    // the one evening summary, core settings kept by the plugin host (ADR-0139, ADR-0143), editable here.
     const s = state.settings || {};
-    const time = block(t('set_core'));
-    const summary = h('div.core-settings', null, h('p.muted', { text: t('loading') }));
+    const time = block(t('set_core'), '.blk-time');
+    const quiet = h('dd.quiet-window', null, h('span.muted', { text: t('loading') }));
+    const evening = h('dd.summary-time');
+    const summary = h('div.core-settings');
     V.append(time, [
       h('dl.kvs', null,
         h('dt', { text: t('set_timezone') }), h('dd', { text: s.timezone || t('set_unset_tz') }),
-        h('dt', { text: t('set_day_start') }), h('dd', null, s.day_start || t('set_unset_day'), h('span.small.muted', { text: ' ' + t('set_day_start_note') }))),
+        h('dt', { text: t('set_day_start') }), h('dd', null, s.day_start || t('set_unset_day'), h('span.small.muted', { text: ' ' + t('set_day_start_note') })),
+        h('dt', { text: t('set_quiet') }), quiet,
+        h('dt', { text: t('set_summary_time') }), evening),
       h('p.small.muted', { text: t('set_readonly') }),
       summary,
     ]);
     main.appendChild(time);
+    // How the core talks about the owner's goals (ADR-0143 section 4): its own block, not a list in Time.
+    const goals = block(t('set_goals'), '.blk-goals');
+    goals.appendChild(h('p.muted', { text: t('loading') }));
+    main.appendChild(goals);
     api('GET', '/api/core-settings').then(function (entries) {
-      V.clear(summary);
-      V.append(summary, [
-        V.settingsForm('core', Array.isArray(entries) ? entries : [], { api: api, today: logicalToday(), path: '/api/core-settings' }),
-        h('p.small.muted', { text: t('set_summary_note') }),
-      ]);
-    }, function () { V.clear(summary); });
-
-    hostDown(main);
+      const list = Array.isArray(entries) ? entries : [];
+      const byKey = {};
+      list.forEach(function (e) { byKey[e.key] = e; });
+      V.clear(quiet);
+      quietWindow(quiet, byKey);
+      summaryTime(evening, byKey.summary_time);
+      // A core setting no block draws yet still has its generic form.
+      const rest = list.filter(function (e) { return OWN_KEYS.indexOf(e.key) < 0; });
+      if (rest.length) summary.appendChild(V.settingsForm('core', rest, { api: api, today: logicalToday(), path: '/api/core-settings' }));
+      goalNudges(goals, byKey);
+    }, function (err) {
+      V.clear(quiet);
+      goals.lastChild.textContent = t('component_failed', { m: err.message });
+    });
+    // The notice goes into the head: the blocks keep their places in the grid.
+    hostDown(main.querySelector('.page-head'));
 
     // The server: what this install really is; no plan, no price.
     const srv = s.server || {};
-    const server = block(t('set_server'));
+    const server = block(t('set_server'), '.blk-server');
     V.append(server, [
       h('dl.kvs', null,
         srv.name ? [h('dt', { text: t('set_server_name') }), h('dd', { text: srv.name })] : null,
@@ -890,9 +906,159 @@
     ]);
     main.appendChild(server);
 
-    const session = block(t('set_session'));
+    const session = block(t('set_session'), '.blk-session');
     V.append(session, [h('p.muted', { text: t('set_session_text') }), h('button.btn', { type: 'button', text: t('logout'), onclick: logout })]);
     main.appendChild(session);
+  }
+
+  // ---------- Settings → General: the quiet window and the goal nudges (ADR-0143 section 4) ----------
+
+  // The core settings drawn by a block of their own rather than by the generic form.
+  const GOAL_KEYS = ['goal_nudges', 'goal_nudges_intensity', 'goal_nudges_tone', 'goal_nudges_exclude',
+    'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours'];
+  const OWN_KEYS = ['summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
+
+  // One core setting saved by the host, which checks and refuses it; the note says how it went.
+  function coreSave(key, value, note) {
+    note.textContent = t('loading');
+    return api('POST', '/api/core-settings', { key: key, value: value }).then(function (saved) {
+      note.textContent = t('settings_saved');
+      return saved;
+    }, function (err) {
+      note.textContent = t('component_failed', { m: err.message });
+      throw err;
+    });
+  }
+
+  // The quiet window: from and until in one row. The host refuses an empty window, so the two
+  // values are sent in the order that never makes the window empty on the way.
+  function quietWindow(dd, byKey) {
+    const from = byKey.quiet_start;
+    const until = byKey.quiet_end;
+    if (!from || !until) { dd.appendChild(h('span.muted', { text: '—' })); return; }
+    const a = h('input', { type: 'time', id: 'quiet-start', value: from.value, 'aria-label': I.text(from.label) });
+    const b = h('input', { type: 'time', id: 'quiet-end', value: until.value, 'aria-label': I.text(until.label) });
+    const note = h('span.form-status', { role: 'status' });
+    const now = { quiet_start: from.value, quiet_end: until.value };
+    const save = function () {
+      const want = { quiet_start: a.value, quiet_end: b.value };
+      const order = want.quiet_start === now.quiet_end ? ['quiet_end', 'quiet_start'] : ['quiet_start', 'quiet_end'];
+      const step = function (i) {
+        if (i === order.length) return Promise.resolve();
+        const key = order[i];
+        if (want[key] === now[key]) return step(i + 1);
+        return coreSave(key, want[key], note).then(function (saved) {
+          now[key] = saved && typeof saved.value === 'string' ? saved.value : want[key];
+          return step(i + 1);
+        });
+      };
+      step(0).then(function () { note.textContent = t('settings_saved'); }, function () { /* the note says why */ });
+    };
+    V.append(dd, [
+      h('span.setting-row', null, a, h('span.range-dash', { text: '–' }), b,
+        h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: save }), note),
+      h('span.small.muted.quiet-note', { text: t('set_quiet_note') }),
+    ]);
+  }
+
+  // The time of the one evening summary (ADR-0139): empty sends none.
+  function summaryTime(dd, entry) {
+    if (!entry) { dd.appendChild(h('span.muted', { text: '—' })); return; }
+    const input = h('input', { type: 'time', id: 'summary-time', value: entry.value, 'aria-label': I.text(entry.label) });
+    const note = h('span.form-status', { role: 'status' });
+    V.append(dd, [
+      h('span.setting-row', null, input,
+        h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: function () { coreSave(entry.key, input.value, note).catch(function () { /* the note says why */ }); } }),
+        h('span.small.muted', { text: t('set_summary_off'), title: t('set_summary_note') }), note),
+    ]);
+  }
+
+  // A value's label "Name: «example»" shows the name and its example line apart.
+  function toneLabel(text) {
+    const at = text.indexOf(': ');
+    if (at < 0) return h('span.choice-text', null, h('b', { text: text }));
+    return h('span.choice-text', null, h('b', { text: text.slice(0, at) }), h('span.small.muted', { text: ' ' + text.slice(at + 2) }));
+  }
+
+  // A labelled row of the block: the name on the left, the group of choices on the right.
+  function goalRow(id, label, items) {
+    return [h('span.gn-label', { id: id + '-l', text: label }),
+      h('div.gn-group.' + id, { role: 'group', 'aria-labelledby': id + '-l' }, items)];
+  }
+
+  // One radio per value of an enum setting; a change is saved at once.
+  function goalRadios(entry, legend, save, cls) {
+    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
+    return goalRow(cls, legend, (entry.options || []).map(function (o, i) {
+      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
+      input.addEventListener('change', function () { if (input.checked) save(entry.key, o); });
+      return h('label.choice-item', { for: input.id }, input, toneLabel(labels[i] || o));
+    }));
+  }
+
+  // «Не напоминать про»: one checkbox per plugin that is on and has goals (the host lists those
+  // installed with [goals]). A plugin that is off is not shown and keeps its place in the value.
+  function goalExclude(entry, save) {
+    const on = state.plugins ? state.plugins.filter(function (p) { return p.enabled; }).map(function (p) { return p.name; }) : null;
+    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
+    const stored = String(entry.value || '').split(',').map(function (v) { return v.trim(); }).filter(Boolean);
+    const shown = (entry.options || []).filter(function (o) { return !on || on.indexOf(o) >= 0; });
+    const hidden = stored.filter(function (v) { return shown.indexOf(v) < 0; });
+    const boxes = shown.map(function (o) {
+      const input = h('input', { type: 'checkbox', id: 'gn-ex-' + o, value: o, checked: stored.indexOf(o) >= 0 });
+      input.addEventListener('change', function () {
+        const picked = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
+        save(entry.key, hidden.concat(picked).join(','));
+      });
+      return input;
+    });
+    return goalRow('gn-exclude', t('goals_exclude'), shown.length ? shown.map(function (o, i) {
+      return h('label.choice-item', { for: boxes[i].id }, boxes[i], h('span.choice-text', { text: labels[(entry.options || []).indexOf(o)] || o }));
+    }) : h('span.small.muted', { text: t('goals_exclude_none') }));
+  }
+
+  // The block «Подсказки по целям»: every value saved on change, N and M folded under «Подробнее».
+  function goalNudges(box, byKey) {
+    const title = box.firstChild;
+    V.clear(box);
+    box.appendChild(title);
+    if (!byKey.goal_nudges) { box.appendChild(h('p.muted', { text: t('goals_unavailable') })); return; }
+    const note = h('p.form-status.gn-note', { role: 'status' });
+    const save = function (key, value) {
+      return coreSave(key, value, note).then(function (saved) {
+        if (byKey[key]) byKey[key].value = saved && typeof saved.value === 'string' ? saved.value : value;
+      }, function () { /* the note says why */ });
+    };
+    const on = h('input.switch', { type: 'checkbox', id: 'goal_nudges', role: 'switch', checked: byKey.goal_nudges.value === 'true' });
+    const body = h('div.gn-body');
+    const dim = function () { box.classList.toggle('is-off', !on.checked); };
+    on.addEventListener('change', function () { dim(); save('goal_nudges', on.checked ? 'true' : 'false'); });
+    if (byKey.goal_nudges_intensity) V.append(body, goalRadios(byKey.goal_nudges_intensity, t('goals_often'), save, 'gn-often'));
+    if (byKey.goal_nudges_tone) V.append(body, goalRadios(byKey.goal_nudges_tone, t('goals_tone'), save, 'gn-tone'));
+    if (byKey.goal_nudges_exclude) V.append(body, goalExclude(byKey.goal_nudges_exclude, save));
+    if (byKey.goal_nudges_lone_message) {
+      const lone = h('input', { type: 'checkbox', id: 'goal_nudges_lone_message', checked: byKey.goal_nudges_lone_message.value === 'true' });
+      lone.addEventListener('change', function () { save('goal_nudges_lone_message', lone.checked ? 'true' : 'false'); });
+      body.appendChild(h('label.choice-item.gn-lone', { for: lone.id }, lone, h('span.choice-text', { text: t('goals_lone') })));
+    }
+    const number = function (key, pre, post) {
+      const entry = byKey[key];
+      if (!entry) return null;
+      const input = h('input', { type: 'number', id: key, min: '1', step: '1', value: entry.value || '', title: t('goals_more_note') });
+      input.addEventListener('change', function () { save(key, input.value.trim()); });
+      return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
+    };
+    body.appendChild(h('details.gn-more', null, h('summary', { text: t('goals_more') }),
+      h('div.gn-nums', null,
+        number('goal_nudges_max_per_day', 'goals_n_pre', 'goals_n_post'),
+        number('goal_nudges_min_gap_hours', 'goals_m_pre', 'goals_m_post')),
+      h('p.small.muted', { text: t('goals_more_note') })));
+    V.append(box, [
+      h('label.gn-switch', { for: on.id }, on, h('span', { text: t('goals_on') })),
+      body,
+      note,
+    ]);
+    dim();
   }
 
   // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
@@ -923,12 +1089,21 @@
   function generalSettings() {
     const s = state.settings || {};
     const look = t('set_look');
+    const goals = t('set_goals');
     const list = [
       { section: look, title: t('set_theme'), words: t('set_theme_words') + ' ' + THEMES.map(function (n) { return t('set_theme_' + n) + ' ' + t('set_theme_' + n + '_d'); }).join(' '), href: '#/settings' },
       { section: look, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
+      { section: t('set_core'), title: t('set_quiet'), words: t('set_quiet_words') + ' ' + t('set_quiet_note'), href: '#/settings' },
+      { section: goals, title: t('goals_on'), words: t('goals_words') + ' goal_nudges', href: '#/settings' },
+      { section: goals, title: t('goals_often'), words: t('goals_words') + ' ' + t('goals_often_words'), href: '#/settings' },
+      { section: goals, title: t('goals_tone'), words: t('goals_words') + ' ' + t('goals_tone_words'), href: '#/settings' },
+      { section: goals, title: t('goals_exclude'), words: t('goals_words') + ' ' + t('goals_exclude_words') + ' ' + (state.plugins || []).map(function (p) { return p.title; }).join(' '), href: '#/settings' },
+      { section: goals, title: t('goals_lone'), words: t('goals_words') + ' ' + t('goals_lone_words'), href: '#/settings' },
+      { section: goals, title: t('goals_n'), words: t('goals_words') + ' ' + t('goals_n_pre') + ' ' + t('goals_n_post') + ' ' + t('goals_more') + ' goal_nudges_max_per_day', href: '#/settings' },
+      { section: goals, title: t('goals_m'), words: t('goals_words') + ' ' + t('goals_m_pre') + ' ' + t('goals_m_post') + ' ' + t('goals_more') + ' goal_nudges_min_gap_hours', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_name'), words: (s.server && s.server.name) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_address'), words: (s.server && s.server.address) || '', href: '#/settings' },
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },

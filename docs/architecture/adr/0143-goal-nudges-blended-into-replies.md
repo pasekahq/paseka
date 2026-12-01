@@ -436,6 +436,37 @@ because the text as written did not fit the engine:
    stays the model's judgement under the seed of section 7, checked live on the reference
    deployment until the scenarios exist.
 
+## Amendment of 2026-12-01: phase 3, the web
+
+Phase 3 (`paseka-api`'s web client) follows section 4. What the text did not say, and how it is done:
+
+1. **Where the evening summary's time goes.** It stays in the block Time, as a row beside the day
+   start and the quiet window, not in «Подсказки по целям»: it is not a goal nudge (ADR-0139).
+2. **«Не напоминать про» and a plugin that is off.** The host lists the installed plugins with
+   `[goals]`; the web shows a checkbox only for those that are on. A plugin that is off and was
+   excluded stays in `goal_nudges_exclude` when another box changes, so turning it on again does
+   not silently start nudges about it.
+3. **Saving.** Every value of the block is saved as soon as it changes (one `core_settings_set`
+   each); the quiet window has one save for both ends and sends them in the order that never makes
+   the window empty on the way (the host refuses `quiet_start` equal to `quiet_end`). A refusal
+   (N or M out of range) is shown under the block.
+4. **One screen.** Settings → General keeps to one 1440×900 screen in the two-column themes: look,
+   server and session stack on the left, time and goal nudges on the right. The theme «Список» is
+   one column by design and scrolls, as it did before this block.
+
+## Amendment of 2026-12-01: phase 4, activity
+
+`activity_goals` (ADR-0147 section 8) follows section 1 with one change:
+
+1. **At most 64 items (section 1, "one per goal in force").** C12 `GoalState.items` holds at most
+   64, and the activity plugin's kinds have no limit, so a day and a week goal of 33 kinds would
+   already break the contract. A plugin with more goals than that keeps the ones still `under`
+   first, in its own order, then the others up to 64. Only an `under` item can be a nudge
+   (section 3, rule 1), so nothing the core could say is lost.
+2. **Language.** The host fetches the state in the install language (`engine.language`); the
+   labels and units of the offer are in that language, whatever the turn's language.
+3. **Open questions.** Phase 4 touches none of them.
+
 ## Amendment of 2026-12-01: phase 5, the lone evening message
 
 Phase 5 (C1 1.9.0, `paseka-plugins`, `crates/core/src/plugins/host/lone.rs`, the inbox's policy
