@@ -435,7 +435,7 @@ class Dispatcher:
                                     'deny_tools', 'body', 'step', 'review', 'task_type', 'source', 'created_by',
                                     'priority', 'assignee', 'on_unavailable', 'model', 'effort', 'panel', 'executor',
                                     'script', 'script_timeout', 'deliver', 'gate_timeout', 'owner_visible', 'tag',
-                                    'reminder')}
+                                    'reminder', 'via')}
         fields.update(card_class='series_run', kind='task', lane=api.KINDS['task'], idem_key=f"series:{s['id']}:{period}", not_before=start,
                       series_period=period, urgent=0)
         if s['series_start_window'] is not None:
@@ -531,9 +531,9 @@ class Dispatcher:
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
                 if r['provider_failure']:
-                    self.record_provider_failure(r)
+                    self.record_provider_failure(r, c['via'])
                 elif r['status'] == 'exited' and r['exit_code'] == 0:
-                    self.conn.execute('DELETE FROM meta WHERE key=?', (f"provider_cooldown:{r['vendor']}",))
+                    self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))
                 if r['provider_failure'] and c['assignee'] is not None and c['on_unavailable'] == 'wait':
                     if store.cas_card(self.conn, c, 'queued'):
                         store.event(self.conn, c['id'], 'assignee_provider_wait',
@@ -543,7 +543,7 @@ class Dispatcher:
                     return 1
                 if r['provider_failure']:
                     allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(),
-                                                         tag=c['tag'])
+                                                         tag=c['tag'], via=c['via'])
                     vendors = [v for v in self.cfg['ladder'][c['step']]
                                if v in self.cfg['vendors'] and not self.cfg['vendors'][v].get('disabled')]
                     if len(vendors) > 1 and not any(v in allowed for v in vendors) and all(
@@ -595,7 +595,7 @@ class Dispatcher:
     def handle_panel_run(self, c, r):
         """Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
         if r['provider_failure']:
-            self.record_provider_failure(r)
+            self.record_provider_failure(r, c['via'])
         report = api.fresh_report(self.conn, r['id'])
         if r['status'] != 'exited' or r['exit_code'] != 0 or r['provider_failure'] or not report or not report.strip():
             reason = f"panel {r['member']} {r['provider_failure'] or r['error'] or r['outcome'] or r['status']}"
@@ -603,7 +603,7 @@ class Dispatcher:
                 reason = f"panel {r['member']} missing report"
             self.fail(c, reason, retry_state='running', backoff=not r['provider_failure'])
             return 1
-        self.conn.execute('DELETE FROM meta WHERE key=?', (f"provider_cooldown:{r['vendor']}",))
+        self.conn.execute('DELETE FROM meta WHERE key=?', (heads.cooldown_key(r['vendor'], c['via']),))
         if r['member'] == store.SYNTHESIS:
             missing = [m['label'] for m in json.loads(c['panel'])
                        if not re.search(r'(?<![\w-])' + re.escape(m['label']) + r'(?![\w-])', report)]
@@ -632,9 +632,10 @@ class Dispatcher:
         return (r['status'] == 'exited' and r['exit_code'] == 0 and not r['provider_failure']
                 and bool((api.fresh_report(self.conn, r['id']) or '').strip()))
 
-    def record_provider_failure(self, r):
-        """Persist the vendor's next eligible time after a handled worker failure."""
-        key = f"provider_cooldown:{r['vendor']}"
+    def record_provider_failure(self, r, via=None):
+        """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
+        only that vendor's via path (heads.cooldown_key), never the vendor's own heads."""
+        key = heads.cooldown_key(r['vendor'], via)
         prior, _ = store.meta_get(self.conn, key)
         failures = (prior['failures'] if prior else 0) + 1
         cooldown = self.cfg.get('provider_cooldown', {})
@@ -648,13 +649,13 @@ class Dispatcher:
         attempts = self.conn.execute("SELECT count(*) FROM runs WHERE card_id=? AND round=? AND role='worker'",
                                      (c['id'], c['round'])).fetchone()[0]
         other = heads.OTHER[r['vendor']]
-        allowed, _ = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'])
+        allowed, _ = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
         if attempts != 1 or other not in allowed or other not in self.cfg['ladder'][c['step']]:
             return False
         head = heads.worker_head(self.cfg, c, other)
         try:
             heads.command(self.cfg, other, head['model'], head['effort'], c['workdir'], r['run_dir'],
-                          json.loads(c['deny_tools']))
+                          json.loads(c['deny_tools']), via=c['via'])
         except FileNotFoundError:
             return False
         if store.cas_card(self.conn, c, 'queued'):
@@ -1868,7 +1869,7 @@ class Dispatcher:
                                 wait_reason=api.WAIT_TAG)
                 return None
         fallback_reason = None
-        allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'])
+        allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
         if synthesis:
             prior = self.panel_runs(c, c['round']).get(store.SYNTHESIS)
             if prior is not None and not prior['handled']:
@@ -1960,7 +1961,7 @@ class Dispatcher:
                       and self.cfg['vendors'][vendor].get('live_input', True))
         try:
             argv = heads.command(self.cfg, vendor, head['model'], head['effort'], workdir, run_dir,
-                                json.loads(c['deny_tools']), live=live_input)
+                                json.loads(c['deny_tools']), live=live_input, via=c['via'])
         except FileNotFoundError as e:
             if member is not None:
                 self.wait_for_panel_member(c, member, str(e))
@@ -1982,7 +1983,7 @@ class Dispatcher:
                 latest = self.panel_runs(cur, round_no).get(store.SYNTHESIS)
                 if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
                     return None
-                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
+                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])
                 if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = store.SYNTHESIS
@@ -1994,7 +1995,7 @@ class Dispatcher:
                 latest = self.panel_runs(cur, round_no).get(member['label'])
                 if latest is not None and (not latest['handled'] or self.panel_success(latest)):
                     return None
-                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
+                allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'], via=cur['via'])
                 if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = member['label']
@@ -2055,7 +2056,8 @@ class Dispatcher:
                 self.record_urgent(c['id'], rid, bypass)
             if member is not None:
                 self.conn.execute('DELETE FROM meta WHERE key=?', (f"panel_wait:{c['id']}:{member['label']}",))
-        job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag']), 'prompt': prompt,
+        job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag'], c['via']),
+               'env_files': heads.via_env_files(self.cfg, c['via']), 'prompt': prompt,
                'timeout': self.cfg['timeouts'].get(c['step'], 3600), 'vendor': vendor, 'role': role,
                'report_file': report_file, 'live_input': live_input,
                'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools'])}
