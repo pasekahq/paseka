@@ -55,8 +55,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never a credential path, key, token, bearer or amount of money. `api.models_edit = false`
   refuses the switch before the engine is asked.
 - Dependencies are the ones ADR-0130 names: `paseka-contracts`, `serde_json`, `sha2`, and `rustix`
-  (`net`, for `SO_PEERCRED`, ADR-0138). No HTTP
+  (`net`, for `SO_PEERCRED`, ADR-0138), and `miniz_oxide` (deflate for gzip, ADR-0146). No HTTP
   framework, async runtime or TLS crate; a new one needs an ADR.
+- **Round trips and transport** (ADR-0146): `GET /api/bootstrap` gives the session, settings and
+  plugins at once, and the client asks a page's data beside it; `POST /api/plugins/<p>/calls`
+  passes 1 to 32 calls to the host one by one, unchanged, and the client merges a view's
+  identical calls into one batch. The embedded files are gzip-compressed once (`src/gzip.rs`) and
+  named in `index.html` with `?v=<assets::version>`, served `immutable` with that version and
+  `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.
+  Connections stay open (HTTP/1.1 keep-alive, 5 s idle, at most 100 requests) while fewer than
+  six are being served.
 - The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the
   wrong kind is refused `invalid` before the host is asked) and reads each answer as a
   `ClientResponse`, whose `result` stays a JSON value so it passes through unchanged.

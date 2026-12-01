@@ -1,5 +1,6 @@
-//! The HTTP/1.1 of one connection: one request read within its limits, one answer with
-//! `Server: paseka-api <build identity>`, `Content-Length` and `Connection: close`.
+//! The HTTP/1.1 of one connection: requests read within their limits one after another, each
+//! answer with `Server: paseka-api <build identity>`, `Content-Length` and `Connection:
+//! keep-alive` or `close` (ADR-0146).
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -86,11 +87,20 @@ impl Response {
         self
     }
 
-    /// Writes the answer to `out`; a `HEAD` request gets no body.
+    /// Writes the answer to `out` with `Connection: close`; a `HEAD` request gets no body.
     ///
     /// # Errors
     /// The write error.
     pub fn write(&self, out: &mut impl Write, head_only: bool) -> io::Result<()> {
+        self.write_on(out, head_only, false)
+    }
+
+    /// Writes the answer to `out`, saying whether the connection stays open for the next
+    /// request; a `HEAD` request gets no body.
+    ///
+    /// # Errors
+    /// The write error.
+    pub fn write_on(&self, out: &mut impl Write, head_only: bool, keep: bool) -> io::Result<()> {
         let mut text = format!(
             "HTTP/1.1 {} {}\r\nServer: paseka-api {BUILD_VERSION}\r\n",
             self.status,
@@ -104,8 +114,9 @@ impl Response {
         }
         let _ = write!(
             text,
-            "Content-Length: {}\r\nConnection: close\r\n\r\n",
-            self.body.len()
+            "Content-Length: {}\r\nConnection: {}\r\n\r\n",
+            self.body.len(),
+            if keep { "keep-alive" } else { "close" }
         );
         let mut bytes = text.into_bytes();
         if !head_only {
@@ -148,7 +159,28 @@ fn reason(status: u16) -> &'static str {
 /// The status that answers a request outside the limits, or `None` when the peer sent
 /// nothing usable (closed, timed out).
 pub fn read_request(input: &mut impl Read) -> Result<Request, Option<u16>> {
-    let mut buf = Vec::new();
+    let mut carry = Vec::new();
+    let (request, _) = read_next(input, &mut carry)?;
+    // One request per read: bytes after its body are not another one here.
+    if carry.is_empty() {
+        Ok(request)
+    } else {
+        Err(Some(400))
+    }
+}
+
+/// Reads the next request of a connection from `carry` (the bytes read after the last one) and
+/// `input`, leaving in `carry` what follows it; whether the client keeps the connection open
+/// (HTTP/1.1 without `Connection: close`).
+///
+/// # Errors
+/// The status that answers a request outside the limits, or `None` when the peer sent
+/// nothing usable (closed, timed out).
+pub fn read_next(
+    input: &mut impl Read,
+    carry: &mut Vec<u8>,
+) -> Result<(Request, bool), Option<u16>> {
+    let mut buf = std::mem::take(carry);
     let mut piece = [0u8; 4096];
     let end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -176,6 +208,7 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Option<u16>> {
     if !version.starts_with("HTTP/1.") || method.is_empty() {
         return Err(Some(400));
     }
+    let http11 = version == "HTTP/1.1";
     let mut headers = Vec::new();
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(Some(400))?;
@@ -210,10 +243,12 @@ pub fn read_request(input: &mut impl Read) -> Result<Request, Option<u16>> {
             Ok(n) => body.extend_from_slice(&piece[..n]),
         }
     }
-    if body.len() > length {
-        return Err(Some(400));
-    }
-    Ok(Request { body, ..request })
+    *carry = body.split_off(length);
+    let keep = http11
+        && !request
+            .header("connection")
+            .is_some_and(|c| c.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")));
+    Ok((Request { body, ..request }, keep))
 }
 
 #[cfg(test)]
@@ -244,6 +279,32 @@ mod tests {
         assert_eq!(
             read_request(&mut &b"POST /mcp HTTP/1.1\r\nContent-Length: 9\r\n\r\n{}"[..]),
             Err(None)
+        );
+    }
+
+    #[test]
+    fn reads_the_requests_of_one_connection_one_after_another() {
+        let raw = b"POST /a HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}GET /b HTTP/1.1\r\nConnection: close\r\n\r\nGET /c HTTP/1.0\r\n\r\n";
+        let mut input = &raw[..];
+        let mut carry = Vec::new();
+        let (a, keep) = read_next(&mut input, &mut carry).unwrap();
+        assert_eq!(
+            (a.path.as_str(), a.body.as_slice(), keep),
+            ("/a", &b"{}"[..], true)
+        );
+        let (b, keep) = read_next(&mut input, &mut carry).unwrap();
+        assert_eq!((b.path.as_str(), keep), ("/b", false));
+        let (c, keep) = read_next(&mut input, &mut carry).unwrap();
+        assert_eq!((c.path.as_str(), keep), ("/c", false));
+        assert_eq!(read_next(&mut input, &mut carry), Err(None));
+        let mut out = Vec::new();
+        Response::empty(204)
+            .write_on(&mut out, false, true)
+            .unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("Connection: keep-alive\r\n")
         );
     }
 }
