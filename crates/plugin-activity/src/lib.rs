@@ -1,4 +1,4 @@
-//! The program of the activity product plugin «Спорт и движение» (ADR-0141, ADR-0147): one C12
+//! The program of the activity product plugin "Sport and movement" (ADR-0141, ADR-0147): one C12
 //! `Request` in, one `Response` out; the store, its migrations, and the tools.
 
 #![forbid(unsafe_code)]

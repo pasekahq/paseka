@@ -1756,7 +1756,7 @@ fn the_activity_package_is_a_plugin_of_the_host() {
     let kinds = host
         .call("activity", "activity_kinds", Map::new(), Face::Client, "ru")
         .unwrap();
-    // No kind is seeded: only the built-in «Шаги» is offered to turn on (ADR-0152).
+    // No kind is seeded: only the built-in "Steps" is offered to turn on (ADR-0152).
     assert_eq!(kinds["items"][0]["id"], Value::Null);
     assert_eq!(kinds["items"][0]["builtin"], json!("steps"));
     assert_eq!(kinds["items"].as_array().map(Vec::len), Some(1));
@@ -1997,7 +1997,7 @@ fn a_package_before_c12_0_1_6_gets_no_broker_and_no_secret() {
     );
 }
 
-/// Home's «Ждёт вас» from the daemon's kept list: with the refresher running, a read after the
+/// Home's "Waiting for you" from the daemon's kept list: with the refresher running, a read after the
 /// list was asked starts no program; asking or answering a question through `<name>_waiting`
 /// shows on the next read at once, without waiting for the refresher.
 #[test]

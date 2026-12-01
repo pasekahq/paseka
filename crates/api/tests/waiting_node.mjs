@@ -1,4 +1,4 @@
-// «Ждёт вас» under Node (the owner, msg:15263): `PasekaViews.waitingList` from the dashboard's own
+// "Waiting for you" under Node (the owner, msg:15263): `PasekaViews.waitingList` from the dashboard's own
 // `i18n.js` and `views.js`, on a small stand-in DOM. An answered question turns green and leaves
 // the list; one the plugin refuses as already answered (`conflict`) leaves it the same way, in
 // Russian and never as an error; any other failure keeps the question and says so in Russian

@@ -1,9 +1,9 @@
-# ADR-0141: The activity plugin «Спорт и движение»: the owner's own kinds and goals, devices as optional sources
+# ADR-0141: The activity plugin "Sport and movement": the owner's own kinds and goals, devices as optional sources
 
 Status: accepted
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
-Amended by: ADR-0152 (built-in «Шаги» and «Бег» filled by any source with no question, «Шаги» also turned on by hand; every other kind stays the owner's; sections 2 and 4), ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
+Amended by: ADR-0152 (built-in "Steps" and "Running" filled by any source with no question, "Steps" also turned on by hand; every other kind stays the owner's; sections 2 and 4), ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
 Relates to: ADR-0126 (product plugins; `garmin` worked through in section 10, `body` in phase 5),
 ADR-0129 (C12 and the host), ADR-0130 (paseka-api and the web client), ADR-0133 (the crate of a
 plugin's program, the pattern for `plugin-activity`), ADR-0139 (one evening summary with a block
@@ -13,7 +13,7 @@ from each plugin)
 
 The owner's remarks on the dashboard (2026-12-01, remark 11):
 
-- A new tab and module «Спорт и движение», its own plugin, not part of nutrition. Before the
+- A new tab and module "Sport and movement", its own plugin, not part of nutrition. Before the
   dashboard, the steps were on the nutrition tab of the old prototype; they do not belong there.
 - The owner enters his own goals: steps, push-ups, runs and so on.
 - The kinds of activity are configurable: the owner creates and edits them freely (he does
@@ -30,7 +30,7 @@ takes only the activity part out of it, as the owner asked. Sleep and weight sta
 
 ### 1. The plugin
 
-`activity` («Спорт и движение» / "Sport and movement") is a product plugin by the test of
+`activity` ("Sport and movement" / "Sport and movement") is a product plugin by the test of
 ADR-0126 section 1. It owns the owner's activity kinds, goals and entries, and it is complete
 without any device. Its logic is one program, `paseka-plugin-activity` (crate
 `crates/plugin-activity`, its own crate record like ADR-0133), and the package
@@ -68,7 +68,7 @@ source's day through the source's read tool and writes entries with `origin = so
 and the device's id as `source_ref`. A re-sync updates the entry in place and never adds a
 second one.
 
-- A device type with no confirmed `source_map` row becomes one question on «Ждёт вас»: which
+- A device type with no confirmed `source_map` row becomes one question on "Waiting for you": which
   kind is it, or should it be ignored. The answer is kept.
 - A manual entry and a device entry of the same kind and day may describe the same thing.
   The program does not guess: it opens one question (keep both, keep the device's, keep mine).
@@ -83,7 +83,7 @@ then Strava and other watches, each its own record when it is built.
 
 - Web tab: one `stat` per kind with a goal (today, or this week for a weekly goal), a `ledger`
   of the day's entries, a `matrix` of the week by kind, and a `series` over 30 days per kind.
-  The kinds and goals form lives in Settings → Plugins → «Спорт и движение» (the owner's remark 9).
+  The kinds and goals form lives in Settings → Plugins → "Sport and movement" (the owner's remark 9).
 - The evening summary (ADR-0139) gets one block: each goal against the day.
 - No reminder of its own by default. A schedule «напоминать про цель в» is a plugin setting and
   stays empty until the owner sets it.
@@ -115,7 +115,7 @@ not an instruction).
 
 Each has a default the phases use unless the owner says otherwise.
 
-1. Name and id: «Спорт и движение» in the interface, `activity` in code. Default: yes.
+1. Name and id: "Sport and movement" in the interface, `activity` in code. Default: yes.
 2. Goal periods: day, week, month. Default: day and week only in phase 1.
 3. Manual and device entry of the same thing: ask each time, or always prefer the device.
    Default: ask.
@@ -131,7 +131,7 @@ Each has a default the phases use unless the owner says otherwise.
 
 Through the secretary, msg 15171 with its defaults, confirmed by msg 15173 («Запускай»):
 
-1. «Спорт и движение» in the interface, `activity` in code (default).
+1. "Sport and movement" in the interface, `activity` in code (default).
 2. Goal periods: day and week only, no month.
 3. A manual entry and a device's of the same thing: ask which record to keep (default; phase 2).
 4. Garmin: optional, through the unofficial client, with the warning on its settings page

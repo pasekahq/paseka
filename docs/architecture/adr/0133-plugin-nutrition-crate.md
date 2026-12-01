@@ -64,7 +64,7 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
 
 ## Amendment of 2026-11-30: questions the program opens itself
 
-"Ждёт вас" had a tool and no question (hive card h_b4d6d096). Now:
+"Waiting for you" had a tool and no question (hive card h_b4d6d096). Now:
 
 - `nutrition_log` still logs a catalogue item without an amount at once, as its usual portion
   or one piece (an alias without a question, ADR-0126 section 11), and in the same transaction

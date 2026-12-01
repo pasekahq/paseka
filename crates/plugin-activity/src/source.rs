@@ -5,7 +5,7 @@
 //! - writes each record as an entry with `origin = source:garmin` and the device's id as
 //!   `source_ref`; a re-sync updates that entry in place (a revision only when the amount
 //!   changed) and never adds a second one;
-//! - files the day's steps and every run into the built-in kinds «Шаги» and «Бег» (ADR-0152),
+//! - files the day's steps and every run into the built-in kinds "Steps" and "Running" (ADR-0152),
 //!   created the first time a source supplies them, with no question; the run model is the
 //!   source's distance, duration and start, whatever the source (Garmin now, Strava later);
 //! - asks once per other device type which kind of the owner's it is, or never to record it, and
@@ -39,9 +39,9 @@ use crate::{Relay, amount, kind, time};
 pub const SYNC_TOOL: &str = "activity_source_sync";
 /// The first source (ADR-0141 section 4).
 pub const GARMIN: &str = "garmin";
-/// The device type of a day's step count, and the key of the built-in kind «Шаги».
+/// The device type of a day's step count, and the key of the built-in kind "Steps".
 pub const STEPS: &str = "steps";
-/// The key of the built-in kind «Бег».
+/// The key of the built-in kind "Running".
 pub const RUNNING: &str = "running";
 
 /// A built-in kind (ADR-0152): the plugin's own, filled by any source that supplies it.
@@ -1547,7 +1547,7 @@ pub fn adopt(conn: &Connection, ctx: &Ctx, counts: &mut Counts) -> Result<(), Fa
     Ok(())
 }
 
-/// [`adopt`] and [`refresh_type_questions`] before «Ждёт вас» is read: answers the events of the
+/// [`adopt`] and [`refresh_type_questions`] before "Waiting for you" is read: answers the events of the
 /// days filed.
 ///
 /// # Errors
