@@ -1418,7 +1418,7 @@ fn the_finances_package_is_a_plugin_of_the_host() {
             .map(|w| w.cron)
             .collect()
     };
-    assert!(salary(&host).is_empty());
+    assert_eq!(salary(&host), Vec::<String>::new());
     host.set_setting("finances", "salary_day", "27", None, "ru")
         .unwrap();
     assert_eq!(salary(&host), ["0 10 27,28,29 * *"]);
@@ -1431,10 +1431,10 @@ fn the_finances_package_is_a_plugin_of_the_host() {
     assert_eq!(salary(&host), ["30 9 27,28,29 * *"]);
     host.set_setting("finances", "salary_day", "30", None, "ru")
         .unwrap();
-    assert!(salary(&host).is_empty());
+    assert_eq!(salary(&host), Vec::<String>::new());
     host.set_setting("finances", "salary_day", "", None, "ru")
         .unwrap();
-    assert!(salary(&host).is_empty());
+    assert_eq!(salary(&host), Vec::<String>::new());
 
     let store = host.store_dir("finances");
     let bytes = fs::read(store.join("store.sqlite")).unwrap();
