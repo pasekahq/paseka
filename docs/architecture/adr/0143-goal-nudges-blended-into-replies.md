@@ -256,8 +256,9 @@ only when all of these hold:
 - no owner turn since the quiet window ended that day (the last `goals_context` call);
 - no nudge used that day and no pause;
 - at least one item passes section 3 at that moment;
-- the evening summary is not due within the next 90 minutes. The summary reports the day anyway,
-  and the owner gets one evening message, not two.
+- the evening summary is not due within the next 90 minutes (amended in phase 5: nor was it sent
+  in the last 90 minutes, see the amendment below). The summary reports the day anyway, and the
+  owner gets one evening message, not two.
 
 The event:
 
@@ -434,3 +435,34 @@ because the text as written did not fit the engine:
    or without the socket, and a down or slow host. Whether the model leaves a serious topic alone
    stays the model's judgement under the seed of section 7, checked live on the reference
    deployment until the scenarios exist.
+
+## Amendment of 2026-12-01: phase 5, the lone evening message
+
+Phase 5 (C1 1.9.0, `paseka-plugins`, `crates/core/src/plugins/host/lone.rs`, the inbox's policy
+in `crates/core/src/prompt.rs`) follows section 8 with these changes, each because the text as
+written did not work:
+
+1. **The summary on either side.** The message is held back when the evening summary's time is
+   within 90 minutes of the check on either side, not only ahead of it. With the summary at 21:30
+   and the check at 22:00, "not due within the next 90 minutes" holds, and the owner would get two
+   evening messages half an hour apart, which the rule exists to prevent.
+2. **It counts as a used nudge.** A published message is recorded as a used offer of the day (id
+   `core:goals:<day>`), so it counts toward N and M. Without that, the owner's reply to it before
+   the last call would open the gate (no nudge used yet) and get the same gaps again as a line.
+3. **No recorded turn, no message.** The host knows the owner's turns only through
+   `goals_context`, and an engine without `plugins.socket` never asks it (phase 2 amendment 1).
+   When no owner turn was ever recorded, "no owner turn since the quiet window ended" cannot be
+   told from "the engine never asks", so no message is sent (`unknown_turns`). Otherwise an
+   install whose engine does not ask would get the message every evening, however much the owner
+   wrote.
+4. **`goal_nudges` off stops it too**, and so do the quiet window and the last call: a check the
+   host missed (it was down at the time) still runs until the last call, then the day is skipped.
+5. **One decision a day, one audit line.** The host decides once per logical day at the check
+   time and keeps the day in `core_state` (`goal_nudges.last_lone_day`), so a restart sends
+   nothing twice. The audit line says `published as core:goals:<day>` or `none (<reason>)`, the
+   reason one of `off`, `paused`, `missed`, `spoke`, `unknown_turns`, `nudged`, `summary` and
+   `no_gaps`; a failed publish is tried again a minute later, as the summary's.
+6. **No marker in the message.** The inbox's turn has no offer, so the engine drops a line that
+   begins with `⟦goal⟧` (phase 2 amendment 3). The policy says to send the gaps without the marker.
+7. **Open questions.** No answer of the owner to them was found that differs from the defaults;
+   the option stays off on the reference deployment until the owner turns it on.

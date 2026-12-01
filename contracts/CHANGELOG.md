@@ -5,6 +5,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.9.0
+- `Kind` gains `goal_nudge` (additive, ADR-0143 section 8): the core's lone evening goal nudge,
+  off by default (core setting `goal_nudges_lone_message`). The plugin host publishes it at most
+  once a logical day, three hours before the quiet window, only when the owner wrote nothing since
+  the window ended, no nudge was used that day, nudges are not paused, a gap passes the filters of
+  section 3 and the evening summary is not within 90 minutes; id `core:goals:<day>`, payload a JSON
+  object with `source` `core`, the logical `day`, `lang`, `tone` and `items` as in a C12
+  `GoalOffer`. The inbox gives it a policy of its own: one short message in the tone, or
+  `NO_REPLY_DONE`.
+
 ## C12 0.1.5
 - Additive (ADR-0150): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
   of the month) and `Schedule.days` (1 to 7, the days in a row it falls on); with `at_setting` the
