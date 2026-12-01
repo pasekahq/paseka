@@ -16,7 +16,9 @@ the link there. A public address is the owner's choice: a reverse proxy with TLS
 
 Home (ADR-0130 section 8) shows what the assistant is doing from the hive: the agents' board, what
 waits for you, your goals and "next", the plugins' and your own reminder series. The board opens
-from a cache at once and refreshes behind. Every plugin that is on adds a tab drawn from its view
+from a cache at once and refreshes behind; a card's title opens the card, read only: what
+it waits for, its rounds with each run, the gate and the judge's verdict, the steers and its
+report. Every plugin that is on adds a tab drawn from its view
 spec ([product plugins](plugins.md), for example nutrition with calories, protein, fat and carbs).
 The core prompts are edited in Settings → "Assistant settings", behind the warning: they are kept
 in a store with the history of versions, the web edits them, and the assistant can only propose a

@@ -213,6 +213,7 @@ impl Server {
             ("GET", ["session"]) => Response::json(200, &self.session_info()),
             ("GET", ["home"]) => Response::json(200, &self.home(lang)),
             ("GET", ["board"]) => self.board(),
+            ("GET", ["board", "card", id]) => self.board_card(id),
             ("GET", ["settings"]) => Response::json(200, &self.core_settings()),
             ("GET", ["models"]) => self.models(None),
             ("PUT", ["models", "chat"]) => {
@@ -584,6 +585,31 @@ impl Server {
             Err(e) => {
                 eprintln!("paseka-api: board: {e}");
                 refusal(503, "unavailable", "the hive's board cannot be read now")
+            }
+        }
+    }
+
+    /// One card of the agents' board from the inside, read only (`board::card_view`).
+    fn board_card(&self, id: &str) -> Response {
+        let Some(board) = self.board.as_ref() else {
+            return refusal(
+                404,
+                "not_configured",
+                "no hive: set hive_mcp.hive_command and hive_mcp.hive_config",
+            );
+        };
+        if !board::card_id(id) {
+            return refusal(404, "unknown_card", "no such card");
+        }
+        match board.card(id) {
+            Ok(Some(read)) => Response::json(
+                200,
+                &board::card_view(&read, self.now(), &|t| self.local_time(t)),
+            ),
+            Ok(None) => refusal(404, "unknown_card", "no such card"),
+            Err(e) => {
+                eprintln!("paseka-api: board: card: {e}");
+                refusal(503, "unavailable", "the hive's card cannot be read now")
             }
         }
     }

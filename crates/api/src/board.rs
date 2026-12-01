@@ -41,6 +41,14 @@ pub const MAX_HOME: usize = 12;
 pub const HORIZON_S: i64 = 14 * 86_400;
 /// The board's columns, in the order the client draws them.
 pub const COLUMNS: [&str; 5] = ["queue", "working", "waiting", "check", "done"];
+/// The most characters of a card's report the card view gives (`file <id> REPORT.md`).
+pub const MAX_REPORT: usize = 64 * 1024;
+/// The most characters of a goal, a judge's reason or a steer the card view gives.
+pub const MAX_TEXT: usize = 6000;
+/// The most characters of a gate's output, an error or a head's command the card view gives.
+pub const MAX_LINE: usize = 2000;
+/// The most recent actions of a working head the card view gives.
+pub const MAX_ACTIONS: usize = 10;
 /// Variables of the daemon's environment the CLI keeps; everything else is cleared.
 pub const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "LANG", "XDG_RUNTIME_DIR"];
 const POLL: Duration = Duration::from_millis(20);
@@ -66,6 +74,36 @@ pub trait Board: Send + Sync {
     fn refreshing(&self) -> bool {
         false
     }
+
+    /// One card from the inside, read only: the output of `inspect <id> --json --no-github`
+    /// and, when the card's workspace has one, of `file <id> REPORT.md`; none for a card the
+    /// hive does not know.
+    ///
+    /// # Errors
+    /// One line saying why the card cannot be read.
+    fn card(&self, id: &str) -> Result<Option<CardRead>, String> {
+        let _ = id;
+        Err("this board reads no single card".into())
+    }
+}
+
+/// What the hive's CLI gives of one card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardRead {
+    /// The output of `inspect <id> --json --no-github`.
+    pub inspect: Value,
+    /// The output of `file <id> REPORT.md`, none when the card has no report file.
+    pub report: Option<Value>,
+}
+
+/// Whether `id` is a hive card's id: `h_` and 4 to 32 lowercase hex digits.
+pub fn card_id(id: &str) -> bool {
+    id.strip_prefix("h_").is_some_and(|hex| {
+        (4..=32).contains(&hex.len())
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// The board of the hive's CLI, one run per [`FRESH`] at most, one run at a time.
@@ -83,6 +121,8 @@ struct Inner {
     run: Mutex<()>,
     /// Whether a background run is going.
     refreshing: Mutex<bool>,
+    /// Held for the reading of one card: one card read at a time.
+    card: Mutex<()>,
 }
 
 impl Cli {
@@ -101,6 +141,7 @@ impl Cli {
                 cache: Mutex::new(None),
                 run: Mutex::new(()),
                 refreshing: Mutex::new(false),
+                card: Mutex::new(()),
             }),
         }
     }
@@ -165,18 +206,59 @@ impl Board for Cli {
     fn refreshing(&self) -> bool {
         *lock(&self.inner.refreshing)
     }
+
+    fn card(&self, id: &str) -> Result<Option<CardRead>, String> {
+        if !card_id(id) {
+            return Ok(None);
+        }
+        let _one = lock(&self.inner.card);
+        let cli = &self.inner.cli;
+        let inspect = match run_args(cli, &["inspect", id, "--json", "--no-github"]) {
+            Ok(out) => serde_json::from_slice::<Value>(&out)
+                .map_err(|e| format!("the hive's card is not JSON: {e}"))?,
+            Err(Failure::Refused(line)) if line.ends_with("no such card") => return Ok(None),
+            Err(Failure::Refused(line)) => return Err(format!("the hive's CLI failed: {line}")),
+            Err(Failure::Other(e)) => return Err(e),
+        };
+        let limit = MAX_REPORT.to_string();
+        // A card without REPORT.md (not run yet, or a report kept in the hive only) has none.
+        let report = run_args(cli, &["file", id, "REPORT.md", "--limit", &limit])
+            .ok()
+            .and_then(|out| serde_json::from_slice::<Value>(&out).ok())
+            .filter(|v| v["text"].is_string());
+        Ok(Some(CardRead { inspect, report }))
+    }
 }
 
 /// Runs `<argv> board --json` with the environment cleared to [`KEPT_ENV`] and `HIVE_CONFIG`.
 fn run(cli: &HiveCli) -> Result<Value, String> {
+    let out = run_args(cli, &["board", "--json"]).map_err(|e| match e {
+        Failure::Refused(line) => format!("the hive's CLI failed: {line}"),
+        Failure::Other(e) => e,
+    })?;
+    serde_json::from_slice(&out).map_err(|e| format!("the hive's board is not JSON: {e}"))
+}
+
+/// Why a run of the CLI gave no output.
+#[derive(Debug)]
+enum Failure {
+    /// It exited with an error; the last line it wrote to stderr.
+    Refused(String),
+    /// It could not be started, timed out or wrote too much.
+    Other(String),
+}
+
+/// Runs `<argv> <args>` with the environment cleared to [`KEPT_ENV`] and `HIVE_CONFIG`; its
+/// stdout of at most [`MAX_STDOUT`] bytes.
+fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
     let (program, args) = cli
         .argv
         .split_first()
-        .ok_or_else(|| "hive_mcp.hive_command is empty".to_owned())?;
+        .ok_or_else(|| Failure::Other("hive_mcp.hive_command is empty".to_owned()))?;
     let mut command = Command::new(program);
     command
         .args(args)
-        .args(["board", "--json"])
+        .args(extra)
         .env_clear()
         .env("HIVE_CONFIG", &cli.config)
         .stdin(Stdio::null())
@@ -189,14 +271,16 @@ fn run(cli: &HiveCli) -> Result<Value, String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|e| format!("the hive's CLI could not be started: {e}"))?;
+        .map_err(|e| Failure::Other(format!("the hive's CLI could not be started: {e}")))?;
     let stdout = reader(child.stdout.take(), MAX_STDOUT);
     let stderr = reader(child.stderr.take(), MAX_STDERR);
-    let status = wait(&mut child, TIMEOUT)?;
+    let status = wait(&mut child, TIMEOUT).map_err(Failure::Other)?;
     let out = stdout.join().unwrap_or_default();
     let err = stderr.join().unwrap_or_default();
     if out.len() > MAX_STDOUT {
-        return Err("the hive's board is larger than is read".into());
+        return Err(Failure::Other(
+            "the hive's answer is larger than is read".into(),
+        ));
     }
     if !status.success() {
         let last = String::from_utf8_lossy(&err)
@@ -207,9 +291,9 @@ fn run(cli: &HiveCli) -> Result<Value, String> {
             .chars()
             .take(200)
             .collect::<String>();
-        return Err(format!("the hive's CLI failed ({status}): {last}"));
+        return Err(Failure::Refused(format!("({status}) {last}")));
     }
-    serde_json::from_slice(&out).map_err(|e| format!("the hive's board is not JSON: {e}"))
+    Ok(out)
 }
 
 fn reader<R: std::io::Read + Send + 'static>(
@@ -364,6 +448,366 @@ pub fn columns(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Val
         })
         .collect();
     json!({"now_local": local(now), "columns": columns})
+}
+
+/// `text` cut to `n` characters, with a mark of how many were left out.
+fn cut(text: &str, n: usize) -> String {
+    let count = text.chars().count();
+    if count <= n {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(n).collect();
+    out.push_str(&format!("\n… [+{}]", count - n));
+    out
+}
+
+/// The string at `value`, cut to `n` characters; none for no string or a blank one.
+fn text(value: &Value, n: usize) -> Option<Value> {
+    value
+        .as_str()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| json!(cut(t, n)))
+}
+
+/// `keys` of `from` copied into `out` as they are, a null left out.
+fn copy(out: &mut Map<String, Value>, from: &Value, keys: &[&str]) {
+    for key in keys {
+        if let Some(v) = from.get(*key).filter(|v| !v.is_null()) {
+            out.insert((*key).into(), v.clone());
+        }
+    }
+}
+
+/// `key` of `from` as the install's wall time under `name`, when it is a time.
+fn time(
+    out: &mut Map<String, Value>,
+    name: &str,
+    from: &Value,
+    key: &str,
+    local: &dyn Fn(i64) -> String,
+) {
+    if let Some(at) = int(&from[key]) {
+        out.insert(name.into(), json!(local(at)));
+    }
+}
+
+/// Where a card stands in the hive's queue and what it waits for.
+fn wait_view(q: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value {
+    let mut wait = Map::new();
+    copy(
+        &mut wait,
+        q,
+        &["column", "position", "queue_length", "retry_streak"],
+    );
+    if let Some(w) = q["wait"].as_object() {
+        let w = Value::Object(w.clone());
+        copy(&mut wait, &w, &["cause", "badge", "cards"]);
+        if let Some(r) = text(&w["reason"], MAX_LINE) {
+            wait.insert("reason".into(), r);
+        }
+        if let Some(until) = int(&w["until"]) {
+            if until - now <= 366 * 86_400 {
+                wait.insert("until_local".into(), json!(local(until)));
+            } else {
+                wait.insert("open_ended".into(), json!(true));
+            }
+        }
+    }
+    time(&mut wait, "retry_local", q, "retry_at", local);
+    time(&mut wait, "since_local", q, "waiting_since", local);
+    for key in ["executor_wait", "budget_wait"] {
+        if let Some(v) = q.get(key).filter(|v| !v.is_null()) {
+            wait.insert(key.into(), json!(cut(&v.to_string(), 300)));
+        }
+    }
+    Value::Object(wait)
+}
+
+/// A card's epic, children, the cards it waits on and those that wait on it, as id, state and
+/// title.
+fn links_view(l: &Value) -> Value {
+    let brief = |v: &Value| -> Value {
+        let mut m = Map::new();
+        copy(&mut m, v, &["id", "state", "title"]);
+        Value::Object(m)
+    };
+    let list = |v: &Value| -> Value {
+        Value::Array(
+            v.as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|x| {
+                    if x.is_string() {
+                        json!({"id": x})
+                    } else {
+                        brief(x)
+                    }
+                })
+                .collect(),
+        )
+    };
+    let mut links = Map::new();
+    for key in ["children", "blocked_by", "blocks", "followups"] {
+        let v = list(&l[key]);
+        if v.as_array().is_some_and(|a| !a.is_empty()) {
+            links.insert(key.into(), v);
+        }
+    }
+    for key in ["parent", "followup_of", "series"] {
+        match &l[key] {
+            Value::String(id) => {
+                links.insert(key.into(), json!({"id": id}));
+            }
+            v @ Value::Object(_) => {
+                links.insert(key.into(), brief(v));
+            }
+            _ => {}
+        }
+    }
+    Value::Object(links)
+}
+
+/// Every round of a card: its runs, gate, judge, events and verdict.
+fn rounds_view(rounds: &Value, local: &dyn Fn(i64) -> String) -> Value {
+    let rounds: Vec<Value> = rounds
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|r| {
+            let mut round = Map::new();
+            copy(&mut round, r, &["round"]);
+            if let Some(v) = r["verdict"].as_object() {
+                let v = Value::Object(v.clone());
+                let mut m = Map::new();
+                copy(&mut m, &v, &["result", "by", "detail"]);
+                round.insert("verdict".into(), Value::Object(m));
+            }
+            let runs: Vec<Value> = r["runs"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|run| {
+                    let mut m = Map::new();
+                    copy(
+                        &mut m,
+                        run,
+                        &[
+                            "role",
+                            "member",
+                            "vendor",
+                            "model",
+                            "effort",
+                            "step",
+                            "status",
+                            "outcome",
+                            "verdict",
+                            "exit_code",
+                            "duration_s",
+                        ],
+                    );
+                    time(&mut m, "started_local", run, "started_at", local);
+                    time(&mut m, "ended_local", run, "ended_at", local);
+                    for key in ["error", "provider_failure"] {
+                        if let Some(v) = text(&run[key], MAX_LINE) {
+                            m.insert(key.into(), v);
+                        }
+                    }
+                    if let Some(first) = run["report"]
+                        .as_str()
+                        .and_then(|t| t.lines().find(|l| !l.trim().is_empty()))
+                    {
+                        m.insert("result_line".into(), json!(cut(first.trim(), 400)));
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            round.insert("runs".into(), Value::Array(runs));
+            if let Some(g) = r["gate"].as_object() {
+                let g = Value::Object(g.clone());
+                let mut m = Map::new();
+                copy(&mut m, &g, &["passed", "exit_code"]);
+                if let Some(v) = text(&g["output"], MAX_LINE) {
+                    m.insert("output".into(), v);
+                }
+                time(&mut m, "at_local", &g, "at", local);
+                round.insert("gate".into(), Value::Object(m));
+            }
+            if let Some(j) = r["judge"].as_object() {
+                let j = Value::Object(j.clone());
+                let mut m = Map::new();
+                copy(&mut m, &j, &["verdict"]);
+                if let Some(v) = text(&j["reason"], MAX_TEXT) {
+                    m.insert("reason".into(), v);
+                }
+                time(&mut m, "at_local", &j, "at", local);
+                round.insert("judge".into(), Value::Object(m));
+            }
+            let events: Vec<Value> = r["events"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|e| {
+                    let mut m = Map::new();
+                    copy(&mut m, e, &["kind"]);
+                    time(&mut m, "at_local", e, "at", local);
+                    if let Some(v) = text(&e["data"]["reason"], MAX_LINE) {
+                        m.insert("reason".into(), v);
+                    }
+                    Value::Object(m)
+                })
+                .collect();
+            if !events.is_empty() {
+                round.insert("events".into(), Value::Array(events));
+            }
+            Value::Object(round)
+        })
+        .collect();
+    Value::Array(rounds)
+}
+
+/// What a card's working heads do now: model, how long, what they wait on, their last actions.
+fn heads_view(heads: &Value, local: &dyn Fn(i64) -> String) -> Value {
+    let heads: Vec<Value> = heads
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|head| {
+            let mut m = Map::new();
+            copy(
+                &mut m,
+                head,
+                &[
+                    "role",
+                    "round",
+                    "vendor",
+                    "model",
+                    "effort",
+                    "status",
+                    "running_s",
+                    "heartbeat_age_s",
+                ],
+            );
+            let w = &head["waiting_on"];
+            if w.is_object() {
+                let mut on = Map::new();
+                copy(&mut on, w, &["for_s", "pull_requests", "workflow_runs"]);
+                if let Some(v) = text(&w["now"], 300).or_else(|| text(&w["command"], 300)) {
+                    on.insert("command".into(), v);
+                }
+                m.insert("waiting_on".into(), Value::Object(on));
+            }
+            let actions = head["actions"].as_array().map_or(&[][..], Vec::as_slice);
+            let skip = actions.len().saturating_sub(MAX_ACTIONS);
+            let actions: Vec<Value> = actions[skip..]
+                .iter()
+                .map(|a| {
+                    let mut m = Map::new();
+                    copy(&mut m, a, &["kind"]);
+                    if let Some(v) = text(&a["text"], 300) {
+                        m.insert("text".into(), v);
+                    }
+                    time(&mut m, "at_local", a, "at", local);
+                    Value::Object(m)
+                })
+                .collect();
+            m.insert("actions".into(), Value::Array(actions));
+            Value::Object(m)
+        })
+        .collect();
+    Value::Array(heads)
+}
+
+/// The client's view of one card (the dashboard's card on the agents' board, read only): what
+/// it is and where it stands, what waits on what, every round with its runs, gate and judge,
+/// what the working heads do now, the steers and the report. Built field by field from the
+/// hive's `inspect` (which masks credentials) and `file REPORT.md`: no prompt, process id,
+/// unit, path or token count; every time the install's wall time.
+pub fn card_view(read: &CardRead, now: i64, local: &dyn Fn(i64) -> String) -> Value {
+    let ins = &read.inspect;
+    let c = &ins["card"];
+    let mut out = Map::new();
+    out.insert("id".into(), ins["card_id"].clone());
+    copy(
+        &mut out,
+        c,
+        &[
+            "title",
+            "kind",
+            "state",
+            "wait_reason",
+            "card_class",
+            "step",
+            "round",
+            "review",
+            "source",
+            "created_by",
+            "acceptance_kind",
+            "result",
+        ],
+    );
+    for (key, n) in [
+        ("goal", MAX_TEXT),
+        ("judge_criteria", MAX_TEXT),
+        ("feedback", MAX_TEXT),
+        ("block_reason", MAX_LINE),
+        ("acceptance", MAX_LINE),
+    ] {
+        if let Some(v) = text(&c[key], n) {
+            out.insert(key.into(), v);
+        }
+    }
+    time(&mut out, "created_local", c, "created_at", local);
+    time(&mut out, "updated_local", c, "updated_at", local);
+    time(&mut out, "finished_local", c, "finished_at", local);
+    if let Some(start) = int(&c["created_at"]) {
+        let end = int(&c["finished_at"]).unwrap_or(now);
+        out.insert("age_s".into(), json!((end - start).max(0)));
+    }
+
+    out.insert("wait".into(), wait_view(&ins["queue"], now, local));
+
+    out.insert("links".into(), links_view(&ins["links"]));
+
+    out.insert("rounds".into(), rounds_view(&ins["rounds"], local));
+
+    out.insert("heads".into(), heads_view(&ins["heads"]["heads"], local));
+
+    // The owner's and the secretary's steers.
+    let steers: Vec<Value> = ins["steers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|s| {
+            let mut m = Map::new();
+            copy(&mut m, s, &["by", "after_round", "delivery", "method"]);
+            if let Some(v) = text(&s["text"], MAX_TEXT) {
+                m.insert("text".into(), v);
+            }
+            Value::Object(m)
+        })
+        .collect();
+    out.insert("steers".into(), Value::Array(steers));
+
+    // The report: the workspace's REPORT.md, else the last report a run left in the hive.
+    let report = match &read.report {
+        Some(f) => f["text"].as_str().map(|t| {
+            json!({"text": cut(t, MAX_REPORT), "truncated": f["truncated"].as_bool().unwrap_or(false),
+                   "from": "file"})
+        }),
+        None => ins["rounds"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .rev()
+            .flat_map(|r| r["runs"].as_array().map_or(&[][..], Vec::as_slice).iter().rev())
+            .find_map(|run| run["report"].as_str().filter(|t| !t.trim().is_empty()))
+            .map(|t| json!({"text": cut(t, MAX_REPORT), "truncated": false, "from": "run"})),
+    };
+    if let Some(r) = report {
+        out.insert("report".into(), r);
+    }
+    out.insert("now_local".into(), json!(local(now)));
+    Value::Object(out)
 }
 
 /// Whether a card is the owner's work, not the hive's own housekeeping.
@@ -639,6 +1083,192 @@ mod tests {
             column_of("waiting", "queued", Some("retry")),
             Some("waiting")
         );
+    }
+
+    /// What `inspect <id> --json --no-github` gives of a card in its second round: a first
+    /// round the judge sent back, a working head, a steer.
+    pub(crate) fn inspected() -> Value {
+        json!({"version": 1, "now": 1000.0, "card_id": "h_0000abcd",
+            "card": {"title": "Доска: карточки открываются", "kind": "task", "card_class": "owner_task",
+                "owner_visible": 1, "state": "running", "wait_reason": null, "round": 2, "step": 4,
+                "review": 0, "priority": 100, "tag": null, "source": "msg:1", "created_by": "secretary",
+                "created_at": 100.0, "updated_at": 900.0, "finished_at": null,
+                "acceptance": "test -s REPORT.md", "acceptance_kind": "judge",
+                "judge_criteria": "PR merged", "block_reason": null, "result": null, "assignee": null,
+                "executor": null, "model": null, "effort": null, "workdir": "/srv/hive/cards/h_0000abcd",
+                "goal": "Карточки доски открываются", "feedback": "1. Нет скриншота"},
+            "links": {"parent": "h_0000eeee", "children": [], "followup_of": null, "followups": [],
+                "blocked_by": [], "blocks": [{"id": "h_0000ffff", "state": "blocked"}], "series": null},
+            "rounds": [
+                {"round": 1, "runs": [{"run_id": 7, "role": "worker", "member": null, "vendor": "claude",
+                    "model": "m-1", "effort": "high", "step": 4, "status": "exited", "unit": "hive-run-7",
+                    "run_dir": "/srv/hive/cards/h_0000abcd/.hive/r1", "started_at": 200.0, "ended_at": 500.0,
+                    "duration_s": 300.0, "exit_code": 0, "outcome": "ok", "verdict": null, "error": null,
+                    "provider_failure": null, "tokens_in": 10, "tokens_out": 2, "report_file": "REPORT.md",
+                    "report": "\nRESULT: done — first\nmore"}],
+                 "gate": {"command": "test -s REPORT.md", "passed": true, "exit_code": 0, "output": "",
+                    "at": 510.0, "duration_s": 0.01},
+                 "judge": {"verdict": "rework", "route": "hive-judge", "reason": "1. Нет скриншота", "at": 520.0},
+                 "events": [{"kind": "retry", "at": 521.0, "actor": "dispatcher",
+                    "data": {"round": 1, "reason": "judge rework"}}],
+                 "verdict": {"result": "FAIL", "by": "judge", "detail": "rework"}},
+                {"round": 2, "runs": [{"run_id": 9, "role": "worker", "member": null, "vendor": "claude",
+                    "model": "m-1", "effort": "high", "step": 4, "status": "running", "unit": "hive-run-9",
+                    "run_dir": "/srv/x", "started_at": 600.0, "ended_at": null, "duration_s": null,
+                    "exit_code": null, "outcome": null, "verdict": null, "error": null,
+                    "provider_failure": null, "tokens_in": null, "tokens_out": null,
+                    "report_file": "REPORT.md", "report": null}],
+                 "gate": null, "judge": null, "events": [], "verdict": null}],
+            "heads": {"heads": [{"run_id": 9, "role": "worker", "round": 2, "vendor": "claude",
+                "model": "m-1", "effort": "high", "status": "running", "unit": "hive-run-9", "pid": 42,
+                "started_at": 600.0, "running_s": 400.0, "heartbeat_age_s": 1.0,
+                "commands": [{"pid": 43, "cmdline": "gh pr checks 5 --watch", "age_s": 60.0}],
+                "pull_requests": [], "workflow_runs": [],
+                "waiting_on": {"unit": "hive-run-9", "command": "gh pr checks 5 --watch",
+                    "now": "gh pr checks 5 --watch", "for_s": 60.0, "linked_units": [],
+                    "pull_requests": [5], "workflow_runs": []},
+                "actions": [{"at": 990.0, "kind": "tool", "text": "Bash: cargo test"}],
+                "log": {"size": 1, "updated_at": 999.0}}], "gate_jobs": [], "repos": []},
+            "queue": {"column": "in_progress", "wait": null, "admission_class": "owner",
+                "not_before": null, "retry_at": null, "retry_streak": 0, "executor_wait": null,
+                "budget_wait": null},
+            "steers": [{"id": 3, "by": "secretary", "text": "Снимок 1440×900", "after_round": 1,
+                "delivery": "delivered", "method": "live", "reason": null, "run": 9}],
+            "deliveries": [], "files": {"workdir": "/srv/hive/cards/h_0000abcd", "entries": []}})
+    }
+
+    #[test]
+    fn a_card_id_is_h_and_hex() {
+        assert!(card_id("h_2be7846a"));
+        assert!(card_id("h_0000"));
+        for bad in [
+            "",
+            "h_",
+            "h_xyz1",
+            "h_ABCD",
+            "2be7846a",
+            "h_2be7846a/..",
+            "h_00 1",
+            "h_123",
+        ] {
+            assert!(!card_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_card_view_gives_rounds_judge_report_and_steers_and_no_internals() {
+        let read = CardRead {
+            inspect: inspected(),
+            report: Some(json!({"path": "REPORT.md", "size": 20, "offset": 0,
+                "text": "RESULT: done — second\n", "truncated": false})),
+        };
+        let v = card_view(&read, 1000, &local);
+        assert_eq!(v["id"], "h_0000abcd");
+        assert_eq!(v["title"], "Доска: карточки открываются");
+        assert_eq!(v["state"], "running");
+        assert_eq!(v["goal"], "Карточки доски открываются");
+        assert_eq!(v["feedback"], "1. Нет скриншота");
+        assert_eq!(v["created_local"], "T100");
+        assert_eq!(v["age_s"], 900);
+        assert_eq!(v["wait"]["column"], "in_progress");
+        assert_eq!(v["links"]["parent"], json!({"id": "h_0000eeee"}));
+        assert_eq!(
+            v["links"]["blocks"],
+            json!([{"id": "h_0000ffff", "state": "blocked"}])
+        );
+        let r1 = &v["rounds"][0];
+        assert_eq!(
+            r1["verdict"],
+            json!({"result": "FAIL", "by": "judge", "detail": "rework"})
+        );
+        assert_eq!(
+            r1["judge"],
+            json!({"verdict": "rework", "reason": "1. Нет скриншота", "at_local": "T520"})
+        );
+        assert_eq!(
+            r1["gate"],
+            json!({"passed": true, "exit_code": 0, "at_local": "T510"})
+        );
+        assert_eq!(r1["runs"][0]["model"], "m-1");
+        assert_eq!(r1["runs"][0]["started_local"], "T200");
+        assert_eq!(r1["runs"][0]["result_line"], "RESULT: done — first");
+        assert_eq!(r1["events"][0]["kind"], "retry");
+        assert!(v["rounds"][1].get("verdict").is_none());
+        let head = &v["heads"][0];
+        assert_eq!(head["waiting_on"]["pull_requests"], json!([5]));
+        assert_eq!(head["waiting_on"]["command"], "gh pr checks 5 --watch");
+        assert_eq!(head["actions"][0]["text"], "Bash: cargo test");
+        assert_eq!(v["steers"][0]["text"], "Снимок 1440×900");
+        assert_eq!(v["report"]["text"], "RESULT: done — second\n");
+        assert_eq!(v["report"]["from"], "file");
+        // Field by field: no workspace path, unit, pid, run directory or token count leaves.
+        let all = v.to_string();
+        for internal in [
+            "/srv/",
+            "hive-run-",
+            "\"pid\"",
+            "run_dir",
+            "tokens_",
+            "workdir",
+            "_at\"",
+        ] {
+            assert!(!all.contains(internal), "{internal} in {all}");
+        }
+    }
+
+    #[test]
+    fn without_report_md_the_last_runs_report_is_shown_and_long_texts_are_cut() {
+        let mut inspect = inspected();
+        inspect["card"]["goal"] = json!("я".repeat(MAX_TEXT + 5));
+        let v = card_view(
+            &CardRead {
+                inspect,
+                report: None,
+            },
+            1000,
+            &local,
+        );
+        assert_eq!(v["report"]["from"], "run");
+        assert_eq!(v["report"]["text"], "\nRESULT: done — first\nmore");
+        let goal = v["goal"].as_str().unwrap();
+        assert!(goal.ends_with("… [+5]"), "{}", &goal[goal.len() - 20..]);
+    }
+
+    #[test]
+    fn the_cli_reads_a_card_with_inspect_and_file_and_knows_an_unknown_one() {
+        let dir = std::env::temp_dir().join(format!("paseka-api-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("hive.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh
+             case \"$*\" in
+             'inspect h_0000abcd --json --no-github') printf '{\"card_id\":\"h_0000abcd\",\"card\":{\"title\":\"t\"}}' ;;
+             'file h_0000abcd REPORT.md --limit 65536') printf '{\"text\":\"RESULT: done\",\"truncated\":false}' ;;
+             'inspect h_00000bad --json --no-github') echo 'no such card' >&2; exit 1 ;;
+             'inspect h_0000dead --json --no-github') echo 'database is locked' >&2; exit 1 ;;
+             'inspect h_00000e00 --json --no-github') printf '{\"card_id\":\"h_00000e00\"}' ;;
+             'file h_00000e00 REPORT.md --limit 65536') echo 'hive: REPORT.md: no such file' >&2; exit 2 ;;
+             *) exit 9 ;;
+             esac
+",
+        )
+        .unwrap();
+        let board = Cli::new(HiveCli {
+            argv: vec!["/bin/sh".into(), script.display().to_string()],
+            config: dir.join("hive.toml"),
+        });
+        let read = board.card("h_0000abcd").unwrap().unwrap();
+        assert_eq!(read.inspect["card"]["title"], "t");
+        assert_eq!(read.report.unwrap()["text"], "RESULT: done");
+        assert_eq!(board.card("h_00000bad").unwrap(), None);
+        assert_eq!(board.card("../x").unwrap(), None);
+        let e = board.card("h_0000dead").unwrap_err();
+        assert!(e.contains("database is locked"), "{e}");
+        let bare = board.card("h_00000e00").unwrap().unwrap();
+        assert_eq!(bare.report, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

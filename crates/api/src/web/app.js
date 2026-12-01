@@ -272,7 +272,7 @@
     else if (card.for_s !== undefined) time = t(key === 'waiting' || key === 'queue' ? 'board_waits' : 'board_for', { d: duration(card.for_s) });
     const meta = [card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
     return h('li.bcard.bcard-' + key, { 'data-card': card.id },
-      h('p.bcard-title', { text: card.title || card.id }),
+      h('p.bcard-title', null, h('a.bcard-open', { href: '#/board/' + encodeURIComponent(card.id), text: card.title || card.id })),
       h('p.bcard-doing', { text: doing }),
       reason ? h('p.bcard-reason.small.muted', { text: reason, title: reason }) : null,
       waitsFor ? h('p.bcard-reason.small.muted', { text: waitsFor }) : null,
@@ -282,6 +282,162 @@
 
   let boardTimer = null;
 
+  // ---------- one card of the board, read only ----------
+
+  // The words of `key`, else `fallback` (a value the hive may add later).
+  function tOr(key, fallback) {
+    const v = t(key);
+    return v === key ? fallback : v;
+  }
+
+  function cardStateText(st) {
+    return st ? tOr('card_state_' + st, st) : '';
+  }
+
+  // What the card waits for, in words: the board's wait cause, else the hive's wait reason.
+  function cardWaitText(card) {
+    const w = card.wait || {};
+    const parts = [];
+    if (w.cause) parts.push(waitText(w));
+    else if (card.wait_reason) parts.push(t('wait_other', { c: card.wait_reason }));
+    if (w.reason) parts.push(w.reason);
+    if (Array.isArray(w.cards) && w.cards.length) parts.push(t('card_waits_cards', { c: w.cards.join(', ') }));
+    if (w.position) parts.push(t('card_queue_pos', { n: w.position, of: w.queue_length || w.position }));
+    if (w.retry_local) parts.push(t('wait_retry', { t: whenText(w.retry_local) }));
+    if (w.executor_wait) parts.push(t('wait_executor'));
+    return parts.filter(Boolean).join(' · ');
+  }
+
+  function cardLink(x) {
+    return h('a', { href: '#/board/' + encodeURIComponent(x.id), text: x.title ? x.title + ' (' + x.id + ')' : x.id });
+  }
+
+  function verdictText(v) {
+    if (!v || !v.result) return t('card_round_open');
+    const by = v.by ? tOr('card_by_' + v.by, v.by) : '';
+    const word = v.result === 'PASS' ? t('card_pass') : v.result === 'DISPUTED' ? t('card_disputed') : t('card_fail');
+    return word + (by ? ' · ' + by : '') + (v.detail ? ' (' + v.detail + ')' : '');
+  }
+
+  function runLine(r) {
+    const who = [r.role ? tOr('card_role_' + r.role, r.role) : '', [r.model, r.effort].filter(Boolean).join('/')].filter(Boolean).join(' · ');
+    const when = [r.started_local ? whenText(r.started_local) : '', r.ended_local ? whenText(r.ended_local) : ''].filter(Boolean).join(' – ');
+    const how = [r.duration_s !== undefined ? duration(r.duration_s) : '', r.outcome || r.status || '', r.verdict || '', r.exit_code !== undefined && r.exit_code !== 0 ? t('card_exit', { n: r.exit_code }) : ''].filter(Boolean).join(', ');
+    return h('li.card-run', null,
+      h('p', null, h('span.card-who', { text: who }), when ? h('span.small.muted', { text: ' · ' + when }) : null, how ? h('span.small', { text: ' · ' + how }) : null),
+      r.result_line ? h('p.small.card-result', { text: r.result_line }) : null,
+      r.error ? h('p.small.notice-warn', { text: r.error }) : null,
+      r.provider_failure ? h('p.small.notice-warn', { text: r.provider_failure }) : null);
+  }
+
+  function longText(label, text, open) {
+    const d = h('details.card-long', { open: open ? true : null }, h('summary', { text: label }), h('pre.card-pre', { text: text }));
+    return d;
+  }
+
+  function roundBlock(r) {
+    const box = h('li.card-round', null,
+      h('p.card-round-head', null, h('strong', { text: t('board_round', { r: r.round }) }), h('span', { text: ' — ' + verdictText(r.verdict) })));
+    const runs = (r.runs || []).map(runLine);
+    if (runs.length) box.appendChild(h('ul.card-runs', null, runs));
+    if (r.gate) {
+      box.appendChild(h('p.small', { text: t(r.gate.passed ? 'card_gate_ok' : 'card_gate_fail', { n: r.gate.exit_code }) + (r.gate.at_local ? ' · ' + whenText(r.gate.at_local) : '') }));
+      if (r.gate.output) box.appendChild(longText(t('card_gate_output'), r.gate.output, false));
+    }
+    if (r.judge) box.appendChild(longText(t('card_judge', { v: r.judge.verdict || '' }), r.judge.reason || '', false));
+    (r.events || []).forEach(function (e) {
+      box.appendChild(h('p.small.muted.card-event', { text: [e.at_local ? whenText(e.at_local) : '', tOr('card_event_' + e.kind, e.kind), e.reason || ''].filter(Boolean).join(' · ') }));
+    });
+    return box;
+  }
+
+  function renderBoardCard(id) {
+    if (boardTimer) { window.clearInterval(boardTimer); boardTimer = null; }
+    const main = page(t('card_loading'));
+    main.setAttribute('data-page', 'card');
+    const crumb = h('p.crumb', null, h('a', { href: '#/board', text: t('card_back') }));
+    const body = h('div.card-view', null, h('p.muted', { text: t('loading') }));
+    V.append(main, [crumb, body]);
+    api('GET', '/api/board/card/' + encodeURIComponent(id)).then(function (card) {
+      if (route()[0] !== 'board' || route()[1] !== id) return;
+      main.querySelector('.h1').textContent = card.title || card.id;
+      V.clear(body);
+      const status = [cardStateText(card.state), card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
+      const when = [card.created_local ? t('card_created', { t: whenText(card.created_local) }) : '', card.finished_local ? t('board_finished', { t: whenText(card.finished_local) }) : '', card.age_s !== undefined ? t(card.finished_local ? 'board_took' : 'board_for', { d: duration(card.age_s) }) : ''].filter(Boolean).join(', ');
+      const waits = cardWaitText(card);
+      const head = block(t('card_status'), '.card-status');
+      V.append(head, [
+        h('p', { text: status }),
+        when ? h('p.small.muted', { text: when }) : null,
+        waits ? h('p', null, h('strong', { text: t('card_waits') + ' ' }), waits) : null,
+        card.block_reason ? h('p.notice.notice-warn', { text: card.block_reason }) : null,
+        card.result ? h('p', null, h('strong', { text: t('card_result') + ' ' }), card.result) : null,
+      ]);
+      const links = card.links || {};
+      const linkRows = [];
+      if (links.parent) linkRows.push(h('p.small', null, t('card_parent') + ' ', cardLink(links.parent)));
+      [['children', 'card_children'], ['blocked_by', 'card_blocked_by'], ['blocks', 'card_blocks'], ['followups', 'card_followups']].forEach(function (pair) {
+        const list = links[pair[0]];
+        if (Array.isArray(list) && list.length) {
+          const row = h('p.small', null, t(pair[1]) + ' ');
+          list.forEach(function (x, i) { if (i) row.appendChild(document.createTextNode(', ')); row.appendChild(cardLink(x)); if (x.state) row.appendChild(document.createTextNode(' — ' + cardStateText(x.state))); });
+          linkRows.push(row);
+        }
+      });
+      V.append(head, linkRows);
+
+      const task = block(t('card_task'), '.card-task');
+      task.appendChild(h('p.card-goal', { text: card.goal || '' }));
+      if (card.judge_criteria) task.appendChild(longText(t('card_criteria'), card.judge_criteria, false));
+      else if (card.acceptance) task.appendChild(h('p.small.muted', { text: t('card_acceptance', { c: card.acceptance }) }));
+
+      const now = block(t('card_now'), '.card-now');
+      const heads = card.heads || [];
+      if (!heads.length) now.appendChild(h('p.empty.small', { text: t('card_no_heads') }));
+      heads.forEach(function (hd) {
+        now.appendChild(h('p', { text: [hd.role ? tOr('card_role_' + hd.role, hd.role) : '', [hd.model, hd.effort].filter(Boolean).join('/'), hd.running_s !== undefined ? t('board_for', { d: duration(hd.running_s) }) : ''].filter(Boolean).join(' · ') }));
+        const w = hd.waiting_on;
+        if (w && (w.command || (w.pull_requests || []).length)) {
+          const prs = (w.pull_requests || []).map(function (n) { return '#' + n; }).join(', ');
+          now.appendChild(h('p.small', { text: t('card_head_waits', { c: prs ? t('card_prs', { p: prs }) : w.command, d: duration(w.for_s) }) }));
+        }
+        const acts = (hd.actions || []).slice().reverse();
+        if (acts.length) {
+          const ul = h('ul.card-actions.small');
+          V.append(now, [V.fold(ul, acts.map(function (a) { return h('li', null, a.at_local ? h('span.li-time', { text: V.timeOf(a.at_local) }) : null, h('span.li-text', { text: a.text || a.kind || '' })); }), 4)]);
+        }
+      });
+
+      const steers = (card.steers || []);
+      const rounds = card.rounds || [];
+      const hist = block(t('card_rounds'), '.card-rounds');
+      if (!rounds.length) hist.appendChild(h('p.empty.small', { text: t('card_no_rounds') }));
+      else hist.appendChild(h('ol.card-round-list', null, rounds.slice().reverse().map(roundBlock)));
+      // The judge's last remark is the last round's reason; shown apart only when no round has it.
+      if (card.feedback && !rounds.some(function (r) { return r.judge && r.judge.reason; })) hist.appendChild(longText(t('card_feedback'), card.feedback, false));
+      if (steers.length) {
+        hist.appendChild(h('p.card-sub', null, h('strong', { text: t('card_steers') })));
+        hist.appendChild(h('ul.card-steers', null, steers.map(function (st) {
+          return h('li', null, h('p.small.muted', { text: [st.by || '', st.after_round !== undefined ? t('card_after_round', { r: st.after_round }) : '', st.delivery || ''].filter(Boolean).join(' · ') }), h('p', { text: st.text || '' }));
+        })));
+      }
+
+      const report = block(t('card_report'), '.card-report');
+      if (card.report && card.report.text) {
+        report.appendChild(h('pre.card-pre.card-report-text', { text: card.report.text }));
+        if (card.report.truncated) report.appendChild(h('p.small.muted', { text: t('card_report_cut') }));
+        if (card.report.from === 'run') report.appendChild(h('p.small.muted', { text: t('card_report_run') }));
+      } else report.appendChild(h('p.empty.small', { text: t('card_no_report') }));
+
+      V.append(body, [h('div.card-grid', null, h('div.card-side', null, head, task, now, hist), report)]);
+    }, function (err) {
+      if (err.status === 401) return;
+      main.querySelector('.h1').textContent = t('board_title');
+      V.clear(body);
+      body.appendChild(h('p.notice', { text: err.code === 'unknown_card' ? t('card_unknown', { id: id }) : err.code === 'not_configured' ? t('board_not_configured') : t('board_unavailable') }));
+    });
+  }
+
   function renderBoard() {
     const main = page(t('board_title'));
     const status = h('p.small.muted.board-status', { role: 'status' });
@@ -289,7 +445,7 @@
     V.append(main, [status, grid]);
     let again = null;
     const draw = function () {
-      if (route()[0] !== 'board') return;
+      if (route()[0] !== 'board' || route()[1]) return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
         status.textContent = t('board_updated', { t: V.timeOf(board.now_local) });
@@ -312,7 +468,7 @@
     draw();
     if (boardTimer) window.clearInterval(boardTimer);
     boardTimer = window.setInterval(function () {
-      if (route()[0] !== 'board') { window.clearInterval(boardTimer); boardTimer = null; return; }
+      if (route()[0] !== 'board' || route()[1]) { window.clearInterval(boardTimer); boardTimer = null; return; }
       if (!document.hidden) draw();
     }, 30000);
   }
@@ -1269,7 +1425,11 @@
     switch (parts[0] || '') {
       case '': renderHome(); break;
       case 'functions': renderFunctions(); break;
-      case 'board': if (state.session.board) renderBoard(); else renderHome(); break;
+      case 'board':
+        if (!state.session.board) renderHome();
+        else if (parts[1]) renderBoardCard(parts[1]);
+        else renderBoard();
+        break;
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings':
         if (parts[1] === 'models' && state.session.models) renderModels();

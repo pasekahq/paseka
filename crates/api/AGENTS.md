@@ -31,7 +31,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   older than 15 s and younger than `STALE_MAX` (10 min) is answered at once while one background
   run refreshes it (`/api/board` says `refreshing`); only an older one waits for the CLI. The hive
   places each card; this crate only splits two of its columns into five and writes every time
-  as the install's wall time.
+  as the install's wall time. A card opens read only (`GET /api/board/card/<id>`, `#/board/<id>`):
+  the CLI's `inspect <id> --json --no-github` and `file <id> REPORT.md`, one card at a time, not
+  cached, the answer built field by field in `board::card_view` (no prompt, pid, unit, path or
+  token count).
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
   engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
   `core_prompt_decide`, one request per connection after the engine's `SO_PEERCRED` uid is checked

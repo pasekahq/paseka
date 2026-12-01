@@ -684,6 +684,25 @@ impl paseka_api::board::Board for FakeBoard {
     fn snapshot(&self) -> Result<Value, String> {
         self.0.clone()
     }
+
+    fn card(&self, id: &str) -> Result<Option<paseka_api::board::CardRead>, String> {
+        let snapshot = self.0.clone()?;
+        if id != "h_0000000b" {
+            return Ok(None);
+        }
+        let mut inspect = json!({"card_id": id, "card": snapshot["columns"]["in_progress"][0].clone(),
+            "queue": {"column": "in_progress", "wait": null}, "links": {}, "steers": [],
+            "heads": {"heads": []},
+            "rounds": [{"round": 1, "runs": [{"role": "worker", "model": "m", "status": "exited",
+                "started_at": snapshot["now"].as_f64().unwrap() - 7000.0, "report": "RESULT: partial"}],
+                "gate": {"passed": false, "exit_code": 1, "output": "no REPORT.md"},
+                "judge": null, "events": [], "verdict": {"result": "FAIL", "by": "gate", "detail": "exit 1"}}]});
+        inspect["card"]["goal"] = json!("Написать отчёт");
+        Ok(Some(paseka_api::board::CardRead {
+            inspect,
+            report: None,
+        }))
+    }
 }
 
 #[allow(clippy::cast_precision_loss)] // NOW is far below 2^52
@@ -766,6 +785,48 @@ fn the_agents_board_and_home_read_the_hive() {
     assert!(home["next_reason"].is_null());
     // The client converts no epoch: every time the board gives is a wall time or a duration.
     assert!(!board.to_string().contains("created_at"));
+}
+
+#[test]
+fn a_card_of_the_agents_board_opens_read_only() {
+    let mut bed = bed("boardcard", true);
+    bed.server = bed
+        .server
+        .with_board(Some(Box::new(FakeBoard(Ok(hive_snapshot())))));
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let answer = bed
+        .server
+        .handle(&request("GET", "/api/board/card/h_0000000b", &c, ""));
+    assert_eq!(answer.status, 200, "{:?}", body(&answer));
+    let card = body(&answer);
+    assert_eq!(card["title"], "Пишет отчёт");
+    assert_eq!(card["goal"], "Написать отчёт");
+    assert_eq!(card["rounds"][0]["verdict"]["result"], "FAIL");
+    assert_eq!(card["rounds"][0]["gate"]["output"], "no REPORT.md");
+    assert_eq!(card["report"]["text"], "RESULT: partial");
+    assert!(card["rounds"][0]["runs"][0]["started_local"].is_string());
+    assert!(!card.to_string().contains("created_at"));
+
+    let unknown = bed
+        .server
+        .handle(&request("GET", "/api/board/card/h_0000ffff", &c, ""));
+    assert_eq!(unknown.status, 404);
+    assert_eq!(body(&unknown)["refusal"]["code"], "unknown_card");
+    let bad = bed
+        .server
+        .handle(&request("GET", "/api/board/card/..%2Fetc", &c, ""));
+    assert_eq!(bad.status, 404);
+    // Read only: nothing but GET reaches a card.
+    let post = bed
+        .server
+        .handle(&request("POST", "/api/board/card/h_0000000b", &c, "{}"));
+    assert_ne!(post.status, 200);
+    // No session, no card.
+    let none = bed
+        .server
+        .handle(&request("GET", "/api/board/card/h_0000000b", &[], ""));
+    assert_eq!(none.status, 401);
 }
 
 #[test]
