@@ -7,7 +7,9 @@ from expenses, rates per 1 EUR stored by the agent, waiting questions. Every num
 the program; the agent and the clients only show it. Money is an integer in minor units with its
 ISO 4217 currency.
 
-- `plugin.toml`: the manifest (C12 `Manifest`); the setting `main_currency` (EUR by default).
+- `plugin.toml`: the manifest (C12 `Manifest`); the setting `main_currency` (EUR by default) and
+  the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
+  schedule `salary` and the tool `finances_salary` (ADR-0148).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
   schemas (`tools.json`) and the events' payloads (`events.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under

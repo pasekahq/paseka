@@ -1409,6 +1409,33 @@ fn the_finances_package_is_a_plugin_of_the_host() {
             .any(|c| c.tool.as_deref() == Some("finances_period"))
     );
 
+    // ADR-0148: no salary plan, no series; the day of the month and the time make a monthly one
+    // on that day and the two after it; a day out of 1 to 28 makes none.
+    let salary = |host: &Host| -> Vec<String> {
+        host.wanted_series()
+            .into_iter()
+            .filter(|w| w.plugin == "finances" && w.schedule == "salary")
+            .map(|w| w.cron)
+            .collect()
+    };
+    assert!(salary(&host).is_empty());
+    host.set_setting("finances", "salary_day", "27", None, "ru")
+        .unwrap();
+    assert_eq!(salary(&host), ["0 10 27,28,29 * *"]);
+    let wanted = host.wanted_series();
+    let w = wanted.iter().find(|w| w.schedule == "salary").unwrap();
+    assert_eq!(w.tool.as_deref(), Some("finances_salary"));
+    assert!(w.text.starts_with("Has your salary come in?"), "{}", w.text);
+    host.set_setting("finances", "salary_time", "09:30", None, "ru")
+        .unwrap();
+    assert_eq!(salary(&host), ["30 9 27,28,29 * *"]);
+    host.set_setting("finances", "salary_day", "30", None, "ru")
+        .unwrap();
+    assert!(salary(&host).is_empty());
+    host.set_setting("finances", "salary_day", "", None, "ru")
+        .unwrap();
+    assert!(salary(&host).is_empty());
+
     let store = host.store_dir("finances");
     let bytes = fs::read(store.join("store.sqlite")).unwrap();
     host.disable("finances", "en").unwrap();

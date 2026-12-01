@@ -44,6 +44,8 @@ struct Store {
     dir: Scratch,
     lang: ContextLang,
     settings: Map<String, Value>,
+    day: String,
+    now: u64,
 }
 
 impl Store {
@@ -56,6 +58,8 @@ impl Store {
             dir: Scratch::new(tag),
             lang,
             settings: Map::new(),
+            day: "2026-01-15".to_owned(),
+            now: now(),
         };
         assert!(store.op(Op::Migrate).ok, "migrate");
         assert!(store.op(Op::Seed).ok, "seed");
@@ -73,8 +77,8 @@ impl Store {
                 _ => None,
             },
             context: Context {
-                day: "2026-01-15".to_owned(),
-                now: now(),
+                day: self.day.clone(),
+                now: self.now,
                 tz: "Etc/UTC".to_owned(),
                 utc_offset: 0,
                 day_start: "02:00".to_owned(),
@@ -112,6 +116,13 @@ impl Store {
         (refusal.code, refusal.message)
     }
 
+    /// The clock at 10:00 UTC of `day`.
+    fn on(&mut self, day: &str) {
+        let days = time::parse_date(day).unwrap();
+        self.day = day.to_owned();
+        self.now = u64::try_from(days * 86_400 + 10 * 3600).unwrap();
+    }
+
     fn count(&self, sql: &str) -> i64 {
         let conn = rusqlite::Connection::open(self.dir.0.join("store.sqlite")).unwrap();
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
@@ -131,8 +142,9 @@ fn migrate_is_forward_and_the_categories_are_seeded_once_in_the_language() {
     let store = Store::new("migrate");
     assert_eq!(
         store.op(Op::Migrate).result,
-        Some(json!({"from": 1, "to": 1}))
+        Some(json!({"from": 2, "to": 2}))
     );
+    assert_eq!(store.count("SELECT COUNT(*) FROM salary_ask"), 0);
     assert_eq!(store.count("SELECT COUNT(*) FROM category"), 12);
     assert_eq!(
         store.op(Op::Seed).result,
@@ -612,4 +624,180 @@ fn the_views_answer_what_the_tab_draws() {
     for name in tools.as_object().unwrap().keys() {
         assert!(manifest.contains(&format!("name = \"{name}\"")), "{name}");
     }
+}
+
+fn salary_plan(store: &mut Store) {
+    for (key, value) in [
+        ("salary_day", "27"),
+        ("salary_currency", "EUR"),
+        ("salary_usual", "4500"),
+        ("salary_time", "10:00"),
+    ] {
+        store.settings.insert(key.to_owned(), json!(value));
+    }
+}
+
+#[test]
+fn without_a_salary_plan_nothing_is_asked() {
+    let mut store = Store::new("salary-off");
+    store.on("2026-01-27");
+    let r = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&r, "/ask"), json!(false));
+    assert_eq!(value(&r, "/why"), json!("no_plan"));
+    store.settings.insert("salary_day".to_owned(), json!("31"));
+    let r = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&r, "/why"), json!("no_plan"));
+    assert_eq!(store.count("SELECT COUNT(*) FROM waiting"), 0);
+}
+
+/// ADR-0148: on the planned day the question is asked, unanswered it is asked again on the next
+/// day, three times at most; no amount is ever stored without the owner's answer, and the next
+/// month asks anew without last month's amount.
+#[test]
+fn the_salary_is_asked_on_its_day_at_most_three_times_and_never_guessed() {
+    let mut store = Store::new("salary-ask");
+    salary_plan(&mut store);
+    store.on("2026-01-26");
+    let r = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&r, "/ask"), json!(false), "{r}");
+    assert_eq!(value(&r, "/why"), json!("not_due"));
+    assert_eq!(value(&r, "/planned_day"), json!("2025-12-27"));
+
+    store.on("2026-01-27");
+    let first = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&first, "/ask"), json!(true), "{first}");
+    assert_eq!(value(&first, "/asks"), json!(1));
+    assert_eq!(value(&first, "/month"), json!("2026-01"));
+    let question = value(&first, "/question").as_str().unwrap().to_owned();
+    assert!(question.starts_with("Пришла зарплата?"), "{question}");
+    assert!(question.contains("около 4500 EUR"), "{question}");
+    let id = value(&first, "/question_id");
+    let open = store.ok("finances_waiting", json!({}));
+    assert_eq!(value(&open, "/open/0/id"), id);
+    assert_eq!(value(&open, "/open/0/holds_record"), json!(true));
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
+
+    store.on("2026-01-28");
+    let second = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&second, "/ask"), json!(true));
+    assert_eq!(value(&second, "/asks"), json!(2));
+    assert_eq!(
+        value(&second, "/question_id"),
+        id,
+        "the same question again"
+    );
+    store.on("2026-01-29");
+    assert_eq!(
+        value(&store.ok("finances_salary", json!({})), "/asks"),
+        json!(3)
+    );
+    store.on("2026-01-30");
+    let fourth = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&fourth, "/ask"), json!(false));
+    assert_eq!(value(&fourth, "/why"), json!("asked_enough"));
+    assert_eq!(store.count("SELECT COUNT(*) FROM waiting"), 1);
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn"),
+        0,
+        "nothing guessed"
+    );
+
+    // A reply that names no amount, or two numbers, logs nothing; the question stays open.
+    for text in ["ещё не пришла", "4 500 евро"] {
+        let (code, _) = store.refused(
+            "finances_waiting",
+            json!({"answer": {"id": id, "text": text}}),
+        );
+        assert_eq!(code, RefusalCode::Invalid, "{text}");
+    }
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
+    let answered = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "пришла 4480 евро 28.01"}}),
+    );
+    assert_eq!(
+        value(&answered, "/answered/applied"),
+        json!(true),
+        "{answered}"
+    );
+    assert_eq!(value(&answered, "/answered/logged/kind"), json!("income"));
+    assert_eq!(
+        value(&answered, "/answered/logged/amount"),
+        json!("4480.00")
+    );
+    assert_eq!(value(&answered, "/answered/logged/currency"), json!("EUR"));
+    assert_eq!(
+        value(&answered, "/answered/logged/category"),
+        json!("зарплата")
+    );
+    assert_eq!(
+        value(&answered, "/answered/logged/day"),
+        json!("2026-01-28")
+    );
+    assert_eq!(
+        value(&answered, "/answered/logged/words"),
+        json!("пришла 4480 евро 28.01")
+    );
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM txn WHERE origin = 'salary'"),
+        1
+    );
+    assert_eq!(
+        value(&answered, "/answered/month/income/value"),
+        json!(4480)
+    );
+    let after = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&after, "/why"), json!("logged"));
+
+    // The next month asks anew; last month's amount is not carried over.
+    store.on("2026-02-27");
+    let next = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&next, "/ask"), json!(true), "{next}");
+    assert_eq!(value(&next, "/month"), json!("2026-02"));
+    assert_eq!(value(&next, "/asks"), json!(1));
+    assert_ne!(value(&next, "/question_id"), id);
+    assert!(!next.to_string().contains("4480"), "{next}");
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 1);
+    // Amount and day as fields: today when no day is named.
+    let answered = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": value(&next, "/question_id"), "amount": "4500", "currency": "EUR"}}),
+    );
+    assert_eq!(
+        value(&answered, "/answered/logged/day"),
+        json!("2026-02-27")
+    );
+    assert_eq!(
+        value(&answered, "/answered/logged/amount"),
+        json!("4500.00")
+    );
+}
+
+#[test]
+fn a_salary_logged_in_the_chat_silences_its_question() {
+    let mut store = Store::new("salary-chat");
+    salary_plan(&mut store);
+    store.on("2026-03-27");
+    let asked = store.ok("finances_salary", json!({}));
+    let id = value(&asked, "/question_id");
+    store.on("2026-03-28");
+    store.ok(
+        "finances_log",
+        json!({"words": "пришла зп 4500 евро", "kind": "income", "amount": "4500", "currency": "EUR", "category": "зп"}),
+    );
+    let r = store.ok("finances_salary", json!({}));
+    assert_eq!(value(&r, "/ask"), json!(false), "{r}");
+    assert_eq!(value(&r, "/why"), json!("logged"));
+    assert_eq!(value(&r, "/logged/amount"), json!("4500.00"));
+    let open = store.ok("finances_waiting", json!({}));
+    assert_eq!(value(&open, "/open"), json!([]), "its question is closed");
+    let (code, _) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "4500"}}),
+    );
+    assert_eq!(code, RefusalCode::Conflict);
+    // status only reads.
+    let status = store.ok("finances_salary", json!({"status": true}));
+    assert_eq!(value(&status, "/plan/day"), json!(27));
+    assert_eq!(value(&status, "/plan/usual"), json!("4500"));
 }

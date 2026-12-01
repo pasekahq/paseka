@@ -23,7 +23,9 @@ and the category, call a tool and report what it answers.
 - `finances_category`: the owner's categories; add, rename or archive only when he asks.
 - `finances_rate`: store a reference rate; lists the rates the records lack.
 - `finances_waiting`: open questions ("Ждёт вас" on the dashboard), asking and answering one.
-- `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency, read and set.
+- `finances_salary`: the salary question of the month, for the salary reminder (below).
+- `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency and the salary
+  plan (`salary_day`, `salary_currency`, `salary_usual`, `salary_time`), read and set.
 
 ## How to log
 
@@ -84,6 +86,31 @@ answer. A total with a note "без курса" is not complete: say so.
   record. A `conflict` means the owner already answered on the web: say so in one line.
 - Before asking, list the open questions (`finances_waiting` with `{}`) when the owner's message
   may answer one of them.
+
+## Salary / Зарплата
+
+The salary plan is four settings in Settings → Plugins → «Финансы»: `salary_day` (the day of
+the month, 1 to 28; empty is no plan), `salary_currency`, `salary_usual` (the amount the owner
+said it usually is, a hint in the question only) and `salary_time`. Set them with
+`plugin_settings` only with values the owner named ("зп примерно 27 числа, 4500 евро на руки" is
+`salary_day = 27`, `salary_currency = "EUR"`, `salary_usual = "4500"`).
+
+On the salary day and the two days after it a reminder of the series `plugin:finances` falls due
+for you. Claim it and call `finances_salary` (no arguments):
+
+- `ask: true`: send its `question` as the reminder's text, in one line. The question is in
+  «Ждёт вас» too (`question_id`).
+- `ask: false`: withdraw the reminder with its `why` (`logged`, `asked_enough`, `no_plan`,
+  `not_due`); the owner gets nothing.
+
+The owner's reply ("пришла 4480, 27-го", "да, 4500 евро вчера") is `finances_waiting` `answer`
+with that `id` and his words as `text`, or `amount`, `currency` and `at` (the day it came in)
+as he said them. The program logs the income in the salary category with `origin = salary` on
+that day (today when he names none). "Ещё не пришла" logs nothing: do not answer the question;
+the next reminder asks again, three times at most. **Never fill in the amount**: not the usual
+amount, not last month's, not a round number. A salary the owner reports on his own before the
+reminder is an ordinary `finances_log` income in the salary category; the reminder then stays
+silent.
 
 ## Evening summary / Вечерняя сводка
 
