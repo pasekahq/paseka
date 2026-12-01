@@ -83,7 +83,7 @@ owner's data with no list in the package; the calorie balance is out of scope.
 ## Phase 2: sources (garmin)
 
 ADR-0141 section 4 and the owner's answer 3, on the side of `activity`; the source plugin itself
-is the garmin record. Nothing of a device is compiled into this crate: it reads a source only
+is the garmin record, ADR-0151. Nothing of a device is compiled into this crate: it reads a source only
 through that plugin's declared read tools, relayed by the host.
 
 11. **The manifest** declares `[[uses]] plugin = "garmin"`, `version = "^0.1"`, the read tools
