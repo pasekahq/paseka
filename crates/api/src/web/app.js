@@ -143,6 +143,12 @@
 
   function hasTab(p) { return p.enabled && (!Array.isArray(p.tabs) || p.tabs.indexOf('web') >= 0); }
 
+  // Whether the plugin's settings page has a form of its own data (C12 0.1.4 view `settings`, ADR-0147).
+  function hasSettingsView(p) { return Array.isArray(p.tabs) && p.tabs.indexOf('settings') >= 0; }
+
+  // Whether the plugin has anything in Settings → Plugins → <plugin>: typed settings or its data's form.
+  function hasSettings(p) { return p.settings_count > 0 || hasSettingsView(p); }
+
   function route() {
     const hash = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
     const parts = hash.split('/').filter(Boolean);
@@ -608,7 +614,8 @@
       h('p.fn-meta.small.muted', null,
         t('fn_data_kept'), ' ',
         t('fn_version', { v: p.version }),
-        p.settings_count ? [', ', h('a', { href: '#/settings/plugins/' + encodeURIComponent(p.name), text: t('fn_settings_count', { n: p.settings_count }) })] : null),
+        p.settings_count ? [', ', h('a', { href: '#/settings/plugins/' + encodeURIComponent(p.name), text: t('fn_settings_count', { n: p.settings_count }) })]
+          : hasSettingsView(p) ? [', ', h('a', { href: '#/settings/plugins/' + encodeURIComponent(p.name), text: t('tab_settings') })] : null),
       note);
     return card;
   }
@@ -654,7 +661,7 @@
     if (!p.enabled) { renderOff(p); return; }
     const main = page(p.title);
     // The plugin's settings live only in Settings → Plugins → <plugin> (ADR-0130 section 10): the tab links there.
-    if (p.settings_count > 0) {
+    if (hasSettings(p)) {
       const head = main.querySelector('.page-head');
       head.classList.add('has-gear');
       head.appendChild(h('a.gear', { href: '#/settings/plugins/' + encodeURIComponent(p.name), title: t('tab_settings_of', { t: p.title }) },
@@ -908,7 +915,7 @@
     V.append(row, [
       h('span.fn-switch', null, sw, stateText),
       h('div.prow-what', null, h('a.prow-name', { href: href, text: p.title }), h('p.small.muted.prow-summary', { text: p.summary })),
-      h('a.prow-settings.small', { href: href, text: p.settings_count ? '⚙ ' + t('fn_settings_count', { n: p.settings_count }) : t('set_plugin_no_settings') }),
+      h('a.prow-settings.small', { href: href, text: p.settings_count ? '⚙ ' + t('fn_settings_count', { n: p.settings_count }) : hasSettingsView(p) ? '⚙ ' + t('tab_settings') : t('set_plugin_no_settings') }),
       note,
     ]);
     return row;
@@ -969,11 +976,44 @@
     main.appendChild(b);
     api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
       V.clear(body);
-      body.appendChild(V.settingsForm(p.name, Array.isArray(entries) ? entries : [], { api: api, today: logicalToday() }));
+      const list = Array.isArray(entries) ? entries : [];
+      if (list.length || !hasSettingsView(p)) body.appendChild(V.settingsForm(p.name, list, { api: api, today: logicalToday() }));
+      if (hasSettingsView(p) && p.enabled) drawSettingsView(p, body);
     }, function (err) {
       if (err.status === 401) return;
       V.clear(body);
       body.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
+    });
+  }
+
+  // The form of the plugin's own data (C12 0.1.4 view `settings`, such as the activity plugin's kinds and goals),
+  // drawn under its typed settings; the only place it is drawn (ADR-0130 section 10, ADR-0147 section 9).
+  function drawSettingsView(p, body) {
+    const box = h('div.view.settings-view');
+    body.appendChild(box);
+    api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/view/settings').then(function (spec) {
+      const today = logicalToday();
+      const draw = function () {
+        V.renderView(box, spec, {
+          plugin: p.name,
+          day: today,
+          today: today,
+          api: api,
+          callTool: callTool,
+          pluginTitle: pluginTitle,
+          listOnOpen: true,
+          substitute: function (args) { return substitute(args, today, today); },
+          call: function (comp, extra) {
+            const args = Object.assign({}, substitute(comp.args || {}, today, today), extra || {});
+            return callTool(comp.plugin || p.name, comp.tool, args);
+          },
+          refresh: draw,
+        });
+      };
+      draw();
+    }, function (err) {
+      if (err.status === 401) return;
+      box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
     });
   }
 

@@ -905,10 +905,11 @@ fn a_stat_never_says_unknown_twice() {
     // state the plugin could not judge gets no line.
     let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
     let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    // One stat is drawn by `drawStat`, which the stat renderer calls per stat (ADR-0147).
     let stat = views
-        .split("RENDERERS.stat = ")
+        .split("function drawStat(")
         .nth(1)
-        .and_then(|rest| rest.split("\n  };").next())
+        .and_then(|rest| rest.split("\n  }\n").next())
         .expect("the stat renderer");
     assert!(!stat.contains("{ text: t('unknown') }"), "{stat}");
     assert!(
@@ -978,7 +979,11 @@ fn the_views_draw_a_money_tab() {
             .unwrap_or_else(|| panic!("no {start}"))
             .to_owned()
     };
-    let stat = part("RENDERERS.stat = ");
+    let stat = views
+        .split("function drawStat(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("the stat renderer");
     assert!(
         stat.contains("!stat.target && stat.note ? String(stat.note)"),
         "{stat}"
@@ -1003,4 +1008,70 @@ fn the_views_draw_a_money_tab() {
         css.lines().any(|l| l.starts_with(".li-bar-fill {")),
         "no bar rule"
     );
+}
+
+#[test]
+fn the_settings_view_passes_through() {
+    // ADR-0147 section 9: the view `settings` (C12 0.1.4) of a plugin, its kinds and goals form
+    // in Settings → Plugins, is asked of the host as `web` and `card` are.
+    let bed = bed("settings-view", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let view = bed.server.handle(&request(
+        "GET",
+        "/api/plugins/activity/view/settings?lang=ru",
+        &c,
+        "",
+    ));
+    assert_eq!(view.status, 200);
+    let other = bed
+        .server
+        .handle(&request("GET", "/api/plugins/activity/view/admin", &c, ""));
+    assert_ne!(other.status, 200);
+    let seen = bed.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![json!({"op": "view", "plugin": "activity", "view": "settings", "lang": "ru"})]
+    );
+}
+
+#[test]
+fn the_views_draw_the_owners_goals_and_a_settings_form() {
+    // ADR-0147 section 9: a stat without `metric` whose answer has an array `stats` is one stat
+    // per item; the catalogue takes its labels, choices and field order from the entry, lists
+    // everything at once on a settings page and drops the plugin's form words before it saves;
+    // the settings page draws the view `settings` under the typed settings, and the tab's gear
+    // shows for it.
+    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
+    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let part = |start: &str| {
+        views
+            .split(start)
+            .nth(1)
+            .and_then(|rest| rest.split("\n  };").next())
+            .unwrap_or_else(|| panic!("no {start}"))
+            .to_owned()
+    };
+    let stat = part("RENDERERS.stat = ");
+    assert!(
+        stat.contains("!comp.metric && result && Array.isArray(result.stats)"),
+        "{stat}"
+    );
+    assert!(views.contains("function drawStats(items, comp, box, empty)"));
+    let catalogue = part("RENDERERS.catalogue = ");
+    for needle in [
+        "entry.labels",
+        "entry.choices",
+        "Array.isArray(entry.order)",
+        "delete changed.order",
+        "ctx.listOnOpen",
+        "result.hint",
+    ] {
+        assert!(catalogue.contains(needle), "no {needle} in {catalogue}");
+    }
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    assert!(app.contains("'/view/settings'"));
+    assert!(app.contains("function hasSettingsView(p)"));
+    assert!(app.contains("if (hasSettings(p)) {"));
 }

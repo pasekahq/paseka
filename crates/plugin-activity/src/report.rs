@@ -1,0 +1,217 @@
+//! The views (ADR-0147 sections 6 and 8): a day with one stat per goal in force, its entries and
+//! the value of every kind (0 when none); a period or an ISO week of days by kind with its
+//! totals; and the goals of a day as C12 `GoalState` for the core's goal nudges (ADR-0143).
+
+use std::collections::HashMap;
+
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::tools::{
+    Ctx, Entry, Fail, Judged, Kind, all_kinds, capital, entries_between, entry_json, invalid,
+    judged_on, unit_label, value_of,
+};
+use crate::{amount, entry, time};
+
+/// The arguments of a tool of one day: `day` (today by default).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DayArgs {
+    #[serde(default)]
+    day: Option<String>,
+}
+
+/// The arguments of `activity_period`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodArgs {
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    week: bool,
+}
+
+/// The longest period a view asks, days.
+const PERIOD_MAX: i64 = 92;
+
+/// A judged goal as C12 `GoalState` reads one item (ADR-0143 section 1): its id, the kind's name,
+/// the period, the unit, the value so far, the bounds, the state, what remains, and whether pace
+/// through the day applies.
+pub fn goal_item(j: &Judged, ctx: &Ctx) -> Value {
+    let mut out = Map::new();
+    out.insert("id".to_owned(), json!(j.id()));
+    out.insert("label".to_owned(), json!(j.kind.name));
+    out.insert("period".to_owned(), json!(j.period));
+    // C12 `GoalItem.unit` is at most 16 characters; a free unit longer than that is cut.
+    let unit: String = unit_label(&j.kind.unit, ctx.ru).chars().take(16).collect();
+    out.insert("unit".to_owned(), json!(unit));
+    out.insert("value".to_owned(), amount::number(j.value));
+    if let Some(min) = j.goal.min {
+        out.insert("min".to_owned(), amount::number(min));
+    }
+    if let Some(max) = j.goal.max {
+        out.insert("max".to_owned(), amount::number(max));
+    }
+    out.insert("state".to_owned(), json!(j.state));
+    if let Some(left) = j.remaining() {
+        out.insert("remaining".to_owned(), amount::number(left));
+    }
+    out.insert("pace".to_owned(), json!(!j.kind.one_go));
+    Value::Object(out)
+}
+
+/// A judged goal as one stat of the tab: `{id, title, stat}` (ADR-0147 section 9).
+fn stat_item(j: &Judged, ctx: &Ctx) -> Value {
+    let name = capital(&j.kind.name);
+    let title = match (j.period, ctx.ru) {
+        ("week", true) => format!("{name} за неделю"),
+        ("week", false) => format!("{name}, this week"),
+        (_, true) => format!("{name} за день"),
+        (_, false) => format!("{name}, day"),
+    };
+    json!({
+        "id": j.id(),
+        "title": title,
+        "stat": {
+            "value": amount::number(j.value),
+            "target": j.target(),
+            "state": j.state,
+            "unit": unit_label(&j.kind.unit, ctx.ru),
+        },
+    })
+}
+
+/// `activity_day`: one stat per goal in force on the day, the day's entries, the value of every
+/// live kind (0 without an entry), the goals as `GoalState` items and the open questions' count.
+/// The tab's stats and ledger and the evening summary's block read it.
+///
+/// # Errors
+/// A day that is not `YYYY-MM-DD`, a store error.
+pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> {
+    let d = ctx.day_or_today(args.day.as_deref())?;
+    let day = time::date(d);
+    let judged = judged_on(conn, d)?;
+    let all = all_kinds(conn)?;
+    let kinds: HashMap<i64, &Kind> = all.iter().map(|k| (k.id, k)).collect();
+    let entries = entries_between(conn, &day, &day)?;
+    let values: Vec<Value> = all
+        .iter()
+        .filter(|k| !k.archived)
+        .map(|k| {
+            json!({
+                "kind": k.name,
+                "value": amount::number(value_of(k, &entries)),
+                "unit": unit_label(&k.unit, ctx.ru),
+            })
+        })
+        .collect();
+    let waiting = entry::open_questions(conn, ctx)?.len();
+    Ok(json!({
+        "day": day,
+        "stats": judged.iter().map(|j| stat_item(j, ctx)).collect::<Vec<_>>(),
+        "stats_empty": ctx.say(
+            "Целей пока нет: задайте их в Настройки → Плагины → «Спорт и движение» или скажите в чате, например «цель 50 отжиманий в день».",
+            "No goals yet: set them in Settings → Plugins → «Sport and movement», or say one in the chat, such as \"goal 50 push-ups a day\".",
+        ),
+        "entries": entries
+            .iter()
+            .map(|e| entry_json(e, kinds.get(&e.kind_id).copied(), ctx))
+            .collect::<Vec<_>>(),
+        "values": values,
+        "goals": judged.iter().map(|j| goal_item(j, ctx)).collect::<Vec<_>>(),
+        "waiting": waiting,
+    }))
+}
+
+/// `activity_goals`: the goals in force on the day as C12 `GoalState` (ADR-0143 section 1).
+///
+/// # Errors
+/// A day that is not `YYYY-MM-DD`, a store error.
+pub fn goals(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> {
+    let d = ctx.day_or_today(args.day.as_deref())?;
+    let items: Vec<Value> = judged_on(conn, d)?
+        .iter()
+        .map(|j| goal_item(j, ctx))
+        .collect();
+    Ok(json!({"day": time::date(d), "items": items}))
+}
+
+/// The value of `k` on each of `days` over `entries`, thousandths.
+fn per_day(k: &Kind, days: &[String], entries: &[Entry]) -> Vec<i64> {
+    days.iter()
+        .map(|d| {
+            let of_day: Vec<Entry> = entries.iter().filter(|e| e.day == *d).cloned().collect();
+            value_of(k, &of_day)
+        })
+        .collect()
+}
+
+/// `activity_period`: the value of every kind on each day of a period, 30 days to `to` by
+/// default, or with `week` the ISO week of `to` from Monday, up to today; the period's total of
+/// each (a `max` kind's best day). A day without an entry is 0.
+///
+/// # Errors
+/// A day that is not `YYYY-MM-DD`, a period out of range, a store error.
+pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail> {
+    let to = ctx.day_or_today(args.to.as_deref())?;
+    let today = ctx.today();
+    let (from, last) = if args.week {
+        let monday = time::monday_of(to);
+        (monday, (monday + 6).min(today.max(monday)))
+    } else {
+        let n = args.days.unwrap_or(30);
+        if !(1..=PERIOD_MAX).contains(&n) {
+            return Err(invalid(format!("days is 1 to {PERIOD_MAX}")));
+        }
+        (to - n + 1, to)
+    };
+    let days = time::days_between(from, last);
+    let first = time::date(from);
+    let end = time::date(last);
+    let entries = entries_between(conn, &first, &end)?;
+    let kinds: Vec<Kind> = all_kinds(conn)?
+        .into_iter()
+        .filter(|k| !k.archived || entries.iter().any(|e| e.kind_id == k.id))
+        .collect();
+    if kinds.is_empty() {
+        return Ok(json!({"from": first, "to": end, "metrics": [], "days": [], "sums": {}}));
+    }
+    let labels: Vec<String> = kinds.iter().map(|k| k.label(ctx.ru)).collect();
+    let columns: Vec<Vec<i64>> = kinds.iter().map(|k| per_day(k, &days, &entries)).collect();
+    let rows: Vec<Value> = days
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let totals: Map<String, Value> = labels
+                .iter()
+                .zip(&columns)
+                .map(|(label, column)| (label.clone(), amount::number(column[i])))
+                .collect();
+            json!({"day": d, "totals": totals})
+        })
+        .collect();
+    let sums: Map<String, Value> = kinds
+        .iter()
+        .zip(&labels)
+        .zip(&columns)
+        .map(|((k, label), column)| {
+            let total = if k.is_max() {
+                column.iter().copied().max().unwrap_or(0)
+            } else {
+                column.iter().sum()
+            };
+            (label.clone(), amount::number(total))
+        })
+        .collect();
+    Ok(json!({
+        "from": first,
+        "to": end,
+        "week": args.week,
+        "metrics": labels,
+        "days": rows,
+        "sums": sums,
+    }))
+}

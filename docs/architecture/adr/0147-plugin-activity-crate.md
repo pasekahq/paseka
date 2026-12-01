@@ -1,0 +1,88 @@
+# ADR-0147: The crate `plugin-activity`, the program of the activity plugin (phase 1)
+
+Status: proposed
+Date: 2026-12-01
+Affects: crates/plugin-activity, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/activity, contract:C12, crates/api, crates/core, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/architecture/module-map.md
+Relates to: ADR-0141 (the activity plugin «Спорт и движение», its phases and the owner's answers),
+ADR-0133 and ADR-0144 (the nutrition and finances crates, the pattern), ADR-0129 (C12 and the
+host), ADR-0130 (paseka-api and the web client, section 10: a plugin's settings have one place),
+ADR-0139 (one evening summary), ADR-0143 (goal nudges: `activity_goals`)
+
+## Context
+
+ADR-0141 makes «Спорт и движение» a product plugin and asks for its program as the crate
+`crates/plugin-activity`, with a record like ADR-0133. Its phase 1 is manual only: the owner's
+own kinds of activity, goals per kind by day or week, entries from the chat and the web, the web
+tab and the block of the evening summary. The owner's answers (2026-12-01, msg 15171 and 15173,
+«Запускай») take the defaults of ADR-0141: the name and the id, goal periods day and week only,
+a question when a manual entry and a device's describe the same thing, Garmin optional, no
+reminder of its own (ADR-0143), the Garmin history imported once with a preview. Kinds are the
+owner's data with no list in the package; the calorie balance is out of scope.
+
+## Decision
+
+1. **The crate.** `crates/plugin-activity`, package and binary `paseka-plugin-activity`, class 2,
+   contracts C12. Dependencies: `paseka-contracts`, `serde`, `serde_json`, `rusqlite` with bundled
+   SQLite, as ADR-0133. No network client and no device code (ADR-0141 section 4).
+2. **The package** `plugins/activity/`: `plugin.toml`, `schema/0001-init.sql`, `schema/tools.json`
+   and `schema/events.json`, `skills/activity-logging/`, `views/web.json` and `views/settings.json`,
+   and `evals/`. No `seed/`: the package ships no kind (ADR-0141 section 2, the owner's msg 15111).
+   As with nutrition, nothing of the package is compiled in.
+3. **Amounts.** An amount is an integer in thousandths of the kind's unit (`30` push-ups is
+   30000, `5.2` km is 5200), read from decimal text or a JSON number's decimal text, never through
+   a float; zero, a negative amount or more than three decimals are refused. Sums are exact.
+4. **The store** `store.sqlite`: `kind` (the owner's name, aliases, the unit — `count`, `steps`,
+   `min`, `km`, `m` or a free unit the owner names —, how a day adds up, `sum` or `max` for a best
+   result, `one_go` for a goal done at once, `archived`), `goal` (a kind, `day` or `week`, a
+   minimum and an optional maximum, `valid_from`; a row without bounds clears the goal from its
+   day; a past period is judged by the goal in force on its day), `entry` (a kind, the amount,
+   `at`, `local_at`, the logical `day`, the owner's `words` verbatim, `origin` `chat` or `web`, a
+   `source_ref` for the sources of phase 2, a revision counter and a soft delete), `entry_revision`,
+   `source_map` (empty until phase 2) and `waiting`.
+5. **A new kind is a question.** `activity_log` with a kind the owner has not got (by name or
+   alias, archived ones included) stores nothing: it opens one question in `waiting` holding the
+   entry's draft and the proposed kind («Новый вид: «приседания», раз? Записать 20?», options
+   create or not) and answers `asked`. The first answer, from the web or the chat, creates the kind
+   and logs the entry once; «no» drops the draft; a later answer is `conflict`. A kind the owner
+   asks for in so many words is created by `activity_kind_upsert`.
+6. **Days and weeks.** A day is the core's logical day (`day_start`). A week is the ISO 8601 week,
+   Monday to Sunday, of the day asked. A day with no entry of a kind is 0, never unknown (the
+   owner's rule of 2026-12-01). A `sum` kind adds the day's entries; a `max` kind takes the best
+   one, and its week the best day. The state of a goal is the program's: `over` above a maximum,
+   `under` below a minimum, else `met`; `remaining` is what is left to the minimum.
+7. **Duplicates.** An entry of the same kind and amount within the hour of another is refused as
+   `duplicate` unless `force` (the owner says it is another one), as nutrition does.
+8. **What the tab shows** (`views/web.json`): one `stat` per goal in force (today's value, or the
+   week's for a weekly goal), «Ждёт вас», the day's entries, the ISO week as a matrix of days by
+   kind with the week's totals, and 30 days per kind as a series. The evening summary's block is
+   `activity_day`, each goal against the day and the day's entries. `activity_goals` answers C12
+   `GoalState` of ADR-0143 for the goal nudges, and the manifest declares it as `[goals]` (C12
+   0.1.3): the core's goal nudges are the only reminders about a goal (the owner's answer 5).
+9. **Kinds and goals in Settings → Plugins.** The kinds and goals form lives on the plugin's page
+   in Settings → Plugins, never on the tab (ADR-0130 section 10, the owner's remark 9). C12 0.1.4
+   (additive) adds the view kind `settings` (`views/settings.json`): the host lists it in
+   `PluginEntry.tabs`, paseka-api serves it as `GET /api/plugins/<name>/view/settings`, and the web
+   client draws it on that page under the plugin's typed settings, and puts the tab's gear when
+   it exists. Its component is a `catalogue` of `activity_kinds`: each kind with its unit, how a
+   day adds up and its daily and weekly goal, edited in place through `activity_kind_upsert`;
+   a search for a name the owner has not got answers it as a new kind to fill in, so the owner's
+   own «Сохранить» is the confirmation. The client's `catalogue` takes a field's label and its
+   choices from an entry's `labels` and `choices` objects when the plugin gives them, in the
+   asked language. A `stat` component without `metric` whose answer has an array `stats`
+   (items `{id, title, stat}`) shows one stat per item: the goals are the owner's data, so the
+   view cannot name them (C12 0.1.4, the description of `Component.metric`).
+10. **Privacy.** Entries, words and kinds never leave the install: the feedback's outward
+   projection keeps no tool argument and names an MCP tool only `mcp` (ADR-0127).
+
+## Phase-1 limits
+
+- Sources (`garmin` first) and the question of a manual entry against a device's are phase 2
+  (ADR-0141 section 4, the owner's answers 3, 4 and 6). The store has `source_ref` and
+  `source_map` already; `origin` takes only `chat` and `web` now.
+
+## Consequences
+
+- Every number about the owner's activity is computed by this program; the agent and the clients
+  only show it.
+- A schema change is a new migration file and a test, never an edit of an old one.
+- Another plugin may ship `views/settings.json` for a form of its own data in its settings page.
