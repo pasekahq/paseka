@@ -609,3 +609,81 @@ fn an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal() {
     );
     assert!(weighed.get("asked").is_none(), "{weighed}");
 }
+
+#[test]
+fn nutrition_goals_are_the_targets_of_the_day_as_a_goal_state() {
+    // ADR-0143 section 1: the targets of nutrition_day with the same numbers, rounded for
+    // display; energy a range, protein and fibre minimums, the shares maximums.
+    let mut store = Store::new("goals");
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1800-2200"));
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("120"));
+    let empty = store.ok("nutrition_goals", json!({}));
+    let state: paseka_contracts::generated::c12::GoalState =
+        serde_json::from_value(empty.clone()).unwrap();
+    assert_eq!(state.day, "2026-01-15");
+    let ids: Vec<&str> = state.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "energy_kcal",
+            "protein_g",
+            "fibre_g",
+            "free_sugar_share",
+            "sat_fat_share"
+        ],
+        "fat and carbs have no target here"
+    );
+    store.ok(
+        "nutrition_log",
+        json!({"words": "a pie", "items": [{"description": "pie", "estimate": true, "values": {
+            "energy_kcal": 300.4, "protein_g": 5.3, "fat_g": 12, "carbs_g": 40, "sat_fat_g": 5,
+            "free_sugar_g": 18, "fibre_g": 2}}]}),
+    );
+    let day = store.ok("nutrition_day", json!({}));
+    let goals = store.ok("nutrition_goals", json!({"day": "2026-01-15"}));
+    let item = |id: &str| {
+        goals["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == json!(id))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        item("energy_kcal"),
+        json!({"id": "energy_kcal", "label": "energy", "period": "day", "unit": "kcal",
+               "value": 300.0, "min": 1800.0, "max": 2200.0, "state": "under", "remaining": 1500.0})
+    );
+    assert_eq!(item("protein_g")["value"], json!(5.0));
+    assert_eq!(item("protein_g")["remaining"], json!(115.0));
+    assert_eq!(item("fibre_g")["remaining"], json!(23.0));
+    // Over a maximum: no minimum, so nothing remains; the state is the program's.
+    let sugar = item("free_sugar_share");
+    assert_eq!(sugar["state"], json!("over"));
+    assert_eq!(sugar["max"], json!(10.0));
+    assert_eq!(sugar.get("remaining"), None);
+    assert_eq!(
+        sugar["value"].as_f64(),
+        day["stats"]["free_sugar_share"]["value"]
+            .as_f64()
+            .map(|v| (v * 10.0).round() / 10.0)
+    );
+    for key in [
+        "energy_kcal",
+        "protein_g",
+        "fibre_g",
+        "free_sugar_share",
+        "sat_fat_share",
+    ] {
+        assert_eq!(item(key)["state"], day["stats"][key]["state"], "{key}");
+    }
+    assert_eq!(
+        store.refused("nutrition_goals", json!({"day": "15.01"})).0,
+        RefusalCode::Invalid
+    );
+}

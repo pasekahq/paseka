@@ -6,12 +6,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c1::{EventTrust, Kind};
-use paseka_contracts::generated::c12::{
-    Op, Refusal, RefusalCode, RequestFace, SettingEntry, SettingType,
-};
+use paseka_contracts::generated::c12::{Op, RequestFace};
 use serde_json::{Map, Value, json};
 
-use super::{DEADLINE, Host, answer, lock, parse_hhmm, refusal};
+use super::{DEADLINE, Host, answer, lock, parse_hhmm};
 use crate::inbox;
 use crate::plugins::manifest::text_in;
 
@@ -20,8 +18,6 @@ pub const SUMMARY_TIME: &str = "summary_time";
 /// Its default: off, so turning a plugin on sends nothing unasked (as the plugins' own times,
 /// ADR-0129 amendment of 2026-11-30).
 pub const DEFAULT_SUMMARY_TIME: &str = "";
-/// The `core_state` key holding `summary_time` once the owner set it.
-const SUMMARY_TIME_STATE: &str = "setting.summary_time";
 /// The `core_state` key of the last logical day the summary was handled for.
 const LAST_SUMMARY: &str = "last_summary_day";
 /// A summary later than this many seconds after its time (the host was down) is skipped.
@@ -36,66 +32,7 @@ pub const EVENT_PREFIX: &str = "core:evening:";
 impl Host {
     /// The owner's `summary_time`: what they set, else [`DEFAULT_SUMMARY_TIME`]; empty is off.
     pub fn summary_time(&self) -> String {
-        lock(&self.registry)
-            .state(SUMMARY_TIME_STATE)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| DEFAULT_SUMMARY_TIME.to_owned())
-    }
-
-    /// The core's own settings in `lang`: the evening summary's time.
-    pub fn core_settings(&self, lang: &str) -> Vec<SettingEntry> {
-        let label = if lang == "ru" {
-            "Вечерняя сводка в (пусто — не присылать)"
-        } else {
-            "Evening summary at (off when empty)"
-        };
-        vec![SettingEntry {
-            key: SUMMARY_TIME.to_owned(),
-            r#type: SettingType::Time,
-            value: self.summary_time(),
-            default: DEFAULT_SUMMARY_TIME.to_owned(),
-            label: label.to_owned(),
-            dated: false,
-            valid_from: None,
-            options: None,
-            option_labels: None,
-            unit: None,
-        }]
-    }
-
-    /// Sets the core setting `key` to `value` and answers it; the daemon's loop wakes to the
-    /// new time.
-    ///
-    /// # Errors
-    /// `not_found` for another key, `invalid` for a value that is not `HH:MM` or empty.
-    pub fn set_core_setting(
-        &self,
-        key: &str,
-        value: &str,
-        lang: &str,
-    ) -> Result<SettingEntry, Refusal> {
-        if key != SUMMARY_TIME {
-            return Err(refusal(
-                RefusalCode::NotFound,
-                format!("the core has no setting {key}"),
-            ));
-        }
-        if !value.is_empty() && parse_hhmm(value).is_none() {
-            return Err(refusal(
-                RefusalCode::Invalid,
-                format!("{key} must be HH:MM or empty"),
-            ));
-        }
-        lock(&self.registry)
-            .set_state(SUMMARY_TIME_STATE, value)
-            .map_err(|e| refusal(RefusalCode::Internal, e))?;
-        self.audit("core", &format!("setting {key} = {value:?}"));
-        self.notify();
-        self.core_settings(lang)
-            .into_iter()
-            .find(|s| s.key == key)
-            .ok_or_else(|| refusal(RefusalCode::Internal, "the setting vanished"))
+        self.core_value(SUMMARY_TIME)
     }
 
     /// The Unix time of `summary_time` in the logical day of `now`; none when it is off.
