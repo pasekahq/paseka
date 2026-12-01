@@ -9,9 +9,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run for its older head. A push to main or a manual run
+# gets a group of its own, so it is never cancelled or replaced by a newer run (a cancelled main
+# run loses its artifacts).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,8 +26,8 @@ env:
 
 jobs:
   # Issue 344: a pull request whose old and new paths are all documentation (the allowlist of
-  # ci/ci_selection.py) runs only `changes`, `gitleaks` and `architecture` here (and `review`,
-  # `dco` in their workflows); every other job is skipped by its `if`, which reports success to
+  # ci/ci_selection.py) runs only `changes`, `gitleaks` and `architecture` here (and `review` in
+  # its workflow); every other job is skipped by its `if`, which reports success to
   # the required checks. A push, a manual run, an empty diff, an unknown path or any error of
   # the selector (the `!cancelled()` of the gates) runs everything.
   changes:
@@ -73,6 +76,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # --all-features: the feature-gated `paseka-web` helper and its tests (ADR-0015).
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # The garden's public docs link no private item (issue #360).
@@ -93,8 +98,16 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # crates/hive-mcp/tests/real_hive.rs runs the hive's CLI with the `python3` on PATH; its
       # cron series need the hive's one runtime package (ADR-0082), so the runtime lock goes first.
+      # pip's download cache; the installs below check every file against the lock's hashes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('hive-py/requirements*.lock') }}
+          restore-keys: pip-${{ runner.os }}-
       - name: The hive's runtime lock on PATH
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/hive-py-venv"
@@ -128,6 +141,8 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - name: CPU features of the runner
         run: grep -m1 -E '^Features' /proc/cpuinfo | tee -a "$GITHUB_STEP_SUMMARY"
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -146,6 +161,8 @@ jobs:
         with:
           toolchain: "1.89" # keep in sync with workspace.package.rust-version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: cargo check --workspace --exclude xtask --all-targets --all-features --locked
 
   deny:
@@ -195,6 +212,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - name: Crate-graph boundaries and source bans
         run: cargo xtask arch
       - name: module-map.md is up to date
@@ -254,6 +273,12 @@ jobs:
           impl = platform.python_implementation();
           sys.exit(None if impl == "CPython" and sys.version_info[:2] == (3, 12)
           else f"hive-py needs CPython 3.12, found {impl} {sys.version}")'
+      # pip's download cache; the installs below check every file against the lock's hashes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('hive-py/requirements*.lock') }}
+          restore-keys: pip-${{ runner.os }}-
       - name: Install both locks (the only step with network)
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/hive-py-venv"
@@ -284,6 +309,8 @@ jobs:
           toolchain: stable
           components: rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: cargo xtask contracts --base "$BASE_SHA"
 
   budgets:
@@ -299,6 +326,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # musl-gcc compiles the bundled SQLite of paseka-core and paseka-engine for the musl target
       # (ADR-0007, ADR-0014).
       - run: sudo apt-get install -y --no-install-recommends strace musl-tools
@@ -385,6 +414,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: cargo build --release --locked -p paseka-garden --bin garden-eval
       - name: Recall and latency thresholds on the synthetic set
         run: |
@@ -430,6 +461,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - name: Fetch ONNX Runtime (pinned, checksum-verified)
         run: |
@@ -478,6 +511,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-garden-embed --features native --target x86_64-unknown-linux-musl
@@ -513,6 +548,7 @@ jobs:
       # ci/release.sh sets its own RUSTFLAGS, which the automatic cache key does not see.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
           key: ${{ hashFiles('ci/release.sh') }}
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - name: Release build, and the rebuild from a clean target directory
@@ -623,6 +659,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/qb-bin"
           cp target/x86_64-unknown-linux-musl/release/qb "$RUNNER_TEMP/qb-bin/qb"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - name: Let the fake vendor listen on loopback port 443
         run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       - name: Contract test against the pinned qb
@@ -653,6 +691,7 @@ jobs:
       # ci/release.sh sets its own RUSTFLAGS, which the automatic cache key does not see.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
           key: ${{ hashFiles('ci/release.sh') }}
       # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs; restic
       # is what paseka-backup.service runs (ADR-0118 section 14).
@@ -939,6 +978,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
@@ -986,6 +1027,8 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: sudo apt-get install -y --no-install-recommends musl-tools
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
