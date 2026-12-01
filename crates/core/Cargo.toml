@@ -32,6 +32,8 @@ path = "src/bin/paseka_plugin_fake.rs"
 [dependencies]
 paseka-contracts.workspace = true
 paseka-toml-subset = { path = "../toml-subset" }
+# ADR-0151: `paseka-plugins` reads the owner's secrets a plugin declares in `rights.secrets`.
+paseka-stash = { path = "../stash" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

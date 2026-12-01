@@ -9,7 +9,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - It is a library crate (class `"lib"`, ADR-0072): no workspace dependency, no binary; it reads no
   environment or `paseka.toml`, spawns nothing and opens no socket. It reads and writes files only
   under the directory its caller hands `Store::new`; `default_dir` takes the variables as
-  arguments. Its users are `paseka-channels` (the one writer) and `paseka-engine` (a reader); a
+  arguments. Its users are `paseka-channels` (the one writer), `paseka-engine` and `paseka-core` (readers;
+  `paseka-plugins` passes a plugin the secrets its `rights.secrets` names, ADR-0151); a
   new user needs an ADR. `cargo xtask arch` enforces this.
 - Crypto is `ring` 0.17 only (ECDH P-256, HKDF-SHA256, AES-256-GCM); no other crypto crate.
 - The form protocol must match `docs/stash/seal.mjs` byte for byte: a change of either changes

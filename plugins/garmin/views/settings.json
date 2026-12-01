@@ -1,0 +1,25 @@
+{
+  "view": "settings",
+  "components": [
+    {
+      "type": "list",
+      "id": "status",
+      "title": {
+        "en": "Connection and sync",
+        "ru": "Подключение и синхронизация"
+      },
+      "tool": "garmin_status",
+      "args": {}
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "garmin_waiting",
+      "args": {}
+    }
+  ]
+}
