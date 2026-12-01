@@ -5,9 +5,14 @@
 //! - writes each record as an entry with `origin = source:garmin` and the device's id as
 //!   `source_ref`; a re-sync updates that entry in place (a revision only when the amount
 //!   changed) and never adds a second one;
-//! - asks once per device type which kind of the owner's it is, or whether to ignore it, and
-//!   keeps the answer in `source_map`; the records of an unanswered type wait in
-//!   `source_pending` and are imported by the answer;
+//! - files the day's steps and every run into the built-in kinds «Шаги» and «Бег» (ADR-0152),
+//!   created the first time a source supplies them, with no question; the run model is the
+//!   source's distance, duration and start, whatever the source (Garmin now, Strava later);
+//! - asks once per other device type which kind of the owner's it is, or never to record it, and
+//!   keeps the answer in `source_map`: later records of the type go in by themselves. The question
+//!   says how many records of the type wait and since when. The records of an unanswered type,
+//!   and of a type never to record, wait in `source_pending`; an answer, or a change in Settings
+//!   → Plugins, files them (and moves the type's entries already filed);
 //! - asks once per kind and day when a manual entry and a device's may describe the same thing:
 //!   keep both, keep the device's or keep mine. Until the answer the owner's entry counts and the
 //!   device's is held (kept, not counted). «Keep mine» remembers the device's ids, so a re-sync
@@ -16,6 +21,8 @@
 //! The device's title of an activity is data: it is stored in `title` and shown, never read as
 //! words or as an instruction.
 
+use std::fmt::Write as _;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -23,7 +30,8 @@ use serde_json::{Map, Value, json};
 use paseka_contracts::generated::c12::{Event, Refusal, RefusalCode};
 
 use crate::tools::{
-    Ctx, Done, Fail, Kind, all_kinds, event, find_kind, internal, invalid, kind_by_id, parse,
+    Ctx, Done, Fail, Kind, all_kinds, capital, event, find_kind, internal, invalid, kind_by_id,
+    not_found, parse,
 };
 use crate::{Relay, amount, kind, time};
 
@@ -31,8 +39,177 @@ use crate::{Relay, amount, kind, time};
 pub const SYNC_TOOL: &str = "activity_source_sync";
 /// The first source (ADR-0141 section 4).
 pub const GARMIN: &str = "garmin";
-/// The device type of a day's step count.
+/// The device type of a day's step count, and the key of the built-in kind «Шаги».
 pub const STEPS: &str = "steps";
+/// The key of the built-in kind «Бег».
+pub const RUNNING: &str = "running";
+
+/// A built-in kind (ADR-0152): the plugin's own, filled by any source that supplies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Builtin {
+    /// Its key in `kind.builtin`.
+    pub key: &'static str,
+    /// Its name in Russian and in English, given when it is created.
+    ru: &'static str,
+    en: &'static str,
+    /// The unit it is created with.
+    pub unit: &'static str,
+    /// The owner's words for it (keys): a kind he names so is this one.
+    names: &'static [&'static str],
+    /// The sources' types it takes, whatever the source: Garmin's and Strava's (lower case,
+    /// `[a-z0-9_]`).
+    device_types: &'static [&'static str],
+    /// Whether the owner may turn it on by hand from Settings (steps); a run comes with its
+    /// source or from the owner's words.
+    pub manual: bool,
+}
+
+/// The built-in kinds: steps and running only; every other kind is the owner's (ADR-0141).
+pub const BUILTINS: [Builtin; 2] = [
+    Builtin {
+        key: STEPS,
+        ru: "Шаги",
+        en: "Steps",
+        unit: "steps",
+        names: &["шаги", "steps", "шаг", "step"],
+        device_types: &[STEPS],
+        manual: true,
+    },
+    Builtin {
+        key: RUNNING,
+        ru: "Бег",
+        en: "Running",
+        unit: "km",
+        names: &["бег", "running", "пробежка", "пробежки", "run", "runs"],
+        device_types: &[
+            // Garmin.
+            "running",
+            "street_running",
+            "trail_running",
+            "treadmill_running",
+            "indoor_running",
+            "track_running",
+            "virtual_run",
+            "ultra_run",
+            "obstacle_run",
+            // Strava (`Run`, `TrailRun`, `VirtualRun`), for when it is built.
+            "run",
+            "trailrun",
+            "virtualrun",
+        ],
+        manual: false,
+    },
+];
+
+impl Builtin {
+    /// Its name in the asked language.
+    pub fn name(&self, ru: bool) -> &'static str {
+        if ru { self.ru } else { self.en }
+    }
+
+    /// Whether a kind of `unit` can hold it: steps only in steps (or times), a run in any unit.
+    pub fn fits(&self, unit: &str) -> bool {
+        self.key != STEPS || unit == "steps" || unit == "count"
+    }
+}
+
+/// The built-in kind of `key`.
+pub fn builtin(key: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.key == key)
+}
+
+/// The built-in kind that takes a source's `device_type`.
+pub fn builtin_of_type(device_type: &str) -> Option<&'static Builtin> {
+    BUILTINS
+        .iter()
+        .find(|b| b.device_types.contains(&device_type))
+}
+
+/// The built-in kind the owner's word `name` means.
+pub fn builtin_of_name(name: &str) -> Option<&'static Builtin> {
+    let key = crate::store::key_of(name);
+    BUILTINS
+        .iter()
+        .find(|b| b.names.contains(&key.as_str()) || crate::store::key_of(b.ru) == key)
+}
+
+/// The kind that is the built-in `key`, if it is on.
+///
+/// # Errors
+/// A store error.
+pub fn kind_of_builtin(conn: &Connection, key: &str) -> Result<Option<Kind>, Fail> {
+    Ok(all_kinds(conn)?
+        .into_iter()
+        .find(|k| k.builtin.as_deref() == Some(key)))
+}
+
+/// The kind of the built-in `b`: the one on already, else an owner's kind of its name whose unit
+/// fits (it becomes the built-in), else a new one in the asked language. None when a kind of its
+/// name has a unit that cannot hold it: then the type is asked about as any other.
+fn ensure_builtin(conn: &Connection, ctx: &Ctx, b: &Builtin) -> Result<Option<Kind>, Fail> {
+    if let Some(k) = kind_of_builtin(conn, b.key)? {
+        return Ok(Some(k));
+    }
+    for name in [b.ru, b.en].iter().chain(b.names) {
+        if let Some(k) = find_kind(conn, name)? {
+            if k.builtin.is_some() || !b.fits(&k.unit) {
+                return Ok(None);
+            }
+            conn.execute(
+                "UPDATE kind SET builtin = ?2 WHERE id = ?1",
+                params![k.id, b.key],
+            )?;
+            return kind_by_id(conn, k.id);
+        }
+    }
+    let id = kind::create(conn, ctx, b.name(ctx.ru), Some(b.unit), Some("sum"))?;
+    conn.execute(
+        "UPDATE kind SET builtin = ?2 WHERE id = ?1",
+        params![id, b.key],
+    )?;
+    kind_by_id(conn, id)
+}
+
+/// The figures of a run from a source entry's record: distance, duration and pace, whatever the
+/// source.
+pub fn run_of(data: &str) -> Option<Value> {
+    let r: Record = serde_json::from_str(data).ok()?;
+    let mut out = Map::new();
+    if let Some(m) = r.distance_m.filter(|m| *m > 0) {
+        out.insert("distance_km".to_owned(), amount::number(m));
+    }
+    if let Some(s) = r.duration_s.filter(|s| *s > 0) {
+        out.insert(
+            "duration_min".to_owned(),
+            amount::number((s * 1000 + 30) / 60),
+        );
+        if let Some(m) = r.distance_m.filter(|m| *m > 0) {
+            // Seconds per km, rounded.
+            let pace = (s * 1000 + m / 2) / m;
+            out.insert(
+                "pace_per_km".to_owned(),
+                json!(format!("{}:{:02}", pace / 60, pace % 60)),
+            );
+        }
+    }
+    if let Some(start) = r.start_local {
+        out.insert("start_local".to_owned(), json!(start));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// A run's duration and pace as the ledger shows them: `28 мин, 5:23 /км`.
+pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(min) = run.get("duration_min").and_then(Value::as_f64) {
+        let min = min.round().to_string();
+        parts.push(format!("{min} {}", if ru { "мин" } else { "min" }));
+    }
+    if let Some(pace) = run.get("pace_per_km").and_then(Value::as_str) {
+        parts.push(format!("{pace} /{}", if ru { "км" } else { "km" }));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
 /// The longest device title kept, characters.
 const TITLE_MAX: usize = 200;
 
@@ -79,19 +256,35 @@ pub struct Record {
 pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
     let (r, e, unit) = match device_type {
         STEPS => ("шаги", "steps", "steps"),
-        "running" | "street_running" => ("бег", "running", "km"),
-        "trail_running" => ("трейл", "trail running", "km"),
+        "running" | "street_running" | "run" => ("бег", "running", "km"),
+        "trail_running" | "trailrun" => ("трейл", "trail running", "km"),
         "treadmill_running" | "indoor_running" => ("бег на дорожке", "treadmill running", "km"),
-        "walking" | "casual_walking" | "speed_walking" => ("ходьба", "walking", "km"),
-        "hiking" => ("хайкинг", "hiking", "km"),
+        "walking" | "casual_walking" | "speed_walking" | "walk" => ("ходьба", "walking", "km"),
+        "hiking" | "hike" => ("хайкинг (поход)", "hiking", "km"),
         "cycling" | "road_biking" | "gravel_cycling" => ("велосипед", "cycling", "km"),
         "mountain_biking" => ("горный велосипед", "mountain biking", "km"),
         "indoor_cycling" => ("велотренажёр", "indoor cycling", "min"),
         "lap_swimming" | "open_water_swimming" | "swimming" => ("плавание", "swimming", "m"),
-        "strength_training" => ("силовая", "strength training", "min"),
+        "strength_training" | "weighttraining" => {
+            ("силовая тренировка", "strength training", "min")
+        }
         "yoga" => ("йога", "yoga", "min"),
         "pilates" => ("пилатес", "pilates", "min"),
         "cardio" | "indoor_cardio" => ("кардио", "cardio", "min"),
+        "breathwork" => ("дыхательная практика", "breathwork", "min"),
+        "bouldering" => ("боулдеринг", "bouldering", "min"),
+        "mountaineering" => ("альпинизм", "mountaineering", "min"),
+        "rock_climbing" | "rockclimbing" => ("скалолазание", "rock climbing", "min"),
+        "indoor_climbing" => ("скалодром", "indoor climbing", "min"),
+        "meditation" => ("медитация", "meditation", "min"),
+        "stretching" => ("растяжка", "stretching", "min"),
+        "floor_climbing" | "stair_climbing" => ("подъём по лестнице", "stair climbing", "min"),
+        "resort_skiing" | "resort_skiing_snowboarding" | "alpineski" => {
+            ("горные лыжи", "skiing", "min")
+        }
+        "cross_country_skiing" | "nordicski" => ("беговые лыжи", "cross-country skiing", "km"),
+        "tennis" => ("теннис", "tennis", "min"),
+        "multi_sport" => ("мультиспорт", "multisport", "min"),
         "hiit" => ("HIIT", "HIIT", "min"),
         "elliptical" => ("эллипс", "elliptical", "min"),
         "indoor_rowing" | "rowing" => ("гребля", "rowing", "m"),
@@ -262,7 +455,7 @@ fn words_of(r: &Record, ctx: &Ctx) -> String {
 
 /// What the run did.
 #[derive(Debug, Clone, Default)]
-struct Counts {
+pub struct Counts {
     imported: i64,
     updated: i64,
     held: i64,
@@ -362,6 +555,169 @@ fn insert_question(
     Ok(conn.last_insert_rowid().to_string())
 }
 
+/// The text of a question's option that files the type into `name` for good.
+fn always(ctx: &Ctx, name: &str) -> String {
+    if ctx.ru {
+        format!("Записывать в „{name}“ — сейчас и всегда")
+    } else {
+        format!("Record in “{name}” — now and always")
+    }
+}
+
+/// The option of never recording the type.
+fn never(ctx: &Ctx) -> String {
+    ctx.say("Не записывать никогда", "Never record").to_owned()
+}
+
+/// A day `YYYY-MM-DD` as the owner reads it: `12.03.2023` in Russian.
+fn day_shown(day: &str, ru: bool) -> String {
+    match (ru, day.split('-').collect::<Vec<_>>().as_slice()) {
+        (true, [y, m, d]) => format!("{d}.{m}.{y}"),
+        _ => day.to_owned(),
+    }
+}
+
+/// The Russian word for `n` of a thing: `one` (1, 21), `few` (2–4, 22–24) or `many`.
+fn plural_ru<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let (tens, units) = (n % 100, n % 10);
+    if (11..=14).contains(&tens) {
+        many
+    } else if units == 1 {
+        one
+    } else if (2..=4).contains(&units) {
+        few
+    } else {
+        many
+    }
+}
+
+/// How many records of a type wait, and the day of the first.
+fn waiting_of(
+    conn: &Connection,
+    source: &str,
+    device_type: &str,
+) -> Result<(i64, Option<String>), Fail> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*), MIN(day) FROM source_pending WHERE source = ?1 AND device_type = ?2",
+        params![source, device_type],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Whether a kind may take records of `device_type`: a built-in kind only its own types; the
+/// day's steps only a kind in steps (or times); a workout any kind but one in steps (a kind of the
+/// day's steps counts its steps).
+fn may_take(k: &Kind, device_type: &str) -> bool {
+    if let Some(b) = k.builtin.as_deref().and_then(builtin) {
+        b.device_types.contains(&device_type)
+    } else if device_type == STEPS {
+        k.unit == "steps" || k.unit == "count"
+    } else {
+        k.unit != "steps"
+    }
+}
+
+/// The question about `device_type` of `source` as it reads now: the type in the owner's words,
+/// how many of its records wait and since when, and options that say the choice is kept for good
+/// («Записывать в „Пилатес“ — сейчас и всегда», «Не записывать никогда»).
+fn type_question(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &str,
+    device_type: &str,
+) -> Result<(String, Vec<String>, String), Fail> {
+    let (label, unit) = type_label(device_type, ctx.ru);
+    let title = capital(&label);
+    let live: Vec<Kind> = all_kinds(conn)?
+        .into_iter()
+        .filter(|k| !k.archived && may_take(k, device_type))
+        .collect();
+    let named = find_kind(conn, &title)?.filter(|k| !k.archived && may_take(k, device_type));
+    let mut choices: Vec<Choice> = Vec::new();
+    match &named {
+        Some(k) => choices.push(Choice {
+            label: always(ctx, &k.name),
+            kind_id: Some(k.id),
+            new_name: None,
+            new_unit: None,
+            ignore: false,
+        }),
+        None => choices.push(Choice {
+            label: always(ctx, &title),
+            kind_id: None,
+            new_name: Some(title.clone()),
+            new_unit: Some(unit.to_owned()),
+            ignore: false,
+        }),
+    }
+    for k in live
+        .iter()
+        .filter(|k| Some(k.id) != named.as_ref().map(|n| n.id))
+    {
+        choices.push(Choice {
+            label: always(ctx, &k.name),
+            kind_id: Some(k.id),
+            new_name: None,
+            new_unit: None,
+            ignore: false,
+        });
+    }
+    choices.push(Choice {
+        label: never(ctx),
+        kind_id: None,
+        new_name: None,
+        new_unit: None,
+        ignore: true,
+    });
+    let name = source_label(source);
+    let (n, first) = waiting_of(conn, source, device_type)?;
+    let first = first.map_or_else(String::new, |d| day_shown(&d, ctx.ru));
+    let question = if ctx.ru {
+        let what = if device_type == STEPS {
+            format!("шаги — {n} {}", plural_ru(n, "день", "дня", "дней"))
+        } else {
+            format!(
+                "«{label}» — {n} {}",
+                plural_ru(n, "тренировка", "тренировки", "тренировок")
+            )
+        };
+        let since = match n {
+            0 => String::new(),
+            1 => format!(" от {first}"),
+            _ => format!(", первая {first}"),
+        };
+        format!(
+            "С часов {name}: {what}{since}. Куда их записать? Выбор запомнится: следующие записи \
+             этого типа пойдут туда сами, без вопроса. Изменить можно в Настройки → Плагины → \
+             «Спорт и движение»."
+        )
+    } else {
+        let what = if device_type == STEPS {
+            format!("the day's steps, {n} day(s)")
+        } else {
+            format!("«{label}», {n} workout(s)")
+        };
+        let since = match n {
+            0 => String::new(),
+            1 => format!(" on {first}"),
+            _ => format!(", the first on {first}"),
+        };
+        format!(
+            "From your {name} watch: {what}{since}. Where should they go? The choice is kept: \
+             later ones of this type go there by themselves, with no question. Change it in \
+             Settings → Plugins → «Sport and movement»."
+        )
+    };
+    let options: Vec<String> = choices.iter().map(|c| c.label.clone()).collect();
+    let draft = serde_json::to_string(&TypeDraft {
+        source: source.to_owned(),
+        device_type: device_type.to_owned(),
+        choices,
+    })
+    .map_err(|e| internal(format!("encode: {e}")))?;
+    Ok((question, options, draft))
+}
+
 /// Opens the one question about `device_type` of `source` unless it is open already.
 fn ask_type(
     conn: &Connection,
@@ -373,60 +729,7 @@ fn ask_type(
     if open_about(conn, &about)?.is_some() {
         return Ok(None);
     }
-    let (label, unit) = type_label(device_type, ctx.ru);
-    let live: Vec<Kind> = all_kinds(conn)?
-        .into_iter()
-        .filter(|k| !k.archived)
-        .collect();
-    let mut choices: Vec<Choice> = live
-        .iter()
-        .filter(|k| device_type != STEPS || k.unit == "steps" || k.unit == "count")
-        .map(|k| Choice {
-            label: format!("«{}»", k.name),
-            kind_id: Some(k.id),
-            new_name: None,
-            new_unit: None,
-            ignore: false,
-        })
-        .collect();
-    if find_kind(conn, &label)?.is_none() {
-        choices.push(Choice {
-            label: format!("{} «{label}»", ctx.say("Новый вид", "New kind")),
-            kind_id: None,
-            new_name: Some(label.clone()),
-            new_unit: Some(unit.to_owned()),
-            ignore: false,
-        });
-    }
-    choices.push(Choice {
-        label: ctx.say("Не записывать", "Don't record").to_owned(),
-        kind_id: None,
-        new_name: None,
-        new_unit: None,
-        ignore: true,
-    });
-    let name = source_label(source);
-    let question = if device_type == STEPS {
-        format!(
-            "{} {name} {}",
-            ctx.say("С часов", "Your"),
-            ctx.say(
-                "пришли шаги за день. Куда их записывать?",
-                "watch sent the day's steps. Where should they go?"
-            )
-        )
-    } else if ctx.ru {
-        format!("С часов {name} пришла тренировка «{label}». К какому виду её относить?")
-    } else {
-        format!("Your {name} watch sent a workout «{label}». Which kind is it?")
-    };
-    let options: Vec<String> = choices.iter().map(|c| c.label.clone()).collect();
-    let draft = serde_json::to_string(&TypeDraft {
-        source: source.to_owned(),
-        device_type: device_type.to_owned(),
-        choices,
-    })
-    .map_err(|e| internal(format!("encode: {e}")))?;
+    let (question, options, draft) = type_question(conn, ctx, source, device_type)?;
     insert_question(
         conn,
         ctx,
@@ -437,6 +740,77 @@ fn ask_type(
         &draft,
     )
     .map(Some)
+}
+
+/// Closes the open question about `device_type` of `source` with `answer` (the type was filed
+/// another way: by a built-in kind or in Settings).
+fn close_type_question(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &str,
+    device_type: &str,
+    answer: &str,
+) -> Result<(), Fail> {
+    conn.execute(
+        "UPDATE waiting SET answer = ?2, answered_at = ?3 WHERE about_ref = ?1 AND answer IS NULL",
+        params![format!("{source}:{device_type}"), answer, ctx.now],
+    )?;
+    Ok(())
+}
+
+/// Rewords every open question about a device type as it reads now (its count, its first day,
+/// the owner's kinds), and closes one whose type was filed meanwhile.
+///
+/// # Errors
+/// A store error.
+pub fn refresh_type_questions(conn: &Connection, ctx: &Ctx) -> Result<(), Fail> {
+    let open: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, IFNULL(draft, '{}') FROM waiting WHERE kind_of = 'source_type' AND answer IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (id, draft) in open {
+        let Ok(draft) = serde_json::from_str::<TypeDraft>(&draft) else {
+            continue;
+        };
+        let (source, device_type) = (draft.source.as_str(), draft.device_type.as_str());
+        if mapped(conn, source, device_type)? != Mapping::Unanswered {
+            close_type_question(
+                conn,
+                ctx,
+                source,
+                device_type,
+                &filed_words(conn, ctx, source, device_type)?,
+            )?;
+            continue;
+        }
+        let (question, options, draft) = type_question(conn, ctx, source, device_type)?;
+        let options =
+            serde_json::to_string(&options).map_err(|e| internal(format!("encode: {e}")))?;
+        conn.execute(
+            "UPDATE waiting SET question = ?2, options = ?3, draft = ?4 WHERE id = ?1",
+            params![id, question, options, draft],
+        )?;
+    }
+    Ok(())
+}
+
+/// Where a type is filed, in the owner's words: the answer recorded on its closed question.
+fn filed_words(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &str,
+    device_type: &str,
+) -> Result<String, Fail> {
+    Ok(match mapped(conn, source, device_type)? {
+        Mapping::Kind(id) => match kind_by_id(conn, id)? {
+            Some(k) => always(ctx, &k.name),
+            None => never(ctx),
+        },
+        Mapping::Ignored | Mapping::Unanswered => never(ctx),
+    })
 }
 
 /// The three answers to a manual entry and a device's.
@@ -614,13 +988,8 @@ fn revise(conn: &Connection, ctx: &Ctx, id: i64, reason: &str) -> Result<(), Fai
     Ok(())
 }
 
-/// Holds `r` in `source_pending` until the owner says which kind its type is, asking once.
-fn wait_for_type(
-    conn: &Connection,
-    ctx: &Ctx,
-    r: &Record,
-    counts: &mut Counts,
-) -> Result<(), Fail> {
+/// Keeps `r` in `source_pending`, unfiled.
+fn keep_pending(conn: &Connection, ctx: &Ctx, r: &Record) -> Result<(), Fail> {
     let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
         "INSERT INTO source_pending (source_ref, source, device_type, day, data, seen_at)
@@ -628,6 +997,17 @@ fn wait_for_type(
          ON CONFLICT (source_ref) DO UPDATE SET data = ?5, day = ?4, seen_at = ?6",
         params![r.source_ref, r.source, r.device_type, r.day, data, ctx.now],
     )?;
+    Ok(())
+}
+
+/// Holds `r` in `source_pending` until the owner says which kind its type is, asking once.
+fn wait_for_type(
+    conn: &Connection,
+    ctx: &Ctx,
+    r: &Record,
+    counts: &mut Counts,
+) -> Result<(), Fail> {
+    keep_pending(conn, ctx, r)?;
     counts.pending += 1;
     if let Some(id) = ask_type(conn, ctx, &r.source, &r.device_type)? {
         counts.asked.push(id);
@@ -656,9 +1036,20 @@ fn update_in_place(
             counts.day(&when.day);
         }
     }
+    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
-        "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6 WHERE id = ?1",
-        params![id, when.at, when.local, when.day, words_of(r, ctx), r.title],
+        "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6,
+                          device_type = ?7, source_data = ?8 WHERE id = ?1",
+        params![
+            id,
+            when.at,
+            when.local,
+            when.day,
+            words_of(r, ctx),
+            r.title,
+            r.device_type,
+            data
+        ],
     )?;
     Ok(())
 }
@@ -687,10 +1078,11 @@ fn insert_new(
         Asked::Answered(_) => false,
         Asked::Never => has_manual(conn, k.id, &when.day)?,
     };
+    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
         "INSERT INTO entry (kind_id, amount_milli, at, local_at, day, words, origin, source_ref,
-                            created_at, held, title)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            created_at, held, title, device_type, source_data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             k.id,
             milli,
@@ -702,7 +1094,9 @@ fn insert_new(
             r.source_ref,
             ctx.now,
             held,
-            r.title
+            r.title,
+            r.device_type,
+            data
         ],
     )?;
     if held {
@@ -734,21 +1128,29 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
     if existing.is_some_and(|(_, _, deleted, _)| deleted) {
         return Ok(());
     }
-    let kind_id = match mapped(conn, &r.source, &r.device_type)? {
+    let mut mapping = mapped(conn, &r.source, &r.device_type)?;
+    // Steps and runs go to the built-in kinds, with no question (ADR-0152).
+    if mapping == Mapping::Unanswered
+        && let Some(b) = builtin_of_type(&r.device_type)
+        && let Some(k) = ensure_builtin(conn, ctx, b)?
+    {
+        map_type(conn, ctx, &r.source, &r.device_type, Some(k.id))?;
+        close_type_question(conn, ctx, &r.source, &r.device_type, &always(ctx, &k.name))?;
+        mapping = Mapping::Kind(k.id);
+    }
+    let kind_id = match mapping {
         Mapping::Unanswered if existing.is_none() => {
             return wait_for_type(conn, ctx, r, counts);
         }
-        Mapping::Unanswered => return Ok(()),
-        Mapping::Ignored => None,
-        Mapping::Kind(kind_id) => Some(kind_id),
+        // Kept unfiled: the owner may file the type later in Settings.
+        Mapping::Ignored if existing.is_none() => return keep_pending(conn, ctx, r),
+        Mapping::Unanswered | Mapping::Ignored => return Ok(()),
+        Mapping::Kind(kind_id) => kind_id,
     };
     conn.execute(
         "DELETE FROM source_pending WHERE source_ref = ?1",
         params![r.source_ref],
     )?;
-    let Some(kind_id) = kind_id else {
-        return Ok(());
-    };
     let Some(k) = kind_by_id(conn, kind_id)?.filter(|k| !k.archived) else {
         return Ok(());
     };
@@ -879,9 +1281,11 @@ pub fn sync(
     let records = garmin_records(&day, steps.as_ref(), activities.as_ref());
     let tx = conn.transaction()?;
     let mut counts = Counts::default();
+    adopt(&tx, ctx, &mut counts)?;
     for r in &records {
         import(&tx, ctx, r, &mut counts)?;
     }
+    refresh_type_questions(&tx, ctx)?;
     if let Some(e) = event_in {
         tx.execute(
             "INSERT OR IGNORE INTO source_event (id, at) VALUES (?1, ?2)",
@@ -966,9 +1370,18 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
                 new_unit: None,
                 ignore: false,
             }
-        } else if ["нет", "не ", "no", "ignore", "don't", "игнор"]
-            .iter()
-            .any(|w| text.starts_with(w))
+        } else if [
+            "нет",
+            "не ",
+            "никогда",
+            "no",
+            "never",
+            "ignore",
+            "don't",
+            "игнор",
+        ]
+        .iter()
+        .any(|w| text.starts_with(w))
         {
             Choice {
                 label: reply.to_owned(),
@@ -995,37 +1408,15 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
     } else {
         None
     };
-    conn.execute(
-        "INSERT INTO source_map (source, device_type, kind_id, ignored, confirmed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (source, device_type) DO UPDATE SET kind_id = ?3, ignored = ?4,
-           confirmed_at = ?5",
-        params![
-            draft.source,
-            draft.device_type,
-            kind_id,
-            kind_id.is_none(),
-            ctx.now
-        ],
-    )?;
-    let pending: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT data FROM source_pending WHERE source = ?1 AND device_type = ?2
-             ORDER BY day, source_ref",
-        )?;
-        let rows = stmt.query_map(params![draft.source, draft.device_type], |r| r.get(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
     let mut counts = Counts::default();
-    for data in pending {
-        let r: Record =
-            serde_json::from_str(&data).map_err(|e| internal(format!("a pending record: {e}")))?;
-        import(conn, ctx, &r, &mut counts)?;
-        conn.execute(
-            "DELETE FROM source_pending WHERE source_ref = ?1",
-            params![r.source_ref],
-        )?;
-    }
+    file_type(
+        conn,
+        ctx,
+        &draft.source,
+        &draft.device_type,
+        kind_id,
+        &mut counts,
+    )?;
     let kind_name = match kind_id {
         Some(id) => kind_by_id(conn, id)?.map(|k| k.name),
         None => None,
@@ -1042,6 +1433,311 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
             "held": counts.held,
             "asked": counts.asked,
         }),
+        events: day_events(&counts),
+    })
+}
+
+/// Keeps the owner's choice for `device_type` of `source`: `kind_id`, or none for never.
+fn map_type(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &str,
+    device_type: &str,
+    kind_id: Option<i64>,
+) -> Result<(), Fail> {
+    conn.execute(
+        "INSERT INTO source_map (source, device_type, kind_id, ignored, confirmed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (source, device_type) DO UPDATE SET kind_id = ?3, ignored = ?4,
+           confirmed_at = ?5",
+        params![source, device_type, kind_id, kind_id.is_none(), ctx.now],
+    )?;
+    Ok(())
+}
+
+/// Files `device_type` of `source` into `kind_id` (none: never), now and for good: keeps the
+/// choice, moves the type's entries already filed elsewhere (each retired with a revision and its
+/// record filed again; one the owner deleted stays deleted), files the records that wait, and
+/// closes the type's question.
+fn file_type(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &str,
+    device_type: &str,
+    kind_id: Option<i64>,
+    counts: &mut Counts,
+) -> Result<(), Fail> {
+    let before = mapped(conn, source, device_type)?;
+    let after = kind_id.map_or(Mapping::Ignored, Mapping::Kind);
+    map_type(conn, ctx, source, device_type, kind_id)?;
+    if before != after && before != Mapping::Unanswered {
+        let filed: Vec<(i64, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT id, day, source_data FROM entry WHERE deleted = 0 AND origin = ?1
+                   AND device_type = ?2 AND source_data IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![format!("source:{source}"), device_type], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (id, day, data) in filed {
+            let r: Record = serde_json::from_str(&data)
+                .map_err(|e| internal(format!("an entry's record: {e}")))?;
+            revise(conn, ctx, id, "the owner filed the device type elsewhere")?;
+            conn.execute(
+                "UPDATE entry SET deleted = 1, held = 0, source_ref = NULL, revision = revision + 1
+                 WHERE id = ?1",
+                params![id],
+            )?;
+            keep_pending(conn, ctx, &r)?;
+            counts.day(&day);
+        }
+    }
+    let pending: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT data FROM source_pending WHERE source = ?1 AND device_type = ?2
+             ORDER BY day, source_ref",
+        )?;
+        let rows = stmt.query_map(params![source, device_type], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if kind_id.is_some() {
+        for data in pending {
+            let r: Record = serde_json::from_str(&data)
+                .map_err(|e| internal(format!("a pending record: {e}")))?;
+            import(conn, ctx, &r, counts)?;
+            conn.execute(
+                "DELETE FROM source_pending WHERE source_ref = ?1",
+                params![r.source_ref],
+            )?;
+        }
+    }
+    close_type_question(
+        conn,
+        ctx,
+        source,
+        device_type,
+        &filed_words(conn, ctx, source, device_type)?,
+    )
+}
+
+/// Files the waiting records of every type a built-in kind takes (ADR-0152): the steps and runs
+/// a source sent before the kinds were built in, and their questions closed.
+///
+/// # Errors
+/// A store error.
+pub fn adopt(conn: &Connection, ctx: &Ctx, counts: &mut Counts) -> Result<(), Fail> {
+    let types: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT p.source, p.device_type FROM source_pending p
+               LEFT JOIN source_map m ON m.source = p.source AND m.device_type = p.device_type
+             WHERE m.source IS NULL ORDER BY p.source, p.device_type",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (source, device_type) in types {
+        if let Some(b) = builtin_of_type(&device_type)
+            && let Some(k) = ensure_builtin(conn, ctx, b)?
+        {
+            file_type(conn, ctx, &source, &device_type, Some(k.id), counts)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`adopt`] and [`refresh_type_questions`] before «Ждёт вас» is read: answers the events of the
+/// days filed.
+///
+/// # Errors
+/// A store error.
+pub fn before_waiting(
+    conn: &Connection,
+    ctx: &Ctx,
+) -> Result<Vec<paseka_contracts::generated::c12::EventOut>, Fail> {
+    let mut counts = Counts::default();
+    adopt(conn, ctx, &mut counts)?;
+    refresh_type_questions(conn, ctx)?;
+    Ok(day_events(&counts))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings → Plugins: where each device type goes (the owner may change his answer)
+
+/// The arguments of `activity_source_types`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypesArgs {
+    #[serde(default)]
+    query: Option<String>,
+}
+
+/// The arguments of `activity_source_type_set`: the type `<source>:<device type>` and where it
+/// goes (`kind:<id>`, `new`, `ignore`); the form sends back its title, which is not stored.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeSetArgs {
+    id: String,
+    kind: String,
+    #[serde(default, rename = "title")]
+    _title: Option<String>,
+}
+
+/// Every device type a source has sent, by source and type.
+fn known_types(conn: &Connection) -> Result<Vec<(String, String)>, Fail> {
+    let mut stmt = conn.prepare(
+        "SELECT source, device_type FROM source_map
+         UNION SELECT DISTINCT source, device_type FROM source_pending
+         ORDER BY 1, 2",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A device type as the Settings list shows it: its title, where it goes, and the choices.
+fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> Result<Value, Fail> {
+    let (label, _) = type_label(device_type, ctx.ru);
+    let title = capital(&label);
+    let mapping = mapped(conn, source, device_type)?;
+    let (n, _) = waiting_of(conn, source, device_type)?;
+    let mut shown = format!("{title} — {}", source_label(source));
+    if n > 0 {
+        let what = match mapping {
+            Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),
+            _ => ctx.say("не записаны", "not recorded"),
+        };
+        let _ = write!(shown, " · {what}: {n}");
+    }
+    let to = |name: &str| {
+        if ctx.ru {
+            format!("в „{name}“")
+        } else {
+            format!("in “{name}”")
+        }
+    };
+    let mut choices: Vec<Value> = Vec::new();
+    let mut named = false;
+    for k in all_kinds(conn)?
+        .into_iter()
+        .filter(|k| (!k.archived && may_take(k, device_type)) || mapping == Mapping::Kind(k.id))
+    {
+        named |= crate::store::key_of(&k.name) == crate::store::key_of(&title);
+        choices.push(json!({"value": format!("kind:{}", k.id), "label": to(&k.name)}));
+    }
+    if !named {
+        let label = if ctx.ru {
+            format!("в новый вид „{title}“")
+        } else {
+            format!("in a new kind “{title}”")
+        };
+        choices.push(json!({"value": "new", "label": label}));
+    }
+    choices.push(json!({"value": "ignore", "label": ctx.say("не записывать", "don't record")}));
+    let value = match mapping {
+        Mapping::Kind(id) => format!("kind:{id}"),
+        Mapping::Ignored => "ignore".to_owned(),
+        Mapping::Unanswered => {
+            choices.push(
+                json!({"value": "ask", "label": ctx.say("ещё не решено", "not decided yet")}),
+            );
+            "ask".to_owned()
+        }
+    };
+    Ok(json!({
+        "id": format!("{source}:{device_type}"),
+        "title": shown,
+        "kind": value,
+        "labels": {"kind": ctx.say("Куда записывать", "Record in")},
+        "choices": {"kind": choices},
+        "order": ["kind"],
+    }))
+}
+
+/// `activity_source_types`: every device type a source has sent and where it goes, for Settings
+/// → Plugins; with `query`, those whose name holds it.
+///
+/// # Errors
+/// A store error.
+pub fn types(conn: &Connection, ctx: &Ctx, args: &TypesArgs) -> Result<Value, Fail> {
+    let query = args
+        .query
+        .as_deref()
+        .map_or_else(String::new, crate::store::key_of);
+    let mut items = Vec::new();
+    for (source, device_type) in known_types(conn)? {
+        let (label, _) = type_label(&device_type, ctx.ru);
+        if query.is_empty() || label.contains(&query) || device_type.contains(&query) {
+            items.push(type_item(conn, ctx, &source, &device_type)?);
+        }
+    }
+    let hint = if items.is_empty() {
+        ctx.say(
+            "Часы ещё не прислали ни одной тренировки.",
+            "No watch has sent a workout yet.",
+        )
+    } else {
+        ctx.say(
+            "Куда записывать тренировки каждого типа с часов. Изменение действует для всех будущих и переносит уже записанные.",
+            "Where the workouts of each type from your watch go. A change holds for all later ones and moves those already recorded.",
+        )
+    };
+    Ok(json!({"items": items, "hint": hint}))
+}
+
+/// `activity_source_type_set`: the owner files a device type elsewhere from Settings: into one of
+/// his kinds, a new kind of the type's name, or never; the type's entries move with it.
+///
+/// # Errors
+/// An unknown type or choice, an archived kind, a store error.
+pub fn type_set(conn: &mut Connection, ctx: &Ctx, args: &TypeSetArgs) -> Result<Done, Fail> {
+    let (source, device_type) = args
+        .id
+        .split_once(':')
+        .ok_or_else(|| invalid("id is <source>:<device type>"))?;
+    let tx = conn.transaction()?;
+    if !known_types(&tx)?
+        .iter()
+        .any(|(s, t)| s == source && t == device_type)
+    {
+        return Err(not_found(format!("no device type {}", args.id)));
+    }
+    let kind_id = match args.kind.as_str() {
+        "ignore" => None,
+        "ask" => {
+            if mapped(&tx, source, device_type)? != Mapping::Unanswered {
+                return Err(invalid("the type is filed already: choose a kind or never"));
+            }
+            let saved = type_item(&tx, ctx, source, device_type)?;
+            tx.commit()?;
+            return Ok(Done::only(json!({"saved": saved})));
+        }
+        "new" => {
+            let (label, unit) = type_label(device_type, ctx.ru);
+            let title = capital(&label);
+            Some(match find_kind(&tx, &title)? {
+                Some(k) => k.id,
+                None => kind::create(&tx, ctx, &title, Some(unit), Some("sum"))?,
+            })
+        }
+        other => {
+            let id = other
+                .strip_prefix("kind:")
+                .and_then(|n| n.parse::<i64>().ok())
+                .ok_or_else(|| invalid(format!("kind {other:?} is kind:<id>, new or ignore")))?;
+            let k = kind_by_id(&tx, id)?.ok_or_else(|| not_found(format!("no kind {id}")))?;
+            if k.archived {
+                return Err(invalid(format!("the kind {:?} is archived", k.name)));
+            }
+            Some(k.id)
+        }
+    };
+    let mut counts = Counts::default();
+    file_type(&tx, ctx, source, device_type, kind_id, &mut counts)?;
+    let saved = type_item(&tx, ctx, source, device_type)?;
+    tx.commit()?;
+    Ok(Done {
+        result: json!({"saved": saved, "imported": counts.imported, "held": counts.held}),
         events: day_events(&counts),
     })
 }
