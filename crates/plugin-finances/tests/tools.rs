@@ -351,6 +351,7 @@ fn a_duplicate_is_refused_and_force_logs_it() {
     // A receipt with the same number and amount is refused even later in the day.
     let receipt = json!({"words": "чек", "amount": "17.77", "currency": "EUR",
                          "category": "продукты", "origin": "receipt", "source_ref": "R-1001",
+                         "counterparty": "Маркет",
                          "at": "08:00",
                          "items": [{"name": "бананы", "quantity": "0.625", "amount": "1.18"}]});
     let first = store.ok("finances_log", receipt.clone());
@@ -612,4 +613,240 @@ fn the_views_answer_what_the_tab_draws() {
     for name in tools.as_object().unwrap().keys() {
         assert!(manifest.contains(&format!("name = \"{name}\"")), "{name}");
     }
+}
+
+fn receipt() -> Value {
+    json!({"words": "[фото чека]", "origin": "receipt", "amount": "7.15", "currency": "EUR",
+           "category": "продукты", "counterparty": "Маркет Лилия", "source_ref": "0042",
+           "photo_ref": "img_r1", "at": "2026-01-14 18:05",
+           "items": [{"name": "Молоко 1л", "quantity": "2", "amount": "2.58"},
+                     {"name": "Хлеб", "quantity": 1, "amount": "1.39"},
+                     {"name": "Сыр", "quantity": "0.320", "amount": 3.68},
+                     {"name": "Скидка по карте", "amount": "-0.50"}]})
+}
+
+fn order() -> Value {
+    json!({"words": "пусть привезут поесть", "origin": "order", "amount": "18.40",
+           "currency": "EUR", "category": "еда вне дома", "counterparty": "Wolt · Fictional Bowl",
+           "source_ref": "W-77", "at": "2026-01-14 13:40",
+           "items": [{"name": "Poke bowl", "quantity": "1", "amount": "15.90"},
+                     {"name": "Доставка", "amount": "1.99"},
+                     {"name": "Сервисный сбор", "amount": "0.51"}]})
+}
+
+#[test]
+fn a_receipt_photo_is_one_record_with_its_lines_and_never_twice() {
+    let store = Store::new("receipt");
+    let logged = store.ok("finances_log", receipt());
+    assert_eq!(value(&logged, "/logged/origin"), json!("receipt"));
+    assert_eq!(value(&logged, "/logged/amount"), json!("7.15"));
+    assert_eq!(value(&logged, "/logged/day"), json!("2026-01-14"));
+    assert_eq!(
+        value(&logged, "/logged/detail"),
+        json!("7 EUR · продукты · Маркет Лилия · чек №0042")
+    );
+    assert_eq!(
+        value(&logged, "/logged/items").as_array().map(Vec::len),
+        Some(4)
+    );
+    assert_eq!(value(&logged, "/logged/items/2/price"), json!("3.68"));
+    assert_eq!(value(&logged, "/logged/items/3/price"), json!("-0.50"));
+    assert_eq!(value(&logged, "/lines_check"), Value::Null, "{logged}");
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn_item"), 4);
+
+    // The same photo, the same number with the same total: one record.
+    let mut photo = receipt();
+    photo["source_ref"] = json!("9999");
+    photo["amount"] = json!("71.50");
+    let (code, message) = store.refused("finances_log", photo);
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(message.contains("same photo"), "{message}");
+    let mut number = receipt();
+    number["photo_ref"] = json!("img_r1_retake");
+    number["at"] = json!("2026-01-15 08:00");
+    let (code, message) = store.refused("finances_log", number);
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(message.contains("receipt number"), "{message}");
+    // Another shop printing the same short number and total is another receipt.
+    let mut other = receipt();
+    other["photo_ref"] = json!("img_r9");
+    other["counterparty"] = json!("Пекарня Клён");
+    other["at"] = json!("2026-01-15 08:30");
+    store.ok("finances_log", other);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 2);
+
+    // A receipt carries its shop, its lines and its number or photo.
+    for (field, says) in [
+        ("counterparty", "shop"),
+        ("items", "lines"),
+        ("source_ref+photo_ref", "number"),
+    ] {
+        let mut r = receipt();
+        for f in field.split('+') {
+            r.as_object_mut().unwrap().remove(f);
+        }
+        let (code, message) = store.refused("finances_log", r);
+        assert_eq!(code, RefusalCode::Invalid, "{field}");
+        assert!(message.contains(says), "{field}: {message}");
+    }
+
+    // Lines that do not add up to the total are stored as printed and reported.
+    let mut misread = receipt();
+    misread["source_ref"] = json!("0043");
+    misread["photo_ref"] = json!("img_r2");
+    misread["at"] = json!("2026-01-13 12:00");
+    misread["items"][2]["amount"] = json!("8.68");
+    let logged = store.ok("finances_log", misread);
+    assert_eq!(value(&logged, "/lines_check/lines_sum"), json!("12.15"));
+    assert_eq!(value(&logged, "/lines_check/difference"), json!("-5.00"));
+    assert_eq!(value(&logged, "/logged/amount"), json!("7.15"));
+    // A total that is not read is a question, as from the chat: nothing stored.
+    let mut unread = receipt();
+    unread.as_object_mut().unwrap().remove("amount");
+    unread["source_ref"] = json!("0044");
+    unread["photo_ref"] = json!("img_r3");
+    let asked = store.ok("finances_log", unread);
+    assert_eq!(value(&asked, "/logged"), Value::Null);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 3);
+}
+
+#[test]
+fn a_receipt_of_a_purchase_named_in_the_chat_attaches_to_it() {
+    let store = Store::new("receipt-attach");
+    let chat = store.ok(
+        "finances_log",
+        json!({"words": "продукты 7.15 евро", "amount": "7.15", "currency": "EUR",
+               "category": "продукты", "at": "2026-01-14 20:30"}),
+    );
+    let id = value(&chat, "/logged/id");
+    let (code, message) = store.refused("finances_log", receipt());
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(
+        message.contains(&format!("finances_correct on record {id}")),
+        "{message}"
+    );
+    let r = receipt();
+    let attached = store.ok(
+        "finances_correct",
+        json!({"id": id, "reason": "чек этой покупки", "origin": "receipt",
+               "source_ref": r["source_ref"], "photo_ref": r["photo_ref"],
+               "counterparty": r["counterparty"], "items": r["items"]}),
+    );
+    assert_eq!(value(&attached, "/record/origin"), json!("receipt"));
+    assert_eq!(
+        value(&attached, "/record/words"),
+        json!("продукты 7.15 евро")
+    );
+    assert_eq!(
+        value(&attached, "/record/items").as_array().map(Vec::len),
+        Some(4)
+    );
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 1);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn_revision"), 1);
+    // The receipt sent again after that is the same photo.
+    let (code, _) = store.refused("finances_log", receipt());
+    assert_eq!(code, RefusalCode::Duplicate);
+    let month = store.ok("finances_month", json!({"month": "2026-01"}));
+    assert_eq!(value(&month, "/exact/expenses/EUR"), json!("7.15"));
+}
+
+#[test]
+fn an_order_of_the_assistant_is_logged_once_with_its_lines() {
+    let store = Store::new("order");
+    let mut no_id = order();
+    no_id.as_object_mut().unwrap().remove("source_ref");
+    let (code, message) = store.refused("finances_log", no_id);
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("order or ride id"), "{message}");
+    let mut no_service = order();
+    no_service.as_object_mut().unwrap().remove("counterparty");
+    let (code, _) = store.refused("finances_log", no_service);
+    assert_eq!(code, RefusalCode::Invalid);
+
+    let logged = store.ok("finances_log", order());
+    assert_eq!(value(&logged, "/logged/origin"), json!("order"));
+    assert_eq!(value(&logged, "/logged/source_ref"), json!("W-77"));
+    assert_eq!(
+        value(&logged, "/logged/detail"),
+        json!("18 EUR · еда вне дома · Wolt · Fictional Bowl · заказ секретаря")
+    );
+    assert_eq!(
+        value(&logged, "/logged/items").as_array().map(Vec::len),
+        Some(3)
+    );
+    assert_eq!(value(&logged, "/lines_check"), Value::Null);
+    // A later turn that sees the order delivered again logs nothing.
+    let mut later = order();
+    later["at"] = json!("2026-01-15 08:00");
+    let (code, message) = store.refused("finances_log", later);
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(message.contains("order id"), "{message}");
+    // A ride is an order too; the month sums both.
+    store.ok(
+        "finances_log",
+        json!({"words": "вызови такси до аэропорта", "origin": "order", "amount": "11.20",
+               "currency": "EUR", "category": "транспорт", "counterparty": "Bolt",
+               "source_ref": "R-9", "at": "2026-01-14 22:15",
+               "items": [{"name": "Центр → аэропорт", "amount": "11.20"}]}),
+    );
+    let month = store.ok("finances_month", json!({"month": "2026-01"}));
+    assert_eq!(value(&month, "/exact/expenses/EUR"), json!("29.60"));
+    let en = Store::with_lang("order-en", ContextLang::En);
+    let logged = en.ok(
+        "finances_log",
+        json!({"words": "get me a taxi", "origin": "order", "amount": "9", "currency": "EUR",
+               "category": "transport", "counterparty": "Bolt", "source_ref": "R-1"}),
+    );
+    assert_eq!(
+        value(&logged, "/logged/detail"),
+        json!("9 EUR · transport · Bolt · assistant's order")
+    );
+}
+
+#[test]
+fn the_capture_gold_of_receipts_and_orders_replays() {
+    let gold: Value = serde_json::from_str(
+        &std::fs::read_to_string(package().join("evals/capture/capture.json")).unwrap(),
+    )
+    .unwrap();
+    let store = Store::new("capture-replay");
+    let mut stored = 0;
+    let mut replayed = 0;
+    for case in gold["cases"].as_array().unwrap() {
+        if case["replay"] != json!(true) {
+            continue;
+        }
+        replayed += 1;
+        let id = case["id"].as_str().unwrap();
+        let g = &case["gold"];
+        assert_eq!(g["tool"], json!("finances_log"), "{id}");
+        if let Some(photo) = case["photo"].as_str() {
+            assert!(
+                package().join("evals/capture").join(photo).is_file(),
+                "{id}: {photo}"
+            );
+        }
+        let r = store.call("finances_log", g["args"].clone());
+        if g["stored"] == json!(true) {
+            assert!(r.ok, "{id}: {:?}", r.refusal);
+            let result = r.result.unwrap();
+            assert_eq!(
+                value(&result, "/logged/items").as_array().map(Vec::len),
+                g["args"]["items"].as_array().map(Vec::len),
+                "{id}"
+            );
+            assert_eq!(
+                value(&result, "/lines_check"),
+                Value::Null,
+                "{id}: the gold adds up"
+            );
+            stored += 1;
+        } else {
+            assert_eq!(g["refused"], json!("duplicate"), "{id}");
+            assert!(!r.ok, "{id} was stored twice");
+            assert_eq!(r.refusal.unwrap().code, RefusalCode::Duplicate, "{id}");
+        }
+    }
+    assert!(replayed >= 5, "{replayed}");
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), stored);
 }

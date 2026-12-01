@@ -34,7 +34,8 @@ pub struct ItemArgs {
     /// How many, as given.
     #[serde(default)]
     pub quantity: Option<Value>,
-    /// Its price in the record's currency, decimal text or a number.
+    /// What the line costs in the record's currency (its quantity included), decimal text or a
+    /// number; a discount line is negative (`"-0.50"`).
     #[serde(default)]
     pub amount: Option<Value>,
 }
@@ -234,8 +235,11 @@ fn check_items(args: &LogArgs, exp: u32) -> Result<Vec<Line>, Fail> {
             Some(a) => {
                 let text = money::amount_text(a)
                     .ok_or_else(|| invalid(format!("item {n}: amount is decimal text")))?;
+                let text = text.trim();
+                // A discount line of a receipt is the one negative amount the program takes.
+                let (sign, digits) = text.strip_prefix('-').map_or((1, text), |d| (-1, d.trim()));
                 Some(
-                    money::parse_amount(&text, exp)
+                    sign * money::parse_amount(digits, exp)
                         .map_err(|e| invalid(format!("item {n}: {e}")))?,
                 )
             }
@@ -243,6 +247,54 @@ fn check_items(args: &LogArgs, exp: u32) -> Result<Vec<Line>, Fail> {
         out.push((name, quantity, amount));
     }
     Ok(out)
+}
+
+fn has_text(value: Option<&String>) -> bool {
+    value.is_some_and(|v| !v.trim().is_empty())
+}
+
+/// What a receipt and an order of the assistant carry (ADR-0148 section 2): a receipt its shop,
+/// its lines and its number or photo, so that it is found again; an order its service or venue
+/// and its order id.
+fn check_source(args: &LogArgs, has_counterparty: bool) -> Result<(), Fail> {
+    match args.origin.as_str() {
+        "receipt" => {
+            if !has_counterparty {
+                return Err(invalid(
+                    "a receipt names its shop as counterparty, as printed on it",
+                ));
+            }
+            if args.items.is_empty() {
+                return Err(invalid(
+                    "a receipt keeps its lines as items (name, quantity, what the line costs); \
+                     read them from the photo",
+                ));
+            }
+            if !has_text(args.source_ref.as_ref()) && !has_text(args.photo_ref.as_ref()) {
+                return Err(invalid(
+                    "a receipt keeps its number as source_ref or the archive id of its photo as \
+                     photo_ref, so that the same receipt is never logged twice",
+                ));
+            }
+            Ok(())
+        }
+        "order" => {
+            if !has_counterparty {
+                return Err(invalid(
+                    "an order names its service and venue as counterparty (\"Wolt · <venue>\", \
+                     \"Bolt\")",
+                ));
+            }
+            if !has_text(args.source_ref.as_ref()) {
+                return Err(invalid(
+                    "an order keeps the service's order or ride id as source_ref, so that it is \
+                     logged once",
+                ));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The checks of a record (ADR-0144 sections 3 and 4), in the order the owner would be asked.
@@ -274,6 +326,7 @@ fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> 
             "a deposit or a debt names its counterparty (whom it is owed by or to): ask the owner",
         ));
     }
+    check_source(args, counterparty.is_some())?;
     let when =
         time::when(args.at.as_deref(), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
     let currency = match text_of(args.currency.as_ref(), "currency", 10)? {
@@ -320,12 +373,34 @@ fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> 
     })))
 }
 
-/// A record already logged that `r` repeats: the same kind, amount, currency and category
-/// within ten minutes, or the same receipt or order with the same amount.
-fn duplicate_of(conn: &Connection, r: &Ready, except: Option<i64>) -> Result<Option<i64>, Fail> {
+/// Why a record is taken for one already logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    /// The same kind, amount, currency and category within ten minutes.
+    Near,
+    /// The same photo of a receipt.
+    Photo,
+    /// The same receipt number or order id with the same amount (and the same shop when both
+    /// name one).
+    Source,
+    /// A receipt or an order whose purchase the owner already named in the chat that day.
+    Named,
+}
+
+/// A record already logged that `r` repeats, and why (ADR-0144 section 6, ADR-0148 section 3);
+/// `same_only` looks only for the same photo or the same receipt or order (a correction).
+fn duplicate_of(
+    conn: &Connection,
+    r: &Ready,
+    except: Option<i64>,
+    same_only: bool,
+) -> Result<Option<(i64, Repeat)>, Fail> {
     let category = r.category.as_ref().map_or(0, |c| c.id);
     let except = except.unwrap_or(0);
-    let near: Option<i64> = conn
+    let near: Option<i64> = if same_only {
+        None
+    } else {
+        conn
         .query_row(
             "SELECT id FROM txn WHERE deleted = 0 AND id != ?6 AND kind = ?1 AND amount_minor = ?2
                AND currency = ?3 AND IFNULL(category_id, 0) = ?4 AND at BETWEEN ?5 - 600 AND ?5 + 600
@@ -333,21 +408,104 @@ fn duplicate_of(conn: &Connection, r: &Ready, except: Option<i64>) -> Result<Opt
             params![r.kind, r.amount, r.currency, category, r.when.at, except],
             |row| row.get(0),
         )
-        .optional()?;
-    if near.is_some() {
-        return Ok(near);
-    }
-    let Some(source) = &r.source_ref else {
-        return Ok(None);
+        .optional()?
     };
-    Ok(conn
-        .query_row(
-            "SELECT id FROM txn WHERE deleted = 0 AND id != ?5 AND source_ref = ?1 AND origin = ?2
-               AND amount_minor = ?3 AND currency = ?4 ORDER BY id LIMIT 1",
+    if let Some(id) = near {
+        return Ok(Some((id, Repeat::Near)));
+    }
+    if let Some(photo) = &r.photo_ref {
+        let same: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM txn WHERE deleted = 0 AND id != ?2 AND photo_ref = ?1
+                 ORDER BY id LIMIT 1",
+                params![photo, except],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = same {
+            return Ok(Some((id, Repeat::Photo)));
+        }
+    }
+    if let Some(source) = &r.source_ref {
+        let mut stmt = conn.prepare(
+            "SELECT id, counterparty FROM txn WHERE deleted = 0 AND id != ?5 AND source_ref = ?1
+               AND origin = ?2 AND amount_minor = ?3 AND currency = ?4 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(
             params![source, r.origin, r.amount, r.currency, except],
-            |row| row.get(0),
-        )
-        .optional()?)
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+        )?;
+        let shop = r.counterparty.as_deref().map(key_of);
+        for row in rows {
+            let (id, other) = row?;
+            // Two shops print the same short number; the same shop never twice with one total.
+            let other = other.as_deref().map(key_of);
+            if shop.is_none() || other.is_none() || shop == other {
+                return Ok(Some((id, Repeat::Source)));
+            }
+        }
+    }
+    if !same_only && matches!(r.origin.as_str(), "receipt" | "order") {
+        let named: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM txn WHERE deleted = 0 AND id != ?5 AND kind = ?1
+                   AND amount_minor = ?2 AND currency = ?3 AND day = ?4 AND origin = 'chat'
+                   AND source_ref IS NULL ORDER BY id LIMIT 1",
+                params![r.kind, r.amount, r.currency, r.when.day, except],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = named {
+            return Ok(Some((id, Repeat::Named)));
+        }
+    }
+    Ok(None)
+}
+
+/// The refusal of a record taken for record `id`, saying what to do instead.
+fn repeat_refusal(id: i64, why: Repeat, r: &Ready) -> Fail {
+    let attach = format!(
+        "to keep this {}'s lines, number and photo, call finances_correct on record {id} with \
+         origin, source_ref, photo_ref and items (reason: the receipt or order of that purchase)",
+        if r.origin == "order" {
+            "order"
+        } else {
+            "receipt"
+        }
+    );
+    let message = match why {
+        Repeat::Near if matches!(r.origin.as_str(), "receipt" | "order") => format!(
+            "record {id} has the same amount, kind and category within ten minutes: it is this \
+             purchase; {attach}. Log it again with force = true only when the owner says it was \
+             another purchase"
+        ),
+        Repeat::Near => format!(
+            "record {id} has the same amount, kind and category within ten minutes; log it again \
+             with force = true only when the owner says it is another one"
+        ),
+        Repeat::Photo => format!(
+            "record {id} was logged from the same photo; nothing stored. Tell the owner it is \
+             already in (one line), never log it again"
+        ),
+        Repeat::Source => format!(
+            "record {id} is the same {} with the same total; nothing stored. Tell the owner it \
+             is already in (one line); force = true only when the owner says it is another one",
+            if r.origin == "order" {
+                "order id"
+            } else {
+                "receipt number"
+            }
+        ),
+        Repeat::Named => format!(
+            "record {id} of the same day has the same amount from the owner's words: it is this \
+             purchase; {attach}. Log it again with force = true only when the owner says it was \
+             another purchase"
+        ),
+    };
+    Fail {
+        code: RefusalCode::Duplicate,
+        message,
+    }
 }
 
 /// The balance group of a deposit or a debt: what the owner is owed (`deposit`, `lent`) or owes
@@ -583,16 +741,9 @@ fn log_in(
         }
     };
     if !args.force
-        && let Some(id) = duplicate_of(conn, &r, None)?
+        && let Some((id, why)) = duplicate_of(conn, &r, None, false)?
     {
-        return Err(Fail {
-            code: RefusalCode::Duplicate,
-            message: format!(
-                "record {id} has the same amount, kind and category within ten minutes (or the \
-                 same receipt); log it again with force = true only when the owner says it is \
-                 another one"
-            ),
-        });
+        return Err(repeat_refusal(id, why, &r));
     }
     check_back(conn, ctx, &r, None)?;
     let id = insert(conn, ctx, &r)?;
@@ -600,14 +751,41 @@ fn log_in(
     let mut rates = Rates::new(conn);
     let logged = txn_json(conn, &mut rates, ctx, &t)?;
     let month = month_stats(conn, &mut rates, ctx, &t.day)?;
+    let mut result = json!({"logged": logged, "month": month});
+    if let Some(check) = lines_check(&r, ctx) {
+        result["lines_check"] = check;
+    }
     Ok(Done {
-        result: json!({"logged": logged, "month": month}),
+        result,
         events: vec![event(
             "finances.txn_logged",
             &t.day,
             json!({"txn_id": id, "day": t.day, "at": t.at}),
         )],
     })
+}
+
+/// When every line of a receipt or an order has its amount and they do not add up to the total,
+/// the difference for the agent to read the photo again (ADR-0148 section 4); the record is
+/// stored with the total as printed.
+fn lines_check(r: &Ready, ctx: &Ctx) -> Option<Value> {
+    if r.items.is_empty() || r.items.iter().any(|(_, _, a)| a.is_none()) {
+        return None;
+    }
+    let sum: i64 = r.items.iter().filter_map(|(_, _, a)| *a).sum();
+    if sum == r.amount {
+        return None;
+    }
+    let exp = money::exponent(&r.currency).unwrap_or(2);
+    Some(json!({
+        "lines_sum": money::exact(sum, exp),
+        "total": money::exact(r.amount, exp),
+        "difference": money::exact(r.amount - sum, exp),
+        "note": ctx.say(
+            "Строки не сходятся с итогом. Перечитайте фото: пропущенная строка, скидка (строка с минусом) или неверная цифра. Исправьте запись через finances_correct; если чек так и напечатан, оставьте как есть.",
+            "The lines do not add up to the total. Read the photo again: a missed line, a discount (a negative line) or a misread digit. Fix the record with finances_correct; if the receipt prints it so, leave it."
+        ),
+    }))
 }
 
 /// `finances_log`: one record from the owner's words, or a question when the amount or the
@@ -653,6 +831,13 @@ pub struct CorrectArgs {
     at: Option<String>,
     #[serde(default)]
     items: Option<Vec<ItemArgs>>,
+    /// Where it came from: a chat record becomes the `receipt` or `order` of that purchase.
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    source_ref: Option<String>,
+    #[serde(default)]
+    photo_ref: Option<String>,
 }
 
 fn previous_json(conn: &Connection, t: &Txn) -> Result<String, Fail> {
@@ -703,9 +888,9 @@ fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, 
         counterparty: args.counterparty.clone().or_else(|| t.counterparty.clone()),
         direction,
         at: Some(args.at.clone().unwrap_or_else(|| t.local_at.clone())),
-        origin: t.origin.clone(),
-        source_ref: t.source_ref.clone(),
-        photo_ref: t.photo_ref.clone(),
+        origin: args.origin.clone().unwrap_or_else(|| t.origin.clone()),
+        source_ref: args.source_ref.clone().or_else(|| t.source_ref.clone()),
+        photo_ref: args.photo_ref.clone().or_else(|| t.photo_ref.clone()),
         items,
         force: false,
     })
@@ -727,6 +912,7 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         params![t.id, t.revision, ctx.now, args.reason.trim(), previous],
     )?;
     let mut days = vec![t.day.clone()];
+    let mut lines = None;
     if args.delete {
         tx.execute(
             "UPDATE txn SET deleted = 1, revision = revision + 1 WHERE id = ?1",
@@ -738,10 +924,18 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
             return Err(invalid("a corrected record keeps an amount and a currency"));
         };
         check_back(&tx, ctx, &r, Some(t.id))?;
+        // Attaching a receipt or an order never makes a second record of one already logged.
+        if (r.source_ref.is_some() || r.photo_ref.is_some())
+            && let Some((id, why)) = duplicate_of(&tx, &r, Some(t.id), true)?
+        {
+            return Err(repeat_refusal(id, why, &r));
+        }
+        lines = lines_check(&r, ctx);
         tx.execute(
             "UPDATE txn SET kind = ?2, direction = ?3, amount_minor = ?4, currency = ?5, at = ?6,
                             local_at = ?7, day = ?8, category_id = ?9, counterparty = ?10,
-                            what = ?11, words = ?12, revision = revision + 1
+                            what = ?11, words = ?12, origin = ?13, source_ref = ?14,
+                            photo_ref = ?15, revision = revision + 1
              WHERE id = ?1",
             params![
                 t.id,
@@ -755,7 +949,10 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
                 r.category.as_ref().map(|c| c.id),
                 r.counterparty,
                 r.what,
-                r.words
+                r.words,
+                r.origin,
+                r.source_ref,
+                r.photo_ref
             ],
         )?;
         tx.execute("DELETE FROM txn_item WHERE txn_id = ?1", params![t.id])?;
@@ -770,6 +967,9 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         result.insert("record".to_owned(), txn_json(&tx, &mut rates, ctx, &now)?);
     } else {
         result.insert("deleted".to_owned(), json!(t.id));
+    }
+    if let Some(check) = lines {
+        result.insert("lines_check".to_owned(), check);
     }
     let last = days.last().cloned().unwrap_or_else(|| t.day.clone());
     result.insert(
