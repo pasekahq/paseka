@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Fake engine client of the hive's `engine` executor: `fake_engine.py STATE VERB JOB [--json]`.
+
+Every call is appended to STATE/calls.jsonl. `get JOB --json` exits 2 until STATE/reply-JOB.json exists, then prints
+it. `status JOB --json` prints STATE/status.json. `cancel JOB` and `rerun JOB` exit 0, or 1 while
+STATE/VERB-mode reads `fail`. Any other verb, `send` among them, exits 1.
+"""
+import json
+import sys
+from pathlib import Path
+
+state = Path(sys.argv[1])
+verb, args = sys.argv[2], sys.argv[3:]
+state.mkdir(parents=True, exist_ok=True)
+with (state / 'calls.jsonl').open('a') as f:
+    f.write(json.dumps({'cmd': verb, 'args': args}, ensure_ascii=False) + '\n')
+
+
+def failing(name):
+    path = state / f'{name}-mode'
+    return path.exists() and path.read_text().strip() == 'fail'
+
+
+if verb == 'get':
+    reply = state / f'reply-{args[0]}.json'
+    if not reply.exists():
+        print('(turn running)')
+        sys.exit(2)
+    print(reply.read_text())
+    sys.exit(0)
+if verb == 'status':
+    print((state / 'status.json').read_text())
+    sys.exit(0)
+if verb in ('cancel', 'rerun'):
+    if failing(verb):
+        print(f'{verb} refused', file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+print(f'unsupported verb {verb}', file=sys.stderr)
+sys.exit(1)

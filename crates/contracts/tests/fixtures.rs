@@ -142,6 +142,7 @@ fn c2_fixtures_match_the_types() {
     use paseka_contracts::generated::c2 as c;
     roundtrip::<c::CardStatus>("c2/valid/CardStatus.reported.json");
     roundtrip::<c::GardenSearchOutput>("c2/valid/GardenSearchOutput.one.json");
+    roundtrip::<c::HiveAcceptReviewInput>("c2/valid/HiveAcceptReviewInput.criteria.json");
     roundtrip::<c::HiveCancelInput>("c2/valid/HiveCancelInput.reason.json");
     roundtrip::<c::HiveCooldownClearInput>("c2/valid/HiveCooldownClearInput.vendor.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.accept_review.json");
@@ -161,7 +162,9 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveInspectOutput>("c2/valid/HiveInspectOutput.running.json");
     roundtrip::<c::HiveListInput>("c2/valid/HiveListInput.filters.json");
     roundtrip::<c::HiveListInput>("c2/valid/HiveListInput.state.json");
+    roundtrip::<c::HiveListInput>("c2/valid/HiveListInput.turn.json");
     roundtrip::<c::HiveListOutput>("c2/valid/HiveListOutput.two.json");
+    roundtrip::<c::HiveRegisterTurnInput>("c2/valid/HiveRegisterTurnInput.basic.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.claim.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.send_edited.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.withdraw.json");
@@ -171,6 +174,7 @@ fn c2_fixtures_match_the_types() {
     refused::<c::HiveCooldownClearInput>("c2/invalid/HiveCooldownClearInput.extra_by.json");
     refused::<c::HiveCreateInput>("c2/invalid/HiveCreateInput.extra_deliver.json");
     refused::<c::HiveCreateInput>("c2/invalid/HiveCreateInput.extra_script.json");
+    refused::<c::HiveRegisterTurnInput>("c2/invalid/HiveRegisterTurnInput.extra_executor.json");
     refused::<c::HiveReminderInput>("c2/invalid/HiveReminderInput.extra_by.json");
 }
 
