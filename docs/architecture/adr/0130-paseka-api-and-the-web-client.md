@@ -82,6 +82,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | Method and path | Host `op` or source |
 |---|---|
 | `POST /api/login`, `POST /api/logout` | section 3 |
+| `GET /api/bootstrap` | `session`, `settings` and the host's `plugins` (or `plugins_refusal` with its status) in one answer (ADR-0146) |
 | `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6), whether the agents' board exists (`board`, section 8) |
 | `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` from the hive's board (section 8), else `null` with a reason |
 | `GET /api/board` | the hive's board in five columns (section 8) |
@@ -91,6 +92,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
 | `POST /api/plugins/<name>/call/<tool>` | `call`, the body the tool's `args` |
+| `POST /api/plugins/<name>/calls` | `call` for each of 1 to 32 `{tool, args}` in order, `{"results": [{status, body}]}` as each `call/<tool>` would answer (ADR-0146) |
 | `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
 | `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, `today`, and `server`: the host name of `/proc/sys/kernel/hostname` and `api.url` |
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore` |

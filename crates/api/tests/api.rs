@@ -516,9 +516,31 @@ fn a_tab_change_asks_for_settings_and_plugins_at_once() {
         "the first load asks for the plugins after the settings: {boot}"
     );
     assert!(
-        boot.contains("Promise.all([settingsReq(), loadPlugins()])"),
-        "the first load does not ask for the settings and the plugins together: {boot}"
+        boot.contains("'/api/bootstrap'") && !boot.contains("loadPlugins()"),
+        "the first load does not take the session, the settings and the plugins in one request: {boot}"
     );
+    assert!(
+        boot.contains("prefetchPage(parts)"),
+        "the first load does not ask for the page's data beside the bootstrap: {boot}"
+    );
+}
+
+#[test]
+fn a_views_identical_calls_go_once_in_one_batch() {
+    // The nutrition tab's components asked 11 calls, 8 of them the same `nutrition_day`, each a
+    // round trip: the calls of one drawing go as one `/calls` request, identical ones once.
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let tab = app
+        .split("function renderTab(name) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("renderTab");
+    assert!(
+        tab.contains("return batched(comp.plugin || name, comp.tool, args);"),
+        "{tab}"
+    );
+    assert!(app.contains("'/calls'") && app.contains("x.key === key"));
 }
 
 #[test]
@@ -628,6 +650,163 @@ fn the_client_is_served_with_its_policy() {
     assert_eq!(again.status, 304);
     let missing = bed.server.handle(&request("GET", "/nope.js", &[], ""));
     assert_eq!(missing.status, 404);
+}
+
+#[test]
+fn the_files_go_compressed_and_the_versioned_ones_are_immutable() {
+    let bed = bed("assets-cache", true);
+    let v = paseka_api::assets::version();
+    let gz = [("accept-encoding", "gzip, deflate, br")];
+    let index = bed.server.handle(&request("GET", "/", &gz, ""));
+    assert_eq!(header(&index, "Content-Encoding"), Some("gzip"));
+    assert_eq!(header(&index, "Cache-Control"), Some("no-cache"));
+    let html =
+        miniz_oxide::inflate::decompress_to_vec(&index.body[10..index.body.len() - 8]).unwrap();
+    assert!(
+        String::from_utf8(html)
+            .unwrap()
+            .contains(&format!("/app.js?v={v}"))
+    );
+
+    let app = bed
+        .server
+        .handle(&request("GET", &format!("/app.js?v={v}"), &gz, ""));
+    assert_eq!(app.status, 200);
+    assert_eq!(
+        header(&app, "Cache-Control"),
+        Some(paseka_api::server::IMMUTABLE)
+    );
+    assert_eq!(header(&app, "Content-Encoding"), Some("gzip"));
+    assert_eq!(header(&app, "Vary"), Some("Accept-Encoding"));
+    let (_, file) = paseka_api::assets::find("/app.js").unwrap();
+    assert!(
+        app.body.len() * 3 < file.bytes.len(),
+        "{} of {}",
+        app.body.len(),
+        file.bytes.len()
+    );
+    let tag = header(&app, "ETag").unwrap().to_owned();
+    assert!(tag.ends_with("-gz\""), "{tag}");
+    let again = bed.server.handle(&request(
+        "GET",
+        &format!("/app.js?v={v}"),
+        &[("accept-encoding", "gzip"), ("if-none-match", tag.as_str())],
+        "",
+    ));
+    assert_eq!((again.status, again.body.len()), (304, 0));
+
+    // Without gzip or with another version: the plain file, revalidated.
+    let plain = bed
+        .server
+        .handle(&request("GET", "/app.js?v=000000000000", &[], ""));
+    assert_eq!(plain.body, file.bytes);
+    assert_eq!(header(&plain, "Content-Encoding"), None);
+    assert_eq!(header(&plain, "Cache-Control"), Some("no-cache"));
+}
+
+#[test]
+fn one_connection_serves_several_requests() {
+    let bed = bed("keep-alive", true);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Arc::new(bed.server);
+    let serving = Arc::clone(&server);
+    thread::spawn(move || serving.serve(&listener));
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream
+        .write_all(
+            format!(
+                "GET /icon.svg HTTP/1.1\r\nHost: {HOST}\r\n\r\nGET /icon.svg HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut out).unwrap();
+    assert_eq!(out.matches("HTTP/1.1 200 OK").count(), 2, "{out}");
+    let keep = out.find("Connection: keep-alive").unwrap();
+    let close = out.find("Connection: close").unwrap();
+    assert!(keep < close, "{out}");
+}
+
+#[test]
+fn bootstrap_and_batched_calls_save_round_trips() {
+    let bed = bed("bootstrap", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let boot = bed.server.handle(&request("GET", "/api/bootstrap", &c, ""));
+    assert_eq!(boot.status, 200);
+    let boot = body(&boot);
+    assert_eq!(boot["session"]["language"], "ru");
+    assert_eq!(boot["settings"]["language"], "ru");
+    assert_eq!(boot["plugins"][0]["name"], "nutrition");
+    assert!(boot["plugins_refusal"].is_null());
+
+    let calls = json!({"calls": [
+        {"tool": "nutrition_day", "args": {"day": "2026-11-30"}},
+        {"tool": "nutrition_period", "args": {"days": 7}},
+        {"tool": "../x", "args": {}},
+    ]});
+    let answer = bed.server.handle(&request(
+        "POST",
+        "/api/plugins/nutrition/calls",
+        &c,
+        &calls.to_string(),
+    ));
+    assert_eq!(answer.status, 200);
+    let results = body(&answer)["results"].as_array().unwrap().clone();
+    assert_eq!(results.len(), 3);
+    assert_eq!(
+        results[0],
+        json!({"status": 200, "body": answers(&json!({"op": "call"}))["result"]})
+    );
+    assert_eq!(results[1]["status"], 200);
+    assert_eq!(results[2]["status"], 400);
+    let off = bed.server.handle(&request(
+        "POST",
+        "/api/plugins/budget/calls",
+        &c,
+        r#"{"calls": [{"tool": "budget_month", "args": {}}]}"#,
+    ));
+    assert_eq!(body(&off)["results"][0]["body"]["refusal"]["code"], "off");
+    let none = bed.server.handle(&request(
+        "POST",
+        "/api/plugins/nutrition/calls",
+        &c,
+        r#"{"calls": []}"#,
+    ));
+    assert_eq!(none.status, 400);
+    let seen = bed.seen.lock().unwrap().clone();
+    let tools: Vec<&str> = seen
+        .iter()
+        .filter(|r| r["op"] == "call")
+        .map(|r| r["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools,
+        ["nutrition_day", "nutrition_period", "budget_month"],
+        "the bad call never reached the host"
+    );
+    assert_eq!(
+        seen.iter()
+            .find(|r| r["tool"] == "nutrition_period")
+            .unwrap()["args"],
+        json!({"days": 7})
+    );
+
+    // A JSON answer of 1 KiB or more goes compressed to a client that takes it.
+    let many = json!({"calls": (0..12).map(|i| json!({"tool": "nutrition_day", "args": {"day": format!("2026-11-{:02}", i + 1)}})).collect::<Vec<_>>()});
+    let zipped = bed.server.handle(&request(
+        "POST",
+        "/api/plugins/nutrition/calls",
+        &[c[0], ("accept-encoding", "gzip")],
+        &many.to_string(),
+    ));
+    assert_eq!(header(&zipped, "Content-Encoding"), Some("gzip"));
+    let raw =
+        miniz_oxide::inflate::decompress_to_vec(&zipped.body[10..zipped.body.len() - 8]).unwrap();
+    let value: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(value["results"].as_array().unwrap().len(), 12);
 }
 
 #[test]
