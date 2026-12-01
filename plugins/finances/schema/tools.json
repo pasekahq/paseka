@@ -1,0 +1,518 @@
+{
+ "finances_log": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "words"
+   ],
+   "properties": {
+    "words": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The owner's words verbatim."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "expense",
+      "income",
+      "deposit",
+      "deposit_back",
+      "debt",
+      "debt_back",
+      "transfer"
+     ],
+     "description": "expense by default; deposits and debts are balances, a transfer is summed nowhere."
+    },
+    "amount": {
+     "type": [
+      "string",
+      "number"
+     ],
+     "description": "Decimal text such as \"12\" or \"12.50\", as the owner said it; never a guess."
+    },
+    "currency": {
+     "type": "string",
+     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('евро' is EUR)."
+    },
+    "category": {
+     "type": "string",
+     "description": "A category name or alias of the owner's (finances_category lists them); required for an expense or an income."
+    },
+    "what": {
+     "type": "string"
+    },
+    "counterparty": {
+     "type": "string",
+     "description": "The place or the person; required for a deposit or a debt."
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "borrowed",
+      "lent"
+     ],
+     "description": "A debt only: borrowed (the owner owes, the default) or lent (the owner is owed)."
+    },
+    "at": {
+     "type": "string",
+     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+    },
+    "origin": {
+     "type": "string",
+     "enum": [
+      "chat",
+      "receipt",
+      "order",
+      "salary",
+      "import",
+      "web"
+     ]
+    },
+    "source_ref": {
+     "type": "string",
+     "description": "A receipt number or an order id."
+    },
+    "photo_ref": {
+     "type": "string",
+     "description": "The archive id of a receipt photo."
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "quantity": {
+        "type": [
+         "string",
+         "number",
+         "null"
+        ]
+       },
+       "amount": {
+        "type": [
+         "string",
+         "number",
+         "null"
+        ],
+        "description": "The line's price in the record's currency."
+       }
+      }
+     },
+     "description": "The lines of a receipt or an order."
+    },
+    "force": {
+     "type": "boolean",
+     "description": "Log even when it looks like a record logged in the last ten minutes; only when the owner says it is another one."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{logged: record | null, asked?: {id, question, options}, note?, month?: {month, expenses, income, expenses_exact, rates_missing}}: a record has amount (exact), amount_minor, currency, in_main, category, words, day, local_at, detail (whole units for the tab), items"
+  }
+ },
+ "finances_correct": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "reason"
+   ],
+   "properties": {
+    "id": {
+     "type": "integer"
+    },
+    "reason": {
+     "type": "string",
+     "minLength": 1
+    },
+    "delete": {
+     "type": "boolean"
+    },
+    "words": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The owner's words verbatim."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "expense",
+      "income",
+      "deposit",
+      "deposit_back",
+      "debt",
+      "debt_back",
+      "transfer"
+     ],
+     "description": "expense by default; deposits and debts are balances, a transfer is summed nowhere."
+    },
+    "amount": {
+     "type": [
+      "string",
+      "number"
+     ],
+     "description": "Decimal text such as \"12\" or \"12.50\", as the owner said it; never a guess."
+    },
+    "currency": {
+     "type": "string",
+     "description": "ISO 4217 code (EUR, RSD, USD, ...) the owner named or clearly meant ('евро' is EUR)."
+    },
+    "category": {
+     "type": "string",
+     "description": "A category name or alias of the owner's (finances_category lists them); required for an expense or an income."
+    },
+    "what": {
+     "type": "string"
+    },
+    "counterparty": {
+     "type": "string",
+     "description": "The place or the person; required for a deposit or a debt."
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "borrowed",
+      "lent"
+     ],
+     "description": "A debt only: borrowed (the owner owes, the default) or lent (the owner is owed)."
+    },
+    "at": {
+     "type": "string",
+     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "minLength": 1
+       },
+       "quantity": {
+        "type": [
+         "string",
+         "number",
+         "null"
+        ]
+       },
+       "amount": {
+        "type": [
+         "string",
+         "number",
+         "null"
+        ],
+        "description": "The line's price in the record's currency."
+       }
+      }
+     }
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{record | deleted, month}"
+  }
+ },
+ "finances_month": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "month": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{month, label, main_currency, expenses, income, owed_to_me, i_owe (C12 Stat in whole units with a note), exact: {expenses, income} by currency, records, by_category, balances, rates_missing: [{currency, day}], waiting}"
+  }
+ },
+ "finances_by_category": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "month": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}$"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "expense",
+      "income"
+     ]
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{month, label, kind, total, items: [{name, value, amount, share, detail}], rates_missing}"
+  }
+ },
+ "finances_balances": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {}
+  },
+  "output": {
+   "type": "object",
+   "description": "{items: [{name, group: deposit|lent|borrowed, amount, currency, since, detail}], owed_to_me, i_owe, rates_missing}"
+  }
+ },
+ "finances_period": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "days": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 92
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{from, to, main_currency, days: [{day, totals: {<Expenses, CUR>: whole}}], sums, rates_missing}"
+  }
+ },
+ "finances_months": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "type": "string",
+     "description": "YYYY-MM or a day of it."
+    },
+    "months": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 24
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{from, to, main_currency, days: [{day: month label, month, totals: {<category>: whole, <Total>: whole}}], sums, rates_missing}"
+  }
+ },
+ "finances_day": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{day, main_currency, expenses, income, exact, records, by_category, open, rates_missing}"
+  }
+ },
+ "finances_category": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "add": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "name"
+     ],
+     "properties": {
+      "name": {
+       "type": "string",
+       "minLength": 1
+      },
+      "kind": {
+       "type": "string",
+       "enum": [
+        "expense",
+        "income"
+       ]
+      },
+      "aliases": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "rename": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "name",
+      "to"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "to": {
+       "type": "string",
+       "minLength": 1
+      }
+     }
+    },
+    "archive": {
+     "type": "string",
+     "description": "The name of a category to archive."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{categories: [{id, name, kind, aliases, archived}]}"
+  }
+ },
+ "finances_rate": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "set": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "currency",
+       "day",
+       "per_eur",
+       "source"
+      ],
+      "properties": {
+       "currency": {
+        "type": "string"
+       },
+       "day": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+       },
+       "per_eur": {
+        "type": [
+         "string",
+         "number"
+        ],
+        "description": "Units of the currency per 1 EUR, as published (117.1708)."
+       },
+       "source": {
+        "type": "string",
+        "description": "ECB, NBS (the National Bank of Serbia), or owner."
+       }
+      }
+     }
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{stored, rates: [{day, currency, per_eur, source}], rates_missing: [{currency, day}]}"
+  }
+ },
+ "finances_waiting": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "ask": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "question"
+     ],
+     "properties": {
+      "question": {
+       "type": "string",
+       "minLength": 1
+      },
+      "options": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "answer": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "id"
+     ],
+     "properties": {
+      "id": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "option": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "amount": {
+       "type": [
+        "string",
+        "number"
+       ],
+       "description": "Decimal text such as \"12\" or \"12.50\", as the owner said it; never a guess."
+      },
+      "currency": {
+       "type": "string"
+      },
+      "force": {
+       "type": "boolean"
+      }
+     }
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{asked?, answered?: {id, answer, applied, logged?, month?}, open: [{id, question, options, created_at, created_local, holds_record}]}"
+  }
+ }
+}

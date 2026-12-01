@@ -91,7 +91,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). `tests/plugins.rs` runs it with the real
-  `paseka-plugin-nutrition` and the
+  `paseka-plugin-nutrition` and `paseka-plugin-finances` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

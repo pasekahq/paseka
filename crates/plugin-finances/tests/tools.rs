@@ -1,0 +1,615 @@
+//! The finances program on a scratch store with the package of this repository (ADR-0142,
+//! ADR-0144): a chat record with its category and the month's totals, a question instead of a
+//! guess, deposits and debts as balances, duplicates, rates, corrections, categories and the
+//! views the tab draws. Fictional data only.
+
+#![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
+
+use std::path::{Path, PathBuf};
+
+use paseka_contracts::generated::c12::{
+    Context, ContextLang, Op, RefusalCode, Request, RequestFace, RequestType, Response,
+};
+use paseka_plugin_finances::{handle, time};
+use serde_json::{Map, Value, json};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-finances-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn package() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/finances")
+}
+
+/// 2026-01-15 09:00 UTC.
+fn now() -> u64 {
+    u64::try_from(time::days_from_civil(2026, 1, 15) * 86_400 + 9 * 3600).unwrap()
+}
+
+struct Store {
+    dir: Scratch,
+    lang: ContextLang,
+    settings: Map<String, Value>,
+}
+
+impl Store {
+    fn new(tag: &str) -> Self {
+        Self::with_lang(tag, ContextLang::Ru)
+    }
+
+    fn with_lang(tag: &str, lang: ContextLang) -> Self {
+        let store = Self {
+            dir: Scratch::new(tag),
+            lang,
+            settings: Map::new(),
+        };
+        assert!(store.op(Op::Migrate).ok, "migrate");
+        assert!(store.op(Op::Seed).ok, "seed");
+        store
+    }
+
+    fn request(&self, op: Op, tool: Option<&str>, args: Value) -> Request {
+        Request {
+            r#type: RequestType::Request,
+            id: "test".to_owned(),
+            op,
+            tool: tool.map(str::to_owned),
+            args: match args {
+                Value::Object(map) => Some(map),
+                _ => None,
+            },
+            context: Context {
+                day: "2026-01-15".to_owned(),
+                now: now(),
+                tz: "Etc/UTC".to_owned(),
+                utc_offset: 0,
+                day_start: "02:00".to_owned(),
+                lang: self.lang,
+            },
+            package: package().display().to_string(),
+            store: self.dir.0.display().to_string(),
+            settings: self.settings.clone(),
+            dated: None,
+            face: RequestFace::Agent,
+            event: None,
+            on_behalf_of: None,
+            may_call: true,
+        }
+    }
+
+    fn op(&self, op: Op) -> Response {
+        handle(&self.request(op, None, json!({})))
+    }
+
+    fn call(&self, tool: &str, args: Value) -> Response {
+        handle(&self.request(Op::Call, Some(tool), args))
+    }
+
+    fn ok(&self, tool: &str, args: Value) -> Value {
+        let r = self.call(tool, args);
+        assert!(r.ok, "{tool}: {:?}", r.refusal);
+        r.result.unwrap()
+    }
+
+    fn refused(&self, tool: &str, args: Value) -> (RefusalCode, String) {
+        let r = self.call(tool, args);
+        assert!(!r.ok, "{tool} was accepted: {:?}", r.result);
+        let refusal = r.refusal.unwrap();
+        (refusal.code, refusal.message)
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        let conn = rusqlite::Connection::open(self.dir.0.join("store.sqlite")).unwrap();
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+}
+
+fn value(v: &Value, path: &str) -> Value {
+    v.pointer(path).cloned().unwrap_or(Value::Null)
+}
+
+fn taxi() -> Value {
+    json!({"words": "такси 12 евро", "amount": "12", "currency": "EUR", "category": "такси", "what": "такси"})
+}
+
+#[test]
+fn migrate_is_forward_and_the_categories_are_seeded_once_in_the_language() {
+    let store = Store::new("migrate");
+    assert_eq!(
+        store.op(Op::Migrate).result,
+        Some(json!({"from": 1, "to": 1}))
+    );
+    assert_eq!(store.count("SELECT COUNT(*) FROM category"), 12);
+    assert_eq!(
+        store.op(Op::Seed).result,
+        Some(json!({"categories_added": 0}))
+    );
+    let list = store.ok("finances_category", json!({}));
+    assert_eq!(value(&list, "/categories/0/kind"), json!("expense"));
+    assert!(list.to_string().contains("\"транспорт\""), "{list}");
+    let en = Store::with_lang("migrate-en", ContextLang::En);
+    let list = en.ok("finances_category", json!({}));
+    assert!(list.to_string().contains("\"transport\""), "{list}");
+}
+
+#[test]
+fn taxi_12_euro_is_a_record_with_its_category_and_the_month_totals() {
+    let store = Store::new("taxi");
+    let r = store.call("finances_log", taxi());
+    assert!(r.ok, "{:?}", r.refusal);
+    assert_eq!(r.events.unwrap()[0].name, "finances.txn_logged");
+    let logged = r.result.unwrap();
+    assert_eq!(value(&logged, "/logged/category"), json!("транспорт"));
+    assert_eq!(value(&logged, "/logged/kind"), json!("expense"));
+    assert_eq!(value(&logged, "/logged/amount"), json!("12.00"));
+    assert_eq!(value(&logged, "/logged/amount_minor"), json!(1200));
+    assert_eq!(value(&logged, "/logged/currency"), json!("EUR"));
+    assert_eq!(value(&logged, "/logged/words"), json!("такси 12 евро"));
+    assert_eq!(value(&logged, "/logged/day"), json!("2026-01-15"));
+    assert_eq!(
+        value(&logged, "/logged/detail"),
+        json!("12 EUR · транспорт")
+    );
+    assert_eq!(value(&logged, "/month/expenses/value"), json!(12));
+    assert_eq!(value(&logged, "/month/expenses/unit"), json!("EUR"));
+    assert_eq!(value(&logged, "/month/expenses/note"), json!("январь 2026"));
+
+    store.ok(
+        "finances_log",
+        json!({"words": "кофе 3,50", "amount": "3,50", "currency": "eur", "category": "еда вне дома"}),
+    );
+    let month = store.ok("finances_month", json!({"day": "2026-01-15"}));
+    // 12.00 + 3.50 = 15.50, shown whole: 16; exact per currency for the agent.
+    assert_eq!(value(&month, "/expenses/value"), json!(16));
+    assert_eq!(value(&month, "/exact/expenses/EUR"), json!("15.50"));
+    assert_eq!(value(&month, "/income/value"), json!(0));
+    assert_eq!(value(&month, "/records").as_array().map(Vec::len), Some(2));
+    assert_eq!(value(&month, "/by_category/0/name"), json!("транспорт"));
+    assert_eq!(
+        value(&month, "/by_category/0/detail"),
+        json!("12 EUR · 77 %")
+    );
+    let by = store.ok("finances_by_category", json!({"month": "2026-01"}));
+    assert_eq!(value(&by, "/items/0/share"), json!(0.774));
+    assert_eq!(value(&by, "/items/1/name"), json!("еда вне дома"));
+    // Another month has nothing.
+    let december = store.ok("finances_month", json!({"month": "2025-12"}));
+    assert_eq!(value(&december, "/expenses/value"), json!(0));
+    assert_eq!(value(&december, "/records"), json!([]));
+}
+
+#[test]
+fn a_missing_amount_or_currency_is_a_question_never_a_guess() {
+    let store = Store::new("question");
+    let asked = store.ok(
+        "finances_log",
+        json!({"words": "такси", "category": "транспорт"}),
+    );
+    assert_eq!(value(&asked, "/logged"), Value::Null);
+    assert_eq!(
+        value(&asked, "/asked/question"),
+        json!("Сколько и в какой валюте: «такси»?")
+    );
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
+    let open = store.ok("finances_waiting", json!({}));
+    let id = value(&open, "/open/0/id");
+    assert_eq!(value(&open, "/open/0/holds_record"), json!(true));
+    // An answer without an amount keeps the question open.
+    let (code, _) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "не помню"}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let answered = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "12 евро"}}),
+    );
+    assert_eq!(value(&answered, "/answered/applied"), json!(true));
+    assert_eq!(value(&answered, "/answered/logged/amount"), json!("12.00"));
+    assert_eq!(value(&answered, "/answered/logged/currency"), json!("EUR"));
+    assert_eq!(value(&answered, "/answered/logged/words"), json!("такси"));
+    assert_eq!(value(&answered, "/open"), json!([]));
+    let (code, _) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "15 евро"}}),
+    );
+    assert_eq!(code, RefusalCode::Conflict);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 1);
+
+    // An amount without a currency offers the currencies, the main one first.
+    let asked = store.ok(
+        "finances_log",
+        json!({"words": "обед 15", "amount": "15", "category": "еда вне дома"}),
+    );
+    assert_eq!(
+        value(&asked, "/asked/question"),
+        json!("В какой валюте 15: «обед 15»?")
+    );
+    assert_eq!(value(&asked, "/asked/options/0"), json!("15 EUR"));
+    let id = value(&asked, "/asked/id");
+    let (code, _) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": id, "option": "15 GBP"}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let answered = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": id, "option": "15 EUR"}}),
+    );
+    assert_eq!(
+        value(&answered, "/answered/logged/amount_minor"),
+        json!(1500)
+    );
+    assert_eq!(
+        value(&answered, "/answered/month/expenses/value"),
+        json!(27)
+    );
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 2);
+    // A question the agent asks itself is answered and changes nothing.
+    let mine = store.ok(
+        "finances_waiting",
+        json!({"ask": {"question": "Это была личная трата?", "options": ["да", "нет"]}}),
+    );
+    let id = value(&mine, "/asked");
+    let answered = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": id, "option": "да"}}),
+    );
+    assert_eq!(value(&answered, "/answered/applied"), json!(false));
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 2);
+}
+
+#[test]
+fn deposits_and_debts_are_balances_never_expenses() {
+    let store = Store::new("balances");
+    store.ok(
+        "finances_log",
+        json!({"words": "350 залог за электричество", "kind": "deposit", "amount": "350",
+               "currency": "EUR", "counterparty": "Электросеть"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "занял у Ани 700 евро", "kind": "debt", "amount": "700",
+               "currency": "EUR", "counterparty": "Аня"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "перевёл сестре 50", "kind": "transfer", "amount": "50", "currency": "EUR"}),
+    );
+    let month = store.ok("finances_month", json!({}));
+    assert_eq!(value(&month, "/expenses/value"), json!(0));
+    assert_eq!(value(&month, "/income/value"), json!(0));
+    assert_eq!(value(&month, "/owed_to_me/value"), json!(350));
+    assert_eq!(value(&month, "/i_owe/value"), json!(700));
+    assert_eq!(value(&month, "/records").as_array().map(Vec::len), Some(3));
+    assert_eq!(value(&month, "/by_category"), json!([]));
+
+    // A deposit or a debt names its counterparty; a return is never more than what is open.
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "залог 100", "kind": "deposit", "amount": "100", "currency": "EUR"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let (code, message) = store.refused(
+        "finances_log",
+        json!({"words": "вернул Ане 800", "kind": "debt_back", "amount": "800",
+               "currency": "EUR", "counterparty": "аня"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("700 EUR"), "{message}");
+    store.ok(
+        "finances_log",
+        json!({"words": "вернул Ане 700", "kind": "debt_back", "amount": "700",
+               "currency": "EUR", "counterparty": "аня"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "вернули 100 залога", "kind": "deposit_back", "amount": "100",
+               "currency": "EUR", "counterparty": "электросеть"}),
+    );
+    let balances = store.ok("finances_balances", json!({}));
+    assert_eq!(value(&balances, "/i_owe/value"), json!(0));
+    assert_eq!(value(&balances, "/owed_to_me/value"), json!(250));
+    assert_eq!(value(&balances, "/items").as_array().map(Vec::len), Some(1));
+    assert_eq!(value(&balances, "/items/0/name"), json!("Электросеть"));
+    assert_eq!(value(&balances, "/items/0/amount"), json!("250.00"));
+    let month = store.ok("finances_month", json!({}));
+    assert_eq!(value(&month, "/expenses/value"), json!(0));
+    // A direction is for a debt only.
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "x", "amount": "1", "currency": "EUR", "category": "прочее",
+               "direction": "lent"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+}
+
+#[test]
+fn a_duplicate_is_refused_and_force_logs_it() {
+    let store = Store::new("duplicate");
+    store.ok("finances_log", taxi());
+    let (code, message) = store.refused("finances_log", taxi());
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(message.contains("force"), "{message}");
+    let mut again = taxi();
+    again["force"] = json!(true);
+    store.ok("finances_log", again);
+    // A receipt with the same number and amount is refused even later in the day.
+    let receipt = json!({"words": "чек", "amount": "17.77", "currency": "EUR",
+                         "category": "продукты", "origin": "receipt", "source_ref": "R-1001",
+                         "at": "08:00",
+                         "items": [{"name": "бананы", "quantity": "0.625", "amount": "1.18"}]});
+    let first = store.ok("finances_log", receipt.clone());
+    assert_eq!(value(&first, "/logged/items/0/price"), json!("1.18"));
+    let mut later = receipt;
+    later["at"] = json!("08:45");
+    let (code, _) = store.refused("finances_log", later);
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 3);
+}
+
+#[test]
+fn amounts_are_exact_decimals_in_their_currency() {
+    let store = Store::new("amounts");
+    for bad in [
+        json!("12.345"),
+        json!("-5"),
+        json!("0"),
+        json!("1 200"),
+        json!(true),
+    ] {
+        let (code, _) = store.refused(
+            "finances_log",
+            json!({"words": "x", "amount": bad, "currency": "EUR", "category": "прочее"}),
+        );
+        assert_eq!(code, RefusalCode::Invalid, "{bad}");
+    }
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "x", "amount": "5", "currency": "EURO", "category": "прочее"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let logged = store.ok(
+        "finances_log",
+        json!({"words": "x", "amount": 12.5, "currency": "EUR", "category": "прочее"}),
+    );
+    assert_eq!(value(&logged, "/logged/amount_minor"), json!(1250));
+    let yen = store.ok(
+        "finances_log",
+        json!({"words": "y", "amount": "1000", "currency": "JPY", "category": "прочее"}),
+    );
+    assert_eq!(value(&yen, "/logged/amount"), json!("1000"));
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "y", "amount": "10.5", "currency": "JPY", "category": "прочее"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    // An expense names a category of the owner's.
+    let (code, message) = store.refused(
+        "finances_log",
+        json!({"words": "z", "amount": "1", "currency": "EUR", "category": "покер"}),
+    );
+    assert_eq!(code, RefusalCode::NotFound);
+    assert!(message.contains("транспорт"), "{message}");
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "z", "amount": "1", "currency": "EUR"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+}
+
+#[test]
+fn another_currency_converts_only_at_a_stored_rate() {
+    let mut store = Store::new("rates");
+    store.ok("finances_log", taxi());
+    let tax = store.ok(
+        "finances_log",
+        json!({"words": "налог 3500 динаров", "amount": "3500", "currency": "RSD",
+               "category": "налоги"}),
+    );
+    assert_eq!(value(&tax, "/logged/in_main"), Value::Null);
+    assert_eq!(
+        value(&tax, "/logged/detail"),
+        json!("3\u{a0}500 RSD (без курса) · налоги")
+    );
+    // Without a rate the total is the converted part and names what it left out.
+    let month = store.ok("finances_month", json!({}));
+    assert_eq!(value(&month, "/expenses/value"), json!(12));
+    assert_eq!(
+        value(&month, "/expenses/note"),
+        json!("январь 2026 · без курса: 3\u{a0}500 RSD")
+    );
+    assert_eq!(
+        value(&month, "/rates_missing"),
+        json!([{"currency": "RSD", "day": "2026-01-15"}])
+    );
+    assert_eq!(value(&month, "/exact/expenses/RSD"), json!("3500.00"));
+    let (code, _) = store.refused(
+        "finances_rate",
+        json!({"set": [{"currency": "EUR", "day": "2026-01-14", "per_eur": "1", "source": "ECB"}]}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let (code, _) = store.refused(
+        "finances_rate",
+        json!({"set": [{"currency": "RSD", "day": "2026-01-16", "per_eur": "117.1708", "source": "NBS"}]}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    // The rate of an earlier working day within a week counts.
+    let stored = store.ok(
+        "finances_rate",
+        json!({"set": [{"currency": "RSD", "day": "2026-01-13", "per_eur": "117.1708", "source": "NBS"}]}),
+    );
+    assert_eq!(value(&stored, "/rates_missing"), json!([]));
+    let month = store.ok("finances_month", json!({}));
+    // 3500 RSD / 117.1708 = 29.87 EUR; with 12.00 EUR, 41.87: shown 42.
+    assert_eq!(value(&month, "/expenses/value"), json!(42));
+    assert_eq!(value(&month, "/expenses/note"), json!("январь 2026"));
+    assert_eq!(
+        value(&month, "/records/1/detail"),
+        json!("3\u{a0}500 RSD ≈ 30 EUR · налоги")
+    );
+    // The main currency is a setting: the same records in RSD.
+    store
+        .settings
+        .insert("main_currency".to_owned(), json!("RSD"));
+    let month = store.ok("finances_month", json!({}));
+    // 12 EUR = 1406.05 RSD; with 3500.00 RSD, 4906.05: shown 4906.
+    assert_eq!(value(&month, "/expenses/value"), json!(4906));
+    assert_eq!(value(&month, "/expenses/unit"), json!("RSD"));
+    assert_eq!(value(&month, "/main_currency"), json!("RSD"));
+    // A rate older than a week does not count.
+    store.settings.clear();
+    let old = store.ok(
+        "finances_log",
+        json!({"words": "старый налог", "amount": "100", "currency": "RSD",
+               "category": "налоги", "at": "2026-01-02 10:00"}),
+    );
+    assert_eq!(value(&old, "/logged/in_main"), Value::Null);
+}
+
+#[test]
+fn a_correction_keeps_the_previous_version_and_a_delete_leaves_the_totals() {
+    let store = Store::new("correct");
+    let logged = store.ok("finances_log", taxi());
+    let id = value(&logged, "/logged/id");
+    let (code, _) = store.refused(
+        "finances_correct",
+        json!({"id": id, "reason": " ", "amount": "13"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let r = store.call(
+        "finances_correct",
+        json!({"id": id, "reason": "владелец: такси стоило 13", "amount": "13"}),
+    );
+    assert!(r.ok, "{:?}", r.refusal);
+    assert_eq!(r.events.unwrap()[0].name, "finances.txn_corrected");
+    let fixed = r.result.unwrap();
+    assert_eq!(value(&fixed, "/record/amount"), json!("13.00"));
+    assert_eq!(value(&fixed, "/record/category"), json!("транспорт"));
+    assert_eq!(value(&fixed, "/record/revision"), json!(2));
+    assert_eq!(value(&fixed, "/month/expenses/value"), json!(13));
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn_revision"), 1);
+    let gone = store.ok(
+        "finances_correct",
+        json!({"id": id, "reason": "записано дважды", "delete": true}),
+    );
+    assert_eq!(value(&gone, "/deleted"), id);
+    assert_eq!(value(&gone, "/month/expenses/value"), json!(0));
+    let (code, _) = store.refused(
+        "finances_correct",
+        json!({"id": id, "reason": "ещё раз", "amount": "14"}),
+    );
+    assert_eq!(code, RefusalCode::NotFound);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn_revision"), 2);
+}
+
+#[test]
+fn categories_are_the_owners() {
+    let store = Store::new("categories");
+    store.ok(
+        "finances_category",
+        json!({"add": {"name": "Покер", "kind": "income", "aliases": ["катран"]}}),
+    );
+    let (code, _) = store.refused("finances_category", json!({"add": {"name": "покер"}}));
+    assert_eq!(code, RefusalCode::Duplicate);
+    let won = store.ok(
+        "finances_log",
+        json!({"words": "265 плюс в катране", "kind": "income", "amount": "265",
+               "currency": "EUR", "category": "катран"}),
+    );
+    assert_eq!(value(&won, "/logged/category"), json!("Покер"));
+    assert_eq!(value(&won, "/month/income/value"), json!(265));
+    // An income category is not an expense one.
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "x", "amount": "1", "currency": "EUR", "category": "покер"}),
+    );
+    assert_eq!(code, RefusalCode::NotFound);
+    store.ok(
+        "finances_category",
+        json!({"rename": {"name": "покер", "to": "Игры"}}),
+    );
+    let month = store.ok("finances_month", json!({}));
+    assert_eq!(value(&month, "/records/0/category"), json!("Игры"));
+    store.ok("finances_category", json!({"archive": "прочее"}));
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "x", "amount": "1", "currency": "EUR", "category": "прочее"}),
+    );
+    assert_eq!(code, RefusalCode::NotFound);
+}
+
+#[test]
+fn the_views_answer_what_the_tab_draws() {
+    let store = Store::new("views");
+    store.ok("finances_log", taxi());
+    store.ok(
+        "finances_log",
+        json!({"words": "продукты вчера 20", "amount": "20", "currency": "EUR",
+               "category": "продукты", "at": "2026-01-14 18:00"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "аптека в декабре", "amount": "8", "currency": "EUR",
+               "category": "аптека", "at": "2025-12-20 12:00"}),
+    );
+    let period = store.ok("finances_period", json!({"to": "2026-01-15", "days": 30}));
+    assert_eq!(value(&period, "/days").as_array().map(Vec::len), Some(30));
+    assert_eq!(value(&period, "/metrics"), json!(["Расходы, EUR"]));
+    assert_eq!(value(&period, "/days/29/day"), json!("2026-01-15"));
+    assert_eq!(value(&period, "/days/29/totals/Расходы, EUR"), json!(12));
+    assert_eq!(value(&period, "/days/28/totals/Расходы, EUR"), json!(20));
+    assert_eq!(value(&period, "/days/0/totals/Расходы, EUR"), json!(0));
+    assert_eq!(value(&period, "/sums/Расходы, EUR"), json!(40));
+    let months = store.ok("finances_months", json!({"to": "2026-01-15", "months": 3}));
+    assert_eq!(value(&months, "/days").as_array().map(Vec::len), Some(3));
+    assert_eq!(value(&months, "/days/2/day"), json!("январь 2026"));
+    assert_eq!(value(&months, "/days/1/month"), json!("2025-12"));
+    assert_eq!(
+        value(&months, "/metrics"),
+        json!(["продукты", "транспорт", "здоровье", "Всего"])
+    );
+    assert_eq!(value(&months, "/days/1/totals/здоровье"), json!(8));
+    assert_eq!(value(&months, "/days/2/totals/Всего"), json!(32));
+    assert_eq!(value(&months, "/sums/Всего"), json!(40));
+    let day = store.ok("finances_day", json!({"day": "2026-01-14"}));
+    assert_eq!(value(&day, "/expenses/value"), json!(20));
+    assert_eq!(value(&day, "/records/0/words"), json!("продукты вчера 20"));
+    let (code, _) = store.refused("finances_period", json!({"days": 0}));
+    assert_eq!(code, RefusalCode::Invalid);
+
+    // Every tool a view names is a tool of the package, and the evening tool is a read one.
+    let tools: Value = serde_json::from_str(
+        &std::fs::read_to_string(package().join("schema/tools.json")).unwrap(),
+    )
+    .unwrap();
+    for view in ["views/web.json", "views/card.json"] {
+        let spec: Value =
+            serde_json::from_str(&std::fs::read_to_string(package().join(view)).unwrap()).unwrap();
+        for comp in spec["components"].as_array().unwrap() {
+            for key in ["tool", "write_tool"] {
+                if let Some(tool) = comp[key].as_str() {
+                    assert!(tools.get(tool).is_some(), "{view}: {tool}");
+                }
+            }
+        }
+    }
+    let manifest = std::fs::read_to_string(package().join("plugin.toml")).unwrap();
+    for name in tools.as_object().unwrap().keys() {
+        assert!(manifest.contains(&format!("name = \"{name}\"")), "{name}");
+    }
+}
