@@ -90,7 +90,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   2026-11-30). Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
-  (`plugins/host/evening.rs`, ADR-0139). `tests/plugins.rs` runs it with the real
+  (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal
+  nudges' among them, are one table (`plugins/host/core_settings.rs`). Goal nudges (ADR-0143,
+  `plugins/host/goals.rs`): the `[goals]` read tool of each enabled plugin is called after its
+  successful writes, delivered events, enable, settings changes, a day's close and the daemon's
+  start, never on a timer, and its C12 `GoalState` kept in the registry's `goal_state`; the client
+  ops `goals_context` (the gate and filters on the stored rows only, at most one offer, recorded in
+  `goal_offer`) and `goals_nudged` count a used offer toward N and M and pause 30 minutes after a
+  skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
+  `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
+  tested with a fake clock. `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.

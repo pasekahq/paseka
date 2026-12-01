@@ -4,7 +4,9 @@
 //! data; on again shows it; the day starts at `engine.day_start`; `core.day_closed` delivered
 //! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The
 //! evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
-//! their labels. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
+//! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
+//! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
+//! offer, counts a used one and pauses after a skipped one. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
 //! to it.
 //! Fictional data only.
 
@@ -19,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, Event, Face, RefusalCode, ViewKind,
+    ClientOp, ClientRequest, Event, Face, GoalsNone, GoalsNudgedOutcome, RefusalCode, ViewKind,
 };
 use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
@@ -384,9 +386,12 @@ fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
     assert!(!keys.contains(&"summary_time".to_owned()), "{keys:?}");
 
     // The core's own setting: empty (off) by default, HH:MM or empty.
-    let core = host.core_settings("ru");
+    let core: Vec<_> = host
+        .core_settings("ru")
+        .into_iter()
+        .filter(|s| s.key == "summary_time")
+        .collect();
     assert_eq!(core.len(), 1);
-    assert_eq!(core[0].key, "summary_time");
     assert_eq!(core[0].value, "");
     assert_eq!(host.summary_at(now()), None);
     assert!(
@@ -639,6 +644,8 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         valid_from: None,
         id: None,
         text: None,
+        offer_id: None,
+        used: None,
     }
 }
 
@@ -718,6 +725,25 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let names = tool_names(port, &token, &session);
     assert!(names.contains(&"nutrition_log".to_owned()), "{names:?}");
     assert!(!names.iter().any(|n| n.starts_with("fake_")), "{names:?}");
+    // Nutrition has `[goals]`: the host's goal_nudges tool is listed, and goals_context answers
+    // on the client socket.
+    assert!(names.contains(&"goal_nudges".to_owned()), "{names:?}");
+    let paused = rpc(
+        port,
+        &token,
+        &session,
+        2,
+        "tools/call",
+        &json!({"name": "goal_nudges", "arguments": {"pause_until": "today"}}),
+    );
+    assert_eq!(paused["isError"], json!(false), "{paused}");
+    let context = client::send(&settings.socket, &request(ClientOp::GoalsContext, None)).unwrap();
+    assert_eq!(context.result, Some(json!({"none": "paused"})));
+    let mut nudged = request(ClientOp::GoalsNudged, None);
+    nudged.offer_id = Some("g-unknown".to_owned());
+    nudged.used = Some(true);
+    let answer = client::send(&settings.socket, &nudged).unwrap();
+    assert_eq!(answer.refusal.unwrap().code, RefusalCode::NotFound);
 
     let called = rpc(
         port,
@@ -974,4 +1000,340 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     };
     thread::sleep(Duration::from_millis(500));
     assert_eq!(hive_calls(&log), calls);
+}
+
+/// Sets the quiet window so that now is `elapsed` minutes into a waking window of `waking`
+/// minutes.
+fn waking_now(host: &Host, elapsed: i64, waking: i64) {
+    let minute = i64::from(host.moment(now()).minute);
+    let hhmm = |m: i64| {
+        let m = m.rem_euclid(1_440);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    // Each end set apart from the other first: the two may never be equal.
+    host.set_core_setting("quiet_start", "", "en").unwrap();
+    host.set_core_setting("quiet_end", "", "en").unwrap();
+    let (start, end) = (hhmm(minute - elapsed + waking), hhmm(minute - elapsed));
+    if end == "01:00" {
+        host.set_core_setting("quiet_start", &start, "en").unwrap();
+        host.set_core_setting("quiet_end", &end, "en").unwrap();
+    } else {
+        host.set_core_setting("quiet_end", &end, "en").unwrap();
+        host.set_core_setting("quiet_start", &start, "en").unwrap();
+    }
+}
+
+#[test]
+fn nutrition_goals_follow_the_writes_with_the_numbers_of_nutrition_day() {
+    let (_scratch, settings) = install("goals-state");
+    let host = Host::open(settings).unwrap();
+    let today = host.day_of(now());
+    assert_eq!(host.goal_states(&today), []);
+    // Enable fetches the state: an empty day with the default fibre target is under.
+    host.enable("nutrition", "en").unwrap();
+    let states = host.goal_states(&today);
+    assert_eq!(states.len(), 1, "{states:?}");
+    assert_eq!(states[0].0, "nutrition");
+    let fibre = states[0]
+        .1
+        .items
+        .iter()
+        .find(|i| i.id == "fibre_g")
+        .unwrap();
+    assert_eq!(
+        (fibre.value, fibre.min, fibre.remaining),
+        (0.0, Some(25.0), Some(25.0))
+    );
+    // A setting change refreshes it.
+    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
+        .unwrap();
+    let protein = |host: &Host| {
+        host.goal_states(&today)[0]
+            .1
+            .items
+            .iter()
+            .find(|i| i.id == "protein_g")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(protein(&host).remaining, Some(120.0));
+    // A write refreshes it, with the same numbers as nutrition_day, rounded for display.
+    host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
+        .unwrap();
+    let day = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
+        .unwrap();
+    let goals = host
+        .call(
+            "nutrition",
+            "nutrition_goals",
+            Map::new(),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    let stored = serde_json::to_value(&host.goal_states(&today)[0].1).unwrap();
+    assert_eq!(stored, goals);
+    for item in goals["items"].as_array().unwrap() {
+        let key = item["id"].as_str().unwrap();
+        let stat = &day["stats"][key];
+        assert_eq!(item["state"], stat["state"], "{key}");
+        let decimals = if key.ends_with("_share") { 10.0 } else { 1.0 };
+        let shown = (stat["value"].as_f64().unwrap() * decimals).round() / decimals;
+        assert_eq!(item["value"].as_f64(), Some(shown), "{key}");
+        assert_eq!(item["min"], stat["target"]["min"], "{key}");
+    }
+    let p = protein(&host);
+    let eaten = day["stats"]["protein_g"]["value"].as_f64().unwrap();
+    assert!(p.value > 0.0 && p.value < 120.0, "{p:?}");
+    assert_eq!(p.remaining, Some((120.0 - eaten).round()));
+    // Off: the row is dropped, and the agent's tool goes with the last plugin with goals.
+    assert!(host.has_goals());
+    host.disable("nutrition", "en").unwrap();
+    assert_eq!(host.goal_states(&today), []);
+    assert!(!host.has_goals());
+}
+
+#[test]
+fn goals_with_a_write_tool_are_refused() {
+    let (scratch, _settings) = install("goals-write");
+    let dir = scratch.0.join("plugins/bad");
+    fs::create_dir_all(dir.join("schema")).unwrap();
+    fs::write(
+        dir.join("schema/tools.json"),
+        r#"{"any": {"type": "object"}}"#,
+    )
+    .unwrap();
+    let toml = FAKE_TOML
+        .replace("name = \"fake\"", "name = \"bad\"")
+        .replace(
+            "kind = \"read\"\nfaces = [\"client\"]",
+            "kind = \"write\"\nfaces = [\"client\"]",
+        )
+        + "\n[goals]\ntool = \"fake_context\"\n";
+    fs::write(dir.join("plugin.toml"), toml).unwrap();
+    let error = paseka_core::plugins::manifest::Package::load(&dir).unwrap_err();
+    assert!(
+        error.contains("[goals] tool fake_context is not a read tool"),
+        "{error}"
+    );
+}
+
+#[test]
+fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
+    let (_scratch, settings) = install("goals-settings");
+    let host = Host::open(settings).unwrap();
+    let entry = |key: &str, lang: &str| {
+        host.core_settings(lang)
+            .into_iter()
+            .find(|s| s.key == key)
+            .unwrap()
+    };
+    for (key, value) in [
+        ("quiet_start", "01:00"),
+        ("quiet_end", "08:00"),
+        ("goal_nudges", "true"),
+        ("goal_nudges_intensity", "normally"),
+        ("goal_nudges_max_per_day", ""),
+        ("goal_nudges_min_gap_hours", ""),
+        ("goal_nudges_tone", "straight"),
+        ("goal_nudges_exclude", ""),
+        ("goal_nudges_lone_message", "false"),
+    ] {
+        assert_eq!(entry(key, "ru").value, value, "{key}");
+        assert!(!entry(key, "ru").label.is_empty(), "{key}");
+    }
+    assert_eq!(
+        entry("goal_nudges", "ru").label,
+        "Подмешивать в ответы, чего не хватает до целей"
+    );
+    assert_eq!(
+        entry("goal_nudges_intensity", "ru").option_labels,
+        Some(vec![
+            "Редко".to_owned(),
+            "Обычно".to_owned(),
+            "Часто".to_owned()
+        ])
+    );
+    let tone = entry("goal_nudges_tone", "ru");
+    assert_eq!(tone.options.as_ref().map(Vec::len), Some(3));
+    assert!(tone.option_labels.unwrap()[2].starts_with("Жёстко"));
+    let exclude = entry("goal_nudges_exclude", "ru");
+    assert_eq!(exclude.options, Some(vec!["nutrition".to_owned()]));
+    assert_eq!(
+        exclude.option_labels,
+        Some(vec!["Питание и КБЖУ".to_owned()])
+    );
+    let invalid =
+        |key: &str, value: &str| host.set_core_setting(key, value, "en").unwrap_err().code;
+    assert_eq!(
+        invalid("goal_nudges_max_per_day", "7"),
+        RefusalCode::Invalid
+    );
+    assert_eq!(
+        invalid("goal_nudges_min_gap_hours", "0"),
+        RefusalCode::Invalid
+    );
+    assert_eq!(invalid("goal_nudges_tone", "rude"), RefusalCode::Invalid);
+    assert_eq!(invalid("goal_nudges_exclude", "fake"), RefusalCode::Invalid);
+    assert_eq!(invalid("quiet_start", "08:00"), RefusalCode::Invalid);
+    assert_eq!(invalid("quiet_end", "8:00"), RefusalCode::Invalid);
+    assert_eq!(invalid("goal_nudges_other", "1"), RefusalCode::NotFound);
+    let set = |key: &str, value: &str| host.set_core_setting(key, value, "en").unwrap().value;
+    assert_eq!(set("goal_nudges_max_per_day", "6"), "6");
+    assert_eq!(
+        set("goal_nudges_exclude", " nutrition , nutrition"),
+        "nutrition"
+    );
+    assert_eq!(set("goal_nudges_tone", "harsh"), "harsh");
+    // An empty text restores the default.
+    assert_eq!(set("goal_nudges_tone", ""), "straight");
+    assert_eq!(set("quiet_start", "00:30"), "00:30");
+    let n = host.nudging();
+    assert_eq!((n.max_per_day, n.min_gap_hours, n.quiet_start), (6, 4, 30));
+    assert_eq!(n.exclude, ["nutrition"]);
+}
+
+#[test]
+fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
+    let (_scratch, settings) = install("goals-gate");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
+        .unwrap();
+    host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
+        .unwrap();
+    // Now is 10 h into a 15 h waking window: f = 0.67, so the protein eaten is behind.
+    waking_now(&host, 600, 900);
+    let goals = host
+        .call(
+            "nutrition",
+            "nutrition_goals",
+            Map::new(),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    let t = now();
+    let first = host.goals_context(t, "ru");
+    let offer = first.offer.expect("an offer");
+    assert_eq!(offer.tone.as_str(), "straight");
+    let protein = offer.items.iter().find(|i| i.label == "protein").unwrap();
+    let mine = goals["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == json!("protein_g"))
+        .unwrap();
+    assert_eq!(Some(protein.value), mine["value"].as_f64());
+    assert_eq!(Some(protein.remaining), mine["remaining"].as_f64());
+    assert_eq!(protein.plugin, "nutrition");
+    // One offer out: no second until it is reported.
+    assert_eq!(
+        host.goals_context(t + 5, "ru").none,
+        Some(GoalsNone::Pending)
+    );
+    let used = host.goals_nudged(&offer.id, true, t + 10).unwrap();
+    assert_eq!(used.outcome, GoalsNudgedOutcome::Used);
+    // A second report changes nothing; an unknown id is refused.
+    assert_eq!(
+        host.goals_nudged(&offer.id, false, t + 11).unwrap().outcome,
+        GoalsNudgedOutcome::Used
+    );
+    assert_eq!(
+        host.goals_nudged("g-0-none", true, t).unwrap_err().code,
+        RefusalCode::NotFound
+    );
+    // Used: none closer than M hours.
+    assert_eq!(
+        host.goals_context(t + 60, "ru").none,
+        Some(GoalsNone::MinGap)
+    );
+    host.set_core_setting("goal_nudges_min_gap_hours", "1", "en")
+        .unwrap();
+    let second = host
+        .goals_context(t + 3_600 + 10, "ru")
+        .offer
+        .expect("after M");
+    // Skipped: the 30-minute pause; and N = 2 now holds after a second used one.
+    host.goals_nudged(&second.id, false, t + 3_600 + 20)
+        .unwrap();
+    assert_eq!(
+        host.goals_context(t + 3_600 + 60, "ru").none,
+        Some(GoalsNone::SkipPause)
+    );
+    let third = host
+        .goals_context(t + 3_600 + 20 + 1_800, "ru")
+        .offer
+        .expect("after the pause");
+    // Unreported for 10 minutes: counts as skipped, so the pause follows.
+    assert_eq!(
+        host.goals_context(t + 3_600 + 20 + 1_800 + 600, "ru").none,
+        Some(GoalsNone::SkipPause)
+    );
+    // A late report still counts: the owner saw the line. Two used today is N.
+    let late = t + 3_600 + 20 + 1_800 + 601;
+    host.goals_nudged(&third.id, true, late).unwrap();
+    assert_eq!(
+        host.goals_context(late + 3_600 + 1, "ru").none,
+        Some(GoalsNone::MaxPerDay)
+    );
+}
+
+#[test]
+fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
+    let (_scratch, settings) = install("goals-quiet");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    waking_now(&host, 600, 900);
+    let t = now();
+    let none = |host: &Host| host.goals_context(t, "en").none;
+    // The paused day.
+    let paused = host
+        .agent_goal_nudges(&args(json!({"pause_until": "today"})), "en")
+        .unwrap();
+    assert_eq!(paused["pause_until"], json!(host.day_of(t)));
+    assert_eq!(none(&host), Some(GoalsNone::Paused));
+    host.agent_goal_nudges(&args(json!({"pause_until": ""})), "en")
+        .unwrap();
+    // The agent's tool sets the tone and refuses keys that are not the goal nudges'.
+    let set = host
+        .agent_goal_nudges(&args(json!({"set": {"goal_nudges_tone": "harsh"}})), "en")
+        .unwrap();
+    assert_eq!(set["changed"], json!(["goal_nudges_tone"]));
+    assert_eq!(host.nudging().tone.as_str(), "harsh");
+    assert_eq!(
+        host.agent_goal_nudges(&args(json!({"set": {"summary_time": "21:00"}})), "en")
+            .unwrap_err()
+            .code,
+        RefusalCode::NotFound
+    );
+    assert_eq!(
+        host.agent_goal_nudges(
+            &args(json!({"set": {"goal_nudges_tone": "rude"}, "pause_until": "today"})),
+            "en"
+        )
+        .unwrap_err()
+        .code,
+        RefusalCode::Invalid
+    );
+    // Nothing was stored from the refused call.
+    let read = host.agent_goal_nudges(&Map::new(), "en").unwrap();
+    assert_eq!(read["pause_until"], Value::Null);
+    assert_eq!(read["changed"], json!([]));
+    // Excluded.
+    host.set_core_setting("goal_nudges_exclude", "nutrition", "en")
+        .unwrap();
+    assert_eq!(none(&host), Some(GoalsNone::NoGaps));
+    host.set_core_setting("goal_nudges_exclude", "", "en")
+        .unwrap();
+    // Off.
+    host.set_core_setting("goal_nudges", "false", "en").unwrap();
+    assert_eq!(none(&host), Some(GoalsNone::Off));
+    host.set_core_setting("goal_nudges", "true", "en").unwrap();
+    // The quiet window and the last call.
+    waking_now(&host, 900 + 30, 900);
+    assert_eq!(none(&host), Some(GoalsNone::Quiet));
+    waking_now(&host, 900 - 60, 900);
+    assert_eq!(none(&host), Some(GoalsNone::LastCall));
 }

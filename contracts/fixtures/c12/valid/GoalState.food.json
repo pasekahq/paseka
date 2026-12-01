@@ -1,0 +1,9 @@
+{
+  "day": "2026-01-14",
+  "items": [
+    {"id": "protein", "label": "белок", "period": "day", "unit": "г", "value": 105, "min": 120, "state": "under", "remaining": 15},
+    {"id": "energy", "label": "энергия", "period": "day", "unit": "ккал", "value": 1900, "min": 1800, "max": 2200, "state": "met", "remaining": 0},
+    {"id": "sugar", "label": "свободный сахар", "period": "day", "unit": "%", "value": 12.5, "max": 10, "state": "over"},
+    {"id": "kind:42", "label": "отжимания", "period": "week", "unit": "раз", "value": 0, "min": 50, "state": "under", "remaining": 50, "due": "21:00", "pace": false}
+  ]
+}
