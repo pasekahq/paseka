@@ -1,13 +1,17 @@
-//! The page "Models and subscriptions" (ADR-0130 section 9): which model and effort each route of
-//! the qb gateway runs, on which ladder step, and which logins the owner has connected, by name
-//! only, with their state and limits; and the switch of one route's model, effort or step.
+//! The page "Models and subscriptions" (ADR-0130 sections 9 and 11): the model the owner's
+//! conversation runs on now and by default, as the engine keeps it, with its switch; which model
+//! and effort each route of the qb gateway runs, on which ladder step, and what it is for; and
+//! which logins the owner has connected, by name only, with their state and limits.
 //!
-//! Every fact comes from qb over its wire: the gateway's C4G `GET /v1/model/config/routes`,
+//! The conversation's model comes from the engine over C6: `status` of `engine.owner_session` (the
+//! route in force for its next turn) and of a key with no session (the engine's default route);
+//! its switch is C6 `set_route` with `global`, the owner's `/model <alias> --global`. Every other
+//! fact comes from qb over its wire: the gateway's C4G `GET /v1/model/config/routes`,
 //! `GET /v1/model/routes`, `GET /v1/model/ladder?role=` and `GET /v1/model/spend` on `qb.socket`,
-//! and, with `api.qbd_bearer_file`, qbd's C4 `GET /v1/state`. A switch is qb's own edit of its
-//! config, `PUT /v1/model/config/routes` with the `If-Match` of the read: this daemon never
-//! writes qb's files. It answers only names, models, efforts, states, fractions and the install's
-//! wall times: never a credential path, a key, a token or an amount of money.
+//! and, with `api.qbd_bearer_file`, qbd's C4 `GET /v1/state`. The routes of qb are not switched
+//! here: qb's config edit moves the comments between the `[[routes]]` items of its file. It
+//! answers only names, models, efforts, states, fractions and the install's wall times: never a
+//! credential path, a key, a token or an amount of money.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -18,10 +22,12 @@ use std::time::Duration;
 
 use paseka_contracts::generated::c4::{RolesResponse, StateResponse};
 use paseka_contracts::generated::c4g::{
-    ConfigRoute, ConfigRoutes, ConfigRoutesPut, ConfigRoutesWritten, LadderAnswer, RoutesAnswer,
-    SpendAnswer,
+    ConfigRoute, ConfigRoutes, LadderAnswer, RoutesAnswer, SpendAnswer,
 };
+use paseka_contracts::generated::c6::{SetRouteRequest, StatusRequest};
 use serde_json::{Map, Value, json};
+
+use crate::engine::Engine;
 
 /// The longest wait for the connect, the request and the answer of one call.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,6 +37,9 @@ pub const MAX_ANSWER: usize = 2 * 1024 * 1024;
 pub const EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 /// qbd's socket when `api.qbd_socket` is unset: the path qb's packaged unit serves.
 pub const DEFAULT_QBD_SOCKET: &str = "/run/qb/qb.sock";
+/// The session key whose C6 `status` reads the engine's default route: no turn ever runs on it,
+/// so it has no session and no route of its own, and C6 answers the default (`SessionStatus.route`).
+pub const DEFAULT_PROBE: &str = "paseka-api:default-route";
 /// The keys of the config that name a route, and what the install uses that route for.
 pub const ROUTE_KEYS: [(&str, &str); 5] = [
     ("engine.default_route", "conversation"),
@@ -50,10 +59,24 @@ pub struct Qb {
     /// The file holding the bearer of a qbd client, `api.qbd_bearer_file`; without it the
     /// logins' state is not read.
     pub qbd_bearer_file: Option<PathBuf>,
-    /// Whether the page may switch a route, `api.models_edit` (default true).
+    /// Whether the page may switch the conversation's model, `api.models_edit` (default true).
     pub edit: bool,
     /// The routes the install's config names, with their use, in [`ROUTE_KEYS`] order.
     pub uses: Vec<(String, &'static str)>,
+    /// The owner's session key, `engine.owner_session`: the conversation whose model the page
+    /// shows and switches through the engine; without it that part of the page is not shown.
+    pub owner_session: Option<String>,
+    /// The owner's words for route aliases, `[api.routes.<alias>]` `name` and `note`.
+    pub notes: BTreeMap<String, Note>,
+}
+
+/// What one route alias is for, in the owner's words (`[api.routes.<alias>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Note {
+    /// The short name, `name`.
+    pub name: Option<String>,
+    /// One line under it, `note`.
+    pub note: Option<String>,
 }
 
 /// A refusal the dashboard answers: status, code and words.
@@ -318,11 +341,16 @@ fn kind(route: &ConfigRoute) -> &'static str {
     }
 }
 
-/// The page: routes, ladders and logins; `local` writes a Unix time as the install's wall time.
+/// The page: the conversation's model as `engine` keeps it, routes, ladders and logins; `local`
+/// writes a Unix time as the install's wall time.
 ///
 /// # Errors
 /// `unavailable` (503) when the gateway answers neither its routes nor its config.
-pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
+pub fn page(
+    qb: &Qb,
+    engine: Option<&dyn Engine>,
+    local: &dyn Fn(u64) -> String,
+) -> Result<Value, Refused> {
     let state = routes(qb);
     let config = config_routes(qb);
     if let (Err(a), Err(b)) = (&state, &config) {
@@ -337,27 +365,7 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
             "the model gateway does not answer now",
         ));
     }
-    let route_states: BTreeMap<String, Value> = state
-        .as_ref()
-        .map(|answer| {
-            answer
-                .routes
-                .iter()
-                .map(|r| {
-                    let mut entry = Map::new();
-                    entry.insert("state".into(), json!(r.state.as_str()));
-                    if let Some(at) = r.resets_at {
-                        entry.insert("resets_local".into(), json!(local(at)));
-                    }
-                    if let (Some(vendor), Some(model)) = (&r.vendor, &r.model) {
-                        entry.insert("vendor".into(), json!(vendor));
-                        entry.insert("model".into(), json!(model));
-                    }
-                    (r.alias.clone(), Value::Object(entry))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let route_states = route_states(state.as_ref().ok(), local);
     let config_reason = match &config {
         Ok(_) => Value::Null,
         Err(Failed::Status(403, _)) => json!("other_account"),
@@ -379,7 +387,7 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
         Some(config) => config
             .routes
             .iter()
-            .map(|route| route_value(qb, config, route, &route_states, &ladders))
+            .map(|route| route_value(qb, route, &route_states, &ladders))
             .collect::<Vec<_>>(),
         None => route_states
             .iter()
@@ -387,6 +395,7 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
                 let mut entry = Map::new();
                 entry.insert("alias".into(), json!(alias));
                 entry.insert("uses".into(), json!(uses_of(qb, alias)));
+                note_into(qb, alias, &mut entry);
                 entry.insert("editable".into(), json!(false));
                 if let Some(fields) = state.as_object() {
                     entry.extend(fields.clone());
@@ -396,25 +405,49 @@ pub fn page(qb: &Qb, local: &dyn Fn(u64) -> String) -> Result<Value, Refused> {
             .collect(),
     };
     let (logins, logins_reason) = logins(qb, config.as_ref(), local);
-    let editable = qb.edit && config.is_some();
-    let edit_reason = if editable {
-        Value::Null
-    } else if qb.edit {
-        config_reason.clone()
-    } else {
-        json!("read_only")
+    let runs = runs(config.as_ref(), &route_states, &ladders);
+    let (chat, chat_reason) = match conversation(qb, engine) {
+        Ok(state) => (chat_value(qb, &state, &runs), Value::Null),
+        Err(reason) => (Value::Null, json!(reason)),
     };
     Ok(json!({
-        "editable": editable,
-        "edit_reason": edit_reason,
+        "chat": chat,
+        "chat_reason": chat_reason,
+        "editable": chat.get("editable").cloned().unwrap_or(Value::Bool(false)),
+        "edit_reason": if qb.edit { Value::Null } else { json!("read_only") },
         "config_reason": config_reason,
-        "sha256": config.as_ref().map(|c| c.sha256.clone()),
         "efforts": EFFORTS,
         "routes": routes,
         "ladders": ladder_values,
         "logins": logins,
         "logins_reason": logins_reason,
     }))
+}
+
+/// Each route's state, reset time and, when the gateway names them, vendor and model, by alias.
+fn route_states(
+    answer: Option<&RoutesAnswer>,
+    local: &dyn Fn(u64) -> String,
+) -> BTreeMap<String, Value> {
+    let Some(answer) = answer else {
+        return BTreeMap::new();
+    };
+    answer
+        .routes
+        .iter()
+        .map(|r| {
+            let mut entry = Map::new();
+            entry.insert("state".into(), json!(r.state.as_str()));
+            if let Some(at) = r.resets_at {
+                entry.insert("resets_local".into(), json!(local(at)));
+            }
+            if let (Some(vendor), Some(model)) = (&r.vendor, &r.model) {
+                entry.insert("vendor".into(), json!(vendor));
+                entry.insert("model".into(), json!(model));
+            }
+            (r.alias.clone(), Value::Object(entry))
+        })
+        .collect()
 }
 
 /// The ladders of the roles the config's ladder routes name: the gateway's answers (the steps a
@@ -439,24 +472,27 @@ impl Ladders {
         steps.into_iter().collect()
     }
 
-    /// The models every step of every ladder names for `vendor`.
-    fn models(&self, vendor: &str) -> Vec<String> {
+    /// The first candidate of step `step` of `role`, whose model and effort a route on that step
+    /// runs while its login answers: the gateway's ladder first, then qbd's.
+    fn first(&self, role: &str, step: u64) -> Option<(String, Option<String>)> {
         let answered = self
             .answers
             .iter()
-            .flat_map(|l| &l.steps)
-            .flat_map(|s| &s.candidates)
-            .filter(|c| c.vendor == vendor)
-            .map(|c| c.model.clone());
+            .filter(|a| a.role == role)
+            .flat_map(|a| &a.steps)
+            .filter(|s| s.difficulty == step)
+            .filter_map(|s| s.candidates.iter().min_by_key(|c| c.tier))
+            .map(|c| (c.model.clone(), c.effort.clone()));
         let run = self
             .roles
             .iter()
             .flat_map(|r| &r.roles)
+            .filter(|r| r.name == role)
             .flat_map(|r| &r.ladder)
-            .flat_map(|s| &s.candidates)
-            .filter(|c| c.vendor == vendor)
-            .map(|c| c.model.clone());
-        answered.chain(run).collect()
+            .filter(|s| s.difficulty == step)
+            .filter_map(|s| s.candidates.iter().min_by_key(|c| c.tier))
+            .map(|c| (c.model.clone(), c.effort.clone()));
+        answered.chain(run).next()
     }
 
     /// The page's ladders: each role's steps sorted, a step no route names with its candidates
@@ -543,29 +579,20 @@ fn uses_of(qb: &Qb, alias: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The models a pinned route of `vendor` may switch to: every model the gateway's routes and
-/// ladders name for that vendor, sorted.
-fn choices(config: &ConfigRoutes, ladders: &Ladders, vendor: &str) -> Vec<String> {
-    let mut models = BTreeSet::new();
-    for route in &config.routes {
-        if route.vendor.as_deref() == Some(vendor)
-            && let Some(model) = &route.model
-        {
-            models.insert(model.clone());
+/// The owner's `name` and `note` of `alias`, when the config gives them.
+fn note_into(qb: &Qb, alias: &str, entry: &mut Map<String, Value>) {
+    if let Some(note) = qb.notes.get(alias) {
+        if let Some(name) = &note.name {
+            entry.insert("name".into(), json!(name));
         }
-        for step in route.chain.iter().flatten() {
-            if step.vendor == vendor {
-                models.insert(step.model.clone());
-            }
+        if let Some(text) = &note.note {
+            entry.insert("note".into(), json!(text));
         }
     }
-    models.extend(ladders.models(vendor));
-    models.into_iter().collect()
 }
 
 fn route_value(
     qb: &Qb,
-    config: &ConfigRoutes,
     route: &ConfigRoute,
     route_states: &BTreeMap<String, Value>,
     ladders: &Ladders,
@@ -574,6 +601,7 @@ fn route_value(
     let kind = kind(route);
     entry.insert("alias".into(), json!(route.alias));
     entry.insert("uses".into(), json!(uses_of(qb, &route.alias)));
+    note_into(qb, &route.alias, &mut entry);
     entry.insert("kind".into(), json!(kind));
     entry.insert("role".into(), json!(route.role));
     entry.insert("logins".into(), json!(route.logins));
@@ -601,23 +629,18 @@ fn route_value(
                         .collect::<Vec<_>>()
                 ),
             );
-            entry.insert("editable".into(), json!(false));
         }
         "ladder" => {
-            let steps = ladders.steps(&route.role);
             entry.insert("step".into(), json!(route.difficulty));
-            entry.insert("steps".into(), json!(steps));
-            entry.insert("editable".into(), json!(qb.edit && steps.len() > 1));
+            entry.insert("steps".into(), json!(ladders.steps(&route.role)));
         }
         _ => {
-            let vendor = route.vendor.as_deref().unwrap_or_default();
             entry.insert("vendor".into(), json!(route.vendor));
             entry.insert("model".into(), json!(route.model));
             entry.insert("effort".into(), json!(route.effort));
-            entry.insert("models".into(), json!(choices(config, ladders, vendor)));
-            entry.insert("editable".into(), json!(qb.edit));
         }
     }
+    entry.insert("editable".into(), json!(false));
     Value::Object(entry)
 }
 
@@ -711,16 +734,134 @@ fn share(used: f64) -> f64 {
     (used.clamp(0.0, 9.99) * 100.0).round() / 100.0
 }
 
-/// `PUT /api/models/routes/<alias>`: the route's new model and effort (a pin) or step (a ladder
-/// route), checked against the config read now, written by qb with that read's `If-Match`.
-/// `body` is `{"sha256": <the page's>, "model": ..., "effort": ... | null}` or
-/// `{"sha256": ..., "step": <n>}`.
+/// The model and effort each route alias runs while its first login answers: a pin's own, a
+/// chain's first step, a ladder route's step's first candidate; else what the gateway's routes
+/// answer says. In the config's order, then the aliases only the routes answer names.
+fn runs(
+    config: Option<&ConfigRoutes>,
+    route_states: &BTreeMap<String, Value>,
+    ladders: &Ladders,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    let answered = |alias: &str| {
+        route_states
+            .get(alias)
+            .and_then(|s| s.get("model"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let mut out: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    for route in config.iter().flat_map(|c| &c.routes) {
+        let (model, effort) = match kind(route) {
+            "chain" => route
+                .chain
+                .iter()
+                .flatten()
+                .next()
+                .map_or((None, None), |s| (Some(s.model.clone()), s.effort.clone())),
+            "ladder" => route
+                .difficulty
+                .and_then(|d| u64::try_from(d).ok())
+                .and_then(|d| ladders.first(&route.role, d))
+                .map_or((None, None), |(m, e)| (Some(m), e)),
+            _ => (route.model.clone(), route.effort.clone()),
+        };
+        let model = model.or_else(|| answered(&route.alias));
+        out.push((route.alias.clone(), model, effort));
+    }
+    for alias in route_states.keys() {
+        if !out.iter().any(|(a, _, _)| a == alias) {
+            out.push((alias.clone(), answered(alias), None));
+        }
+    }
+    out
+}
+
+/// The conversation's routes as the engine keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Conversation {
+    /// The route of the owner session's next turn: its own `/model`, else the default.
+    current: String,
+    /// The engine's default route: the last global `/model`, else the configured one.
+    default: String,
+}
+
+/// The routes of the owner's conversation from `engine`'s C6 `status`.
 ///
 /// # Errors
-/// `read_only` (403) with `api.models_edit = false`, `changed` (409) when the config changed
-/// since the page read it, `not_found` (404), `invalid` (400), `refused` (400) qb refused the
-/// candidate, `other_account` (403), `unavailable` (503).
-pub fn switch(qb: &Qb, alias: &str, body: &Value) -> Result<Value, Refused> {
+/// `not_configured` without `engine.c6_socket` or `engine.owner_session`; `unavailable` when the
+/// engine does not answer.
+fn conversation(qb: &Qb, engine: Option<&dyn Engine>) -> Result<Conversation, &'static str> {
+    let (Some(engine), Some(session)) = (engine, qb.owner_session.as_deref()) else {
+        return Err("not_configured");
+    };
+    let route = |key: &str| {
+        let request = StatusRequest {
+            session: key.to_owned(),
+            turn: None,
+        };
+        let body = serde_json::to_value(&request).map_err(|_| "unavailable")?;
+        let answer = engine.call("status", &body).map_err(|e| {
+            eprintln!("paseka-api: models: the engine's status: {}", e.message);
+            "unavailable"
+        })?;
+        answer
+            .get("route")
+            .and_then(Value::as_str)
+            .filter(|r| route_alias(r))
+            .map(str::to_owned)
+            .ok_or("unavailable")
+    };
+    Ok(Conversation {
+        current: route(session)?,
+        default: route(DEFAULT_PROBE)?,
+    })
+}
+
+/// The page's `chat`: the conversation's routes now, by default and in the config, the models
+/// they run, whether it may be switched, and the aliases it may be switched to.
+fn chat_value(
+    qb: &Qb,
+    state: &Conversation,
+    runs: &[(String, Option<String>, Option<String>)],
+) -> Value {
+    let configured = qb
+        .uses
+        .iter()
+        .find(|(_, used)| *used == "conversation")
+        .map(|(alias, _)| alias.clone());
+    let choices: Vec<Value> = runs
+        .iter()
+        .map(|(alias, model, effort)| json!({"alias": alias, "model": model, "effort": effort}))
+        .collect();
+    json!({
+        "current": state.current,
+        "default": state.default,
+        "configured": configured,
+        "editable": qb.edit,
+        "choices": choices,
+    })
+}
+
+/// C6 `RouteAlias`: `^[a-z][a-z0-9_-]{0,63}$`.
+fn route_alias(alias: &str) -> bool {
+    alias.len() <= 64
+        && alias.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// `PUT /api/models/chat` with `{"route": <alias>}`: the owner's conversation and its default run
+/// on `alias` from the next turn, as the owner's `/model <alias> --global` does: the engine's C6
+/// `set_route` with `global` on `engine.owner_session`. The engine keeps it in its journal across
+/// restarts and refuses an alias its gateway does not list. The answer is the routes now in force,
+/// `{"current", "default"}`.
+///
+/// # Errors
+/// `read_only` (403) with `api.models_edit = false`, `not_configured` (404) without the engine's
+/// socket or the owner session, `invalid` (400) for a body without an alias, `refused` (400) the
+/// engine refused the alias, `unavailable` (503).
+pub fn switch_chat(qb: &Qb, engine: Option<&dyn Engine>, body: &Value) -> Result<Value, Refused> {
     if !qb.edit {
         return Err(Refused::new(
             403,
@@ -728,167 +869,37 @@ pub fn switch(qb: &Qb, alias: &str, body: &Value) -> Result<Value, Refused> {
             "switching models is turned off on this server (api.models_edit = false)",
         ));
     }
-    let config = config_routes(qb).map_err(|e| match e {
-        Failed::Status(403, _) => Refused::new(
-            403,
-            "other_account",
-            "the model gateway runs as another account and does not let this one edit it",
-        ),
-        e => {
-            eprintln!("paseka-api: models: the gateway's config: {}", e.text());
-            Refused::new(
-                503,
-                "unavailable",
-                "the model gateway's config cannot be read now",
-            )
-        }
-    })?;
-    if body.get("sha256").and_then(Value::as_str) != Some(config.sha256.as_str()) {
+    let (Some(c6), Some(session)) = (engine, qb.owner_session.as_deref()) else {
         return Err(Refused::new(
-            409,
-            "changed",
-            "the gateway's config changed since the page was read; reload the page",
+            404,
+            "not_configured",
+            "no engine: set engine.c6_socket and engine.owner_session",
         ));
-    }
-    let mut routes = config.routes.clone();
-    let Some(route) = routes.iter_mut().find(|r| r.alias == alias) else {
-        return Err(Refused::new(404, "not_found", "no such route"));
     };
-    edit(qb, &config, route, body)?;
-    put(qb, &config, routes, alias)
-}
-
-/// `route` with the step, or the model and effort, of `body`, checked against `config`.
-fn edit(
-    qb: &Qb,
-    config: &ConfigRoutes,
-    route: &mut ConfigRoute,
-    body: &Value,
-) -> Result<(), Refused> {
-    match kind(route) {
-        "chain" => Err(Refused::new(
-            400,
-            "invalid",
-            "a chain route is changed in the gateway's config, not here",
-        )),
-        "ladder" => {
-            let step = body
-                .get("step")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| Refused::new(400, "invalid", "the body must name the step"))?;
-            let steps = ladders(qb, config).steps(&route.role);
-            if steps.is_empty() {
-                return Err(Refused::new(
-                    503,
-                    "unavailable",
-                    "the role's ladder cannot be read now",
-                ));
-            }
-            if !steps.contains(&step) {
-                return Err(Refused::new(
-                    400,
-                    "invalid",
-                    "the role's ladder has no such step",
-                ));
-            }
-            route.difficulty = Some(i64::try_from(step).unwrap_or(i64::MAX));
-            Ok(())
-        }
-        _ => {
-            let model = body
-                .get("model")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Refused::new(400, "invalid", "the body must name the model"))?;
-            let vendor = route.vendor.clone().unwrap_or_default();
-            if !choices(config, &ladders(qb, config), &vendor)
-                .iter()
-                .any(|m| m == model)
-            {
-                return Err(Refused::new(
-                    400,
-                    "invalid",
-                    "the gateway names no such model for this route's vendor",
-                ));
-            }
-            route.model = Some(model.to_owned());
-            match body.get("effort") {
-                None => Ok(()),
-                Some(Value::Null) => {
-                    route.effort = None;
-                    Ok(())
-                }
-                Some(Value::String(effort)) if EFFORTS.contains(&effort.as_str()) => {
-                    route.effort = Some(effort.clone());
-                    Ok(())
-                }
-                Some(_) => Err(Refused::new(
-                    400,
-                    "invalid",
-                    "the effort must be low, medium, high, max or null",
-                )),
-            }
-        }
-    }
-}
-
-/// qb's edit of its config: `routes` for the items of `config`, with its hash as `If-Match`.
-fn put(
-    qb: &Qb,
-    config: &ConfigRoutes,
-    routes: Vec<ConfigRoute>,
-    alias: &str,
-) -> Result<Value, Refused> {
-    let put = ConfigRoutesPut {
-        routes: Some(routes),
-        spend_caps: None,
+    let alias = body
+        .get("route")
+        .and_then(Value::as_str)
+        .filter(|a| route_alias(a))
+        .ok_or_else(|| Refused::new(400, "invalid", "the body must name a route alias"))?;
+    let request = SetRouteRequest {
+        session: session.to_owned(),
+        route: alias.to_owned(),
+        global: Some(true),
     };
-    let bytes = serde_json::to_vec(&put)
+    let body = serde_json::to_value(&request)
         .map_err(|_| Refused::new(500, "internal", "the request cannot be written"))?;
-    let if_match = format!("\"{}\"", config.sha256);
-    let answer = call(
-        &qb.gateway,
-        "PUT",
-        "/v1/model/config/routes",
-        &[("If-Match", if_match.as_str())],
-        Some(&bytes),
-    )
-    .map_err(|e| {
-        eprintln!("paseka-api: models: the switch: {e}");
-        Refused::new(503, "unavailable", "the model gateway does not answer now")
+    c6.call("set_route", &body).map_err(|e| {
+        eprintln!("paseka-api: models: the engine's set_route: {}", e.message);
+        match e.code.as_str() {
+            "invalid" => Refused::new(400, "refused", e.message),
+            "unavailable" => Refused::new(503, "unavailable", "the engine does not answer now"),
+            _ => Refused::new(502, "unavailable", "the engine could not store the model"),
+        }
     })?;
-    match answer.status {
-        200 => {
-            let written: ConfigRoutesWritten = serde_json::from_value(answer.body)
-                .map_err(|_| Refused::new(502, "internal", "the gateway's answer is malformed"))?;
-            eprintln!(
-                "paseka-api: models: route {alias} switched, config sha256 {}",
-                written.sha256
-            );
-            Ok(json!({"sha256": written.sha256, "written": written.backup.is_some()}))
-        }
-        412 | 428 => Err(Refused::new(
-            409,
-            "changed",
-            "the gateway's config changed since the page was read; reload the page",
-        )),
-        400 => Err(Refused::new(400, "refused", answer.message())),
-        403 => Err(Refused::new(
-            403,
-            "other_account",
-            "the model gateway runs as another account and does not let this one edit it",
-        )),
-        status => {
-            eprintln!(
-                "paseka-api: models: the switch: {status}: {}",
-                answer.message()
-            );
-            Err(Refused::new(
-                502,
-                "unavailable",
-                "the model gateway could not save the change",
-            ))
-        }
-    }
+    eprintln!("paseka-api: models: the conversation now runs on {alias}, also by default");
+    let state = conversation(qb, engine)
+        .map_err(|_| Refused::new(503, "unavailable", "the engine does not answer now"))?;
+    Ok(json!({"current": state.current, "default": state.default}))
 }
 
 #[cfg(test)]
@@ -915,6 +926,13 @@ mod tests {
     fn roles_are_encoded() {
         assert_eq!(encode("hive-heads_1.x~"), "hive-heads_1.x~");
         assert_eq!(encode("a b&c"), "a%20b%26c");
+    }
+
+    #[test]
+    fn route_aliases_are_c6s() {
+        assert!(route_alias("opus") && route_alias("hive-judge") && route_alias("a_1"));
+        assert!(!route_alias("") && !route_alias("Opus") && !route_alias("1a"));
+        assert!(!route_alias("a.b") && !route_alias("a b") && !route_alias(&"a".repeat(65)));
     }
 
     #[test]

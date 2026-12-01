@@ -5,3 +5,11 @@ url = "https://dashboard.example.org"
 models_edit = false
 qbd_socket = "/run/qb/qb.sock"
 qbd_bearer_file = "/etc/paseka/qbd-dashboard-bearer"
+
+# The owner's words for gateway routes the install's own keys do not name (ADR-0130 section 11).
+[api.routes.judge]
+name = "Hive judge"
+note = "checks the agents' work"
+
+[api.routes.cheap]
+note = "cheap background jobs"
