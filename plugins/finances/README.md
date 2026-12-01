@@ -1,15 +1,16 @@
 # finances — Финансы
 
-The finances product plugin of paseka (ADR-0142, ADR-0144). The program
+The finances product plugin of paseka (ADR-0142, ADR-0144, ADR-0148). The program
 `paseka-plugin-finances` (crate `crates/plugin-finances`) keeps the owner's money journal: records
-from the chat with the owner's words, kinds and categories, deposits and debts as balances apart
+from the chat with the owner's words, receipt photos with their lines and the assistant's own
+orders (one record per receipt, photo or order), kinds and categories, deposits and debts as balances apart
 from expenses, rates per 1 EUR stored by the agent, waiting questions. Every number is computed by
 the program; the agent and the clients only show it. Money is an integer in minor units with its
 ISO 4217 currency.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); the setting `main_currency` (EUR by default) and
   the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
-  schedule `salary` and the tool `finances_salary` (ADR-0148).
+  schedule `salary` and the tool `finances_salary` (ADR-0149).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
   schemas (`tools.json`) and the events' payloads (`events.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under

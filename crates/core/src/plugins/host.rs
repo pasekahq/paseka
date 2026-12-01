@@ -900,7 +900,7 @@ impl Host {
     /// The schedules of the enabled plugins that should be hive series now: each `[[schedule]]`
     /// with a `cron`, each with an `at_setting` whose value today is a time (ADR-0129
     /// section 9), and each with a `day_setting` too whose value is a day of the month from 1 to
-    /// 28, on that day and its `days` - 1 days after (ADR-0148). A schedule with only `every`
+    /// 28, on that day and its `days` - 1 days after (ADR-0149). A schedule with only `every`
     /// makes none yet.
     pub fn wanted_series(&self) -> Vec<Wanted> {
         let lang = self.settings.lang;

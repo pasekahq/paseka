@@ -32,8 +32,8 @@ text_ru = "Деньги за сегодня: сколько потрачено �
 name = "finances_log"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Store one money record the owner named: words verbatim, kind (expense by default; income; deposit and deposit_back, debt and debt_back with direction borrowed or lent, a balance never summed as an expense; transfer), amount as decimal text and its ISO 4217 currency exactly as the owner said them, the category for an expense or income, the counterparty for a deposit or debt. Never guess an amount or a currency: without one the program stores nothing and opens a question (asked); put it to the owner in one line. A record like one logged in the last ten minutes is refused as a duplicate unless force is set. Report the stored record and the month's totals it answers."
-description_ru = "Записать денежную запись со слов владельца: слова дословно, вид (расход по умолчанию; доход; залог и его возврат, долг и его возврат — балансы, не расходы; перевод), сумма и валюта ровно как названы, категория для расхода или дохода, контрагент для залога или долга. Сумму и валюту не угадывать: без них программа ничего не пишет и открывает вопрос."
+description_en = "Store one money record the owner named: words verbatim, kind (expense by default; income; deposit and deposit_back, debt and debt_back with direction borrowed or lent, a balance never summed as an expense; transfer), amount as decimal text and its ISO 4217 currency exactly as the owner said them, the category for an expense or income, the counterparty for a deposit or debt. Never guess an amount or a currency: without one the program stores nothing and opens a question (asked); put it to the owner in one line. A receipt photo read with the model is origin receipt with the shop, the lines as items and the receipt number or the photo's archive id; an order or a ride the assistant placed itself is origin order, logged once when delivered or over, with the order id. A record like one already logged (ten minutes, the same receipt, photo or order) is refused as a duplicate unless force is set. Report the stored record and the month's totals it answers."
+description_ru = "Записать денежную запись со слов владельца: слова дословно, вид (расход по умолчанию; доход; залог и его возврат, долг и его возврат — балансы, не расходы; перевод), сумма и валюта ровно как названы, категория для расхода или дохода, контрагент для залога или долга. Сумму и валюту не угадывать: без них программа ничего не пишет и открывает вопрос. Фото чека — origin receipt с магазином, строками и номером чека; заказ, сделанный самим ассистентом, — origin order по факту доставки или поездки, с номером заказа. Повтор чека, фото или заказа отклоняется как дубль."
 input = "schema/tools.json#/finances_log/input"
 output = "schema/tools.json#/finances_log/output"
 
@@ -41,7 +41,7 @@ output = "schema/tools.json#/finances_log/output"
 name = "finances_correct"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Correct a stored record in place (amount, currency, kind, category, time, words, counterparty, lines) or delete one logged twice; always give the reason. Keeps the previous version and answers the record and the month's totals."
+description_en = "Correct a stored record in place (amount, currency, kind, category, time, words, counterparty, lines; or attach a receipt or an order to the record the owner named in the chat with origin, source_ref, photo_ref and items) or delete one logged twice; always give the reason. Keeps the previous version and answers the record and the month's totals."
 description_ru = "Исправить запись на месте или удалить дубль; всегда с причиной. Прежняя версия сохраняется."
 input = "schema/tools.json#/finances_correct/input"
 output = "schema/tools.json#/finances_correct/output"
@@ -131,7 +131,7 @@ output = "schema/tools.json#/finances_waiting/output"
 name = "finances_salary"
 kind = "write"
 faces = ["agent"]
-description_en = "The salary question of the month (ADR-0148), for the salary reminder: on the planned day and the two after it, while this month's salary is not logged and at most three times, it opens or repeats one question in «Ждёт вас» holding a draft income without an amount and answers ask: true with the question and its id; otherwise ask: false with why (no_plan, logged, asked_enough, not_due), and then nothing is said to the owner. The owner's reply is finances_waiting answer with that id and his words as text (or amount, currency and at). Never fill in the amount, never take it from the usual amount or last month. With status: true it only reports the plan and this month's state."
+description_en = "The salary question of the month (ADR-0149), for the salary reminder: on the planned day and the two after it, while this month's salary is not logged and at most three times, it opens or repeats one question in «Ждёт вас» holding a draft income without an amount and answers ask: true with the question and its id; otherwise ask: false with why (no_plan, logged, asked_enough, not_due), and then nothing is said to the owner. The owner's reply is finances_waiting answer with that id and his words as text (or amount, currency and at). Never fill in the amount, never take it from the usual amount or last month. With status: true it only reports the plan and this month's state."
 description_ru = "Вопрос о зарплате за месяц: в плановый день и два следующих, пока зарплата не записана, не больше трёх раз, открывает или повторяет вопрос в «Ждёт вас» (черновик дохода без суммы). Ответ владельца — finances_waiting answer с id вопроса. Сумму никогда не подставлять."
 input = "schema/tools.json#/finances_salary/input"
 output = "schema/tools.json#/finances_salary/output"
@@ -182,7 +182,7 @@ label_en = "Salary: ask at"
 label_ru = "Зарплата: время вопроса"
 dated = false
 
-# ADR-0148: on the salary day and the two days after it the host's hive series reminds; the
+# ADR-0149: on the salary day and the two days after it the host's hive series reminds; the
 # secretary calls finances_salary, which says whether to ask (at most three times a month, never
 # once the salary is logged).
 [[schedule]]
