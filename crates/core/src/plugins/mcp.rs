@@ -582,16 +582,17 @@ impl Server {
 /// The host's [`GOAL_NUDGES_TOOL`] as `tools/list` shows it, its description in `lang`.
 fn goal_nudges_tool(lang: &str) -> Value {
     let description = if lang == "ru" {
-        "Подсказки по целям: настройки (тихие часы, вкл/выкл, как часто, тон, не напоминать про \
-         какие плагины) и пауза. С `set` меняет только то, что владелец назвал в этом разговоре \
-         («подкалывай пожёстче» — goal_nudges_tone: harsh, «реже» — goal_nudges_intensity: \
-         rarely). `pause_until` (`YYYY-MM-DD` или `today`) останавливает подсказки до конца того \
+        "Подсказки по целям: настройки (тихие часы, вкл/выкл, как часто, не напоминать про какие \
+         плагины) и пауза. С `set` меняет только то, что владелец назвал в этом разговоре («реже» \
+         — goal_nudges_intensity: rarely). Тона у подсказки нет: она звучит вашим обычным \
+         голосом, а пожелание владельца о нём («подкалывай пожёстче») запомните в памяти. `pause_until` (`YYYY-MM-DD` или `today`) останавливает подсказки до конца того \
          дня: «не сегодня», «отстань до понедельника»; вызывайте с `today` и после разговора о \
          здоровье, самочувствии или переживаниях о еде и теле. Пустая строка снимает паузу."
     } else {
-        "Goal nudges: their settings (quiet hours, on or off, how often, tone, which plugins never) \
-         and the pause. With `set`, change only what the owner named in this conversation (\"be \
-         harsher\": goal_nudges_tone harsh, \"less often\": goal_nudges_intensity rarely). \
+        "Goal nudges: their settings (quiet hours, on or off, how often, which plugins never) and \
+         the pause. With `set`, change only what the owner named in this conversation (\"less \
+         often\": goal_nudges_intensity rarely). The line has no tone of its own: it speaks in your \
+         usual voice, and the owner's wish about it (\"be harsher\") goes to memory. \
          `pause_until` (`YYYY-MM-DD` or `today`) stops the nudges until that day ends: \"not \
          today\", \"leave me alone till Monday\"; call it with `today` also after a talk about \
          health, mood, or distress about food or body. An empty text resumes them."
@@ -605,7 +606,7 @@ fn goal_nudges_tool(lang: &str) -> Value {
             "properties": {
                 "set": {
                     "type": "object",
-                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_tone (soft, straight, harsh), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool); an empty text restores the default.",
+                    "description": "Setting key to its new value: quiet_start, quiet_end (HH:MM), goal_nudges (bool), goal_nudges_intensity (rarely, normally, often), goal_nudges_max_per_day (1-6), goal_nudges_min_gap_hours (1-12), goal_nudges_exclude (plugin names), goal_nudges_lone_message (bool); an empty text restores the default.",
                     "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
                 },
                 "pause_until": {"type": "string", "description": "YYYY-MM-DD or today; empty resumes."}
