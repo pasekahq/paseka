@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 
 use super::Settings;
 use super::manifest::{self, Package, hex, text_in};
-use super::registry::Registry;
+use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Wanted};
 use super::zone::{Zone, civil_from_days};
@@ -651,9 +651,11 @@ impl Host {
         out
     }
 
-    /// Writes the declared events of a successful response to the outbox.
+    /// Writes the declared events of a successful response to the outbox in one transaction:
+    /// an answer that files a hundred days is one commit, not a hundred (each a few fsyncs).
     fn take_events(&self, package: &Package, response: &Response, now: i64) {
         let declared = package.manifest.event.as_deref().unwrap_or_default();
+        let mut taken: Vec<(&str, Option<&str>, String, Vec<(String, String)>)> = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
             if !declared.iter().any(|d| d.name == event.name) {
                 eprintln!(
@@ -664,15 +666,32 @@ impl Host {
                 continue;
             }
             let payload = Value::Object(event.payload.clone()).to_string();
-            if let Err(e) = self.emit(
-                package.name(),
-                &event.name,
+            let listeners = self.listeners(package.name(), &event.name);
+            taken.push((
+                event.name.as_str(),
                 event.day.as_deref(),
-                &payload,
-                now,
-            ) {
-                eprintln!("paseka-plugins: {e}");
-            }
+                payload,
+                listeners,
+            ));
+        }
+        if taken.is_empty() {
+            return;
+        }
+        let events: Vec<Emitted<'_>> = taken
+            .iter()
+            .map(|(name, day, payload, listeners)| Emitted {
+                emitter: package.name(),
+                name,
+                day: *day,
+                payload,
+                at: now,
+                listeners,
+            })
+            .collect();
+        let written = lock(&self.registry).emit_all(&events);
+        match written {
+            Ok(_) => self.notify(),
+            Err(e) => eprintln!("paseka-plugins: {e}"),
         }
     }
 
