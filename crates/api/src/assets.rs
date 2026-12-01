@@ -137,8 +137,8 @@ pub fn version() -> &'static str {
     })
 }
 
-/// `index.html` with `?v=<version>` after every local `href` and `src` and the version in
-/// `data-v` of `<html>` (the client adds it to the theme it switches to).
+/// `index.html` with `?v=<version>` after every local `href` and `src`, and the version in
+/// `data-v` of `<html>`.
 fn versioned_index(index: &[u8]) -> Vec<u8> {
     let v = version();
     let mut text = String::from_utf8_lossy(index).into_owned();

@@ -32,10 +32,9 @@
 
   function applyTheme(name) {
     const theme = THEMES.indexOf(name) >= 0 ? name : THEMES[0];
-    // The index names every file with the build's version (`data-v`), which the server keeps
-    // immutable in the browser's cache; the theme switched to here gets the same.
-    const v = document.documentElement.getAttribute('data-v');
-    document.getElementById('theme').setAttribute('href', '/theme-' + theme + '.css' + (v ? '?v=' + v : ''));
+    // The index links its own theme with the build's version (kept immutable by the browser);
+    // another theme is linked without it and revalidated by its ETag.
+    if (theme !== currentTheme()) document.getElementById('theme').setAttribute('href', '/theme-' + theme + '.css');
     document.documentElement.setAttribute('data-theme', theme);
     return theme;
   }
