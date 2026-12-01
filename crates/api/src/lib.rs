@@ -8,6 +8,7 @@ pub mod assets;
 pub mod board;
 pub mod config;
 pub mod engine;
+pub mod gzip;
 pub mod host;
 pub mod http;
 pub mod models;
