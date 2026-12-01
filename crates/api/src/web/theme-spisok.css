@@ -55,7 +55,7 @@ body { line-height: 1.55; }
 /* Lists of plain lines. */
 .waiting > .q { padding: 14px 0 14px 22px; border-top: 1px solid var(--line); }
 .q-mark { font-size: 0; left: 2px; top: 25px; width: 9px; height: 9px; border-radius: 50%; background: var(--honey); }
-.q.is-answered .q-mark { background: var(--line); }
+.q.is-answered .q-mark { background: var(--answered); }
 .q-text { font-weight: 400; }
 
 .btn { font-size: 17px; border-radius: 9px; padding: 7px 16px; border-color: var(--ink); }
