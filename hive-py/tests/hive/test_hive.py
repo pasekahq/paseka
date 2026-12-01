@@ -120,13 +120,13 @@ PATH = "{tmp}/.local/bin:/usr/local/bin:/usr/bin:/bin"
 AGENT_HOME = "{tmp}/agent"
 
 [texts]
-workspace_context = "{texts}/workspace-context.md"
-report_request = "{texts}/report-request.txt"
-series_news_note = "{texts}/series-news-note.txt"
-result_note = "{texts}/result-note.txt"
-missed_note = "{texts}/missed-note.txt"
-steward_prompt = "{texts}/steward-prompt.txt"
-steward_alert = "{texts}/steward-alert.txt"
+workspace_context = "{texts}/workspace-context.md.sample"
+report_request = "{texts}/report-request.txt.sample"
+series_news_note = "{texts}/series-news-note.txt.sample"
+result_note = "{texts}/result-note.txt.sample"
+missed_note = "{texts}/missed-note.txt.sample"
+steward_prompt = "{texts}/steward-prompt.txt.sample"
+steward_alert = "{texts}/steward-alert.txt.sample"
 
 [admission]
 urgent_sources = ["cron:000000000001", "cron:000000000002"]

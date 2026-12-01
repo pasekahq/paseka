@@ -181,7 +181,9 @@ As `<HIVE_USER>`:
 umask 077
 cp <HIVE_CONFIG> <NEXT_CONFIG>
 install -d -m 0700 <HIVE_TEXTS_DIR>
-cp <HIVE_PY>/texts/* <HIVE_TEXTS_DIR>/
+for s in <HIVE_PY>/texts/*.sample; do
+  tail -n +2 "$s" | sed '1{/^$/d}' > "<HIVE_TEXTS_DIR>/$(basename "$s" .sample)"
+done
 "${EDITOR:-vi}" <NEXT_CONFIG>
 ```
 
