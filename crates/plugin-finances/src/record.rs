@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use paseka_contracts::generated::c12::RefusalCode;
 
 use crate::money;
+use crate::payday;
 use crate::report::month_stats;
 use crate::store::key_of;
 use crate::time::{self, When};
@@ -1039,6 +1040,9 @@ pub struct Answer {
     amount: Option<Value>,
     #[serde(default)]
     currency: Option<String>,
+    /// The day the money came in (`YYYY-MM-DD` or `DD.MM`), or `YYYY-MM-DD HH:MM`.
+    #[serde(default)]
+    at: Option<String>,
     #[serde(default)]
     force: bool,
 }
@@ -1054,17 +1058,41 @@ pub struct WaitingArgs {
 }
 
 /// The draft of a question completed by an answer: the answer's amount and currency over the
-/// draft's.
-fn completed(mut draft: LogArgs, answer: &Answer, reply: &str) -> LogArgs {
-    let (amount, code) = money::money_in(reply);
+/// draft's. The salary's question (ADR-0150) also takes the day the money came in from `at` or
+/// the reply, today when none is named, and keeps the reply as the owner's words; a reply with
+/// more than one number besides its date is refused rather than read as an amount.
+fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Result<LogArgs, Fail> {
+    let payday = draft.origin == "salary";
+    let (said_day, rest) = if payday {
+        payday::date_in(reply, &ctx.day)
+    } else {
+        (None, reply.to_owned())
+    };
+    if payday && answer.amount.is_none() && payday::numbers_in(&rest) > 1 {
+        return Err(invalid(
+            "the answer holds more than one number besides its date; give the amount and at \
+             as the owner said them, the question stays open",
+        ));
+    }
+    let (amount, code) = money::money_in(&rest);
     if let Some(a) = answer.amount.clone().or_else(|| amount.map(Value::from)) {
         draft.amount = Some(a);
     }
     if let Some(c) = answer.currency.clone().or_else(|| code.map(str::to_owned)) {
         draft.currency = Some(c);
     }
+    if payday {
+        if draft.words.trim().is_empty() {
+            reply.clone_into(&mut draft.words);
+        }
+        if let Some(day) = answer.at.as_deref().or(said_day.as_deref()) {
+            draft.at = payday::at_of(day, &ctx.day)?;
+        }
+    } else if let Some(at) = &answer.at {
+        draft.at = Some(at.clone());
+    }
     draft.force = draft.force || answer.force;
-    draft
+    Ok(draft)
 }
 
 fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, Done), Fail> {
@@ -1110,7 +1138,7 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
     if let Some(draft) = draft {
         let draft: LogArgs = serde_json::from_str(&draft)
             .map_err(|e| internal(format!("question {id}: its draft: {e}")))?;
-        done = log_in(conn, ctx, &completed(draft, answer, &reply), Some(id))?;
+        done = log_in(conn, ctx, &completed(draft, ctx, answer, &reply)?, Some(id))?;
         txn = done.result.pointer("/logged/id").and_then(Value::as_i64);
         answered["applied"] = json!(txn.is_some());
         answered["logged"] = done.result["logged"].clone();
