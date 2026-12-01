@@ -74,7 +74,7 @@ impl Relay for Garmin {
     }
 }
 
-fn run(id: u64, kind: &str, start: &str, metres: Value, seconds: i64, title: &str) -> Value {
+fn run(id: u64, kind: &str, start: &str, metres: &Value, seconds: i64, title: &str) -> Value {
     json!({
         "id": id.to_string(), "type": kind, "name": title,
         "start_local": start, "day": &start[..10],
@@ -210,7 +210,7 @@ fn steps_and_workouts_wait_for_one_question_per_type_then_import_once() {
             111,
             "running",
             "2026-01-14T18:41:54",
-            json!(7506.56982421875),
+            &json!(7_506.569_824_218_75),
             3036,
             TRAP,
         )],
@@ -291,7 +291,7 @@ fn steps_and_workouts_wait_for_one_question_per_type_then_import_once() {
         222,
         "running",
         "2026-01-15T07:00:00",
-        json!(5000),
+        &json!(5000),
         1800,
         "Утро",
     )];
@@ -309,7 +309,7 @@ fn an_ignored_type_records_nothing_and_asks_no_more() {
             1,
             "yoga",
             "2026-01-14T08:00:00",
-            json!(null),
+            &json!(null),
             3600,
             "Йога",
         )],
@@ -323,7 +323,7 @@ fn an_ignored_type_records_nothing_and_asks_no_more() {
         2,
         "yoga",
         "2026-01-14T19:00:00",
-        json!(null),
+        &json!(null),
         1800,
         "Йога",
     ));
@@ -342,7 +342,7 @@ fn an_existing_kind_takes_minutes_from_a_workout() {
             7,
             "strength_training",
             "2026-01-14T08:00:00",
-            json!(null),
+            &json!(null),
             2730,
             "Зал",
         )],
