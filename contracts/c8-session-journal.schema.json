@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c8-session-journal.schema.json",
   "title": "Session journal",
-  "description": "C8 (draft): records of the engine's session journal (ADR-0014). A session key names its newest session; a session holds its system prompt, its route alias, its messages in order, live and archived by compaction, and the steps of its turns; an `InboxDelivery` per inbox event C6 `inject` accepted is kept beside the sessions and never removed (ADR-0037 section 3); a `Mark` forgets one message and is never removed (ADR-0051 section 5). A `PruneRearm` per session holds the wait of its last proactive prune (ADR-0098). A `Job` is kept per offloaded tool call until the owner inbox confirmed its result (ADR-0102). C4G shapes are free-form objects in their canonical C4G serialization, not restated here.",
+  "description": "C8 (draft): records of the engine's session journal (ADR-0014). A session key names its newest session; a session holds its system prompt, its route alias, its messages in order, live and archived by compaction, and the steps of its turns; an `InboxDelivery` per inbox event C6 `inject` accepted is kept beside the sessions and never removed (ADR-0037 section 3); a `Mark` forgets one message and is never removed (ADR-0051 section 5). A `PruneRearm` per session holds the wait of its last proactive prune (ADR-0098). A `Job` is kept per offloaded tool call until the owner inbox confirmed its result (ADR-0102). A `Detached` record is kept per detached turn (ADR-0140). C4G shapes are free-form objects in their canonical C4G serialization, not restated here.",
   "$defs": {
     "Session": {
       "type": "object",
@@ -314,6 +314,83 @@
         "id",
         "tool",
         "started"
+      ],
+      "additionalProperties": false
+    },
+    "Detached": {
+      "type": "object",
+      "description": "The record of one detached turn (ADR-0140 section 3), written with its background session at the detach, given the end of a run of it when that run ends and cleared of it when the turn runs again. A record without an `outcome` when the engine starts was stopped with the engine: its background session gets the turn's request and the fixed lost text in `engine.language` as one turn, and the record ends `lost` with that text as its `answer`. A lost turn never runs again.",
+      "properties": {
+        "turn": {
+          "type": "string",
+          "description": "The C6 `TurnId` of the detached turn.",
+          "pattern": "^[a-zA-Z0-9:._-]{1,128}$"
+        },
+        "session": {
+          "type": "integer",
+          "description": "`id` of its background session.",
+          "minimum": 1
+        },
+        "parent_turn": {
+          "type": "integer",
+          "description": "The turn of the background session's parent that holds the detached turn's request and its hand-off.",
+          "minimum": 1
+        },
+        "card": {
+          "type": "string",
+          "description": "Its hive card.",
+          "minLength": 1
+        },
+        "since": {
+          "type": "number",
+          "description": "Unix time the turn started.",
+          "minimum": 0
+        },
+        "ended": {
+          "type": "number",
+          "description": "Unix time its last run ended; absent while a run of it goes on.",
+          "minimum": 0
+        },
+        "outcome": {
+          "type": "string",
+          "description": "The C6 `TurnOutcome` its last run ended with; absent while a run of it goes on.",
+          "enum": [
+            "completed",
+            "max_steps",
+            "halted",
+            "interrupted",
+            "context_exhausted",
+            "quota_exhausted",
+            "failed",
+            "lost"
+          ]
+        },
+        "answer": {
+          "type": "string",
+          "description": "C6 `DetachedTurn.answer` of its last run: the text that ended it, the fixed lost text for `lost`.",
+          "minLength": 1
+        },
+        "line": {
+          "type": "string",
+          "description": "C6 `DetachedTurn.line` of its last run."
+        },
+        "step": {
+          "type": "integer",
+          "description": "Model steps its last run sent, 0 for `lost`; present with `outcome`.",
+          "minimum": 0
+        },
+        "last_tool": {
+          "type": "string",
+          "description": "The tool its last run called last; absent before that run's first call and for `lost`.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "turn",
+        "session",
+        "parent_turn",
+        "card",
+        "since"
       ],
       "additionalProperties": false
     }

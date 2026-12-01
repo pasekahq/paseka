@@ -481,6 +481,10 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
 
 /// Serves C6 on the configured socket until `accept` fails; the exit status and the line saying
 /// why it stopped: [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "the server's settings, journal, jobs and socket in start order"
+)]
 fn serve(path: Option<&Path>) -> (u8, String) {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
     let refused = |e: &dyn std::fmt::Display| (EXIT_CONFIG, format!("paseka-engine: {e}"));
@@ -526,6 +530,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             DEFAULT_OWNER_CALL_BUDGET,
         )?;
         let detaching = detaching(&config)?;
+        let language = config.language()?;
         let inbox = match config.path(config::INBOX_SOCKET, env(config::INBOX_SOCKET.env)) {
             Ok(inbox) => Some(inbox),
             Err(config::Error::Missing(_)) => None,
@@ -537,14 +542,20 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             (route, compression, night),
             db,
             (prompt_cache(&config)?, budget, inbox),
-            detaching,
+            (detaching, language),
         ))
     })();
-    let (socket, owner, (route, compression, night), db, (cache, budget, inbox), detaching) =
-        match settings {
-            Ok(settings) => settings,
-            Err(e) => return refused(&e),
-        };
+    let (
+        socket,
+        owner,
+        (route, compression, night),
+        db,
+        (cache, budget, inbox),
+        (detaching, language),
+    ) = match settings {
+        Ok(settings) => settings,
+        Err(e) => return refused(&e),
+    };
     // The process's one writer: created, migrated and switched to WAL once, here (ADR-0108).
     let journal = match Writer::open(&db).and_then(|writer| {
         let reader = Journal::open_read_only(&db)?;
@@ -553,6 +564,9 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
+    if let Err(e) = serve::lose_detached(&journal.0, language) {
+        return fail(&e);
+    }
     let jobs = match inbox.map(|inbox| Jobs::start(&db, inbox)).transpose() {
         Ok(jobs) => jobs,
         Err(e) => return fail(&e),

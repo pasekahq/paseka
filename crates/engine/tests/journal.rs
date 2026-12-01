@@ -19,6 +19,7 @@ use paseka_engine::agent::{
 };
 use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::gateway::Client;
+use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::marks::{Marking, Target};
 use paseka_engine::journal::raw::Window;
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
@@ -471,7 +472,7 @@ fn a_version_8_file_migrates_without_a_default_route_and_keeps_its_sessions() {
     drop(journal);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=8;")
+        .execute_batch("DROP TABLE detached; DROP TABLE jobs; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=8;")
         .unwrap();
 
     let mut journal = Journal::open(&path).unwrap();
@@ -503,7 +504,7 @@ fn a_version_9_file_migrates_with_no_jobs_and_keeps_its_routes() {
     drop(journal);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=9;")
+        .execute_batch("DROP TABLE detached; DROP TABLE jobs; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=9;")
         .unwrap();
 
     let mut journal = Journal::open(&path).unwrap();
@@ -645,7 +646,7 @@ fn a_version_10_file_migrates_with_no_background_session_and_its_key_current() {
     drop(journal);
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=10;")
+        .execute_batch("DROP TABLE detached; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=10;")
         .unwrap();
 
     let mut journal = Journal::open(&path).unwrap();
@@ -699,8 +700,13 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
     append_text_turn(journal, owner, "Seedlings by the fence.", "Fine.");
     let home = Home::new(journal.next_turn(owner).unwrap());
     let prompt = [user("Count the stars.")];
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+    };
     let child = home
-        .detach(journal, "s1-t2", (&prompt, &assistant("It goes on.")), AT)
+        .detach(journal, record, (&prompt, &assistant("It goes on.")), AT)
         .unwrap()
         .id;
     let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
@@ -1902,7 +1908,7 @@ fn compaction_rows_are_never_found_and_archived_turn_rows_are() {
 fn downgrade_to_version_6(path: &Path) {
     rusqlite::Connection::open(path)
         .unwrap()
-        .execute_batch("DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; DROP TABLE messages_fts; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=6;")
+        .execute_batch("DROP TABLE detached; DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; DROP TABLE messages_fts; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=6;")
         .unwrap();
 }
 
@@ -1986,7 +1992,7 @@ fn downgrade_to_version_7(path: &Path) {
     rusqlite::Connection::open(path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=7;",
+            "DROP TABLE detached; DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=7;",
         )
         .unwrap();
 }
