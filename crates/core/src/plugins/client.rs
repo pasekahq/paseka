@@ -200,6 +200,12 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let value = need(request.value.as_deref(), "value")?;
             to_value(&host.set_core_setting(key, value, lang)?)
         }
+        ClientOp::GoalsContext => to_value(&host.goals_context(super::host::now(), lang)),
+        ClientOp::GoalsNudged => {
+            let id = need(request.offer_id.as_deref(), "offer_id")?;
+            let used = *need(request.used.as_ref(), "used")?;
+            to_value(&host.goals_nudged(id, used, super::host::now())?)
+        }
     }
 }
 

@@ -100,10 +100,10 @@
   "C12": {
     "file": "c12-plugin.schema.json",
     "kind": "json-schema",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",

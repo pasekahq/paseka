@@ -2,7 +2,7 @@
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
 version = "0.1.0"
-contract = "0.1.1"
+contract = "0.1.2"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -29,6 +29,12 @@ usd_cents_per_day = 0
 tool = "nutrition_day"
 text_en = "Food today: the totals against your targets."
 text_ru = "Питание за сегодня: итоги против ваших целей."
+
+# The goals of the core's goal nudges (ADR-0143): after each write, delivered event, enable, day
+# close and settings change the host calls `nutrition_goals` for the day and keeps its answer;
+# the core decides when a gap is blended into an ordinary reply. The plugin nudges nothing itself.
+[goals]
+tool = "nutrition_goals"
 
 [[tool]]
 name = "nutrition_find"
@@ -92,6 +98,15 @@ description_en = "A day's meals, totals (an empty day is 0), shares of energy an
 description_ru = "Приёмы пищи за день, итоги (пустой день — 0), доли энергии и состояние каждой цели."
 input = "schema/tools.json#/nutrition_day/input"
 output = "schema/tools.json#/nutrition_day/output"
+
+[[tool]]
+name = "nutrition_goals"
+kind = "read"
+faces = ["client"]
+description_en = "The day's targets as goals of the core's goal nudges (C12 GoalState): the totals, targets and states of nutrition_day, rounded for display, with what is left to each minimum."
+description_ru = "Цели дня для подсказок по целям (C12 GoalState): итоги, цели и состояния nutrition_day, округлённые для показа, и сколько осталось до каждого минимума."
+input = "schema/tools.json#/nutrition_goals/input"
+output = "schema/tools.json#/nutrition_goals/output"
 
 [[tool]]
 name = "nutrition_period"

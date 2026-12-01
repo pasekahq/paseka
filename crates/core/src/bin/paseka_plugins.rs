@@ -169,6 +169,8 @@ fn serve(flag: Option<&Path>) -> ExitCode {
     if host.settings().inbox.is_none() {
         say("no inbox.root and inbox.socket: the evening summary is not sent");
     }
+    // The goal states may be stale after a stop (a new package, a missed write): fetch them once.
+    host.refresh_all_goals();
     run_loop(&host);
     drop(lock);
     ExitCode::FAILURE
@@ -224,6 +226,8 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         valid_from: None,
         id: None,
         text: None,
+        offer_id: None,
+        used: None,
     }
 }
 
