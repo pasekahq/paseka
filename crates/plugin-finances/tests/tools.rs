@@ -801,6 +801,8 @@ fn a_salary_logged_in_the_chat_silences_its_question() {
     let status = store.ok("finances_salary", json!({"status": true}));
     assert_eq!(value(&status, "/plan/day"), json!(27));
     assert_eq!(value(&status, "/plan/usual"), json!("4500"));
+}
+
 fn receipt() -> Value {
     json!({"words": "[фото чека]", "origin": "receipt", "amount": "7.15", "currency": "EUR",
            "category": "продукты", "counterparty": "Маркет Лилия", "source_ref": "0042",
