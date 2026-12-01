@@ -69,7 +69,7 @@
     "version": "0.12.0",
     "status": "draft",
     "title": "Session journal",
-    "source": "ADR-0014, ADR-0102, ADR-0145"
+    "source": "ADR-0014, ADR-0102, ADR-0148"
   },
   "C9": {
     "file": "c9-paseka-toml.schema.json",

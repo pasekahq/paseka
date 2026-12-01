@@ -6,7 +6,7 @@
   "$defs": {
     "Session": {
       "type": "object",
-      "description": "One conversation. The session with the highest `id` of a key among those without a `parent` is its current one. A background session, one with a `parent`, holds one detached turn (ADR-0140, ADR-0145).",
+      "description": "One conversation. The session with the highest `id` of a key among those without a `parent` is its current one. A background session, one with a `parent`, holds one detached turn (ADR-0140, ADR-0148).",
       "properties": {
         "id": {
           "type": "integer",

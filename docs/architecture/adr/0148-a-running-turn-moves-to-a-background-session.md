@@ -1,4 +1,4 @@
-# ADR-0145: A running turn's journal home moves to a background child session
+# ADR-0148: A running turn's journal home moves to a background child session
 
 Status: proposed
 Date: 2026-12-01
