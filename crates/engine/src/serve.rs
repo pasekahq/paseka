@@ -118,11 +118,14 @@ struct Seat {
 }
 
 impl Detach {
-    /// Lets the server detach the turn: it moves `home` to a background session and journals
-    /// `input`, the turn's input, with the hand-off in the session the turn started in. A turn
-    /// that has not seated when its time comes stays attached.
-    pub fn seat(&self, home: Home, input: Vec<Message>) {
+    /// Lets the server detach the turn while the returned guard lives: it moves `home` to a
+    /// background session and journals `input`, the turn's input, with the hand-off in the
+    /// session the turn started in. A runner holds the guard until it is about to return, so a
+    /// turn that never seated or whose work is over stays attached.
+    #[must_use = "the turn may detach only while the guard lives"]
+    pub fn seat(&self, home: Home, input: Vec<Message>) -> Seated<'_> {
         *self.seat.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seat { home, input });
+        Seated(self)
     }
 
     /// Set once the server detached the turn.
@@ -142,6 +145,16 @@ impl Detach {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+}
+
+/// The seat of a turn, withdrawn on drop unless the server took it for a detach.
+#[derive(Debug)]
+pub struct Seated<'a>(&'a Detach);
+
+impl Drop for Seated<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take());
     }
 }
 
@@ -1791,11 +1804,12 @@ fn watch(shared: &Arc<Shared>, (id, input): (&TurnId, &Input), detach: &Arc<Deta
 }
 
 /// Waits without polling until `deadline` or the end of turn `id`; a turn still running in its
-/// lane then that its runner seated is detached (ADR-0140 section 2): its card registered first,
-/// then under the lanes lock its home moved to a background session with the request and
-/// `hand_off` journaled in its session as one turn, its events ended with `detached`, its record
-/// kept and its session's next queued turn started. A failed journal write leaves the turn
-/// attached, said in one stderr line unless the turn had already appended.
+/// lane then, whose runner still holds its seat and that no `interrupt` claimed, is detached
+/// (ADR-0140 section 2): its card registered first, then under the lanes lock its home moved to a
+/// background session with the request and `hand_off` journaled in its session as one turn, its
+/// events ended with `detached`, its record kept and its session's next queued turn started. Any
+/// other turn ends as it would attached. A failed journal write leaves the turn attached, said in
+/// one stderr line unless the turn had already appended.
 fn detach_at(
     shared: &Arc<Shared>,
     (deadline, hand_off): (Instant, &str),
@@ -1835,7 +1849,12 @@ fn detach_at(
     let Some(lane) = lanes.sessions.get_mut(session) else {
         return;
     };
-    let Some(turn) = lane.running.take_if(|running| running.turn == *id) else {
+    // Only a turn its runner still works on and no `interrupt` claimed: its runner holds the
+    // seat until it returns, and an interrupted turn ends `interrupted`.
+    let Some(turn) = lane
+        .running
+        .take_if(|running| running.turn == *id && !running.interrupt.is_interrupted())
+    else {
         return;
     };
     let Some(seat) = detach.take() else {

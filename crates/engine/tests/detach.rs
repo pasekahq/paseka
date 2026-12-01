@@ -15,15 +15,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    Engine, OWNER, config, ended, inject, open_inbox, report, start, submit, turn_events,
+    Engine, OWNER, config, ended, inject, interrupt, open_inbox, report, start, submit, turn_events,
 };
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, error_event, gateway_error, request, route, stop, text,
-    text_block, text_step, tool_step, turns, usage,
+    text_step, tool_step, turns, usage,
 };
-use paseka_contracts::generated::c4g::{BlockType, ErrorClass, Message, Role, StopReason};
+use paseka_contracts::generated::c4g::{BlockType, ErrorClass, Role, StopReason};
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
-use paseka_engine::agent::{Ended, Outcome};
+use paseka_engine::agent::{Ended, Outcome, text_message};
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU};
 use serde_json::{Value, json};
@@ -133,26 +133,19 @@ fn said(turn: u64, role: &str, text: &str) -> (u64, String, String) {
     (turn, role.to_owned(), text.to_owned())
 }
 
-fn message(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        content: vec![text_block(text)],
-    }
-}
-
 /// Appends to [`SESSION`] one turn per pair of `(question, answer)`.
 fn converse(journal: &mut Journal, pairs: &[(&str, &str)]) {
     let session = journal.session(SESSION).unwrap().id;
     for (question, answer) in pairs {
         let turn = journal.next_turn(session).unwrap();
         let outcome = Outcome {
-            messages: vec![message(Role::Assistant, answer)],
+            messages: vec![text_message(Role::Assistant, answer)],
             steps: Vec::new(),
             ended: Ended::Stopped(StopReason::End),
             compacted: None,
         };
         journal
-            .append(turn, &[message(Role::User, question)], &outcome, 1_000)
+            .append(turn, &[text_message(Role::User, question)], &outcome, 1_000)
             .unwrap();
     }
 }
@@ -468,6 +461,51 @@ fn with_the_detach_off_a_slow_owner_turn_holds_its_lane_to_its_end() {
         Some(TurnOutcome::Completed)
     );
     assert!(journal(&dir).session_by_id(2).is_err());
+}
+
+#[test]
+fn an_owner_turn_interrupted_before_n_and_still_unwinding_past_it_ends_interrupted() {
+    let fake = FakeGateway::start(vec![Answer::Hang(vec![route()])]);
+    let dir = Scratch::new();
+    let after = Duration::from_secs(1);
+    let engine = start(
+        &dir.0,
+        &settings(
+            &dir,
+            &fake,
+            &format!("detach_after = \"{}\"", after.as_secs()),
+        ),
+    );
+    let s = &engine.socket;
+
+    let started = Instant::now();
+    let turn = owner(s, "A slow task.");
+    assert!(fake.wait_hanging("s1-t1-"));
+    fake.hold_cancels();
+    assert!(interrupt(s, SESSION).interrupted);
+    assert!(started.elapsed() < after);
+    std::thread::sleep((after + after / 2).saturating_sub(started.elapsed()));
+    assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
+    fake.answer_cancels();
+
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Interrupted)
+    );
+    assert_eq!(
+        events(s, SESSION, &turn),
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "end", "outcome": "interrupted"},
+        ])
+    );
+    let journal = journal(&dir);
+    assert!(
+        texts(&journal, 1)
+            .iter()
+            .all(|(_, _, text)| text != HAND_OFF_EN)
+    );
+    assert!(journal.session_by_id(2).is_err());
 }
 
 #[test]
