@@ -3,6 +3,8 @@
 Language-neutral contracts between modules and with external products. `index.json` lists
 them; `CHANGELOG.md` records every version; `fixtures/` holds golden examples.
 
+- `CHANGELOG.md` takes each new entry at the top and merges with git's `union` driver (root
+  `.gitattributes`), so two branches' new entries both stay, in either order.
 - Kinds: JSON Schema 2020-12 (`*.schema.json`, `c2-mcp-tools.json`) and OpenAPI 3.1 (`*.openapi.json`).
 - Fixtures: `fixtures/<cN>/valid/<Definition>.<case>.json` (`.toml` for C9) must validate,
   `fixtures/<cN>/invalid/...` must not. `root` means the document root. A case named `extra_*`
