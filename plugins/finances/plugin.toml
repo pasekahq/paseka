@@ -136,6 +136,15 @@ description_ru = "Вопрос о зарплате за месяц: в план�
 input = "schema/tools.json#/finances_salary/input"
 output = "schema/tools.json#/finances_salary/output"
 
+[[tool]]
+name = "finances_import"
+kind = "write"
+faces = ["agent"]
+description_en = "Import the assistant's own money ledger kept in its notes before this plugin (lines '- YYYY-MM-DD | kind | amount | category | what | words'), once. Without confirm it is a preview and stores nothing: show the owner the records, kinds, currencies and the lines it could not read; give a counterparty to a deposit or a debt and a category the owner has with fixes and categories. Only after the owner says yes to that preview, call again with the same text, fixes and categories, confirm = true and the preview's digest. A line already imported is never imported again. After the import the ledger in the notes is frozen: new records go only here."
+description_ru = "Перенести собственный журнал денег ассистента из заметок (строки «- ГГГГ-ММ-ДД | вид | сумма | категория | что | слова») один раз. Без confirm — предпросмотр, ничего не пишет: показать владельцу записи, виды, валюты и нераспознанные строки. Только после его «да» — тот же вызов с confirm = true и digest предпросмотра. После импорта журнал в заметках заморожен."
+input = "schema/tools.json#/finances_import/input"
+output = "schema/tools.json#/finances_import/output"
+
 [[setting]]
 key = "main_currency"
 type = "enum"
