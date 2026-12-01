@@ -454,7 +454,7 @@ pub fn entry_json(e: &Entry, k: Option<&Kind>, ctx: &Ctx) -> Value {
         if k.is_some_and(|k| k.builtin.as_deref() == Some(crate::source::RUNNING))
             && let Some(run) = e.source_data.as_deref().and_then(crate::source::run_of)
         {
-            if let Some(more) = crate::source::run_detail(&run, ctx.ru) {
+            if let Some(more) = crate::source::run_detail(&run, ctx) {
                 detail.push_str(" · ");
                 detail.push_str(&more);
             }

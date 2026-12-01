@@ -14,5 +14,133 @@
   "shown_never": {
     "en": "only in a period with its entries",
     "ru": "только в периоде с его записями"
+  },
+  "run_heart_rate": {
+    "en": "HR {n}",
+    "ru": "пульс {n}"
+  },
+  "run_elevation_gain": {
+    "en": "elevation gain {n} m",
+    "ru": "набор высоты {n} м"
+  },
+  "type_note_sentence": {
+    "en": "{type}: {note}.",
+    "ru": "{type} — это {note}."
+  },
+  "type_note.steps": {
+    "en": "how many steps your watch counted in the day",
+    "ru": "сколько шагов за день насчитали часы"
+  },
+  "type_note.running": {
+    "en": "running outdoors, on streets or in a park",
+    "ru": "бег по улице или по парку"
+  },
+  "type_note.trail_running": {
+    "en": "running on trails, in woods or hills, on rough ground",
+    "ru": "бег по тропам, лесу и горам, по неровной земле"
+  },
+  "type_note.treadmill_running": {
+    "en": "running indoors, usually on a treadmill",
+    "ru": "бег в помещении, обычно на беговой дорожке"
+  },
+  "type_note.walking": {
+    "en": "a walk your watch recorded as a workout",
+    "ru": "прогулка пешком, которую часы записали как тренировку"
+  },
+  "type_note.hiking": {
+    "en": "a long walk on trails or in the hills, with climbs",
+    "ru": "долгая пешая прогулка по тропам или горам, с подъёмами"
+  },
+  "type_note.cycling": {
+    "en": "riding a bike on roads",
+    "ru": "езда на велосипеде по дорогам"
+  },
+  "type_note.mountain_biking": {
+    "en": "riding a bike on mountain trails and off road",
+    "ru": "езда на велосипеде по горным тропам и бездорожью"
+  },
+  "type_note.indoor_cycling": {
+    "en": "an exercise bike or a spin class",
+    "ru": "велотренажёр или сайкл-класс в зале"
+  },
+  "type_note.lap_swimming": {
+    "en": "swimming in a pool or in open water",
+    "ru": "плавание в бассейне или в открытой воде"
+  },
+  "type_note.strength_training": {
+    "en": "exercises with weight: barbell, dumbbells, machines or your own body",
+    "ru": "упражнения с весом: штанга, гантели, тренажёры или своё тело"
+  },
+  "type_note.yoga": {
+    "en": "yoga: poses, stretching and calm breathing",
+    "ru": "йога: позы, растяжка и спокойное дыхание"
+  },
+  "type_note.pilates": {
+    "en": "exercises for the core, posture and flexibility, on a mat or a machine",
+    "ru": "упражнения на мышцы корпуса, осанку и гибкость, на коврике или тренажёре"
+  },
+  "type_note.cardio": {
+    "en": "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
+    "ru": "кардио в помещении: нагрузка на сердце и дыхание, например степ, прыжки, круговая"
+  },
+  "type_note.breathwork": {
+    "en": "exercises in slow, even breathing; the watch follows the breath and the pulse",
+    "ru": "упражнения на медленное ровное дыхание; часы следят за дыханием и пульсом"
+  },
+  "type_note.bouldering": {
+    "en": "climbing low rocks or a wall without a rope, over crash pads",
+    "ru": "лазание по невысоким скалам или стенке без верёвки, над матами"
+  },
+  "type_note.mountaineering": {
+    "en": "climbing mountains, often with gear: rope, crampons, an ice axe",
+    "ru": "восхождение в горы, часто со снаряжением: верёвка, кошки, ледоруб"
+  },
+  "type_note.rock_climbing": {
+    "en": "climbing rocks with a rope and a belay",
+    "ru": "лазание по скалам с верёвкой и страховкой"
+  },
+  "type_note.indoor_climbing": {
+    "en": "climbing an indoor wall with a rope",
+    "ru": "лазание по стене в зале с верёвкой"
+  },
+  "type_note.meditation": {
+    "en": "meditation: calm focus, no exertion",
+    "ru": "медитация: спокойное сосредоточение, без нагрузки"
+  },
+  "type_note.stretching": {
+    "en": "stretching the muscles and joints",
+    "ru": "растяжка мышц и суставов"
+  },
+  "type_note.floor_climbing": {
+    "en": "walking up stairs, floors climbed",
+    "ru": "подъём пешком по лестнице, этажи"
+  },
+  "type_note.resort_skiing": {
+    "en": "downhill skiing or snowboarding on a slope",
+    "ru": "катание на горных лыжах или сноуборде на склоне"
+  },
+  "type_note.cross_country_skiing": {
+    "en": "skiing along a cross-country track",
+    "ru": "бег на лыжах по лыжне"
+  },
+  "type_note.tennis": {
+    "en": "playing tennis on a court",
+    "ru": "игра в теннис на корте"
+  },
+  "type_note.multi_sport": {
+    "en": "several sports in a row in one record, such as a triathlon",
+    "ru": "несколько видов подряд в одной записи, например триатлон"
+  },
+  "type_note.hiit": {
+    "en": "intervals: short all-out bursts with rest between them",
+    "ru": "интервалы: короткие рывки на пределе и отдых между ними"
+  },
+  "type_note.elliptical": {
+    "en": "an elliptical trainer: striding with no impact",
+    "ru": "эллиптический тренажёр: шаг без ударов по ногам"
+  },
+  "type_note.indoor_rowing": {
+    "en": "rowing on a machine or in a boat",
+    "ru": "гребля на тренажёре или в лодке"
   }
 }
