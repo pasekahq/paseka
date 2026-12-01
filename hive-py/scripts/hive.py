@@ -9,7 +9,7 @@
                  [--every DURATION | --cron EXPR [--tz IANA] [--misfire skip|latest] [--start-window HH:MM-HH:MM]]
                  [--max-runs N] [--until TIMESTAMP] [--overlap skip|queue]
                  [--script PATH [--script-timeout SECONDS]] [--deliver telegram|owner-inbox|local] [--tag TAG]
-                 [--reminder TEXT] [--urgent] [--wait SECONDS] [--json]
+                 [--reminder TEXT] [--urgent] [--via NAME] [--wait SECONDS] [--json]
   hive.py list [--state S ...] [--class C] [--parent EPIC] [--followup-of CARD] [--creator ACTOR]
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
   hive.py board [--json] [--archive [--limit N]]   columns in progress, waiting (with a badge) and done;
@@ -288,6 +288,8 @@ def main(argv=None):
     c.add_argument('--until', type=parse_timestamp, help='with --every/--cron: offset-aware ISO-8601 time after which no instance starts')
     c.add_argument('--overlap', help='with --every/--cron: skip (default) a period while the previous instance runs, or queue it behind')
     c.add_argument('--tag', help='the user tag qb binds to a login: ^[a-z][a-z0-9_-]{0,63}$')
+    c.add_argument('--via', help="the card's own access path of its heads, a [via.<name>] of the config (for example a "
+                   'paid API key through the gateway): its heads run only on that path, never on the plain vendor')
     c.add_argument('--reminder', help='a reminder: this text, verbatim, is due at --not-before or each period; '
                    'no head runs and the acceptance is optional')
     c.add_argument('--wait', type=float, default=0, help='block up to N seconds for done/blocked')
@@ -463,7 +465,7 @@ def main(argv=None):
                                       every=a.every, max_runs=a.max_runs, until=a.until, overlap=a.overlap,
                                       cron=a.cron, tz=a.tz, misfire=a.misfire, start_window=a.start_window, script=a.script,
                                       script_timeout=a.script_timeout, deliver=a.deliver, gate_timeout=a.gate_timeout,
-                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent)
+                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent, via=a.via)
         except api.CardError as e:
             print(f'hive: card rejected: {e}', file=sys.stderr)
             return 2
