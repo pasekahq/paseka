@@ -419,7 +419,7 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
   .main[data-page="settings"] > .page-head { grid-column: 1 / -1; }
   /* Two stacks, look, server and session on the left, time and goals on the right: the page fits
      one 1440×900 screen (ADR-0130 §8). */
-  .main[data-page="settings"] { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+  .main[data-page="settings"] { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); row-gap: 16px; }
   .main[data-page="settings"] > .blk-look { grid-column: 1; grid-row: 2 / span 2; }
   .main[data-page="settings"] > .blk-time { grid-column: 2; grid-row: 2; }
   .main[data-page="settings"] > .blk-goals { grid-column: 2; grid-row: 3 / span 3; }
