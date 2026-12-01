@@ -1,14 +1,16 @@
 //! The C2 hive tools: their schemas, the check of their arguments, the argv of the hive's CLI
 //! each call becomes, and the C2 output each CLI answer maps to (ADR-0071 sections 4 and 5; the
 //! read-only snapshot tools `hive_inspect`, `hive_health` and `hive_file` of ADR-0086; the
-//! reminder verbs of `hive_reminder`, ADR-0101; `hive_cooldown_clear`, ADR-0071 amendment).
+//! reminder verbs of `hive_reminder`, ADR-0101; `hive_cooldown_clear`, ADR-0071 amendment; the
+//! registration of a detached owner turn `hive_register_turn` and the judge of `hive_accept_review`,
+//! ADR-0140 section 4).
 
 use paseka_contracts::generated::c2::{
-    Ack, CardRef, CardStatus, Empty, HiveCancelInput, HiveCooldownClearInput, HiveCreateInput,
-    HiveCreateInputKind, HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput,
-    HiveInspectOutput, HiveListInput, HiveListInputCardClass, HiveListInputPlacement,
-    HiveListInputState, HiveListOutput, HiveReminderInput, HiveReminderInputAction,
-    HiveResolveInput, HiveSteerInput,
+    Ack, CardRef, CardStatus, Empty, HiveAcceptReviewInput, HiveCancelInput,
+    HiveCooldownClearInput, HiveCreateInput, HiveCreateInputKind, HiveCreateOutput, HiveFileInput,
+    HiveFileOutput, HiveHealthOutput, HiveInspectOutput, HiveListInput, HiveListInputCardClass,
+    HiveListInputPlacement, HiveListInputState, HiveListOutput, HiveRegisterTurnInput,
+    HiveReminderInput, HiveReminderInputAction, HiveResolveInput, HiveSteerInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -16,7 +18,7 @@ use crate::config::Settings;
 use crate::hive::Exit;
 
 /// The tool names in the order `tools/list` serves them.
-pub const NAMES: [&str; 11] = [
+pub const NAMES: [&str; 13] = [
     "hive_create",
     "hive_list",
     "hive_show",
@@ -28,6 +30,8 @@ pub const NAMES: [&str; 11] = [
     "hive_inspect",
     "hive_health",
     "hive_file",
+    "hive_register_turn",
+    "hive_accept_review",
 ];
 /// The most bytes `hive_file` reads in one call, as the hive's `inspect.FILE_CHARS`.
 pub const MAX_FILE_BYTES: u64 = 262_144;
@@ -105,6 +109,10 @@ pub enum Call {
     Health,
     /// `hive_file`.
     File(HiveFileInput),
+    /// `hive_register_turn`.
+    RegisterTurn(HiveRegisterTurnInput),
+    /// `hive_accept_review`.
+    AcceptReview(HiveAcceptReviewInput),
 }
 
 impl Call {
@@ -122,6 +130,8 @@ impl Call {
             Self::Inspect(_) => "hive_inspect",
             Self::Health => "hive_health",
             Self::File(_) => "hive_file",
+            Self::RegisterTurn(_) => "hive_register_turn",
+            Self::AcceptReview(_) => "hive_accept_review",
         }
     }
 
@@ -134,7 +144,12 @@ impl Call {
             Self::Resolve(c) => Some(&c.card_id),
             Self::Reminder(c) => Some(&c.card_id),
             Self::File(c) => Some(&c.card_id),
-            Self::Create(_) | Self::List(_) | Self::Health | Self::CooldownClear(_) => None,
+            Self::AcceptReview(c) => Some(&c.card_id),
+            Self::Create(_)
+            | Self::List(_)
+            | Self::Health
+            | Self::CooldownClear(_)
+            | Self::RegisterTurn(_) => None,
         }
     }
 }
@@ -182,6 +197,8 @@ pub fn parse(name: &str, arguments: &Value) -> Option<Result<Call, Refusal>> {
         "hive_inspect" => decode(name).and_then(|a| typed!(name, a).and_then(inspect)),
         "hive_health" => decode(name).and_then(|a| typed!(name, a).map(|_: Empty| Call::Health)),
         "hive_file" => decode(name).and_then(|a| typed!(name, a).and_then(file)),
+        "hive_register_turn" => decode(name).and_then(|a| typed!(name, a).and_then(register_turn)),
+        "hive_accept_review" => decode(name).and_then(|a| typed!(name, a).and_then(accept_review)),
         _ => return None,
     };
     Some(call)
@@ -686,6 +703,37 @@ fn cooldown_clear(input: HiveCooldownClearInput) -> Result<Call, Refusal> {
     Ok(Call::CooldownClear(input))
 }
 
+/// Whether `id` matches C6's `TurnId`, `^[a-zA-Z0-9:._-]{1,128}$`.
+pub fn is_turn_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+}
+
+fn register_turn(input: HiveRegisterTurnInput) -> Result<Call, Refusal> {
+    if !is_turn_id(&input.turn_id) {
+        return refuse("turn_id must be 1 to 128 of A-Z a-z 0-9 : . _ -");
+    }
+    for (field, text, max) in [
+        ("title", &input.title, 200),
+        ("goal", &input.goal, 8000),
+        ("description", &input.description, 4000),
+        ("details", &input.details, 32000),
+    ] {
+        bounded(field, text, 1, max)?;
+        not_blank(field, text)?;
+    }
+    Ok(Call::RegisterTurn(input))
+}
+
+fn accept_review(input: HiveAcceptReviewInput) -> Result<Call, Refusal> {
+    card_id(&input.card_id)?;
+    bounded("criteria", &input.criteria, 1, 4000)?;
+    not_blank("criteria", &input.criteria)?;
+    Ok(Call::AcceptReview(input))
+}
+
 fn kind_name(kind: HiveCreateInputKind) -> &'static str {
     kind.as_str()
 }
@@ -758,6 +806,7 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
                 }
             }
         }
+        Call::RegisterTurn(t) => register_turn_argv(t, settings, &mut args),
         Call::List(l) => list_argv(l, &mut args),
         Call::Inspect(c) => {
             args.extend([
@@ -781,7 +830,8 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
         | Call::Cancel(_)
         | Call::Resolve(_)
         | Call::Reminder(_)
-        | Call::CooldownClear(_) => {
+        | Call::CooldownClear(_)
+        | Call::AcceptReview(_) => {
             write_argv(call, settings, &mut args);
         }
     }
@@ -789,7 +839,8 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
 }
 
 /// The arguments of the commands that change the hive (`steer`, `cancel`, `resolve`, `reminder`,
-/// `cooldown clear`): the server's actor as `--by`, the input's values as one word each.
+/// `cooldown clear`, `accept-review`): the server's actor as `--by`, the input's values as one word
+/// each.
 fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
     let by = format!("--by={}", settings.actor);
     match call {
@@ -841,7 +892,32 @@ fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
                 c.name.clone(),
             ]);
         }
+        Call::AcceptReview(r) => {
+            args.extend([
+                "accept-review".into(),
+                by,
+                "--".into(),
+                r.card_id.clone(),
+                r.criteria.clone(),
+            ]);
+        }
         _ => {}
+    }
+}
+
+/// The arguments of `register-turn`: every field as one `--flag=value` word, the server's actor
+/// as `--created-by`.
+fn register_turn_argv(t: &HiveRegisterTurnInput, settings: &Settings, args: &mut Vec<String>) {
+    args.extend(["register-turn".into(), "--json".into()]);
+    for (name, value) in [
+        ("turn", &t.turn_id),
+        ("title", &t.title),
+        ("goal", &t.goal),
+        ("description", &t.description),
+        ("details", &t.details),
+        ("created-by", &settings.actor),
+    ] {
+        args.push(format!("--{name}={value}"));
     }
 }
 
@@ -949,7 +1025,7 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
     }
     let stdout = String::from_utf8_lossy(&exit.stdout);
     let out = match call {
-        Call::Create(_) => {
+        Call::Create(_) | Call::RegisterTurn(_) => {
             let line = stdout
                 .lines()
                 .rfind(|l| !l.trim().is_empty())
@@ -1027,7 +1103,8 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
         | Call::Cancel(_)
         | Call::Resolve(_)
         | Call::Reminder(_)
-        | Call::CooldownClear(_) => {
+        | Call::CooldownClear(_)
+        | Call::AcceptReview(_) => {
             to_value!(&Ack {
                 ok: true,
                 message: first_line(&stdout, MAX_LINE_CHARS),
@@ -1152,7 +1229,7 @@ fn card_id_schema() -> Value {
 
 /// The input schema of each tool: the C2 definitions, `HiveCreateInput` without its top-level
 /// `oneOf`, which the server enforces.
-pub fn input_schemas() -> [(&'static str, Value); 11] {
+pub fn input_schemas() -> [(&'static str, Value); 13] {
     [
         ("hive_create", create_schema()),
         ("hive_list", list_schema()),
@@ -1230,7 +1307,38 @@ pub fn input_schemas() -> [(&'static str, Value); 11] {
         ("hive_inspect", card_ref_schema()),
         ("hive_health", empty_schema()),
         ("hive_file", file_schema()),
+        ("hive_register_turn", register_turn_schema()),
+        ("hive_accept_review", accept_review_schema()),
     ]
+}
+
+fn register_turn_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Register an owner turn the engine detached, still running, as a hive card of class `turn` (`hive.py register-turn`, ADR-0140 section 4): created `running`, its one run on the hive's external executor `engine` with the turn's id as the job, holding a head slot through the urgent lane and never refused for lack of room. The hive never sends or restarts it; it polls the engine for its answer, the card's result. A second call with the same `turn_id` changes only the title and the description and answers `created` false. The caller is not an input: the server sets `created_by` from its config.",
+        "properties": {
+            "turn_id": {"type": "string", "description": "The detached turn's C6 `TurnId`, the run's job for the engine's client.", "pattern": "^[a-zA-Z0-9:._-]{1,128}$"},
+            "title": {"type": "string", "description": "Short title: the first words of the owner's message, later the cheap tier's title.", "minLength": 1, "maxLength": 200},
+            "goal": {"type": "string", "description": "The owner's words, verbatim; kept as given on a second call.", "minLength": 1, "maxLength": 8000},
+            "description": {"type": "string", "description": "What the turn does: the first words of the owner's message, later the cheap tier's description.", "minLength": 1, "maxLength": 4000},
+            "details": {"type": "string", "description": "The owner session and the turn's id, the card's details below the description; kept as given on a second call.", "minLength": 1, "maxLength": 32000}
+        },
+        "required": ["turn_id", "title", "goal", "description", "details"],
+        "additionalProperties": false
+    })
+}
+
+fn accept_review_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Give a task card that has not reached its gate (state created, queued or running) a judge (`hive.py accept-review`): its gate becomes a non-empty `REPORT.md` and the judge checks the report against `criteria`, as `hive_create`'s `accept_review` does. A `turn` card has no judge until this.",
+        "properties": {
+            "card_id": card_id_schema(),
+            "criteria": {"type": "string", "description": "Criteria the judge checks the report against. Not blank.", "minLength": 1, "maxLength": 4000, "pattern": "\\S"}
+        },
+        "required": ["card_id", "criteria"],
+        "additionalProperties": false
+    })
 }
 
 fn list_schema() -> Value {
@@ -1252,7 +1360,7 @@ fn list_schema() -> Value {
             "card_class": {
                 "type": "string",
                 "description": "Only cards of this class (`--class`).",
-                "enum": ["owner_task", "system", "followup", "series_run"]
+                "enum": ["owner_task", "system", "followup", "series_run", "turn"]
             },
             "parent": {"type": "string", "description": "Only the children of this epic (`--parent`).", "pattern": CARD_ID},
             "followup_of": {"type": "string", "description": "Only the followups of this card (`--followup-of`).", "pattern": CARD_ID},
@@ -1428,6 +1536,12 @@ fn description(name: &str) -> &'static str {
         }
         "hive_health" => {
             "The hive as a whole, read-only, as of now: config limits (slots and the urgent lane's headroom above them, the ladder of models and efforts per step, vendors), whether the dispatcher ticks and its last tick, every run holding a slot (series runs and reviewers too), the launch queue, every series with its schedule and next start, cooldowns, and the outbox of events for you with their inbox status."
+        }
+        "hive_register_turn" => {
+            "The engine's own call when it moves a long owner turn to the background: register that running turn as a hive card of class `turn` holding a slot, or give an already registered turn a new title and description. Not for delegating work: use `hive_create`. Answers the card id, its state and class."
+        }
+        "hive_accept_review" => {
+            "Assign a judge to a hive card after its creation, before its gate (for example a background `turn` card, which has none): the judge checks the card's report against `criteria` before it is done."
         }
         "hive_file" => {
             "Read a file of a hive card's workspace, read-only: a path from `hive_inspect`'s `files`, such as `REPORT.md` or `ev/<name>`, a directory to list it, or `@out/<name>` for a results file the card's goal names. Up to 256 KiB per call; `offset` reads on."
@@ -2160,6 +2274,106 @@ mod tests {
             .unwrap_err()
             .0,
             "resolve rejected: card h_0123abcd is not disputed (state done, wait None)"
+        );
+    }
+
+    #[test]
+    fn register_turn_runs_the_hive_cli_with_each_field_as_one_word_and_answers_the_card() {
+        let turn = json!({"turn_id": "-t:7", "title": "Lisbon", "goal": "  --find a flight ",
+                          "description": "Compare fares", "details": "owner session s-1, turn -t:7"});
+        assert_eq!(
+            args_of("hive_register_turn", &turn, true),
+            [
+                "register-turn",
+                "--json",
+                "--turn=-t:7",
+                "--title=Lisbon",
+                "--goal=  --find a flight ",
+                "--description=Compare fares",
+                "--details=owner session s-1, turn -t:7",
+                "--created-by=secretary"
+            ]
+        );
+        let call = parse("hive_register_turn", &turn).unwrap().unwrap();
+        assert_eq!(call.card(), None);
+        assert_eq!(
+            answer(&call, &exit(0, "{\"id\": \"h_0123abcd\", \"created\": false, \"state\": \"running\", \"card_class\": \"turn\", \"owner_visible\": true}\n", "")).unwrap(),
+            json!({"card_id": "h_0123abcd", "created": false, "state": "running", "card_class": "turn", "owner_visible": true})
+        );
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    2,
+                    "",
+                    "hive: turn rejected: no [executors.engine] in the config\n"
+                )
+            )
+            .unwrap_err()
+            .0,
+            "turn rejected: no [executors.engine] in the config"
+        );
+        let with_turn = |key: &str, value: Value| {
+            let mut t = turn.clone();
+            t[key] = value;
+            t
+        };
+        for bad in ["t 7", "", "t/7"] {
+            assert!(
+                refused("hive_register_turn", &with_turn("turn_id", json!(bad)))
+                    .contains("turn_id"),
+                "{bad}"
+            );
+        }
+        assert!(
+            refused(
+                "hive_register_turn",
+                &with_turn("turn_id", json!("t".repeat(129)))
+            )
+            .contains("turn_id")
+        );
+        assert_eq!(
+            refused("hive_register_turn", &with_turn("description", json!(" "))),
+            "description is required"
+        );
+        assert!(
+            refused("hive_register_turn", &with_turn("executor", json!("dots")))
+                .contains("unknown field")
+        );
+    }
+
+    #[test]
+    fn accept_review_runs_the_hive_cli_with_the_servers_actor() {
+        let ok = json!({"card_id": "h_0123abcd", "criteria": "--names the fare"});
+        assert_eq!(
+            args_of("hive_accept_review", &ok, false),
+            [
+                "accept-review",
+                "--by=secretary",
+                "--",
+                "h_0123abcd",
+                "--names the fare"
+            ]
+        );
+        let call = parse("hive_accept_review", &ok).unwrap().unwrap();
+        assert_eq!(call.card(), Some("h_0123abcd"));
+        assert_eq!(
+            answer(&call, &exit(0, "h_0123abcd judge assigned\n", "")).unwrap(),
+            json!({"ok": true, "message": "h_0123abcd judge assigned"})
+        );
+        assert_eq!(
+            refused(
+                "hive_accept_review",
+                &json!({"card_id": "h_0123abcd", "criteria": " "})
+            ),
+            "criteria is required"
+        );
+        assert!(
+            refused(
+                "hive_accept_review",
+                &json!({"card_id": "h_0123ABCD", "criteria": "c"})
+            )
+            .contains("card_id")
         );
     }
 

@@ -1,5 +1,8 @@
 """Persisted card provenance. Source inference is only a legacy creation fallback."""
-CLASSES = ('owner_task', 'series_run', 'system', 'followup')
+CLASSES = ('owner_task', 'series_run', 'system', 'followup', 'turn')
+CHECK = 'CHECK(card_class IN (' + ','.join(f"'{c}'" for c in CLASSES) + '))'
+# The CHECK of a store classified before class `turn`; widen() rewrites it to CHECK.
+NARROW_CHECK = "CHECK(card_class IN ('owner_task','series_run','system','followup'))"
 
 
 def legacy_class(source, created_by='', series=False):
@@ -27,7 +30,7 @@ def migrate(conn, owner_actor):
         if 'card_class' in {r['name'] for r in conn.execute('PRAGMA table_info(cards)')}:
             conn.execute('COMMIT')
             return
-        conn.execute("ALTER TABLE cards ADD COLUMN card_class TEXT NOT NULL DEFAULT 'system' CHECK(card_class IN ('owner_task','series_run','system','followup'))")
+        conn.execute(f"ALTER TABLE cards ADD COLUMN card_class TEXT NOT NULL DEFAULT 'system' {CHECK}")
         conn.execute('ALTER TABLE cards ADD COLUMN owner_visible INTEGER NOT NULL DEFAULT 0 CHECK(owner_visible IN (0,1))')
         import json, time
         rows = conn.execute('SELECT * FROM cards').fetchall()
@@ -42,6 +45,28 @@ def migrate(conn, owner_actor):
             ambiguous = inferred is None or (creator == owner_actor and chosen != 'owner_task' and not series) or (creator.startswith('cron:') and chosen != 'series_run')
             conn.execute('UPDATE cards SET card_class=?, owner_visible=? WHERE id=?', (chosen, int(chosen == 'owner_task'), row['id']))
             conn.execute("INSERT INTO events(card_id,at,kind,actor,data) VALUES(?,?,'class_migrated','migration',?)", (row['id'], time.time(), json.dumps(dict(card_class=chosen, ambiguous=ambiguous, source=row['source'], created_by=creator))))
+        conn.execute('COMMIT')
+    except BaseException:
+        conn.execute('ROLLBACK')
+        raise
+
+
+def widen(conn):
+    """Let a store whose card_class CHECK predates a class of CLASSES take every class; no row is read or written.
+    Widening a CHECK leaves the stored rows valid, so the table's schema text is rewritten in place."""
+    def narrow():
+        return NARROW_CHECK in conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cards'").fetchone()[0]
+    if not narrow():
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if narrow():
+            version = conn.execute('PRAGMA schema_version').fetchone()[0]
+            conn.execute('PRAGMA writable_schema=ON')
+            conn.execute("UPDATE sqlite_master SET sql=replace(sql, ?, ?) WHERE type='table' AND name='cards'",
+                         (NARROW_CHECK, CHECK))
+            conn.execute(f'PRAGMA schema_version={version + 1}')
+            conn.execute('PRAGMA writable_schema=OFF')
         conn.execute('COMMIT')
     except BaseException:
         conn.execute('ROLLBACK')

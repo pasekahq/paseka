@@ -200,7 +200,9 @@ fn initialize_negotiates_the_engine_handshake_versions() {
             "hive_cooldown_clear",
             "hive_inspect",
             "hive_health",
-            "hive_file"
+            "hive_file",
+            "hive_register_turn",
+            "hive_accept_review"
         ]
     );
     let (_, _, body) = server.post(
