@@ -61,7 +61,7 @@ use paseka_engine::zone::{self, Zone};
 use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer JOB [--json]\n";
 
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
@@ -157,7 +157,7 @@ fn main() -> ExitCode {
             let answer = match Config::read(config.as_deref(), &env)
                 .and_then(|config| config.path(config::C6_SOCKET, env(config::C6_SOCKET.env)))
             {
-                Ok(socket) => executor::run(&socket, &verb, &job),
+                Ok(socket) => executor::run(&socket, &verb, &job, &mut io::stdin().lock()),
                 Err(e) => executor::Answer {
                     code: executor::FAILED,
                     stdout: None,
@@ -700,7 +700,7 @@ impl Runner for Turns {
                     _ => None,
                 };
                 let tools_ran = ran.tools_ran();
-                let (outcome, result) = answer(ran);
+                let (outcome, result) = answer(&ran);
                 (outcome, result, resets_at, Some(tools_ran))
             }
             Err(failure) => (TurnOutcome::Failed, Err(failure), None, None),
@@ -870,7 +870,7 @@ fn turn(
     pins: &Pins,
 ) -> Finish {
     match journaled(config, (cache, None), (run, None), interrupt, None, pins) {
-        Ok(outcome) => answer(outcome),
+        Ok(outcome) => answer(&outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
 }
@@ -1017,6 +1017,7 @@ fn journaled(
         images: &paseka_engine::images::blocks(&run.images),
         interim: Some(&mut seen as &mut dyn FnMut(&str)),
         trace: trace.as_ref(),
+        steers: detach.map(Detach::steers),
     }
     .run(
         &history,
@@ -1374,34 +1375,16 @@ fn no_ask_guard(
 
 /// The C6 outcome of `outcome`, and its final assistant text or an exit code and one stderr
 /// line.
-fn answer(outcome: Outcome) -> Finish {
-    let reply = || {
-        Ok(outcome
-            .messages
-            .last()
-            .filter(|m| m.role == Role::Assistant)
-            .map(text)
-            .unwrap_or_default())
+fn answer(outcome: &Outcome) -> Finish {
+    let code = match outcome.ended {
+        Ended::QuotaExhausted { .. } => EXIT_QUOTA,
+        Ended::Interrupted => EXIT_INTERRUPTED,
+        _ => EXIT_FAILURE,
     };
-    match outcome.ended {
-        Ended::Stopped(_) => (TurnOutcome::Completed, reply()),
-        Ended::MaxSteps => (TurnOutcome::MaxSteps, reply()),
-        Ended::Halted => (TurnOutcome::Halted, reply()),
-        Ended::QuotaExhausted { line, .. } => {
-            (TurnOutcome::QuotaExhausted, Err((EXIT_QUOTA, line)))
-        }
-        Ended::ContextExhausted { line, .. } => {
-            (TurnOutcome::ContextExhausted, Err((EXIT_FAILURE, line)))
-        }
-        ended @ Ended::Interrupted => (
-            TurnOutcome::Interrupted,
-            Err((EXIT_INTERRUPTED, format!("paseka-engine: {ended}"))),
-        ),
-        ended @ (Ended::Gateway(_) | Ended::Transport(_)) => (
-            TurnOutcome::Failed,
-            Err((EXIT_FAILURE, format!("paseka-engine: {ended}"))),
-        ),
-    }
+    let result = outcome
+        .answer()
+        .ok_or_else(|| (code, outcome.line().unwrap_or_default()));
+    (outcome.turn_outcome(), result)
 }
 
 /// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.

@@ -6,6 +6,7 @@
 
 mod dispatch;
 pub(crate) mod empty;
+pub mod steer;
 pub(crate) mod summary;
 pub(crate) mod think;
 
@@ -19,6 +20,7 @@ use paseka_contracts::generated::c4g::{
     Block, BlockType, CacheMode, Effort, Error as GatewayError, ErrorClass, Message, Role,
     RouteInfo, StopReason, StreamEvent, Tool, ToolCall, TurnRequest, Usage,
 };
+use paseka_contracts::generated::c6::TurnOutcome;
 
 use crate::compress::{self, Compaction, Compression, MAX_COMPRESSION_ATTEMPTS};
 use crate::events::ErrorKind;
@@ -28,6 +30,7 @@ use crate::policy::{Chain, Origin, StopDecision};
 use crate::tools::{Context, Interrupt, Output, Registry, py_strip, squeeze, thousands};
 use crate::trace::{self, Trace};
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
+use steer::Steers;
 
 pub use dispatch::DEFAULT_CONCURRENT_TOOL_TIMEOUT;
 
@@ -182,6 +185,46 @@ pub struct Compacted {
 }
 
 impl Outcome {
+    /// The turn's C6 outcome.
+    pub fn turn_outcome(&self) -> TurnOutcome {
+        match &self.ended {
+            Ended::Stopped(_) => TurnOutcome::Completed,
+            Ended::MaxSteps => TurnOutcome::MaxSteps,
+            Ended::Halted => TurnOutcome::Halted,
+            Ended::Interrupted => TurnOutcome::Interrupted,
+            Ended::ContextExhausted { .. } => TurnOutcome::ContextExhausted,
+            Ended::QuotaExhausted { .. } => TurnOutcome::QuotaExhausted,
+            Ended::Gateway(_) | Ended::Transport(_) => TurnOutcome::Failed,
+        }
+    }
+
+    /// The answer of a turn that ended `completed`, `max_steps` or `halted`: the text of its last
+    /// message when the assistant wrote it, else empty; none for the other ends.
+    pub fn answer(&self) -> Option<String> {
+        matches!(
+            self.ended,
+            Ended::Stopped(_) | Ended::MaxSteps | Ended::Halted
+        )
+        .then(|| {
+            self.messages
+                .last()
+                .filter(|m| m.role == Role::Assistant)
+                .map(text)
+                .unwrap_or_default()
+        })
+    }
+
+    /// The one line of a turn that ended without an answer; none for one with an answer.
+    pub fn line(&self) -> Option<String> {
+        match &self.ended {
+            Ended::Stopped(_) | Ended::MaxSteps | Ended::Halted => None,
+            Ended::ContextExhausted { line, .. } | Ended::QuotaExhausted { line, .. } => {
+                Some(line.clone())
+            }
+            ended => Some(format!("paseka-engine: {ended}")),
+        }
+    }
+
     /// Whether a step of the turn ran tool calls: a kept message carries their results.
     pub fn tools_ran(&self) -> bool {
         self.messages
@@ -223,6 +266,8 @@ pub struct Agent<'a> {
     pub interim: Option<&'a mut (dyn FnMut(&str) + 'a)>,
     /// The debug trace of the turn (ADR-0092); `None` writes nothing.
     pub trace: Option<&'a Trace>,
+    /// The steers the server queues for the turn (ADR-0140 section 6); `None` takes none.
+    pub steers: Option<&'a Steers>,
 }
 
 /// The assistant message of one step, its tool calls and its stop reason.
@@ -313,6 +358,29 @@ impl Live {
     fn push(&mut self, message: Message, kind: Kind) {
         self.request.messages.push(message);
         self.kinds.push(kind);
+    }
+
+    /// Adds the blocks of `steers` to the turn: to its last message when that is a kept user
+    /// message of the turn, such as the results of its tool calls, else as a user message;
+    /// whether there was one.
+    fn steer(&mut self, steers: Option<Vec<String>>) -> bool {
+        let Some(steers) = steers.filter(|steers| !steers.is_empty()) else {
+            return false;
+        };
+        let blocks = steers.iter().map(|text| steer::block(text));
+        match (self.kinds.last(), self.request.messages.last_mut()) {
+            (Some(Kind::Kept), Some(last)) if last.role == Role::User => {
+                last.content.extend(blocks);
+            }
+            _ => self.push(
+                Message {
+                    role: Role::User,
+                    content: blocks.collect(),
+                },
+                Kind::Kept,
+            ),
+        }
+        true
     }
 
     /// Drops the trailing messages of a kind in `kinds`; whether one was dropped.
@@ -559,15 +627,20 @@ impl Agent<'_> {
             }
             if let StopDecision::Continue(text) = decision {
                 live.push(text_message(Role::User, &text), Kind::Kept);
-                continue;
+            } else if !live.steer(self.steers.map(Steers::close_or_take)) {
+                break Ended::Stopped(reason);
             }
-            break Ended::Stopped(reason);
         };
         self.finish(live, steps, ended)
     }
 
-    /// The turn's outcome; with a trace, its `turn_end` line written first.
+    /// The turn's outcome, its steers closed, a steer left untaken said in one stderr line; with a
+    /// trace, its `turn_end` line written first.
     fn finish(&self, live: Live, steps: Vec<Step>, ended: Ended) -> Outcome {
+        let untaken = self.steers.map_or(0, |steers| steers.close().len());
+        if untaken > 0 {
+            eprintln!("paseka-engine: {untaken} queued steers were not taken: {ended}");
+        }
         if let Some(trace) = self.trace {
             trace.turn_end(steps.len(), &ended);
         }
@@ -632,11 +705,24 @@ impl Agent<'_> {
         }
     }
 
+    /// [`Agent::compact_if_due`], then the steers queued since the last step join the turn;
+    /// whether it compacted, or how the turn ends.
+    fn before_step(
+        &mut self,
+        live: &mut Live,
+        compactions: &mut usize,
+        interrupt: &Interrupt,
+    ) -> Result<bool, Ended> {
+        let compacted = self.compact_if_due(live, compactions, interrupt)?;
+        live.steer(self.steers.map(Steers::take));
+        Ok(compacted)
+    }
+
     /// Compacts the turn when the next step's prompt reached the threshold of a known window
     /// and the turn has compactions left; whether it did, or how the turn ends. Otherwise, with
     /// or without a window, a step after tool calls may prune old tool results
     /// ([`Agent::prune`]).
-    fn before_step(
+    fn compact_if_due(
         &mut self,
         live: &mut Live,
         compactions: &mut usize,

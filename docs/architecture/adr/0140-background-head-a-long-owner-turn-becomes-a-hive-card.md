@@ -200,7 +200,9 @@ is it going" from it and steers the turn through the card (section 6).
   detached turn's id, over C6: `get` exits 2 while the turn runs and, once it ended, 0 with
   `{"text", "files": []}`, the answer or a fixed line of its outcome; `status` prints `state`,
   `step`, `elapsed_s`, `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
-  `rerun` is `rerun_detached`; any other verb exits 1.
+  `rerun` is `rerun_detached`; `steer` reads the steer's text on stdin and is `steer_turn`
+  (section 6), exit 0 once the text is queued or the turn holds it already and 1 when it is
+  refused; any other verb exits 1.
 - The card belongs to its own class `turn`, one owner-visible card per detached turn: the same model
   as the turn, no judge and no ladder (no escalation to another model).
 - The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
@@ -232,9 +234,12 @@ is it going" from it and steers the turn through the card (section 6).
   `steer_live` once the turn took it; the dispatcher waits for `steer_live` (`steer_waits`) and
   never stops or restarts the run (section 4).
 - The engine's side is one thin C6 method: it delivers a steer's text into a running turn by the
-  turn's id, and the turn's next model request carries it, without interrupting the model call or
-  tool call in flight. It answers when the text is queued for the turn and reports when the turn's
-  next model step took it; a turn that has ended refuses it.
+  turn's id, and the turn's next model request carries it after the results of the tool calls in
+  flight, without interrupting the model call or tool call in flight; a model step that would end
+  the turn takes it as one more step instead. It answers once the text is queued; a turn that has
+  ended or not started refuses it. A text the turn already holds, queued or in its journaled
+  conversation (a turn run again after an overload stop), is acknowledged and not added again.
+  The text lands in the turn's own journal session, a detached turn's background session.
 - The engine does not port the reference's own steer.
 
 ### 7. Tools of the owner turn
@@ -280,7 +285,9 @@ under the same id. The lost turn of section 3 is C6 0.20.0 and C8 0.13.0: `TurnO
 `lost`, `DetachedTurn.answer` of a `lost` turn is its fixed text, `detached_turn` answers from the
 journal a turn memory no longer holds (after a restart or past the ended turns kept in memory) and
 `rerun_detached` refuses a `lost` turn; C8 `Detached` is the record of a detached turn, table
-`detached` of journal schema version 12. Every other change of this section records its contract
+`detached` of journal schema version 12. The steer of section 6 is C6 0.21.0: `steer_turn` with
+`SteerTurnRequest` (`turn`, `text`) answered by `Ack` queues a steer's text for a running turn,
+attached or detached, by its id. Every other change of this section records its contract
 versions in an ADR of its own, as the ADR gate requires.
 
 ### 10. Differences from the reference
