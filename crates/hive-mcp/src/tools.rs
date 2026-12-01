@@ -314,6 +314,14 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
             "urgent applies only to an owner_task card run by a head: no series or reminder",
         );
     }
+    if let Some(via) = &input.via
+        && !is_via_name(via)
+    {
+        return refuse("via must be 1 to 32 of a-z 0-9 _ starting with a letter");
+    }
+    if input.via.is_some() && input.reminder.is_some() {
+        return refuse("via applies only to a card run by a head: no reminder");
+    }
     if let Some(text) = &input.reminder {
         reminder_text("reminder", text)?;
         if input.accept_review.is_some()
@@ -680,6 +688,16 @@ fn reminder(input: HiveReminderInput) -> Result<Call, Refusal> {
     Ok(Call::Reminder(input))
 }
 
+/// Whether `name` matches C2's `^[a-z][a-z0-9_]{0,31}$` of a hive card's `via`.
+pub fn is_via_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
 /// Whether `name` matches C2's `^[a-z0-9][a-z0-9_-]*$` of a vendor or executor name, within
 /// [`MAX_COOLDOWN_NAME_CHARS`].
 pub fn is_cooldown_name(name: &str) -> bool {
@@ -774,6 +792,9 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
             }
             if c.urgent == Some(true) {
                 args.push("--urgent".into());
+            }
+            if let Some(via) = &c.via {
+                args.push(flag("via", via));
             }
             if settings.hold || c.hold == Some(true) {
                 args.push("--hold".into());
@@ -1487,6 +1508,7 @@ fn create_schema() -> Value {
             "kind": {"type": "string", "description": "Card class (`--kind`); default `owner_task`. Leave it out with `every` or `cron`: a series is `series_run`.", "enum": ["owner_task", "system", "followup"]},
             "review": {"type": "boolean", "description": "Independent review by the other vendor (`--review`). Off by default; only `review: true` turns it on, never `accept_review`, `kind` or `step`. Set it for code cards (pull requests, code changes) first, for complex research that needs a second check, and for anything else the author decides to review; small errands (look, switch, check a status) go without."},
             "urgent": {"type": "boolean", "description": "The owner waits for this result now (`--urgent`): the card runs on the hive's urgent lane, first in its queue and past its IO gate, in a free head slot or in the hive's urgent headroom above its concurrency, which ordinary cards never use. Only for a card of the owner's own request on the main chat; the engine refuses it on any other turn (ADR-0103). Only with kind `owner_task` (the default) and a head: not with `every`, `cron` or `reminder`."},
+            "via": {"type": "string", "description": "The card's own access path of its heads (`--via`), a name the hive's config defines under `[via.<name>]`, such as a paid API key through the gateway: its heads run only on that path and never fall back to the plain subscription or another vendor (ADR-0157). Only when the owner asks for it for this card; the hive refuses a name its config does not define. Not with `reminder`.", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
             "hold": {"type": "boolean", "description": "Park the card until the owner runs `hive.py release`. Not with `not_before`, `every` or `cron`."},
             "owner_visible": {"type": "boolean", "description": "Notify the owner about the result; default by class. A series (`series_run`) reports only news unless this is true."},
             "idem_key": {"type": "string", "description": "Idempotency key of the request: a second create with it returns the first card.", "pattern": LABEL},
@@ -1681,6 +1703,31 @@ mod tests {
                     .any(|a| a.contains("urgent"))
             );
         }
+    }
+
+    #[test]
+    fn via_becomes_the_via_flag_and_a_card_without_it_gets_none() {
+        let via = args_of("hive_create", &with(&json!({"via": "paid_key"})), false);
+        assert!(via.contains(&"--via=paid_key".to_owned()));
+        assert!(
+            !args_of("hive_create", &base(), false)
+                .iter()
+                .any(|a| a.starts_with("--via"))
+        );
+    }
+
+    #[test]
+    fn via_is_refused_off_its_pattern_and_on_a_reminder() {
+        for bad in ["Paid", "1key", "", "paid-key", "a b"] {
+            assert!(
+                refused("hive_create", &with(&json!({"via": bad}))).starts_with("via must be"),
+                "{bad}"
+            );
+        }
+        let mut reminder = with(&json!({"reminder": "r", "acceptance": "true",
+            "not_before": "2026-11-27T09:00:00Z"}));
+        reminder["via"] = json!("paid_key");
+        assert!(refused("hive_create", &reminder).starts_with("via applies only"));
     }
 
     #[test]

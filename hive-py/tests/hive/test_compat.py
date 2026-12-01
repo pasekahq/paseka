@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
 TOML_TYPES = {str: 'string', int: 'integer', float: 'float', bool: 'boolean', list: 'array'}
 # Columns the reform adds to the source cards table (ADR-0068 section 5), appended by the add-column path.
-REFORM_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0'
+REFORM_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0, via TEXT'
 # Indexes the reform adds (ADR-0068 section 5: additive, through CREATE INDEX IF NOT EXISTS): the board's
 # (store.BOARD_INDEXES), the worktree rotation's (store.ROTATION_INDEXES) and a card's outbox rows (store.OUTBOX_INDEXES).
 REFORM_INDEXES = [['index', 'cards_board', 'cards', 'CREATE INDEX cards_board ON cards(card_class, kind, id)'],

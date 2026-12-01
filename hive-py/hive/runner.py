@@ -64,6 +64,19 @@ def with_tmpdir(env, tmpdir):
     return dict(env, **{k: str(tmpdir) for k in TMP_VARS})
 
 
+def read_env_files(files):
+    """{variable: the stripped first line of its file} for a via card's secret keys; an unreadable or empty file is an
+    OSError, so the head fails to launch rather than run without the key."""
+    env = {}
+    for key, path in files.items():
+        with open(path) as f:
+            value = f.readline().strip()
+        if not value:
+            raise OSError(f'env file of {key} is empty: {path}')
+        env[key] = value
+    return env
+
+
 def outlive_leftovers(unit, stopping):
     """Stay the main process of the run's unit while its cgroup holds processes the head left running, until they
     end or a stop arrives: systemd kills the unit's cgroup only when its main process exits or the unit is stopped."""
@@ -133,7 +146,7 @@ def main(argv=None):
                 from .script import environment
                 env = environment(script_cfg, row['card_id'])
             else:
-                env = job['env']
+                env = dict(job['env'], **read_env_files(job.get('env_files') or {}))
             env = with_tmpdir(env, tmpdir)
             proc = subprocess.Popen(job['argv'], cwd=job['cwd'], env=env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE if job.get('live_input') else log,

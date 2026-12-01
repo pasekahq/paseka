@@ -240,6 +240,7 @@ def check_deployment(cfg):
         runs = vc.get('daily_runs', 0)
         if isinstance(runs, bool) or not isinstance(runs, int) or runs < 0:
             raise ValueError(f'config: vendors.{name}.daily_runs must be a non-negative integer, got {runs!r}')
+    check_via(cfg)
     res = cfg.get('resources', {})
     if res.get('enabled', False):
         for key in ('disk', 'psi_cgroups'):
@@ -265,6 +266,38 @@ def check_deployment(cfg):
     check_steward(cfg['steward'])
     from . import reminder
     cfg['reminders'] = reminder.config(cfg['reminders'])
+
+
+VIA_NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
+
+
+def check_via(cfg):
+    """Refuse a [via.<name>] table (a card's own access path of its heads, `create --via NAME`) whose name is not
+    ^[a-z][a-z0-9_]{0,31}$, whose `vendor` is not a configured vendor that runs heads, whose `env` and `env_files`
+    are not tables of strings, whose `env_files` names no absolute path, or whose `models` is not a table of strings."""
+    from .heads import VENDORS
+    via = cfg.setdefault('via', {})
+    if not isinstance(via, dict):
+        raise ValueError(f'config: via must be a table of tables, got {via!r}')
+    for name, vc in via.items():
+        if not VIA_NAME.fullmatch(name):
+            raise ValueError(f'config: via.{name}: the name must match ^[a-z][a-z0-9_]{{0,31}}$')
+        if not isinstance(vc, dict):
+            raise ValueError(f'config: via.{name} must be a table, got {vc!r}')
+        unknown = set(vc) - {'vendor', 'env', 'env_files', 'models'}
+        if unknown:
+            raise ValueError(f"config: via.{name}: unknown keys {', '.join(sorted(unknown))}")
+        if 'vendor' not in vc:
+            raise missing(f'via.{name}.vendor')
+        if vc['vendor'] not in VENDORS or vc['vendor'] not in cfg.get('vendors', {}):
+            raise ValueError(f"config: via.{name}.vendor must be a configured head vendor, got {vc['vendor']!r}")
+        for key in ('env', 'env_files', 'models'):
+            table = vc.setdefault(key, {})
+            if not isinstance(table, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in table.items()):
+                raise ValueError(f'config: via.{name}.{key} must be a table of strings, got {table!r}')
+        for key, path in vc['env_files'].items():
+            if not path.startswith('/'):
+                raise ValueError(f'config: via.{name}.env_files.{key} must be an absolute path, got {path!r}')
 
 
 def check_numbers(table, name, keys):
@@ -411,6 +444,8 @@ def connect(db_path, begin_retries=0, owner_actor=None):
         conn.execute('ALTER TABLE cards ADD COLUMN reminder TEXT')
     if 'urgent' not in card_columns:
         conn.execute('ALTER TABLE cards ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0')
+    if 'via' not in card_columns:
+        conn.execute('ALTER TABLE cards ADD COLUMN via TEXT')
     indexes = conn.execute('PRAGMA index_list(runs)').fetchall()
     old_unique = any(i['origin'] == 'u' and
                      [c['name'] for c in conn.execute(f"PRAGMA index_info({i['name']})")] == ['card_id', 'round', 'role']
