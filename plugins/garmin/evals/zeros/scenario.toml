@@ -1,0 +1,9 @@
+id = "plugin.garmin.zeros"
+title = "A re-sync adds nothing; a day without data is null, never 0; one event per changed day"
+tags = ["plugin", "plugin:garmin", "zero", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261223
+timeout_s = 600
+# crates/plugin-garmin/tests/tools.rs

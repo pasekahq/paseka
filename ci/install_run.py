@@ -61,7 +61,7 @@ UNIT_DIR = ROOT / "deploy/systemd"
 BINS = (
     "paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg", "paseka-connectors", "paseka-memory",
     "paseka-hive-mcp", "paseka-backup", "paseka-feedback", "paseka-feedback-upload", "paseka-garden", "paseka-garden-embed",
-    "paseka-plugins", "paseka-plugin-nutrition", "paseka-plugin-finances", "paseka-plugin-activity", "paseka-api",
+    "paseka-plugins", "paseka-plugin-nutrition", "paseka-plugin-finances", "paseka-plugin-activity", "paseka-plugin-garmin", "paseka-api",
 )
 UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service",

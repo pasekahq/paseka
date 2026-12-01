@@ -156,6 +156,15 @@
         "hive": {
           "type": "boolean",
           "description": "Whether the host creates hive series for its `[[schedule]]`."
+        },
+        "secrets": {
+          "type": "array",
+          "description": "Names of the owner's stash secrets (ADR-0128, saved through /secret) the host passes to the program's runs in `Request.secrets` (ADR-0151); never in a relayed call.",
+          "items": {
+            "type": "string",
+            "description": "A secret's name.",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          }
         }
       }
     },
@@ -251,7 +260,7 @@
     },
     "Schedule": {
       "type": "object",
-      "description": "A reminder or periodic job (`[[schedule]]`), created as a hive series tagged `plugin:<name>`.",
+      "description": "A reminder or periodic job (`[[schedule]]`). A reminder (`cron` or `at_setting`) is created as a hive series tagged `plugin:<name>`; a job (`every` and `tool`, no `cron`, `at_setting` or `text`) is run by the host itself: it calls the plugin's `write` tool with face `host` once per interval while the plugin is on, and tells the owner nothing (ADR-0151).",
       "required": [
         "id",
         "quiet_hours"
@@ -269,7 +278,7 @@
         },
         "every": {
           "type": "string",
-          "description": "An interval such as `1d`."
+          "description": "An interval: a number and `m`, `h` or `d` (`1h`, `30m`, `1d`), at least `15m` for a job."
         },
         "at_setting": {
           "type": "string",
@@ -846,6 +855,15 @@
         "may_call": {
           "type": "boolean",
           "description": "Whether the program may write `Call` lines in this run; false inside a relayed call (depth one)."
+        },
+        "broker": {
+          "type": "string",
+          "description": "The socket of this run's network broker (ADR-0151): present when the plugin's `rights.network` lists hosts and the run is not a relayed call. The program connects to it once and writes C11 `BrokerRequest` lines; each `ok` reply carries the connected TCP socket by `SCM_RIGHTS`. The program's own TCP connects stay denied.",
+          "minLength": 1
+        },
+        "secrets": {
+          "type": "object",
+          "description": "The values of the plugin's `rights.secrets` that the owner's stash holds, name to value (ADR-0151); absent in a relayed call and for a plugin that declares none. The program never writes them into an answer, an event or a log."
         }
       }
     },
