@@ -53,11 +53,15 @@ Who decided what (2026-12-01):
   head, and any head of the hive, however it was created, must be able to ask the owner a
   clarifying question, its card waiting in the waiting column with the status "waiting for the
   owner's answer" (sections 3 and 11). A background task is a hive card, and the hive's card limit
-  applies to it; it has no smaller cap of its own (sections 3 and 4).
+  applies to it, with no smaller cap of its own; a turn already working takes its slot outright,
+  and the hive must guard against several such tasks at once overloading the host (sections 3
+  and 4).
 - The product owner decided the rest on that delegation: the hand-off line (section 2), the card
   class and its defaults, its title and description (section 4), the "now in the background" block
   (section 2), which turns detach (section 1), the steer through the hive's existing delivery
-  (section 6), lazy MCP servers (section 7) and the prompt's wording (section 8).
+  (section 6), lazy MCP servers (section 7), the prompt's wording (section 8), and on the owner's
+  answer about the card limit the one overload rule shared by detached turns and urgent cards, its
+  slot taken through the urgent lane (sections 3, 4 and 9).
 
 What the code has today, and what a detach has to respect:
 
@@ -103,8 +107,8 @@ on the owner's delegation as listed in Context. This section fixes the mechanism
 
 ### 2. The detach
 
-At N the engine first asks the hive for a slot (section 4). Without a free slot the turn stays
-attached (section 3). With one, the engine, under the lanes lock:
+At N the engine first registers the turn's card, which takes a hive slot at once (sections 3 and 4).
+Then the engine, under the lanes lock:
 
 1. Takes the running turn out of the owner session's lane without stopping it. Its thread, its
    in-memory messages, its model call in flight and its tool calls in flight go on unchanged: the
@@ -140,10 +144,22 @@ is it going" from it and steers the turn through the card (section 6).
   message the owner directly are off. Its final answer is the card's result (section 5), which the
   active head retells; a question it has for the owner goes through its card (section 11).
 - A detached turn has no cap of its own. Its card is an ordinary hive card and holds a slot of the
-  hive's common slot limit, the one every head run of the hive counts in. The engine reads that
-  limit from the hive at each detach (section 4) and keeps no number of its own in code or config.
-  When the slots are full the turn is not detached and runs on attached as today; the engine asks
-  again once a second while the turn runs, and the turn detaches as soon as a slot is free.
+  hive's common slot limit, the one every head run of the hive counts in. The limit lives in the
+  hive; the engine keeps no number of its own in code or config.
+- A detached turn is already running, so it never waits for a slot: at the detach its card takes one
+  unconditionally, the way an urgent card takes one, through the hive's existing urgent lane
+  (`hive-py/hive/dispatcher.py` `urgent_room`, `urgent_bypass`, `record_urgent`, `URGENT_SLICE`),
+  not a mechanism of its own (section 4).
+- One overload rule covers every start through the urgent lane, a detached turn's registration and
+  an urgent card's launch alike. Such a start always takes its slot; the urgent lane's own bound
+  (`URGENT_MAX` cards) gives way to this rule. When such a start puts the hive above its common
+  slot limit, the newest head holding its slot through the urgent lane is hard-stopped, its card
+  goes back to the queue ahead of ordinary cards with its context kept, and the hive starts it again
+  when a slot frees. Several such starts in a row above the limit therefore never keep more heads
+  running than the limit. A stopped `turn` card keeps its background session and the stopped turn's
+  journal; the engine runs it again as a new turn of that background session, which may resume
+  from the stopped turn's recorded steps instead of starting over where that is cheap. The stop is a
+  guard against overload and must be rare.
 - An engine stop or restart ends the detached turn with the engine. At the next start the engine
   ends every detached turn it still holds running as `lost` with a fixed text, and that result is
   delivered as any other, so the owner always hears of it. A lost turn is never run again
@@ -152,13 +168,12 @@ is it going" from it and steers the turn through the card (section 6).
 ### 4. The card
 
 - The engine creates the card at the detach through the hive's typed tools (ADR-0071), with a new
-  call that asks for a slot and registers a run already running in one step, instead of asking the
-  dispatcher to start one. Under the dispatcher's lock the call counts the head runs holding a slot
-  as the dispatcher does before a launch, with the host gate's limit; with a free slot it creates the
-  card `running`, its run belonging to the executor `engine` with the detached turn's id as the run's
-  job id and holding that slot until the run ends; without one it creates nothing and answers that
-  no slot is free, and the turn stays attached (section 3). Unlike the run of any other external
-  executor, a `turn` card's run holds a slot.
+  call that registers a run already running and takes its slot in one step, instead of asking the
+  dispatcher to start one. Under the dispatcher's lock the call takes the slot through the urgent
+  lane, as an urgent card's launch does, and always registers: it creates the card `running`, its
+  run belonging to the executor `engine` with the detached turn's id as the run's job id and holding
+  that slot until the run ends. The overload rule of section 3 then applies to it as to any urgent
+  start. Unlike the run of any other external executor, a `turn` card's run holds a slot.
 - Card fields: `goal` is the owner's words verbatim; `details` names the owner session and the
   detached turn's id. The card is registered with the first words of the owner's message as its
   title and description; the cheapest model tier of the qb gateway then writes the title and the
@@ -166,8 +181,9 @@ is it going" from it and steers the turn through the card (section 6).
   when that call returns. A failed call leaves the first words.
 - The card belongs to its own class `turn`, one owner-visible card per detached turn: the same model
   as the turn, no judge and no ladder (no escalation to another model).
-- The dispatcher never starts, restarts or re-dispatches a `turn` card's run; it learns the run's
-  state from the engine (C6) and journals it as for any run.
+- The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
+  state from the engine (C6) and journals it as for any run. After an overload stop (section 3) it
+  asks the engine to run the card again when a slot frees.
 - The standard handles reach the card, through the engine:
   - inspect shows the detached turn's state, step, elapsed time and last tool;
   - cancel interrupts the detached turn by its id (C6 `interrupt` gains a target turn) and the card
@@ -222,10 +238,14 @@ request names the server, and its schemas join the request from the step that us
 ### 9. Contracts
 
 C6 (the `detached` event, a target turn for `interrupt` and status, the steer of section 6, the list
-of detached turns), C8 (the background session's parent and the detached turn's record), C9
-(`engine.detach_after`) and the hive's typed tools change additively. The hive's typed tools gain
-the class `turn`, the call of section 4 that asks for a slot and registers a running card, and the
-owner question of section 11 (a head's question on its card and the owner's answer back to it).
+of detached turns, the run again of a `turn` card stopped for overload), C8 (the background
+session's parent and the detached turn's record), C9 (`engine.detach_after`) and the hive's
+contract change additively. The hive's typed tools gain the class `turn`, the call of section 4 that
+registers a running card and takes its slot through the urgent lane, and the owner question of
+section 11 (a head's question on its card and the owner's answer back to it). The hive's urgent lane
+gains the overload rule of section 3: an urgent start always takes its slot, and when it puts the
+hive above its common slot limit the newest head on the urgent lane is hard-stopped, its card goes
+back to the queue with its context kept and starts again when a slot frees.
 Each implementing change records its contract versions in an ADR of its own, as the ADR gate
 requires.
 
@@ -257,22 +277,25 @@ requires.
 
 ## Consequences
 
-- The owner's chat is never held by one turn for longer than N plus the detach itself, while the
-  hive has a free slot.
+- The owner's chat is never held by one turn for longer than N plus the detach itself: a detach
+  never waits for a slot.
 - Detached turns run beside other heads against the same model subscriptions; the hive's common
-  slot limit bounds them together (section 3), and the engine holds no limit of its own.
+  slot limit bounds them together with every urgent card by one overload rule (section 3), and the
+  engine holds no limit of its own. A head stopped by that rule loses the work of its run unless the
+  restart resumes from the kept journal; the rule is a guard that should rarely fire.
 - The owner session's history holds the request and the hand-off at once, and the result when it
   lands; the detached turn's own steps stay in its background session and on its card.
 - The owner hears only the active head: results and questions of every card reach the chat through
   it (sections 5 and 11).
 - ADR-0102's per-call offload stays. With N below the call budget it rarely fires; it still bounds
-  the calls of an owner turn when the detach is off (`engine.detach_after = 0`) or while the turn
-  stays attached because the hive has no free slot.
+  the calls of an owner turn when the detach is off (`engine.detach_after = 0`).
 - Acceptance of the implementation, fail before and pass after: a fake slow owner turn longer than
   N gets the hand-off in the chat within N plus a second; the owner's next message is answered
-  without waiting; the detached turn is not run twice and its tool calls are not repeated; its
-  card is on the board and holds a slot, and inspect, cancel, nudge and steer reach it; with every
-  slot taken the turn stays attached and detaches once a slot is free; its result reaches the owner
+  without waiting; the detached turn is not run twice and its tool calls are not repeated unless
+  the overload rule stopped it; its card is on the board and holds a slot, and inspect, cancel,
+  nudge and steer reach it; several detaches or urgent starts in a row above the hive's common slot
+  limit never keep more heads running than the limit, each stopped one goes back to the queue with
+  its context kept and runs again when a slot frees; its result reaches the owner
   as one event; both sessions' journals are consistent after the result lands; an engine restart
   during the detached turn ends its card `lost` and the owner hears of it once.
 
