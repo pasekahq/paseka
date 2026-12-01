@@ -96,6 +96,13 @@ pub const GARDEN_POINTERS_DEADLINE_MS: Setting = Setting {
     env: "PASEKA_GARDEN_POINTERS_DEADLINE_MS",
 };
 
+/// The plugin host's client socket (C12 `ClientRequest`), which a top-level owner turn asks for
+/// `goals_context` and reports `goals_nudged` to (ADR-0143 section 5); unset, no turn asks.
+pub const PLUGINS_SOCKET: Setting = Setting {
+    key: "plugins.socket",
+    env: "PASEKA_PLUGINS_SOCKET",
+};
+
 /// Unix socket of the archive's C10, which `archive_search` and `archive_read` call; unset, the
 /// archive is not configured.
 pub const MEMORY_SOCKET: Setting = Setting {

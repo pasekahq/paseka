@@ -82,6 +82,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   seed is followed only while a seed version is in force. The owner edits, restores and decides
   over C6 (`core_prompt*`); the agent has only `core_prompt_propose`, whose version stays pending
   until the owner confirms it. Tests: `tests/core_prompts.rs` and the unit tests of the store.
+- The goal nudges (`src/goals.rs`, ADR-0143 section 5) are an owner-designed addition, not a
+  port: only a top-level owner turn (`Origin::TopLevelOwner`) with `plugins.socket` set asks the
+  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (150 ms); a late or
+  failed call is one stderr line and the turn runs without it. An offer becomes the
+  `<goals-today>` block after the garden's pointers in the turn's ephemeral context, never
+  journaled, framed by the core prompts `goal_nudges` and the tone's `goal_nudges_tone_*` in
+  force (guidance texts of the store that never reach the system prompt, `core::TURN_ONLY`).
+  `goals::Nudge` removes the marker `⟦goal⟧` from every interim and final text and from the
+  journal: the first marked line of a turn with an offer is kept, every other marked line is
+  dropped, and then C12 `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
+  (`serve` with a fake plugin host) and the unit tests of `goals`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call and
   compaction, never a message or tool text; unset, nothing is written. A trace failure is one
