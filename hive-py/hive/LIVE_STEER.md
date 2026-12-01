@@ -2,7 +2,8 @@
 
 New ordinary worker runs keep a bidirectional CLI connection open. The runner polls
 SQLite for clarifications, so dispatcher restarts do not sever the input channel.
-Panels and external/script executors keep their existing contracts.
+Panels and external/script executors keep their existing contracts; a `turn` card's running turn
+takes its steers and nudges through the engine client (Turn cards, below).
 
 - Codex: `app-server` over stdio, initialized once, one thread and turn. Each steer
   uses `turn/steer` with `expectedTurnId`; only its matching successful RPC response
@@ -43,6 +44,17 @@ Protocol references:
 - https://code.claude.com/docs/en/cli-reference (stream input and replay flags)
 - https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode (persistent queued input)
 
+## Turn cards
+
+A `turn` card's run is a detached owner turn the engine runs (`hive/RESULTS_AND_GATES.md`, Turn cards), with no head
+process and no runner. `api.steer` accepts a steer only while the card is `running`. On each tick
+`Dispatcher.steer_turn` hands every steer of the card the running turn has not taken to the client's `steer JOB`, the
+text on stdin, oldest first, and journals `steer_queued` (run, steer, vendor `engine`, session the job) once the
+client answered exit 0; `steer_deliveries` shows `pending-live` before and `queued-live` after. A failed call is
+journaled `turn_steer_failed` and leaves that steer and the later ones for the next tick. The dispatcher never stops,
+restarts or reopens a turn for a steer: `steer_waits` and the grace do not apply, and an answer that does not quote
+the steer is no failure. A turn that ends after the engine took a steer counts as the run that got it.
+
 ## Wait nudge
 
 A head can sit for an hour in one command that will never end (a wait loop whose exit condition cannot become
@@ -65,6 +77,9 @@ true, a hung process) while nothing in the hive notices. The dispatcher's insura
   one-shot, or a runner started before this change) gets the journal event only.
 - A Claude head receives the message when its running tool call returns, within the same turn, or at once when its
   turn has ended while a background task runs; a Codex head through `turn/steer` during its turn.
+- A running `turn`, which has no unit to read, is nudged on its own running time in its place (`Dispatcher.nudge_turns`):
+  the command is `engine turn JOB` with no pid, and the dispatcher hands each nudge to the engine client's
+  `steer JOB` once, journaling `wait_nudge_live` on exit 0 or `wait_nudge_failed`.
 
 Claude Code's own guards are timeouts that end or background a command, not a reminder: the Bash tool's
 `BASH_DEFAULT_TIMEOUT_MS` (2 minutes) and `BASH_MAX_TIMEOUT_MS` (10 minutes), after which a foreground command moves

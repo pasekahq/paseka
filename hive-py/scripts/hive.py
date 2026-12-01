@@ -764,7 +764,7 @@ def main(argv=None):
             print(f'hive: steer rejected: {e}', file=sys.stderr)
             return 2
         st = next(s for s in api.steer_deliveries(conn, a.card) if s['id'] == sid)
-        card = conn.execute('SELECT state, round, wait_reason FROM cards WHERE id=?', (a.card,)).fetchone()
+        card = conn.execute('SELECT state, round, wait_reason, card_class FROM cards WHERE id=?', (a.card,)).fetchone()
         then = 'a new worker head gets it in the same workspace'
         closed = store.is_final(card)
         why = {'pending': f'not delivered yet: {then}',
@@ -778,6 +778,11 @@ def main(argv=None):
                'unacknowledged': f"not acknowledged: worker run {st['run']} ended without quoting it in its report; "
                                  + (f"the card is {card['state']}" if closed else 'the next worker round must quote it or the card blocks'),
                'undelivered': 'not delivered: the card is closed'}[st['delivery']]
+        if card['card_class'] == api.TURN and st['delivery'] in ('pending-live', 'queued-live'):
+            why = {'pending-live': f"not delivered yet: the dispatcher hands it to the turn of worker run {st['run']} "
+                                   'through the engine client, never stopping the turn',
+                   'queued-live': f"queued in the turn of worker run {st['run']}; its next model request carries it"
+                   }[st['delivery']]
         print(f"{a.card} steer {sid} recorded, {why}. `hive.py show {a.card}` prints its delivery")
         return 0
 
