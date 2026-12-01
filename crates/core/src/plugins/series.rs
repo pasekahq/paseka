@@ -78,6 +78,25 @@ pub fn daily(minutes: u32) -> String {
     format!("{} {} * * *", minutes % 60, minutes / 60)
 }
 
+/// The monthly cron expression of `minutes` after midnight on day `day` of the month and the
+/// `days` - 1 days after it; none unless `day` is 1 to 28 and `days` 1 to 7 (every month has the
+/// days, so no month is skipped).
+pub fn monthly(minutes: u32, day: u32, days: u32) -> Option<String> {
+    if !(1..=28).contains(&day) || !(1..=7).contains(&days) {
+        return None;
+    }
+    let list: Vec<String> = (day..day + days)
+        .filter(|d| *d <= 31)
+        .map(|d| d.to_string())
+        .collect();
+    Some(format!(
+        "{} {} {} * *",
+        minutes % 60,
+        minutes / 60,
+        list.join(",")
+    ))
+}
+
 /// The CLI arguments that make the series of `wanted` in zone `tz` (the hive's `owner_tz` when
 /// none) at Unix time `now`.
 pub fn create_args(wanted: &Wanted, tz: Option<&str>, now: i64) -> Vec<String> {
@@ -85,7 +104,9 @@ pub fn create_args(wanted: &Wanted, tz: Option<&str>, now: i64) -> Vec<String> {
         Some(tool) => format!(
             "Plugin {plugin}, schedule {schedule}: when it falls due, claim it, call {tool} \
              and send the owner its answer in a few lines with the reminder's words \
-             (reminder send --text); unclaimed, the hive sends the words alone.",
+             (reminder send --text); when the answer says ask: false, withdraw the reminder \
+             with its why instead (reminder withdraw --reason); unclaimed, the hive sends the \
+             words alone.",
             plugin = wanted.plugin,
             schedule = wanted.schedule,
         ),
@@ -230,6 +251,15 @@ mod tests {
         assert!(hive_cli(Some("/bin/hive"), None).is_err());
         assert_eq!(daily(21 * 60 + 30), "30 21 * * *");
         assert_eq!(daily(7 * 60 + 5), "5 7 * * *");
+        assert_eq!(
+            monthly(10 * 60, 27, 3).as_deref(),
+            Some("0 10 27,28,29 * *")
+        );
+        assert_eq!(monthly(9 * 60 + 30, 1, 1).as_deref(), Some("30 9 1 * *"));
+        assert_eq!(monthly(600, 28, 7).as_deref(), Some("0 10 28,29,30,31 * *"));
+        assert_eq!(monthly(600, 0, 1), None);
+        assert_eq!(monthly(600, 29, 1), None);
+        assert_eq!(monthly(600, 27, 0), None);
         let wanted = Wanted {
             plugin: "nutrition".into(),
             schedule: "ask".into(),

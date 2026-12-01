@@ -22,7 +22,7 @@ use crate::agent::{self, Ended, block, text_message};
 use crate::config::{self, Config, Setting};
 use crate::gateway::{self, Client};
 use crate::journal::search::MessageRole;
-use crate::journal::{self, Journal};
+use crate::journal::{self, Home, Journal};
 use crate::tools::redact::Redactor;
 use crate::tools::{Interrupt, py_strip, random_hex};
 use crate::zone::{Zone, civil_from_days};
@@ -637,26 +637,27 @@ impl Compressor {
         false
     }
 
-    /// Compacts the live set of `session` at unix time `now` with that session's state and
-    /// stores a compacted result as the new live set.
+    /// Compacts the live set of the session `home` writes at unix time `now` with that
+    /// session's state and stores a compacted result through `home` as the new live set.
     ///
     /// # Errors
     /// [`Error::Interrupted`] with the journal unchanged, or [`Error::Journal`].
     pub fn compact(
         &mut self,
         journal: &mut Journal,
-        session: u64,
+        home: &Home,
         window: Window,
         now: i64,
         interrupt: &Interrupt,
     ) -> Result<Compression, Error> {
+        let session = home.turn().session;
         let live = journal.messages(session)?;
         self.bind(session);
         let compression = self
             .compress(&live, window, now, interrupt)
             .ok_or(Error::Interrupted)?;
         if let Compression::Compacted { messages, .. } = &compression {
-            journal.compact(session, messages, now)?;
+            home.compact(journal, messages, now)?;
         }
         Ok(compression)
     }
