@@ -1,4 +1,4 @@
-//! The program of the finances product plugin «Финансы» (ADR-0142, ADR-0144): one C12 `Request`
+//! The program of the finances product plugin "Finances" (ADR-0142, ADR-0144): one C12 `Request`
 //! in, one `Response` out; the store, its migrations and seed, and the tools.
 
 #![forbid(unsafe_code)]

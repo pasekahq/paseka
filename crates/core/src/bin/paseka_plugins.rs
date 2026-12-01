@@ -154,7 +154,7 @@ fn serve(flag: Option<&Path>) -> ExitCode {
                 .spawn(move || client::serve(&host, &socket))
         })
         .and_then(|_| {
-            // Home's «Ждёт вас» answered from a kept list, asked again behind it.
+            // Home's "Waiting for you" answered from a kept list, asked again behind it.
             let host = Arc::clone(&host);
             thread::Builder::new()
                 .name("waiting".into())

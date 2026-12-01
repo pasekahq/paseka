@@ -490,7 +490,7 @@ fn an_existing_kind_takes_minutes_from_a_workout() {
 }
 
 /// The state of the reference deployment before steps and runs were built in: their records and
-/// old-style questions wait. Listing «Ждёт вас» files them into the built-in kinds and closes
+/// old-style questions wait. Listing "Waiting for you" files them into the built-in kinds and closes
 /// their questions; another type's question is reworded.
 #[test]
 fn steps_and_runs_that_waited_before_are_filed_and_their_questions_closed() {
@@ -591,7 +591,7 @@ fn steps_and_runs_that_waited_before_are_filed_and_their_questions_closed() {
     assert_eq!(s.count("SELECT COUNT(*) FROM entry"), 3);
 }
 
-/// Settings → Plugins → «Спорт и движение» lists each type from the watch and where it goes; a
+/// Settings → Plugins → "Sport and movement" lists each type from the watch and where it goes; a
 /// change holds for later workouts and moves the ones already recorded, back and forth.
 #[test]
 fn the_owner_files_a_type_elsewhere_in_settings_and_its_entries_move() {
@@ -688,7 +688,7 @@ fn the_owner_files_a_type_elsewhere_in_settings_and_its_entries_move() {
     assert_eq!(code, RefusalCode::NotFound);
 }
 
-/// Steps without a watch: the owner turns the built-in «Шаги» on by hand from Settings and logs
+/// Steps without a watch: the owner turns the built-in "Steps" on by hand from Settings and logs
 /// them; a watch connected later fills the same kind, with no question.
 #[test]
 fn steps_turn_on_by_hand_and_a_watch_later_fills_them() {

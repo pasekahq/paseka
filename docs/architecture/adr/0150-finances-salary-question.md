@@ -1,4 +1,4 @@
-# ADR-0150: The salary question of «Финансы» (ADR-0142 phase 3) and a monthly schedule in C12
+# ADR-0150: The salary question of "Finances" (ADR-0142 phase 3) and a monthly schedule in C12
 
 Status: proposed
 Date: 2026-12-01
@@ -32,7 +32,7 @@ Two facts of the code shape the decision:
    default, which is no plan), `salary_currency` (`enum`, EUR by default), `salary_usual`
    (`decimal`, empty by default: the amount the owner said it usually is, shown in the question
    as a hint, never stored as a record) and `salary_time` (`time`, 10:00 by default, the time of
-   the question). They are on the plugin's page in Settings → Plugins → «Финансы» like every
+   the question). They are on the plugin's page in Settings → Plugins → "Finances" like every
    setting, so the host can make the schedule from them. A second income plan is a later change.
 2. **C12 0.1.5 (additive): a monthly schedule.** `Schedule.day_setting` names an `int` setting
    whose value is the day of the month, and `Schedule.days` (1 to 7, 1 by default) the days in a
@@ -54,7 +54,7 @@ Two facts of the code shape the decision:
    - `ask: false, why: "not_due"` more than six days after the planned day;
    - `ask: false, why: "asked_enough"` after three questions in the month;
    - otherwise `ask: true` with the question and its id. The first ask opens one question in
-     `waiting` («Ждёт вас») holding a draft income without an amount (the plan's currency, the
+     `waiting` ("Waiting for you") holding a draft income without an amount (the plan's currency, the
      salary category, `origin = salary`, `source_ref = salary:YYYY-MM`); the next asks repeat the
      same question. The new table `salary_ask` (migration `0002-salary.sql`) counts the asks of
      each month and names the question; it holds no amount.

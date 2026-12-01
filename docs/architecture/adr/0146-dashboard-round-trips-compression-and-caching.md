@@ -10,7 +10,7 @@ Relates to: ADR-0130 (paseka-api and the web client), ADR-0145 (the hive's reade
 The performance audit of the dashboard (2026-12-01) measured that each request through the
 owner's tunnel (Tailscale Funnel) costs 90 to 100 ms from the host itself, and more from a phone.
 A cold load made four to five sequential round trips: the HTML, five files, `session`, then
-`settings` and `plugins`, then the page's data. The «Питание» tab added two more: its view spec,
+`settings` and `plugins`, then the page's data. The "Nutrition" tab added two more: its view spec,
 then 11 tool calls, 8 of them the same `nutrition_day`. The files went uncompressed (185 KB
 instead of about 48 KB) and were revalidated on every load (`Cache-Control: no-cache`), and every
 answer closed its connection. The owner approved item P1 of the audit on 2026-12-01.
@@ -28,7 +28,7 @@ answer closed its connection. The owner approved item P1 of the audit on 2026-12
    The daemon substitutes nothing and keeps no answer, as before. The client gathers the reading
    calls one drawing of a view makes, asks identical ones (same tool and arguments) once and
    sends them as one request per plugin. A plugin's view spec is kept in the page's memory until
-   a plugin is turned on or off. «Питание»: one request instead of 11.
+   a plugin is turned on or off. "Nutrition": one request instead of 11.
 3. **Compression.** `miniz_oxide` (already the archive's, ADR-0060; MIT/Apache-2.0/Zlib, no
    unsafe in its deflate) compresses into the gzip frame of RFC 1952 (`src/gzip.rs`, its CRC-32
    written here). The embedded files are compressed once per daemon life at level 9; a JSON
