@@ -11,6 +11,7 @@
   --accent-text: #FFFFFF;
   --attn: #A8372C;
   --on: #2E6B47;
+  --answered: #2E7D4F;
   --mark: #F2DE7A;
   --focus: #1E2A30;
   --radius: 6px;
@@ -136,6 +137,14 @@ textarea.json, textarea.prompt-text { font-family: ui-monospace, 'DejaVu Sans Mo
 .opts:empty { display: none; }
 .q.is-answered .q-mark { color: var(--on); }
 .q.is-answered .q-text { color: var(--muted); }
+/* An answered question turns green, then fades out of the list (the owner, msg:15263);
+   every theme keeps the green, whatever its own marks. */
+.waiting > .q { transition: opacity .4s ease, transform .4s ease, background-color .3s ease; }
+.waiting > .q.is-busy { opacity: .7; }
+.waiting > .q.is-answered { background: color-mix(in srgb, var(--answered) 14%, transparent); box-shadow: inset 3px 0 0 var(--answered); }
+.waiting > .q.is-answered .q-mark { color: var(--answered); }
+.waiting > .q.is-answered .q-note { color: var(--answered); font-weight: 500; }
+.waiting > .q.is-leaving { opacity: 0; transform: translateX(12px); }
 .not-available { max-width: 60ch; }
 
 /* ---------- functions ---------- */
