@@ -79,7 +79,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C6",
-        version: "0.17.0",
+        version: "0.18.0",
         file: "c6-runtime-adapter.schema.json",
         title: "Runtime adapter",
         status: "draft",
@@ -100,7 +100,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C9",
-        version: "0.29.0",
+        version: "0.30.0",
         file: "c9-paseka-toml.schema.json",
         title: "paseka.toml",
         status: "draft",

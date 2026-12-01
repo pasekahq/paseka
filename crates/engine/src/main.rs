@@ -39,7 +39,9 @@ use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{
     self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
 };
-use paseka_engine::serve::{self, Ending, Input, PromptAnswer, PromptCall, READ_TIMEOUT, Runner};
+use paseka_engine::serve::{
+    self, Detach, Detaching, Ending, Input, PromptAnswer, PromptCall, READ_TIMEOUT, Runner,
+};
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{
@@ -465,6 +467,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             env(config::OWNER_CALL_BUDGET.env),
             DEFAULT_OWNER_CALL_BUDGET,
         )?;
+        let detaching = detaching(&config)?;
         let inbox = match config.path(config::INBOX_SOCKET, env(config::INBOX_SOCKET.env)) {
             Ok(inbox) => Some(inbox),
             Err(config::Error::Missing(_)) => None,
@@ -476,12 +479,14 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             (route, compression, night),
             db,
             (prompt_cache(&config)?, budget, inbox),
+            detaching,
         ))
     })();
-    let (socket, owner, (route, compression, night), db, (cache, budget, inbox)) = match settings {
-        Ok(settings) => settings,
-        Err(e) => return refused(&e),
-    };
+    let (socket, owner, (route, compression, night), db, (cache, budget, inbox), detaching) =
+        match settings {
+            Ok(settings) => settings,
+            Err(e) => return refused(&e),
+        };
     // The process's one writer: created, migrated and switched to WAL once, here (ADR-0108).
     let journal = match Writer::open(&db).and_then(|writer| {
         let reader = Journal::open_read_only(&db)?;
@@ -517,8 +522,26 @@ fn serve(path: Option<&Path>) -> (u8, String) {
     };
     let e = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
         .with_jobs(jobs)
+        .with_detach(detaching)
         .run(&listener);
     fail(&format!("accept: {e}"))
+}
+
+/// When `serve` detaches a top-level owner turn under the settings of `config`, with the
+/// hand-off in its install language; none when `engine.detach_after` turns it off.
+fn detaching(config: &Config) -> Result<Option<Detaching>, config::Error> {
+    let after = config.timeout(
+        config::DETACH_AFTER,
+        env(config::DETACH_AFTER.env),
+        serve::DEFAULT_DETACH_AFTER,
+    )?;
+    let Some(after) = after else {
+        return Ok(None);
+    };
+    Ok(Some(Detaching {
+        after,
+        hand_off: serve::hand_off(config.language()?).to_owned(),
+    }))
 }
 
 /// Writes the line of [`window::line`] for `configured` under the settings of `config` and the
@@ -552,7 +575,13 @@ struct Turns {
 }
 
 impl Runner for Turns {
-    fn run(&self, input: &Input, interrupt: &Interrupt, interim: &mut dyn FnMut(&str)) -> Ending {
+    fn run(
+        &self,
+        input: &Input,
+        interrupt: &Interrupt,
+        detach: &Detach,
+        interim: &mut dyn FnMut(&str),
+    ) -> Ending {
         let submitted = &input.request;
         let run = Run {
             session: submitted.session.clone(),
@@ -571,11 +600,12 @@ impl Runner for Turns {
         let owner = self.budget.map(|limit| OwnerBudget {
             limit,
             jobs: self.jobs.as_ref(),
+            detached: detach.detached(),
         });
         let (outcome, result, resets_at, tools_ran) = match journaled(
             &self.config,
             (self.cache, owner),
-            &run,
+            (&run, Some(detach)),
             interrupt,
             Some(interim),
             &self.pins,
@@ -723,7 +753,7 @@ fn turn(
     interrupt: &Interrupt,
     pins: &Pins,
 ) -> Finish {
-    match journaled(config, (cache, None), run, interrupt, None, pins) {
+    match journaled(config, (cache, None), (run, None), interrupt, None, pins) {
         Ok(outcome) => answer(outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
@@ -732,7 +762,8 @@ fn turn(
 /// Runs one turn until `interrupt` fires, handing `interim` its interim texts, and appends it to
 /// the journal; its outcome, or an exit code and one stderr line for a failure before or after
 /// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
-/// a top-level owner turn's tool calls run under `owner`; the route's window comes from `pins`.
+/// a top-level owner turn's tool calls run under `owner` and its journal home is seated in
+/// `detach`; the route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -740,7 +771,7 @@ fn turn(
 fn journaled(
     config: &Config,
     (cache, owner): (Option<CacheMode>, Option<OwnerBudget<'_>>),
-    run: &Run,
+    (run, detach): (&Run, Option<&Detach>),
     interrupt: &Interrupt,
     interim: Option<&mut dyn FnMut(&str)>,
     pins: &Pins,
@@ -811,6 +842,9 @@ fn journaled(
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
     history.extend_from_slice(&input);
+    if let Some(detach) = detach.filter(|_| origin == Origin::TopLevelOwner) {
+        detach.seat(home.clone(), input.to_vec());
+    }
 
     let first_visible = std::cell::Cell::new(None::<f64>);
     let mut interim = interim;
@@ -861,12 +895,10 @@ fn journaled(
     );
     sessions.close();
     timing(trace.as_ref(), run, &outcome, first_visible.get());
-    let at = home.turn();
     writer
-        .write(
-            format_args!("append session={} turn={}", at.session, at.number),
-            |journal| home.append(journal, &input, &outcome, unix_now()),
-        )
+        .write(format_args!("append {home}"), |journal| {
+            home.append(journal, &input, &outcome, unix_now())
+        })
         .map_err(|e| fail(&e))?;
     Ok(outcome)
 }

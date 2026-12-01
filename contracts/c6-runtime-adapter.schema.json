@@ -567,19 +567,20 @@
     },
     "TurnEventType": {
       "type": "string",
-      "description": "Kind of a turn event: `start` the turn starts running; `interim` an assistant message while the turn runs; `final` the turn's answer; `reaction` the agent set an emoji reaction on a channel message; `end` the turn ended with an `outcome`; `dropped` the turn left the queue by `interrupt` without running. A turn that runs has `start`, then any `interim`, then any `reaction`, then at most one `final`, then `end`; a dropped turn has only `dropped`.",
+      "description": "Kind of a turn event: `start` the turn starts running; `interim` an assistant message while the turn runs; `final` the turn's answer; `reaction` the agent set an emoji reaction on a channel message; `end` the turn ended with an `outcome`; `dropped` the turn left the queue by `interrupt` without running; `detached` the turn went on in the background past `engine.detach_after` (ADR-0140) and its session took its next turn. A turn that runs has `start`, then any `interim`, then any `reaction`, then at most one `final`, then `end`, or else `start`, any `interim` and `detached`, after which the turn has no more events; a dropped turn has only `dropped`.",
       "enum": [
         "start",
         "interim",
         "final",
         "reaction",
         "end",
-        "dropped"
+        "dropped",
+        "detached"
       ]
     },
     "TurnEvent": {
       "type": "object",
-      "description": "One event of a turn: `seq`, `type` and the payload of that type (`interim` and `final`: `text`; `reaction`: `message_id` and the emoji in `text`; `end`: `outcome` and, for `quota_exhausted`, `context_exhausted` and `failed`, `line`).",
+      "description": "One event of a turn: `seq`, `type` and the payload of that type (`interim` and `final`: `text`; `reaction`: `message_id` and the emoji in `text`; `end`: `outcome` and, for `quota_exhausted`, `context_exhausted` and `failed`, `line`; `detached`: the hand-off line in `text` and the turn's hive card in `card` when it has one).",
       "properties": {
         "seq": {
           "type": "integer",
@@ -591,7 +592,7 @@
         },
         "text": {
           "type": "string",
-          "description": "The assistant's visible text (`interim`, `final`) or the emoji of a `reaction`; never empty.",
+          "description": "The assistant's visible text (`interim`, `final`), the emoji of a `reaction` or the hand-off line of `detached`; never empty.",
           "minLength": 1
         },
         "message_id": {
@@ -606,6 +607,11 @@
         "line": {
           "type": "string",
           "description": "The turn's `TurnReport.line`, as is (`end`)."
+        },
+        "card": {
+          "type": "string",
+          "description": "The hive card the detached turn goes on as (`detached`); absent while the turn has none.",
+          "minLength": 1
         }
       },
       "required": [
@@ -717,6 +723,42 @@
             "not": {
               "required": [
                 "text"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "detached"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "text"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "outcome"
+                  ]
+                },
+                {
+                  "required": [
+                    "line"
+                  ]
+                },
+                {
+                  "required": [
+                    "message_id"
+                  ]
+                }
               ]
             }
           }

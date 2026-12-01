@@ -34,7 +34,9 @@ session that records where it came from and which turn it holds.
    compaction the turn writes go through it; a write and a re-home never interleave. The re-homed
    append signs the marks the turn made under its start with the child's turn, and its steps keep
    the request ids of the start. Without a re-home every write is the one the journal made before.
-5. Nothing calls `Home::rehome` yet: the lane's detach of ADR-0140 section 2 does.
+5. The lane's detach of ADR-0140 section 2 calls `Home::detach`: the re-home of point 4 and, in the
+   same transaction, the turn's request and hand-off appended to the owner session under the turn's
+   start number, without signing the turn's marks, which its background append signs.
 
 ## Consequences
 

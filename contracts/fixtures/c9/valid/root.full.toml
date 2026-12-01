@@ -16,6 +16,7 @@ spill_step_chars = 200000
 spill_preview_chars = 1500
 concurrent_tool_timeout = "2.5"
 owner_call_budget = 45
+detach_after = "2.5"
 max_steps = "unlimited"
 prompt_cache = "auto"
 hardline_malformed_mode = "block"
