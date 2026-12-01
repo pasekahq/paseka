@@ -196,8 +196,9 @@ refuse_task_types = ["код", "code"]
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
 # `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
 # `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
-# `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel and
-# the overload stop; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 = running).
+# `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
+# overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =
+# running), `steer JOB` hands the turn a steer or a wait nudge read from stdin (exit 0 = queued for the turn).
 # No max_parallel, daily_sends or refuse_task_types: a turn is never refused. The client is the engine's own
 # `paseka-engine turn [--config PATH] VERB JOB [--json]`, which reaches the turn over C6 on `engine.c6_socket`.
 [executors.engine]

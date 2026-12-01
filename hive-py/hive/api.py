@@ -133,12 +133,13 @@ def validate_assignment(assignee, on_unavailable, executors):
         raise CardError(f"unknown executor {assignee!r}; configured: {', '.join(executors) or 'none'}")
 
 
-def call_executor(cfg, name, *args):
-    """Run one call of external executor `name`'s client command with `args`, within its call_timeout_s; the answer
-    is the caller's to read."""
+def call_executor(cfg, name, *args, stdin_text=None):
+    """Run one call of external executor `name`'s client command with `args` and `stdin_text` on its stdin (none when
+    None), within its call_timeout_s; the answer is the caller's to read."""
     ec = cfg['executors'][name]
+    feed = {'stdin': subprocess.DEVNULL} if stdin_text is None else {'input': stdin_text}
     return subprocess.run(list(ec['command']) + list(args), capture_output=True, text=True,
-                          timeout=ec['call_timeout_s'], stdin=subprocess.DEVNULL)
+                          timeout=ec['call_timeout_s'], **feed)
 
 
 def validate_external(cfg, executor, kind, assignee, model, effort, panel, task_type):
@@ -856,7 +857,8 @@ def set_tag(conn, card_id, tag, actor='secretary'):
 def steer(conn, card_id, text, actor):
     """Append a 'steer' event with the verbatim text to the card journal and return its id. The card row
     is untouched; the dispatcher delivers it (see steer_deliveries). Raises CardError on a blank text,
-    blank actor, unknown card or an epic or recurring card, which no worker ever runs."""
+    blank actor, unknown card, an epic or recurring card, which no worker ever runs, a card of another external
+    executor, and a `turn` card that is not running: only its running turn takes a steer, through the engine client."""
     if not (text or '').strip():
         raise CardError('steer text is required')
     if not (actor or '').strip():
@@ -868,7 +870,10 @@ def steer(conn, card_id, text, actor):
             raise CardError(f'card {card_id} runs a script and takes no head assignment or steer')
         if card['panel'] is not None:
             raise CardError(f'card {card_id} is a panel; panel members cannot receive a steer')
-        if card['executor'] is not None:
+        if card['card_class'] == TURN and card['state'] != 'running':
+            raise CardError(f"card {card_id} is a {TURN} card in state {card['state']}; only its running turn "
+                            'receives a steer')
+        if card['executor'] is not None and card['card_class'] != TURN:
             raise CardError(f"card {card_id} runs on external executor {card['executor']}; it cannot receive a steer")
         kind = card['kind']
         if kind in NO_HEADS:
@@ -898,8 +903,10 @@ def steer_deliveries(conn, card_id):
     (in an active worker's initial prompt), acknowledged (a worker report quotes
     it verbatim in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
     (the card closed before any worker got it). `method` retains delivered-live/restarted after the
-    report acknowledges it; `reason` explains a fallback. Old events need no migration."""
-    card = conn.execute('SELECT state, round, wait_reason FROM cards WHERE id=?', (card_id,)).fetchone()
+    report acknowledges it; `reason` explains a fallback. Old events need no migration. A `turn` card's run takes its
+    steers through the engine client: queued-live once the engine accepted one, and that run got it once it ended."""
+    card = conn.execute('SELECT state, round, wait_reason, card_class FROM cards WHERE id=?', (card_id,)).fetchone()
+    turn = card['card_class'] == TURN
     claims = conn.execute("""SELECT e.id AS claim, r.id, r.status FROM events e JOIN runs r ON r.id=json_extract(e.data, '$.run')
                              WHERE e.card_id=? AND e.kind='claimed' AND json_extract(e.data, '$.role')='worker' ORDER BY e.id""",
                           (card_id,)).fetchall()
@@ -908,12 +915,14 @@ def steer_deliveries(conn, card_id):
     out = []
     reports = {r['id']: fresh_report(conn, r['id']) for r in claims}
     live = {r['id']: store.live_steers(conn, r['id']) for r in claims}
+    taken = {r['id']: store.queued_steers(conn, r['id']) if turn and r['status'] not in store.ACTIVE_RUN else set()
+             for r in claims}
     restarts = [json.loads(e['data']) for e in conn.execute(
         "SELECT data FROM events WHERE card_id=? AND kind='steer_restart' ORDER BY id", (card_id,))]
     stopping = {json.loads(e['data'])['run'] for e in conn.execute(
         "SELECT data FROM events WHERE card_id=? AND kind='steer_stop'", (card_id,))}
     for s in store.steers(conn, card_id):
-        got = [r for r in claims if r['claim'] > s['id'] or s['id'] in live[r['id']]]
+        got = [r for r in claims if r['claim'] > s['id'] or s['id'] in live[r['id']] or s['id'] in taken[r['id']]]
         ack = next((r for r in got if quotes(reports[r['id']], s['text'])), None)
         if ack:
             delivery, run = 'acknowledged', ack['id']
@@ -935,7 +944,7 @@ def steer_deliveries(conn, card_id):
         # Keep report acknowledgement distinct from the transport result.
         if delivery == 'handed_off' and method:
             delivery = method
-        elif delivery == 'stopping' and active['id'] not in stopping and store.run_live_input(active):
+        elif delivery == 'stopping' and active['id'] not in stopping and (turn or store.run_live_input(active)):
             delivery = 'queued-live' if s['id'] in store.queued_steers(conn, active['id']) else 'pending-live'
         out.append(dict(s, delivery=delivery, run=run, method=method, reason=reason))
     return out
@@ -1073,6 +1082,8 @@ def placement(conn, card, now, alive):
         runs = conn.execute("SELECT * FROM runs WHERE card_id=? AND status IN ('starting','running')",
                             (card['id'],)).fetchall()
         if any(run['vendor'] == card['executor'] for run in runs):
+            if card['card_class'] == TURN:  # the engine runs the turn: a head slot's work, not a wait
+                return 'in_progress', None
             return waiting('external', 'executor', card['executor'])
         if any(alive(run) for run in runs):
             return 'in_progress', None
