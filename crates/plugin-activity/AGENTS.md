@@ -12,7 +12,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through their declared read tools on the `Relay` (`src/source.rs`, ADR-0147 phase 2); a source
   that is off is unknown, never zero, and never fails a tool of this plugin.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
-  question, never a kind, until the owner says yes (or saves it in Settings → Plugins).
+  question, never a kind, until the owner says yes (or saves it in Settings → Plugins). The two
+  exceptions are the built-in «Шаги» and «Бег» (ADR-0152, `source::BUILTINS`): a source's steps
+  and runs file into them with no question, and «Шаги» can be turned on by hand.
 - An amount is an integer in thousandths of its kind's unit (`src/amount.rs`), read from decimal
   text, never through a float. A day with no entry is 0, never unknown. A week is the ISO week,
   Monday to Sunday.

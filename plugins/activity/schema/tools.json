@@ -113,7 +113,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, labels, choices, order}], new?}"
+   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, builtin, labels, choices, order}], hint}; with no query, also the built-in «Шаги» to turn on (id null) while it is off"
   }
  },
  "activity_kind_upsert": {
@@ -190,6 +190,13 @@
     "unit_label": {
      "type": "string",
      "description": "Ignored: the form sends it back."
+    },
+    "builtin": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The built-in kind (steps, running) the form offers to turn on; otherwise sent back and ignored."
     }
    }
   },
@@ -385,6 +392,50 @@
   "output": {
    "type": "object",
    "description": "{day, imported, updated, held, pending, asked: [question ids]}, or {day, imported: 0, reason: \"unavailable\"} when the source is off, or {day, imported: 0, repeated: true} for an event already handled"
+  }
+ },
+ "activity_source_types": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Part of a type's name."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{items: [{id: \"<source>:<device type>\", title, kind: \"kind:<id>\" | \"ignore\" | \"ask\", labels, choices, order}], hint}"
+  }
+ },
+ "activity_source_type_set": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "kind"
+   ],
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "<source>:<device type>, as activity_source_types lists it."
+    },
+    "kind": {
+     "type": "string",
+     "description": "kind:<id> of the owner's kind, new (a new kind of the type's name) or ignore (never record)."
+    },
+    "title": {
+     "type": "string",
+     "description": "Ignored: the form sends it back."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{saved: {the type as activity_source_types lists it}, imported, held}"
   }
  }
 }
