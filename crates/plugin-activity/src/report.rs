@@ -132,11 +132,35 @@ pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> 
 /// A day that is not `YYYY-MM-DD`, a store error.
 pub fn goals(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> {
     let d = ctx.day_or_today(args.day.as_deref())?;
-    let items: Vec<Value> = judged_on(conn, d)?
+    let items: Vec<Value> = within_goal_state(judged_on(conn, d)?)
         .iter()
         .map(|j| goal_item(j, ctx))
         .collect();
     Ok(json!({"day": time::date(d), "items": items}))
+}
+
+/// The most items of a C12 `GoalState` (`items.maxItems`).
+pub const GOAL_ITEMS_MAX: usize = 64;
+
+/// At most [`GOAL_ITEMS_MAX`] of `judged`, in their order: the `under` ones first, as only they can
+/// be a nudge (ADR-0143 section 3), then the others. The kinds have no limit of their own, and a
+/// day and a week goal of 33 kinds would already break the contract.
+fn within_goal_state(judged: Vec<Judged>) -> Vec<Judged> {
+    if judged.len() <= GOAL_ITEMS_MAX {
+        return judged;
+    }
+    let mut kept: Vec<usize> = (0..judged.len())
+        .filter(|&i| judged[i].state == "under")
+        .chain((0..judged.len()).filter(|&i| judged[i].state != "under"))
+        .take(GOAL_ITEMS_MAX)
+        .collect();
+    kept.sort_unstable();
+    judged
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| kept.binary_search(i).is_ok())
+        .map(|(_, j)| j)
+        .collect()
 }
 
 /// The value of `k` on each of `days` over `entries`, thousandths.

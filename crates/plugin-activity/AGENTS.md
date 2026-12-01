@@ -16,6 +16,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   Monday to Sunday.
 - Every number the owner sees about his activity is computed here: sums, the best result of a
   `max` kind, the state of a goal (`met`, `under`, `over`) and what remains to it.
+- `activity_goals` is the C12 `GoalState` of the core's goal nudges (ADR-0143): at most 64 items,
+  the `under` ones kept first. No schedule reminds about a goal; the core's nudges do.
 - The store changes only by a new migration in `plugins/activity/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The tools' input schemas live in
   `plugins/activity/schema/tools.json`; the argument types here deny unknown fields and must
