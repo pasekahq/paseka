@@ -188,8 +188,9 @@ limits_command = ["/srv/hive/bin/limits", "--label", "hive", "--json"]
 limits_home = "/srv/hive/account"   # HOME of limits_command
 
 # Urgent: an owner_task created with --urgent (hive_create's `urgent`, the owner's main chat only) and the cards of
-# urgent_sources. At most two urgent cards run at once, above concurrency, script_concurrency and max_local_runs, past
-# the IO PSI gate and its cooldown, in hive-urgent.slice; nothing running is paused for them.
+# urgent_sources. They count with ordinary heads: an ordinary head starts below concurrency, an urgent one below
+# concurrency plus the hive's urgent headroom (2), above script_concurrency and max_local_runs, past the IO PSI gate
+# and its cooldown, in hive-urgent.slice. Above that limit the newest urgent run is stopped and requeued first.
 [admission]
 urgent_sources = ["cron:000000000001", "cron:000000000002"]  # and their :conditional children
 urgent_floor_mb = 768      # an urgent start needs MemAvailable - starting x per_run_mb at or above this

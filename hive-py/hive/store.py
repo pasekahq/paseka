@@ -30,7 +30,7 @@ EXECUTOR_LIMITS = ('poll_s', 'call_timeout_s', 'timeout_s', 'cooldown_s')
 EXECUTOR_COUNTS = ('max_parallel', 'daily_sends')
 ADMISSION_DEFAULTS = {'urgent_floor_mb': 768}
 # Keys the hive no longer reads: a config naming one loads without it, with one stderr line per process and key.
-OBSOLETE_KEYS = {('admission', 'urgent_reserve'): 'urgent cards run above the ceilings, at most two at once',
+OBSOLETE_KEYS = {('admission', 'urgent_reserve'): 'urgent cards take a head slot up to concurrency plus the urgent headroom',
                  ('admission', 'urgent_max_step'): 'only a card created with --urgent is urgent, at any step',
                  ('resources', 'head_io_read_max'): 'use resources.head_io_read_iops',
                  ('resources', 'head_io_write_max'): 'use resources.head_io_write_iops'}

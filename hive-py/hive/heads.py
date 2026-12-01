@@ -345,9 +345,10 @@ def card_text(card):
     return '\n'.join(parts)
 
 
-def worker_prompt(card, round_no, feedback, steers, stopped=None, report_file='REPORT.md', waited=None):
+def worker_prompt(card, round_no, feedback, steers, stopped=None, report_file='REPORT.md', waited=None, resumed=False):
     """stopped: the round whose head the dispatcher stopped so that its unseen steers reach this one; waited: the round
-    whose leftover processes the card waited on, which makes the feedback their report instead of a failure."""
+    whose leftover processes the card waited on, which makes the feedback their report instead of a failure; resumed:
+    an earlier head of this round was stopped by the overload rule."""
     p = [card_text(card), '', f'Round {round_no}. Work in the current directory (the card workspace) unless the card names other paths.',
          f'When done, write {report_file} here (what you did + evidence).']
     if feedback:
@@ -357,6 +358,10 @@ def worker_prompt(card, round_no, feedback, steers, stopped=None, report_file='R
         p += ['', f'## Round {stopped} was stopped for a clarification',
               'Its head was stopped mid-work so that you get the clarification below. Its files are still in this',
               'workspace: check them, keep what fits the clarification, and finish the card.']
+    if resumed:
+        p += ['', f'## An earlier head of round {round_no} was stopped',
+              'The hive stopped it mid-work because more heads ran than it allows. Its files are still in this',
+              'workspace: check them, keep what is right, and finish the card.']
     if steers:
         p += ['', '## Owner clarifications', 'Sent by the owner after the card was written. Your result must follow them.',
               'In REPORT.md quote each one verbatim and say how you applied it.']

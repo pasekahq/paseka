@@ -25,7 +25,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `hive_create`'s `urgent: true` goes as `--urgent` (ADR-0103), refused here as by the hive with a
   `kind` other than `owner_task`, a series or a reminder. Who may set it is not this server's
   decision: the engine's `owner-urgent` policy refuses it outside a top-level owner turn.
-  `hive_health`'s text names the urgent lane, at most two cards above the slots.
+  `hive_health`'s text names the slots and the urgent lane's headroom above them.
 - `hive_cooldown_clear`'s `name` is a vendor or executor name (`^[a-z0-9][a-z0-9_-]*$`, at most 64), so never an
   option; it goes after `--`, its `reason` as `--reason=<reason>`, the server's actor as `--by`.
 - A refusal is the tool error with the CLI's own words: exit 2 `hive: <text>`, and for
