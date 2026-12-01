@@ -283,22 +283,34 @@ fn offers(conn: &Connection, ctx: &Ctx) -> Result<Vec<Value>, Fail> {
     Ok(out)
 }
 
-/// Marks the kind `id` named `name` (of `unit`) as the built-in kind its name means, or `asked`,
-/// when that built-in kind is not on yet and the unit can hold it.
-fn mark_builtin(
-    conn: &Connection,
-    id: i64,
-    name: &str,
-    unit: &str,
-    asked: Option<&str>,
-) -> Result<(), Fail> {
+/// A built-in kind's unit is kept: «Шаги» stays in steps (or times).
+fn builtin_unit_kept(found: Option<&Kind>, unit: Option<&str>) -> Result<(), Fail> {
+    if let Some(k) = found
+        && let Some(b) = k.builtin.as_deref().and_then(source::builtin)
+        && let Some(unit) = unit
+        && !b.fits(unit)
+    {
+        return Err(invalid(format!(
+            "{:?} is built in: its unit is steps (or times)",
+            k.name
+        )));
+    }
+    Ok(())
+}
+
+/// Marks the new kind `id` named `name` as the built-in kind its name means, or `asked`, when
+/// that built-in kind is not on yet and the kind's unit can hold it.
+fn mark_builtin(conn: &Connection, id: i64, name: &str, asked: Option<&str>) -> Result<(), Fail> {
+    let unit: String = conn.query_row("SELECT unit FROM kind WHERE id = ?1", params![id], |r| {
+        r.get(0)
+    })?;
     let Some(b) = asked
         .and_then(source::builtin)
         .or_else(|| source::builtin_of_name(name))
     else {
         return Ok(());
     };
-    if b.fits(unit) && source::kind_of_builtin(conn, b.key)?.is_none() {
+    if b.fits(&unit) && source::kind_of_builtin(conn, b.key)?.is_none() {
         conn.execute(
             "UPDATE kind SET builtin = ?2 WHERE id = ?1",
             params![id, b.key],
@@ -467,16 +479,7 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
         .transpose()?;
     let encode =
         |a: &Vec<String>| serde_json::to_string(a).map_err(|e| internal(format!("encode: {e}")));
-    if let Some(k) = &found
-        && let Some(b) = k.builtin.as_deref().and_then(source::builtin)
-        && let Some(unit) = &unit
-        && !b.fits(unit)
-    {
-        return Err(invalid(format!(
-            "{:?} is built in: its unit is steps (or times)",
-            k.name
-        )));
-    }
+    builtin_unit_kept(found.as_ref(), unit.as_deref())?;
     let (id, created) = if let Some(k) = &found {
         tx.execute(
             "UPDATE kind SET key = ?2, name = ?3, unit = ?4, aggregate = ?5, aliases = ?6,
@@ -515,11 +518,7 @@ pub fn upsert(conn: &mut Connection, ctx: &Ctx, args: &UpsertArgs) -> Result<Val
             ],
         )?;
         let id = tx.last_insert_rowid();
-        let unit: String =
-            tx.query_row("SELECT unit FROM kind WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })?;
-        mark_builtin(&tx, id, &name, &unit, args.builtin.as_deref())?;
+        mark_builtin(&tx, id, &name, args.builtin.as_deref())?;
         (id, true)
     };
     if let Some(value) = &args.goal_day {
@@ -647,6 +646,6 @@ pub fn create(
         params![key, name, unit, aggregate, position, ctx.now],
     )?;
     let id = conn.last_insert_rowid();
-    mark_builtin(conn, id, &name, &unit, None)?;
+    mark_builtin(conn, id, &name, None)?;
     Ok(id)
 }

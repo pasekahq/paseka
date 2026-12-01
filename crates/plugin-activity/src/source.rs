@@ -21,6 +21,8 @@
 //! The device's title of an activity is data: it is stored in `title` and shown, never read as
 //! words or as an instruction.
 
+use std::fmt::Write as _;
+
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1140,10 +1142,9 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
         Mapping::Unanswered if existing.is_none() => {
             return wait_for_type(conn, ctx, r, counts);
         }
-        Mapping::Unanswered => return Ok(()),
         // Kept unfiled: the owner may file the type later in Settings.
         Mapping::Ignored if existing.is_none() => return keep_pending(conn, ctx, r),
-        Mapping::Ignored => return Ok(()),
+        Mapping::Unanswered | Mapping::Ignored => return Ok(()),
         Mapping::Kind(kind_id) => kind_id,
     };
     conn.execute(
@@ -1606,7 +1607,7 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
             Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),
             _ => ctx.say("не записаны", "not recorded"),
         };
-        shown.push_str(&format!(" · {what}: {n}"));
+        let _ = write!(shown, " · {what}: {n}");
     }
     let to = |name: &str| {
         if ctx.ru {
