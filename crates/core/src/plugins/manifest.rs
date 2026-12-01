@@ -58,7 +58,7 @@ pub fn compatible(theirs: &str) -> bool {
     }
 }
 
-/// The checks of a `[[schedule]]` with `day_setting` (C12 0.1.5, ADR-0149): it names an `int`
+/// The checks of a `[[schedule]]` with `day_setting` (C12 0.1.5, ADR-0150): it names an `int`
 /// setting, its time is an `at_setting` naming a `time` setting, and `days` is 1 to 7.
 ///
 /// # Errors

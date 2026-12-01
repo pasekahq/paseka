@@ -459,6 +459,7 @@ fn c8_fixtures_match_the_types() {
     roundtrip::<c::Message>("c8/valid/Message.turn_written.json");
     roundtrip::<c::Message>("c8/valid/Message.user_text.json");
     roundtrip::<c::PruneRearm>("c8/valid/PruneRearm.basic.json");
+    roundtrip::<c::Session>("c8/valid/Session.background.json");
     roundtrip::<c::Session>("c8/valid/Session.basic.json");
     roundtrip::<c::Session>("c8/valid/Session.route.json");
     roundtrip::<c::Session>("c8/valid/Session.system_prompt.json");

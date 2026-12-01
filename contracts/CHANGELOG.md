@@ -6,10 +6,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
 ## C12 0.1.5
-- Additive (ADR-0149): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
+- Additive (ADR-0150): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
   of the month) and `Schedule.days` (1 to 7, the days in a row it falls on); with `at_setting` the
   host makes a monthly hive series on those days, none while a value is empty. The finances
   plugin's salary question is the first.
+
+## C8 0.12.0
+- `Session.parent` and `Session.detached_turn` (additive, ADR-0149): a background session, a child
+  of the session whose running turn was detached (ADR-0140 section 2), records its parent's id and
+  the C6 `TurnId` of the turn it holds. It is never the current session of its key, and starts with
+  a copy of its parent's live set as its turn 1, origin `compaction`. The journal keeps both in
+  table `sessions` of schema version 11; a 0.11.1 journal migrates with neither on its sessions.
 
 ## C12 0.1.4
 - Additive (ADR-0147): `ViewKind` value `settings`, `views/settings.json`, the form of a plugin's

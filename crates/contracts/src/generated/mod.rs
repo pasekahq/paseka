@@ -93,7 +93,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C8",
-        version: "0.11.1",
+        version: "0.12.0",
         file: "c8-session-journal.schema.json",
         title: "Session journal",
         status: "draft",

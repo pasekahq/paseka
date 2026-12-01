@@ -651,7 +651,7 @@ fn without_a_salary_plan_nothing_is_asked() {
     assert_eq!(store.count("SELECT COUNT(*) FROM waiting"), 0);
 }
 
-/// ADR-0149: on the planned day the question is asked, unanswered it is asked again on the next
+/// ADR-0150: on the planned day the question is asked, unanswered it is asked again on the next
 /// day, three times at most; no amount is ever stored without the owner's answer, and the next
 /// month asks anew without last month's amount.
 #[test]
@@ -842,7 +842,12 @@ fn a_receipt_photo_is_one_record_with_its_lines_and_never_twice() {
     assert_eq!(value(&logged, "/lines_check"), Value::Null, "{logged}");
     assert_eq!(store.count("SELECT COUNT(*) FROM txn_item"), 4);
 
-    // The same photo, the same number with the same total: one record.
+    // The same photo, the same number with the same total: one record. The very same receipt
+    // sent again is the same photo, never a purchase to attach it to.
+    let (code, message) = store.refused("finances_log", receipt());
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(message.contains("same photo"), "{message}");
+    assert!(!message.contains("finances_correct"), "{message}");
     let mut photo = receipt();
     photo["source_ref"] = json!("9999");
     photo["amount"] = json!("71.50");
@@ -936,6 +941,21 @@ fn a_receipt_of_a_purchase_named_in_the_chat_attaches_to_it() {
     assert_eq!(code, RefusalCode::Duplicate);
     let month = store.ok("finances_month", json!({"month": "2026-01"}));
     assert_eq!(value(&month, "/exact/expenses/EUR"), json!("7.15"));
+
+    // Named in the chat minutes after the receipt's time: still that purchase, attach it.
+    let near = Store::new("receipt-attach-near");
+    let chat = near.ok(
+        "finances_log",
+        json!({"words": "продукты 7.15", "amount": "7.15", "currency": "EUR",
+               "category": "продукты", "at": "2026-01-14 18:08"}),
+    );
+    let id = value(&chat, "/logged/id");
+    let (code, message) = near.refused("finances_log", receipt());
+    assert_eq!(code, RefusalCode::Duplicate);
+    assert!(
+        message.contains(&format!("finances_correct on record {id}")),
+        "{message}"
+    );
 }
 
 #[test]
