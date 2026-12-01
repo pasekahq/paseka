@@ -33,8 +33,9 @@ pub const INTENSITY: &str = "goal_nudges_intensity";
 pub const MAX_PER_DAY: &str = "goal_nudges_max_per_day";
 /// M, at least so many hours between two used nudges; empty takes the intensity's.
 pub const MIN_GAP_HOURS: &str = "goal_nudges_min_gap_hours";
-/// `soft`, `straight`, `harsh`.
-pub const TONE: &str = "goal_nudges_tone";
+/// The removed setting of the goal line's tone (ADR-0143, amendment of the tone): the line speaks
+/// in the agent's usual voice. A value still stored under it is never read, shown or offered.
+pub const REMOVED_TONE: &str = "goal_nudges_tone";
 /// Plugins whose goals are never nudged about, separated by commas.
 pub const EXCLUDE: &str = "goal_nudges_exclude";
 /// The lone evening message of ADR-0143 section 8.
@@ -97,25 +98,6 @@ const SPECS: &[Spec] = &[
         bounds: None,
     },
     Spec {
-        key: TONE,
-        ty: SettingType::Enum,
-        default: "straight",
-        en: "Goal nudges: tone",
-        ru: "Подсказки по целям: тон",
-        options: &["soft", "straight", "harsh"],
-        options_en: &[
-            "Soft: «A little more protein would round the day off nicely»",
-            "Straight: «Protein: 15 g to go. A cottage cheese will do»",
-            "Harsh: «Paris is the capital of France, and you, lazybones, go for a run»",
-        ],
-        options_ru: &[
-            "Мягко: «Ещё немного белка — и день закрыт»",
-            "Прямо: «Белок: ещё 15 г. Творог решит»",
-            "Жёстко: «Да, Париж — столица Франции, а ты жирдяй, иди на пробежку»",
-        ],
-        bounds: None,
-    },
-    Spec {
         key: EXCLUDE,
         ty: SettingType::Set,
         default: "",
@@ -162,14 +144,13 @@ const SPECS: &[Spec] = &[
 ];
 
 /// The keys the agent's `goal_nudges` tool may set: the quiet window and the goal nudges'.
-pub const GOAL_KEYS: [&str; 9] = [
+pub const GOAL_KEYS: [&str; 8] = [
     QUIET_START,
     QUIET_END,
     GOAL_NUDGES,
     INTENSITY,
     MAX_PER_DAY,
     MIN_GAP_HOURS,
-    TONE,
     EXCLUDE,
     LONE_MESSAGE,
 ];

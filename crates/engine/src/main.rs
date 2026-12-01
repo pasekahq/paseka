@@ -982,11 +982,7 @@ fn with_goals(
         eprintln!("paseka-engine: {e}; the goals block has the seed texts");
     }
     let text = |id: &str| core.text(id).unwrap_or_default().to_owned();
-    let block = goals::block(
-        offer,
-        &text(goals::PROMPT_RULES),
-        &text(goals::tone_prompt(offer.tone)),
-    );
+    let block = goals::block(offer, &text(goals::PROMPT_RULES));
     Some(match context {
         Some(context) => format!("{context}\n\n{block}"),
         None => block,

@@ -12,15 +12,14 @@
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    GoalItem, GoalItemState, GoalOffer, GoalOfferItem, GoalPeriod, GoalState, GoalTone,
-    GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang, Op, Refusal, RefusalCode,
-    RequestFace,
+    GoalItem, GoalItemState, GoalOffer, GoalOfferItem, GoalPeriod, GoalState, GoalsContext,
+    GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang, Op, Refusal, RefusalCode, RequestFace,
 };
 use serde_json::{Map, Value, json};
 
 use super::core_settings::{
     EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
-    TONE, set_values,
+    REMOVED_TONE, set_values,
 };
 use super::{DEADLINE, Host, answer, lock, parse_hhmm, refusal};
 use crate::plugins::manifest::Package;
@@ -85,8 +84,6 @@ pub struct Nudging {
     pub min_gap_hours: i64,
     /// The pace's slack `s`.
     pub slack: f64,
-    /// `goal_nudges_tone`.
-    pub tone: GoalTone,
     /// `goal_nudges_exclude`.
     pub exclude: Vec<String>,
     /// `quiet_start` in minutes after midnight.
@@ -103,7 +100,6 @@ impl Default for Nudging {
             max_per_day: n,
             min_gap_hours: m,
             slack: s,
-            tone: GoalTone::Straight,
             exclude: Vec::new(),
             quiet_start: 60,
             quiet_end: 8 * 60,
@@ -265,11 +261,6 @@ impl Host {
             max_per_day: number(MAX_PER_DAY, preset.0),
             min_gap_hours: number(MIN_GAP_HOURS, preset.1),
             slack: preset.2,
-            tone: match self.core_value(TONE).as_str() {
-                "soft" => GoalTone::Soft,
-                "harsh" => GoalTone::Harsh,
-                _ => GoalTone::Straight,
-            },
             exclude: set_values(&self.core_value(EXCLUDE)),
             quiet_start: parse_hhmm(&self.core_value(QUIET_START)).unwrap_or(60),
             quiet_end: parse_hhmm(&self.core_value(QUIET_END)).unwrap_or(480),
@@ -423,7 +414,7 @@ impl Host {
             offer: Some(GoalOffer {
                 id,
                 lang: if lang == "ru" { Lang::Ru } else { Lang::En },
-                tone: n.tone,
+                tone: None,
                 items,
             }),
             none: None,
@@ -475,6 +466,15 @@ impl Host {
             None | Some(Value::Null) => {}
             Some(Value::Object(set)) => {
                 for (key, value) in set {
+                    if key == REMOVED_TONE {
+                        return Err(refusal(
+                            RefusalCode::NotFound,
+                            format!(
+                                "{key} was removed: the goal line speaks in your usual voice; \
+                                 keep the owner's wish about how it sounds in memory"
+                            ),
+                        ));
+                    }
                     if !GOAL_KEYS.contains(&key.as_str()) {
                         return Err(refusal(
                             RefusalCode::NotFound,
