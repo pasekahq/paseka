@@ -1338,6 +1338,120 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     assert_eq!(none(&host), Some(GoalsNone::LastCall));
 }
 
+/// An owner inbox served on a socket in `scratch`: its root and socket.
+fn serve_inbox(scratch: &Path) -> (PathBuf, PathBuf) {
+    let root = scratch.join("inbox");
+    let socket = scratch.join("run/inbox.sock");
+    fs::create_dir_all(scratch.join("run")).unwrap();
+    let store = Inbox::open(&root).unwrap();
+    let listener = serve::bind(&socket).unwrap();
+    let uid = inbox::own_uid().unwrap();
+    thread::spawn(move || {
+        let mut server = serve::Server::new(store, uid, Duration::from_secs(5));
+        server.run(&listener)
+    });
+    (root, socket)
+}
+
+/// ADR-0143 section 8: with `goal_nudges_lone_message` on, one `goal_nudge` event three hours
+/// before the quiet window when the owner was silent since it ended and a gap is left; never
+/// twice a day, never after an owner turn of the day, and counted as a used nudge.
+#[test]
+fn the_lone_goal_nudge_is_one_inbox_event_when_the_owner_was_silent() {
+    let (scratch, mut settings) = install("lone");
+    let (inbox_root, inbox_socket) = serve_inbox(&scratch.0);
+    settings.inbox = Some((inbox_root.clone(), inbox_socket));
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    // The check is three hours before the quiet window: 22:00 by default.
+    let t = now();
+    assert_eq!(host.moment(host.lone_at(t)).minute, 22 * 60);
+    // Now is 10 h into a 13 h waking window, so the quiet window starts in 3 h and the check
+    // is this minute; the empty day's fibre (0 of 25 g) is behind.
+    waking_now(&host, 600, 780);
+    let at = host.lone_at(t);
+    assert_eq!(at, t - t.rem_euclid(60));
+    let day = host.day_of(t);
+    let id = format!("core:goals:{day}");
+    // Off by default: nothing, and no wake-up for it.
+    assert_eq!(host.core_value("goal_nudges_lone_message"), "false");
+    assert_eq!(host.lone_message(at), None);
+    assert_eq!(inbox_event(&inbox_root, &id).1, 0);
+    host.set_core_setting("goal_nudges_lone_message", "true", "en")
+        .unwrap();
+    // The owner's last turn was before the quiet window ended (it opened no offer there).
+    assert_eq!(
+        host.goals_context(t - 700 * 60, "en").none,
+        Some(GoalsNone::Quiet)
+    );
+    assert_eq!(host.lone_message(at - 60), Some(at));
+    assert_eq!(inbox_event(&inbox_root, &id).1, 0);
+    // At its time: one event of kind `goal_nudge` with the stored gaps.
+    let next = host.lone_message(at).unwrap();
+    assert!(next > at + 86_000, "{next} {at}");
+    let (packet, n) = inbox_event(&inbox_root, &id);
+    assert_eq!(n, 1);
+    let packet = packet.unwrap();
+    assert_eq!(packet["kind"], json!("goal_nudge"));
+    let payload: Value = serde_json::from_str(packet["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["source"], json!("core"));
+    assert_eq!(payload["day"], json!(day));
+    assert_eq!(payload["lang"], json!("en"));
+    assert_eq!(payload["tone"], json!("straight"));
+    let fibre = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == json!("fibre"))
+        .unwrap_or_else(|| panic!("{payload}"));
+    assert_eq!(fibre["plugin"], json!("nutrition"));
+    assert_eq!(
+        (fibre["value"].as_f64(), fibre["remaining"].as_f64()),
+        (Some(0.0), Some(25.0))
+    );
+    // It counts as a used nudge: a reply before the last call gets no offer within M hours.
+    assert_eq!(
+        host.goals_context(at + 120, "en").none,
+        Some(GoalsNone::MinGap)
+    );
+    // Once a day: later the same day, and after a restart, nothing more is sent.
+    assert_eq!(host.lone_message(at + 180), Some(next));
+    let settings = host.settings().clone();
+    drop(host);
+    let host = Host::open(settings).unwrap();
+    host.lone_message(at + 240);
+    assert_eq!(inbox_event(&inbox_root, &id).1, 1);
+
+    // The same day again with its record cleared: the owner wrote today, so no message.
+    let settings = host.settings().clone();
+    drop(host);
+    let registry = rusqlite::Connection::open(settings.state.join("host.sqlite")).unwrap();
+    registry
+        .execute(
+            "DELETE FROM core_state WHERE key = 'goal_nudges.last_lone_day'",
+            [],
+        )
+        .unwrap();
+    registry.execute("DELETE FROM goal_offer", []).unwrap();
+    let host = Host::open(settings).unwrap();
+    host.goals_context(at - 3_600, "en");
+    host.lone_message(at + 300);
+    assert_eq!(inbox_event(&inbox_root, &id).1, 1);
+    let audit: Vec<String> = host
+        .audit_lines("core")
+        .into_iter()
+        .map(|(_, l)| l)
+        .collect();
+    assert!(
+        audit.contains(&format!("goal nudge of {day} published as {id}")),
+        "{audit:?}"
+    );
+    assert!(
+        audit.contains(&format!("goal nudge of {day}: none (spoke)")),
+        "{audit:?}"
+    );
+}
+
 /// The finances package of this repository with its real program (ADR-0144, evals
 /// `plugin.finances.toggle` and `.rights`): enable seeds the categories in the owner's language
 /// and copies the skill, a record from the agent's face reads the same on the client's, a record

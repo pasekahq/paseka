@@ -172,3 +172,20 @@ fn the_evening_summary_is_sent_once_as_one_message() {
     assert!(!evening.contains("durable task status/result"), "{evening}");
     assert!(!evening.contains("hive_reminder tool"), "{evening}");
 }
+
+#[test]
+fn the_lone_goal_nudge_is_one_short_message_or_silence() {
+    let nudge = text_of("goal_nudge");
+    for line in [
+        "This is the core's lone evening goal nudge, NOT a task result",
+        "Send the owner one short message now, in `lang` and in that tone",
+        "the gaps with their numbers exactly as given (no new number)",
+        "Nothing else: no question, no other topic, no summary of the day",
+        "return exactly NO_REPLY_DONE when the owner said goodnight, is away",
+        "or a serious topic is open in this conversation",
+    ] {
+        assert!(nudge.contains(line), "{line}: {nudge}");
+    }
+    assert!(!nudge.contains("durable task status/result"), "{nudge}");
+    assert!(!nudge.contains("evening summary"), "{nudge}");
+}

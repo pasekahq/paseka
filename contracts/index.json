@@ -2,10 +2,10 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "status": "stable",
     "title": "Event (owner inbox)",
-    "source": "secretary-agent brain/event_inbox/inbox.py + Hermes patch 0014 (packet version 1), ADR-0102, ADR-0139"
+    "source": "secretary-agent brain/event_inbox/inbox.py + Hermes patch 0014 (packet version 1), ADR-0102, ADR-0139, ADR-0143"
   },
   "C2": {
     "file": "c2-mcp-tools.json",

@@ -36,7 +36,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
   job belongs to), ADR-0102; the core's `evening_summary` its own (one message, the blocks in order, once a day),
-  ADR-0139. `tests/model_text.rs` pins them.
+  ADR-0139; the core's `goal_nudge` its own (one short message in the tone with the given numbers, or
+  `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8.
+  `tests/model_text.rs` pins them.
 - C1 `pull` (ADR-0102) carries no content: it sets a flag and wakes the delivery loop, whose next step takes the
   engine's ended jobs over C6 `job_results`, publishes each as a `job_result` signed with the root's producer key
   (`Inbox::publish_own`) and confirms them with C6 `jobs_done`. Without a `pull` the loop never calls those methods,
@@ -99,7 +101,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `goal_offer`) and `goals_nudged` count a used offer toward N and M and pause 30 minutes after a
   skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
   `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
-  tested with a fake clock. `tests/plugins.rs` runs it with the real
+  tested with a fake clock. With the core setting `goal_nudges_lone_message` on (off by default),
+  once a logical day three hours before the quiet window it publishes one C1 `goal_nudge`
+  (`core:goals:<day>`), signed and sent as the summary is, only when no owner turn was recorded
+  since the window ended (and one was recorded at all), no nudge was used, none is paused, a gap
+  passes the filters and the summary is not within 90 minutes; it then counts as a used nudge
+  (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment). `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
