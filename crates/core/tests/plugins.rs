@@ -1244,7 +1244,6 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
         ("goal_nudges_intensity", "normally"),
         ("goal_nudges_max_per_day", ""),
         ("goal_nudges_min_gap_hours", ""),
-        ("goal_nudges_tone", "straight"),
         ("goal_nudges_exclude", ""),
         ("goal_nudges_lone_message", "false"),
     ] {
@@ -1263,9 +1262,12 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
             "Часто".to_owned()
         ])
     );
-    let tone = entry("goal_nudges_tone", "ru");
-    assert_eq!(tone.options.as_ref().map(Vec::len), Some(3));
-    assert!(tone.option_labels.unwrap()[2].starts_with("Жёстко"));
+    // No tone of its own: the line speaks in the agent's usual voice (ADR-0143, amendment).
+    assert!(
+        host.core_settings("ru")
+            .iter()
+            .all(|s| s.key != "goal_nudges_tone")
+    );
     let exclude = entry("goal_nudges_exclude", "ru");
     assert_eq!(exclude.options, Some(vec!["nutrition".to_owned()]));
     assert_eq!(
@@ -1282,7 +1284,7 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
         invalid("goal_nudges_min_gap_hours", "0"),
         RefusalCode::Invalid
     );
-    assert_eq!(invalid("goal_nudges_tone", "rude"), RefusalCode::Invalid);
+    assert_eq!(invalid("goal_nudges_tone", "harsh"), RefusalCode::NotFound);
     assert_eq!(invalid("goal_nudges_exclude", "fake"), RefusalCode::Invalid);
     assert_eq!(invalid("quiet_start", "08:00"), RefusalCode::Invalid);
     assert_eq!(invalid("quiet_end", "8:00"), RefusalCode::Invalid);
@@ -1293,9 +1295,9 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
         set("goal_nudges_exclude", " nutrition , nutrition"),
         "nutrition"
     );
-    assert_eq!(set("goal_nudges_tone", "harsh"), "harsh");
     // An empty text restores the default.
-    assert_eq!(set("goal_nudges_tone", ""), "straight");
+    assert_eq!(set("goal_nudges_max_per_day", ""), "");
+    assert_eq!(set("goal_nudges_max_per_day", "6"), "6");
     assert_eq!(set("quiet_start", "00:30"), "00:30");
     let n = host.nudging();
     assert_eq!((n.max_per_day, n.min_gap_hours, n.quiet_start), (6, 4, 30));
@@ -1325,7 +1327,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let t = now();
     let first = host.goals_context(t, "ru");
     let offer = first.offer.expect("an offer");
-    assert_eq!(offer.tone.as_str(), "straight");
+    assert_eq!(offer.tone, None);
     let protein = offer.items.iter().find(|i| i.label == "protein").unwrap();
     let mine = goals["items"]
         .as_array()
@@ -1389,6 +1391,49 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
 }
 
 #[test]
+fn a_tone_stored_by_an_older_host_is_ignored_and_the_tool_refuses_it_in_plain_words() {
+    let (_scratch, settings) = install("goals-old-tone");
+    let host = Host::open(settings).unwrap();
+    let settings = host.settings().clone();
+    drop(host);
+    // The reference deployment stored `harsh` under the removed setting (ADR-0143 phase 1).
+    rusqlite::Connection::open(settings.state.join("host.sqlite"))
+        .unwrap()
+        .execute(
+            "INSERT INTO core_state (key, value) VALUES ('setting.goal_nudges_tone', 'harsh')",
+            [],
+        )
+        .unwrap();
+    let host = Host::open(settings).unwrap();
+    for lang in ["ru", "en"] {
+        assert!(
+            host.core_settings(lang)
+                .iter()
+                .all(|s| s.key != "goal_nudges_tone")
+        );
+    }
+    host.enable("nutrition", "en").unwrap();
+    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
+        .unwrap();
+    host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
+        .unwrap();
+    waking_now(&host, 600, 900);
+    let offer = host.goals_context(now(), "ru").offer.expect("an offer");
+    assert_eq!(offer.tone, None);
+    let wire = serde_json::to_value(&offer).unwrap();
+    assert!(wire.get("tone").is_none(), "{wire}");
+    let refused = host
+        .agent_goal_nudges(&args(json!({"set": {"goal_nudges_tone": "soft"}})), "en")
+        .unwrap_err();
+    assert_eq!(refused.code, RefusalCode::NotFound);
+    assert!(
+        refused.message.contains("usual voice"),
+        "{}",
+        refused.message
+    );
+}
+
+#[test]
 fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     let (_scratch, settings) = install("goals-quiet");
     let host = Host::open(settings).unwrap();
@@ -1404,12 +1449,17 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     assert_eq!(none(&host), Some(GoalsNone::Paused));
     host.agent_goal_nudges(&args(json!({"pause_until": ""})), "en")
         .unwrap();
-    // The agent's tool sets the tone and refuses keys that are not the goal nudges'.
+    // The agent's tool sets a key of the goal nudges and refuses the others.
     let set = host
-        .agent_goal_nudges(&args(json!({"set": {"goal_nudges_tone": "harsh"}})), "en")
+        .agent_goal_nudges(
+            &args(json!({"set": {"goal_nudges_intensity": "rarely"}})),
+            "en",
+        )
         .unwrap();
-    assert_eq!(set["changed"], json!(["goal_nudges_tone"]));
-    assert_eq!(host.nudging().tone.as_str(), "harsh");
+    assert_eq!(set["changed"], json!(["goal_nudges_intensity"]));
+    assert_eq!(host.nudging().max_per_day, 1);
+    host.set_core_setting("goal_nudges_intensity", "", "en")
+        .unwrap();
     assert_eq!(
         host.agent_goal_nudges(&args(json!({"set": {"summary_time": "21:00"}})), "en")
             .unwrap_err()
@@ -1418,7 +1468,7 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     );
     assert_eq!(
         host.agent_goal_nudges(
-            &args(json!({"set": {"goal_nudges_tone": "rude"}, "pause_until": "today"})),
+            &args(json!({"set": {"goal_nudges_intensity": "rude"}, "pause_until": "today"})),
             "en"
         )
         .unwrap_err()

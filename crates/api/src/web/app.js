@@ -914,7 +914,7 @@
   // ---------- Settings → General: the quiet window and the goal nudges (ADR-0143 section 4) ----------
 
   // The core settings drawn by a block of their own rather than by the generic form.
-  const GOAL_KEYS = ['goal_nudges', 'goal_nudges_intensity', 'goal_nudges_tone', 'goal_nudges_exclude',
+  const GOAL_KEYS = ['goal_nudges', 'goal_nudges_intensity', 'goal_nudges_exclude',
     'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours'];
   const OWN_KEYS = ['summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
 
@@ -973,13 +973,6 @@
     ]);
   }
 
-  // A value's label "Name: «example»" shows the name and its example line apart.
-  function toneLabel(text) {
-    const at = text.indexOf(': ');
-    if (at < 0) return h('span.choice-text', null, h('b', { text: text }));
-    return h('span.choice-text', null, h('b', { text: text.slice(0, at) }), h('span.small.muted', { text: ' ' + text.slice(at + 2) }));
-  }
-
   // A labelled row of the block: the name on the left, the group of choices on the right.
   function goalRow(id, label, items) {
     return [h('span.gn-label', { id: id + '-l', text: label }),
@@ -992,7 +985,7 @@
     return goalRow(cls, legend, (entry.options || []).map(function (o, i) {
       const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
       input.addEventListener('change', function () { if (input.checked) save(entry.key, o); });
-      return h('label.choice-item', { for: input.id }, input, toneLabel(labels[i] || o));
+      return h('label.choice-item', { for: input.id }, input, h('span.choice-text', null, h('b', { text: labels[i] || o })));
     }));
   }
 
@@ -1034,7 +1027,6 @@
     const dim = function () { box.classList.toggle('is-off', !on.checked); };
     on.addEventListener('change', function () { dim(); save('goal_nudges', on.checked ? 'true' : 'false'); });
     if (byKey.goal_nudges_intensity) V.append(body, goalRadios(byKey.goal_nudges_intensity, t('goals_often'), save, 'gn-often'));
-    if (byKey.goal_nudges_tone) V.append(body, goalRadios(byKey.goal_nudges_tone, t('goals_tone'), save, 'gn-tone'));
     if (byKey.goal_nudges_exclude) V.append(body, goalExclude(byKey.goal_nudges_exclude, save));
     if (byKey.goal_nudges_lone_message) {
       const lone = h('input', { type: 'checkbox', id: 'goal_nudges_lone_message', checked: byKey.goal_nudges_lone_message.value === 'true' });
@@ -1099,7 +1091,6 @@
       { section: t('set_core'), title: t('set_quiet'), words: t('set_quiet_words') + ' ' + t('set_quiet_note'), href: '#/settings' },
       { section: goals, title: t('goals_on'), words: t('goals_words') + ' goal_nudges', href: '#/settings' },
       { section: goals, title: t('goals_often'), words: t('goals_words') + ' ' + t('goals_often_words'), href: '#/settings' },
-      { section: goals, title: t('goals_tone'), words: t('goals_words') + ' ' + t('goals_tone_words'), href: '#/settings' },
       { section: goals, title: t('goals_exclude'), words: t('goals_words') + ' ' + t('goals_exclude_words') + ' ' + (state.plugins || []).map(function (p) { return p.title; }).join(' '), href: '#/settings' },
       { section: goals, title: t('goals_lone'), words: t('goals_words') + ' ' + t('goals_lone_words'), href: '#/settings' },
       { section: goals, title: t('goals_n'), words: t('goals_words') + ' ' + t('goals_n_pre') + ' ' + t('goals_n_post') + ' ' + t('goals_more') + ' goal_nudges_max_per_day', href: '#/settings' },

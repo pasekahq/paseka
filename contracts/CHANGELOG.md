@@ -16,6 +16,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   top-level owner turn of `paseka-engine serve` runs attached before it goes on in the background;
   default 30, 0 or less turns the detach off.
 
+## C12 0.1.7
+- Additive (ADR-0143, amendment of the tone): `GoalOffer.tone` is no longer required and
+  `GoalTone` is deprecated. A host never sends it and a reader ignores it: the goal line speaks in
+  the agent's usual voice. The core setting `goal_nudges_tone` is removed from `core_settings`
+  (values, not schema).
+
 ## C12 0.1.6
 - Additive (ADR-0151, source plugins): `Rights.secrets` names the owner's stash secrets (saved
   with /secret) the host passes to the program, and `Request.secrets` carries their values on a
