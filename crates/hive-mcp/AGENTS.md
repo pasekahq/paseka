@@ -28,6 +28,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `kind` other than `owner_task`, a series or a reminder. Who may set it is not this server's
   decision: the engine's `owner-urgent` policy refuses it outside a top-level owner turn.
   `hive_health`'s text names the slots and the urgent lane's headroom above them.
+- `hive_create`'s `via` goes as `--via=NAME` (ADR-0157), refused here off C2's pattern and on a reminder; the hive
+  refuses a name its config does not define.
 - `hive_register_turn` passes every field as one `--flag=value` word and the server's actor as
   `--created-by`; its `turn_id` is a C6 `TurnId`. It names no executor: the hive puts a `turn` card on
   its `engine` executor itself. `hive_accept_review`'s card and criteria go after `--`.

@@ -169,6 +169,18 @@ binary = ["/srv/hive/bin/codex", "codex"]
 home = "/srv/hive/account"
 tag_launcher = false
 
+# A card's own access path of its heads (`create --via NAME`, MCP hive_create `via`): its heads run only on `vendor`,
+# with `env` added to their environment, each `env_files` key set from the first line of its file at launch (never
+# written into the run's job file; a missing or empty file fails the launch) and the ladder model mapped by `models`
+# (for example to gateway routes of a paid API-key login). The weekly-limit rule of the vendor does not apply to it,
+# it has its own provider cooldown, and it never falls back to the plain vendor or another one. Cards without `via`
+# run as before.
+[via.paid_key]
+vendor = "claude"
+env = { ANTHROPIC_BASE_URL = "http://127.0.0.1:18790", ANTHROPIC_DEFAULT_HAIKU_MODEL = "paid-small", ANTHROPIC_SMALL_FAST_MODEL = "paid-small", CLAUDE_CODE_SUBAGENT_MODEL = "paid-large", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1" }
+env_files = { ANTHROPIC_AUTH_TOKEN = "/srv/hive/account/.config/gateway/client-paid.token" }
+models = { "claude-large" = "paid-large", "claude-small" = "paid-small" }
+
 # External executors: not heads, outside [vendors.*] and the ladder; a card names one with `create --executor`.
 # command = client argv; the dispatcher appends `send TEXT` or `get JOB --json`.
 [executors.dots]

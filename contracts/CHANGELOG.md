@@ -12,6 +12,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   card, state, step, elapsed seconds, last tool and, once ended, outcome, answer and line);
   `rerun_detached` runs a detached turn an `interrupt` stopped again under the same id as a new turn
   of its background session.
+## C2 0.10.0
+- `hive_create` takes the optional string `via` (additive, ADR-0157), pattern
+  `^[a-z][a-z0-9_]{0,31}$`: the card's own access path of its heads, a name of the hive's
+  config `[via.<name>]`, passed as `--via`. Its heads run only on that path, with no fallback to
+  the plain vendor; the hive refuses a name its config does not define. Not with `reminder`.
 
 ## C2 0.9.0
 - New tools (additive, ADR-0140 sections 4 and 9). `hive_register_turn` (`HiveRegisterTurnInput`:
