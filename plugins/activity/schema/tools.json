@@ -113,7 +113,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, builtin, labels, choices, order}], hint}; with no query, also the built-in «Шаги» to turn on (id null) while it is off"
+   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, shown, builtin, labels, choices, order}], hint}; with no query, also the built-in «Шаги» to turn on (id null) while it is off"
   }
  },
  "activity_kind_upsert": {
@@ -197,6 +197,15 @@
       "null"
      ],
      "description": "The built-in kind (steps, running) the form offers to turn on; otherwise sent back and ignored."
+    },
+    "shown": {
+     "type": "string",
+     "enum": [
+      "auto",
+      "always",
+      "never"
+     ],
+     "description": "Whether the week and 30-day tables show the kind: auto (default) while it is active, that is an entry in the last 30 days, a goal in force, or new without entries; always; never. A period with an entry of the kind shows it in any case."
     }
    }
   },
@@ -289,7 +298,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{from, to, week, metrics: [<Kind, unit>], days: [{day, totals: {<Kind, unit>: value}}], sums: {<Kind, unit>: total}}"
+   "description": "{from, to, week, metrics: [<Kind, unit> of each kind active or with an entry in the period], days: [{day, totals: {<Kind, unit>: value}}], sums: {<Kind, unit>: total}}"
   }
  },
  "activity_goals": {

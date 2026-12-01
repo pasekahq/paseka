@@ -701,3 +701,103 @@ fn activity_goals_keep_within_the_contract_and_keep_the_gaps() {
     // 5 week goals, then 59 of kind 6 on: the day and the week of 29 kinds and the day of kind 35.
     assert_eq!(items[63]["id"], json!("kind:35:day"));
 }
+
+/// The tables show the active kinds and any kind with an entry in the period (the owner,
+/// 2026-12-01): a kind imported with years-old history only is not a column of this week, but is
+/// one of the week of its entries; `shown` overrides it, and an archived kind stays hidden.
+#[test]
+fn the_tables_show_active_kinds_and_kinds_with_entries_in_the_period() {
+    let s = Store::with_lang("shown", ContextLang::En);
+    let log = |kind: &str, amount: i64, at: &str| {
+        s.ok(
+            "activity_log",
+            json!({"words": format!("{kind} {amount}"), "kind": kind, "amount": amount, "at": at}),
+        );
+    };
+    let metrics = |args: Value| -> Vec<String> {
+        s.ok("activity_period", args)["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m.as_str().unwrap().split(',').next().unwrap().to_owned())
+            .collect()
+    };
+    // A goal keeps a kind without an entry active; so does being new.
+    s.kind("push-ups", "count", "sum");
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "push-ups", "period": "day", "min": 50}),
+    );
+    s.kind("cycling", "km", "sum");
+    log("cycling", 12, "2026-01-10 08:00");
+    s.kind("pilates", "min", "sum");
+    log("pilates", 45, "2023-08-16 18:00");
+    s.kind("climbing", "min", "sum");
+    log("climbing", 60, "2022-02-18 10:00");
+    s.kind("yoga", "min", "sum");
+    // An old kind that never had an entry is not new any more.
+    s.kind("swimming", "min", "sum");
+    let conn = rusqlite::Connection::open(s.dir.0.join("store.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE kind SET created_at = created_at - 60 * 86400 WHERE key = 'swimming'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let this_week = json!({"to": "2026-01-15", "week": true});
+    let month = json!({"to": "2026-01-15", "days": 30});
+    assert_eq!(metrics(this_week.clone()), ["Push-ups", "Cycling", "Yoga"]);
+    assert_eq!(metrics(month.clone()), ["Push-ups", "Cycling", "Yoga"]);
+    // The week of an old entry shows its kind beside the active ones.
+    assert_eq!(
+        metrics(json!({"to": "2023-08-16", "week": true})),
+        ["Push-ups", "Cycling", "Pilates", "Yoga"]
+    );
+
+    // The owner's switch: always shows an old kind, never hides an active one except in a period
+    // with its entries.
+    let kinds = s.ok("activity_kinds", json!({"query": "climbing"}));
+    assert_eq!(kinds["items"][0]["shown"], json!("auto"));
+    assert_eq!(
+        kinds["items"][0]["labels"]["shown"],
+        json!("Show in tables")
+    );
+    let choices: Vec<&str> = kinds["items"][0]["choices"]["shown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(choices, ["auto", "always", "never"]);
+    let saved = s.ok(
+        "activity_kind_upsert",
+        json!({"name": "climbing", "shown": "always"}),
+    );
+    assert_eq!(saved["saved"]["shown"], json!("always"));
+    s.ok(
+        "activity_kind_upsert",
+        json!({"name": "cycling", "shown": "never"}),
+    );
+    assert_eq!(metrics(this_week.clone()), ["Push-ups", "Climbing", "Yoga"]);
+    assert_eq!(metrics(month), ["Push-ups", "Cycling", "Climbing", "Yoga"]);
+    let (code, _) = s.refused(
+        "activity_kind_upsert",
+        json!({"name": "cycling", "shown": "sometimes"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+
+    // An archived kind stays hidden, even when the owner said always.
+    s.ok(
+        "activity_kind_upsert",
+        json!({"name": "climbing", "archived": true}),
+    );
+    assert_eq!(metrics(this_week), ["Push-ups", "Yoga"]);
+
+    // The Russian labels come from the package's locale file.
+    let ru = Store::new("shown-ru");
+    ru.kind("yoga", "min", "sum");
+    let kinds = ru.ok("activity_kinds", json!({"query": "yoga"}));
+    let label = kinds["items"][0]["labels"]["shown"].as_str().unwrap();
+    assert!(!label.is_empty() && label != "Show in tables", "{label}");
+}
