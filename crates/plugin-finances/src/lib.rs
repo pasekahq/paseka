@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod import;
 pub mod money;
 pub mod record;
 pub mod report;
