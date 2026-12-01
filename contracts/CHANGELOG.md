@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.29.0
+- Item sections `[api.routes.<alias>]` with keys `name` and `note` (`string`; additive, ADR-0130
+  section 11): the owner's words for what a route alias of the qb gateway is for, shown by the
+  dashboard's page "Models and subscriptions" for a route the install's own route keys do not name.
+  `api.models_edit` now governs the switch of the conversation's model through the engine's C6
+  `set_route` with `global` (the owner's `/model <alias> --global`); the page no longer switches a
+  route of the qb gateway (description only, the key and its kind are unchanged).
+
 ## C12 0.1.1
 - Additive (ADR-0139): `Setting.option_labels` (`OptionLabels`: `en` and optional `ru`, one label
   per value of `options`; TOML `option_labels_en`/`option_labels_ru`) and

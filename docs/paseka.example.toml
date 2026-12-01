@@ -364,8 +364,14 @@ issue_link = false
 [api]
 listen = "127.0.0.1:8760"
 url = "http://127.0.0.1:8760"
-# Settings → Models and subscriptions (ADR-0130 section 9) reads qb at qb.socket. false: view only.
+# Settings → Models and subscriptions (ADR-0130 sections 9 and 11) reads qb at qb.socket and the
+# conversation's model from the engine (engine.c6_socket, engine.owner_session); it switches only
+# that model, as /model <alias> --global does. false: view only.
 models_edit = true
 # The logins' state and limits come from qbd with the bearer of a qbd client of this account.
 #qbd_socket = "/run/qb/qb.sock"
 #qbd_bearer_file = "/home/<user>/.config/qb/qbd-bearer-dashboard"
+# The owner's words for a qb route the keys above do not name, shown on that page.
+#[api.routes.cheap]
+#name = "Cheap background jobs"
+#note = "classifiers and the night's extraction"

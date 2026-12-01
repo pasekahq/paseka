@@ -2,7 +2,7 @@
 
 Status: proposed
 Date: 2026-11-30
-Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, Cargo.toml, Cargo.lock, docs/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
@@ -232,8 +232,10 @@ C4G (the gateway) and C4 (qbd), both already vendored at the pin.
   time, and a capped key's used share of its month. It answers names, models, efforts, states,
   shares and times only: never a credential path, a key, a token, a bearer or an amount of
   money (section 5's rule on prices), whatever extra field qb's answers carry.
-- `PUT /api/models/routes/<alias>` with `{"sha256": <the page's>, "model", "effort"}` (a pin) or
-  `{"sha256", "step"}` (a ladder route) switches one route as qb's own config edit: the daemon
+- Superseded by section 11 (2026-12-01): the page no longer switches a route of qb, and
+  `PUT /api/models/routes/<alias>` is gone. As first built, it took `{"sha256": <the page's>,
+  "model", "effort"}` (a pin) or `{"sha256", "step"}` (a ladder route) and switched one route as
+  qb's own config edit: the daemon
   reads the config again, refuses `409` `changed` when its hash is not the page's, checks the
   model against the pin's vendor's models, the effort against C4G's efforts and the step against
   the role's steps (the gateway's and qbd's) (`400` `invalid`), and sends `PUT /v1/model/config/routes` with every item
@@ -242,8 +244,7 @@ C4G (the gateway) and C4 (qbd), both already vendored at the pin.
   route and a ladder's candidates (qbd's roles) are not switched here. The daemon never writes a
   file of qb and logs no body.
 - `api.models_edit = false` (default `true`) makes the page read-only: the switch is `403`
-  `read_only` before qb is asked. An install whose gateway also serves another assistant sets it
-  until the owner wants the dashboard to switch that assistant's models.
+  `read_only` before it is asked (section 11: the engine, no longer qb).
 - The page is a sub-tab of Settings, `#/settings/models`, one screen: the routes the install
   uses first, the rest folded; the logins with a bar per window.
 
@@ -270,6 +271,46 @@ settings, they now have one place.
   is its own field, editable in place and saved by the same `settings_set`; a general hit links
   to its page. The search reads each plugin's settings fresh and asks the host nothing new. A
   general setting added later is listed in the client's search index beside its block.
+
+### 11. The conversation's real model, words for each route (amendment, 2026-12-01)
+
+The owner saw "Conversation `chat`: claude-sonnet-5-5" on the page while the assistant answered on
+Opus: the page read the configured route `engine.default_route` and qb's route behind it, but the
+owner had switched the model in the chat with `/model opus --global`, which the engine keeps in
+its journal (C8 `DefaultRoute`, ADR-0094), not in either config. The owner also asked for a choice
+of model on the page and for each row in plain words.
+
+- The conversation's model is the engine's, read over C6 (the crate already speaks it, ADR-0138)
+  with `engine.c6_socket` and `engine.owner_session` set: `status` of the owner session gives the
+  route its next turn runs on (its own `/model`, else the default), and `status` of
+  `models::DEFAULT_PROBE`, a key no turn ever runs on, gives the engine's default route (a global
+  `/model`, else the configured one), as C6 `SessionStatus.route` defines it for a key without a
+  session. `GET /api/models` answers them as `chat`: `current`, `default`, `configured` (the alias
+  of `engine.default_route`), `editable` and `choices`, each alias of the gateway with the model and
+  effort it runs while its first login answers (a pin's own, a chain's first step, a ladder
+  route's step's first candidate). Without the engine or the owner session `chat` is `null` and
+  `chat_reason` says why (`not_configured`, `unavailable`); the rest of the page is as before. The
+  page shows the conversation as its own row with the model in force, and says when this
+  conversation differs from the default (until `/new`) and when the default is not the configured
+  route.
+- `PUT /api/models/chat` with `{"route": <alias>}` is the owner's `/model <alias> --global`: C6
+  `set_route` with `global` on the owner session. The engine stores it in its journal, keeps it
+  across restarts, clears it when the alias is the configured one and refuses an alias its gateway
+  does not list (`400` `refused` with its words); a body without a C6 alias is `400` `invalid`.
+  Nothing restarts and no config file is written; the turn running finishes on its model.
+  `api.models_edit = false` refuses it `403` `read_only` before the engine is asked.
+- The routes of qb are not switched from the page any more: qb's config edit (C4G `PUT
+  /v1/model/config/routes`, qb 0.3.0) renders every `[[routes]]` item anew at the place of the
+  first one, so comments inside an item are lost and the comments between items (on a real
+  install, the notes on why a route is pinned to a login) move below the last route. The page says
+  in plain words that the other rows are changed in qb's settings and why. When qb edits an item in
+  place, the switch of section 9 can come back.
+- Each row says what the route is for in one line: the uses the install's route keys name, with a
+  built-in line per use; for any other alias, the owner's words of `[api.routes.<alias>]` `name`
+  and `note` (C9 0.29.0), since only the install knows what its other routes serve (another
+  assistant's judge, its cheap jobs); else a ladder route is offered as a choice for `/model` and
+  any other is "another job on this server". The alias is shown small beside the name, and the
+  effort where a route or a candidate names one.
 
 ## Consequences
 

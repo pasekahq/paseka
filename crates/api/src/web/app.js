@@ -813,86 +813,99 @@
     return ladder ? (ladder.steps || []).find(function (s) { return s.step === step; }) || null : null;
   }
 
-  function stepText(page_, role, step) {
-    const s = ladderStep(page_, role, step);
-    const first = s && s.candidates && s.candidates[0];
-    return t('mod_step', { n: step }) + (first ? ': ' + candidateText(first) : '');
+  // What a route is for, in the owner's words: the uses the install's keys name, else the name of
+  // `[api.routes.<alias>]`, else a ladder step or the alias; and one line of what it does.
+  // With `chat`, the conversation has its own row and is left out here.
+  function routeWords(r, chat) {
+    const uses = (r.uses || []).filter(function (u) { return !chat || u !== 'conversation'; });
+    if (uses.length) {
+      return {
+        name: uses.map(function (u) { return t('mod_use_' + u); }).join(', '),
+        hint: r.note || uses.map(function (u) { return t('mod_hint_' + u); }).join('; '),
+      };
+    }
+    if (r.name) return { name: r.name, hint: r.note || '' };
+    if (r.kind === 'ladder') return { name: t('mod_ladder_name', { a: r.alias }), hint: r.note || t('mod_hint_ladder') };
+    return { name: r.alias, hint: r.note || t('mod_hint_other') };
   }
 
-  // What a route is for, in the owner's words; the alias when the install names no use.
-  function routeName(r) {
-    return r.uses && r.uses.length ? r.uses.map(function (u) { return t('mod_use_' + u); }).join(', ') : r.alias;
+  // A route's model, effort and, for a ladder route, its step's reserve: what qb runs it on.
+  function routeModel(r, page_) {
+    if (r.kind === 'ladder') {
+      const s = ladderStep(page_, r.role, r.step);
+      const first = s && s.candidates && s.candidates[0];
+      const reserve = s ? (s.candidates || []).slice(1) : [];
+      const step = t('mod_step', { n: r.step });
+      return {
+        text: first ? candidateText(first) : step,
+        extra: step + (reserve.length ? ' · ' + t('mod_reserve', { m: reserve.map(function (c) { return candidateText(c) + ' (' + c.vendor + ')'; }).join(', ') }) : ''),
+      };
+    }
+    if (r.kind === 'chain') return { text: (r.chain || []).map(candidateText).join(' → '), extra: t('mod_chain') };
+    return { text: candidateText({ model: r.model || '—', effort: r.effort }), extra: '' };
   }
 
-  // The save button of one route: hidden until a choice changes; a refusal is said in words.
-  function routeSave(r, page_, note, body, redraw) {
-    const button = h('button.btn.btn-small', { type: 'button', text: t('mod_save'), hidden: true });
-    button.addEventListener('click', function () {
-      button.disabled = true;
-      note.textContent = t('mod_saving');
-      api('PUT', '/api/models/routes/' + encodeURIComponent(r.alias), Object.assign({ sha256: page_.sha256 }, body())).then(function () {
-        note.textContent = t('mod_saved');
-        window.setTimeout(redraw, 700);
-      }, function (err) {
-        button.disabled = false;
-        note.textContent = err.code === 'changed' ? t('mod_changed')
-          : err.code === 'read_only' ? t('mod_read_only')
+  function routeRow(r, page_) {
+    const words = routeWords(r, page_.chat);
+    const model = routeModel(r, page_);
+    return h('li.mod-row', null,
+      h('div.mod-what', null, h('b', { text: words.name }),
+        words.name !== r.alias ? h('span.mod-alias', { text: r.alias }) : null,
+        words.hint ? h('span.small.muted.mod-hint', { text: words.hint }) : null),
+      h('div.mod-control', null, h('span', { text: model.text })),
+      h('span.small.mod-state.is-' + (r.state || 'unknown'), { text: routeStateText(r.state, r.resets_local) }),
+      model.extra ? h('p.small.muted.mod-reserve', { text: model.extra }) : null);
+  }
+
+  // The model of the conversation as the engine keeps it (ADR-0130 section 11): the one in force,
+  // the default, and the configured route when they differ; switched as the owner's
+  // `/model <alias> --global` does.
+  function chatRow(chat, page_, redraw) {
+    const all = chat.choices || [];
+    const label = function (alias) {
+      const c = all.find(function (x) { return x.alias === alias; });
+      return c && c.model ? candidateText(c) + ' (' + alias + ')' : alias;
+    };
+    // The aliases offered: the ladder's, which `/model` names, and the ones in force or configured;
+    // every alias of the gateway when that leaves no choice.
+    const ladder = function (alias) { return (page_.routes || []).some(function (r) { return r.alias === alias && r.kind === 'ladder'; }); };
+    const offered = all.filter(function (c) { return ladder(c.alias) || [chat.current, chat.default, chat.configured].includes(c.alias); });
+    const choices = offered.length > 1 ? offered : all;
+    const route_ = (page_.routes || []).find(function (r) { return r.alias === chat.current; }) || {};
+    const note = h('p.small.mod-note', { role: 'status' });
+    let control;
+    if (chat.editable && choices.length) {
+      const select = h('select', { 'aria-label': t('mod_model_of', { r: t('mod_use_conversation') }) },
+        choices.map(function (c) { return h('option', { value: c.alias, text: label(c.alias) }); }));
+      if (!choices.some(function (c) { return c.alias === chat.current; })) select.insertBefore(h('option', { value: chat.current, text: chat.current }), select.firstChild);
+      select.value = chat.current;
+      const save = h('button.btn.btn-small', { type: 'button', text: t('mod_save'), hidden: true });
+      select.addEventListener('change', function () { save.hidden = select.value === chat.current; note.textContent = ''; });
+      save.addEventListener('click', function () {
+        save.disabled = true;
+        note.textContent = t('mod_saving');
+        api('PUT', '/api/models/chat', { route: select.value }).then(function (now) {
+          note.textContent = t('mod_saved_chat', { m: label(now.current) });
+          window.setTimeout(redraw, 1200);
+        }, function (err) {
+          save.disabled = false;
+          note.textContent = err.code === 'read_only' ? t('mod_read_only')
             : err.code === 'refused' ? t('mod_refused', { m: err.message })
               : t('error', { m: err.message });
+        });
       });
-    });
-    return button;
-  }
-
-  function routeRow(r, page_, redraw) {
-    const name = routeName(r);
-    const note = h('p.small.mod-note', { role: 'status' });
-    const editable = page_.editable && r.editable;
-    let control;
-    let extra = null;
-    if (r.kind === 'ladder') {
-      const steps = r.steps || [];
-      if (editable && steps.length > 1) {
-        const select = h('select', { 'aria-label': t('mod_step_of', { r: name }) },
-          steps.map(function (n) { return h('option', { value: String(n), text: stepText(page_, r.role, n) }); }));
-        select.value = String(r.step);
-        const save = routeSave(r, page_, note, function () { return { step: Number(select.value) }; }, redraw);
-        select.addEventListener('change', function () { save.hidden = select.value === String(r.step); note.textContent = ''; });
-        control = h('div.mod-control', null, select, save);
-      } else {
-        control = h('div.mod-control', null, h('span', { text: stepText(page_, r.role, r.step) }));
-      }
-      const s = ladderStep(page_, r.role, r.step);
-      const reserve = s ? (s.candidates || []).slice(1) : [];
-      if (reserve.length) {
-        extra = h('p.small.muted.mod-reserve', { text: t('mod_reserve', { m: reserve.map(function (c) { return candidateText(c) + ' (' + c.vendor + ')'; }).join(', ') }) });
-      }
-    } else if (r.kind === 'chain') {
-      control = h('div.mod-control', null, h('span', { text: (r.chain || []).map(candidateText).join(' → ') }));
-      extra = h('p.small.muted.mod-reserve', { text: t('mod_chain') });
-    } else if (editable && (r.models || []).length) {
-      const models = h('select', { 'aria-label': t('mod_model_of', { r: name }) },
-        r.models.map(function (m) { return h('option', { value: m, text: m }); }));
-      models.value = r.model;
-      const efforts = h('select', { 'aria-label': t('mod_effort_of', { r: name }) },
-        [''].concat(page_.efforts || []).map(function (e) { return h('option', { value: e, text: effortText(e) }); }));
-      efforts.value = r.effort || '';
-      const save = routeSave(r, page_, note, function () { return { model: models.value, effort: efforts.value || null }; }, redraw);
-      const changed = function () {
-        save.hidden = models.value === r.model && efforts.value === (r.effort || '');
-        note.textContent = '';
-      };
-      models.addEventListener('change', changed);
-      efforts.addEventListener('change', changed);
-      control = h('div.mod-control', null, models, efforts, save);
+      control = h('div.mod-control', null, select, save);
     } else {
-      control = h('div.mod-control', null, h('span', { text: candidateText({ model: r.model || '—', effort: r.effort }) }));
+      control = h('div.mod-control', null, h('span', { text: label(chat.current) }));
     }
-    return h('li.mod-row', null,
-      h('div.mod-what', null, h('b', { text: name }), r.uses && r.uses.length ? h('span.small.muted', { text: ' ' + r.alias }) : null),
+    const lines = [];
+    if (chat.current !== chat.default) lines.push(h('p.small.mod-reserve', { text: t('mod_chat_session', { m: label(chat.current), d: label(chat.default) }) }));
+    if (chat.configured && chat.default !== chat.configured) lines.push(h('p.small.mod-reserve.mod-differs', { text: t('mod_chat_differs', { m: label(chat.configured) }) }));
+    return h('li.mod-row.mod-chat', null,
+      h('div.mod-what', null, h('b', { text: t('mod_use_conversation') }), h('span.small.muted.mod-hint', { text: t('mod_hint_conversation') })),
       control,
-      h('span.small.mod-state.is-' + (r.state || 'unknown'), { text: routeStateText(r.state, r.resets_local) }),
-      extra, note);
+      h('span.small.mod-state.is-' + (route_.state || 'unknown'), { text: routeStateText(route_.state, route_.resets_local) }),
+      lines, note);
   }
 
   function windowRow(name, used, resets, known) {
@@ -927,16 +940,24 @@
       if (route()[0] !== 'settings' || route()[1] !== 'models') return;
       V.clear(models);
       models.appendChild(h('h2.h2', { text: t('mod_models') }));
-      const routes = (page_.routes || []).slice().sort(function (a, b) {
-        return (b.uses && b.uses.length ? 1 : 0) - (a.uses && a.uses.length ? 1 : 0);
+      const chat = page_.chat;
+      // With the engine's answer the conversation is its own row; the route the config names for
+      // it stays as a row only when the install uses it for something else too.
+      const routes = (page_.routes || []).filter(function (r) {
+        return !chat || !(r.uses || []).includes('conversation') || r.uses.length > 1;
+      }).sort(function (a, b) {
+        const rank = function (r) { return r.uses && r.uses.length ? 0 : r.name ? 1 : r.kind === 'ladder' ? 2 : 3; };
+        return rank(a) - rank(b);
       });
       const used = routes.filter(function (r) { return r.uses && r.uses.length; }).length;
-      const rows = routes.map(function (r) { return routeRow(r, page_, renderModels); });
+      const rows = routes.map(function (r) { return routeRow(r, page_); });
       const head = h('li.mod-row.mod-head', { 'aria-hidden': 'true' },
         h('span', { text: t('mod_col_what') }), h('span', { text: t('mod_col_model') }), h('span', { text: t('mod_col_state') }));
-      const ul = h('ul.mod-list', null, head);
-      models.appendChild(rows.length ? V.fold(ul, rows, Math.max(used, 6)) : h('p.empty', { text: t('mod_no_routes') }));
-      if (!page_.editable) models.appendChild(h('p.small.muted', { text: t('mod_why_' + (page_.edit_reason || 'read_only')) }));
+      const ul = h('ul.mod-list', null, head, chat ? chatRow(chat, page_, renderModels) : null);
+      models.appendChild(rows.length || chat ? V.fold(ul, rows, Math.max(used + 2, 4)) : h('p.empty', { text: t('mod_no_routes') }));
+      if (!chat && page_.chat_reason) models.appendChild(h('p.small.muted', { text: t('mod_chat_' + page_.chat_reason) }));
+      else if (chat && !chat.editable) models.appendChild(h('p.small.muted', { text: t('mod_why_read_only') }));
+      if (rows.length) models.appendChild(h('p.small.muted', { text: t('mod_in_qb') }));
       const list = page_.logins || [];
       if (list.length) logins.appendChild(V.fold(h('ul.mod-logins'), list.map(loginItem), 6));
       else logins.appendChild(h('p.empty', { text: t('mod_no_logins') }));

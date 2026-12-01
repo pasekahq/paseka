@@ -1,7 +1,8 @@
-//! `paseka-api`'s page "Models and subscriptions" (ADR-0130 section 9) against a fake qb gateway
-//! and a fake qbd on Unix sockets: what the page shows (names, models, efforts, states and shares
-//! only, never a credential), and the switch of a route as qb's own config edit with the page's
-//! hash, refused on a read-only install and on a config changed since the read.
+//! `paseka-api`'s page "Models and subscriptions" (ADR-0130 sections 9 and 11) against a fake qb
+//! gateway and a fake qbd on Unix sockets and a fake engine: what the page shows (names, models,
+//! efforts, states and shares only, never a credential), the conversation's model as the engine
+//! keeps it, and its switch as the engine's C6 `set_route` with `global` (the owner's
+//! `/model --global`), refused on a read-only install; qb's config is never written.
 
 #![allow(clippy::unwrap_used)]
 
@@ -12,16 +13,67 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use std::collections::BTreeMap;
+
 use paseka_api::config::Settings;
-use paseka_api::host::Socket;
+use paseka_api::engine::Engine;
+use paseka_api::host::{Refusal, Socket};
 use paseka_api::http::{Request, Response};
-use paseka_api::models::Qb;
+use paseka_api::models::{DEFAULT_PROBE, Note, Qb};
 use paseka_api::server::Server;
 use serde_json::{Value, json};
 
 const HOST: &str = "127.0.0.1:8760";
 const NOW: u64 = 1_800_000_000;
 const BEARER: &str = "fake-qbd-bearer-0123";
+const OWNER: &str = "owner:main";
+
+/// The fake engine: the routes stored per session key and as the default, the configured route
+/// `chat`, and every C6 request it got. Like the engine, a global `set_route` to the configured
+/// alias clears the stored default, and an alias the gateway does not list is `bad_request`.
+#[derive(Default)]
+struct Journal {
+    sessions: BTreeMap<String, String>,
+    default: Option<String>,
+    calls: Vec<(String, Value)>,
+}
+
+struct FakeEngine(Arc<Mutex<Journal>>);
+
+impl Engine for FakeEngine {
+    fn call(&self, method: &str, body: &Value) -> Result<Value, Refusal> {
+        let mut j = self.0.lock().unwrap();
+        j.calls.push((method.to_owned(), body.clone()));
+        let session = body["session"].as_str().unwrap().to_owned();
+        match method {
+            "status" => {
+                let route = j
+                    .sessions
+                    .get(&session)
+                    .or(j.default.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| "chat".into());
+                Ok(json!({"session": session, "running": false, "since": 0,
+                    "queue_depth": 0, "route": route}))
+            }
+            "set_route" => {
+                let route = body["route"].as_str().unwrap().to_owned();
+                if !["deep", "quick", "chat", "compact", "relay"].contains(&route.as_str()) {
+                    return Err(Refusal::new(
+                        "invalid",
+                        format!("unknown route alias {route:?}"),
+                    ));
+                }
+                if body["global"] == true {
+                    j.default = (route != "chat").then(|| route.clone());
+                }
+                j.sessions.insert(session.clone(), route.clone());
+                Ok(json!({"session": session, "route": route, "global": body["global"]}))
+            }
+            _ => Err(Refusal::new("internal", "no such method")),
+        }
+    }
+}
 
 /// A directory removed on drop.
 struct Scratch(PathBuf);
@@ -290,6 +342,7 @@ struct Bed {
     server: Server,
     gateway: Arc<Mutex<Gateway>>,
     qbd: Arc<Mutex<Vec<Seen>>>,
+    journal: Arc<Mutex<Journal>>,
     dir: Scratch,
 }
 
@@ -322,17 +375,28 @@ fn bed(name: &str, edit: bool, bearer: bool, qb: bool) -> Bed {
                 ("chat".into(), "conversation"),
                 ("compact".into(), "compression"),
             ],
+            owner_session: Some(OWNER.into()),
+            notes: BTreeMap::from([(
+                "relay".to_owned(),
+                Note {
+                    name: Some("Relay judge".into()),
+                    note: Some("checks the agents' work".into()),
+                },
+            )]),
         }),
     };
+    let journal = Arc::new(Mutex::new(Journal::default()));
     let server = Server::with(
         settings,
         Box::new(Socket::new(&dir.0.join("plugins.sock"))),
         Box::new(|| NOW),
-    );
+    )
+    .with_engine(Some(Box::new(FakeEngine(Arc::clone(&journal)))));
     Bed {
         server,
         gateway,
         qbd,
+        journal,
         dir,
     }
 }
@@ -422,7 +486,6 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     assert_eq!(answer.status, 200, "{:?}", body(&answer));
     let page = body(&answer);
     assert_eq!(page["editable"], true);
-    assert_eq!(page["sha256"], "sha-1");
     assert_eq!(page["efforts"], json!(["low", "medium", "high", "max"]));
 
     let chat = route(&page, "chat");
@@ -432,11 +495,61 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     );
     assert_eq!(chat["uses"], json!(["conversation"]));
     assert_eq!(chat["logins"], json!(["sub-login"]));
-    assert_eq!(
-        chat["models"],
-        json!(["model-large", "model-small", "model-tiny"])
-    );
+    // No route of qb is switched from the page: qb's config edit would move its comments.
+    for r in page["routes"].as_array().unwrap() {
+        assert_eq!(r["editable"], false, "{}", r["alias"]);
+        assert!(r.get("models").is_none(), "{}", r["alias"]);
+    }
     assert_eq!(route(&page, "compact")["uses"], json!(["compression"]));
+    // The owner's words for a route the install's keys do not name.
+    let relay = route(&page, "relay");
+    assert_eq!(
+        (&relay["name"], &relay["note"]),
+        (&json!("Relay judge"), &json!("checks the agents' work"))
+    );
+    assert!(route(&page, "deep").get("name").is_none());
+
+    // The conversation as the engine keeps it: nothing stored, so the configured route.
+    let conversation = &page["chat"];
+    assert_eq!(page["chat_reason"], Value::Null);
+    assert_eq!(
+        (
+            &conversation["current"],
+            &conversation["default"],
+            &conversation["configured"]
+        ),
+        (&json!("chat"), &json!("chat"), &json!("chat"))
+    );
+    assert_eq!(conversation["editable"], true);
+    let choice = |alias: &str| {
+        conversation["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["alias"] == alias)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(choice("chat")["model"], "model-large");
+    // A ladder route runs its step's first candidate, with its effort.
+    assert_eq!(
+        (&choice("deep")["model"], &choice("deep")["effort"]),
+        (&json!("model-large"), &json!("high"))
+    );
+    assert_eq!(choice("quick")["model"], "model-small");
+    assert_eq!(choice("relay")["model"], "model-large");
+    let asked: Vec<Value> = bed
+        .journal
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .map(|c| c.1.clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [json!({"session": OWNER}), json!({"session": DEFAULT_PROBE})]
+    );
     let deep = route(&page, "deep");
     assert_eq!(
         (&deep["kind"], &deep["step"], &deep["steps"]),
@@ -445,11 +558,7 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     let quick = route(&page, "quick");
     assert_eq!(quick["state"], "exhausted");
     assert_eq!(quick["resets_local"], "2027-01-15 09:00");
-    let relay = route(&page, "relay");
-    assert_eq!(
-        (&relay["kind"], &relay["editable"]),
-        (&json!("chain"), &json!(false))
-    );
+    assert_eq!(relay["kind"], "chain");
     assert_eq!(relay["chain"][1]["effort"], "low");
 
     let ladder = &page["ladders"][0];
@@ -522,87 +631,97 @@ fn without_qbd_the_logins_are_named_from_the_gateway() {
 }
 
 #[test]
-fn a_switch_is_qbs_own_config_edit_with_the_pages_hash() {
+fn the_conversations_switch_is_the_engines_global_set_route_and_qb_is_never_written() {
     let bed = bed("switch", true, true, true);
     let cookie = sign_in(&bed);
-    let put = |alias: &str, body: Value| {
-        bed.server.handle(&request(
-            "PUT",
-            &format!("/api/models/routes/{alias}"),
-            &cookie,
-            &body.to_string(),
-        ))
+    let put = |target: &str, body: &Value| {
+        bed.server
+            .handle(&request("PUT", target, &cookie, &body.to_string()))
     };
-    let answer = put(
-        "chat",
-        json!({"sha256": "sha-1", "model": "model-small", "effort": "high"}),
+    // The owner switched this session alone to `quick` in the chat (`/model quick`).
+    bed.journal
+        .lock()
+        .unwrap()
+        .sessions
+        .insert(OWNER.into(), "quick".into());
+    let page = body(
+        &bed.server
+            .handle(&request("GET", "/api/models", &cookie, "")),
     );
+    assert_eq!(
+        (&page["chat"]["current"], &page["chat"]["default"]),
+        (&json!("quick"), &json!("chat"))
+    );
+
+    let answer = put("/api/models/chat", &json!({"route": "deep"}));
     assert_eq!(answer.status, 200, "{:?}", body(&answer));
-    assert_eq!(body(&answer)["written"], true);
-    let new_sha = body(&answer)["sha256"].as_str().unwrap().to_owned();
-    let sent = puts(&bed);
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].header("if-match"), Some("\"sha-1\""));
-    let mut expected = config_routes();
-    expected[2]["model"] = json!("model-small");
-    expected[2]["effort"] = json!("high");
-    assert_eq!(sent[0].body, json!({"routes": expected}));
-
-    // The page's hash is now stale: refused before qb is asked to write.
-    let stale = put("deep", json!({"sha256": "sha-1", "step": 2}));
-    assert_eq!(stale.status, 409);
-    assert_eq!(body(&stale)["refusal"]["code"], "changed");
-    assert_eq!(puts(&bed).len(), 1);
-
-    let step = put("deep", json!({"sha256": new_sha, "step": 2}));
-    assert_eq!(step.status, 200, "{:?}", body(&step));
-    let sent = puts(&bed);
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].body["routes"][0]["difficulty"], 2);
-    assert_eq!(sent[1].body["routes"][2]["model"], "model-small");
-
-    // A step only qbd's ladder has (no route names it) can be chosen too, so a switch can
-    // always go back.
-    let sha = bed.gateway.lock().unwrap().sha256.clone();
-    let tiny = put("quick", json!({"sha256": sha, "step": 3}));
-    assert_eq!(tiny.status, 200, "{:?}", body(&tiny));
-    let sent = puts(&bed);
-    assert_eq!(sent.len(), 3);
-    assert_eq!(sent[2].body["routes"][1]["difficulty"], 3);
-    let sha = bed.gateway.lock().unwrap().sha256.clone();
-
-    for (alias, ask, status, code) in [
+    assert_eq!(body(&answer), json!({"current": "deep", "default": "deep"}));
+    let sets: Vec<Value> = bed
+        .journal
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .filter(|c| c.0 == "set_route")
+        .map(|c| c.1.clone())
+        .collect();
+    assert_eq!(
+        sets,
+        [json!({"session": OWNER, "route": "deep", "global": true})]
+    );
+    let page = body(
+        &bed.server
+            .handle(&request("GET", "/api/models", &cookie, "")),
+    );
+    assert_eq!(
         (
-            "chat",
-            json!({"sha256": sha, "model": "model-other"}),
-            400,
-            "invalid",
+            &page["chat"]["current"],
+            &page["chat"]["default"],
+            &page["chat"]["configured"]
         ),
-        (
-            "chat",
-            json!({"sha256": sha, "model": "model-large", "effort": "huge"}),
-            400,
-            "invalid",
-        ),
-        ("deep", json!({"sha256": sha, "step": 7}), 400, "invalid"),
-        (
-            "relay",
-            json!({"sha256": sha, "model": "model-small"}),
-            400,
-            "invalid",
-        ),
-        (
-            "nowhere",
-            json!({"sha256": sha, "model": "model-small"}),
-            404,
-            "not_found",
-        ),
+        (&json!("deep"), &json!("deep"), &json!("chat"))
+    );
+
+    // Back to the configured route: the engine clears its stored default.
+    let back = put("/api/models/chat", &json!({"route": "chat"}));
+    assert_eq!(body(&back), json!({"current": "chat", "default": "chat"}));
+
+    for (ask, status, code) in [
+        (json!({"route": "gpt"}), 400, "refused"),
+        (json!({"route": "Not An Alias"}), 400, "invalid"),
+        (json!({}), 400, "invalid"),
     ] {
-        let answer = put(alias, ask);
-        assert_eq!(answer.status, status, "{alias}: {:?}", body(&answer));
-        assert_eq!(body(&answer)["refusal"]["code"], code, "{alias}");
+        let answer = put("/api/models/chat", &ask);
+        assert_eq!(answer.status, status, "{ask}: {:?}", body(&answer));
+        assert_eq!(body(&answer)["refusal"]["code"], code, "{ask}");
     }
-    assert_eq!(puts(&bed).len(), 3, "a refused switch reached qb");
+    // The old switch of a qb route is gone.
+    let old = put(
+        "/api/models/routes/chat",
+        &json!({"sha256": "sha-1", "model": "model-small"}),
+    );
+    assert_eq!(old.status, 404);
+    assert!(puts(&bed).is_empty(), "the page wrote qb's config");
+}
+
+#[test]
+fn without_the_engine_the_conversation_is_not_shown_and_not_switched() {
+    let bed = bed("noengine", true, true, true);
+    let cookie = sign_in(&bed);
+    let server = bed.server.with_engine(None);
+    let page = body(&server.handle(&request("GET", "/api/models", &cookie, "")));
+    assert_eq!(page["chat"], Value::Null);
+    assert_eq!(page["chat_reason"], "not_configured");
+    assert_eq!(page["editable"], false);
+    assert_eq!(route(&page, "chat")["model"], "model-large");
+    let answer = server.handle(&request(
+        "PUT",
+        "/api/models/chat",
+        &cookie,
+        &json!({"route": "deep"}).to_string(),
+    ));
+    assert_eq!(answer.status, 404);
+    assert_eq!(body(&answer)["refusal"]["code"], "not_configured");
 }
 
 #[test]
@@ -615,15 +734,25 @@ fn a_read_only_install_never_writes() {
     );
     assert_eq!(page["editable"], false);
     assert_eq!(page["edit_reason"], "read_only");
-    assert_eq!(route(&page, "chat")["editable"], false);
+    assert_eq!(page["chat"]["editable"], false);
+    assert_eq!(page["chat"]["current"], "chat");
     let answer = bed.server.handle(&request(
         "PUT",
-        "/api/models/routes/chat",
+        "/api/models/chat",
         &cookie,
-        &json!({"sha256": "sha-1", "model": "model-small"}).to_string(),
+        &json!({"route": "deep"}).to_string(),
     ));
     assert_eq!(answer.status, 403);
     assert_eq!(body(&answer)["refusal"]["code"], "read_only");
+    assert!(
+        bed.journal
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .all(|c| c.0 != "set_route"),
+        "a read-only install switched the model"
+    );
     assert!(puts(&bed).is_empty());
 }
 

@@ -36,6 +36,13 @@ and credential files are never shown. It needs `qb.socket` in `paseka.toml` (the
 For the logins' state and windows, give the dashboard its own qbd client: add a `[[clients]]`
 entry with a fresh bearer's `bearer_sha256` to qbd's config, put the bearer in a file only this
 account reads, and set `api.qbd_bearer_file` to it (`api.qbd_socket` if qbd is not at
-`/run/qb/qb.sock`). A switch is qb's own edit of the gateway config (`PUT
-/v1/model/config/routes`, with a backup beside the file); set `api.models_edit = false` to make
-the page read-only, for example when the gateway also serves another assistant.
+`/run/qb/qb.sock`).
+
+The first row is the conversation, with the model it really runs on: the engine's, as the owner's
+`/model` set it, read over its C6 socket (`engine.c6_socket` and `engine.owner_session`); the page
+says when it differs from `engine.default_route`. Choosing a model there is the owner's
+`/model <alias> --global` (ADR-0130 section 11): the next message runs on it, and so do new
+conversations and the engine after a restart. Set `api.models_edit = false` to make the page
+read-only. The other rows are changed in qb's own settings, not from the page: qb's config edit
+would move the comments of its file. Give a route the install's keys do not name its words with
+`[api.routes.<alias>]` `name = "..."` and `note = "..."`.
