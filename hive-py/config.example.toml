@@ -50,14 +50,16 @@ AGENT_HOME = "/srv/hive/agent"
 HIVE_CONFIG = "/srv/hive/config.toml"
 
 # Texts the hive gives a head or the secretary, used verbatim. steward_alert takes {date} and {error}.
+# The values below name the samples in this repository. A deployment copies each sample to a file
+# without `.sample`, drops its first line (the SAMPLE note) and names its own file here.
 [texts]
-workspace_context = "texts/workspace-context.md"
-report_request = "texts/report-request.txt"
-series_news_note = "texts/series-news-note.txt"
-result_note = "texts/result-note.txt"
-missed_note = "texts/missed-note.txt"
-steward_prompt = "texts/steward-prompt.txt"
-steward_alert = "texts/steward-alert.txt"
+workspace_context = "texts/workspace-context.md.sample"
+report_request = "texts/report-request.txt.sample"
+series_news_note = "texts/series-news-note.txt.sample"
+result_note = "texts/result-note.txt.sample"
+missed_note = "texts/missed-note.txt.sample"
+steward_prompt = "texts/steward-prompt.txt.sample"
+steward_alert = "texts/steward-alert.txt.sample"
 
 # The one-shot judge of a head card: one C4G turn on gateway_socket per judgement, its route the alias
 # routes maps from the card's step; qb resolves the alias. A retryable failure without retry_after or resets_at
