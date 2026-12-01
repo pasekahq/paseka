@@ -139,6 +139,14 @@ not `paseka-priv`, whose sum it checks: the privileged helper is installed by th
 part 5.2, ADR-0073). It
 never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
+The bot needs nothing in front of it: Telegram updates go straight to `paseka-tg`, and the guest
+gate of ADR-0083 (`telegram.guest_gate_url` and `telegram.guest_gate_token_file` of `paseka.toml`,
+both or neither) is optional, only for a host that already runs one. A fresh install, the
+`minimal` profile included, has none, and `/secret`, `/bug` and the rest work without it. The
+`minimal` profile also enables the plugin host `paseka-plugins` and the dashboard `paseka-api`
+(`paseka plugin enable nutrition`, [plugins](plugins.md); `paseka-api login`,
+[dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
+Telegram Desktop, not Telegram Web ([secrets](secrets.md)).
 A host whose install still runs under the core's old names (ADR-0113) moves to these names by
 [docs/runbooks/host-migration-to-paseka.md](runbooks/host-migration-to-paseka.md).
 

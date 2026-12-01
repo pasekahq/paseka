@@ -36,9 +36,10 @@ live in their own repositories. See the [module list](docs/modules.md) and the
 
 - [Install and release](docs/install.md), [systemd units](docs/systemd.md)
 - [Command line](docs/cli.md), [web dashboard](docs/dashboard.md), [secrets](docs/secrets.md),
+  [plugins and nutrition](docs/plugins.md), [feedback](docs/feedback.md),
   [source connectors](docs/connectors.md)
 - [Development](docs/development.md), [testing](docs/testing.md), [budgets](docs/budgets.md)
-- [Runbooks](docs/runbooks/), [roadmap](ROADMAP.md)
+- [Runbooks](docs/runbooks/), [roadmap](ROADMAP.md), [README по-русски](README.ru.md)
 
 ## Contribute
 
