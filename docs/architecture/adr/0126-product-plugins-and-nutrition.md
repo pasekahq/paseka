@@ -209,7 +209,7 @@ exist once, in the plugin program**, and be reached two ways:
   its `client` tools under `/plugins/<name>/...`, passed through the host. It holds no plugin
   logic and computes nothing a plugin computes. It checks the owner's session (a web login, the
   Telegram Mini App's signed init data) and nothing else.
-- A "waiting for you" question (the dashboards' "Ждёт вас": "one slice of bread or two?") is a
+- A "waiting for you" question (the dashboards' "Waiting for you": "one slice of bread or two?") is a
   record the plugin creates with its options; the bot asks it in the chat, the web and the card
   show it, and an answer from any of them is one `write` tool call. Whichever answers first wins;
   the others show it answered.
@@ -432,7 +432,7 @@ it with its own copy of the rules; an exercise norm is parsed by the dashboard a
 fallback script. Under this record each number has one owner, and every other plugin reads it
 through that owner's tool.
 
-### 11. The first plugin: `nutrition` ("Питание и КБЖУ")
+### 11. The first plugin: `nutrition` ("Nutrition and macros")
 
 #### 11.1 Store
 

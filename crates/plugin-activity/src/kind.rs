@@ -295,7 +295,7 @@ fn new_kind_json(ctx: &Ctx, name: &str) -> Value {
     })
 }
 
-/// The built-in kinds the owner may turn on by hand and has not (ADR-0152): «Шаги».
+/// The built-in kinds the owner may turn on by hand and has not (ADR-0152): "Steps".
 fn offers(conn: &Connection, ctx: &Ctx) -> Result<Vec<Value>, Fail> {
     let mut out = Vec::new();
     for b in source::BUILTINS.iter().filter(|b| b.manual) {
@@ -308,7 +308,7 @@ fn offers(conn: &Connection, ctx: &Ctx) -> Result<Vec<Value>, Fail> {
     Ok(out)
 }
 
-/// A built-in kind's unit is kept: «Шаги» stays in steps (or times).
+/// A built-in kind's unit is kept: "Steps" stays in steps (or times).
 fn builtin_unit_kept(found: Option<&Kind>, unit: Option<&str>) -> Result<(), Fail> {
     if let Some(k) = found
         && let Some(b) = k.builtin.as_deref().and_then(source::builtin)

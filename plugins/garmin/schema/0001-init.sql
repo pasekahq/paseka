@@ -45,7 +45,7 @@ CREATE TABLE sync (
 );
 INSERT INTO sync (id) VALUES (1);
 
--- Questions on «Ждёт вас» (the history's import with its preview); the first answer counts.
+-- Questions on "Waiting for you" (the history's import with its preview); the first answer counts.
 CREATE TABLE waiting (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   about TEXT NOT NULL,

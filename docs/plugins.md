@@ -24,7 +24,7 @@ plugin; there is no second place to type them. The program, not the model, compu
 calories, protein, fat and carbs, per meal, per day, for the week and for 30 days, against targets
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
-waits on, for example when it had to guess an amount. Its tab in the dashboard is "Питание и КБЖУ"
+waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
 (Nutrition) and shows these numbers.
 
 The plugin's schedules are reminder series of the hive: the next ones show under "next" on Home.
@@ -32,30 +32,30 @@ One evening summary of the core carries a block from every plugin that is on (AD
 until you set its time in Settings → General (`summary_time`, `HH:MM` in `engine.timezone`), so
 turning a plugin on sends nothing unasked.
 
-## Finances («Финансы»)
+## Finances ("Finances")
 
 The plugin `finances` (ADR-0142, ADR-0144, ADR-0148, [`plugins/finances`](../plugins/finances/README.md)) is a
 money journal. Tell the assistant what you spent or got ("такси 12 евро"), and it stores the record
 with your words, its category and its currency. It never guesses: without an amount or a currency it
-stores nothing and asks, and the question also waits under «Ждёт вас». Send a photo of a receipt and
+stores nothing and asks, and the question also waits under "Waiting for you". Send a photo of a receipt and
 the assistant logs it once with its shop, number and lines (the photo stays in your archive; the
 same receipt twice is refused, and a purchase you already named gets the receipt attached). An
 order the assistant places for you (food, a taxi) is logged by it once delivered or over, with the
 final amount and its lines, marked «заказ секретаря» on the tab. Deposits you paid and debts
 are balances («Мне должны», «Я должен»), never expenses. Every record keeps its own currency; the
-totals are in the main currency, a setting of the plugin in Settings → Plugins → «Финансы» (EUR by
+totals are in the main currency, a setting of the plugin in Settings → Plugins → "Finances" (EUR by
 default), converted at the reference rate of the record's day (the ECB's; for the dinar the
 National Bank of Serbia's, since the ECB publishes none), which the assistant fetches and stores.
 A total that lacks a rate says which amounts it left out. Its tab shows the month's expenses and
 income, the records, the expenses by category, the open deposits and debts, the expenses of each
 day over 30 days and six months by category, all in whole units with the currency. Its block in the
 evening summary is the day's expenses and open questions. Amounts never leave the install.
-The salary (ADR-0150): name its day of the month and currency in Settings → Plugins → «Финансы»
+The salary (ADR-0150): name its day of the month and currency in Settings → Plugins → "Finances"
 (or tell the assistant), and on that day the assistant asks whether it came in, how much and on
 which day; unanswered, it asks again the next day, three times at most, and stops once the salary
 is logged. It never writes an amount you did not name, not even the usual one.
 
-## Sport and movement («Спорт и движение»)
+## Sport and movement ("Sport and movement")
 
 The plugin `activity` (ADR-0141, ADR-0147, [`plugins/activity`](../plugins/activity/README.md))
 keeps your activity journal with kinds you make yourself: nothing is built in. Tell the assistant
@@ -75,12 +75,12 @@ default. Turn it on, create a Personal API key in Garmin Connect (Settings → P
 `connect.garmin.com/app/settings/personalApiToken`) and send the bot `/secret` with the name
 `GARMIN_API_KEY`. The key stays in the secrets store; the plugin never sees it in the chat and
 never keeps it. Every hour the host syncs the last three days of steps and workouts through
-Garmin's official Personal API, and «Спорт и движение» takes each day's steps and each workout
+Garmin's official Personal API, and "Sport and movement" takes each day's steps and each workout
 once (a re-sync changes an entry in place, never adds one). A device type it does not know yet is
-one question under «Ждёт вас»: which of your kinds it is, or to ignore it. When a manual entry and
+one question under "Waiting for you": which of your kinds it is, or to ignore it. When a manual entry and
 the watch's describe the same thing, it asks which to keep. After the first sync it asks once
 whether to import the history, with a preview of how many workouts by type since when. Settings →
 Plugins → Garmin shows the key's state, the last sync and its error in plain words. A key lasts
 from 30 days to a year, and Garmin emails a week before it ends. Garmin's API for individuals is
-new (October 2026) and may change. If it breaks, «Спорт и движение» keeps working with manual
+new (October 2026) and may change. If it breaks, "Sport and movement" keeps working with manual
 entries.

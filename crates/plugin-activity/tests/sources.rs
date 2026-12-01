@@ -313,7 +313,7 @@ fn steps_and_runs_file_into_the_built_in_kinds_with_no_question() {
 /// A run's record is the source's, not Garmin's (ADR-0152 section 5): distance, duration, pace,
 /// average heart rate, elevation gain, date and source id. Heart rate and climb show in the run
 /// line when the source sent them and stay empty otherwise; a Strava-style `run` record files into
-/// the same «Бег» and reads the same way.
+/// the same "Running" and reads the same way.
 #[test]
 fn a_run_carries_heart_rate_and_climb_from_garmin_or_strava() {
     let s = Store::new("run-hr");
@@ -498,7 +498,7 @@ fn a_workout_type_is_one_question_that_says_how_many_and_since_when_and_is_kept(
         about("«дыхательная практика» — 1 тренировка от 12.01.2026")["options"][0],
         json!("Записывать в „Дыхательная практика“ — сейчас и всегда")
     );
-    // Each type says in one line what it is (msg:15261: «непонятно что за брисворк»).
+    // Each type says in one line what it is (msg:15261: the owner could not tell what "breathwork" was).
     for (word, line) in [
         (
             "«дыхательная практика»",
@@ -517,7 +517,7 @@ fn a_workout_type_is_one_question_that_says_how_many_and_since_when_and_is_kept(
         let text = about(word)["question"].as_str().unwrap().to_owned();
         assert!(text.contains(line), "{text}");
     }
-    // The Settings list «Типы тренировок с часов» says the same line.
+    // The Settings list "Workout types from the watch" says the same line.
     let listed = s.ok("activity_source_types", json!({}));
     let boulder = listed["items"]
         .as_array()
@@ -631,7 +631,7 @@ fn an_existing_kind_takes_minutes_from_a_workout() {
 }
 
 /// The state of the reference deployment before steps and runs were built in: their records and
-/// old-style questions wait. Listing «Ждёт вас» files them into the built-in kinds and closes
+/// old-style questions wait. Listing "Waiting for you" files them into the built-in kinds and closes
 /// their questions; another type's question is reworded.
 #[test]
 fn steps_and_runs_that_waited_before_are_filed_and_their_questions_closed() {
@@ -732,7 +732,7 @@ fn steps_and_runs_that_waited_before_are_filed_and_their_questions_closed() {
     assert_eq!(s.count("SELECT COUNT(*) FROM entry"), 3);
 }
 
-/// Settings → Plugins → «Спорт и движение» lists each type from the watch and where it goes; a
+/// Settings → Plugins → "Sport and movement" lists each type from the watch and where it goes; a
 /// change holds for later workouts and moves the ones already recorded, back and forth.
 #[test]
 fn the_owner_files_a_type_elsewhere_in_settings_and_its_entries_move() {
@@ -829,7 +829,7 @@ fn the_owner_files_a_type_elsewhere_in_settings_and_its_entries_move() {
     assert_eq!(code, RefusalCode::NotFound);
 }
 
-/// Steps without a watch: the owner turns the built-in «Шаги» on by hand from Settings and logs
+/// Steps without a watch: the owner turns the built-in "Steps" on by hand from Settings and logs
 /// them; a watch connected later fills the same kind, with no question.
 #[test]
 fn steps_turn_on_by_hand_and_a_watch_later_fills_them() {
@@ -892,7 +892,7 @@ fn conflict(tag: &str) -> (Store, Garmin, Value) {
         steps: Some(8000),
         ..Garmin::default()
     };
-    // The owner's «шаги» is the built-in kind: the watch's steps go there with no type question.
+    // The owner's "steps" kind is the built-in kind: the watch's steps go there with no type question.
     let synced = s.sync("e1", "2026-01-15", &mut garmin);
     assert_eq!(synced["held"], json!(1), "{synced}");
     assert_eq!(synced["imported"], json!(0));

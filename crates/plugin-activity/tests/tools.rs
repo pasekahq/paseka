@@ -136,7 +136,7 @@ fn the_package_ships_no_kind() {
     let s = Store::new("no-kind");
     assert_eq!(s.op(Op::Seed).result.unwrap()["kinds_added"], json!(0));
     let kinds = s.ok("activity_kinds", json!({}));
-    // Only the built-in «Шаги» is offered to turn on (ADR-0152); no kind is stored.
+    // Only the built-in "Steps" is offered to turn on (ADR-0152); no kind is stored.
     let items = kinds["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{kinds}");
     assert_eq!(items[0]["id"], Value::Null);
