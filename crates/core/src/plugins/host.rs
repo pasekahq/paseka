@@ -898,8 +898,10 @@ impl Host {
     }
 
     /// The schedules of the enabled plugins that should be hive series now: each `[[schedule]]`
-    /// with a `cron`, and each with an `at_setting` whose value today is a time (ADR-0129
-    /// section 9). A schedule with only `every` makes none yet.
+    /// with a `cron`, each with an `at_setting` whose value today is a time (ADR-0129
+    /// section 9), and each with a `day_setting` too whose value is a day of the month from 1 to
+    /// 28, on that day and its `days` - 1 days after (ADR-0150). A schedule with only `every`
+    /// makes none yet.
     pub fn wanted_series(&self) -> Vec<Wanted> {
         let lang = self.settings.lang;
         let mut out = Vec::new();
@@ -911,14 +913,26 @@ impl Host {
             let values = self.settings_of(name, lang).unwrap_or_default();
             let title = text_in(&package.manifest.title, lang);
             for schedule in package.manifest.schedule.as_deref().unwrap_or_default() {
-                let cron = match (&schedule.at_setting, &schedule.cron) {
-                    (Some(key), _) => values
+                let value = |key: &str| {
+                    values
                         .iter()
-                        .find(|s| s.key == *key)
-                        .and_then(|s| parse_hhmm(&s.value))
-                        .map(series::daily),
-                    (None, Some(cron)) => Some(cron.clone()),
-                    (None, None) => None,
+                        .find(|s| s.key == key)
+                        .map(|s| s.value.trim().to_owned())
+                };
+                let at = schedule
+                    .at_setting
+                    .as_deref()
+                    .map(|key| value(key).as_deref().and_then(parse_hhmm));
+                let cron = match (&schedule.day_setting, at, &schedule.cron) {
+                    (Some(key), Some(Some(minutes)), _) => value(key)
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .and_then(|day| {
+                            let days = schedule.days.map_or(1, |d| d.clamp(1, 7));
+                            series::monthly(minutes, day, u32::try_from(days).unwrap_or(1))
+                        }),
+                    (None, Some(minutes), _) => minutes.map(series::daily),
+                    (None, None, Some(cron)) => Some(cron.clone()),
+                    (Some(_), _, _) | (None, None, None) => None,
                 };
                 let Some(cron) = cron else {
                     continue;

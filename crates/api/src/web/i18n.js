@@ -394,6 +394,10 @@ window.PasekaI18n = (function () {
       core_task_completion: 'Доводить дело до результата',
       core_parallel_tool_calls: 'Несколько действий сразу',
       core_memory_guidance: 'Что запоминать',
+      core_goal_nudges: 'Подсказки по целям: правила',
+      core_goal_nudges_tone_soft: 'Подсказки по целям: мягкий тон',
+      core_goal_nudges_tone_straight: 'Подсказки по целям: прямой тон',
+      core_goal_nudges_tone_harsh: 'Подсказки по целям: жёсткий тон',
 
       nutrient_energy: 'Энергия',
       nutrient_protein: 'Белок',
@@ -798,6 +802,10 @@ window.PasekaI18n = (function () {
       core_task_completion: 'Finishing the job',
       core_parallel_tool_calls: 'Several actions at once',
       core_memory_guidance: 'What to remember',
+      core_goal_nudges: 'Goal nudges: rules',
+      core_goal_nudges_tone_soft: 'Goal nudges: soft tone',
+      core_goal_nudges_tone_straight: 'Goal nudges: straight tone',
+      core_goal_nudges_tone_harsh: 'Goal nudges: harsh tone',
 
       nutrient_energy: 'Energy',
       nutrient_protein: 'Protein',
