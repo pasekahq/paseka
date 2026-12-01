@@ -284,8 +284,8 @@ fn an_urgent_owner_card_at_step_3_on_the_real_hive() {
 
     let health = server.call(&session, "hive_health", &json!({}));
     let slots = &health["structuredContent"]["snapshot"]["slots"];
-    assert_eq!(slots["urgent_max"], 2, "{health}");
-    assert_eq!(slots["urgent_used"], 0, "{health}");
+    assert_eq!(slots["headroom"], 2, "{health}");
+    assert_eq!(slots["used"], 0, "{health}");
 
     let refused = server.call(
         &session,

@@ -220,14 +220,27 @@ is listed in `sample.missing_cgroups` of Hive meta `resource_gate`. Host IO PSI 
 `io_some_pct`/`io_full_pct`, CPU iowait at `iowait_pct`, RAM reserve, disk, cooldown and the
 missing second CPU sample close it too; the host IO thresholds are the emergency stop.
 
-The urgent lane runs above every ceiling: an urgent head or script is counted against none
-of them and holds no slot of the other classes. At most two urgent cards (`URGENT_MAX`) hold
-starting or running runs at once; a third waits in `queued`. An urgent launch passes the IO
+A lane's head runs, ordinary and urgent-lane alike, are one count (`Dispatcher.active_runs`).
+An ordinary head starts only while the count is below the lane's `slots` (`concurrency`); a
+head on the urgent lane only while it is below `concurrency` plus `api.URGENT_HEADROOM` (2),
+the headroom both kinds share, whatever the number of urgent cards (`Dispatcher.head_room`).
+Urgent-lane runs therefore fill free ordinary slots first, and ordinary cards never use the
+headroom. A count above `concurrency` plus the headroom (a run that took its slot outside
+this admission) stops the newest urgent-lane head run before the next launch
+(`Dispatcher.shed_overload`, event `overload_stop`, the run `interrupted`). When that run
+ends its card goes back to the queue with its workspace, round and feedback (event
+`overload_requeue`): a worker's card to `queued` for a worker of the same round, whose
+prompt says an earlier head of the round was stopped, a reviewer's card staying in `review`
+for a new reviewer. As an urgent card it starts again before any ordinary card once the
+count is below the limit. Ordinary runs and panel members are never stopped by this rule.
+
+An urgent head or script counts against no other ceiling (`max_local_runs`,
+`script_concurrency`); an urgent script holds no head slot. An urgent launch passes the IO
 PSI gate and its cooldown and needs only three hard floors: the host sample was read, free
 disk is at least `[resources] min_free_mb`, and MemAvailable minus starting runs ×
 `per_run_mb` is at least `[admission] urgent_floor_mb` (this floor replaces the
-`reserve_mb` arithmetic for urgent work). Detached gates never pass a closed gate. Running
-work is never stopped, paused or frozen to make room. The `claimed` event of a head or
+`reserve_mb` arithmetic for urgent work). Detached gates never pass a closed gate. No
+ordinary run is stopped, paused or frozen to make room. The `claimed` event of a head or
 script carries `bypass`: `"pressure"` when the host gate admitted no ordinary run, else
 `"cap"` when a ceiling it skipped was full, otherwise `null`. Hive meta `resource_gate`
 keeps the last urgent admission under `last_urgent`: card, run, bypass, the gate reasons it

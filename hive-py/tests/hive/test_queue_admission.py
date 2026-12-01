@@ -2,13 +2,14 @@ import itertools
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 import tomllib
 
 import pytest
 from test_hive import env, hive_cli, mk, REAL_SCHEDULE_GATE
 from test_resources import enable, healthy
-from hive import api, dispatcher, resources, store, watch
+from hive import api, dispatcher, heads, inspect, resources, store, watch
 
 
 def test_global_order_and_watchdog_across_pools(env, tmp_path, monkeypatch):
@@ -321,32 +322,114 @@ def test_urgent_owner_card_runs_sixth_above_concurrency_5_while_the_psi_gate_is_
     assert_still_active(conn, held)
 
 
-def test_a_third_urgent_card_waits_until_one_of_two_ends(env, tmp_path, monkeypatch):
+def end_run(conn, cid):
+    conn.execute("UPDATE runs SET status='exited', handled=1 WHERE card_id=?", (cid,))
+    conn.execute("UPDATE cards SET state='done' WHERE id=?", (cid,))
+
+
+def test_urgent_cards_fill_concurrency_plus_headroom_and_the_next_waits_first(env, tmp_path, monkeypatch):
     cfg, conn, d = shared_pool(env, monkeypatch)
     cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1
-    background = [mk(conn, f'background {i}') for i in range(2)]
-    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(3)]
+    background = mk(conn, 'background')
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(4)]
     d.tick()
     d.tick()
-    assert list(launched(conn)) == [*urgent[:2], background[0]]
-    assert [claim(conn, cid)['admission_class'] for cid in urgent[:2]] == ['urgent', 'urgent']
-    assert api.card_row(conn, urgent[2])['state'] == api.card_row(conn, background[1])['state'] == 'queued'
-    conn.execute("UPDATE runs SET status='exited', handled=1 WHERE card_id=?", (urgent[0],))
-    conn.execute("UPDATE cards SET state='done' WHERE id=?", (urgent[0],))
+    assert list(launched(conn)) == urgent[:1 + api.URGENT_HEADROOM]
+    assert [c['id'] for c in inspect.queue_order(conn, cfg, d.clock())] == [urgent[3], background]
+    end_run(conn, urgent[0])
     d.tick()
-    assert list(launched(conn))[3:] == [urgent[2]]
-    assert api.card_row(conn, background[1])['state'] == 'queued'
+    assert list(launched(conn))[3:] == [urgent[3]]
+    assert api.card_row(conn, background)['state'] == 'queued'
 
 
-def test_urgent_runs_take_no_ordinary_slot(env, tmp_path, monkeypatch):
+def test_urgent_runs_hold_ordinary_slots(env, tmp_path, monkeypatch):
     cfg, conn, d = shared_pool(env, monkeypatch)
     cfg['resources']['max_local_runs'] = cfg['concurrency'] = 2
     urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(2)]
     d.tick()
-    background = [mk(conn, f'background {i}') for i in range(3)]
+    background = [mk(conn, f'background {i}') for i in range(2)]
     d.tick()
-    assert list(launched(conn)) == [*urgent, *background[:2]]
-    assert d.active_runs('task') == 2 and d.urgent_cards() == set(urgent)
+    assert list(launched(conn)) == urgent
+    end_run(conn, urgent[0])
+    d.tick()
+    assert list(launched(conn))[2:] == background[:1]
+
+
+def live_runs(d, monkeypatch):
+    """Runs alive until the dispatcher kills them; returns (live run ids, killed run ids)."""
+    live, killed = set(), []
+    monkeypatch.setattr(d, 'alive', lambda r: r['id'] in live)
+    monkeypatch.setattr(d, 'kill', lambda r: (killed.append(r['id']), live.discard(r['id'])))
+    return live, killed
+
+
+def register(conn, cfg, tmp_path, live, title, feedback=None):
+    """A running urgent-lane worker that took its slot outside the dispatcher's admission, as a detached turn's
+    registration does."""
+    cid = make_pool_card('head', cfg, conn, tmp_path, title, URGENT_OWNER)
+    work = heads.prepare_workspace(cfg, api.card_row(conn, cid))
+    (work / 'draft.txt').write_text('half done')
+    conn.execute("UPDATE cards SET state='running', round=1, workdir=?, feedback=?, version=version+1 WHERE id=?",
+                 (str(work), feedback, cid))
+    rid = conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at,run_dir)
+                          VALUES(?,1,'worker','claude','m','high',3,'','running',?,?)""",
+                       (cid, time.time(), str(work / '.hive' / 'r1'))).lastrowid
+    store.event(conn, cid, 'claimed', {'run': rid, 'role': 'worker', 'round': 1, 'admission_class': 'urgent'})
+    live.add(rid)
+    return cid, rid
+
+
+def active(conn):
+    return {r[0] for r in conn.execute("SELECT id FROM runs WHERE status IN ('starting','running')")}
+
+
+def test_urgent_starts_in_a_row_above_the_limit_never_keep_more_runs_nor_stop_an_ordinary_one(env, tmp_path,
+                                                                                               monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = cfg['concurrency'] = 2
+    live, killed = live_runs(d, monkeypatch)
+    background = [mk(conn, f'background {i}') for i in range(2)]
+    d.tick()
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(4)]
+    d.tick()
+    ordinary = [launched(conn)[cid] for cid in background]
+    limit = cfg['concurrency'] + api.URGENT_HEADROOM
+    for i in range(3):
+        register(conn, cfg, tmp_path, live, f'registered {i}')
+        d.tick()
+        assert len(active(conn)) == limit
+        assert set(ordinary) <= active(conn) and not set(ordinary) & set(killed)
+    assert [api.card_row(conn, cid)['state'] for cid in urgent] == ['running', 'running', 'queued', 'queued']
+
+
+def test_overload_stops_the_newest_urgent_run_and_restarts_it_first_with_its_context(env, tmp_path, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1
+    live, killed = live_runs(d, monkeypatch)
+    background = mk(conn, 'background')
+    d.tick()
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(2)]
+    d.tick()
+    assert list(launched(conn)) == [background, *urgent]
+    waiting = mk(conn, 'background waiting')
+    card, run = register(conn, cfg, tmp_path, live, 'registered', feedback='keep the draft')
+    d.tick()
+    assert killed == [run]
+    stopped = conn.execute('SELECT status, error FROM runs WHERE id=?', (run,)).fetchone()
+    assert tuple(stopped) == ('interrupted', 'stopped for overload')
+    c = api.card_row(conn, card)
+    assert (c['state'], c['round'], c['feedback']) == ('queued', 1, 'keep the draft')
+    assert [q['id'] for q in inspect.queue_order(conn, cfg, d.clock())] == [card, waiting]
+    d.tick()
+    assert api.card_row(conn, card)['state'] == 'queued'
+    end_run(conn, urgent[0])
+    d.tick()
+    again = conn.execute('SELECT * FROM runs WHERE card_id=? ORDER BY id DESC', (card,)).fetchone()
+    assert again['id'] != run and again['round'] == 1 and again['status'] == 'starting'
+    assert 'keep the draft' in again['prompt'] and 'An earlier head of round 1 was stopped' in again['prompt']
+    assert (Path(api.card_row(conn, card)['workdir']) / 'draft.txt').read_text() == 'half done'
+    assert api.card_row(conn, waiting)['state'] == 'queued'
+    assert len(active(conn)) == cfg['concurrency'] + api.URGENT_HEADROOM
 
 
 def test_watchdog_script_overflows_a_full_script_pool_and_background_script_waits(env, tmp_path, monkeypatch):

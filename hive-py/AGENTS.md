@@ -54,8 +54,10 @@ are the deployment's and are never in the tree; `config.example.toml` lists ever
 
 `hive/RESULTS_AND_GATES.md` (Admission) is the canonical description. In short: `api.admission_class` ranks
 cards; an `owner_task` created with `urgent` (the engine passes it only from the owner's main chat) and the cards
-of `[admission] urgent_sources` form the urgent lane, at most `api.URGENT_MAX` cards at once, above every ceiling and
-past the IO PSI gate, held only by the RAM and disk floors. `Dispatcher.spawn` puts a systemd head into
+of `[admission] urgent_sources` form the urgent lane. Ordinary and urgent-lane head runs are one count: an ordinary
+start needs it below `concurrency`, an urgent one below `concurrency` plus `api.URGENT_HEADROOM`, past the IO PSI gate
+and every other ceiling, held only by the RAM and disk floors; above that limit `Dispatcher.shed_overload` stops the
+newest urgent-lane run and its card is requeued first. `Dispatcher.spawn` puts a systemd head into
 `hive-heads.slice`, an urgent one into `hive-urgent.slice` with `CPUWeight=1000` and the best-effort IO class; no
 `IOWeight`. `store.OBSOLETE_KEYS` lists the keys a config may still name and the hive ignores with one stderr line.
 
