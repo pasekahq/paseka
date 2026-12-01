@@ -507,6 +507,7 @@ fn interrupt_stops_the_running_turn_and_drops_the_queue_head() {
         .client
         .interrupt(&InterruptRequest {
             session: "chat".into(),
+            turn: None,
         })
         .expect("interrupt");
     assert_eq!(

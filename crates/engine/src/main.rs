@@ -3,8 +3,9 @@
 //!
 //! `run` runs one turn of a journaled session on the qb gateway and prints the answer, and
 //! SIGINT, SIGTERM or SIGHUP interrupts that turn; `serve` runs such turns for the C6 callers
-//! of its socket; `night` runs the night gardener once (ADR-0078); `--version` prints the
-//! version; anything else is a usage error.
+//! of its socket; `night` runs the night gardener once (ADR-0078); `turn` is the client of the
+//! hive's executor `engine` for a detached turn (ADR-0140); `--version` prints the version;
+//! anything else is a usage error.
 
 #![forbid(unsafe_code)]
 
@@ -40,7 +41,8 @@ use paseka_engine::prompt::{
     self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
 };
 use paseka_engine::serve::{
-    self, Detach, Detaching, Ending, Input, PromptAnswer, PromptCall, READ_TIMEOUT, Runner,
+    self, Detach, Detaching, Ending, Input, Progress, PromptAnswer, PromptCall, READ_TIMEOUT,
+    Runner, TurnCard,
 };
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::redact::Redactor;
@@ -56,10 +58,10 @@ use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
 use paseka_engine::wire::c8::Session;
 use paseka_engine::zone::{self, Zone};
-use paseka_engine::{archive, events, garden, goals, night, window};
+use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun JOB [--json]\n";
 
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
@@ -101,6 +103,9 @@ struct Run {
     received_at: Option<u64>,
     /// Speech to text of its voice note, in milliseconds (C6 `stt_ms`).
     stt_ms: Option<u64>,
+    /// The journal session a run again of a detached turn writes; none writes the current
+    /// session of `session`.
+    background: Option<u64>,
 }
 
 /// The route alias a turn runs on.
@@ -130,6 +135,12 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::from(EXIT_FAILURE),
         };
     }
+    // `get` of the hive's executor reads status 2 as a turn still running.
+    let usage = if args.first().is_some_and(|a| a == "turn") {
+        EXIT_FAILURE
+    } else {
+        EXIT_USAGE
+    };
     let (run, config) = match parse(args) {
         Some(Command::Run(run, config)) => (run, config),
         Some(Command::Serve(config)) => {
@@ -141,6 +152,25 @@ fn main() -> ExitCode {
             let (code, line) = night(&options, config.as_deref());
             let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
             return ExitCode::from(code);
+        }
+        Some(Command::Turn { config, verb, job }) => {
+            let answer = match Config::read(config.as_deref(), &env)
+                .and_then(|config| config.path(config::C6_SOCKET, env(config::C6_SOCKET.env)))
+            {
+                Ok(socket) => executor::run(&socket, &verb, &job),
+                Err(e) => executor::Answer {
+                    code: executor::FAILED,
+                    stdout: None,
+                    stderr: Some(format!("paseka-engine turn: {e}")),
+                },
+            };
+            if let Some(text) = answer.stdout.filter(|t| !t.is_empty()) {
+                let _ = writeln!(std::io::stdout().lock(), "{text}");
+            }
+            if let Some(line) = answer.stderr {
+                let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
+            }
+            return ExitCode::from(answer.code);
         }
         Some(Command::Report { config, out }) => {
             return match report(config.as_deref(), out) {
@@ -156,7 +186,7 @@ fn main() -> ExitCode {
         }
         None => {
             let _ = std::io::stderr().write_all(USAGE.as_bytes());
-            return ExitCode::from(EXIT_USAGE);
+            return ExitCode::from(usage);
         }
     };
     let interrupt = Interrupt::new();
@@ -219,6 +249,11 @@ enum Command {
         config: Option<PathBuf>,
         out: Option<PathBuf>,
     },
+    Turn {
+        config: Option<PathBuf>,
+        verb: String,
+        job: String,
+    },
 }
 
 /// `serve [--config PATH]`, or `run` with each flag at most once and the required ones
@@ -236,6 +271,9 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
     }
     if args.first().is_some_and(|a| a == "report") {
         return parse_report(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "turn") {
+        return parse_turn(&args[1..]);
     }
     let mut args = args.into_iter();
     if args.next()? != "run" {
@@ -278,8 +316,28 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
         reactions: None,
         received_at: None,
         stt_ms: None,
+        background: None,
     };
     Some(Command::Run(run, config.map(PathBuf::from)))
+}
+
+/// `turn [--config PATH] VERB JOB [--json]`; `None` is a usage error. Any verb parses: the
+/// client refuses an unknown one with its own status.
+fn parse_turn(args: &[OsString]) -> Option<Command> {
+    let (config, rest) = match args {
+        [flag, path, rest @ ..] if flag == "--config" => (Some(PathBuf::from(path)), rest),
+        rest => (None, rest),
+    };
+    let (verb, job) = match rest {
+        [verb, job] => (verb, job),
+        [verb, job, json] if json == "--json" => (verb, job),
+        _ => return None,
+    };
+    Some(Command::Turn {
+        config,
+        verb: verb.to_str()?.to_owned(),
+        job: job.to_str()?.to_owned(),
+    })
 }
 
 /// `night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]`, each flag at
@@ -564,7 +622,7 @@ fn windows(config: &Config, configured: &[&str]) -> Pins {
 
 /// The turns of `serve` on the route their session stores, else the default route, under the
 /// settings read at start; a top-level owner turn's calls run under `budget`, offloaded into
-/// `jobs` when there are jobs.
+/// `jobs` when there are jobs; a detached turn's card is registered on the MCP server `hive`.
 struct Turns {
     config: Config,
     route: String,
@@ -572,6 +630,17 @@ struct Turns {
     budget: Option<Duration>,
     jobs: Option<Jobs>,
     pins: Pins,
+}
+
+impl Turns {
+    /// The MCP server of the hive's typed tools.
+    fn hive(&self) -> Result<Server, String> {
+        Server::from_settings(&self.config, &env)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|server| server.name == hive::SERVER)
+            .ok_or_else(|| format!("no MCP server `{}`", hive::SERVER))
+    }
 }
 
 impl Runner for Turns {
@@ -596,6 +665,7 @@ impl Runner for Turns {
             reactions: Some(Reactions::default()),
             received_at: submitted.received_at,
             stt_ms: submitted.stt_ms,
+            background: input.background,
         };
         let owner = self.budget.map(|limit| OwnerBudget {
             limit,
@@ -732,6 +802,38 @@ impl Runner for Turns {
         }
     }
 
+    fn register_card(&self, card: &TurnCard) -> Result<String, String> {
+        hive::register(&self.hive()?, card)
+    }
+
+    fn withdraw_card(&self, card: &str) -> Result<(), String> {
+        hive::withdraw(&self.hive()?, card)
+    }
+
+    fn title_card(&self, card: &TurnCard, steps: &[String]) -> Result<(String, String), String> {
+        let listed = self
+            .pins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|pins| pins.routes.iter().any(|r| r.alias == hive::TITLE_ROUTE));
+        if !listed {
+            return Err(format!(
+                "the gateway lists no route `{}`",
+                hive::TITLE_ROUTE
+            ));
+        }
+        let socket = self
+            .config
+            .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
+            .map_err(|e| e.to_string())?;
+        hive::title(
+            &Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
+            card,
+            steps,
+        )
+    }
+
     fn lists_route(&self, alias: &str) -> Result<bool, String> {
         let socket = self
             .config
@@ -791,8 +893,15 @@ fn journaled(
     let (brain, timezone) = brain(config).map_err(|e| fail(&e))?;
     let (mut tools, servers) = tools(config, &terminal_output, service, &brain, redactor(config))
         .map_err(|e| fail(&*e))?;
-    let (mut chain, origin) =
-        policies(config, run, &db, &terminal_output, &socket, cache).map_err(|e| fail(&*e))?;
+    let progress = detach.map(|detach| Arc::clone(detach.progress()));
+    let (mut chain, origin) = policies(
+        config,
+        run,
+        (&db, &terminal_output, &socket),
+        cache,
+        progress.clone(),
+    )
+    .map_err(|e| fail(&*e))?;
     let cwd = std::env::current_dir().map_err(|e| fail(&format!("working directory: {e}")))?;
 
     let (writer, journal, (session, base)) = open_journal(&db, run).map_err(|e| fail(&e))?;
@@ -897,7 +1006,12 @@ fn journaled(
     }
     .run(
         &history,
-        &|step| ids.step(step),
+        &|step| {
+            if let Some(progress) = &progress {
+                progress.stepped(step as u64 + 1);
+            }
+            ids.step(step)
+        },
         interrupt,
         max_steps,
         &mut ThreadSleeper,
@@ -1154,17 +1268,17 @@ fn compressor(
     Ok((compressor, window))
 }
 
-/// The policy chain under the settings of `config` after `hardline`, which saves its refused
-/// payloads under `terminal_output` and masks the secrets of its warning, and the
-/// `state-db-guard` of the journal `db`, and the origin of the input of `run`; the classifier of
-/// `no-ask-guard` uses the gateway at `socket` with the prompt cache mode `cache`.
+/// The policy chain under the settings of `config`, led by the recorder of `progress` when given,
+/// after `hardline`, which saves its refused payloads under `terminal_output` and masks the
+/// secrets of its warning, and the `state-db-guard` of the journal `db`, and the origin of the
+/// input of `run`; the classifier of `no-ask-guard` uses the gateway at `socket` with the prompt
+/// cache mode `cache`.
 fn policies(
     config: &Config,
     run: &Run,
-    db: &Path,
-    terminal_output: &Path,
-    socket: &Path,
+    (db, terminal_output, socket): (&Path, &Path, &Path),
     cache: Option<CacheMode>,
+    progress: Option<Arc<Progress>>,
 ) -> Result<(Chain, Origin), Box<dyn std::error::Error>> {
     let malformed = config::HARDLINE_MALFORMED_MODE;
     let hardline = Hardline::new(
@@ -1174,11 +1288,13 @@ fn policies(
         redactor(config),
     );
     let guard = StateDbGuard::new(db.to_path_buf())?;
-    let mut policies: Vec<Box<dyn Policy>> = vec![
-        Box::new(hardline),
-        Box::new(guard),
-        Box::new(OwnerUrgent::default()),
-    ];
+    let mut policies: Vec<Box<dyn Policy>> = Vec::new();
+    if let Some(progress) = progress {
+        policies.push(Box::new(hive::Tracked(progress)));
+    }
+    policies.push(Box::new(hardline));
+    policies.push(Box::new(guard));
+    policies.push(Box::new(OwnerUrgent::default()));
     let reminder = config::TURN_REMINDER_FILE;
     if let Some(text) = config.file_text(reminder, env(reminder.env))? {
         policies.push(Box::new(TurnReminder::new(text)));
@@ -1443,10 +1559,10 @@ fn open_journal(
 /// The session `run` runs in, a new one of its key for `run.new`, and the route alias a session
 /// of `run` that stores none runs on ([`default_of`]).
 fn session_of(journal: &mut Journal, run: &Run) -> Result<(Session, String), journal::Error> {
-    let session = if run.new {
-        journal.new_session(&run.session)
-    } else {
-        journal.session(&run.session)
+    let session = match run.background {
+        Some(id) => journal.session_by_id(id),
+        None if run.new => journal.new_session(&run.session),
+        None => journal.session(&run.session),
     }?;
     Ok((session, default_of(run, journal)?))
 }

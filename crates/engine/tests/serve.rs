@@ -42,7 +42,7 @@ use paseka_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
 use paseka_engine::journal::{Home, Journal, Writer};
 use paseka_engine::serve::{
     Detach, Detaching, Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner,
-    Server,
+    Server, TurnCard,
 };
 use paseka_engine::tools::{Interrupt, Reaction};
 use serde_json::{Value, json};
@@ -235,7 +235,7 @@ fn each_error_table_row_is_answered_with_its_c6_error() {
         ),
         ("submit_turn", r#"["chat","hi"]"#),
         ("interrupt", r#"{"session":""}"#),
-        ("interrupt", r#"{"session":"chat","turn":"x"}"#),
+        ("interrupt", r#"{"session":"chat","turn":"x y"}"#),
         ("turn_events", r#"{"session":"chat","turn":"t-1"}"#),
         (
             "turn_events",
@@ -2677,8 +2677,8 @@ impl Runner for Carded {
         }
     }
 
-    fn register_card(&self, _: &str, _: &Input) -> Option<String> {
-        Some("card-7".to_owned())
+    fn register_card(&self, _: &TurnCard) -> Result<String, String> {
+        Ok("card-7".to_owned())
     }
 }
 
@@ -2722,10 +2722,10 @@ fn a_detached_turn_carries_its_card_and_ends_in_its_record_with_nothing_more_on_
     assert_eq!(
         (
             record[0].turn.as_str(),
-            record[0].card.as_deref(),
+            record[0].card.as_str(),
             &record[0].ending
         ),
-        (id.as_str(), Some("card-7"), &None)
+        (id.as_str(), "card-7", &None)
     );
     release.send(()).unwrap();
     let ended = page(2);
@@ -2769,6 +2769,112 @@ impl Runner for Spent {
             tools_ran: None,
         }
     }
+
+    fn register_card(&self, _: &TurnCard) -> Result<String, String> {
+        Ok("card-8".to_owned())
+    }
+}
+
+/// Seats its turn on the journal at `path` until its card's registration releases it, then
+/// withdraws the seat and answers, so the turn's detach loses its race after the registration;
+/// keeps the cards it is asked to withdraw.
+struct Racing {
+    path: std::path::PathBuf,
+    release: (Mutex<SyncSender<()>>, Mutex<Receiver<()>>),
+    unseated: (Mutex<SyncSender<()>>, Mutex<Receiver<()>>),
+    withdrawn: Mutex<Vec<String>>,
+}
+
+impl Runner for Racing {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let start = Writer::open(&self.path)
+            .unwrap()
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        let prompt = text_message(Role::User, &input.request.prompt);
+        let seated = detach.seat(Home::new(start), vec![prompt]);
+        self.release.1.lock().unwrap().recv().unwrap();
+        drop(seated);
+        self.unseated.0.lock().unwrap().send(()).unwrap();
+        Ending {
+            outcome: TurnOutcome::Completed,
+            line: None,
+            answer: Some("There are 42.".to_owned()),
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: Some(false),
+        }
+    }
+
+    fn register_card(&self, _: &TurnCard) -> Result<String, String> {
+        self.release.0.lock().unwrap().send(()).unwrap();
+        self.unseated.1.lock().unwrap().recv().unwrap();
+        Ok("card-9".to_owned())
+    }
+
+    fn withdraw_card(&self, card: &str) -> Result<(), String> {
+        self.withdrawn.lock().unwrap().push(card.to_owned());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_detach_that_loses_its_race_after_the_registration_withdraws_the_card_and_stays_attached() {
+    let dir = Scratch::new();
+    let channel = || {
+        let (send, receive) = mpsc::sync_channel(1);
+        (Mutex::new(send), Mutex::new(receive))
+    };
+    let runner = Arc::new(Racing {
+        path: dir.path("journal.sqlite3"),
+        release: channel(),
+        unseated: channel(),
+        withdrawn: Mutex::new(Vec::new()),
+    });
+    let server =
+        server_with(&dir, runner.clone(), own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+            after: Duration::from_millis(100),
+            hand_off: "It goes on.".to_owned(),
+        }));
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw).body
+    };
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    let page: Value = serde_json::from_slice(&call(
+        "turn_events",
+        json!({"session": "chat", "turn": id, "after": 1}),
+    ))
+    .unwrap();
+
+    assert_eq!(
+        page["events"],
+        json!([
+            {"seq": 2, "type": "final", "text": "There are 42."},
+            {"seq": 3, "type": "end", "outcome": "completed"},
+        ])
+    );
+    let withdrawn = || runner.withdrawn.lock().unwrap().clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while withdrawn().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(withdrawn(), ["card-9"]);
+    assert_eq!(server.detached(), []);
 }
 
 #[test]
