@@ -9,7 +9,7 @@ client), ADR-0139 (one evening summary), ADR-0127 (what never leaves the install
 
 ## Context
 
-ADR-0142 makes «Финансы» a product plugin and asks for its program as the crate
+ADR-0142 makes "Finances" a product plugin and asks for its program as the crate
 `crates/plugin-finances`, with a record like ADR-0133. Its phase 1 is the store, the categories,
 the records from the chat, the web tab and the block of the evening summary. The owner's answers
 (2026-12-01, msg 15140 and 15142) settle the open questions phase 1 depends on: both
@@ -51,7 +51,7 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    `12 евро`, or `amount` and `currency`), logs the record from the draft once; a later one is
    `conflict`.
 7. **Conversion.** The main currency is the plugin setting `main_currency` (an `enum`, default
-   `EUR`), set only in Settings → Plugins → «Финансы». A record in another currency converts at
+   `EUR`), set only in Settings → Plugins → "Finances". A record in another currency converts at
    the rate stored for its day, or the latest stored within the seven days before it (the ECB
    publishes on working days only), per record, rounded half away from zero in the main
    currency's minor units. The program has no network: the agent fetches the rate and stores it
@@ -64,7 +64,7 @@ its own currency and amount and the totals converted at the ECB rate of the reco
 8. **What the tab shows.** Every total the owner sees is in whole units of the main currency
    with its code (the owner: «суммы целыми с валютой»); the exact minor units are in the tools'
    answers for the agent. The web view: stats of the month of the chosen day (expenses, income,
-   «Мне должны», «Я должен»), «Ждёт вас», the month's ledger, the month's expenses by category,
+   «Мне должны», «Я должен»), "Waiting for you", the month's ledger, the month's expenses by category,
    the open deposits and debts, a series of daily expenses over 30 days and a matrix of six
    months by category. The evening summary block is `finances_day`: the day's expenses and the
    open questions.

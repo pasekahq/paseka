@@ -1,4 +1,4 @@
-//! The plugins' open questions («Ждёт вас» on Home): each enabled plugin's `<name>_waiting`
+//! The plugins' open questions ("Waiting for you" on Home): each enabled plugin's `<name>_waiting`
 //! client tool, asked one after another.
 //!
 //! Asking them is one program run per plugin (and its relays), tens of milliseconds and more

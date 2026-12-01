@@ -25,6 +25,8 @@ input  plugins/*/evals/
 input  plugins/*/seed/
 
 # Russian input in code and tests: messages, names and word lists the code reads, as string literals.
+input  crates/api/tests/waiting_node.mjs
+input  crates/api/tests/waiting_node.rs
 input  crates/channels/tests/inbox.rs
 input  crates/channels/tests/media.rs
 input  crates/channels/tests/render_media.rs
@@ -33,6 +35,7 @@ input  crates/channels/tests/stash.rs
 input  crates/channels/tests/tg.rs
 input  crates/channels/tests/uncertain.rs
 input  crates/core/tests/inbox.rs
+input  crates/core/tests/plugins.rs
 input  crates/engine/tests/detach.rs
 input  crates/engine/tests/goals.rs
 input  crates/engine/tests/memory.rs
@@ -55,6 +58,7 @@ input  crates/garden/tests/tokenizer_golden.rs
 input  crates/hive-mcp/src/tools.rs
 input  crates/memory/tests/archive.rs
 input  crates/memory/tests/serve.rs
+input  crates/plugin-activity/tests/tools.rs
 input  crates/plugin-garmin/tests/tools.rs
 input  crates/plugin-nutrition/tests/tools.rs
 input  crates/stash/tests/form.rs
@@ -84,13 +88,11 @@ debt   ci/judge_eval.py 2
 debt   contracts/c12-plugin.schema.json 2
 debt   crates/api/src/board.rs 18
 debt   crates/api/src/gzip.rs 1
-debt   crates/api/src/web/app.js 6
+debt   crates/api/src/web/app.js 5
 debt   crates/api/src/web/base.css 1
 debt   crates/api/src/web/index.html 2
 debt   crates/api/src/web/views.js 4
-debt   crates/api/tests/api.rs 41
-debt   crates/api/tests/waiting_node.mjs 7
-debt   crates/api/tests/waiting_node.rs 2
+debt   crates/api/tests/api.rs 38
 debt   crates/channels/src/alert.rs 5
 debt   crates/channels/src/ingress/command.rs 20
 debt   crates/channels/src/ingress/forward.rs 9
@@ -107,14 +109,9 @@ debt   crates/channels/tests/c6.rs 60
 debt   crates/channels/tests/e2e.rs 51
 debt   crates/channels/tests/ingress.rs 66
 debt   crates/contracts/src/generated/c12.rs 2
-debt   crates/core/AGENTS.md 1
-debt   crates/core/src/bin/paseka_plugins.rs 1
 debt   crates/core/src/plugins/host/core_settings.rs 10
-debt   crates/core/src/plugins/host/jobs.rs 1
-debt   crates/core/src/plugins/host/waiting.rs 1
 debt   crates/core/src/plugins/manifest.rs 2
 debt   crates/core/src/plugins/mcp.rs 10
-debt   crates/core/tests/plugins.rs 36
 debt   crates/engine/src/feedback.rs 5
 debt   crates/engine/src/goals.rs 13
 debt   crates/engine/src/night/render.rs 1
@@ -129,18 +126,13 @@ debt   crates/garden/src/store.rs 7
 debt   crates/garden/src/translit.rs 51
 debt   crates/garden/tests/eval_synthetic.rs 4
 debt   crates/garden/tests/store.rs 23
-debt   crates/plugin-activity/AGENTS.md 3
 debt   crates/plugin-activity/src/entry.rs 11
-debt   crates/plugin-activity/src/kind.rs 20
-debt   crates/plugin-activity/src/lib.rs 1
+debt   crates/plugin-activity/src/kind.rs 18
 debt   crates/plugin-activity/src/report.rs 3
-debt   crates/plugin-activity/src/source.rs 70
+debt   crates/plugin-activity/src/source.rs 66
 debt   crates/plugin-activity/src/tools.rs 11
-debt   crates/plugin-activity/tests/sources.rs 97
-debt   crates/plugin-activity/tests/tools.rs 92
-debt   crates/plugin-finances/AGENTS.md 1
+input  crates/plugin-activity/tests/sources.rs
 debt   crates/plugin-finances/src/import.rs 23
-debt   crates/plugin-finances/src/lib.rs 1
 debt   crates/plugin-finances/src/money.rs 19
 debt   crates/plugin-finances/src/payday.rs 51
 debt   crates/plugin-finances/src/record.rs 5
@@ -149,7 +141,7 @@ debt   crates/plugin-finances/src/time.rs 14
 debt   crates/plugin-finances/src/tools.rs 15
 debt   crates/plugin-finances/tests/tools.rs 126
 debt   crates/plugin-garmin/src/garmin.rs 2
-debt   crates/plugin-garmin/src/tools.rs 31
+debt   crates/plugin-garmin/src/tools.rs 30
 debt   crates/plugin-nutrition/src/tools.rs 22
 debt   crates/stash/src/lib.rs 2
 debt   deploy/bootstrap.sh 8
@@ -169,24 +161,20 @@ debt   docs/architecture/adr/0091-hardware-profiles.md 1
 debt   docs/architecture/adr/0094-global-default-route.md 2
 debt   docs/architecture/adr/0114-owner-bootstrap-installer.md 1
 debt   docs/architecture/adr/0125-paseka-evals.md 2
-debt   docs/architecture/adr/0126-product-plugins-and-nutrition.md 3
+debt   docs/architecture/adr/0126-product-plugins-and-nutrition.md 1
 debt   docs/architecture/adr/0130-paseka-api-and-the-web-client.md 2
-debt   docs/architecture/adr/0133-plugin-nutrition-crate.md 1
 debt   docs/architecture/adr/0139-one-evening-summary-and-enum-labels.md 4
-debt   docs/architecture/adr/0141-activity-plugin-sport-and-movement.md 17
-debt   docs/architecture/adr/0142-finances-plugin.md 10
-debt   docs/architecture/adr/0143-goal-nudges-blended-into-replies.md 31
-debt   docs/architecture/adr/0144-plugin-finances-crate.md 7
-debt   docs/architecture/adr/0146-dashboard-round-trips-compression-and-caching.md 2
-debt   docs/architecture/adr/0147-plugin-activity-crate.md 8
-debt   docs/architecture/adr/0148-finances-receipts-and-the-assistants-orders.md 3
-debt   docs/architecture/adr/0150-finances-salary-question.md 11
-debt   docs/architecture/adr/0151-garmin-source-plugin.md 5
-debt   docs/architecture/adr/0152-activity-built-in-steps-and-running.md 17
+debt   docs/architecture/adr/0141-activity-plugin-sport-and-movement.md 9
+debt   docs/architecture/adr/0142-finances-plugin.md 6
+debt   docs/architecture/adr/0143-goal-nudges-blended-into-replies.md 27
+debt   docs/architecture/adr/0144-plugin-finances-crate.md 5
+debt   docs/architecture/adr/0147-plugin-activity-crate.md 4
+debt   docs/architecture/adr/0148-finances-receipts-and-the-assistants-orders.md 2
+debt   docs/architecture/adr/0150-finances-salary-question.md 8
+debt   docs/architecture/adr/0151-garmin-source-plugin.md 1
 debt   docs/architecture/adr/0154-plugin-distribution.md 1
 debt   docs/install.md 1
-debt   docs/modules.md 3
-debt   docs/plugins.md 18
+debt   docs/plugins.md 9
 debt   docs/runbooks/engine-live-smoke.md 3
 debt   docs/runbooks/mvp-pilot-cutover.md 6
 debt   docs/secrets.md 1
@@ -196,20 +184,18 @@ debt   hive-py/hive/__init__.py 1
 debt   hive-py/hive/steward.py 3
 debt   hive-py/scripts/hive.py 1
 debt   hive-py/texts/steward-prompt.txt.sample 2
-debt   plugins/activity/README.md 5
-debt   plugins/activity/plugin.toml 5
-debt   plugins/activity/schema/0003-builtin-kinds.sql 2
+debt   plugins/activity/README.md 1
+debt   plugins/activity/plugin.toml 4
 debt   plugins/activity/schema/tools.json 1
 debt   plugins/activity/skills/activity-logging/SKILL.md 18
 debt   plugins/activity/skills/activity-logging/references/examples.md 8
 debt   plugins/finances/README.md 1
-debt   plugins/finances/plugin.toml 3
+debt   plugins/finances/plugin.toml 2
 debt   plugins/finances/schema/tools.json 2
 debt   plugins/finances/skills/finances-logging/SKILL.md 37
 debt   plugins/finances/skills/finances-logging/references/examples.md 29
-debt   plugins/garmin/README.md 4
+debt   plugins/garmin/README.md 1
 debt   plugins/garmin/plugin.toml 1
-debt   plugins/garmin/schema/0001-init.sql 1
 debt   plugins/nutrition/README.md 1
 debt   plugins/nutrition/plugin.toml 1
 debt   plugins/nutrition/skills/nutrition-logging/SKILL.md 19

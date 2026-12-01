@@ -27,7 +27,7 @@ impl Host {
     /// never run is due at once), and answers when the next one falls due; none without jobs.
     /// The run is recorded before it starts, so a failing source is tried once per interval,
     /// never in a loop. A job tells the owner nothing: what it finds reaches the owner only
-    /// through the plugin's own views and «Ждёт вас».
+    /// through the plugin's own views and "Waiting for you".
     pub fn run_jobs(&self, now: i64) -> Option<i64> {
         let mut next: Option<i64> = None;
         for package in self.packages() {

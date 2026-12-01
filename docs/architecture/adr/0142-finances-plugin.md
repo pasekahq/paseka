@@ -1,4 +1,4 @@
-# ADR-0142: The finances plugin «Финансы»: income and expenses from chat, receipts, the assistant's own orders and the salary
+# ADR-0142: The finances plugin "Finances": income and expenses from chat, receipts, the assistant's own orders and the salary
 
 Status: accepted
 Date: 2026-12-01
@@ -13,7 +13,7 @@ leaves the install)
 
 The owner's remarks on the dashboard (2026-12-01, remark 12):
 
-- A new tab and module «Финансы»: income and expenses, with a clear visualisation (by category
+- A new tab and module "Finances": income and expenses, with a clear visualisation (by category
   and over time, chosen when the work is set).
 - Sources of records:
   - the chat (the owner's words);
@@ -33,7 +33,7 @@ working example for this record.
 
 ### 1. The plugin
 
-`finances` («Финансы» / "Finances") is a product plugin by the test of ADR-0126 section 1. Its
+`finances` ("Finances" / "Finances") is a product plugin by the test of ADR-0126 section 1. Its
 program is `paseka-plugin-finances` (crate `crates/plugin-finances`, its own crate record like
 ADR-0133); its package is `plugins/finances/`. It is off by default.
 
@@ -72,7 +72,7 @@ guess.
   assistant asks one question ("пришла зарплата? сумма и дата?"). The answer logs the income. No
   answer repeats the question the next day, at most three times. The amount is never guessed or
   carried over from last month.
-- **Web.** Add, correct and delete a record. The «Ждёт вас» answers.
+- **Web.** Add, correct and delete a record. The "Waiting for you" answers.
 
 ### 4. Views
 

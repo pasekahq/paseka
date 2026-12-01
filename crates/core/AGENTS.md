@@ -101,7 +101,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal
   nudges' among them, are one table (`plugins/host/core_settings.rs`). The open questions of
-  Home's «Ждёт вас» (`plugins/host/waiting.rs`): the daemon keeps the list per language on its
+  Home's "Waiting for you" (`plugins/host/waiting.rs`): the daemon keeps the list per language on its
   thread `waiting`; a run that may change a plugin's questions (any but a read tool and the bare
   `<name>_waiting` list), a plugin turned off or a setting set makes the next read ask the
   plugins and the refresher ask at once; a list older than 60 s is still answered and asked again

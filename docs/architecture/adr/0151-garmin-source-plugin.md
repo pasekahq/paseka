@@ -11,10 +11,10 @@ crate, the pattern)
 
 ## Context
 
-ADR-0141 phase 2 asks for the first source of «Спорт и движение»: the owner's Garmin watch, as a
+ADR-0141 phase 2 asks for the first source of "Sport and movement": the owner's Garmin watch, as a
 plugin of its own that is off by default (ADR-0126 section 10). The owner's goal (2026-12-01): he
 turns `garmin` on, logs in with his own credentials through /secret, and the steps and workouts
-from the watch appear in «Спорт и движение» by themselves, without doubles. Without `garmin` the
+from the watch appear in "Sport and movement" by themselves, without doubles. Without `garmin` the
 module works as before.
 
 The plan of 2026-12-01 assumed that Garmin has **no official API for individuals**. On that
@@ -58,7 +58,7 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
    plugin depends on no browser fingerprint. The unofficial password login is rejected (see the
    alternatives). The risk that remains is said on the plugin's settings page. The key expires, so
    the owner saves a new one with /secret. The API for individuals is new and may change; a broken
-   sync shows its error there, and «Спорт и движение» keeps its manual entries.
+   sync shows its error there, and "Sport and movement" keeps its manual entries.
 2. **The network through the core's broker (C12 0.1.6).** For a plugin whose `rights.network`
    lists hosts, the host starts, for each run that is not a relayed call, the connectors' broker
    (ADR-0056 section 5.3: `broker::Broker` under a `Policy` of the listed `host:port` entries,
@@ -102,7 +102,7 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
      and what is stored. Settings → Plugins → Garmin shows it, with the expiry note.
    - `garmin_history` (write): `preview` (workouts by type since when, and the days of steps it
      would read; nothing stored) and `import` (every workout, and the steps of the setting
-     `history_days`, 60 by default). The first sync that succeeds opens one question on «Ждёт вас»
+     `history_days`, 60 by default). The first sync that succeeds opens one question on "Waiting for you"
      (`garmin_waiting`) with that preview; «Загрузить» imports. An import changes nothing twice.
    - `garmin_history` `import_files`: Garmin's JSON as the API answers it (workouts, and day
      files with `calendarDate` and `totalSteps`), put by the operator into `import/` of the

@@ -1,4 +1,4 @@
-// «Ждёт вас» under Node (the owner, msg:15263, msg:15313): `PasekaViews.waitingList` from the
+// "Waiting for you" under Node (the owner, msg:15263, msg:15313): `PasekaViews.waitingList` from the
 // dashboard's own `i18n.js` and `views.js`, on a small stand-in DOM. A pressed answer turns green
 // at once, while its call is still on its way; an answered question leaves
 // the list; one the plugin refuses as already answered (`conflict`) leaves it the same way, in
