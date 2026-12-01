@@ -509,47 +509,6 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     );
     assert!(route(&page, "deep").get("name").is_none());
 
-    // The conversation as the engine keeps it: nothing stored, so the configured route.
-    let conversation = &page["chat"];
-    assert_eq!(page["chat_reason"], Value::Null);
-    assert_eq!(
-        (
-            &conversation["current"],
-            &conversation["default"],
-            &conversation["configured"]
-        ),
-        (&json!("chat"), &json!("chat"), &json!("chat"))
-    );
-    assert_eq!(conversation["editable"], true);
-    let choice = |alias: &str| {
-        conversation["choices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["alias"] == alias)
-            .cloned()
-            .unwrap()
-    };
-    assert_eq!(choice("chat")["model"], "model-large");
-    // A ladder route runs its step's first candidate, with its effort.
-    assert_eq!(
-        (&choice("deep")["model"], &choice("deep")["effort"]),
-        (&json!("model-large"), &json!("high"))
-    );
-    assert_eq!(choice("quick")["model"], "model-small");
-    assert_eq!(choice("relay")["model"], "model-large");
-    let asked: Vec<Value> = bed
-        .journal
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .map(|c| c.1.clone())
-        .collect();
-    assert_eq!(
-        asked,
-        [json!({"session": OWNER}), json!({"session": DEFAULT_PROBE})]
-    );
     let deep = route(&page, "deep");
     assert_eq!(
         (&deep["kind"], &deep["step"], &deep["steps"]),
@@ -612,6 +571,57 @@ fn the_page_shows_routes_ladders_and_logins_by_name_only() {
     let targets: Vec<&str> = asked.iter().map(|s| s.target.as_str()).collect();
     assert_eq!(targets, ["/v1/roles", "/v1/state"]);
     assert!(puts(&bed).is_empty(), "a read wrote the gateway's config");
+}
+
+#[test]
+fn the_page_shows_the_conversation_as_the_engine_keeps_it() {
+    let bed = bed("conversation", true, true, true);
+    let cookie = sign_in(&bed);
+    let page = body(
+        &bed.server
+            .handle(&request("GET", "/api/models", &cookie, "")),
+    );
+    // The conversation as the engine keeps it: nothing stored, so the configured route.
+    let conversation = &page["chat"];
+    assert_eq!(page["chat_reason"], Value::Null);
+    assert_eq!(
+        (
+            &conversation["current"],
+            &conversation["default"],
+            &conversation["configured"]
+        ),
+        (&json!("chat"), &json!("chat"), &json!("chat"))
+    );
+    assert_eq!(conversation["editable"], true);
+    let choice = |alias: &str| {
+        conversation["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["alias"] == alias)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(choice("chat")["model"], "model-large");
+    // A ladder route runs its step's first candidate, with its effort.
+    assert_eq!(
+        (&choice("deep")["model"], &choice("deep")["effort"]),
+        (&json!("model-large"), &json!("high"))
+    );
+    assert_eq!(choice("quick")["model"], "model-small");
+    assert_eq!(choice("relay")["model"], "model-large");
+    let asked: Vec<Value> = bed
+        .journal
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .map(|c| c.1.clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [json!({"session": OWNER}), json!({"session": DEFAULT_PROBE})]
+    );
 }
 
 #[test]
