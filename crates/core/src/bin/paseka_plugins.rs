@@ -1,8 +1,9 @@
 //! `paseka-plugins`: the product plugins' host (ADR-0126, ADR-0129). `serve` is the daemon: the
 //! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries,
-//! `core.day_closed` and the one evening summary (ADR-0139); `list`, `enable NAME` and
-//! `disable NAME` are the console's operations, sent to the daemon when it runs and done here
-//! under its lock when it does not; `exec` is the launcher of one program run.
+//! `core.day_closed`, the one evening summary (ADR-0139) and the lone goal nudge (ADR-0143);
+//! `list`, `enable NAME` and `disable NAME` are the console's operations, sent to the daemon when
+//! it runs and done here under its lock when it does not; `exec` is the launcher of one program
+//! run.
 
 #![forbid(unsafe_code)]
 
@@ -184,9 +185,10 @@ fn serve(flag: Option<&Path>) -> ExitCode {
 }
 
 /// Closes ended days, runs due deliveries, brings the hive series in line, sends the evening
-/// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151) and sleeps
-/// until the next boundary, the next due delivery, a retry, the summary's time, the next job or a
-/// wake-up, for ever.
+/// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151), sends the
+/// lone goal nudge when it is on and due (ADR-0143 section 8) and sleeps until the next boundary,
+/// the next due delivery, a retry, the summary's time, the next job, the nudge's time or a wake-up,
+/// for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -205,6 +207,8 @@ fn run_loop(host: &Host) {
         let evening = host.evening(now);
         // The source plugins' periodic jobs (ADR-0151): a sync, never a message to the owner.
         let job = host.run_jobs(now);
+        // The lone evening goal nudge (ADR-0143 section 8), after the summary of the same pass.
+        let lone = host.lone_message(now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -217,6 +221,9 @@ fn run_loop(host: &Host) {
             next = next.min(at.max(now));
         }
         if let Some(at) = job {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = lone {
             next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);

@@ -365,7 +365,7 @@ impl Host {
     }
 
     /// Whether the owner paused the nudges through the logical day `day`.
-    fn paused(&self, day: &str) -> bool {
+    pub(super) fn paused(&self, day: &str) -> bool {
         lock(&self.registry)
             .state(PAUSE_UNTIL)
             .ok()
