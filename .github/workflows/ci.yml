@@ -224,6 +224,13 @@ jobs:
         run: cargo xtask personal
       - name: No old name of the core outside its allowlist
         run: cargo xtask names
+      # ADR-0155: no Cyrillic outside the locales and the allowlist; on a pull request also none
+      # in its commit messages and its title.
+      - name: English outside the locales
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          LANG_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        run: cargo xtask lang --base "$LANG_BASE"
       - name: Shell scripts
         run: shellcheck ci/*.sh deploy/*.sh
       - name: Unit tests of the docs-only CI selection
