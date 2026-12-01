@@ -634,7 +634,7 @@ jobs:
           QB_SHA256: ${{ steps.pin.outputs.sha256 }}
         run: |
           mkdir -p "$RUNNER_TEMP/qb-bin"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qb-bin/qb" "$QB_ARTIFACT"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/qb-bin/qb" "$QB_ARTIFACT"
           echo "$QB_SHA256  $RUNNER_TEMP/qb-bin/qb" | sha256sum -c -
           chmod 0755 "$RUNNER_TEMP/qb-bin/qb"
           "$RUNNER_TEMP/qb-bin/qb" --version
@@ -934,9 +934,9 @@ jobs:
           EOF
           . "$RUNNER_TEMP/qb-pin.env"
           mkdir -p "$RUNNER_TEMP/qb-pin"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qb-pin/qb" "$QB_ARTIFACT"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/qb-pin/qb" "$QB_ARTIFACT"
           echo "$QB_SHA256  $RUNNER_TEMP/qb-pin/qb" | sha256sum -c -
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qb-pin/source.tar.gz" "$QB_REPO/archive/$QB_COMMIT.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/qb-pin/source.tar.gz" "$QB_REPO/archive/$QB_COMMIT.tar.gz"
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       # ADR-0114: the installer's root mode with sudo on the fake GitHub: a corrupted qb refused,
       # then on a throwaway account the test creates profile minimal with qb, qbd, the gateway and

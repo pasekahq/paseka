@@ -1,8 +1,8 @@
 //! The core's prompts in the store beside the journal (ADR-0138), through the built
 //! `paseka-engine run` on the fake gateway: the seed in force gives the prompt the code built
 //! before, an owner edit reaches the next new session only, an agent's proposal made with
-//! `core_prompt_propose` stays out until the owner confirms it, and a new seed keeps an owner
-//! edit and flags it.
+//! `core_prompt_propose` stays out until the owner confirms it, a new seed keeps an owner
+//! edit and flags it, and the background-work flow follows `engine.language`.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -13,10 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns};
-use paseka_engine::prompt::core::Core;
+use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
+use paseka_contracts::config::Language;
+use paseka_engine::prompt::core::{BACKGROUND_WORK, Core};
 use paseka_engine::prompt::store::{self, Seed, Store};
-use paseka_engine::wire::c6::{CorePromptHistory, CorePrompts, PromptAuthor, PromptStatus};
+use paseka_engine::wire::c6::{
+    CorePromptHistory, CorePromptKind, CorePrompts, PromptAuthor, PromptStatus,
+};
 use serde_json::json;
 
 const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
@@ -103,7 +106,7 @@ fn fixed(prompt: &str) -> &str {
 /// The seeds the engine computes for a config without `engine.core` settings.
 fn shipped() -> Vec<Seed> {
     Seed::of(
-        Core::defaults(None)
+        Core::defaults(None, Language::En)
             .items
             .into_iter()
             .map(|item| (item, true))
@@ -112,7 +115,10 @@ fn shipped() -> Vec<Seed> {
 }
 
 fn shipped_text(id: &str) -> String {
-    Core::defaults(None).text(id).unwrap().to_owned()
+    Core::defaults(None, Language::En)
+        .text(id)
+        .unwrap()
+        .to_owned()
 }
 
 #[test]
@@ -127,7 +133,7 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let mut prompts = Store::open(&path).unwrap();
     let seeds = shipped();
     let listed = prompts.list(&seeds, 1).unwrap();
-    assert_eq!(listed.len(), 10);
+    assert_eq!(listed.len(), 11);
     assert!(
         listed
             .iter()
@@ -341,4 +347,80 @@ fn the_c6_methods_list_edit_decide_and_restore_the_core_prompts() {
         400
     );
     assert_eq!(status("core_prompts", json!({"id": "search"})), 400);
+}
+
+/// `serve` on a fake gateway with `script` and `engine.language` set to `language`.
+fn serve_in(language: &str, script: Vec<Answer>) -> (FakeGateway, Scratch, c6_wire::Engine) {
+    let fake = FakeGateway::start(script);
+    let dir = Scratch::new();
+    let config = c6_wire::config(&dir.0, fake.socket(), &dir.path("c6.sock"));
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}language = \"{language}\"\n")).unwrap();
+    let engine = c6_wire::start(&dir.0, &config);
+    (fake, dir, engine)
+}
+
+/// The shipped background-work flow in `language`.
+fn flow(language: Language) -> String {
+    Core::defaults(None, language)
+        .text(BACKGROUND_WORK)
+        .unwrap()
+        .to_owned()
+}
+
+fn cyrillic(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0400}'..='\u{04ff}').contains(&c))
+}
+
+#[test]
+fn an_owner_turn_carries_the_background_work_flow_in_the_install_language() {
+    for (name, language, other) in [
+        ("en", Language::En, Language::Ru),
+        ("ru", Language::Ru, Language::En),
+    ] {
+        let (fake, _dir, engine) = serve_in(name, vec![text_step("Done.")]);
+        let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Count the stars.");
+        c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
+        let system = systems(&fake).remove(0);
+        assert!(system.contains(&flow(language)), "{name}: {system}");
+        assert!(!system.contains(&flow(other)), "{name}: {system}");
+        assert_eq!(cyrillic(&flow(language)), language == Language::Ru);
+    }
+}
+
+#[test]
+fn the_background_work_prompt_is_listed_edited_and_restored_to_the_install_language_seed() {
+    let (_fake, _dir, engine) = serve_in("ru", vec![]);
+    let socket = &engine.socket;
+    let history = |method: &str, body: serde_json::Value| -> CorePromptHistory {
+        serde_json::from_slice(c6_wire::ok(&c6_wire::post(socket, method, &body))).unwrap()
+    };
+    let seed = flow(Language::Ru);
+
+    let list: CorePrompts = serde_json::from_slice(c6_wire::ok(&c6_wire::post(
+        socket,
+        "core_prompts",
+        &json!({}),
+    )))
+    .unwrap();
+    let listed = list
+        .prompts
+        .iter()
+        .find(|p| p.id == BACKGROUND_WORK)
+        .unwrap();
+    assert_eq!(listed.kind, CorePromptKind::Guidance);
+    assert_eq!((&listed.text, &listed.seed_text), (&seed, &seed));
+    assert_eq!(listed.author, PromptAuthor::Seed);
+
+    let edited = "A big task goes to a card at once.";
+    let set = history(
+        "core_prompt_set",
+        json!({"id": BACKGROUND_WORK, "text": edited}),
+    );
+    assert_eq!(set.prompt.text, edited);
+    assert_eq!(set.prompt.author, PromptAuthor::Owner);
+
+    let back = history("core_prompt_restore", json!({"id": BACKGROUND_WORK}));
+    assert_eq!(back.prompt.text, seed);
+    assert_eq!(back.prompt.author, PromptAuthor::Seed);
 }
