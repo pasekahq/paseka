@@ -655,7 +655,9 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
 pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
     let mut out = Map::new();
-    let mut events = Vec::new();
+    // Steps and runs that waited before they were built in are filed; the questions about device
+    // types read as they stand now (ADR-0152).
+    let mut events = crate::source::before_waiting(&tx, ctx)?;
     if let Some(ask) = &args.ask {
         if ask.question.trim().is_empty() {
             return Err(invalid("a question is not empty"));
@@ -676,7 +678,7 @@ pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<D
     }
     if let Some(answer) = &args.answer {
         let (answered, done) = answer_one(&tx, ctx, answer)?;
-        events = done.events;
+        events.extend(done.events);
         out.insert("answered".to_owned(), answered);
     }
     out.insert("open".to_owned(), Value::Array(open_questions(&tx, ctx)?));

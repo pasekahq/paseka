@@ -6,4 +6,4 @@ target = ["container", "vm"]
 model = "none"
 seed = 20261212
 timeout_s = 600
-# crates/plugin-activity/tests/tools.rs: a day's value equals the sum of its entries exactly, a day without one is 0, a new kind or a missing amount opens a question and stores nothing, a duplicate within the hour refused, crates/plugin-activity/tests/sources.rs: a device re-sync or a repeated event adds nothing, a device type is one question before any entry, a manual entry and the watch's are one question
+# crates/plugin-activity/tests/tools.rs: a day's value equals the sum of its entries exactly, a day without one is 0, a new kind or a missing amount opens a question and stores nothing, a duplicate within the hour refused, crates/plugin-activity/tests/sources.rs: a device re-sync or a repeated event adds nothing, steps and runs file into the built-in kinds with no question, another device type is one question (how many wait and since when) before any entry and its answer is kept, a manual entry and the watch's are one question

@@ -11,6 +11,17 @@
       "tool": "activity_kinds",
       "args": {},
       "write_tool": "activity_kind_upsert"
+    },
+    {
+      "type": "catalogue",
+      "id": "source_types",
+      "title": {
+        "en": "Workout types from watches",
+        "ru": "Типы тренировок с часов"
+      },
+      "tool": "activity_source_types",
+      "args": {},
+      "write_tool": "activity_source_type_set"
     }
   ]
 }
