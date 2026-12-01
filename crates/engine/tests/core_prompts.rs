@@ -127,7 +127,7 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let mut prompts = Store::open(&path).unwrap();
     let seeds = shipped();
     let listed = prompts.list(&seeds, 1).unwrap();
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 13);
     assert!(
         listed
             .iter()
@@ -136,7 +136,13 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let search = shipped_text("search");
     let first = systems(&fake).remove(0);
     for id in Core::ids() {
-        assert!(first.contains(&shipped_text(id)), "{id} is in the prompt");
+        // The goal nudges' texts frame an owner turn's `<goals-today>` block, never the prompt.
+        let in_prompt = !paseka_engine::prompt::core::TURN_ONLY.contains(&id);
+        assert_eq!(
+            first.contains(&shipped_text(id)),
+            in_prompt,
+            "{id} is in the prompt: {in_prompt}"
+        );
     }
 
     let edited = "Search and retrieval: look in the notes first, then on the web.";

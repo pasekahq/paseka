@@ -54,7 +54,7 @@ use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
 use paseka_engine::wire::c8::Session;
 use paseka_engine::zone::{self, Zone};
-use paseka_engine::{archive, events, garden, night, window};
+use paseka_engine::{archive, events, garden, goals, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH]\n";
@@ -772,6 +772,8 @@ fn journaled(
     let seeds = Core::seeds(config, &env)
         .map(Seed::of)
         .map_err(|e| fail(&e))?;
+    let offer = goal_offer(config, origin, trace.as_ref());
+    let context = with_goals(context, offer.as_ref(), (&db, &seeds, &brain));
     journal_tools(
         &mut tools,
         &db,
@@ -813,12 +815,19 @@ fn journaled(
 
     let first_visible = std::cell::Cell::new(None::<f64>);
     let mut interim = interim;
+    let shown = std::cell::Cell::new(goals::Nudge::new(offer.is_some()));
     let mut seen = |text: &str| {
+        let mut nudge = shown.get();
+        let text = nudge.strip(text);
+        shown.set(nudge);
+        if text.trim().is_empty() {
+            return;
+        }
         if first_visible.get().is_none() {
             first_visible.set(Some(trace::now()));
         }
         if let Some(f) = interim.as_mut() {
-            (*f)(text);
+            (*f)(&text);
         }
     };
     let sessions = connect_mcp(&servers, &mut tools, interrupt);
@@ -831,7 +840,7 @@ fn journaled(
         session_key: Some(run.session.clone()),
         cache,
     };
-    let outcome = Agent {
+    let mut outcome = Agent {
         client: &client,
         tools: &tools,
         chain: &mut chain,
@@ -859,6 +868,7 @@ fn journaled(
         &mut ThreadSleeper,
     );
     sessions.close();
+    let used = strip_goal_marker(&mut outcome, offer.is_some());
     timing(trace.as_ref(), run, &outcome, first_visible.get());
     writer
         .write(
@@ -866,7 +876,135 @@ fn journaled(
             |journal| journal.append(next, &input, &outcome, unix_now()),
         )
         .map_err(|e| fail(&e))?;
+    if let Some((client, offer)) = &offer {
+        report_nudge(client, &offer.id, used, trace.as_ref());
+    }
     Ok(outcome)
+}
+
+/// The goal-nudge offer of a top-level owner turn (ADR-0143 section 5): C12 `goals_context` on
+/// `plugins.socket` within [`goals::DEADLINE`], with the client to report it to; none for any
+/// other turn, without the socket, or when the host gives none. A failed or late call is one
+/// stderr line and no offer. With a trace, one `goals` line.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "milliseconds of a clock reading"
+)]
+fn goal_offer(
+    config: &Config,
+    origin: Origin,
+    trace: Option<&Trace>,
+) -> Option<(goals::Client, paseka_contracts::generated::c12::GoalOffer)> {
+    if origin != Origin::TopLevelOwner {
+        return None;
+    }
+    let socket = match config.path(config::PLUGINS_SOCKET, env(config::PLUGINS_SOCKET.env)) {
+        Ok(socket) => socket,
+        Err(config::Error::Missing(_)) => return None,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr().lock(), "paseka-engine: goals: {e}");
+            return None;
+        }
+    };
+    let client = goals::Client::new(socket);
+    let start = trace::now();
+    let answer = client.context();
+    let ms = trace::millis(start, trace::now());
+    let (line, offer) = match answer {
+        Ok(context) => (
+            serde_json::json!({
+                "ms": ms,
+                "offer": context.offer.as_ref().map(|o| o.id.clone()),
+                "items": context.offer.as_ref().map_or(0, |o| o.items.len()),
+                "none": context.none.map(paseka_contracts::generated::c12::GoalsNone::as_str),
+            }),
+            context.offer.filter(|o| !o.items.is_empty()),
+        ),
+        Err(e) => {
+            let text = format!("paseka-engine: goals context: {e}; the turn runs without it");
+            let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
+            (serde_json::json!({"ms": ms, "error": e.to_string()}), None)
+        }
+    };
+    if let Some(trace) = trace {
+        trace.record("goals", line);
+    }
+    offer.map(|offer| (client, offer))
+}
+
+/// `context` with the `<goals-today>` block of `offer` after it, framed by the core prompts in
+/// force in the store beside the journal `db` under `seeds` (ADR-0138); a store that cannot be
+/// read is one stderr line and the seeds.
+fn with_goals(
+    context: Option<String>,
+    offer: Option<&(goals::Client, paseka_contracts::generated::c12::GoalOffer)>,
+    (db, seeds, brain): (&Path, &[Seed], &Brain),
+) -> Option<String> {
+    let Some((_, offer)) = offer else {
+        return context;
+    };
+    let (core, failed) = prompt_store::in_force(db, seeds, &brain.core, unix_now());
+    if let Some(e) = failed {
+        eprintln!("paseka-engine: {e}; the goals block has the seed texts");
+    }
+    let text = |id: &str| core.text(id).unwrap_or_default().to_owned();
+    let block = goals::block(
+        offer,
+        &text(goals::PROMPT_RULES),
+        &text(goals::tone_prompt(offer.tone)),
+    );
+    Some(match context {
+        Some(context) => format!("{context}\n\n{block}"),
+        None => block,
+    })
+}
+
+/// Removes the goal marker from every assistant text of `outcome`, keeping the first marked line
+/// of a turn with an offer (`offered`) and dropping every other one (ADR-0143 section 5);
+/// whether a goal line was kept.
+fn strip_goal_marker(outcome: &mut Outcome, offered: bool) -> bool {
+    let mut nudge = goals::Nudge::new(offered);
+    strip_messages(&mut outcome.messages, &mut nudge);
+    if let Some(compacted) = outcome.compacted.as_mut() {
+        strip_messages(&mut compacted.live, &mut goals::Nudge::new(offered));
+    }
+    nudge.used()
+}
+
+/// The texts of the assistant messages of `messages` through `nudge`, in order.
+fn strip_messages(
+    messages: &mut [paseka_contracts::generated::c4g::Message],
+    nudge: &mut goals::Nudge,
+) {
+    for message in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+        for block in &mut message.content {
+            if let Some(text) = block.text.as_mut()
+                && text.contains(goals::MARKER)
+            {
+                *text = nudge.strip(text);
+            }
+        }
+    }
+}
+
+/// C12 `goals_nudged` for the offer `offer_id`: `used` when the reply kept a goal line. A failed
+/// report is one stderr line; the host counts an offer without a report as skipped after 10
+/// minutes. With a trace, one `goals_nudged` line.
+fn report_nudge(client: &goals::Client, offer_id: &str, used: bool, trace: Option<&Trace>) {
+    let outcome = match client.nudged(offer_id, used) {
+        Ok(nudged) => Some(nudged.outcome.as_str()),
+        Err(e) => {
+            let text = format!("paseka-engine: goals nudged: {e}");
+            let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
+            None
+        }
+    };
+    if let Some(trace) = trace {
+        trace.record(
+            "goals_nudged",
+            serde_json::json!({"offer": offer_id, "used": used, "outcome": outcome}),
+        );
+    }
 }
 
 /// The `timing` line of an owner turn the channel timed (C6 `received_at`, ADR-0134): from the
