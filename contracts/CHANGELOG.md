@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C8 0.12.0
+- `Session.parent` and `Session.detached_turn` (additive, ADR-0145): a background session, a child
+  of the session whose running turn was detached (ADR-0140 section 2), records its parent's id and
+  the C6 `TurnId` of the turn it holds. It is never the current session of its key, and starts with
+  a copy of its parent's live set as its turn 1, origin `compaction`. The journal keeps both in
+  table `sessions` of schema version 11; a 0.11.1 journal migrates with neither on its sessions.
+
 ## C9 0.29.0
 - Item sections `[api.routes.<alias>]` with keys `name` and `note` (`string`; additive, ADR-0130
   section 11): the owner's words for what a route alias of the qb gateway is for, shown by the
