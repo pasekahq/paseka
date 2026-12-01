@@ -114,6 +114,15 @@ description_ru = "Открытые вопросы владельцу об акт
 input = "schema/tools.json#/activity_waiting/input"
 output = "schema/tools.json#/activity_waiting/output"
 
+[[tool]]
+name = "activity_source_sync"
+kind = "write"
+faces = []
+description_en = "On a source's day_synced (garmin), read the day through the source's read tools and write its steps and workouts as entries with origin source:garmin and the device's id; a re-sync updates in place; a device type without a kind, or a manual entry and a device's of one kind and day, becomes one question. Idempotent on the event id."
+description_ru = "По событию источника (garmin) прочитать день его инструментами чтения и записать шаги и тренировки с origin source:garmin и id устройства; повторная синхронизация обновляет на месте; тип без вида или ручная запись рядом с записью с часов — один вопрос."
+input = "schema/tools.json#/activity_source_sync/input"
+output = "schema/tools.json#/activity_source_sync/output"
+
 [[input]]
 kind = "text"
 description_en = "What the owner did: push-ups, steps, a run, in their words, with the amount."
@@ -128,3 +137,21 @@ description_en = "An entry was stored: its id, day and time."
 name = "activity.entry_corrected"
 payload = "schema/events.json#/entry_corrected"
 description_en = "An entry was corrected or deleted: its id and day."
+
+[[event]]
+name = "activity.day_changed"
+payload = "schema/events.json#/day_changed"
+description_en = "A source's entries of a day were added, updated or decided by the owner: the day."
+
+# Sources are optional plugins (ADR-0141 section 4): activity works the same with garmin off,
+# not installed or of another version; its calls then answer unavailable and nothing is imported.
+[[uses]]
+plugin = "garmin"
+version = "^0.1"
+tools = ["garmin_day", "garmin_activities_day"]
+events = ["garmin.day_synced"]
+required = false
+
+[[on]]
+event = "garmin.day_synced"
+tool = "activity_source_sync"
