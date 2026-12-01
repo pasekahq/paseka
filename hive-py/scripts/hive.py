@@ -186,8 +186,8 @@ def print_health(h, tz):
     d = h['dispatcher']
     print(f"dispatcher: {'ticking' if d['ticking'] else 'NOT ticking'}, last tick {ts(d['last_tick_at'], tz)}")
     sl = h['slots']
-    print(f"slots: {sl['used']}/{sl['concurrency']} (urgent lane above them: {sl['urgent_used']}/{sl['urgent_max']} "
-          f"cards); scripts {len(sl['scripts'])}/{sl['script_concurrency']}")
+    print(f"slots: {sl['used']}/{sl['concurrency']} (urgent lane up to {sl['concurrency'] + sl['headroom']}); "
+          f"scripts {len(sl['scripts'])}/{sl['script_concurrency']}")
     if h['resource_gate'] and h['resource_gate']['reason']:
         print(f"resource gate: {h['resource_gate']['reason']}")
     for r in sl['heads']:

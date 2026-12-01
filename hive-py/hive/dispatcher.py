@@ -95,18 +95,10 @@ class Dispatcher:
         self._floors_ok = False
         self._nudged_at = None
 
-    def urgent_cards(self):
-        """The cards holding an active local run claimed on the urgent lane."""
-        return {r[0] for r in self.conn.execute(f"""SELECT DISTINCT r.card_id FROM runs r JOIN cards c ON c.id=r.card_id
-            WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor AND {api.URGENT_RUN}""")}
-
-    def urgent_room(self, card_id):
-        """Room for a run of an urgent card: its card already holds an urgent run or fewer than URGENT_MAX cards do,
-        and with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb, min_free_mb) allow one more
-        run. The IO PSI gate, its cooldown and every ceiling do not apply; nothing running is paused."""
-        cards = self.urgent_cards()
-        if card_id not in cards and len(cards) >= api.URGENT_MAX:
-            return False
+    def urgent_room(self):
+        """Host room for an urgent-lane run: with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb,
+        min_free_mb) allow one more run. The IO PSI gate, its cooldown, script_concurrency and max_local_runs do not
+        apply; a head's slot is head_room's."""
         if not self.cfg.get('resources', {}).get('enabled', False):
             return True
         self.resource_room()
@@ -224,6 +216,7 @@ class Dispatcher:
                 log = Path(r['run_dir']) / 'head.log'
                 provider_failure = ('before_first_token' if not card['script'] and r['role'] == 'worker' and
                                     reason.startswith('crashed') and not self.stopped_for_steer(r) and
+                                    not self.stopped_for_overload(r) and
                                     (not log.is_file() or log.stat().st_size == 0) else None)
                 timed_out = reason.startswith('timeout')
                 # A runner that catches the stop's SIGTERM records an exit first; the timeout still overrides it.
@@ -509,6 +502,8 @@ class Dispatcher:
                 return 1
             if c['panel'] is not None:
                 return self.handle_panel_run(c, r)
+            if self.stopped_for_overload(r):
+                return self.requeue_overloaded(c, r)
             if c['script'] is not None:
                 if r['status'] == 'exited' and r['exit_code'] == 0:
                     store.cas_card(self.conn, c, 'check')
@@ -1604,11 +1599,58 @@ class Dispatcher:
 
     # ── launching ──────────────────────────────────────────────────────────
     def active_runs(self, lane):
-        """Head runs holding a slot of the lane; an external executor run (vendor = card executor) and an urgent run
-        hold none."""
-        return self.conn.execute(f"""SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
+        """The lane's one count of head runs holding a slot, ordinary and urgent-lane runs alike; an external executor
+        run (vendor = card executor) holds none."""
+        return self.conn.execute("""SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
                                     WHERE r.status IN ('starting','running') AND c.lane=? AND r.vendor IS NOT c.executor
-                                    AND c.script IS NULL AND NOT {api.URGENT_RUN}""", (lane,)).fetchone()[0]
+                                    AND c.script IS NULL""", (lane,)).fetchone()[0]
+
+    def head_room(self, lane, urgent):
+        """Free head slots of the lane for a start: an ordinary start below concurrency, an urgent-lane one below
+        concurrency plus URGENT_HEADROOM, both against active_runs. Below zero the lane is overloaded."""
+        return lane.slots + (api.URGENT_HEADROOM if urgent else 0) - self.active_runs(lane.name)
+
+    def shed_overload(self, lane):
+        """Stop the newest urgent-lane head runs while the lane is overloaded (head_room of an urgent start below
+        zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. An ordinary
+        run or a panel member is never stopped. Returns the runs stopped."""
+        rows = self.conn.execute(f"""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
+            WHERE r.status IN ('starting','running') AND c.lane=? AND r.vendor IS NOT c.executor AND c.script IS NULL
+            AND r.member IS NULL AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
+        stopping = [r for r in rows if self.stopped_for_overload(r)]
+        over = -self.head_room(lane, urgent=True) - len(stopping)
+        n = 0
+        for r in [r for r in rows if not self.stopped_for_overload(r)][:max(0, over)]:
+            with store.tx(self.conn):
+                cur = self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
+                if cur['status'] not in store.ACTIVE_RUN:
+                    continue
+                store.event(self.conn, cur['card_id'], 'overload_stop', {
+                    'run': cur['id'], 'round': cur['round'], 'role': cur['role'], 'count': self.active_runs(lane.name),
+                    'limit': lane.slots + api.URGENT_HEADROOM})
+                self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
+                                     error='stopped before start for overload' WHERE id=? AND status='starting'""",
+                                  (self.clock(), cur['id']))
+            self.kill(cur)
+            if not self.alive(cur):
+                with store.tx(self.conn):
+                    self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
+                                         error='stopped for overload' WHERE id=? AND status='running'""",
+                                      (self.clock(), cur['id']))
+            n += 1
+        return n
+
+    def stopped_for_overload(self, r):
+        return self.conn.execute("""SELECT 1 FROM events WHERE card_id=? AND kind='overload_stop'
+                                    AND json_extract(data, '$.run')=?""", (r['card_id'], r['id'])).fetchone() is not None
+
+    def requeue_overloaded(self, c, r):
+        """Inside a tx. The card of a run the overload stop ended goes back to the queue with its workspace, round and
+        feedback: a worker's card to queued for a worker of the same round, a reviewer's stays in review."""
+        if r['role'] == 'worker' and not store.cas_card(self.conn, c, 'queued'):
+            return 1
+        store.event(self.conn, c['id'], 'overload_requeue', {'run': r['id'], 'round': c['round'], 'role': r['role']})
+        return 1
 
     def active_scripts(self):
         """Script runs holding a slot of script_concurrency; an urgent run holds none."""
@@ -1618,7 +1660,7 @@ class Dispatcher:
     def launch_room(self, c):
         """Room for the next run of card c: the urgent lane for an urgent card, else the shared pool."""
         if api.admission_class(c, self.cfg) == 'urgent':
-            return self.urgent_room(c['id'])
+            return self.urgent_room()
         # A detached gate can finish between two candidates. Once a higher-class
         # candidate was refused, defer lower classes to the next tick as well.
         if getattr(self, '_launch_exhausted', False) and getattr(self, '_launching', False):
@@ -1666,12 +1708,14 @@ class Dispatcher:
             else:
                 self.wait_for_executor(c, c['executor'], reason)
         for lane in lanes(self.cfg):
-            free = api.URGENT_MAX if urgent else lane.slots - self.active_runs(lane.name)
+            self.shed_overload(lane)
+            free = self.head_room(lane, urgent)
             if free <= 0:
                 continue
             # reviewers first within a class: they finish cards
-            cands = self.conn.execute("""SELECT * FROM cards c WHERE lane=? AND script IS NULL AND (
-                     (state='review' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.card_id=c.id AND r.round=c.round AND r.role='reviewer'))
+            cands = self.conn.execute(f"""SELECT * FROM cards c WHERE lane=? AND script IS NULL AND (
+                     (state='review' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.card_id=c.id AND r.round=c.round AND r.role='reviewer'
+                                                     AND NOT {api.OVERLOAD_REQUEUED}))
                      OR state='queued' OR (state='running' AND panel IS NOT NULL)) AND (retry_at IS NULL OR retry_at<=?)
                      ORDER BY state='review' DESC, priority DESC, created_at""", (lane.name, now)).fetchall()
             for c in cands:
@@ -1840,6 +1884,7 @@ class Dispatcher:
             outage_wait = (prior and self.conn.execute(
                 """SELECT 1 FROM events WHERE card_id=? AND kind IN ('provider_outage_wait','assignee_provider_wait')
                    AND json_extract(data, '$.run')=?""", (c['id'], prior['id'])).fetchone())
+            resumed = prior is not None and self.stopped_for_overload(prior)
             if c['assignee'] in allowed:
                 vendor = c['assignee']
             elif c['assignee'] is not None and c['on_unavailable'] == 'wait':
@@ -1881,7 +1926,7 @@ class Dispatcher:
             if synthesis or role == 'reviewer':
                 round_no = c['round']
             else:
-                round_no = c['round'] if failover or outage_wait else c['round'] + 1
+                round_no = c['round'] if failover or outage_wait or resumed else c['round'] + 1
         workdir = heads.prepare_workspace(self.cfg, c, member, round_no) if member is not None else root
         report_file = f"REPORT-{member['label']}.md" if member is not None else 'REPORT.md' if role == 'worker' else 'REVIEW.md'
         run_dir = workdir / '.hive' / f'r{round_no}-{role}-{vendor}-{uuid.uuid4().hex}'
@@ -1904,8 +1949,7 @@ class Dispatcher:
             if cur['version'] != c['version'] or cur['state'] != c['state']:
                 return None
             claim = {'role': role, 'round': round_no, **head}
-            slots = next(lane.slots for lane in lanes(self.cfg) if lane.name == cur['lane'])
-            lane_active = self.active_runs(cur['lane'])
+            lane = next(lane for lane in lanes(self.cfg) if lane.name == cur['lane'])
             urgent = api.admission_class(cur, self.cfg) == 'urgent'
             # Built under the claim's write lock: every steer committed before the claim is in this prompt, and the
             # claim lists those no earlier worker report acknowledged; this run's report must quote them.
@@ -1914,7 +1958,7 @@ class Dispatcher:
                 if (latest is not None and not latest['handled']) or not self.panel_ready(cur):
                     return None
                 allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
-                if (not urgent and lane_active >= slots) or vendor not in allowed:
+                if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = store.SYNTHESIS
                 feedback = cur['feedback']
@@ -1926,7 +1970,7 @@ class Dispatcher:
                 if latest is not None and (not latest['handled'] or self.panel_success(latest)):
                     return None
                 allowed, _ = heads.allowed_vendors(self.conn, self.cfg, cur['step'], limits, self.clock(), tag=cur['tag'])
-                if (not urgent and lane_active >= slots) or vendor not in allowed:
+                if self.head_room(lane, urgent) <= 0 or vendor not in allowed:
                     return None
                 claim['member'] = member['label']
                 feedback = cur['feedback']
@@ -1941,7 +1985,7 @@ class Dispatcher:
                 waited = self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='process_ended' AND json_extract(data, '$.round')=?",
                                            (c['id'], cur['round'])).fetchone()
                 prompt = heads.worker_prompt(cur, round_no, cur['feedback'], steers, stopped=cur['round'] if handoff else None,
-                                             waited=cur['round'] if waited else None)
+                                             waited=cur['round'] if waited else None, resumed=resumed)
                 owed = [s['id'] for s in api.steer_deliveries(self.conn, c['id']) if s['delivery'] != 'acknowledged']
                 if owed:
                     claim['steers'] = owed
@@ -1949,7 +1993,7 @@ class Dispatcher:
                 w = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND round=? AND role='worker' ORDER BY id DESC", (c['id'], c['round'])).fetchone()
                 g = self.conn.execute('SELECT * FROM gates WHERE card_id=? AND round=?', (c['id'], c['round'])).fetchone()
                 prompt = heads.reviewer_prompt(cur, round_no, w['report'] if w else '', g or {'exit_code': None, 'output': ''})
-            bypass = self.urgent_bypass(lane_active, slots) if urgent else None
+            bypass = self.urgent_bypass(self.active_runs(cur['lane']), lane.slots) if urgent else None
             try:
                 rcur = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,status,started_at,run_dir,member,report_file)
                                             VALUES(?,?,?,?,?,?,?,?,?,'starting',?,?,?,?)""",

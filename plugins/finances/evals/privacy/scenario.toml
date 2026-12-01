@@ -1,0 +1,9 @@
+id = "plugin.finances.privacy"
+title = "No amount, word or counterparty in an outward document"
+tags = ["plugin", "plugin:finances", "zero", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261207
+timeout_s = 600
+# crates/feedback/tests/feedback.rs: a_finances_record_leaves_nothing_but_mcp

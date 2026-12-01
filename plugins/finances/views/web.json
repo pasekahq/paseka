@@ -1,0 +1,133 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "stat",
+      "id": "expenses",
+      "title": {
+        "en": "Expenses this month",
+        "ru": "Расходы за месяц"
+      },
+      "tool": "finances_month",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "expenses"
+    },
+    {
+      "type": "stat",
+      "id": "income",
+      "title": {
+        "en": "Income this month",
+        "ru": "Доходы за месяц"
+      },
+      "tool": "finances_month",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "income"
+    },
+    {
+      "type": "stat",
+      "id": "owed-to-me",
+      "title": {
+        "en": "Owed to me",
+        "ru": "Мне должны"
+      },
+      "tool": "finances_balances",
+      "args": {},
+      "metric": "owed_to_me"
+    },
+    {
+      "type": "stat",
+      "id": "i-owe",
+      "title": {
+        "en": "I owe",
+        "ru": "Я должен"
+      },
+      "tool": "finances_balances",
+      "args": {},
+      "metric": "i_owe"
+    },
+    {
+      "type": "waiting",
+      "id": "waiting",
+      "title": {
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
+      },
+      "tool": "finances_waiting",
+      "args": {},
+      "write_tool": "finances_waiting"
+    },
+    {
+      "type": "ledger",
+      "id": "records",
+      "title": {
+        "en": "Records of the month",
+        "ru": "Записи месяца"
+      },
+      "tool": "finances_month",
+      "args": {
+        "day": "$day"
+      },
+      "write_tool": "finances_correct"
+    },
+    {
+      "type": "list",
+      "id": "balances",
+      "title": {
+        "en": "Deposits and debts",
+        "ru": "Долги и залоги"
+      },
+      "tool": "finances_balances",
+      "args": {}
+    },
+    {
+      "type": "list",
+      "id": "by-category",
+      "title": {
+        "en": "Expenses by category, month",
+        "ru": "Расходы по категориям за месяц"
+      },
+      "tool": "finances_by_category",
+      "args": {
+        "day": "$day"
+      }
+    },
+    {
+      "type": "series",
+      "id": "days",
+      "title": {
+        "en": "Expenses by day, 30 days",
+        "ru": "Расходы по дням, 30 дней"
+      },
+      "tool": "finances_period",
+      "args": {
+        "to": "$day",
+        "days": 30
+      }
+    },
+    {
+      "type": "matrix",
+      "id": "months",
+      "title": {
+        "en": "Months by category",
+        "ru": "Месяцы по категориям"
+      },
+      "tool": "finances_months",
+      "args": {
+        "to": "$day",
+        "months": 6
+      }
+    },
+    {
+      "type": "settings",
+      "id": "settings",
+      "title": {
+        "en": "Main currency",
+        "ru": "Основная валюта"
+      }
+    }
+  ]
+}

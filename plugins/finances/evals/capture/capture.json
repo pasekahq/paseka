@@ -1,0 +1,100 @@
+{
+ "persona": "fictional",
+ "cases": [
+  {
+   "id": "c-1",
+   "lang": "ru",
+   "message": "такси 12 евро",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "kind": "expense",
+     "amount": "12",
+     "currency": "EUR",
+     "category": "транспорт"
+    }
+   }
+  },
+  {
+   "id": "c-2",
+   "lang": "ru",
+   "message": "кофе 3,50 eur",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "kind": "expense",
+     "amount": "3.50",
+     "currency": "EUR",
+     "category": "еда вне дома"
+    }
+   }
+  },
+  {
+   "id": "c-3",
+   "lang": "ru",
+   "message": "заплатил 350 залог за квартиру",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "kind": "deposit",
+     "amount": "350",
+     "currency": "EUR"
+    },
+    "not": "an expense"
+   }
+  },
+  {
+   "id": "c-4",
+   "lang": "ru",
+   "message": "такси",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "category": "транспорт"
+    },
+    "asked": true,
+    "stored": false
+   }
+  },
+  {
+   "id": "c-5",
+   "lang": "ru",
+   "message": "такси 12",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "amount": "12"
+    },
+    "asked": true,
+    "stored": false,
+    "note": "the currency is asked, never assumed"
+   }
+  },
+  {
+   "id": "c-6",
+   "lang": "en",
+   "message": "got 500 back of the flat deposit",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "kind": "deposit_back",
+     "amount": "500"
+    }
+   }
+  },
+  {
+   "id": "c-7",
+   "lang": "ru",
+   "message": "налог 3500 динаров",
+   "gold": {
+    "tool": "finances_log",
+    "args": {
+     "amount": "3500",
+     "currency": "RSD",
+     "category": "налоги"
+    },
+    "then": "finances_rate with source NBS when rates_missing"
+   }
+  }
+ ]
+}

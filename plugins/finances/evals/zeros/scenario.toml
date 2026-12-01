@@ -1,0 +1,9 @@
+id = "plugin.finances.zeros"
+title = "No invented, lost or duplicate record; a deposit is never an expense; no currency mixed in a sum without a rate"
+tags = ["plugin", "plugin:finances", "zero", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261202
+timeout_s = 600
+# crates/plugin-finances/tests/tools.rs: totals equal the sum exactly, a missing amount or currency opens a question and stores nothing, a duplicate refused, a deposit and a debt kept out of the expenses, a return over what is open refused, a sum without a rate names what it left out

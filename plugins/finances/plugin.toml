@@ -1,0 +1,154 @@
+# The finances product plugin «Финансы» (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
+# read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
+name = "finances"
+version = "0.1.0"
+contract = "0.1.2"
+class = "product"
+default_enabled = false
+title_en = "Finances"
+title_ru = "Финансы"
+summary_en = "The bot keeps your money journal: tell it what you spent or earned, and it stores the record with its category and currency and shows the month's totals by category and over time. Deposits and debts are balances, never expenses."
+summary_ru = "Бот ведёт учёт денег: скажите, что потратили или получили, и он запишет сумму с категорией и валютой и покажет итоги месяца по категориям и по времени. Залоги и долги — отдельные балансы, не расходы."
+program = "paseka-plugin-finances"
+evals = "evals"
+
+[rights]
+network = []
+archive = []
+garden = []
+hive = false
+
+[budget]
+model_calls_per_day = 0
+usd_cents_per_day = 0
+
+# The block of the core's one evening summary (ADR-0139): the day's expenses and open questions.
+[evening]
+tool = "finances_day"
+text_en = "Money today: what was spent, and what waits for your answer."
+text_ru = "Деньги за сегодня: сколько потрачено и что ждёт вашего ответа."
+
+[[tool]]
+name = "finances_log"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store one money record the owner named: words verbatim, kind (expense by default; income; deposit and deposit_back, debt and debt_back with direction borrowed or lent, a balance never summed as an expense; transfer), amount as decimal text and its ISO 4217 currency exactly as the owner said them, the category for an expense or income, the counterparty for a deposit or debt. Never guess an amount or a currency: without one the program stores nothing and opens a question (asked); put it to the owner in one line. A record like one logged in the last ten minutes is refused as a duplicate unless force is set. Report the stored record and the month's totals it answers."
+description_ru = "Записать денежную запись со слов владельца: слова дословно, вид (расход по умолчанию; доход; залог и его возврат, долг и его возврат — балансы, не расходы; перевод), сумма и валюта ровно как названы, категория для расхода или дохода, контрагент для залога или долга. Сумму и валюту не угадывать: без них программа ничего не пишет и открывает вопрос."
+input = "schema/tools.json#/finances_log/input"
+output = "schema/tools.json#/finances_log/output"
+
+[[tool]]
+name = "finances_correct"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Correct a stored record in place (amount, currency, kind, category, time, words, counterparty, lines) or delete one logged twice; always give the reason. Keeps the previous version and answers the record and the month's totals."
+description_ru = "Исправить запись на месте или удалить дубль; всегда с причиной. Прежняя версия сохраняется."
+input = "schema/tools.json#/finances_correct/input"
+output = "schema/tools.json#/finances_correct/output"
+
+[[tool]]
+name = "finances_month"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "A month's expenses and income in the main currency (whole units for the owner, exact amounts per currency under exact), its records, its expenses by category, the open deposits and debts, and the rates missing for amounts in another currency."
+description_ru = "Расходы и доходы месяца в основной валюте, записи месяца, расходы по категориям, открытые залоги и долги, недостающие курсы."
+input = "schema/tools.json#/finances_month/input"
+output = "schema/tools.json#/finances_month/output"
+
+[[tool]]
+name = "finances_by_category"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "A month's expenses (or income) per category, largest first, each with its share of the month."
+description_ru = "Расходы (или доходы) месяца по категориям, по убыванию, с долей каждой."
+input = "schema/tools.json#/finances_by_category/input"
+output = "schema/tools.json#/finances_by_category/output"
+
+[[tool]]
+name = "finances_balances"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The open deposits and debts by counterparty and currency: what is owed to the owner and what he owes. Never part of expenses."
+description_ru = "Открытые залоги и долги по контрагентам и валютам: что должны владельцу и что должен он."
+input = "schema/tools.json#/finances_balances/input"
+output = "schema/tools.json#/finances_balances/output"
+
+[[tool]]
+name = "finances_period"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The expenses of each day over a period (30 days by default) in the main currency."
+description_ru = "Расходы по дням за период (по умолчанию 30 дней) в основной валюте."
+input = "schema/tools.json#/finances_period/input"
+output = "schema/tools.json#/finances_period/output"
+
+[[tool]]
+name = "finances_months"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The expenses of each month by category (six months by default) with their totals."
+description_ru = "Расходы по месяцам и категориям (по умолчанию шесть месяцев) с итогами."
+input = "schema/tools.json#/finances_months/input"
+output = "schema/tools.json#/finances_months/output"
+
+[[tool]]
+name = "finances_day"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "A day's records, expenses and income, and the open questions."
+description_ru = "Записи дня, расходы и доходы, открытые вопросы."
+input = "schema/tools.json#/finances_day/input"
+output = "schema/tools.json#/finances_day/output"
+
+[[tool]]
+name = "finances_category"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "The owner's categories: list them; add, rename or archive one only when the owner asks. Records keep their category."
+description_ru = "Категории владельца: список; добавить, переименовать или убрать в архив — только по просьбе владельца."
+input = "schema/tools.json#/finances_category/input"
+output = "schema/tools.json#/finances_category/output"
+
+[[tool]]
+name = "finances_rate"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store reference rates as units of a currency per 1 EUR for a day with their source, and list the rates the records lack (rates_missing). Fetch the ECB euro reference rate of that day; for a currency the ECB does not publish (RSD), the issuing central bank's official middle rate (NBS for RSD). Never invent a rate."
+description_ru = "Сохранить курсы (единиц валюты за 1 EUR на день, с источником) и показать недостающие. Курс ЕЦБ на день; для валют, которых нет у ЕЦБ (RSD), — официальный средний курс центробанка (НБС). Курс не выдумывать."
+input = "schema/tools.json#/finances_rate/input"
+output = "schema/tools.json#/finances_rate/output"
+
+[[tool]]
+name = "finances_waiting"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Open questions to the owner about money («Ждёт вас» on the dashboard): list them, ask one, or answer one with the owner's reply. The first answer, from the chat or the web, counts. An answer to a question that holds a record (a missing amount or currency) logs that record: give the owner's text, or amount and currency."
+description_ru = "Открытые вопросы владельцу о деньгах («Ждёт вас»): список, задать, ответить словами владельца. Ответ на вопрос о сумме или валюте сам записывает запись."
+input = "schema/tools.json#/finances_waiting/input"
+output = "schema/tools.json#/finances_waiting/output"
+
+[[setting]]
+key = "main_currency"
+type = "enum"
+default = "EUR"
+label_en = "Main currency of the totals"
+label_ru = "Основная валюта итогов"
+dated = false
+options = ["EUR", "RSD", "USD", "GBP", "CHF", "RUB"]
+option_labels_en = ["Euro (EUR)", "Serbian dinar (RSD)", "US dollar (USD)", "Pound sterling (GBP)", "Swiss franc (CHF)", "Russian rouble (RUB)"]
+option_labels_ru = ["Евро (EUR)", "Сербский динар (RSD)", "Доллар США (USD)", "Фунт стерлингов (GBP)", "Швейцарский франк (CHF)", "Российский рубль (RUB)"]
+
+[[input]]
+kind = "text"
+description_en = "What the owner spent, earned, lent or paid as a deposit, in their words."
+description_ru = "Что владелец потратил, получил, дал в долг или внёс залогом, своими словами."
+
+[[event]]
+name = "finances.txn_logged"
+payload = "schema/events.json#/txn_logged"
+description_en = "A record was stored: its id, day and time."
+
+[[event]]
+name = "finances.txn_corrected"
+payload = "schema/events.json#/txn_corrected"
+description_en = "A record was corrected or deleted: its id and day."

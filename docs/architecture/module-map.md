@@ -25,6 +25,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-infer` | `crates/infer` | lib (users: `paseka-garden`, `paseka-garden-embed`) | Inference stack: kernels, weights and ops once per CPU architecture; models (`bert`) as feature-gated modules (ADR-0087). | — | — | rustix, serde_json |
 | `paseka-intake` | `crates/intake` | 2 | The project's intake: approved bug reports (C14) and statistics batches (C13) by HTTPS POST behind a TLS front, stored for the developers, and their CLI (ADR-0137). | C13, C14 | `paseka-contracts` | rusqlite, serde_json, sha2 |
 | `paseka-memory` | `crates/memory` | 2 | Memory below the garden: the archive of raw items (immutable, compressed, FTS5) and the forest of session summaries the night makes from it, served as C10 by `paseka-memory serve`. | C6, C10 | `paseka-contracts` | miniz_oxide, rusqlite, rustix, serde_json, sha2 |
+| `paseka-plugin-finances` | `crates/plugin-finances` | 2 | Product plugin: the finances program of C12, its store, records, balances, rates and totals (ADR-0144). | C12 | `paseka-contracts` | rusqlite, serde, serde_json |
 | `paseka-plugin-nutrition` | `crates/plugin-nutrition` | 2 | Product plugin: the nutrition program of C12, its store, checks, totals and targets (ADR-0133). | C12 | `paseka-contracts` | rusqlite, serde, serde_json |
 | `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts`, `paseka-toml-subset` | rustix, serde_json |
 | `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
@@ -52,6 +53,7 @@ graph LR
   paseka_infer["paseka-infer"]
   paseka_intake["paseka-intake"]
   paseka_memory["paseka-memory"]
+  paseka_plugin_finances["paseka-plugin-finances"]
   paseka_plugin_nutrition["paseka-plugin-nutrition"]
   paseka_priv["paseka-priv"]
   paseka_runtime_adapters["paseka-runtime-adapters"]
@@ -79,6 +81,7 @@ graph LR
   paseka_hive_mcp --> paseka_contracts
   paseka_intake --> paseka_contracts
   paseka_memory --> paseka_contracts
+  paseka_plugin_finances --> paseka_contracts
   paseka_plugin_nutrition --> paseka_contracts
   paseka_priv --> paseka_contracts
   paseka_priv --> paseka_toml_subset
@@ -98,7 +101,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | Id | Version | Status | Kind | File | Title | Used by |
 |---|---|---|---|---|---|---|
 | C1 | 1.8.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
-| C2 | 0.8.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
+| C2 | 0.8.1 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.1 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |
 | C4G | 1.0.0 | vendored | openapi | `contracts/c4g-qb-gateway.openapi.json` | qb model gateway | `paseka-api`, `paseka-core`, `paseka-engine`, `hive-py` |
@@ -109,7 +112,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 | C9 | 0.29.0 | draft | json-schema | `contracts/c9-paseka-toml.schema.json` | paseka.toml | `paseka-api`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-feedback`, `paseka-garden`, `paseka-hive-mcp` |
 | C10 | 0.7.0 | draft | json-schema | `contracts/c10-archive.schema.json` | Archive | `paseka-core`, `paseka-engine`, `paseka-memory` |
 | C11 | 0.3.0 | draft | json-schema | `contracts/c11-connector.schema.json` | Source connector | `paseka-connector-mcp-example`, `paseka-connector-test`, `paseka-core` |
-| C12 | 0.1.1 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-nutrition` |
+| C12 | 0.1.2 | draft | json-schema | `contracts/c12-plugin.schema.json` | Product plugin | `paseka-api`, `paseka-core`, `paseka-plugin-finances`, `paseka-plugin-nutrition` |
 | C13 | 0.1.0 | draft | json-schema | `contracts/c13-feedback-batch.schema.json` | Feedback batch | `paseka-feedback`, `paseka-intake` |
 | C14 | 0.1.0 | draft | json-schema | `contracts/c14-bug-report.schema.json` | Bug report | `paseka-feedback`, `paseka-intake` |
 

@@ -204,8 +204,12 @@ def owner_card(card):
 
 
 ADMISSION_CLASSES = ('urgent', 'owner', 'followup', 'priority', 'background')
-# The urgent lane: at most this many urgent cards hold local runs at once, all above the ceilings.
-URGENT_MAX = 2
+# The urgent lane's headroom: urgent-lane head runs may raise the task lane's one count of head runs, ordinary runs
+# included, to concurrency plus this; an ordinary start stops at concurrency.
+URGENT_HEADROOM = 2
+# SQL: the run of alias r was ended by the overload stop and its card requeued; a reviewer's card takes a new reviewer.
+OVERLOAD_REQUEUED = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='overload_requeue'
+    AND json_extract(e.data, '$.run')=r.id)"""
 # SQL: the run of alias r was claimed on the urgent lane.
 URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='claimed'
     AND json_extract(e.data, '$.run')=r.id AND json_extract(e.data, '$.admission_class')='urgent')"""
