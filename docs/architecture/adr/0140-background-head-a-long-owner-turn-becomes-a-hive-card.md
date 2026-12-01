@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-01
-Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py
+Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C6, contract:C9
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
@@ -253,8 +253,9 @@ section 11 (a head's question on its card and the owner's answer back to it). Th
 takes the one count and the overload rule of section 3: C2 0.8.1 (descriptions only), whose
 `hive_health` and `hive_inspect` snapshots become version 3 of the hive's `health --json` and
 `inspect --json`, their `slots` giving `concurrency`, `headroom` and `used`, the one count.
-Each implementing change records its contract versions in an ADR of its own, as the ADR gate
-requires.
+The detach of sections 1 to 3 is C6 0.18.0 (the terminal turn event `detached` with the hand-off
+in `text` and an optional `card`) and C9 0.30.0 (`engine.detach_after`); every other change of
+this section records its contract versions in an ADR of its own, as the ADR gate requires.
 
 ### 10. Differences from the reference
 
