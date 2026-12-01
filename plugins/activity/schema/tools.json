@@ -298,7 +298,7 @@
   },
   "output": {
    "type": "object",
-   "description": "C12 GoalState of ADR-0143: {day, items: [{id, label, period, unit, value, min?, max?, state, remaining?, pace}]}"
+   "description": "C12 GoalState of ADR-0143: {day, items: [{id, label, period, unit, value, min?, max?, state, remaining?, pace}]}, at most 64 items, the under ones first"
   }
  },
  "activity_waiting": {
