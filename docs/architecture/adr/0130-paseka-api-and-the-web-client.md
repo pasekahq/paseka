@@ -127,8 +127,9 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   and `#/settings/secretary/<plugin>/<id>` (section 6; the former `#/advanced` paths redirect there), `#/login/<token>`.
 - A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
-  `settings`); there is no page written for one plugin. `stat` shows "unknown" for `null`,
-  never `0`. An unknown component type renders a line naming it, so a newer C12 does not break
+  `settings`); there is no page written for one plugin. `stat` shows a dash for `null`
+  (the word "unknown" only as its title), never `0`, and no state line for state `unknown`
+  (the owner, 2026-12-01: the word was shown twice on an empty day). An unknown component type renders a line naming it, so a newer C12 does not break
   the page.
 - The theme is a client preference (`localStorage`), chosen on the Settings page; one DOM, the
   theme only sets the look. UI strings are Russian and English, the install language by default,
