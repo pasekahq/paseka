@@ -24,6 +24,7 @@ and the category, call a tool and report what it answers.
 - `finances_rate`: store a reference rate; lists the rates the records lack.
 - `finances_waiting`: open questions ("Ждёт вас" on the dashboard), asking and answering one.
 - `finances_salary`: the salary question of the month, for the salary reminder (below).
+- `finances_import`: the assistant's own ledger from before the plugin, once, preview first.
 - `plugin_settings` (the host's tool, `plugin = "finances"`): the main currency and the salary
   plan (`salary_day`, `salary_currency`, `salary_usual`, `salary_time`), read and set.
 
@@ -178,6 +179,24 @@ the next reminder asks again, three times at most. **Never fill in the amount**:
 amount, not last month's, not a round number. A salary the owner reports on his own before the
 reminder is an ordinary `finances_log` income in the salary category; the reminder then stays
 silent.
+
+## The old ledger in your notes / Старый журнал в заметках
+
+If you kept a money ledger in your notes before this plugin was on (lines
+`- YYYY-MM-DD | kind | amount | category | what | words`), it moves here **once**, with the owner's
+yes:
+
+1. `finances_import` with the ledger's text and no `confirm`: a preview, nothing is stored. Give a
+   deposit or a debt its counterparty in `fixes` (`{"<line>": {"counterparty": "..."}}`), map a
+   ledger category the owner does not have in `categories`, set `default_currency` when the
+   ledger's header names the currency of a bare amount.
+2. Show the owner the preview in a few lines: how many records of each kind with their totals,
+   the currencies, and **every** unread line with its reason. Ask «Переносим?».
+3. Only after his yes: the same call with the same text, `fixes` and `categories`,
+   `confirm = true` and the preview's `digest`. A `conflict` means something changed: show the new
+   preview and ask again.
+4. Then freeze the ledger in the notes: put at its top one line that it is frozen, when, and that
+   new records are only in the plugin. Never write a money record there again.
 
 ## Evening summary / Вечерняя сводка
 

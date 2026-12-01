@@ -78,10 +78,26 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    outward projection keeps no tool argument and names an MCP tool only `mcp` (ADR-0127); a test
    of `paseka-feedback` holds a finances call with a canary amount to that.
 
+11. **The import of the assistant's ledger (ADR-0142 section 6, phase 4).** `finances_import`
+   (agent face only) reads the ledger lines `- YYYY-MM-DD | kind | amount | category | what |
+   words` with the same checks as `finances_log`, `origin = import`, and `source_ref` the FNV-1a
+   hash of the line, so a line is never imported twice. A bare amount takes `default_currency`
+   (the ledger's header names it; the main currency otherwise). A record's time is the first
+   `HH:MM` of its `what`, else 12:00 of its day. A deposit or a debt needs its counterparty from
+   `fixes` by line number; a category the owner does not have is mapped with `categories`. A
+   record like one already in the store on its day (same kind, amount and currency, not an
+   import) is held out as a possible duplicate unless forced. Without `confirm` the whole import
+   runs in a transaction that is rolled back: the preview lists the records, their kinds with
+   totals per currency, the currencies, every line it could not read with the reason, and a
+   digest of exactly what would be written. With `confirm` the same run commits only when its
+   digest is the one the owner saw; else `conflict` and nothing is written. Freezing the ledger
+   in the notes is the agent's step after the write (the skill), since the program never sees
+   the notes.
+
 ## Phase-1 limits
 
 - Receipts and the assistant's own orders (phase 2), the salary plan and its question (phase 3)
-  and the import of the assistant's ledger (phase 4) are later changes. The `origin` values of
+  are later changes; the import of the assistant's ledger (phase 4) is item 11. The `origin` values of
   those sources are accepted already, so a receipt logged by hand keeps its lines.
 - A rate is stored by the agent; no rate is fetched by the program or the host.
 

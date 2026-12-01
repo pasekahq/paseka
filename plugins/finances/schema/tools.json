@@ -556,5 +556,104 @@
    "type": "object",
    "description": "{ask, why?: no_plan|logged|asked_enough|not_due|status, plan?: {day, currency, usual}, month?, planned_day?, asks?, max_asks?, question?, question_id?, logged?, note?}"
   }
+ },
+ "finances_import": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "text"
+   ],
+   "properties": {
+    "text": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The ledger's text as it is in the notes: lines '- YYYY-MM-DD | kind | amount | category | what | words'."
+    },
+    "default_currency": {
+     "type": "string",
+     "description": "The currency of an amount that names none (the ledger's header says which); the main currency by default."
+    },
+    "categories": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "The ledger's category names mapped to the owner's categories."
+    },
+    "fixes": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+       "skip": {
+        "type": "boolean",
+        "description": "Leave the line out."
+       },
+       "kind": {
+        "type": "string",
+        "enum": [
+         "expense",
+         "income",
+         "deposit",
+         "deposit_back",
+         "debt",
+         "debt_back",
+         "transfer"
+        ]
+       },
+       "amount": {
+        "type": [
+         "string",
+         "number"
+        ]
+       },
+       "currency": {
+        "type": "string"
+       },
+       "category": {
+        "type": "string"
+       },
+       "counterparty": {
+        "type": "string",
+        "description": "Required for a deposit or a debt: whom it is owed by or to."
+       },
+       "direction": {
+        "type": "string",
+        "enum": [
+         "borrowed",
+         "lent"
+        ]
+       },
+       "what": {
+        "type": "string"
+       },
+       "at": {
+        "type": "string",
+        "description": "Local HH:MM or YYYY-MM-DD HH:MM."
+       },
+       "force": {
+        "type": "boolean",
+        "description": "Import even when it looks like a record already in the store."
+       }
+      }
+     },
+     "description": "Changes by line number (1-based, as text), e.g. a counterparty of a deposit or a debt."
+    },
+    "confirm": {
+     "type": "boolean",
+     "description": "Write. Only after the owner said yes to the preview with this text and these fixes."
+    },
+    "digest": {
+     "type": "string",
+     "description": "The digest of the preview the owner confirmed; required with confirm."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{written, records: [{line, day, at, kind, kind_label, amount, currency, currency_from_default, shown, category, counterparty, what, words}], by_kind: [{kind, count, totals}], currencies: [{currency, count}], unread: [{line, text, reason}], possible_duplicates, already_imported, skipped, default_currency, digest, note}"
+  }
  }
 }
