@@ -13,6 +13,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `set_route` with `global` (the owner's `/model <alias> --global`); the page no longer switches a
   route of the qb gateway (description only, the key and its kind are unchanged).
 
+## C12 0.1.2
+- Additive (ADR-0144): `Stat.note`, an optional line a client shows under a stat's value in place
+  of its target when there is none, such as the period of a money total or the part of it left
+  out for want of a rate.
+
 ## C12 0.1.1
 - Additive (ADR-0139): `Setting.option_labels` (`OptionLabels`: `en` and optional `ru`, one label
   per value of `options`; TOML `option_labels_en`/`option_labels_ru`) and

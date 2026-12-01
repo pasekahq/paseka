@@ -961,3 +961,46 @@ fn the_save_button_does_not_squeeze_the_model_list() {
         .expect("the list's rule");
     assert!(list.contains("flex: 1 1 15em"), "{list}");
 }
+
+#[test]
+fn the_views_draw_a_money_tab() {
+    // ADR-0144 section 9: a stat without a target shows its note (C12 0.1.2 `Stat.note`), not
+    // «цель не задана»; a ledger record shows its `detail` line and, in a month's ledger, its
+    // day; a list item's `share` is a bar; the columns keep the order the tool answers in
+    // `metrics`; the tab's «Ждёт вас» reads the `open` questions a plugin's waiting tool answers.
+    let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
+    let views = String::from_utf8_lossy(asset.bytes).into_owned();
+    let part = |start: &str| {
+        views
+            .split(start)
+            .nth(1)
+            .and_then(|rest| rest.split("\n  };").next())
+            .unwrap_or_else(|| panic!("no {start}"))
+            .to_owned()
+    };
+    let stat = part("RENDERERS.stat = ");
+    assert!(
+        stat.contains("!stat.target && stat.note ? String(stat.note)"),
+        "{stat}"
+    );
+    let ledger = part("RENDERERS.ledger = ");
+    assert!(
+        ledger.contains("rec.detail ? h('span.rec-totals'"),
+        "{ledger}"
+    );
+    assert!(ledger.contains("rec.day !== ctx.day"), "{ledger}");
+    let list = part("RENDERERS.list = ");
+    assert!(
+        list.contains("item.share") && list.contains("li-bar-fill"),
+        "{list}"
+    );
+    let waiting = part("RENDERERS.waiting = ");
+    assert!(waiting.contains("'open'"), "{waiting}");
+    assert!(views.contains("Array.isArray(result.metrics)"));
+    let (_, asset) = paseka_api::assets::find("/base.css").unwrap();
+    let css = String::from_utf8_lossy(asset.bytes).into_owned();
+    assert!(
+        css.lines().any(|l| l.starts_with(".li-bar-fill {")),
+        "no bar rule"
+    );
+}

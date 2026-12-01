@@ -1,6 +1,6 @@
 # ADR-0142: The finances plugin «Финансы»: income and expenses from chat, receipts, the assistant's own orders and the salary
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: plugins/finances (new package)
 Relates to: ADR-0126 (product plugins; finances first in the order of phase 5; a meal is
@@ -123,6 +123,24 @@ data), and `.privacy` (no amount in an outward document).
 5. Deposits and debts in this module, as balances «Долги и залоги»? Default: yes.
 6. Budgets or limits per category: out of scope now? Default: out.
 7. Bank statements (CSV or PDF import): later? Default: later, its own card.
+
+## The owner's answers (2026-12-01)
+
+Through the secretary, msg 15140 and 15142:
+
+1. Import the ledger: yes, once, with a preview; the ledger in the notes is then frozen (phase 4).
+2. Main currency and rates: «Нужна настройка - по умолчанию евро». The main currency is a plugin
+   setting in Settings → Plugins, EUR by default; each record keeps its own currency and amount, and
+   totals and charts convert at the ECB rate of the record's day. The ECB publishes no RSD rate;
+   ADR-0144 section 7 takes the National Bank of Serbia's middle rate for it.
+3. Both visualisations, by category and over time (default).
+4. The salary: about the 27th of each month, in EUR (phase 3; the amount the owner named is his
+   data, kept in his install, not in this repository).
+5. Deposits and debts in this module as balances «Долги и залоги» (default).
+6. Budgets: out of scope (default).
+7. Bank statements: later, their own card (default).
+
+Phase 1 is ADR-0144.
 
 ## Consequences
 

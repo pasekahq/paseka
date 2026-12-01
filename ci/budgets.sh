@@ -164,7 +164,7 @@
 #   (paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-memory, paseka-connectors,
 #   paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins,
 #   paseka-plugin-nutrition, paseka-api and paseka-intake
-#   default to siblings of paseka;
+#   default to siblings of paseka; paseka-plugin-finances is always the sibling of paseka-plugin-nutrition;
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
 #   paseka-garden-embed-native to target/x86_64-unknown-linux-musl/release/paseka-garden-embed)
@@ -645,7 +645,16 @@ size=$(stat -c %s "$nutrition")
 echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
 if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
 if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
-notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $size B (budget $nutrition_max_bytes B)"
+nutrition_size=$size
+
+# The finances plugin's program (ADR-0144) beside the nutrition one, with the same size budget.
+finances="$(dirname "$nutrition")/paseka-plugin-finances"
+finances_max_bytes="${PASEKA_PLUGIN_FINANCES_MAX_BINARY_BYTES:-2097152}"
+size=$(stat -c %s "$finances")
+echo "binary: $finances $size bytes (budget $finances_max_bytes)"
+if [ "$size" -gt "$finances_max_bytes" ]; then echo "::error::paseka-plugin-finances binary size $size > $finances_max_bytes"; fail=1; fi
+if file "$finances" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-finances is dynamically linked, expected static"; fail=1; fi
+notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $nutrition_size B (budget $nutrition_max_bytes B); paseka-plugin-finances binary $size B (budget $finances_max_bytes B)"
 
 api="${18:-$(dirname "$bin")/paseka-api}"
 api_max_bytes="${PASEKA_API_MAX_BINARY_BYTES:-1572864}"
