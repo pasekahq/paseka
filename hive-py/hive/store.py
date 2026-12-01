@@ -28,6 +28,8 @@ FINISHED_RUN = ('exited', 'timeout', 'crashed', 'failed_launch', 'interrupted')
 SYNTHESIS = '@synthesis'
 EXECUTOR_LIMITS = ('poll_s', 'call_timeout_s', 'timeout_s', 'cooldown_s')
 EXECUTOR_COUNTS = ('max_parallel', 'daily_sends')
+# The external executor of a turn card's run (hive/api.py TURN): no send, so no admission counts.
+ENGINE = 'engine'
 ADMISSION_DEFAULTS = {'urgent_floor_mb': 768}
 # Keys the hive no longer reads: a config naming one loads without it, with one stderr line per process and key.
 OBSOLETE_KEYS = {('admission', 'urgent_reserve'): 'urgent cards take a head slot up to concurrency plus the urgent headroom',
@@ -304,11 +306,11 @@ def check_steward(sc):
 
 
 def check_executor(name, ec):
-    """Refuse an [executors.NAME] section without a client command, a positive time limit or a positive admission
-    count, or with a refuse_task_types that is not a list of strings."""
+    """Refuse an [executors.NAME] section without a client command, a positive time limit or, but for the engine's,
+    a positive admission count, or with a refuse_task_types that is not a list of strings."""
     if not ec.get('command'):
         raise ValueError(f'executor {name}: command is required')
-    for key in EXECUTOR_LIMITS + EXECUTOR_COUNTS:
+    for key in EXECUTOR_LIMITS + (() if name == ENGINE else EXECUTOR_COUNTS):
         value = ec.get(key)
         if value is None:
             raise ValueError(f'executor {name}: {key} is required')
@@ -400,8 +402,9 @@ def connect(db_path, begin_retries=0, owner_actor=None):
             conn.execute(f'ALTER TABLE cards ADD COLUMN {name} {decl}')
     if 'optional' not in {r['name'] for r in conn.execute('PRAGMA table_info(links)')}:
         conn.execute('ALTER TABLE links ADD COLUMN optional INTEGER NOT NULL DEFAULT 0')
-    from .classification import migrate
+    from .classification import migrate, widen
     migrate(conn, owner_actor)
+    widen(conn)
     if 'tag' not in card_columns:
         conn.execute('ALTER TABLE cards ADD COLUMN tag TEXT')
     if 'reminder' not in card_columns:

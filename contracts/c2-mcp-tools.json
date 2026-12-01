@@ -60,6 +60,16 @@
       "output": "#/$defs/HiveFileOutput"
     },
     {
+      "name": "hive_register_turn",
+      "input": "#/$defs/HiveRegisterTurnInput",
+      "output": "#/$defs/HiveCreateOutput"
+    },
+    {
+      "name": "hive_accept_review",
+      "input": "#/$defs/HiveAcceptReviewInput",
+      "output": "#/$defs/Ack"
+    },
+    {
       "name": "garden_search",
       "input": "#/$defs/GardenSearchInput",
       "output": "#/$defs/GardenSearchOutput"
@@ -140,7 +150,7 @@
         },
         "card_class": {
           "type": "string",
-          "description": "The card's class as the hive stored it: `series_run` for a series (whose own card waits in `blocked` and makes one card per period).",
+          "description": "The card's class as the hive stored it: `series_run` for a series (whose own card waits in `blocked` and makes one card per period); `turn` for a registered detached owner turn.",
           "maxLength": 32
         },
         "owner_visible": {
@@ -376,7 +386,8 @@
             "owner_task",
             "system",
             "followup",
-            "series_run"
+            "series_run",
+            "turn"
           ]
         },
         "parent": {
@@ -568,7 +579,7 @@
     },
     "HiveInspectOutput": {
       "type": "object",
-      "description": "A read-only snapshot of one card from the inside at the time of the call (the hive's `inspect --json`, version 3): the summary fields, then `snapshot` with `card` (fields, goal, acceptance, result, judge feedback), `links` (parent, children, followup_of, followups, blocked_by, blocks, series), `rounds` (per round every run with role, vendor, model, effort, unit, start, end, outcome, verdict and report; the gate's result and output; the judge's verdict and reason; the round's retry, block or finish), `heads` (each live run: its unit, its processes, the commands it waits on and for how long, the other units those name, the pull requests and workflow runs they wait on with their checks), `queue` (board column and wait, position in the launch queue, the slots it waits for, one count of every head run against `concurrency` or for an urgent card `concurrency` plus `headroom`, and their holders, budget wait), `steers` (text and delivery), `deliveries` (outbox row and owner inbox status and outcome) and `files` (the workspace's entries, each a path `hive_file` reads).",
+      "description": "A read-only snapshot of one card from the inside at the time of the call (the hive's `inspect --json`, version 3): the summary fields, then `snapshot` with `card` (fields, goal, acceptance, result, judge feedback), `links` (parent, children, followup_of, followups, blocked_by, blocks, series), `rounds` (per round every run with role, vendor, model, effort, unit, start, end, outcome, verdict and report; the gate's result and output; the judge's verdict and reason; the round's retry, block or finish), `heads` (each live run: its unit, its processes, the commands it waits on and for how long, the other units those name, the pull requests and workflow runs they wait on with their checks), `queue` (board column and wait, position in the launch queue, the slots it waits for, one count of every head run against `concurrency` or for an urgent card `concurrency` plus `headroom`, and their holders, budget wait), `steers` (text and delivery), `deliveries` (outbox row and owner inbox status and outcome) `files` (the workspace's entries, each a path `hive_file` reads) and, for a `turn` card with a running turn, `turn` (the job and the engine's `state`, `step`, `elapsed_s` and `last_tool`, or the error of that read).",
       "properties": {
         "card_id": {
           "type": "string",
@@ -728,6 +739,72 @@
       },
       "required": [
         "path"
+      ],
+      "additionalProperties": false
+    },
+    "HiveRegisterTurnInput": {
+      "type": "object",
+      "description": "Register an owner turn the engine detached, still running, as a hive card of class `turn` (`hive.py register-turn`, ADR-0140 section 4): created `running`, its one run on the hive's external executor `engine` with the turn's id as the job, holding a head slot through the urgent lane and never refused for lack of room. The hive never sends or restarts it; it polls the engine for its answer, the card's result. A second call with the same `turn_id` changes only the title and the description and answers `created` false. The caller is not an input: the server sets `created_by` from its config.",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "description": "The detached turn's C6 `TurnId`, the run's job for the engine's client.",
+          "pattern": "^[a-zA-Z0-9:._-]{1,128}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title: the first words of the owner's message, later the cheap tier's title.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "goal": {
+          "type": "string",
+          "description": "The owner's words, verbatim; kept as given on a second call.",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "description": {
+          "type": "string",
+          "description": "What the turn does: the first words of the owner's message, later the cheap tier's description.",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "details": {
+          "type": "string",
+          "description": "The owner session and the turn's id, the card's details below the description; kept as given on a second call.",
+          "minLength": 1,
+          "maxLength": 32000
+        }
+      },
+      "required": [
+        "turn_id",
+        "title",
+        "goal",
+        "description",
+        "details"
+      ],
+      "additionalProperties": false
+    },
+    "HiveAcceptReviewInput": {
+      "type": "object",
+      "description": "Give a task card that has not reached its gate (state created, queued or running) a judge (`hive.py accept-review`): its gate becomes a non-empty `REPORT.md` and the judge checks the report against `criteria`, as `hive_create`'s `accept_review` does. A `turn` card has no judge until this.",
+      "properties": {
+        "card_id": {
+          "type": "string",
+          "description": "Card id, e.g. `h_48b892d9`.",
+          "pattern": "^h_[0-9a-f]{8}$"
+        },
+        "criteria": {
+          "type": "string",
+          "description": "Criteria the judge checks the report against. Not blank.",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "card_id",
+        "criteria"
       ],
       "additionalProperties": false
     },

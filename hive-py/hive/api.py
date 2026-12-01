@@ -39,6 +39,10 @@ OVERLAP = ('skip', 'queue')
 NO_HEADS = ('epic', 'recurring')
 LINKABLE_STATES = ('created', 'queued', 'blocked')
 ON_UNAVAILABLE = ('wait', 'fallback')
+# A detached owner turn already running in the engine is registered as a card of class TURN; its one run belongs to the
+# external executor store.ENGINE, job = the turn's id, and unlike any other external run it holds a head slot.
+TURN = 'turn'
+TURN_ID = re.compile(r'[a-zA-Z0-9:._-]{1,128}')
 VAGUE = re.compile(r'^\s*(готово|сделано|done|ok|ок|todo|tbd|-)\s*$', re.I)
 
 
@@ -106,6 +110,14 @@ def validate_assignment(assignee, on_unavailable, executors):
         raise CardError(f"on_unavailable must be one of {', '.join(ON_UNAVAILABLE)}")
     if assignee is not None and assignee not in executors:
         raise CardError(f"unknown executor {assignee!r}; configured: {', '.join(executors) or 'none'}")
+
+
+def call_executor(cfg, name, *args):
+    """Run one call of external executor `name`'s client command with `args`, within its call_timeout_s; the answer
+    is the caller's to read."""
+    ec = cfg['executors'][name]
+    return subprocess.run(list(ec['command']) + list(args), capture_output=True, text=True,
+                          timeout=ec['call_timeout_s'], stdin=subprocess.DEVNULL)
 
 
 def validate_external(cfg, executor, kind, assignee, model, effort, panel, task_type):
@@ -210,6 +222,8 @@ URGENT_HEADROOM = 2
 # SQL: the run of alias r was ended by the overload stop and its card requeued; a reviewer's card takes a new reviewer.
 OVERLOAD_REQUEUED = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='overload_requeue'
     AND json_extract(e.data, '$.run')=r.id)"""
+# SQL: the run of alias r of card alias c holds a head slot: a head's, or a turn card's engine run; never a script's.
+HEAD_SLOT = "(r.vendor IS NOT c.executor OR c.card_class='turn') AND c.script IS NULL"
 # SQL: the run of alias r was claimed on the urgent lane.
 URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='claimed'
     AND json_extract(e.data, '$.run')=r.id AND json_extract(e.data, '$.admission_class')='urgent')"""
@@ -217,11 +231,14 @@ URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.k
 
 def admission_class(card, cfg):
     """The card's admission class; the dispatcher launches classes in ADMISSION_CLASSES order in every pool. An owner
-    card created urgent is `urgent` at any step while queued or in review, as is a card of an urgent source."""
+    card created urgent is `urgent` at any step while queued or in review, as is a turn card and a card of an urgent
+    source."""
     adm = cfg['admission']
     def sourced(sources):
         return card['source'] in sources or any(card['source'] == s + ':conditional' for s in sources)
     if owner_card(card) and card['urgent'] and card['state'] in ('queued', 'review'):
+        return 'urgent'
+    if card['card_class'] == TURN:
         return 'urgent'
     if sourced(adm['urgent_sources']):
         return 'urgent'
@@ -379,6 +396,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
         acceptance = acceptance or 'true'
     elif script_timeout is not None:
         raise CardError('script_timeout requires script')
+    if card_class == TURN or executor == store.ENGINE:
+        raise CardError('a turn card and the engine executor are only registered (register-turn), never created')
     if executor is not None:
         cfg = store.load_config() if cfg is None else cfg
         validate_external(cfg, executor, kind, assignee, model, effort, panel, task_type)
@@ -432,7 +451,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
     if followup_of is not None:
         ancestor = card_row(conn, followup_of)
         if card_class is None:
-            card_class = ancestor['card_class']
+            # Only register-turn makes a turn card; work that follows one is the owner's task.
+            card_class = 'owner_task' if ancestor['card_class'] == TURN else ancestor['card_class']
         if owner_visible is None:
             owner_visible = bool(ancestor['owner_visible'])
     if card_class is None:
@@ -476,6 +496,64 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
         if created and followup_of is not None:
             conn.execute("INSERT INTO links(card_id,kind,target_id,created_at) VALUES(?,'followup',?,?)", (cid, followup_of, now))
         return cid, created
+
+
+def turn_body(description, details):
+    return f'{description.strip()}\n\n{details.strip()}'
+
+
+def turn_fields(turn, title, goal, description, details, created_by):
+    """The validated fields of the `turn` card of the detached owner turn `turn`: the owner's words verbatim as its
+    goal, its description and the details naming the owner session and the turn as its body, idempotent by the turn;
+    owner-visible, no judge, no reviewer."""
+    if not isinstance(turn, str) or not TURN_ID.fullmatch(turn):
+        raise CardError('turn must be a turn id: 1 to 128 of a-z A-Z 0-9 : . _ -')
+    for name, text in (('title', title), ('goal', goal), ('description', description), ('details', details),
+                       ('created_by', created_by)):
+        if not (text or '').strip():
+            raise CardError(f'{name} is required')
+    return dict(card_class=TURN, owner_visible=1, kind='task', lane=KINDS['task'], title=title.strip(), goal=goal,
+                acceptance='true', acceptance_kind='command', judge_criteria=None, deny_tools='[]',
+                body=turn_body(description, details), step=1, review=0, task_type='general', source=f'turn:{turn}',
+                created_by=created_by.strip(), idem_key=f'turn:{turn}', priority=100, not_before=None, assignee=None,
+                on_unavailable='wait', model=None, effort=None, panel=None, executor=store.ENGINE, script=None,
+                script_timeout=None, gate_timeout=None, deliver='owner-inbox', tag=None, reminder=None, urgent=0)
+
+
+def describe_turn(conn, card, title, description, actor):
+    """Inside a tx. Replace the title and the description of a registered turn card; its goal and details stay.
+    False when both are unchanged."""
+    if not (title or '').strip() or not (description or '').strip():
+        raise CardError('title and description are required')
+    details = json.loads(conn.execute("SELECT data FROM events WHERE card_id=? AND kind='turn_registered'",
+                                      (card['id'],)).fetchone()['data'])['details']
+    body = turn_body(description, details)
+    if (card['title'], card['body']) == (title.strip(), body):
+        return False
+    if not store.cas_card(conn, card, card['state'], title=title.strip(), body=body):
+        raise CardError(f"card {card['id']} changed concurrently")
+    store.event(conn, card['id'], 'turn_described', {'title': title.strip(), 'description': description.strip()},
+                actor=actor)
+    return True
+
+
+def accept_review(conn, card_id, criteria, actor='secretary'):
+    """Give a card that has not reached its gate a judge: the gate becomes a non-empty REPORT.md and the judge checks
+    the report against `criteria`. False when the card already has these criteria."""
+    if not (criteria or '').strip():
+        raise CardError('judge criteria must be non-blank text')
+    with store.tx(conn):
+        card = card_row(conn, card_id)
+        if card['state'] not in ('created', 'queued', 'running') or card['script'] is not None or card['kind'] != 'task':
+            raise CardError(f"card {card_id} is {card['state']}: a judge is assigned to a task card before its gate")
+        if card['acceptance_kind'] == 'judge' and card['judge_criteria'] == criteria.strip():
+            return False
+        if not store.cas_card(conn, card, card['state'], acceptance='test -s REPORT.md', acceptance_kind='judge',
+                              judge_criteria=criteria.strip()):
+            raise CardError(f'card {card_id} changed concurrently')
+        store.event(conn, card_id, 'judge_assigned', {'criteria': criteria.strip(), 'previous': card['acceptance']},
+                    actor=actor)
+        return True
 
 
 def insert_card(conn, cid, fields, blocked_by, parent, optional, now):
@@ -931,7 +1009,7 @@ BOARD_CARDS = """SELECT c.*, p.target_id AS parent, f.target_id AS followup_of
 # The open series beside the board: every recurring card (the rule of a schedule or series) not final and not stopped,
 # read by key through store.cards_board, one index range per class (the classes are classification.CLASSES).
 BOARD_SERIES = """SELECT * FROM cards
-                  WHERE card_class IN ('owner_task', 'series_run', 'system', 'followup') AND kind = 'recurring'
+                  WHERE card_class IN ('owner_task', 'series_run', 'system', 'followup', 'turn') AND kind = 'recurring'
                     AND state NOT IN ('done', 'cancelled') AND series_stopped IS NULL
                   ORDER BY id"""
 SERIES_FIELDS = ('id', 'title', 'card_class', 'source', 'created_by', 'reminder')

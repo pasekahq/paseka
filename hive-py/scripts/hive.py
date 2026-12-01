@@ -28,6 +28,10 @@
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
+  hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--json]
+                 register the engine's detached owner turn TURN, already running, as a `turn` card created running
+                 that holds a head slot on the urgent lane; again with the same TURN: only a new title and description
+  hive.py accept-review CARD CRITERIA [--by ACTOR]   give a task card that has not reached its gate a judge
   hive.py cancel CARD [--reason TEXT] [--by OWNER|secretary]   cancel and wait for active heads to exit;
                  OWNER is config owner_actor
   hive.py stop CARD [--by ACTOR]   a recurring card creates no further instances; existing ones run on
@@ -328,6 +332,19 @@ def main(argv=None):
     rs.add_argument('decision', choices=api.RESOLUTIONS)
     rs.add_argument('text', nargs='?', default='', help='why (accept) or the instructions of the next round (rework)')
     rs.add_argument('--by', default='secretary', help="the card's author, secretary or config owner_actor")
+    rt = sub.add_parser('register-turn', help="register the engine's detached owner turn, already running, as a turn "
+                        'card holding a head slot; again with the same turn: a new title and description only')
+    rt.add_argument('--turn', required=True, help="the turn's id, the run's job for the engine client")
+    rt.add_argument('--title', required=True)
+    rt.add_argument('--goal', required=True, help="the owner's words, verbatim")
+    rt.add_argument('--description', required=True)
+    rt.add_argument('--details', required=True, help='the owner session and the turn')
+    rt.add_argument('--created-by', required=True)
+    rt.add_argument('--json', action='store_true')
+    ar = sub.add_parser('accept-review', help='give a task card that has not reached its gate a judge with these criteria')
+    ar.add_argument('card')
+    ar.add_argument('criteria')
+    ar.add_argument('--by', default='secretary')
     ca = sub.add_parser('cancel', help='cancel a card and wait for its active heads to exit')
     ca.add_argument('card')
     ca.add_argument('--reason', default='', help='required when closing a failed blocked card')
@@ -633,6 +650,30 @@ def main(argv=None):
             print(f'hive: resolve rejected: {e}', file=sys.stderr)
             return 2
         print(f'{a.card} dispute resolved: {a.decision}, now {state}')
+        return 0
+
+    if a.cmd == 'register-turn':
+        try:
+            cid, created = dispatcher.Dispatcher(cfg, conn).register_turn(a.turn, a.title, a.goal, a.description,
+                                                                          a.details, a.created_by)
+        except api.CardError as e:
+            print(f'hive: turn rejected: {e}', file=sys.stderr)
+            return 2
+        card = api.card_row(conn, cid)
+        if a.json:
+            print(json.dumps({'id': cid, 'created': created, 'state': card['state'], 'card_class': card['card_class'],
+                              'owner_visible': bool(card['owner_visible'])}, ensure_ascii=False))
+        else:
+            print(f"{cid} {'registered' if created else 'described'} state={card['state']}")
+        return 0
+
+    if a.cmd == 'accept-review':
+        try:
+            changed = api.accept_review(conn, a.card, a.criteria, actor=a.by)
+        except api.CardError as e:
+            print(f'hive: accept-review rejected: {e}', file=sys.stderr)
+            return 2
+        print(f"{a.card} judge {'assigned' if changed else 'unchanged'}")
         return 0
 
     if a.cmd == 'reminder':
