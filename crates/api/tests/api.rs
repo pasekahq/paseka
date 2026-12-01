@@ -1147,7 +1147,7 @@ fn the_views_draw_a_money_tab() {
     // ADR-0144 section 9: a stat without a target shows its note (C12 0.1.2 `Stat.note`), not
     // «цель не задана»; a ledger record shows its `detail` line and, in a month's ledger, its
     // day; a list item's `share` is a bar; the columns keep the order the tool answers in
-    // `metrics`; the tab's «Ждёт вас» reads the `open` questions a plugin's waiting tool answers.
+    // `metrics`; the tab's "Waiting for you" reads the `open` questions a plugin's waiting tool answers.
     let (_, asset) = paseka_api::assets::find("/views.js").unwrap();
     let views = String::from_utf8_lossy(asset.bytes).into_owned();
     let part = |start: &str| {
@@ -1257,7 +1257,7 @@ fn the_views_draw_the_owners_goals_and_a_settings_form() {
 
 #[test]
 fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
-    // ADR-0143 section 4, phase 3: Settings → General shows the block «Подсказки по целям»
+    // ADR-0143 section 4, phase 3: Settings → General shows the block "Goal nudges"
     // (switch, how often, a checkbox per enabled plugin with
     // goals, the lone message, N and M under «Подробнее»), and the quiet window sits in the block
     // Time beside the day start; the settings search has a row for each of them.
@@ -1321,7 +1321,7 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
 
 #[test]
 fn a_refused_core_setting_says_it_was_not_saved() {
-    // Live on 5wce: N = 9 was refused by the host and the note under «Подсказки по целям» said
+    // Live on 5wce: N = 9 was refused by the host and the note under "Goal nudges" said
     // «Не показано: …», the label of a block that failed to draw. A refusal is a save that did not
     // work, said as the plugins' settings say it: «Не получилось: …».
     let (_, asset) = paseka_api::assets::find("/app.js").unwrap();

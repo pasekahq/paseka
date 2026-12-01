@@ -1,7 +1,7 @@
 //! The tools of the garmin source plugin (ADR-0151): the request's context, refusals, the
 //! dispatch, the read tools `activity` calls (`garmin_day`, `garmin_activities_day`), the status
 //! for the settings page, «sync now», the history's preview and import, and its question on
-//! «Ждёт вас».
+//! "Waiting for you".
 
 use paseka_contracts::generated::c12::{EventOut, RefusalCode};
 use rusqlite::{Connection, OptionalExtension, params};
