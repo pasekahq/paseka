@@ -1,8 +1,8 @@
 # The finances product plugin «Финансы» (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
-version = "0.1.0"
-contract = "0.1.2"
+version = "0.2.0"
+contract = "0.1.5"
 class = "product"
 default_enabled = false
 title_en = "Finances"
@@ -128,6 +128,15 @@ input = "schema/tools.json#/finances_waiting/input"
 output = "schema/tools.json#/finances_waiting/output"
 
 [[tool]]
+name = "finances_salary"
+kind = "write"
+faces = ["agent"]
+description_en = "The salary question of the month (ADR-0150), for the salary reminder: on the planned day and the two after it, while this month's salary is not logged and at most three times, it opens or repeats one question in «Ждёт вас» holding a draft income without an amount and answers ask: true with the question and its id; otherwise ask: false with why (no_plan, logged, asked_enough, not_due), and then nothing is said to the owner. The owner's reply is finances_waiting answer with that id and his words as text (or amount, currency and at). Never fill in the amount, never take it from the usual amount or last month. With status: true it only reports the plan and this month's state."
+description_ru = "Вопрос о зарплате за месяц: в плановый день и два следующих, пока зарплата не записана, не больше трёх раз, открывает или повторяет вопрос в «Ждёт вас» (черновик дохода без суммы). Ответ владельца — finances_waiting answer с id вопроса. Сумму никогда не подставлять."
+input = "schema/tools.json#/finances_salary/input"
+output = "schema/tools.json#/finances_salary/output"
+
+[[tool]]
 name = "finances_import"
 kind = "write"
 faces = ["agent"]
@@ -146,6 +155,54 @@ dated = false
 options = ["EUR", "RSD", "USD", "GBP", "CHF", "RUB"]
 option_labels_en = ["Euro (EUR)", "Serbian dinar (RSD)", "US dollar (USD)", "Pound sterling (GBP)", "Swiss franc (CHF)", "Russian rouble (RUB)"]
 option_labels_ru = ["Евро (EUR)", "Сербский динар (RSD)", "Доллар США (USD)", "Фунт стерлингов (GBP)", "Швейцарский франк (CHF)", "Российский рубль (RUB)"]
+
+[[setting]]
+key = "salary_day"
+type = "int"
+default = ""
+label_en = "Salary: the day of the month to ask about it, 1 to 28 (off when empty)"
+label_ru = "Зарплата: в какое число месяца спрашивать, 1–28 (пусто — не спрашивать)"
+dated = false
+
+[[setting]]
+key = "salary_currency"
+type = "enum"
+default = "EUR"
+label_en = "Salary: its currency"
+label_ru = "Зарплата: валюта"
+dated = false
+options = ["EUR", "RSD", "USD", "GBP", "CHF", "RUB"]
+option_labels_en = ["Euro (EUR)", "Serbian dinar (RSD)", "US dollar (USD)", "Pound sterling (GBP)", "Swiss franc (CHF)", "Russian rouble (RUB)"]
+option_labels_ru = ["Евро (EUR)", "Сербский динар (RSD)", "Доллар США (USD)", "Фунт стерлингов (GBP)", "Швейцарский франк (CHF)", "Российский рубль (RUB)"]
+
+[[setting]]
+key = "salary_usual"
+type = "decimal"
+default = ""
+label_en = "Salary: the usual amount, a hint in the question only (never stored as a record)"
+label_ru = "Зарплата: обычная сумма на руки — только подсказка в вопросе, сама не записывается"
+dated = false
+
+[[setting]]
+key = "salary_time"
+type = "time"
+default = "10:00"
+label_en = "Salary: ask at"
+label_ru = "Зарплата: время вопроса"
+dated = false
+
+# ADR-0150: on the salary day and the two days after it the host's hive series reminds; the
+# secretary calls finances_salary, which says whether to ask (at most three times a month, never
+# once the salary is logged).
+[[schedule]]
+id = "salary"
+day_setting = "salary_day"
+days = 3
+at_setting = "salary_time"
+tool = "finances_salary"
+text_en = "Has your salary come in? How much arrived, and on which day?"
+text_ru = "Пришла зарплата? Сколько пришло на руки и какого числа?"
+quiet_hours = true
 
 [[input]]
 kind = "text"

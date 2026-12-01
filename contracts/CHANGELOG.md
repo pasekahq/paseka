@@ -16,6 +16,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   top-level owner turn of `paseka-engine serve` runs attached before it goes on in the background;
   default 30, 0 or less turns the detach off.
 
+## C12 0.1.5
+- Additive (ADR-0150): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
+  of the month) and `Schedule.days` (1 to 7, the days in a row it falls on); with `at_setting` the
+  host makes a monthly hive series on those days, none while a value is empty. The finances
+  plugin's salary question is the first.
+
 ## C8 0.12.0
 - `Session.parent` and `Session.detached_turn` (additive, ADR-0149): a background session, a child
   of the session whose running turn was detached (ADR-0140 section 2), records its parent's id and
