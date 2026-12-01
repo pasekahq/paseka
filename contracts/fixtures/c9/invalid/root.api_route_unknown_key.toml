@@ -1,0 +1,3 @@
+# An item section of [api.routes] takes only `name` and `note`.
+[api.routes.judge]
+model = "model-large"

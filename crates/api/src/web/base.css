@@ -305,17 +305,20 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .kvs { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; }
 .kvs dt { color: var(--muted); }
 
-/* Settings → models and subscriptions (ADR-0130 section 9). */
+/* Settings → models and subscriptions (ADR-0130 sections 9 and 11). */
 .subtabs { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 6px; }
 .subtabs a[aria-current="page"] { font-weight: 600; text-decoration: none; color: inherit; }
 .main[data-page="models"] { display: grid; gap: 24px 48px; align-content: start; }
 .main[data-page="models"] > .page-head { margin-bottom: 0; }
 .main[data-page="models"] > .blk { margin-top: 0; min-width: 0; }
 .mod-list, .mod-logins { list-style: none; margin: 0; padding: 0; }
-.mod-row { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 2.2fr) minmax(0, 0.8fr); gap: 0 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.mod-row { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1.3fr) minmax(0, 0.55fr); gap: 0 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .mod-head { color: var(--muted); font-size: 0.85em; padding-top: 0; }
 .mod-row[hidden], .login[hidden] { display: none; }
-.mod-what { min-width: 0; overflow-wrap: anywhere; }
+.mod-what { min-width: 0; overflow-wrap: anywhere; line-height: 1.25; }
+.mod-alias { margin-left: 6px; font-size: 0.75em; color: var(--muted); }
+.mod-hint { display: block; }
+.mod-differs { color: var(--attn); }
 .mod-control { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; min-width: 0; }
 .mod-control select { min-width: 0; max-width: 100%; padding-top: 1px; padding-bottom: 1px; font-size: 0.92em; }
 .mod-control select:first-child { flex: 1 1 auto; }

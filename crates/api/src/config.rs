@@ -1,6 +1,7 @@
 //! The settings of `[api]` in `paseka.toml` (C9), the plugin host's socket and the core settings
 //! the dashboard shows, read through `paseka_contracts::config` (ADR-0130 section 2).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
@@ -8,7 +9,7 @@ use std::path::PathBuf;
 use paseka_contracts::config::{Config, Language, Value};
 
 use crate::board::HiveCli;
-use crate::models::{self, Qb};
+use crate::models::{self, Note, Qb};
 
 /// The address `api.listen` defaults to.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8760";
@@ -98,8 +99,9 @@ impl Settings {
     }
 }
 
-/// qb of `qb.socket`, `api.qbd_socket`, `api.qbd_bearer_file`, `api.models_edit` and the
-/// route keys of [`models::ROUTE_KEYS`]; none without `qb.socket`.
+/// qb of `qb.socket`, `api.qbd_socket`, `api.qbd_bearer_file`, `api.models_edit`, the route keys
+/// of [`models::ROUTE_KEYS`], `engine.owner_session` and `[api.routes.<alias>]`; none without
+/// `qb.socket`.
 ///
 /// # Errors
 /// The key at fault.
@@ -134,7 +136,36 @@ pub fn qb(config: &Config) -> Result<Option<Qb>, String> {
         qbd_bearer_file: path("api.qbd_bearer_file")?,
         edit,
         uses,
+        owner_session: string("engine.owner_session")?,
+        notes: route_notes(config)?,
     }))
+}
+
+/// The owner's words for route aliases, `[api.routes.<alias>]` `name` and `note`.
+///
+/// # Errors
+/// The key at fault.
+fn route_notes(config: &Config) -> Result<BTreeMap<String, Note>, String> {
+    let mut notes: BTreeMap<String, Note> = BTreeMap::new();
+    for entry in &config.entries {
+        let Some(rest) = entry.key.strip_prefix("api.routes.") else {
+            continue;
+        };
+        let Some((alias, field)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        let text = match &entry.value {
+            Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
+            _ => return Err(format!("{} must be a non-empty string", entry.key)),
+        };
+        let note = notes.entry(alias.to_owned()).or_default();
+        match field {
+            "name" => note.name = Some(text),
+            "note" => note.note = Some(text),
+            _ => {}
+        }
+    }
+    Ok(notes)
 }
 
 /// The hive's CLI of `command` and `config`, both absolute; none when neither is set.
@@ -280,10 +311,12 @@ mod tests {
         };
         assert_eq!(qb(&load("[engine]\ndefault_route = \"chat\"\n")), Ok(None));
         let full = load(concat!(
-            "[engine]\ndefault_route = \"chat\"\n",
+            "[engine]\ndefault_route = \"chat\"\nowner_session = \"owner:main\"\n",
             "[engine.compression]\nroute = \"compact\"\n",
             "[qb]\nsocket = \"/run/qb-gateway/gateway.sock\"\n",
             "[api]\nmodels_edit = false\nqbd_bearer_file = \"/etc/qbd-bearer\"\n",
+            "[api.routes.judge]\nname = \"Judge\"\nnote = \"checks the work\"\n",
+            "[api.routes.cheap]\nnote = \"cheap jobs\"\n",
         ));
         let got = qb(&full).unwrap().unwrap();
         assert_eq!(got.gateway, PathBuf::from("/run/qb-gateway/gateway.sock"));
@@ -297,8 +330,19 @@ mod tests {
                 ("compact".to_owned(), "compression")
             ]
         );
+        assert_eq!(got.owner_session.as_deref(), Some("owner:main"));
+        assert_eq!(
+            got.notes.get("judge"),
+            Some(&Note {
+                name: Some("Judge".into()),
+                note: Some("checks the work".into())
+            })
+        );
+        assert_eq!(got.notes["cheap"].name, None);
+        assert_eq!(got.notes.len(), 2);
         let edit = load("[qb]\nsocket = \"/run/g.sock\"\n");
-        assert!(qb(&edit).unwrap().unwrap().edit);
+        let plain = qb(&edit).unwrap().unwrap();
+        assert!(plain.edit && plain.owner_session.is_none() && plain.notes.is_empty());
         let relative = load("[qb]\nsocket = \"/run/g.sock\"\n[api]\nqbd_bearer_file = \"b\"\n");
         assert!(qb(&relative).is_err());
         let _ = std::fs::remove_dir_all(&dir);
