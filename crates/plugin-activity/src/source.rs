@@ -170,8 +170,8 @@ fn ensure_builtin(conn: &Connection, ctx: &Ctx, b: &Builtin) -> Result<Option<Ki
     kind_by_id(conn, id)
 }
 
-/// The figures of a run from a source entry's record: distance, duration and pace, whatever the
-/// source.
+/// The figures of a run from a source entry's record: distance, duration, pace, average heart
+/// rate and elevation gain (those two when the source sent them), whatever the source.
 pub fn run_of(data: &str) -> Option<Value> {
     let r: Record = serde_json::from_str(data).ok()?;
     let mut out = Map::new();
@@ -192,13 +192,20 @@ pub fn run_of(data: &str) -> Option<Value> {
             );
         }
     }
+    if let Some(hr) = r.avg_hr.filter(|hr| *hr > 0) {
+        out.insert("avg_hr".to_owned(), json!(hr));
+    }
+    if let Some(m) = r.elevation_gain_m.filter(|m| *m > 0) {
+        out.insert("elevation_gain_m".to_owned(), json!(m));
+    }
     if let Some(start) = r.start_local {
         out.insert("start_local".to_owned(), json!(start));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
-/// A run's duration and pace as the ledger shows them: `28 мин, 5:23 /км`.
+/// A run's duration, pace, heart rate and climb as the ledger shows them:
+/// `28 min, 5:23 /km, HR 146, climb 12 m`, in the reader's language; each part only when the run has it.
 pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(min) = run.get("duration_min").and_then(Value::as_f64) {
@@ -207,6 +214,16 @@ pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     }
     if let Some(pace) = run.get("pace_per_km").and_then(Value::as_str) {
         parts.push(format!("{pace} /{}", if ru { "км" } else { "km" }));
+    }
+    if let Some(hr) = run.get("avg_hr").and_then(Value::as_i64) {
+        parts.push(format!("{} {hr}", if ru { "пульс" } else { "HR" }));
+    }
+    if let Some(m) = run.get("elevation_gain_m").and_then(Value::as_i64) {
+        parts.push(if ru {
+            format!("набор высоты {m} м")
+        } else {
+            format!("elevation gain {m} m")
+        });
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -217,6 +234,7 @@ const TITLE_MAX: usize = 200;
 pub fn source_label(source: &str) -> String {
     match source {
         GARMIN => "Garmin".to_owned(),
+        "strava" => "Strava".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -250,6 +268,12 @@ pub struct Record {
     pub steps: Option<i64>,
     /// The device's title: data.
     pub title: Option<String>,
+    /// Average heart rate, beats a minute, when the source measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_hr: Option<i64>,
+    /// Elevation gain, metres, when the source measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_gain_m: Option<i64>,
 }
 
 /// A device type as the owner reads it, and the unit a new kind of it gets.
@@ -294,6 +318,161 @@ pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
         }
     };
     ((if ru { r } else { e }).to_owned(), unit)
+}
+
+/// One line on what each device type is, by the types that share it: the key of its text in the
+/// package's `locale.json` (`type_note.<key>`, `{en, ru}`) and the English default.
+const TYPE_NOTES: &[(&[&str], &str, &str)] = &[
+    (
+        &[STEPS],
+        "steps",
+        "how many steps your watch counted in the day",
+    ),
+    (
+        &["running", "street_running", "run"],
+        "running",
+        "running outdoors, on streets or in a park",
+    ),
+    (
+        &["trail_running", "trailrun"],
+        "trail_running",
+        "running on trails, in woods or hills, on rough ground",
+    ),
+    (
+        &["treadmill_running", "indoor_running"],
+        "treadmill_running",
+        "running indoors, usually on a treadmill",
+    ),
+    (
+        &["walking", "casual_walking", "speed_walking", "walk"],
+        "walking",
+        "a walk your watch recorded as a workout",
+    ),
+    (
+        &["hiking", "hike"],
+        "hiking",
+        "a long walk on trails or in the hills, with climbs",
+    ),
+    (
+        &["cycling", "road_biking", "gravel_cycling"],
+        "cycling",
+        "riding a bike on roads",
+    ),
+    (
+        &["mountain_biking"],
+        "mountain_biking",
+        "riding a bike on mountain trails and off road",
+    ),
+    (
+        &["indoor_cycling"],
+        "indoor_cycling",
+        "an exercise bike or a spin class",
+    ),
+    (
+        &["lap_swimming", "open_water_swimming", "swimming"],
+        "lap_swimming",
+        "swimming in a pool or in open water",
+    ),
+    (
+        &["strength_training", "weighttraining"],
+        "strength_training",
+        "exercises with weight: barbell, dumbbells, machines or your own body",
+    ),
+    (
+        &["yoga"],
+        "yoga",
+        "yoga: poses, stretching and calm breathing",
+    ),
+    (
+        &["pilates"],
+        "pilates",
+        "exercises for the core, posture and flexibility, on a mat or a machine",
+    ),
+    (
+        &["cardio", "indoor_cardio"],
+        "cardio",
+        "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
+    ),
+    (
+        &["breathwork"],
+        "breathwork",
+        "exercises in slow, even breathing; the watch follows the breath and the pulse",
+    ),
+    (
+        &["bouldering"],
+        "bouldering",
+        "climbing low rocks or a wall without a rope, over crash pads",
+    ),
+    (
+        &["mountaineering"],
+        "mountaineering",
+        "climbing mountains, often with gear: rope, crampons, an ice axe",
+    ),
+    (
+        &["rock_climbing", "rockclimbing"],
+        "rock_climbing",
+        "climbing rocks with a rope and a belay",
+    ),
+    (
+        &["indoor_climbing"],
+        "indoor_climbing",
+        "climbing an indoor wall with a rope",
+    ),
+    (
+        &["meditation"],
+        "meditation",
+        "meditation: calm focus, no exertion",
+    ),
+    (
+        &["stretching"],
+        "stretching",
+        "stretching the muscles and joints",
+    ),
+    (
+        &["floor_climbing", "stair_climbing"],
+        "floor_climbing",
+        "walking up stairs, floors climbed",
+    ),
+    (
+        &["resort_skiing", "resort_skiing_snowboarding", "alpineski"],
+        "resort_skiing",
+        "downhill skiing or snowboarding on a slope",
+    ),
+    (
+        &["cross_country_skiing", "nordicski"],
+        "cross_country_skiing",
+        "skiing along a cross-country track",
+    ),
+    (&["tennis"], "tennis", "playing tennis on a court"),
+    (
+        &["multi_sport"],
+        "multi_sport",
+        "several sports in a row in one record, such as a triathlon",
+    ),
+    (
+        &["hiit"],
+        "hiit",
+        "intervals: short all-out bursts with rest between them",
+    ),
+    (
+        &["elliptical"],
+        "elliptical",
+        "an elliptical trainer: striding with no impact",
+    ),
+    (
+        &["indoor_rowing", "rowing"],
+        "indoor_rowing",
+        "rowing on a machine or in a boat",
+    ),
+];
+
+/// One line on what a device type is, for the owner who does not know the word (a type Paseka
+/// does not know has none).
+pub fn type_note(device_type: &str, ctx: &Ctx) -> Option<String> {
+    TYPE_NOTES
+        .iter()
+        .find(|(types, _, _)| types.contains(&device_type))
+        .map(|(_, key, en)| ctx.word(&format!("type_note.{key}"), en).to_owned())
 }
 
 /// A device type kept as `[a-z0-9_]`, at most 64 characters; none when nothing is left.
@@ -350,6 +529,8 @@ fn garmin_records(day: &str, steps: Option<&Value>, activities: Option<&Value>) 
             distance_m: whole(answer.get("distance_m")),
             steps: Some(n),
             title: None,
+            avg_hr: None,
+            elevation_gain_m: None,
         });
     }
     let items = activities
@@ -398,6 +579,8 @@ fn garmin_records(day: &str, steps: Option<&Value>, activities: Option<&Value>) 
             distance_m: whole(item.get("distance_m")),
             steps: whole(item.get("steps")),
             title,
+            avg_hr: whole(item.get("avg_hr")).filter(|hr| *hr > 0),
+            elevation_gain_m: whole(item.get("elevation_gain_m")).filter(|m| *m >= 0),
         });
     }
     out
@@ -619,7 +802,7 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
 
 /// The question about `device_type` of `source` as it reads now: the type in the owner's words,
 /// how many of its records wait and since when, and options that say the choice is kept for good
-/// («Записывать в „Пилатес“ — сейчас и всегда», «Не записывать никогда»).
+/// ("Record in 'Pilates', now and always", "Never record").
 fn type_question(
     conn: &Connection,
     ctx: &Ctx,
@@ -686,8 +869,13 @@ fn type_question(
             1 => format!(" от {first}"),
             _ => format!(", первая {first}"),
         };
+        let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
+            format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
+                .replace("{title}", &title)
+                .replace("{line}", &line)
+        });
         format!(
-            "С часов {name}: {what}{since}. Куда их записать? Выбор запомнится: следующие записи \
+            "С часов {name}: {what}{since}.{note} Куда их записать? Выбор запомнится: следующие записи \
              этого типа пойдут туда сами, без вопроса. Изменить можно в Настройки → Плагины → \
              «Спорт и движение»."
         )
@@ -702,8 +890,10 @@ fn type_question(
             1 => format!(" on {first}"),
             _ => format!(", the first on {first}"),
         };
+        let note = type_note(device_type, ctx)
+            .map_or_else(String::new, |line| format!(" {title}: {line}."));
         format!(
-            "From your {name} watch: {what}{since}. Where should they go? The choice is kept: \
+            "From your {name} watch: {what}{since}.{note} Where should they go? The choice is kept: \
              later ones of this type go there by themselves, with no question. Change it in \
              Settings → Plugins → «Sport and movement»."
         )
@@ -1601,7 +1791,11 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
     let title = capital(&label);
     let mapping = mapped(conn, source, device_type)?;
     let (n, _) = waiting_of(conn, source, device_type)?;
-    let mut shown = format!("{title} — {}", source_label(source));
+    // The type in the owner's words with one line on what it is, then the source.
+    let mut shown = type_note(device_type, ctx).map_or_else(
+        || format!("{title} · {}", source_label(source)),
+        |line| format!("{title} — {line} · {}", source_label(source)),
+    );
     if n > 0 {
         let what = match mapping {
             Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),

@@ -131,7 +131,7 @@ debt   crates/plugin-activity/src/kind.rs 18
 debt   crates/plugin-activity/src/report.rs 3
 debt   crates/plugin-activity/src/source.rs 66
 debt   crates/plugin-activity/src/tools.rs 11
-debt   crates/plugin-activity/tests/sources.rs 94
+input  crates/plugin-activity/tests/sources.rs
 debt   crates/plugin-finances/src/import.rs 23
 debt   crates/plugin-finances/src/money.rs 19
 debt   crates/plugin-finances/src/payday.rs 51
@@ -172,7 +172,6 @@ debt   docs/architecture/adr/0147-plugin-activity-crate.md 4
 debt   docs/architecture/adr/0148-finances-receipts-and-the-assistants-orders.md 2
 debt   docs/architecture/adr/0150-finances-salary-question.md 8
 debt   docs/architecture/adr/0151-garmin-source-plugin.md 1
-debt   docs/architecture/adr/0152-activity-built-in-steps-and-running.md 10
 debt   docs/architecture/adr/0154-plugin-distribution.md 1
 debt   docs/install.md 1
 debt   docs/plugins.md 9
