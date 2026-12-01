@@ -714,7 +714,7 @@ fn the_salary_is_asked_on_its_day_at_most_three_times_and_never_guessed() {
     assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 0);
     let answered = store.ok(
         "finances_waiting",
-        json!({"answer": {"id": id, "text": "пришла 4480 евро 28.01"}}),
+        json!({"answer": {"id": id, "text": "пришла 4480 евро, 28-го"}}),
     );
     assert_eq!(
         value(&answered, "/answered/applied"),
@@ -737,7 +737,7 @@ fn the_salary_is_asked_on_its_day_at_most_three_times_and_never_guessed() {
     );
     assert_eq!(
         value(&answered, "/answered/logged/words"),
-        json!("пришла 4480 евро 28.01")
+        json!("пришла 4480 евро, 28-го")
     );
     assert_eq!(
         store.count("SELECT COUNT(*) FROM txn WHERE origin = 'salary'"),
