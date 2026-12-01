@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="440" viewBox="0 0 360 440">
+  <!-- A fictional receipt for the evals of the finances plugin (ADR-0148). -->
+  <rect width="360" height="440" fill="#fbfaf6"/>
+  <g font-family="DejaVu Sans Mono, monospace" font-size="15" fill="#222">
+    <text x="180" y="40" text-anchor="middle" font-size="19">APOTEKA BREZA</text>
+    <text x="180" y="62" text-anchor="middle">Izmišljena 3, Novi Sad</text>
+    <text x="20" y="100">Račun br. 118-77</text>
+    <text x="340" y="100" text-anchor="end">13.01.2026 10:12</text>
+    <text x="20" y="130">----------------------------------</text>
+    <text x="20" y="160">Vitamin C 500mg</text>
+    <text x="20" y="180">  1 x 640,00</text><text x="340" y="180" text-anchor="end">640,00</text>
+    <text x="20" y="210">Flaster</text>
+    <text x="20" y="230">  2 x 145,00</text><text x="340" y="230" text-anchor="end">290,00</text>
+    <text x="20" y="260">----------------------------------</text>
+    <text x="20" y="290" font-size="18">UKUPNO</text><text x="340" y="290" text-anchor="end" font-size="18">930,00 RSD</text>
+    <text x="20" y="320">Gotovina</text><text x="340" y="320" text-anchor="end">1.000,00</text>
+    <text x="20" y="340">Povraćaj</text><text x="340" y="340" text-anchor="end">70,00</text>
+    <text x="180" y="390" text-anchor="middle">Hvala!</text>
+  </g>
+</svg>

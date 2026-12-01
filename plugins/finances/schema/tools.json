@@ -45,7 +45,7 @@
     },
     "counterparty": {
      "type": "string",
-     "description": "The place or the person; required for a deposit or a debt."
+     "description": "The place or the person: the shop of a receipt, the service and venue of an order; required for a deposit, a debt, a receipt and an order."
     },
     "direction": {
      "type": "string",
@@ -68,15 +68,16 @@
       "salary",
       "import",
       "web"
-     ]
+     ],
+     "description": "Where the record comes from; chat by default. receipt: a receipt photo read with the model (needs the shop as counterparty, the lines as items, and the receipt number as source_ref or the photo's archive id as photo_ref). order: an order or a ride the assistant placed itself, logged once it is delivered or over (needs the service and venue as counterparty and the order or ride id as source_ref)."
     },
     "source_ref": {
      "type": "string",
-     "description": "A receipt number or an order id."
+     "description": "The receipt number as printed, or the service's order or ride id. The same number with the same total (and the same shop) is refused as a duplicate."
     },
     "photo_ref": {
      "type": "string",
-     "description": "The archive id of a receipt photo."
+     "description": "The archive id of the receipt photo (the photo stays in the archive); the same photo twice is refused as a duplicate."
     },
     "items": {
      "type": "array",
@@ -104,21 +105,21 @@
          "number",
          "null"
         ],
-        "description": "The line's price in the record's currency."
+        "description": "What the line costs in the record's currency, its quantity included, as printed; a discount line is negative (\"-0.50\")."
        }
       }
      },
-     "description": "The lines of a receipt or an order."
+     "description": "The lines of a receipt or an order. When every line has its amount and they do not add up to the total, the answer has lines_check: read the photo again."
     },
     "force": {
      "type": "boolean",
-     "description": "Log even when it looks like a record logged in the last ten minutes; only when the owner says it is another one."
+     "description": "Log even when it looks like a record already logged (the same in ten minutes, the same receipt, photo or order, or for a receipt or order the same amount the owner named that day); only when the owner says it is another one."
     }
    }
   },
   "output": {
    "type": "object",
-   "description": "{logged: record | null, asked?: {id, question, options}, note?, month?: {month, expenses, income, expenses_exact, rates_missing}}: a record has amount (exact), amount_minor, currency, in_main, category, words, day, local_at, detail (whole units for the tab), items"
+   "description": "{logged: record | null, asked?: {id, question, options}, note?, month?: {month, expenses, income, expenses_exact, rates_missing}, lines_check?: {lines_sum, total, difference, note}}: a record has amount (exact), amount_minor, currency, in_main, category, words, day, local_at, origin, source_ref, photo_ref, detail (whole units for the tab), items"
   }
  },
  "finances_correct": {
@@ -218,16 +219,37 @@
          "number",
          "null"
         ],
-        "description": "The line's price in the record's currency."
+        "description": "What the line costs in the record's currency, its quantity included, as printed; a discount line is negative (\"-0.50\")."
        }
       }
-     }
+     },
+     "description": "The lines of a receipt or an order. When every line has its amount and they do not add up to the total, the answer has lines_check: read the photo again."
+    },
+    "origin": {
+     "type": "string",
+     "enum": [
+      "chat",
+      "receipt",
+      "order",
+      "salary",
+      "import",
+      "web"
+     ],
+     "description": "Attach a receipt or an order to the record the owner already named in the chat: origin receipt or order with source_ref, photo_ref and items, instead of a second record."
+    },
+    "source_ref": {
+     "type": "string",
+     "description": "The receipt number as printed, or the service's order or ride id. The same number with the same total (and the same shop) is refused as a duplicate."
+    },
+    "photo_ref": {
+     "type": "string",
+     "description": "The archive id of the receipt photo (the photo stays in the archive); the same photo twice is refused as a duplicate."
     }
    }
   },
   "output": {
    "type": "object",
-   "description": "{record | deleted, month}"
+   "description": "{record | deleted, month, lines_check?}"
   }
  },
  "finances_month": {
