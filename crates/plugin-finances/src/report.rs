@@ -188,7 +188,7 @@ struct Open {
     group: &'static str,
     counterparty: String,
     currency: String,
-    open: i64,
+    amount: i64,
     since: String,
 }
 
@@ -206,19 +206,19 @@ fn open_balances(conn: &Connection) -> Result<Vec<Open>, Fail> {
                 group,
                 counterparty: name,
                 currency: t.currency.clone(),
-                open: 0,
+                amount: 0,
                 since: t.day.clone(),
             });
         if t.kind.ends_with("_back") {
-            entry.open -= t.amount;
+            entry.amount -= t.amount;
         } else {
-            if entry.open <= 0 {
+            if entry.amount <= 0 {
                 entry.since.clone_from(&t.day);
             }
-            entry.open += t.amount;
+            entry.amount += t.amount;
         }
     }
-    Ok(by.into_values().filter(|o| o.open > 0).collect())
+    Ok(by.into_values().filter(|o| o.amount > 0).collect())
 }
 
 fn group_label(group: &str, ru: bool) -> &'static str {
@@ -249,17 +249,17 @@ fn balances_of(
         } else {
             &mut owed_to_me
         };
-        sum.add(rates, o.open, &o.currency, &ctx.day, &main)?;
+        sum.add(rates, o.amount, &o.currency, &ctx.day, &main)?;
         let exp = money::exponent(&o.currency).unwrap_or(2);
         items.push(json!({
             "name": o.counterparty,
             "group": o.group,
-            "amount": money::exact(o.open, exp),
+            "amount": money::exact(o.amount, exp),
             "currency": o.currency,
             "since": o.since,
             "detail": format!(
                 "{} · {} · {} {}",
-                money::shown(o.open, &o.currency, ctx.ru),
+                money::shown(o.amount, &o.currency, ctx.ru),
                 group_label(o.group, ctx.ru),
                 ctx.say("с", "since"),
                 o.since

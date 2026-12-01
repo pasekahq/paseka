@@ -3,6 +3,7 @@
 //! from. The records' writes are in [`crate::record`], the views in [`crate::report`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 use paseka_contracts::generated::c12::{EventOut, RefusalCode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -548,7 +549,7 @@ pub fn txn_json(
     if t.currency != main {
         match rates.convert(t.amount, &t.currency, &t.day, &main)? {
             Ok(converted) => {
-                detail.push_str(&format!(" ≈ {}", money::shown(converted, &main, ctx.ru)));
+                let _ = write!(detail, " ≈ {}", money::shown(converted, &main, ctx.ru));
                 in_main = json!(money::exact(converted, money::exponent(&main).unwrap_or(2)));
             }
             Err(_) => detail.push_str(ctx.say(" (без курса)", " (no rate)")),
@@ -561,10 +562,11 @@ pub fn txn_json(
     detail.push_str(" · ");
     detail.push_str(&label);
     if t.category.is_some() && !matches!(t.kind.as_str(), "expense" | "income") {
-        detail.push_str(&format!(
+        let _ = write!(
+            detail,
             " ({})",
             kind_label(&t.kind, t.direction.as_deref(), ctx.ru)
-        ));
+        );
     }
     if let Some(who) = &t.counterparty {
         detail.push_str(" · ");
@@ -576,10 +578,10 @@ pub fn txn_json(
             let price = amount.map(|a| money::exact(a, exp));
             let mut text = name.clone();
             if let Some(qty) = &quantity {
-                text.push_str(&format!(" ×{qty}"));
+                let _ = write!(text, " ×{qty}");
             }
             if let Some(each) = &price {
-                text.push_str(&format!(" · {each} {}", t.currency));
+                let _ = write!(text, " · {each} {}", t.currency);
             }
             json!({"name": name, "quantity": quantity, "price": price, "text": text})
         })
