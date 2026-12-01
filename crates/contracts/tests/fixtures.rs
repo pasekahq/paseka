@@ -104,6 +104,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Health>("c1/valid/Health.ok.json");
     roundtrip::<c::HealthRequest>("c1/valid/HealthRequest.empty.json");
     roundtrip::<c::Kind>("c1/valid/Kind.evening_summary.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.goal_nudge.json");
     roundtrip::<c::Kind>("c1/valid/Kind.job_result.json");
     roundtrip::<c::Kind>("c1/valid/Kind.quota_dead.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_due.json");
