@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
-Amended by: ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
+Amended by: ADR-0152 (built-in «Шаги» and «Бег» filled by any source with no question, «Шаги» also turned on by hand; every other kind stays the owner's; sections 2 and 4), ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
 Relates to: ADR-0126 (product plugins; `garmin` worked through in section 10, `body` in phase 5),
 ADR-0129 (C12 and the host), ADR-0130 (paseka-api and the web client), ADR-0133 (the crate of a
 plugin's program, the pattern for `plugin-activity`), ADR-0139 (one evening summary with a block

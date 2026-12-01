@@ -136,7 +136,13 @@ fn the_package_ships_no_kind() {
     let s = Store::new("no-kind");
     assert_eq!(s.op(Op::Seed).result.unwrap()["kinds_added"], json!(0));
     let kinds = s.ok("activity_kinds", json!({}));
-    assert_eq!(kinds["items"], json!([]));
+    // Only the built-in «Шаги» is offered to turn on (ADR-0152); no kind is stored.
+    let items = kinds["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{kinds}");
+    assert_eq!(items[0]["id"], Value::Null);
+    assert_eq!(items[0]["name"], json!("Шаги"));
+    assert_eq!(items[0]["builtin"], json!("steps"));
+    assert_eq!(items[0]["unit"], json!("steps"));
     assert_eq!(s.count("SELECT COUNT(*) FROM kind"), 0);
 }
 

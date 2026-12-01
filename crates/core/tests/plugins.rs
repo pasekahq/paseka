@@ -1756,7 +1756,10 @@ fn the_activity_package_is_a_plugin_of_the_host() {
     let kinds = host
         .call("activity", "activity_kinds", Map::new(), Face::Client, "ru")
         .unwrap();
-    assert_eq!(kinds["items"], json!([]));
+    // No kind is seeded: only the built-in «Шаги» is offered to turn on (ADR-0152).
+    assert_eq!(kinds["items"][0]["id"], Value::Null);
+    assert_eq!(kinds["items"][0]["builtin"], json!("steps"));
+    assert_eq!(kinds["items"].as_array().map(Vec::len), Some(1));
 
     let asked = host
         .call(
