@@ -571,6 +571,7 @@
     }, 30000);
   }
 
+  let homeShown = null;
   function renderHome() {
     const main = page(capitalize(homeDate()));
     const waiting = block(t('home_waiting'), '.blk-waiting');
@@ -612,7 +613,10 @@
         nextBox.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
       }
     };
-    api('GET', '/api/home').then(function (home) {
+    // «Ждёт вас» is drawn from the server's list, and drawn again after a question leaves it and
+    // when the owner comes back to the page, so a question answered elsewhere does not stay
+    // (msg:15263). It is not redrawn while an answer is on its way or turning green.
+    const drawWaiting = function (home) {
       V.clear(list);
       const proposals = Array.isArray(home.prompt_proposals) ? home.prompt_proposals : [];
       if (home.waiting_refusal) {
@@ -626,13 +630,36 @@
         if (!entries.length) {
           if (!proposals.length) list.appendChild(h('p.empty', { text: t('home_waiting_none') }));
         } else {
-          V.append(list, [
-            h('p.lead.waiting-lead', null, h('b', { text: t('home_waiting_count', { n: entries.length }) }), '. ', t('home_waiting_where')),
-            V.waitingList(entries, answerWaiting),
-          ]);
+          const count = h('b', { text: t('home_waiting_count', { n: entries.length }) });
+          const lead = h('p.lead.waiting-lead', null, count, '. ', t('home_waiting_where'));
+          V.append(list, [lead, V.waitingList(entries, answerWaiting, function () {
+            state.waitingCount = Math.max(0, (state.waitingCount || 1) - 1);
+            renderNav();
+            const left = list.querySelectorAll('li.q').length;
+            if (left) count.textContent = t('home_waiting_count', { n: left });
+            else if (lead.parentNode) lead.parentNode.removeChild(lead);
+            refreshWaiting();
+          })]);
         }
       }
       if (proposals.length) list.appendChild(proposalList(proposals));
+    };
+    const settling = function () { return list.querySelector('li.q.is-busy, li.q.is-answered') !== null; };
+    const refreshWaiting = function () {
+      if (route().length || !list.isConnected || settling()) return;
+      api('GET', '/api/home').then(function (home) {
+        if (route().length || !list.isConnected || settling()) return;
+        drawWaiting(home);
+      }, function () {});
+    };
+    if (homeShown) document.removeEventListener('visibilitychange', homeShown);
+    homeShown = function () {
+      if (!list.isConnected) { document.removeEventListener('visibilitychange', homeShown); homeShown = null; return; }
+      if (!document.hidden) refreshWaiting();
+    };
+    document.addEventListener('visibilitychange', homeShown);
+    api('GET', '/api/home').then(function (home) {
+      drawWaiting(home);
       drawBoardLists(home);
       if (home.board_refreshing) again();
     }, function (err) {
@@ -656,12 +683,9 @@
 
   // A waiting question answered from Home: one call of the plugin's `<plugin>_waiting` tool
   // with `{answer: {id, option}}` (C12, the host's `waiting` op).
+  // The count on the tab follows when the question leaves the list (`drawWaiting`).
   function answerWaiting(entry, option) {
-    return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } }).then(function (result) {
-      state.waitingCount = Math.max(0, (state.waitingCount || 1) - 1);
-      renderNav();
-      return result;
-    });
+    return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } });
   }
 
   function toggleSwitch(p, onDone) {

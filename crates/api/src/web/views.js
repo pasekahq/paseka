@@ -420,10 +420,32 @@ window.PasekaViews = (function () {
   };
 
   // A list of questions with their options; an answer is one call of the component's write tool.
-  function waitingList(entries, answer) {
+  // An answered question turns green and leaves the list (the owner, msg:15263). A question the
+  // plugin no longer has open (`conflict`: answered first in Telegram or by an agent;
+  // `not_found`: gone) leaves the same way with a quiet line, never as an error. A failed answer
+  // says so in the interface's words, not in the plugin's. `onGone(entry)` hears each question
+  // that left; when the last one leaves, the list gives way to the "no questions" line.
+  const WAITING_GREEN_MS = 1200;
+  const WAITING_FADE_MS = 400;
+  const WAITING_CLOSED = ['conflict', 'not_found'];
+  function waitingList(entries, answer, onGone) {
     const list = h('ul.waiting');
+    function leave(li, mark, entry) {
+      li.classList.remove('is-busy');
+      li.classList.add('is-answered');
+      mark.textContent = '\u2713';
+      window.setTimeout(function () {
+        li.classList.add('is-leaving');
+        window.setTimeout(function () {
+          if (li.parentNode) li.parentNode.removeChild(li);
+          if (!list.firstChild && list.parentNode) list.parentNode.replaceChild(h('p.empty', { text: t('home_waiting_none') }), list);
+          if (onGone) onGone(entry);
+        }, WAITING_FADE_MS);
+      }, WAITING_GREEN_MS);
+    }
     entries.forEach(function (entry) {
       const li = h('li.q', { 'data-plugin': entry.plugin || '' });
+      const mark = h('span.q-mark', { 'aria-hidden': 'true', text: '?' });
       const opts = h('div.opts');
       const note = h('p.q-note', { role: 'status' });
       (entry.options || []).forEach(function (option) {
@@ -432,19 +454,28 @@ window.PasekaViews = (function () {
           text: option,
           onclick: function () {
             opts.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+            li.classList.add('is-busy');
+            note.textContent = '';
             answer(entry, option).then(function () {
-              li.classList.add('is-answered');
               clear(opts);
               note.textContent = t('home_answered', { a: option });
+              leave(li, mark, entry);
             }, function (err) {
+              if (err && WAITING_CLOSED.indexOf(err.code) >= 0) {
+                clear(opts);
+                note.textContent = t('home_answered_before');
+                leave(li, mark, entry);
+                return;
+              }
+              li.classList.remove('is-busy');
               opts.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
-              note.textContent = t('home_answer_failed', { m: err.message });
+              note.textContent = t(err && err.code === 'network' ? 'home_answer_offline' : 'home_answer_failed');
             });
           },
         }));
       });
       append(li, [
-        h('span.q-mark', { 'aria-hidden': 'true', text: '?' }),
+        mark,
         h('p.q-text', { text: entry.question }),
         timeOf(entry.created_local) ? h('p.q-meta', { text: t('asked_at', { t: timeOf(entry.created_local) }) }) : null,
         opts,

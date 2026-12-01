@@ -60,7 +60,7 @@ body { line-height: var(--cell); }
 .waiting > .q { padding: 0 0 var(--cell) 0; border-top: 0; }
 .q-mark { left: calc(-1 * var(--mw) + 20px); top: 0; font: 700 24px/24px var(--font-head); }
 .q-text { font-size: 18px; font-weight: 400; }
-.q.is-answered .q-text { background: var(--mark); color: var(--ink); }
+.q.is-answered .q-text { color: var(--ink); }
 
 /* Done (ink) and next (pencil). */
 .blk-next .not-available { color: var(--pencil); }
