@@ -242,16 +242,22 @@ impl Server {
                     None => refusal(400, "invalid", "the body must be {\"enabled\": true|false}"),
                 }
             }
-            ("GET", ["plugins", name, "view", view @ ("web" | "card")]) if plugin_name(name) => {
-                self.ask(
+            (
+                "GET",
+                [
+                    "plugins",
+                    name,
                     "view",
-                    &[
-                        ("plugin", json!(name)),
-                        ("view", json!(view)),
-                        ("lang", json!(lang)),
-                    ],
-                )
-            }
+                    view @ ("web" | "card" | "settings"),
+                ],
+            ) if plugin_name(name) => self.ask(
+                "view",
+                &[
+                    ("plugin", json!(name)),
+                    ("view", json!(view)),
+                    ("lang", json!(lang)),
+                ],
+            ),
             ("POST", ["plugins", name, "call", tool]) if plugin_name(name) && tool_name(tool) => {
                 match body() {
                     Some(args @ Value::Object(_)) => self.ask(

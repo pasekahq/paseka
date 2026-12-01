@@ -173,32 +173,60 @@ window.PasekaViews = (function () {
     return t('no_target');
   }
 
+  // One stat into `box`: its value (a dash when unknown), its target or note, its state and bar.
+  function drawStat(stat, comp, box) {
+    const unit = unitText(stat.unit || comp.unit || '');
+    const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
+    const known = stat.value !== null && stat.value !== undefined;
+    box.classList.add('state-' + state);
+    // No value is a dash, never 0 and never the word "unknown"; a state the plugin could not
+    // judge gets no line (the owner, 2026-12-01: "неизвестно" was shown twice).
+    append(box, [
+      h('p.stat-line', null,
+        known
+          ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
+          : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
+      // A stat without a target may carry a note instead (C12 0.1.2 `Stat.note`: the period, or a part left
+      // out), so a money total does not read «цель не задана».
+      h('p.stat-target', { text: !stat.target && stat.note ? String(stat.note) : targetText(stat.target, unit) }),
+      state !== 'unknown' ? h('p.stat-state', { text: t('state_' + state) }) : null,
+    ]);
+    if (stat.target && known && Number.isFinite(Number(stat.target.max || stat.target.min))) {
+      const top = Number(stat.target.max || stat.target.min);
+      const share = Math.max(0, Math.min(1.25, Number(stat.value) / (top * 1.25 || 1)));
+      const bar = h('span.stat-bar-fill');
+      bar.style.width = (share * 100).toFixed(1) + '%';
+      box.appendChild(h('span.stat-bar', { 'aria-hidden': 'true' }, bar));
+    }
+  }
+
+  // A stat without `metric` whose answer has an array `stats` (items `{id, title, stat}`, C12 0.1.4) is one stat
+  // per item, each a block of its own in the row of stats: the goals are the owner's data, the view cannot name
+  // them (ADR-0147 section 9). None is the plugin's `stats_empty` line.
+  function drawStats(items, comp, box, empty) {
+    const section = box.parentNode;
+    if (!items.length || !section || !section.parentNode) {
+      box.appendChild(h('p.empty', { text: empty ? I.text(empty) : t('empty_list') }));
+      return;
+    }
+    items.forEach(function (item, i) {
+      const id = 'c-' + comp.id + '-' + String(item.id === undefined ? i : item.id).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const body = h('div.comp-body');
+      const one = h('section.comp.comp-stat', { id: id, 'aria-labelledby': id + '-t' },
+        h('h2.comp-title', { id: id + '-t', text: I.text(item.title) }), body);
+      drawStat(item.stat || { value: null, target: null, state: 'unknown', unit: '' }, comp, body);
+      section.parentNode.insertBefore(one, section);
+    });
+    section.parentNode.removeChild(section);
+  }
+
   RENDERERS.stat = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
-      const stat = pickStat(result, comp.metric) || { value: null, target: null, state: 'unknown', unit: comp.unit || '' };
-      const unit = unitText(stat.unit || comp.unit || '');
-      const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
-      const known = stat.value !== null && stat.value !== undefined;
-      box.classList.add('state-' + state);
-      // No value is a dash, never 0 and never the word "unknown"; a state the plugin could not
-      // judge gets no line (the owner, 2026-12-01: "неизвестно" was shown twice).
-      append(box, [
-        h('p.stat-line', null,
-          known
-            ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
-            : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
-        // A stat without a target may carry a note instead (C12 0.1.2 `Stat.note`: the period, or a part left
-        // out), so a money total does not read «цель не задана».
-        h('p.stat-target', { text: !stat.target && stat.note ? String(stat.note) : targetText(stat.target, unit) }),
-        state !== 'unknown' ? h('p.stat-state', { text: t('state_' + state) }) : null,
-      ]);
-      if (stat.target && known && Number.isFinite(Number(stat.target.max || stat.target.min))) {
-        const top = Number(stat.target.max || stat.target.min);
-        const share = Math.max(0, Math.min(1.25, Number(stat.value) / (top * 1.25 || 1)));
-        const bar = h('span.stat-bar-fill');
-        bar.style.width = (share * 100).toFixed(1) + '%';
-        box.appendChild(h('span.stat-bar', { 'aria-hidden': 'true' }, bar));
+      if (!comp.metric && result && Array.isArray(result.stats)) {
+        drawStats(result.stats, comp, box, result.stats_empty);
+        return;
       }
+      drawStat(pickStat(result, comp.metric) || { value: null, target: null, state: 'unknown', unit: comp.unit || '' }, comp, box);
     });
   };
 
@@ -508,34 +536,59 @@ window.PasekaViews = (function () {
     const form = h('form.catalogue-search', { role: 'search' },
       h('label.sr', { for: query.id, text: t('catalogue_query') }), query,
       h('button.btn', { type: 'submit', text: t('catalogue_search') }));
-    function show(items) {
+    // A plugin's `hint` (in the asked language) says what to do, such as how to add a new entry.
+    function show(items, result) {
       clear(results);
-      if (!items.length) { status.textContent = t('catalogue_none'); return; }
-      status.textContent = '';
+      const hint = result && !Array.isArray(result) && typeof result.hint === 'string' ? result.hint : '';
+      if (!items.length) { status.textContent = hint || t('catalogue_none'); return; }
+      status.textContent = hint;
       items.forEach(function (entry) {
         const li = h('li.cat-entry');
+        // A field's label and its choices come from the entry's `labels` and `choices` objects when the plugin
+        // gives them (in the asked language, ADR-0147 section 9), else from its key.
+        const labelOf = function (k) {
+          return entry.labels && typeof entry.labels[k] === 'string' ? { label: entry.labels[k], unit: '' } : metricLabel(k);
+        };
+        const choicesOf = function (k) {
+          const list = entry.choices && Array.isArray(entry.choices[k]) ? entry.choices[k] : null;
+          return list ? list.map(function (c) { return c && typeof c === 'object' ? { value: String(c.value), label: I.text(c.label || c.value) } : { value: String(c), label: String(c) }; }) : null;
+        };
+        const shown = function (k) {
+          if (entry[k] === true) return '✓';
+          const choices = choicesOf(k);
+          const pick = choices ? choices.find(function (c) { return c.value === String(entry[k]); }) : null;
+          return pick ? pick.label : String(entry[k]);
+        };
+        // The fields in the entry's `order` when it gives one, else all its plain values.
+        const fieldKeys = function () {
+          const keys = Array.isArray(entry.order) ? entry.order.filter(function (k) { return Object.prototype.hasOwnProperty.call(entry, k); }) : Object.keys(entry);
+          return keys.filter(function (k) { return entry[k] === null || typeof entry[k] !== 'object'; });
+        };
         const view = function () {
           clear(li);
-          const scalars = Object.keys(entry).filter(function (k) { return entry[k] === null || typeof entry[k] !== 'object'; });
+          const scalars = fieldKeys();
           append(li, [
             h('p.cat-name', { text: textOf(entry, ['name', 'title', 'text']) }),
-            h('p.cat-meta', null, scalars.filter(function (k) { return ['name', 'title', 'text', 'id'].indexOf(k) < 0; }).slice(0, 8).map(function (k) {
-              const m = metricLabel(k);
-              return h('span.kv', null, h('span.kv-k', { text: m.label + ' ' }), typeof entry[k] === 'number' || entry[k] === null ? valueNode(entry[k], m.unit) : h('span.value', { text: String(entry[k]) }));
+            h('p.cat-meta', null, scalars.filter(function (k) { return ['name', 'title', 'text', 'id'].indexOf(k) < 0 && entry[k] !== false; }).slice(0, 8).map(function (k) {
+              const m = labelOf(k);
+              return h('span.kv', null, h('span.kv-k', { text: m.label + ' ' }), typeof entry[k] === 'number' || entry[k] === null ? valueNode(entry[k], m.unit) : h('span.value', { text: shown(k) }));
             })),
             comp.write_tool ? h('button.btn.btn-small', { type: 'button', text: t('catalogue_edit'), onclick: edit }) : null,
           ]);
         };
         const edit = function () {
           clear(li);
-          const keys = Object.keys(entry).filter(function (k) { return k !== 'id' && (entry[k] === null || typeof entry[k] !== 'object'); });
+          const keys = fieldKeys().filter(function (k) { return k !== 'id'; });
           const inputs = keys.map(function (k) {
-            const input = fieldInput({ type: typeof entry[k] === 'number' ? 'decimal' : typeof entry[k] === 'boolean' ? 'bool' : 'text' }, entry[k]);
+            const choices = choicesOf(k);
+            const input = choices
+              ? fieldInput({ type: 'enum', options: choices.map(function (c) { return c.value; }), option_labels: choices.map(function (c) { return c.label; }) }, entry[k])
+              : fieldInput({ type: typeof entry[k] === 'number' ? 'decimal' : typeof entry[k] === 'boolean' ? 'bool' : 'text' }, entry[k]);
             return [k, input];
           });
           const note = h('p.form-status', { role: 'status' });
           const form2 = h('form.form.cat-edit', null, inputs.map(function (pair) {
-            return h('div.field', null, h('label.field-label', { for: pair[1].id, text: metricLabel(pair[0]).label }), pair[1]);
+            return h('div.field', null, h('label.field-label', { for: pair[1].id, text: labelOf(pair[0]).label }), pair[1]);
           }), h('div.form-actions', null,
             h('button.btn.btn-primary', { type: 'submit', text: t('catalogue_save') }),
             h('button.btn', { type: 'button', text: t('catalogue_cancel'), onclick: view }), note));
@@ -546,8 +599,14 @@ window.PasekaViews = (function () {
               const v = inputValue(pair[1], typeof entry[pair[0]] === 'number' ? 'decimal' : 'text');
               changed[pair[0]] = v === '' && entry[pair[0]] === null ? null : v;
             });
-            ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool, changed).then(function () {
-              Object.assign(entry, changed);
+            // The labels and choices are the plugin's words for the form, not the entry's data.
+            delete changed.labels;
+            delete changed.choices;
+            delete changed.order;
+            ctx.callTool(comp.plugin || ctx.plugin, comp.write_tool, changed).then(function (saved) {
+              // A plugin may answer the saved entry (with its new id); else the form's values stand.
+              const fresh = saved && typeof saved === 'object' && saved.saved && typeof saved.saved === 'object' ? saved.saved : changed;
+              Object.assign(entry, fresh);
               view();
             }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
           });
@@ -560,10 +619,15 @@ window.PasekaViews = (function () {
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       status.textContent = t('loading');
-      ctx.call(comp, { query: query.value }).then(function (result) { show(rows(result, LIST_KEYS)); },
+      ctx.call(comp, { query: query.value }).then(function (result) { show(rows(result, LIST_KEYS), result); },
         function (err) { status.textContent = t('component_failed', { m: err.message }); });
     });
     append(box, [form, status, results]);
+    // On a plugin's settings page the catalogue lists everything at once (ADR-0147 section 9).
+    if (ctx.listOnOpen) {
+      ctx.call(comp, { query: '' }).then(function (result) { show(rows(result, LIST_KEYS), result); },
+        function (err) { status.textContent = t('component_failed', { m: err.message }); });
+    }
     return null;
   };
 
@@ -634,7 +698,8 @@ window.PasekaViews = (function () {
       const key = 'paseka.fold.' + (comp.plugin || ctx.plugin) + '.' + comp.id;
       let saved = null;
       try { saved = window.localStorage.getItem(key); } catch (e) { saved = null; }
-      const open = saved ? saved === 'open' : FOLDED.indexOf(comp.type) < 0;
+      // A settings page's form is open (ADR-0147 section 9); a tab's below-the-day blocks start folded.
+      const open = saved ? saved === 'open' : ctx.listOnOpen || FOLDED.indexOf(comp.type) < 0;
       box.id = 'c-' + comp.id + '-b';
       const toggle = h('button.comp-toggle', { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': box.id, text: I.text(comp.title) });
       box.hidden = !open;

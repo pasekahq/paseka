@@ -1,0 +1,16 @@
+{
+  "view": "settings",
+  "components": [
+    {
+      "type": "catalogue",
+      "id": "kinds",
+      "title": {
+        "en": "Kinds and goals",
+        "ru": "Виды и цели"
+      },
+      "tool": "activity_kinds",
+      "args": {},
+      "write_tool": "activity_kind_upsert"
+    }
+  ]
+}
