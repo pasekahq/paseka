@@ -576,12 +576,18 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.call.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.core_settings_set.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.goals_nudged.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.toggle.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.ok.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
+    roundtrip::<c::GoalState>("c12/valid/GoalState.food.json");
+    roundtrip::<c::GoalsContext>("c12/valid/GoalsContext.none.json");
+    roundtrip::<c::GoalsContext>("c12/valid/GoalsContext.offer.json");
+    roundtrip::<c::GoalsDecl>("c12/valid/GoalsDecl.food.json");
+    roundtrip::<c::GoalsNudged>("c12/valid/GoalsNudged.used.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");

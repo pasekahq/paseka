@@ -690,6 +690,23 @@
       "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, closed}"
     }
   },
+  "nutrition_goals": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "A logical day YYYY-MM-DD; default today."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "C12 GoalState (ADR-0143): {day, items: [{id, label, period: day, unit, value, min?, max?, state: met|under|over, remaining?}]}, the targets of nutrition_day with the same numbers, rounded for display."
+    }
+  },
   "nutrition_period": {
     "input": {
       "type": "object",
