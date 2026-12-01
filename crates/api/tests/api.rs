@@ -1320,6 +1320,25 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
 }
 
 #[test]
+fn a_refused_core_setting_says_it_was_not_saved() {
+    // Live on 5wce: N = 9 was refused by the host and the note under «Подсказки по целям» said
+    // «Не показано: …», the label of a block that failed to draw. A refusal is a save that did not
+    // work, said as the plugins' settings say it: «Не получилось: …».
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let core_save = app
+        .split("function coreSave(key, value, note) {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  }\n").next())
+        .expect("coreSave");
+    assert!(
+        core_save.contains("t('fn_failed', { m: err.message })"),
+        "{core_save}"
+    );
+    assert!(!core_save.contains("component_failed"), "{core_save}");
+}
+
+#[test]
 fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
     // ADR-0143 section 4: every value of the block has its label and its row in the search.
     let text = |name: &str| {
