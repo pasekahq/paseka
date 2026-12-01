@@ -39,8 +39,8 @@ The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268
    rate (`avg_hr`, beats a minute) and the elevation gain (`elevation_gain_m`, metres); those two
    are optional fields of the source record and are left out when the source has none. The entry
    keeps its device type and its record (`entry.device_type`, `entry.source_data`), and the tools
-   show the run's distance, duration, pace, heart rate and climb («7,507 км · Бег · Garmin · 51
-   мин, 6:44 /км, пульс 146, набор высоты 12 м»). Garmin sends them from its workout's
+   show the run's distance, duration, pace, heart rate and climb («7.507 km · Running · Garmin ·
+   51 min, 6:44 /km, HR 146, elevation gain 12 m» in English). Garmin sends them from its workout's
    `averageHR` and `elevationGain` (garmin's store migration `0002-heart-rate-elevation.sql`,
    `garmin_activities_day` answers `avg_hr` and `elevation_gain_m`). The run types are listed per source in
    one table: Garmin's (`running`, `trail_running`, `treadmill_running`, …) and Strava's (`run`,
@@ -51,8 +51,10 @@ The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268
 5. **The device-type question.** One question per source and type, worded from the type's
    Russian name (дыхательная практика, боулдеринг, альпинизм, силовая тренировка, …), with how
    many records of the type wait and the day of the first, one line on what the type is
-   («Боулдеринг — это лазание по невысоким скалам или стенке без верёвки, над матами»; a type
-   Paseka does not know has none), and the promise that the choice is kept. Its options are «Записывать в „<вид>“ — сейчас и всегда» (the type's own name first, a
+   (in English «Bouldering: climbing low rocks or a wall without a rope, over crash pads.»; the
+   lines live in the package's `locale.json` as `type_note.<type>`, and a type Paseka does not know
+   has none), and the promise that the choice is
+   kept. Its options are «Записывать в „<вид>“ — сейчас и всегда» (the type's own name first, a
    new kind when the owner has none of that name, then his kinds that may take it) and «Не
    записывать никогда». The text is refreshed each time «Ждёт вас» is read, so the count stays
    true. The answer was already kept in `source_map` (ADR-0147 phase 2); now the records of a type

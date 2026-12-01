@@ -136,7 +136,7 @@ debt   crates/plugin-activity/src/lib.rs 1
 debt   crates/plugin-activity/src/report.rs 3
 debt   crates/plugin-activity/src/source.rs 70
 debt   crates/plugin-activity/src/tools.rs 11
-debt   crates/plugin-activity/tests/sources.rs 97
+debt   crates/plugin-activity/tests/sources.rs 91
 debt   crates/plugin-activity/tests/tools.rs 92
 debt   crates/plugin-finances/AGENTS.md 1
 debt   crates/plugin-finances/src/import.rs 23

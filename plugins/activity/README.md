@@ -22,7 +22,7 @@ Garmin are optional plugins of their own: with `garmin` on, its steps and workou
 `garmin.day_synced` (`activity_source_sync`). Steps and runs file into the built-in «Шаги» and
 «Бег», which appear by themselves; a run shows its distance, duration and pace, and its average
 heart rate and elevation gain when the source sent them. Each other device type is asked once on
-«Ждёт вас» (what the type is, in one line; how many wait and since when; the answer is kept and
-can be changed in Settings), and so is each manual
+"Waiting for you" (how many wait and since when, and what the type is in one line; the answer is kept
+and can be changed in Settings), and so is each manual
 entry next to the watch's of the same kind and day (ADR-0147 phase 2, ADR-0152). Without it
 nothing changes.
