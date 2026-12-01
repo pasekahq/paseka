@@ -85,6 +85,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/session` | the install language, `api.url`, the build identity, whether the prompt check exists (`false`, section 6), whether the agents' board exists (`board`, section 8) |
 | `GET /api/home` | `waiting` of the host, each entry with `created_local`; `today`; `done` and `next` from the hive's board (section 8), else `null` with a reason |
 | `GET /api/board` | the hive's board in five columns (section 8) |
+| `GET /api/board/card/<id>` | one card of the board from the inside, read only: the hive's `inspect <id> --json --no-github` and `file <id> REPORT.md` (section 8) |
 | `GET /api/models`, `PUT /api/models/routes/<alias>` | qb's routes, ladders and logins, and the switch of one route (section 9) |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
@@ -200,6 +201,25 @@ moves here as the tab "Agents board".
   time of a hold or retry, a hold more than a year ahead shown as open-ended), and for a done
   card when it finished and how long it took. Every time is the install's wall time
   (`*_local`), so the client converts no epoch (section 4).
+- A card opens (amendment of 2026-12-01, the owner's remark 14: in the old dashboard a card
+  opened, here it did not). Its title on the board links to `#/board/<id>`, a page that shows
+  what the card is and where it stands, read only: its state, step, round, how long it has gone,
+  what it waits for (the hive's cause and reason, the cards it waits on, its place in the queue,
+  a hold or a retry), its epic, children and the cards it waits on or that wait on it, its goal
+  and the judge's criteria, what its working heads do now (model, how long, the command or pull
+  request they wait on, their last actions), every round newest first with its runs (role,
+  model and effort, start and end, outcome, the first line of the run's report, an error), its
+  gate (passed or not, its output), the judge's verdict and reason and the round's verdict, the
+  judge's last remark, the steers, and the report: `REPORT.md` of the card's workspace up to
+  64 KiB, else the last report a run left in the hive. `GET /api/board/card/<id>` takes an id of
+  `h_` and 4 to 32 lowercase hex digits (anything else is `404` `unknown_card` without a run)
+  and runs, with the same argv, environment, 20 s and 4 MiB as the board, the hive's CLI
+  `inspect <id> --json --no-github` (the source of the hive's own `hive_inspect`, which masks
+  credentials and asks no `gh`) and `file <id> REPORT.md --limit 65536` (`hive_file`), one card
+  read at a time and none cached; a card the hive does not know is `404` `unknown_card`, a CLI
+  that fails `503` `unavailable`. The answer is built field by field: no prompt, process id,
+  unit, workspace path or token count leaves the daemon, long texts are cut with a mark, and
+  every time is the install's wall time. It never creates, steers, cancels or resolves a card.
 - Home: "done today" is the owner's cards (not the hive's `system` or `series_run` ones) the
   board's `done` finished on the owner's logical day, newest first; "next" is the owner's cards
   the hive holds until a time within 14 days and, from the board's `series` list, the next start
