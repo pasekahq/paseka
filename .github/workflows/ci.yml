@@ -365,11 +365,13 @@ jobs:
       - run: cargo build --release --locked -p paseka-plugin-finances --target x86_64-unknown-linux-musl
       # The activity plugin's program (ADR-0147).
       - run: cargo build --release --locked -p paseka-plugin-activity --target x86_64-unknown-linux-musl
+      # The garmin source plugin's program (ADR-0151): rustls over the host's broker.
+      - run: cargo build --release --locked -p paseka-plugin-garmin --target x86_64-unknown-linux-musl
       # The dashboard and the clients' API (ADR-0130 section 7).
       - run: cargo build --release --locked -p paseka-api --target x86_64-unknown-linux-musl
       # The project's intake, not on owners' hosts (ADR-0137).
       - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-api and paseka-intake
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-api and paseka-intake
         run: >-
           ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
           target/x86_64-unknown-linux-musl/release/paseka-inbox

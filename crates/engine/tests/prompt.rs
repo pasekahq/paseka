@@ -444,7 +444,11 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "task_delegation",
             "task_completion",
             "parallel_tool_calls",
-            "memory_guidance"
+            "memory_guidance",
+            "goal_nudges",
+            "goal_nudges_tone_soft",
+            "goal_nudges_tone_straight",
+            "goal_nudges_tone_harsh"
         ]
     );
 }

@@ -1,11 +1,16 @@
 //! `paseka-plugin-fake`: the tests' scripted plugin program (C12), not released. It answers
-//! `migrate` and `seed` with `{}`, `fake_context` with the request's context, face and
-//! `on_behalf_of`, and `fake_call` (`{"tool": ..., "args": {...}}`) by writing one `Call` line and
-//! answering the host's `CallResult` as its result.
+//! `migrate` and `seed` with `{}`, `fake_context` with the request's context, face,
+//! `on_behalf_of`, broker and secrets, `fake_call` (`{"tool": ..., "args": {...}}`) by writing one
+//! `Call` line and answering the host's `CallResult` as its result, `fake_connect`
+//! (`{"connect": "host:port"}`) with the run's broker's reply line, and `fake_touch` by adding a
+//! line to `touched` in its store.
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, BufRead, Write};
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
@@ -27,7 +32,22 @@ fn main() -> ExitCode {
             "face": request["face"],
             "on_behalf_of": request["on_behalf_of"],
             "event": request["event"],
+            "broker": request["broker"],
+            "secrets": request["secrets"],
         }),
+        (Some("call"), "fake_connect") => broker_reply(&request),
+        (Some("call"), "fake_touch") => {
+            let path = Path::new(request["store"].as_str().unwrap_or_default()).join("touched");
+            let touched = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| writeln!(f, "{}", request["face"]));
+            if touched.is_err() {
+                return ExitCode::from(1);
+            }
+            json!({})
+        }
         (Some("call"), "fake_call") => {
             let call = json!({
                 "type": "call",
@@ -48,5 +68,23 @@ fn main() -> ExitCode {
     match writeln!(out, "{response}").and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
+    }
+}
+
+/// The reply line of the run's broker to `{"connect": args.connect}`, or the error as text.
+fn broker_reply(request: &Value) -> Value {
+    let Some(path) = request["broker"].as_str() else {
+        return json!("no broker");
+    };
+    let asked = json!({"connect": request["args"]["connect"]});
+    let reply = UnixStream::connect(path).and_then(|mut stream| {
+        writeln!(stream, "{asked}")?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        Ok(line)
+    });
+    match reply {
+        Ok(line) => serde_json::from_str(&line).unwrap_or(Value::String(line)),
+        Err(e) => json!(e.to_string()),
     }
 }
