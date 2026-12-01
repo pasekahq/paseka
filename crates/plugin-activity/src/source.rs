@@ -279,17 +279,30 @@ impl Counts {
     }
 }
 
-/// The kind a device type maps to: `Some(Some(kind))`, `Some(None)` to ignore it, `None` when the
-/// owner has not answered.
-fn mapped(conn: &Connection, source: &str, device_type: &str) -> Result<Option<Option<i64>>, Fail> {
-    Ok(conn
+/// What the owner answered about a device type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mapping {
+    /// Not answered yet.
+    Unanswered,
+    /// «Don't record».
+    Ignored,
+    /// This kind of the owner's.
+    Kind(i64),
+}
+
+fn mapped(conn: &Connection, source: &str, device_type: &str) -> Result<Mapping, Fail> {
+    let row: Option<(Option<i64>, bool)> = conn
         .query_row(
             "SELECT kind_id, ignored FROM source_map WHERE source = ?1 AND device_type = ?2",
             params![source, device_type],
-            |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, bool>(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?
-        .map(|(kind, ignored)| if ignored { None } else { kind }))
+        .optional()?;
+    Ok(match row {
+        None => Mapping::Unanswered,
+        Some((Some(kind), false)) => Mapping::Kind(kind),
+        Some(_) => Mapping::Ignored,
+    })
 }
 
 /// One option of a question about a device type.
@@ -601,90 +614,66 @@ fn revise(conn: &Connection, ctx: &Ctx, id: i64, reason: &str) -> Result<(), Fai
     Ok(())
 }
 
-/// Writes `r` (its type confirmed or not) into the open transaction `conn`.
-fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<(), Fail> {
-    if skipped(conn, &r.source_ref)? {
-        return Ok(());
-    }
-    let existing: Option<(i64, i64, bool, bool)> = conn
-        .query_row(
-            "SELECT id, amount_milli, deleted, held FROM entry WHERE source_ref = ?1",
-            params![r.source_ref],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()?;
-    if existing.is_some_and(|(_, _, deleted, _)| deleted) {
-        // The owner deleted it: a re-sync never brings it back.
-        return Ok(());
-    }
-    let kind_id = match mapped(conn, &r.source, &r.device_type)? {
-        None => {
-            if existing.is_none() {
-                let data =
-                    serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
-                conn.execute(
-                    "INSERT INTO source_pending (source_ref, source, device_type, day, data, seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT (source_ref) DO UPDATE SET data = ?5, day = ?4, seen_at = ?6",
-                    params![r.source_ref, r.source, r.device_type, r.day, data, ctx.now],
-                )?;
-                counts.pending += 1;
-                if let Some(id) = ask_type(conn, ctx, &r.source, &r.device_type)? {
-                    counts.asked.push(id);
-                }
-            }
-            return Ok(());
-        }
-        Some(None) => {
-            conn.execute(
-                "DELETE FROM source_pending WHERE source_ref = ?1",
-                params![r.source_ref],
-            )?;
-            return Ok(());
-        }
-        Some(Some(kind_id)) => kind_id,
-    };
+/// Holds `r` in `source_pending` until the owner says which kind its type is, asking once.
+fn wait_for_type(
+    conn: &Connection,
+    ctx: &Ctx,
+    r: &Record,
+    counts: &mut Counts,
+) -> Result<(), Fail> {
+    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
-        "DELETE FROM source_pending WHERE source_ref = ?1",
-        params![r.source_ref],
+        "INSERT INTO source_pending (source_ref, source, device_type, day, data, seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (source_ref) DO UPDATE SET data = ?5, day = ?4, seen_at = ?6",
+        params![r.source_ref, r.source, r.device_type, r.day, data, ctx.now],
     )?;
-    let Some(k) = kind_by_id(conn, kind_id)? else {
-        return Ok(());
-    };
-    if k.archived {
-        return Ok(());
+    counts.pending += 1;
+    if let Some(id) = ask_type(conn, ctx, &r.source, &r.device_type)? {
+        counts.asked.push(id);
     }
-    // A kind that takes the day's steps already counts the steps of each activity.
-    if r.device_type != STEPS
-        && k.unit == "steps"
-        && mapped(conn, &r.source, STEPS)? == Some(Some(k.id))
-    {
-        return Ok(());
-    }
-    let Some(milli) = amount_for(&k, r) else {
-        return Ok(());
-    };
-    let when = when_of(ctx, r);
-    let words = words_of(r, ctx);
-    if let Some((id, old, _, held)) = existing {
-        if old != milli {
-            revise(conn, ctx, id, "re-synced from the device")?;
-            conn.execute(
-                "UPDATE entry SET amount_milli = ?2, revision = revision + 1 WHERE id = ?1",
-                params![id, milli],
-            )?;
-            counts.updated += 1;
-            if !held {
-                counts.day(&when.day);
-            }
-        }
+    Ok(())
+}
+
+/// Updates the device entry `id` of `r` in place: a revision only when the amount changed.
+fn update_in_place(
+    conn: &Connection,
+    ctx: &Ctx,
+    r: &Record,
+    (id, old, held): (i64, i64, bool),
+    milli: i64,
+    when: &time::When,
+    counts: &mut Counts,
+) -> Result<(), Fail> {
+    if old != milli {
+        revise(conn, ctx, id, "re-synced from the device")?;
         conn.execute(
-            "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6
-             WHERE id = ?1",
-            params![id, when.at, when.local, when.day, words, r.title],
+            "UPDATE entry SET amount_milli = ?2, revision = revision + 1 WHERE id = ?1",
+            params![id, milli],
         )?;
-        return Ok(());
+        counts.updated += 1;
+        if !held {
+            counts.day(&when.day);
+        }
     }
+    conn.execute(
+        "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6 WHERE id = ?1",
+        params![id, when.at, when.local, when.day, words_of(r, ctx), r.title],
+    )?;
+    Ok(())
+}
+
+/// Stores `r` as a new device entry of `k`, held when the owner has an entry of that kind and
+/// day and has not answered the question yet.
+fn insert_new(
+    conn: &Connection,
+    ctx: &Ctx,
+    r: &Record,
+    k: &Kind,
+    milli: i64,
+    when: &time::When,
+    counts: &mut Counts,
+) -> Result<(), Fail> {
     let about = conflict_ref(k.id, &when.day);
     let held = match asked_about(conn, &about)? {
         Asked::Open => true,
@@ -708,7 +697,7 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
             when.at,
             when.local,
             when.day,
-            words,
+            words_of(r, ctx),
             format!("source:{}", r.source),
             r.source_ref,
             ctx.now,
@@ -719,13 +708,67 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
     if held {
         counts.held += 1;
         if matches!(asked_about(conn, &about)?, Asked::Never) {
-            counts.asked.push(ask_conflict(conn, ctx, &k, &when.day)?);
+            counts.asked.push(ask_conflict(conn, ctx, k, &when.day)?);
         }
     } else {
         counts.imported += 1;
         counts.day(&when.day);
     }
     Ok(())
+}
+
+/// Writes `r` (its type confirmed or not) into the open transaction `conn`. The entry is found
+/// by its `source_ref` whatever its origin or state, so a record is never stored twice and an
+/// entry the owner deleted never comes back.
+fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<(), Fail> {
+    if skipped(conn, &r.source_ref)? {
+        return Ok(());
+    }
+    let existing: Option<(i64, i64, bool, bool)> = conn
+        .query_row(
+            "SELECT id, amount_milli, deleted, held FROM entry WHERE source_ref = ?1",
+            params![r.source_ref],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if existing.is_some_and(|(_, _, deleted, _)| deleted) {
+        return Ok(());
+    }
+    let kind_id = match mapped(conn, &r.source, &r.device_type)? {
+        Mapping::Unanswered if existing.is_none() => {
+            return wait_for_type(conn, ctx, r, counts);
+        }
+        Mapping::Unanswered => return Ok(()),
+        Mapping::Ignored => None,
+        Mapping::Kind(kind_id) => Some(kind_id),
+    };
+    conn.execute(
+        "DELETE FROM source_pending WHERE source_ref = ?1",
+        params![r.source_ref],
+    )?;
+    let Some(kind_id) = kind_id else {
+        return Ok(());
+    };
+    let Some(k) = kind_by_id(conn, kind_id)?.filter(|k| !k.archived) else {
+        return Ok(());
+    };
+    // A kind that takes the day's steps already counts the steps of each activity.
+    if r.device_type != STEPS
+        && k.unit == "steps"
+        && mapped(conn, &r.source, STEPS)? == Mapping::Kind(k.id)
+    {
+        return Ok(());
+    }
+    let Some(milli) = amount_for(&k, r) else {
+        return Ok(());
+    };
+    let when = when_of(ctx, r);
+    match existing {
+        Some((id, old, _, held)) => {
+            update_in_place(conn, ctx, r, (id, old, held), milli, &when, counts)
+        }
+        None => insert_new(conn, ctx, r, &k, milli, &when, counts),
+    }
 }
 
 fn counts_json(day: &str, counts: &Counts) -> Value {
@@ -911,34 +954,33 @@ pub fn answer(
 }
 
 fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> Result<Done, Fail> {
-    let choice = match draft.choices.iter().find(|c| c.label == reply) {
-        Some(c) => c.clone(),
-        None => {
-            let text = crate::store::key_of(reply);
-            if let Some(k) = find_kind(conn, reply.trim().trim_matches(['«', '»']))? {
-                Choice {
-                    label: reply.to_owned(),
-                    kind_id: Some(k.id),
-                    new_name: None,
-                    new_unit: None,
-                    ignore: false,
-                }
-            } else if ["нет", "не ", "no", "ignore", "don't", "игнор"]
-                .iter()
-                .any(|w| text.starts_with(w))
-            {
-                Choice {
-                    label: reply.to_owned(),
-                    kind_id: None,
-                    new_name: None,
-                    new_unit: None,
-                    ignore: true,
-                }
-            } else {
-                return Err(invalid(
-                    "the answer names one of the options or a kind of the owner's; the question stays open",
-                ));
+    let choice = if let Some(c) = draft.choices.iter().find(|c| c.label == reply) {
+        c.clone()
+    } else {
+        let text = crate::store::key_of(reply);
+        if let Some(k) = find_kind(conn, reply.trim().trim_matches(['«', '»']))? {
+            Choice {
+                label: reply.to_owned(),
+                kind_id: Some(k.id),
+                new_name: None,
+                new_unit: None,
+                ignore: false,
             }
+        } else if ["нет", "не ", "no", "ignore", "don't", "игнор"]
+            .iter()
+            .any(|w| text.starts_with(w))
+        {
+            Choice {
+                label: reply.to_owned(),
+                kind_id: None,
+                new_name: None,
+                new_unit: None,
+                ignore: true,
+            }
+        } else {
+            return Err(invalid(
+                "the answer names one of the options or a kind of the owner's; the question stays open",
+            ));
         }
     };
     let kind_id = if choice.ignore {

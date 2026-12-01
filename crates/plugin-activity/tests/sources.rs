@@ -253,7 +253,7 @@ fn steps_and_workouts_wait_for_one_question_per_type_then_import_once() {
     assert_eq!(s.value("2026-01-14", "шаги"), json!(8000));
     // 7506.57 m rounds to 7507 m, 7.507 km exactly.
     assert_eq!(s.value("2026-01-14", "бег"), json!(7.507));
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
 
     // A device title is data: stored as the title, never as words, no kind or question from it.
     let day = s.ok("activity_day", json!({"day": "2026-01-14"}));
@@ -298,7 +298,7 @@ fn steps_and_workouts_wait_for_one_question_per_type_then_import_once() {
     let next = s.sync("e5", "2026-01-15", &mut garmin);
     assert_eq!(next["imported"], json!(1));
     assert_eq!(s.value("2026-01-15", "бег"), json!(5));
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn an_ignored_type_records_nothing_and_asks_no_more() {
         "Йога",
     ));
     s.sync("e2", "2026-01-14", &mut garmin);
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
     assert_eq!(s.count("SELECT COUNT(*) FROM entry"), 0);
     assert_eq!(s.count("SELECT COUNT(*) FROM source_pending"), 0);
 }
@@ -396,7 +396,7 @@ fn a_manual_entry_and_the_watch_keep_both() {
     garmin.steps = Some(8200);
     s.sync("e2", "2026-01-15", &mut garmin);
     assert_eq!(s.value("2026-01-15", "шаги"), json!(13200));
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn a_manual_entry_and_the_watch_keep_mine_for_good() {
     s.sync("e2", "2026-01-15", &mut garmin);
     assert_eq!(s.value("2026-01-15", "шаги"), json!(5000));
     assert_eq!(s.count("SELECT COUNT(*) FROM entry WHERE deleted = 0"), 1);
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
     // A second answer is a conflict.
     let r = handle(&s.request(
         Op::Call,
@@ -473,7 +473,7 @@ fn garmin_off_leaves_activity_as_it_was() {
         let r = s.sync("e0", "2026-01-15", &mut garmin);
         assert_eq!(r["reason"], json!("unavailable"));
     }
-    assert!(s.open().is_empty());
+    assert_eq!(s.open(), Vec::<Value>::new());
     let logged = s.ok(
         "activity_log",
         json!({"words": "30 отжиманий", "kind": "отжимания", "amount": 30}),
@@ -511,5 +511,5 @@ fn a_request_that_may_not_call_reads_no_source() {
     let r = handle_with(&request, &mut garmin);
     assert!(r.ok);
     assert_eq!(r.result.unwrap()["reason"], json!("unavailable"));
-    assert!(garmin.calls.is_empty());
+    assert_eq!(garmin.calls, Vec::<String>::new());
 }
