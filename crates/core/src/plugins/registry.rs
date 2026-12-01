@@ -97,6 +97,24 @@ pub struct PluginRow {
     pub seeded: bool,
 }
 
+/// One event for [`Registry::emit_all`]: who emitted it, its name, day and payload, when, and
+/// the `(listener, tool)` pairs that take it.
+#[derive(Debug, Clone, Copy)]
+pub struct Emitted<'a> {
+    /// The emitting plugin, or `core`.
+    pub emitter: &'a str,
+    /// The event's name.
+    pub name: &'a str,
+    /// Its logical day, if any.
+    pub day: Option<&'a str>,
+    /// Its payload as JSON text.
+    pub payload: &'a str,
+    /// When it was emitted (Unix seconds); its deliveries are due then.
+    pub at: i64,
+    /// The `(listener, tool)` pairs that take it.
+    pub listeners: &'a [(String, String)],
+}
+
 /// One delivery due: an outbox event and the listener that has not taken it yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Due {
@@ -358,22 +376,53 @@ impl Registry {
         at: i64,
         listeners: &[(String, String)],
     ) -> Result<i64, String> {
+        let one = Emitted {
+            emitter,
+            name,
+            day,
+            payload,
+            at,
+            listeners,
+        };
+        let ids = self.emit_all(&[one])?;
+        ids.first()
+            .copied()
+            .ok_or_else(|| "host.sqlite: no event id".to_owned())
+    }
+
+    /// Writes `events` to the outbox, each with its deliveries, in one transaction: one commit
+    /// (one fsync) for a response however many days it changed; answers their ids in order.
+    ///
+    /// # Errors
+    /// A database error; then none of them is written.
+    pub fn emit_all(&mut self, events: &[Emitted<'_>]) -> Result<Vec<i64>, String> {
         let tx = self.conn.transaction().map_err(|e| sql(&e))?;
-        tx.execute(
-            "INSERT INTO outbox (emitter, name, day, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![emitter, name, day, payload, at],
-        )
-        .map_err(|e| sql(&e))?;
-        let id = tx.last_insert_rowid();
-        for (listener, tool) in listeners {
-            tx.execute(
-                "INSERT INTO delivery (outbox_id, listener, tool, next_at) VALUES (?1, ?2, ?3, ?4)",
-                params![id, listener, tool, at],
-            )
-            .map_err(|e| sql(&e))?;
+        let mut ids = Vec::with_capacity(events.len());
+        {
+            let mut outbox = tx
+                .prepare_cached(
+                    "INSERT INTO outbox (emitter, name, day, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(|e| sql(&e))?;
+            let mut delivery = tx
+                .prepare_cached(
+                    "INSERT INTO delivery (outbox_id, listener, tool, next_at) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(|e| sql(&e))?;
+            for e in events {
+                let id = outbox
+                    .insert(params![e.emitter, e.name, e.day, e.payload, e.at])
+                    .map_err(|e| sql(&e))?;
+                for (listener, tool) in e.listeners {
+                    delivery
+                        .execute(params![id, listener, tool, e.at])
+                        .map_err(|e| sql(&e))?;
+                }
+                ids.push(id);
+            }
         }
         tx.commit().map_err(|e| sql(&e))?;
-        Ok(id)
+        Ok(ids)
     }
 
     /// The deliveries due at `now`, in outbox order.

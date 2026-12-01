@@ -26,6 +26,20 @@ fn main() -> ExitCode {
     };
     let mut out = io::stdout().lock();
     let tool = request["tool"].as_str().unwrap_or_default();
+    if (request["op"].as_str(), tool) == (Some("call"), "fake_emit") {
+        let days = request["args"]["days"].as_u64().unwrap_or(0).min(366);
+        let events: Vec<Value> = (0..days)
+            .map(|i| {
+                let day = format!("2025-{:02}-{:02}", i / 28 + 1, i % 28 + 1);
+                json!({"name": "fake.day_changed", "day": day, "payload": {"day": day}})
+            })
+            .collect();
+        let response = json!({"type": "response", "ok": true, "result": {}, "events": events});
+        return match writeln!(out, "{response}").and_then(|()| out.flush()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        };
+    }
     let result = match (request["op"].as_str(), tool) {
         (Some("call"), "fake_context") => json!({
             "context": request["context"],
