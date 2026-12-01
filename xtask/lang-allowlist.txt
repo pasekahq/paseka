@@ -6,7 +6,8 @@
 #                          lower the number when you clean a line, remove the entry at 0. Never add
 #                          a debt entry or raise a budget; write English instead.
 #
-# A path ending in `/` covers its tree; `*` matches any run of characters, `/` included.
+# A path ending in `/` covers its tree; `*` matches any run of characters, `/` included (it
+# also stands for the core's old name, which `cargo xtask names` keeps out of this file).
 # Every file passes two line rules without an entry: a Markdown quote (`> ...`) in an ADR, the
 # owner's words verbatim, and the Russian value of a locale key (`title_ru = ...`, `"ru": ...`)
 # in a `.toml` or `.json` under `plugins/`.
@@ -153,9 +154,9 @@ debt   crates/plugin-nutrition/src/tools.rs 22
 debt   crates/stash/src/lib.rs 2
 debt   deploy/bootstrap.sh 8
 debt   docs/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
-debt   docs/architecture/adr/0033-ulei-tg-c6-client.md 2
-debt   docs/architecture/adr/0034-ulei-tg-turn-readers.md 2
-debt   docs/architecture/adr/0040-one-ulei-toml-and-ulei-status.md 1
+debt   docs/architecture/adr/0033-*-tg-c6-client.md 2
+debt   docs/architecture/adr/0034-*-tg-turn-readers.md 2
+debt   docs/architecture/adr/0040-one-*-toml-and-*-status.md 1
 debt   docs/architecture/adr/0044-garden-store-on-sqlite.md 1
 debt   docs/architecture/adr/0045-garden-embedder-and-hybrid-search.md 3
 debt   docs/architecture/adr/0046-garden-edge-and-c7-api.md 8
@@ -163,7 +164,7 @@ debt   docs/architecture/adr/0047-garden-daemon-and-garden-v1-cards.md 1
 debt   docs/architecture/adr/0071-hive-mcp-typed-hive-tools-for-the-engine.md 2
 debt   docs/architecture/adr/0080-places-bed.md 1
 debt   docs/architecture/adr/0082-hive-mcp-timed-cards-and-series.md 2
-debt   docs/architecture/adr/0083-ulei-tg-guest-gate-protocol-updates.md 4
+debt   docs/architecture/adr/0083-*-tg-guest-gate-protocol-updates.md 4
 debt   docs/architecture/adr/0091-hardware-profiles.md 1
 debt   docs/architecture/adr/0094-global-default-route.md 2
 debt   docs/architecture/adr/0114-owner-bootstrap-installer.md 1
