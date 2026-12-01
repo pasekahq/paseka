@@ -24,13 +24,12 @@ use c6_wire::{
 };
 use fake_gateway::{
     Answer, FakeGateway, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event, gateway_error,
-    pid_file, route, routes, stop, text, text_block, text_step, thinking, tool_step, turns,
-    untagged, usage,
+    pid_file, route, routes, stop, text, text_step, thinking, tool_step, turns, untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c4g::{
-    ErrorClass, Message, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{
     Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
@@ -38,6 +37,7 @@ use paseka_contracts::generated::c6::{
     TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
+use paseka_engine::agent::text_message;
 use paseka_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
 use paseka_engine::journal::{Home, Journal, Writer};
 use paseka_engine::serve::{
@@ -46,14 +46,6 @@ use paseka_engine::serve::{
 };
 use paseka_engine::tools::{Interrupt, Reaction};
 use serde_json::{Value, json};
-
-/// A user message of one text block.
-fn user_message(text: &str) -> Message {
-    Message {
-        role: Role::User,
-        content: vec![text_block(text)],
-    }
-}
 
 /// Waits at most 10 s until the fake has recorded a cancel request.
 fn cancel_arrived(fake: &FakeGateway) {
@@ -2666,7 +2658,10 @@ impl Runner for Carded {
                 journal.next_turn(session)
             })
             .unwrap();
-        detach.seat(Home::new(start), vec![user_message(&input.request.prompt)]);
+        let _seated = detach.seat(
+            Home::new(start),
+            vec![text_message(Role::User, &input.request.prompt)],
+        );
         self.release.lock().unwrap().recv().unwrap();
         interim("Still counting.");
         Ending {
@@ -2738,6 +2733,91 @@ fn a_detached_turn_carries_its_card_and_ends_in_its_record_with_nothing_more_on_
     let (ending, _) = server.detached()[0].ending.clone().unwrap();
     assert_eq!(ending.answer.as_deref(), Some("There are 42."));
     assert_eq!(page(0).events.len(), 2);
+}
+
+/// Seats its turn on the journal at `path` and withdraws the seat at once, as a runner whose
+/// work is over does, then waits for a release and fails.
+struct Spent {
+    path: std::path::PathBuf,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Runner for Spent {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let start = Writer::open(&self.path)
+            .unwrap()
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        let prompt = text_message(Role::User, &input.request.prompt);
+        drop(detach.seat(Home::new(start), vec![prompt]));
+        self.release.lock().unwrap().recv().unwrap();
+        Ending {
+            outcome: TurnOutcome::Failed,
+            line: Some("paseka-engine: gateway error".to_owned()),
+            answer: None,
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: None,
+        }
+    }
+}
+
+#[test]
+fn a_turn_whose_runner_withdrew_its_seat_stays_attached_past_n_and_ends_as_it_ended() {
+    let dir = Scratch::new();
+    let (release, on_release) = mpsc::sync_channel(1);
+    let runner = Arc::new(Spent {
+        path: dir.path("journal.sqlite3"),
+        release: Mutex::new(on_release),
+    });
+    let after = Duration::from_millis(100);
+    let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+        after,
+        hand_off: "It goes on.".to_owned(),
+    }));
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw).body
+    };
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    let status = || -> TurnReport {
+        let status: SessionStatus =
+            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
+                .unwrap();
+        status.turn.unwrap()
+    };
+    std::thread::sleep(after * 3);
+
+    assert_eq!(status().state, TurnState::Running);
+    assert_eq!(server.detached(), []);
+    release.send(()).unwrap();
+    assert_eq!(until_ended(&id, status).outcome, Some(TurnOutcome::Failed));
+    let page: Value = serde_json::from_slice(&call(
+        "turn_events",
+        json!({"session": "chat", "turn": id, "after": 0}),
+    ))
+    .unwrap();
+    assert_eq!(
+        page["events"],
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "end", "outcome": "failed", "line": "paseka-engine: gateway error"},
+        ])
+    );
 }
 
 /// A synthetic vendor-prefixed token, assembled so no source line holds the key shape.

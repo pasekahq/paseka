@@ -844,9 +844,9 @@ fn journaled(
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
     history.extend_from_slice(&input);
-    if let Some(detach) = detach.filter(|_| origin == Origin::TopLevelOwner) {
-        detach.seat(home.clone(), input.to_vec());
-    }
+    let _seated = detach
+        .filter(|_| origin == Origin::TopLevelOwner)
+        .map(|detach| detach.seat(home.clone(), input.to_vec()));
 
     let first_visible = std::cell::Cell::new(None::<f64>);
     let mut interim = interim;
