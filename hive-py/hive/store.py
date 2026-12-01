@@ -144,6 +144,12 @@ ROTATION_INDEXES = """
 CREATE INDEX IF NOT EXISTS cards_finished ON cards(COALESCE(finished_at, updated_at), id, state, wait_reason, card_class, owner_visible);
 """
 
+# A card's outbox rows (inspect.deliveries, Dispatcher's per-card lookups) by key: without it every `inspect` scanned
+# the whole outbox (~37 MB of a 259 MB store, seconds under I/O load). Additive; DROP INDEX reverts.
+OUTBOX_INDEXES = """
+CREATE INDEX IF NOT EXISTS outbox_card ON outbox(card_id, created_at);
+"""
+
 # One row per reminder card that fell due (ADR-0100); the dispatcher reads the open ones every tick. Additive.
 REMINDERS = """
 CREATE TABLE IF NOT EXISTS reminders(card_id TEXT PRIMARY KEY REFERENCES cards(id), state TEXT NOT NULL CHECK(state IN ('due', 'claimed', 'delivered', 'withdrawn', 'failed')), due_at REAL NOT NULL, claimed_at REAL, claimed_by TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL, error TEXT, sent_by TEXT, sent_text TEXT, receipt TEXT, sent_at REAL, reason TEXT, updated_at REAL NOT NULL);
@@ -425,7 +431,17 @@ def connect(db_path, begin_retries=0, owner_actor=None):
     conn.execute('DROP INDEX IF EXISTS runs_active_claim')
     conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS runs_reviewer_claim ON runs(card_id, round, role)
                     WHERE role='reviewer'""")
-    conn.executescript(TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + REMINDERS)
+    conn.executescript(TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS)
+    return conn
+
+
+def connect_readonly(db_path):
+    """A read-only connection for a long-lived reader (`hive.py reader`, the dashboard's): no schema check, no
+    migration, nothing written; the store must exist and be migrated by the hive. One per thread."""
+    uri = Path(db_path).resolve().as_uri() + '?mode=ro'
+    conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
+    conn.row_factory = sqlite3.Row
+    conn.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}')
     return conn
 
 
