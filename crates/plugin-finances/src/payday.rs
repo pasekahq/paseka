@@ -23,7 +23,7 @@ pub const EARLY_DAYS: i64 = 7;
 /// The arguments of `finances_salary`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SalaryArgs {
+pub struct PaydayArgs {
     /// Only the plan and this month's state; nothing is asked or counted.
     #[serde(default)]
     status: bool,
@@ -86,7 +86,7 @@ pub fn cycle(plan_day: i64, today: i64) -> (String, i64) {
 
 /// The name of the owner's salary category: the live income category named or aliased
 /// «зарплата», «зп» or "salary", else the first live income category.
-fn salary_category(conn: &Connection) -> Result<String, Fail> {
+fn payday_category(conn: &Connection) -> Result<String, Fail> {
     let all = categories(conn)?;
     let live: Vec<_> = all
         .iter()
@@ -107,7 +107,7 @@ fn salary_category(conn: &Connection) -> Result<String, Fail> {
 /// The salary already logged for the cycle that starts on `start`: an income from the salary
 /// question, or one in the salary category, from [`EARLY_DAYS`] before it to `today`.
 fn logged(conn: &Connection, start: i64, today: i64) -> Result<Option<i64>, Fail> {
-    let category = salary_category(conn).ok();
+    let category = payday_category(conn).ok();
     Ok(conn
         .query_row(
             "SELECT t.id FROM txn t LEFT JOIN category c ON c.id = t.category_id
@@ -149,7 +149,7 @@ fn question(ctx: &Ctx, plan: &Plan) -> String {
 ///
 /// # Errors
 /// A store error, or no income category to log the salary in.
-pub fn salary(conn: &mut Connection, ctx: &Ctx, args: &SalaryArgs) -> Result<Done, Fail> {
+pub fn due(conn: &mut Connection, ctx: &Ctx, args: &PaydayArgs) -> Result<Done, Fail> {
     let Some(plan) = plan(ctx) else {
         return Ok(Done::only(json!({
             "ask": false,
@@ -255,7 +255,7 @@ fn ask(
             kind: "income".to_owned(),
             amount: None,
             currency: Some(plan.currency.clone()),
-            category: Some(salary_category(tx)?),
+            category: Some(payday_category(tx)?),
             what: Some(ctx.say("зарплата", "salary").to_owned()),
             counterparty: None,
             direction: None,
@@ -438,7 +438,7 @@ pub fn numbers_in(text: &str) -> usize {
 /// `day` is not a date, or it is later than today.
 pub fn at_of(day: &str, today: &str) -> Result<Option<String>, Fail> {
     let text = day.trim();
-    if text.len() > 10 {
+    if text.len() == 16 && text.is_ascii() && time::parse_date(&text[..10]).is_some() {
         return Ok(Some(text.to_owned()));
     }
     let parsed = time::parse_date(text)

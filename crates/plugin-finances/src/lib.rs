@@ -4,9 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod money;
+pub mod payday;
 pub mod record;
 pub mod report;
-pub mod salary;
 pub mod store;
 pub mod time;
 pub mod tools;

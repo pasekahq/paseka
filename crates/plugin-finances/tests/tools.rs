@@ -626,7 +626,7 @@ fn the_views_answer_what_the_tab_draws() {
     }
 }
 
-fn salary_plan(store: &mut Store) {
+fn payday_plan(store: &mut Store) {
     for (key, value) in [
         ("salary_day", "27"),
         ("salary_currency", "EUR"),
@@ -656,7 +656,7 @@ fn without_a_salary_plan_nothing_is_asked() {
 #[test]
 fn the_salary_is_asked_on_its_day_at_most_three_times_and_never_guessed() {
     let mut store = Store::new("salary-ask");
-    salary_plan(&mut store);
+    payday_plan(&mut store);
     store.on("2026-01-26");
     let r = store.ok("finances_salary", json!({}));
     assert_eq!(value(&r, "/ask"), json!(false), "{r}");
@@ -776,7 +776,7 @@ fn the_salary_is_asked_on_its_day_at_most_three_times_and_never_guessed() {
 #[test]
 fn a_salary_logged_in_the_chat_silences_its_question() {
     let mut store = Store::new("salary-chat");
-    salary_plan(&mut store);
+    payday_plan(&mut store);
     store.on("2026-03-27");
     let asked = store.ok("finances_salary", json!({}));
     let id = value(&asked, "/question_id");
