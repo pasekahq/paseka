@@ -1,0 +1,130 @@
+# The activity product plugin «Спорт и движение» (ADR-0141, ADR-0147). Its JSON form is C12
+# `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
+# per language.
+name = "activity"
+version = "0.1.0"
+contract = "0.1.4"
+class = "product"
+default_enabled = false
+title_en = "Sport and movement"
+title_ru = "Спорт и движение"
+summary_en = "The bot keeps your activity journal: create your own kinds (push-ups, steps, runs) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0."
+summary_ru = "Бот ведёт журнал активности: заведите свои виды (отжимания, шаги, бег) и цели на день или неделю, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0."
+program = "paseka-plugin-activity"
+evals = "evals"
+
+[rights]
+network = []
+archive = []
+garden = []
+hive = false
+
+[budget]
+model_calls_per_day = 0
+usd_cents_per_day = 0
+
+# The block of the core's one evening summary (ADR-0139): each goal against the day.
+[evening]
+tool = "activity_day"
+text_en = "Activity today: each goal against the day, and the day's entries."
+text_ru = "Активность за сегодня: каждая цель против дня и записи дня."
+
+# The goals for the core's goal nudges (ADR-0143): the only reminders about a goal (the owner's answer 5).
+[goals]
+tool = "activity_goals"
+
+[[tool]]
+name = "activity_log"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store one activity entry the owner named: words verbatim, the kind in the owner's words (its name or another name of it), the amount in the kind's unit exactly as said. Never guess an amount; never create a kind here: for a kind the owner has not got the program stores nothing and opens a question (asked) whether to create it, with the unit (and aggregate max for a best result) you propose; put it to the owner in one line. An entry of the same kind and amount within the hour is refused as a duplicate unless force is set. Report the entry and the progress it answers (the day's value and each goal's state and what remains)."
+description_ru = "Записать занятие со слов владельца: слова дословно, вид его словами, количество в единицах вида ровно как названо. Количество не угадывать, вид здесь не создавать: для незнакомого вида программа ничего не пишет и открывает вопрос, создать ли его. Дубль того же вида и количества в пределах часа отклоняется без force."
+input = "schema/tools.json#/activity_log/input"
+output = "schema/tools.json#/activity_log/output"
+
+[[tool]]
+name = "activity_correct"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Correct a stored entry in place (amount, kind, time, words) or delete one logged twice; always give the reason. Keeps the previous version; never creates a kind."
+description_ru = "Исправить запись на месте или удалить дубль; всегда с причиной. Прежняя версия сохраняется; вид не создаётся."
+input = "schema/tools.json#/activity_correct/input"
+output = "schema/tools.json#/activity_correct/output"
+
+[[tool]]
+name = "activity_kinds"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The owner's kinds of activity with their unit, how a day adds up (sum or max), other names and the daily and weekly goal in force today; with query, the kinds whose name holds it."
+description_ru = "Виды активности владельца: единица, как считать день, другие названия, цели на день и неделю."
+input = "schema/tools.json#/activity_kinds/input"
+output = "schema/tools.json#/activity_kinds/output"
+
+[[tool]]
+name = "activity_kind_upsert"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Create a kind only when the owner asks for it in so many words, or change one of his (by id or name): its name, unit (count, steps, min, km, m or the owner's own word), aggregate (sum, or max for a best result), other names, one_go (a goal done at once), archived. Archiving keeps its entries. goal_day and goal_week set or clear the minimum of that goal from today."
+description_ru = "Создать вид только по прямой просьбе владельца или изменить его вид: название, единица, как считать день, другие названия, в архив. Архив сохраняет записи."
+input = "schema/tools.json#/activity_kind_upsert/input"
+output = "schema/tools.json#/activity_kind_upsert/output"
+
+[[tool]]
+name = "activity_goal_set"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Set the owner's goal of a kind by day or by week (no month): a minimum and an optional maximum, from today or the day from; clear removes it. Past days keep the goal they had."
+description_ru = "Задать цель вида на день или на неделю (без месяца): минимум и при желании максимум, с сегодняшнего дня; clear снимает цель. Прошлые дни сохраняют свою цель."
+input = "schema/tools.json#/activity_goal_set/input"
+output = "schema/tools.json#/activity_goal_set/output"
+
+[[tool]]
+name = "activity_day"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "A day's goals with their state (met, under, over) and what remains, the day's entries, and the value of every kind (0 without an entry)."
+description_ru = "Цели дня с состоянием и остатком, записи дня и значение каждого вида (0 без записей)."
+input = "schema/tools.json#/activity_day/input"
+output = "schema/tools.json#/activity_day/output"
+
+[[tool]]
+name = "activity_period"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The value of every kind on each day of a period (30 days by default) or of the ISO week (Monday to Sunday) of a day, with the period's totals; answers questions like «how many push-ups this week»."
+description_ru = "Значение каждого вида по дням за период (по умолчанию 30 дней) или за неделю (пн–вс) с итогами; для вопросов вроде «сколько я отжимался на этой неделе»."
+input = "schema/tools.json#/activity_period/input"
+output = "schema/tools.json#/activity_period/output"
+
+[[tool]]
+name = "activity_goals"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The goals in force on a day as goal states (ADR-0143): the value so far, the bounds, the state and what remains, per kind and period."
+description_ru = "Цели дня в виде состояний целей (ADR-0143): значение, границы, состояние и остаток."
+input = "schema/tools.json#/activity_goals/input"
+output = "schema/tools.json#/activity_goals/output"
+
+[[tool]]
+name = "activity_waiting"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Open questions to the owner about activity («Ждёт вас» on the dashboard): list them, ask one, or answer one with the owner's reply. The first answer, from the chat or the web, counts. A yes to a new kind creates it and logs the entry; an amount answers an entry without one."
+description_ru = "Открытые вопросы владельцу об активности («Ждёт вас»): список, задать, ответить словами владельца. «Да» на новый вид создаёт его и записывает занятие."
+input = "schema/tools.json#/activity_waiting/input"
+output = "schema/tools.json#/activity_waiting/output"
+
+[[input]]
+kind = "text"
+description_en = "What the owner did: push-ups, steps, a run, in their words, with the amount."
+description_ru = "Что владелец сделал: отжимания, шаги, пробежку, своими словами и с количеством."
+
+[[event]]
+name = "activity.entry_logged"
+payload = "schema/events.json#/entry_logged"
+description_en = "An entry was stored: its id, day and time."
+
+[[event]]
+name = "activity.entry_corrected"
+payload = "schema/events.json#/entry_corrected"
+description_en = "An entry was corrected or deleted: its id and day."

@@ -21,6 +21,7 @@ Status: alpha. The agent loop (`paseka-engine`, against qb's model gateway), the
 | `paseka-api` | the web dashboard and the clients' API: functions on and off, each plugin's tab drawn from its view spec, settings, prompts; three themes, Russian and English ([details](dashboard.md), ADR-0130) |
 | `paseka-plugins` | the host of the product plugins: turns one on and off, runs its store and tools, and gives the engine its tools over MCP (part of `paseka-core`; [details](plugins.md), ADR-0126, ADR-0129) |
 | `paseka-plugin-nutrition` | the first plugin, the food journal with calories, protein, fat and carbs ([details](plugins.md), ADR-0133) |
+| `paseka-plugin-activity` | «Спорт и движение»: the owner's own kinds of activity and goals by day or week, entries from the chat, an empty day 0 ([details](plugins.md), ADR-0147) |
 | `paseka-plugin-finances` | the money journal «Финансы»: expenses and income from the chat with categories, deposits and debts as balances, totals in the main currency ([details](plugins.md), ADR-0144) |
 | `paseka-feedback` | signals of an unhappy owner, local insights, the statistics batch and bug reports that leave only after the owner's yes ([details](feedback.md), ADR-0127) |
 | `paseka-intake` | the project's own intake of approved reports; not run by an owner ([details](feedback.md), ADR-0137) |

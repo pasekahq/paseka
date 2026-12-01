@@ -1,6 +1,6 @@
 # ADR-0141: The activity plugin «Спорт и движение»: the owner's own kinds and goals, devices as optional sources
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
 Amended by: ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
@@ -126,6 +126,22 @@ Each has a default the phases use unless the owner says otherwise.
    replies, with the shared settings in Settings → General.)
 6. History: import the Garmin history already synced on the reference deployment when `garmin`
    is turned on there. Default: yes, once, with a preview.
+
+## The owner's answers (2026-12-01)
+
+Through the secretary, msg 15171 with its defaults, confirmed by msg 15173 («Запускай»):
+
+1. «Спорт и движение» in the interface, `activity` in code (default).
+2. Goal periods: day and week only, no month.
+3. A manual entry and a device's of the same thing: ask which record to keep (default; phase 2).
+4. Garmin: optional, through the unofficial client, with the warning on its settings page
+   (default; its own record).
+5. Reminders: none of its own. Goals feed the core's goal nudges (ADR-0143, `activity_goals`);
+   the evening summary's block stays.
+6. Garmin history from the reference deployment: imported once, with a preview (phase 2).
+
+Kinds are the owner's own, with no list in the package; the calorie balance stays out of scope.
+Phase 1 is ADR-0147.
 
 ## Consequences
 

@@ -4,7 +4,7 @@
 # (ADR-0073), the backup paseka-backup (ADR-0118), the feedback paseka-feedback (ADR-0131), the
 # garden's embedder helper paseka-garden-embed with the encoder engine (`native`, ADR-0075,
 # ADR-0104), and the plugins' host paseka-plugins with the first-party plugins' programs and their
-# packages under plugins/ (ADR-0133, ADR-0144).
+# packages under plugins/ (ADR-0133, ADR-0144, ADR-0147).
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
 # Builds into ./target with the reproducibility settings of section 10, copies the binaries into
 # OUT_DIR and the test connector into OUT_DIR/connectors/test (its binary and the manifest of
@@ -26,7 +26,7 @@ set -euo pipefail
 TRIPLE=x86_64-unknown-linux-musl
 BINS=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp paseka-priv
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
-  paseka-plugin-finances paseka-api)
+  paseka-plugin-finances paseka-plugin-activity paseka-api)
 TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
 # The first-party plugin packages (ADR-0126 section 2, ADR-0129 section 10): every file of plugins/.
@@ -123,6 +123,7 @@ build() (
   cargo_release -p paseka-garden-embed --features native
   cargo_release -p paseka-plugin-nutrition
   cargo_release -p paseka-plugin-finances
+  cargo_release -p paseka-plugin-activity
   for name in "${BINS[@]}"; do
     install -m 0755 "$target_dir/$TRIPLE/release/$name" "$out_dir/$name"
   done
