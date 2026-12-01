@@ -46,3 +46,16 @@ A total that lacks a rate says which amounts it left out. Its tab shows the mont
 income, the records, the expenses by category, the open deposits and debts, the expenses of each
 day over 30 days and six months by category, all in whole units with the currency. Its block in the
 evening summary is the day's expenses and open questions. Amounts never leave the install.
+
+## Sport and movement («Спорт и движение»)
+
+The plugin `activity` (ADR-0141, ADR-0147, [`plugins/activity`](../plugins/activity/README.md))
+keeps your activity journal with kinds you make yourself: nothing is built in. Tell the assistant
+what you did ("сделал 30 отжиманий"), and it stores the entry with your words. A kind you have not
+got yet is a question, never a kind: it is created only after your yes, in the chat or under «Ждёт
+вас». An amount is never guessed, and the same kind and amount within the hour is taken for a
+duplicate unless you say it was another set. Goals are by day or by week (Monday to Sunday); a day
+without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → «Спорт и
+движение». Its tab shows one block per goal with what remains, the day's entries, the week by kind
+and 30 days per kind; its block in the evening summary is each goal against the day. Devices
+(Garmin first) will be optional plugins of their own; the calorie balance is out of scope.

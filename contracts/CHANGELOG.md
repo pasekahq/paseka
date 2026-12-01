@@ -12,6 +12,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   a copy of its parent's live set as its turn 1, origin `compaction`. The journal keeps both in
   table `sessions` of schema version 11; a 0.11.1 journal migrates with neither on its sessions.
 
+## C12 0.1.4
+- Additive (ADR-0147): `ViewKind` value `settings`, `views/settings.json`, the form of a plugin's
+  own data (the activity plugin's kinds and goals) that a client draws on the plugin's page in
+  Settings → Plugins; `PluginEntry.tabs` lists it. The description of `Component.metric` says that
+  a `stat` without one whose answer has an array `stats` shows one stat per item.
+
 ## C12 0.1.3
 - Additive (ADR-0143, goal nudges of the core): `Manifest.goals` (`GoalsDecl`: a `read` `tool`),
   the plugin's goals; that tool answers `GoalState` (`day`, `items` of `GoalItem`: `id`, `label`,

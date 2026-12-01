@@ -1,0 +1,26 @@
+# AGENTS.md — `paseka-plugin-activity`
+
+The program of the activity product plugin «Спорт и движение» (ADR-0141, ADR-0147): one C12
+`Request` on stdin, one `Response` on stdout per run; the store `store.sqlite` in the directory the
+host names.
+
+Read the root `AGENTS.md` first. Rules specific to this crate:
+
+- Speak only C12: the host runs this program once per operation under the connectors' launcher
+  (ADR-0129 section 5); it has no network, no other file than its store and its package, and
+  never a model. No device code: sources such as Garmin are plugins of their own (phase 2).
+- Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
+  question, never a kind, until the owner says yes (or saves it in Settings → Plugins).
+- An amount is an integer in thousandths of its kind's unit (`src/amount.rs`), read from decimal
+  text, never through a float. A day with no entry is 0, never unknown. A week is the ISO week,
+  Monday to Sunday.
+- Every number the owner sees about his activity is computed here: sums, the best result of a
+  `max` kind, the state of a goal (`met`, `under`, `over`) and what remains to it.
+- The store changes only by a new migration in `plugins/activity/schema/NNNN-<slug>.sql`, applied
+  forward on `migrate`; never edit an applied one. The tools' input schemas live in
+  `plugins/activity/schema/tools.json`; the argument types here deny unknown fields and must
+  match it.
+- The package is data: nothing of `plugins/activity/` is compiled in; migrations are read from the
+  package directory of the request.
+- Fictional data only in tests and evals. Entries and words never leave the install.
+- Check: `python3 -m ci.broad_check` from the repository root.

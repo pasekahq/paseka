@@ -1072,10 +1072,11 @@
     },
     "ViewKind": {
       "type": "string",
-      "description": "`web` is the tab, `card` the Mini App card (at most three `stat` and one `waiting`).",
+      "description": "`web` is the tab, `card` the Mini App card (at most three `stat` and one `waiting`), `settings` the form of the plugin's own data on its page in Settings → Plugins.",
       "enum": [
         "web",
-        "card"
+        "card",
+        "settings"
       ]
     },
     "Component": {
@@ -1111,7 +1112,7 @@
         },
         "metric": {
           "type": "string",
-          "description": "The key of the tool's answer this component shows, such as `energy_kcal`."
+          "description": "The key of the tool's answer this component shows, such as `energy_kcal`; a `stat` without one whose answer has an array `stats` (items `{id, title, stat}`) shows one stat per item."
         },
         "metrics": {
           "type": "array",
@@ -1508,7 +1509,7 @@
         },
         "tabs": {
           "type": "array",
-          "description": "Its views: `web` when it has a tab, `card` when it has a card.",
+          "description": "Its views: `web` when it has a tab, `card` when it has a card, `settings` when its settings page has a form of its own data.",
           "items": {
             "$ref": "#/$defs/ViewKind"
           }

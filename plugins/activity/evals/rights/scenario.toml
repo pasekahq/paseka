@@ -1,0 +1,9 @@
+id = "plugin.activity.rights"
+title = "The program reaches only its store and its package; no network"
+tags = ["plugin", "plugin:activity", "quick"]
+needs = "installed"
+target = ["container", "vm"]
+model = "none"
+seed = 20261214
+timeout_s = 600
+# crates/core/tests/plugins.rs: the activity program runs under the host's launcher with rights network = []
