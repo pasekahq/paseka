@@ -1,5 +1,6 @@
-// "Waiting for you" under Node (the owner, msg:15263): `PasekaViews.waitingList` from the dashboard's own
-// `i18n.js` and `views.js`, on a small stand-in DOM. An answered question turns green and leaves
+// "Waiting for you" under Node (the owner, msg:15263, msg:15313): `PasekaViews.waitingList` from the
+// dashboard's own `i18n.js` and `views.js`, on a small stand-in DOM. A pressed answer turns green
+// at once, while its call is still on its way; an answered question leaves
 // the list; one the plugin refuses as already answered (`conflict`) leaves it the same way, in
 // Russian and never as an error; any other failure keeps the question and says so in Russian
 // without the plugin's English words.
@@ -59,6 +60,7 @@ const timers = [];
 const window = {
   setTimeout: function (fn) { timers.push(fn); return timers.length; },
   clearTimeout: function () {},
+  performance: { now: function () { return 0; } },
   localStorage: { getItem: function () { return null; }, setItem: function () {} },
 };
 const document = {
@@ -89,13 +91,22 @@ function refusal(code, message) { const e = new Error(message); e.code = code; r
 async function scenario(name, outcome, expect) {
   const box = new Element('div');
   const gone = [];
-  const list = V.waitingList(entries(), function () { return outcome(); }, function (entry) { gone.push(entry.id); });
+  // The call stays on its way until the checks of the press are done (the owner waited 5 to 8 s).
+  let release;
+  const sent = new Promise(function (r) { release = r; });
+  const list = V.waitingList(entries(), function () { return sent.then(outcome); }, function (entry) { gone.push(entry.id); });
   box.appendChild(list);
   const first = list.querySelectorAll('li.q')[0];
   first.querySelector('button').click();
   await settle();
+  check(first.classList.contains('is-answered'), name + ': the pressed answer is green at once, before the call returns');
+  check(first.querySelector('span.q-mark').textContent === '\u2713', name + ': its mark is ✓ at once');
+  check(first.querySelectorAll('button').every(function (b) { return b.disabled; }), name + ': its options cannot be pressed twice');
+  check(timers.length === 0, name + ': nothing leaves before the call returns');
+  release();
+  await settle();
   const note = first.querySelector('p.q-note').textContent;
-  expect(first, note, list, gone, box, name);
+  await expect(first, note, list, gone, box, name);
 }
 
 await scenario('answered', function () { return Promise.resolve({ ok: true }); }, async function (li, note, list, gone, box, name) {
@@ -122,7 +133,8 @@ await scenario('gone', function () { return Promise.reject(refusal('not_found', 
 });
 
 await scenario('failed', function () { return Promise.reject(refusal('internal', 'database is locked')); }, async function (li, note, list, gone, box, name) {
-  check(!li.classList.contains('is-answered'), name + ': a failed answer keeps the question');
+  check(!li.classList.contains('is-answered'), name + ': a failed answer turns back from green');
+  check(li.querySelector('span.q-mark').textContent === '?', name + ': its mark is ? again');
   check(note.length > 0 && !/database|locked|[A-Za-z]{4,}/.test(note), name + ': the failure is said in Russian without the plugin\'s English, got «' + note + '»');
   check(li.querySelectorAll('button').every(function (b) { return !b.disabled; }), name + ': its options can be pressed again');
   await runTimers();

@@ -146,6 +146,8 @@ fn activity_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "distance_m": row.get::<_, Option<i64>>(6)?,
         "steps": row.get::<_, Option<i64>>(7)?,
         "kcal": row.get::<_, Option<i64>>(8)?,
+        "avg_hr": row.get::<_, Option<i64>>(9)?,
+        "elevation_gain_m": row.get::<_, Option<i64>>(10)?,
     }))
 }
 
@@ -153,7 +155,8 @@ fn activity_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 fn activities_day(conn: &Connection, ctx: &Ctx, args: &Map<String, Value>) -> Result<Value, Fail> {
     let day = day_arg(ctx, args)?;
     let mut stmt = conn.prepare(
-        "SELECT id, kind, name, start_local, day, duration_s, distance_m, steps, kcal
+        "SELECT id, kind, name, start_local, day, duration_s, distance_m, steps, kcal, avg_hr,
+                elevation_gain_m
          FROM activity WHERE day = ?1 ORDER BY start_local, id",
     )?;
     let list = stmt

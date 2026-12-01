@@ -32,7 +32,7 @@ pub const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_PAGES: u32 = 30;
 
 /// An activity's stored fields that tell a change: day, type, name, duration, distance, steps,
-/// start.
+/// start, average heart rate, elevation gain.
 type Stored = (
     String,
     String,
@@ -41,6 +41,8 @@ type Stored = (
     Option<i64>,
     Option<i64>,
     String,
+    Option<i64>,
+    Option<i64>,
 );
 
 /// The source as one run sees it: its client and the owner's key.
@@ -156,7 +158,8 @@ pub fn store_activities(
         };
         let before: Option<Stored> = conn
             .query_row(
-                "SELECT day, kind, name, duration_s, distance_m, steps, start_local
+                "SELECT day, kind, name, duration_s, distance_m, steps, start_local, avg_hr,
+                        elevation_gain_m
                  FROM activity WHERE id = ?1",
                 params![a.id],
                 |r| {
@@ -168,6 +171,8 @@ pub fn store_activities(
                         r.get(4)?,
                         r.get(5)?,
                         r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
@@ -181,13 +186,17 @@ pub fn store_activities(
             a.distance_m,
             a.steps,
             a.start_local.clone(),
+            a.avg_hr,
+            a.elevation_gain_m,
         );
         conn.execute(
             "INSERT INTO activity
-               (id, day, kind, name, start_local, duration_s, distance_m, steps, kcal, synced_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+               (id, day, kind, name, start_local, duration_s, distance_m, steps, kcal, synced_at,
+                avg_hr, elevation_gain_m)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(id) DO UPDATE SET day = ?2, kind = ?3, name = ?4, start_local = ?5,
-               duration_s = ?6, distance_m = ?7, steps = ?8, kcal = ?9, synced_at = ?10",
+               duration_s = ?6, distance_m = ?7, steps = ?8, kcal = ?9, synced_at = ?10,
+               avg_hr = ?11, elevation_gain_m = ?12",
             params![
                 a.id,
                 day,
@@ -198,7 +207,9 @@ pub fn store_activities(
                 a.distance_m,
                 a.steps,
                 a.kcal,
-                now
+                now,
+                a.avg_hr,
+                a.elevation_gain_m
             ],
         )
         .map_err(|e| sql(&e))?;

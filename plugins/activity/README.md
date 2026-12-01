@@ -20,7 +20,9 @@ Turn it on in Settings → Plugins (or on the Functions page) or with `paseka pl
 activity`; turn it off with `paseka plugin disable activity` (the data is kept). Devices such as
 Garmin are optional plugins of their own: with `garmin` on, its steps and workouts arrive on
 `garmin.day_synced` (`activity_source_sync`). Steps and runs file into the built-in "Steps" and
-"Running", which appear by themselves; each other device type is asked once on "Waiting for you" (how many
-wait and since when; the answer is kept and can be changed in Settings), and so is each manual
+"Running", which appear by themselves; a run shows its distance, duration and pace, and its average
+heart rate and elevation gain when the source sent them. Each other device type is asked once on
+"Waiting for you" (what the type is, in one line; how many wait and since when; the answer is kept and
+can be changed in Settings), and so is each manual
 entry next to the watch's of the same kind and day (ADR-0147 phase 2, ADR-0152). Without it
 nothing changes.
