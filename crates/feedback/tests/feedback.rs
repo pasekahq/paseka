@@ -661,3 +661,48 @@ fn nothing_but_an_approved_document_reaches_the_network() {
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A money record of the finances plugin (ADR-0142 section 5, ADR-0144, eval
+/// `plugin.finances.privacy`): the journal holds the tool's arguments with an amount, the owner's
+/// words and a counterparty; the batch names the tool only `mcp` and holds none of them.
+#[test]
+fn a_finances_record_leaves_nothing_but_mcp() {
+    let (dir, s) = fresh("finances");
+    let events = s.events.clone().unwrap();
+    let mut first = turn(
+        5,
+        1,
+        NOON,
+        json!({"end": "error", "error": "timeout"}),
+        &[("mcp__plugins__finances_log", true)],
+    );
+    for line in &mut first {
+        if line["kind"] == "tool" {
+            line["args"] = json!(
+                r#"{"words": "такси 98765.43 евро", "amount": "98765.43", "currency": "EUR", "counterparty": "Kafana Zlatna"}"#
+            );
+        }
+    }
+    append(&events, &first);
+    append(
+        &events,
+        &turn(
+            5,
+            2,
+            NOON + 60_000,
+            ok_end(),
+            &[("mcp__plugins__finances_month", false)],
+        ),
+    );
+    let mut store = Store::open(&s.dir).unwrap();
+    let built = batch::digest(&mut store, &s, NOON + 120_000)
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(built.bytes.clone()).unwrap();
+    for canary in ["98765", "такси", "Kafana", "finances", "plugins"] {
+        assert!(!text.contains(canary), "{canary} in {text}");
+    }
+    assert!(text.contains("\"name\":\"mcp\""), "{text}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}

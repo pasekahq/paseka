@@ -436,7 +436,7 @@ esac
 release=$1
 set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors paseka-memory paseka-hive-mcp \
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition \
-  paseka-api
+  paseka-plugin-finances paseka-api
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
@@ -660,6 +660,7 @@ next, as this account:
   $bindir/paseka status
 the product plugins in $plugindir are off until turned on, for example (ADR-0129):
   $bindir/paseka plugin enable nutrition
+  $bindir/paseka plugin enable finances
 the root helper paseka-priv is not installed here: the owner installs it as root to
 /usr/local/lib/paseka/ (docs/runbooks/mvp-pilot-cutover.md part 5.2)
 the archive, once paseka.toml has [memory] (docs/runbooks/memory-archive.md):
