@@ -11,9 +11,9 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   once a logical day, three hours before the quiet window, only when the owner wrote nothing since
   the window ended, no nudge was used that day, nudges are not paused, a gap passes the filters of
   section 3 and the evening summary is not within 90 minutes; id `core:goals:<day>`, payload a JSON
-  object with `source` `core`, the logical `day`, `lang`, `tone` and `items` as in a C12
-  `GoalOffer`. The inbox gives it a policy of its own: one short message in the tone, or
-  `NO_REPLY_DONE`.
+  object with `source` `core`, the logical `day`, `lang` and `items` as in a C12 `GoalOffer`, and
+  no `tone` (ADR-0143, amendment of the tone). The inbox gives it a policy of its own: one short
+  message in the agent's usual voice, or `NO_REPLY_DONE`.
 
 ## C6 0.18.0
 - `TurnEventType` value `detached` and `TurnEvent.card` (additive, ADR-0140 section 2): a top-level
@@ -25,6 +25,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - `engine.detach_after` (`["integer", "string"]`, seconds; additive, ADR-0140 section 1): how long a
   top-level owner turn of `paseka-engine serve` runs attached before it goes on in the background;
   default 30, 0 or less turns the detach off.
+
+## C12 0.1.7
+- Additive (ADR-0143, amendment of the tone): `GoalOffer.tone` is no longer required and
+  `GoalTone` is deprecated. A host never sends it and a reader ignores it: the goal line speaks in
+  the agent's usual voice. The core setting `goal_nudges_tone` is removed from `core_settings`
+  (values, not schema).
 
 ## C12 0.1.6
 - Additive (ADR-0151, source plugins): `Rights.secrets` names the owner's stash secrets (saved

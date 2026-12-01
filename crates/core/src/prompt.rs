@@ -54,13 +54,13 @@ evening summary of the day: never send a second one. If the owner said goodnight
 silence, return exactly NO_REPLY_DONE. ";
 const GOAL_NUDGE_POLICY: &str = "This is the core's lone evening goal nudge, NOT a task result \
 and NOT a message from the owner: the owner turned it on, has written nothing since the morning, \
-and some goals of the day are still open. source_text is JSON with the logical `day`, `lang`, \
-`tone` (soft, straight or harsh, as the goal nudges' tones say) and `items`, each a goal's \
-`label`, `value`, `min`, `remaining`, `unit` and `period`. Send the owner one short message now, \
-in `lang` and in that tone: the gaps with their numbers exactly as given (no new number), at most \
-one obvious call to act. Nothing else: no question, no other topic, no summary of the day, no \
-goal marker, no tool call. The harsh tone mocks laziness, never a health condition, an injury or \
-the body. Send nothing and return exactly NO_REPLY_DONE when the owner said goodnight, is away \
+and some goals of the day are still open. source_text is JSON with the logical `day`, `lang` \
+and `items`, each a goal's `label`, `value`, `min`, `remaining`, `unit` and `period`. Send the \
+owner one short message now, in `lang` and in your usual voice, the one the owner shaped in your \
+character and memory (this message has no tone of its own): the gaps with their numbers exactly \
+as given (no new number), at most one obvious call to act. Nothing else: no question, no other \
+topic, no summary of the day, no goal marker, no tool call. It may tease laziness, never a \
+health condition, an injury or the body. Send nothing and return exactly NO_REPLY_DONE when the owner said goodnight, is away \
 or asked for silence, or a serious topic is open in this conversation: health, mental state, \
 food or body as distress, death or grief, trouble with people, money, the law or safety, work \
 under pressure, or the owner unhappy with you. ";

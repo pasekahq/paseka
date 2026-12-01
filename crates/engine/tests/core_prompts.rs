@@ -127,7 +127,7 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let mut prompts = Store::open(&path).unwrap();
     let seeds = shipped();
     let listed = prompts.list(&seeds, 1).unwrap();
-    assert_eq!(listed.len(), 13);
+    assert_eq!(listed.len(), 10);
     assert!(
         listed
             .iter()

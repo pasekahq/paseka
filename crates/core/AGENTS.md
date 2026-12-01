@@ -36,7 +36,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
   job belongs to), ADR-0102; the core's `evening_summary` its own (one message, the blocks in order, once a day),
-  ADR-0139; the core's `goal_nudge` its own (one short message in the tone with the given numbers, or
+  ADR-0139; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
   `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8.
   `tests/model_text.rs` pins them.
 - C1 `pull` (ADR-0102) carries no content: it sets a flag and wakes the delivery loop, whose next step takes the

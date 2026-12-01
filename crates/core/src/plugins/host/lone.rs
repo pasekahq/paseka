@@ -213,7 +213,6 @@ impl Host {
             "source": "core",
             "day": day,
             "lang": self.lang(),
-            "tone": self.nudging().tone,
             "items": items,
         })
         .to_string()
