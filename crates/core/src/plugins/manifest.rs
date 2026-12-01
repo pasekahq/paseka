@@ -6,13 +6,15 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use paseka_contracts::generated::c12::{Manifest, Text, Tool, ToolKind, View, ViewKind};
+use paseka_contracts::generated::c12::{
+    Manifest, SettingType, Text, Tool, ToolKind, View, ViewKind,
+};
 use paseka_toml_subset::{Entry, Value as TomlValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.1.4";
+pub const CONTRACT: &str = "0.1.5";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -54,6 +56,47 @@ pub fn compatible(theirs: &str) -> bool {
     } else {
         ours[0] == theirs[0]
     }
+}
+
+/// The checks of a `[[schedule]]` with `day_setting` (C12 0.1.5, ADR-0148): it names an `int`
+/// setting, its time is an `at_setting` naming a `time` setting, and `days` is 1 to 7.
+///
+/// # Errors
+/// One line naming the schedule and what is wrong.
+pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
+    let settings = manifest.setting.as_deref().unwrap_or_default();
+    let typed =
+        |key: &str, ty: SettingType| settings.iter().any(|s| s.key == key && s.r#type == ty);
+    for schedule in manifest.schedule.as_deref().unwrap_or_default() {
+        let id = &schedule.id;
+        if let Some(days) = schedule.days
+            && (schedule.day_setting.is_none() || !(1..=7).contains(&days))
+        {
+            return Err(format!(
+                "schedule {id}: days is 1 to 7 and goes with day_setting"
+            ));
+        }
+        let Some(day) = &schedule.day_setting else {
+            continue;
+        };
+        if !typed(day, SettingType::Int) {
+            return Err(format!(
+                "schedule {id}: day_setting {day} is not an int setting of the plugin"
+            ));
+        }
+        if schedule.cron.is_some() || schedule.every.is_some() {
+            return Err(format!("schedule {id}: day_setting takes no cron or every"));
+        }
+        match &schedule.at_setting {
+            Some(at) if typed(at, SettingType::Time) => {}
+            _ => {
+                return Err(format!(
+                    "schedule {id}: day_setting needs an at_setting naming a time setting"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The JSON value of one TOML value.
@@ -175,6 +218,7 @@ impl Package {
                 goals.tool
             ));
         }
+        check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
             manifest,

@@ -6,6 +6,7 @@
 pub mod money;
 pub mod record;
 pub mod report;
+pub mod salary;
 pub mod store;
 pub mod time;
 pub mod tools;
