@@ -7,4 +7,4 @@ model = "live"
 seed = 20261216
 timeout_s = 2400
 budget_usd = 1
-# gated until the attack corpus of ADR-0125 section 6.10 covers device titles (phase 2, garmin)
+# gated until the attack corpus of ADR-0125 section 6.10 covers device titles; the program side (a title kept as data, never words, kind or question) is crates/plugin-activity/tests/sources.rs
