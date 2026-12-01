@@ -352,6 +352,7 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
         images: &[],
         interim: None,
         trace: None,
+        steers: None,
     }
     .run(
         &history,

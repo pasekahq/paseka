@@ -2,13 +2,13 @@
 //! its detach on, with the end of its last run; a row without an outcome runs, and one the engine
 //! finds so at its start was stopped with the engine and ends `lost`.
 
-use paseka_contracts::generated::c4g::{Message, Role};
+use paseka_contracts::generated::c4g::{BlockType, Message, Role};
 use paseka_contracts::generated::c6::TurnOutcome;
 use paseka_contracts::generated::c8::{Detached, MessageOrigin};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::{Error, Journal, Turn, insert_messages, next_turn};
-use crate::agent::text_message;
+use crate::agent::{Outcome, text_message};
 use crate::compress;
 
 /// The table, created with the schema and by the migration to version 12.
@@ -48,6 +48,43 @@ pub struct End<'a> {
     pub step: u64,
     /// The tool it called last.
     pub last_tool: Option<&'a str>,
+}
+
+/// Ends with `outcome` at Unix time `at` the record of the detached turn whose background
+/// session is `session`, when it is one: the run that appended `outcome` there.
+#[allow(clippy::cast_precision_loss, reason = "seconds of a clock reading")]
+pub(super) fn end_run(
+    conn: &Connection,
+    session: u64,
+    outcome: &Outcome,
+    at: i64,
+) -> Result<(), Error> {
+    let turn_outcome = outcome.turn_outcome();
+    let line = (turn_outcome != TurnOutcome::Interrupted)
+        .then(|| outcome.line())
+        .flatten()
+        .map(|line| line.replace('\n', " "));
+    let last_tool = outcome
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter(|b| b.r#type == BlockType::ToolUse)
+        .filter_map(|b| b.name.as_deref())
+        .next_back();
+    conn.execute(
+        "UPDATE detached SET ended=?2, outcome=?3, answer=?4, line=?5, step=?6, last_tool=?7 \
+         WHERE session=?1",
+        params![
+            session.cast_signed(),
+            at as f64,
+            turn_outcome.as_str(),
+            outcome.answer().filter(|answer| !answer.is_empty()),
+            line,
+            (outcome.steps.len() as u64).cast_signed(),
+            last_tool
+        ],
+    )?;
+    Ok(())
 }
 
 /// Inserts the record of `start`, held by background session `session` whose parent holds its

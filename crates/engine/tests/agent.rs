@@ -171,6 +171,7 @@ impl Run {
             images: &self.images,
             interim: None,
             trace: self.trace.as_ref(),
+            steers: None,
         };
         agent.run(
             &self.history,
