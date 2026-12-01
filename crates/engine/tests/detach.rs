@@ -8,6 +8,7 @@
 
 mod c6_wire;
 mod fake_gateway;
+mod fake_mcp;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -15,17 +16,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    Engine, OWNER, config, ended, inject, interrupt, open_inbox, report, start, submit, turn_events,
+    Engine, OWNER, command, config, ended, inject, interrupt, open_inbox, report, start, submit,
+    turn_events,
 };
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, error_event, gateway_error, request, route, stop, text,
     text_step, tool_step, turns, usage,
 };
-use paseka_contracts::generated::c4g::{BlockType, ErrorClass, Role, StopReason};
+use fake_mcp::{FakeMcp, Reply, Spec};
+use paseka_contracts::generated::c4g::{
+    BlockType, ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
+};
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::agent::{Ended, Outcome, text_message};
 use paseka_engine::journal::Journal;
-use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU};
+use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, RERUN_PROMPT};
 use serde_json::{Value, json};
 
 /// The detach time of every engine of these tests but the ones that turn it off.
@@ -35,14 +40,63 @@ const SESSION: &str = "chat";
 const SUMMARY: &str =
     "## Goal\nKeep the star count.\n\n## Completed Actions\n1. Counted the stars.";
 
+/// The card the fake hive registers every turn as.
+const CARD: &str = "h_0000002a";
+
 /// The settings of an engine in `dir` on `fake` whose owner channel is [`CHANNEL`], with
-/// `extra` in `[engine]`.
-fn settings(dir: &Scratch, fake: &FakeGateway, extra: &str) -> PathBuf {
+/// `extra` in `[engine]` and `hive` as its MCP server `hive` when given.
+fn settings(dir: &Scratch, fake: &FakeGateway, hive: Option<&FakeMcp>, extra: &str) -> PathBuf {
     let path = config(&dir.0, fake.socket(), &dir.path("c6.sock"));
     let mut text = fs::read_to_string(&path).unwrap();
     writeln!(text, "main_channel = \"{CHANNEL}\"\n{extra}").unwrap();
+    if let Some(hive) = hive {
+        writeln!(
+            text,
+            "mcp_servers = \"hive\"\n\n[engine.mcp.hive]\nurl = \"{}\"",
+            hive.url()
+        )
+        .unwrap();
+    }
     fs::write(&path, text).unwrap();
     path
+}
+
+/// The answer of a `tools/call` with `output` as its structured content.
+fn tool_answer(output: &Value) -> Value {
+    json!({
+        "content": [{"type": "text", "text": output.to_string()}],
+        "structuredContent": output,
+        "isError": false,
+    })
+}
+
+/// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` answers ok, with no
+/// tools listed.
+fn hive() -> FakeMcp {
+    let created =
+        json!({"card_id": CARD, "created": true, "state": "running", "card_class": "turn"});
+    hive_with(Reply::Json(tool_answer(&created)))
+}
+
+/// A hive whose `hive_register_turn` answers `register`.
+fn hive_with(register: Reply) -> FakeMcp {
+    let mut spec = Spec::new(Vec::new())
+        .reply("hive_register_turn", register)
+        .reply(
+            "hive_cancel",
+            Reply::Json(tool_answer(&json!({"ok": true}))),
+        );
+    spec.capabilities = json!({"tools": {}});
+    FakeMcp::start(spec)
+}
+
+/// The arguments of every `tools/call` of `tool` the hive got, in order.
+fn hive_calls(hive: &FakeMcp, tool: &str) -> Vec<Value> {
+    hive.seen()
+        .iter()
+        .filter(|s| s.method() == "tools/call" && s.body["params"]["name"] == tool)
+        .map(|s| s.body["params"]["arguments"].clone())
+        .collect()
 }
 
 /// The `detach_after` line of [`AFTER`].
@@ -50,19 +104,32 @@ fn after() -> String {
     format!("detach_after = \"{}\"", AFTER.as_secs_f64())
 }
 
-/// A gateway with `script` and an engine detaching at [`AFTER`] with `extra` in `[engine]`, on
-/// a journal `prepare` wrote first.
+/// A gateway with `script`, a hive and an engine detaching at [`AFTER`] with `extra` in
+/// `[engine]`, on a journal `prepare` wrote first.
 fn engine(
     script: Vec<Answer>,
     extra: &str,
     prepare: impl FnOnce(&mut Journal),
-) -> (FakeGateway, Scratch, Engine) {
+) -> (FakeGateway, Scratch, Engine, FakeMcp) {
     let fake = FakeGateway::start(script);
+    let hive = hive();
+    let (dir, engine) = engine_on(&fake, &hive, extra, prepare);
+    (fake, dir, engine, hive)
+}
+
+/// An engine on `fake` and `hive` detaching at [`AFTER`] with `extra` in `[engine]`, on a
+/// journal `prepare` wrote first.
+fn engine_on(
+    fake: &FakeGateway,
+    hive: &FakeMcp,
+    extra: &str,
+    prepare: impl FnOnce(&mut Journal),
+) -> (Scratch, Engine) {
     let dir = Scratch::new();
     prepare(&mut Journal::open(&dir.path("journal.sqlite3")).unwrap());
-    let path = settings(&dir, &fake, &format!("{}\n{extra}", after()));
+    let path = settings(&dir, fake, Some(hive), &format!("{}\n{extra}", after()));
     let engine = start(&dir.0, &path);
-    (fake, dir, engine)
+    (dir, engine)
 }
 
 /// Submits `prompt` to [`SESSION`] on the owner's channel; its turn id.
@@ -103,7 +170,7 @@ fn events(socket: &Path, session: &str, turn: &str) -> Value {
 fn detached_at_once() -> Value {
     json!([
         {"seq": 1, "type": "start"},
-        {"seq": 2, "type": "detached", "text": HAND_OFF_EN},
+        {"seq": 2, "type": "detached", "text": HAND_OFF_EN, "card": CARD},
     ])
 }
 
@@ -164,7 +231,7 @@ fn result(fake: &FakeGateway, n: usize, id: &str) -> (String, bool) {
 
 #[test]
 fn a_slow_owner_turn_is_detached_within_n_and_a_second_with_one_hand_off_in_chat_and_journal() {
-    let (fake, dir, engine) = engine(vec![held("There are 42.")], "", |_| {});
+    let (fake, dir, engine, _hive) = engine(vec![held("There are 42.")], "", |_| {});
     let s = &engine.socket;
 
     let started = Instant::now();
@@ -209,7 +276,7 @@ fn a_slow_owner_turn_is_detached_within_n_and_a_second_with_one_hand_off_in_chat
 
 #[test]
 fn the_hand_off_is_the_install_language_s_in_the_event_and_in_the_owner_history() {
-    let (fake, dir, engine) = engine(vec![held("Их 42.")], "language = \"ru\"", |_| {});
+    let (fake, dir, engine, _hive) = engine(vec![held("Их 42.")], "language = \"ru\"", |_| {});
     let s = &engine.socket;
 
     let turn = owner(s, "Посчитай звёзды.");
@@ -229,7 +296,7 @@ fn the_hand_off_is_the_install_language_s_in_the_event_and_in_the_owner_history(
 
 #[test]
 fn the_queued_and_the_next_owner_message_run_at_once_and_end_while_the_detached_turn_runs() {
-    let (fake, dir, engine) = engine(
+    let (fake, dir, engine, _hive) = engine(
         vec![
             held("The long answer."),
             text_step("The queued answer."),
@@ -292,7 +359,7 @@ fn the_queued_and_the_next_owner_message_run_at_once_and_end_while_the_detached_
 
 #[test]
 fn a_detached_turn_runs_once_to_its_end_its_tool_calls_once_and_its_later_interims_unsent() {
-    let (fake, dir, engine) = engine(
+    let (fake, dir, engine, _hive) = engine(
         vec![
             tool_step(vec![
                 text("Starting."),
@@ -329,7 +396,7 @@ fn a_detached_turn_runs_once_to_its_end_its_tool_calls_once_and_its_later_interi
         json!([
             {"seq": 1, "type": "start"},
             {"seq": 2, "type": "interim", "text": "Starting."},
-            {"seq": 3, "type": "detached", "text": HAND_OFF_EN},
+            {"seq": 3, "type": "detached", "text": HAND_OFF_EN, "card": CARD},
         ])
     );
     assert_eq!(events(s, SESSION, &turn), detached);
@@ -362,7 +429,7 @@ fn a_detached_turn_compacts_only_its_background_session_and_neither_session_goes
         .iter()
         .map(|(q, a)| (q.as_str(), a.as_str()))
         .collect();
-    let (fake, dir, engine) = engine(
+    let (fake, dir, engine, _hive) = engine(
         vec![
             Answer::Held(vec![
                 route(),
@@ -434,7 +501,11 @@ fn with_the_detach_off_a_slow_owner_turn_holds_its_lane_to_its_end() {
         text_step("The next answer."),
     ]);
     let dir = Scratch::new();
-    let engine = start(&dir.0, &settings(&dir, &fake, "detach_after = 0"));
+    let hive = hive();
+    let engine = start(
+        &dir.0,
+        &settings(&dir, &fake, Some(&hive), "detach_after = 0"),
+    );
     let s = &engine.socket;
 
     let slow = owner(s, "A slow task.");
@@ -468,11 +539,13 @@ fn an_owner_turn_interrupted_before_n_and_still_unwinding_past_it_ends_interrupt
     let fake = FakeGateway::start(vec![Answer::Hang(vec![route()])]);
     let dir = Scratch::new();
     let after = Duration::from_secs(1);
+    let hive = hive();
     let engine = start(
         &dir.0,
         &settings(
             &dir,
             &fake,
+            Some(&hive),
             &format!("detach_after = \"{}\"", after.as_secs()),
         ),
     );
@@ -510,7 +583,8 @@ fn an_owner_turn_interrupted_before_n_and_still_unwinding_past_it_ends_interrupt
 
 #[test]
 fn an_inbox_event_turn_and_a_turn_of_another_channel_stay_attached_past_n() {
-    let (fake, dir, engine) = engine(vec![held("The other answer."), held("Noted.")], "", |_| {});
+    let (fake, dir, engine, _hive) =
+        engine(vec![held("The other answer."), held("Noted.")], "", |_| {});
     let s = &engine.socket;
 
     let other = submit(
@@ -562,7 +636,7 @@ fn the_owner_call_budget_stops_an_attached_call_and_lets_a_detached_one_end() {
         ]
     };
     let budget = "owner_call_budget = \"1\"";
-    let (detaching, _detaching_dir, detaching_engine) = engine(script(), budget, |_| {});
+    let (detaching, _detaching_dir, detaching_engine, _hive) = engine(script(), budget, |_| {});
     let attached = FakeGateway::start(script());
     let attached_dir = Scratch::new();
     let attached_engine = start(
@@ -570,6 +644,7 @@ fn the_owner_call_budget_stops_an_attached_call_and_lets_a_detached_one_end() {
         &settings(
             &attached_dir,
             &attached,
+            None,
             &format!("detach_after = 0\n{budget}"),
         ),
     );
@@ -596,7 +671,7 @@ fn the_owner_call_budget_stops_an_attached_call_and_lets_a_detached_one_end() {
 
 #[test]
 fn the_marks_of_a_detached_turn_and_of_the_next_owner_turn_keep_their_own_provenance() {
-    let (fake, dir, engine) = engine(
+    let (fake, dir, engine, _hive) = engine(
         vec![
             Answer::Held(vec![
                 route(),
@@ -650,5 +725,215 @@ fn the_marks_of_a_detached_turn_and_of_the_next_owner_turn_keep_their_own_proven
     assert_eq!(
         journal.marks(2).unwrap()[0].provenance,
         format!("s1-t3-n{}", prompt(1, 3))
+    );
+}
+
+/// `paseka-engine turn --config <dir's config> VERB JOB --json`: its exit status and stdout.
+fn client(dir: &Scratch, verb: &str, job: &str) -> (i32, String) {
+    let config = dir.path("paseka.toml");
+    let out = command(
+        &dir.0,
+        &[
+            "turn",
+            "--config",
+            config.to_str().unwrap(),
+            verb,
+            job,
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+    )
+}
+
+/// The JSON `get` printed for an ended turn.
+fn got(dir: &Scratch, job: &str) -> Value {
+    let (code, out) = client(dir, "get", job);
+    assert_eq!(code, 0, "{out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// A prompt longer than the first-words title.
+const LONG: &str = "Count the stars over the garden tonight, then compare the count with the one \
+    of last week and tell me which constellations were hidden by the clouds.";
+
+#[test]
+fn a_detached_turn_is_registered_once_as_a_card_with_the_owner_s_words_and_its_card_in_detached() {
+    let (fake, _dir, engine, hive) = engine(vec![held("There are 42.")], "", |_| {});
+    let s = &engine.socket;
+
+    let turn = owner(s, LONG);
+    let detached = until_detached(s, SESSION, &turn);
+    fake.release();
+    ended(s, SESSION, &turn);
+
+    assert_eq!(detached, detached_at_once());
+    assert_eq!(
+        hive_calls(&hive, "hive_register_turn"),
+        [json!({
+            "turn_id": turn,
+            "title": "Count the stars over the garden tonight, then compare the count with the one of",
+            "goal": LONG,
+            "description": LONG,
+            "details": format!("Owner session: {SESSION}\nTurn: {turn}"),
+        })]
+    );
+    assert_eq!(hive_calls(&hive, "hive_cancel"), Vec::<Value>::new());
+}
+
+#[test]
+fn a_refused_registration_keeps_the_turn_attached_to_its_end() {
+    let fake = FakeGateway::start(vec![held("There are 42.")]);
+    let refused = json!({
+        "content": [{"type": "text", "text": "no [executors.engine] in the config"}],
+        "isError": true,
+    });
+    let hive = hive_with(Reply::Json(refused));
+    let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+
+    let turn = owner(s, "Count the stars.");
+    assert!(hive.wait_for("tools/call", 1));
+    std::thread::sleep(AFTER);
+    assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
+    fake.release();
+
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        events(s, SESSION, &turn),
+        json!([
+            {"seq": 1, "type": "start"},
+            {"seq": 2, "type": "final", "text": "There are 42."},
+            {"seq": 3, "type": "end", "outcome": "completed"},
+        ])
+    );
+    assert!(journal(&dir).session_by_id(2).is_err());
+    assert_eq!(hive_calls(&hive, "hive_register_turn").len(), 1);
+}
+
+#[test]
+fn the_client_s_status_cancel_rerun_and_get_reach_only_the_detached_turn_they_name() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![
+            Answer::Hang(vec![route()]),
+            held("B is done."),
+            text_step("A is done."),
+        ],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let a = owner(s, "Task A.");
+    until_detached(s, SESSION, &a);
+    let b = owner(s, "Task B.");
+    until_detached(s, SESSION, &b);
+
+    let (code, out) = client(&dir, "status", &a);
+    assert_eq!(code, 0, "{out}");
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (
+            &status["state"],
+            &status["step"],
+            &status["last_tool"],
+            &status["card"],
+            &status["session"]
+        ),
+        (
+            &json!("running"),
+            &json!(1),
+            &Value::Null,
+            &json!(CARD),
+            &json!(SESSION)
+        )
+    );
+    assert!(status["elapsed_s"].as_f64().unwrap() >= AFTER.as_secs_f64());
+    assert_eq!(client(&dir, "get", &a).0, 2);
+    assert_eq!(client(&dir, "get", &b).0, 2);
+
+    assert_eq!(client(&dir, "cancel", &a).0, 0);
+    assert_eq!(
+        ended(s, SESSION, &a).outcome,
+        Some(TurnOutcome::Interrupted)
+    );
+    assert_eq!(
+        got(&dir, &a),
+        json!({"text": "The task was stopped before it finished.", "files": []})
+    );
+    assert_eq!(report(s, SESSION, &b).state, TurnState::Running);
+    assert_eq!(client(&dir, "get", &b).0, 2);
+
+    assert_eq!(client(&dir, "rerun", &a).0, 0);
+    assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
+    assert_eq!(got(&dir, &a), json!({"text": "A is done.", "files": []}));
+    assert_eq!(client(&dir, "get", &b).0, 2);
+    assert_eq!(client(&dir, "send", &b).0, 1);
+    assert_eq!(client(&dir, "rerun", &b).0, 1);
+    fake.release();
+    assert_eq!(ended(s, SESSION, &b).outcome, Some(TurnOutcome::Completed));
+    assert_eq!(got(&dir, &b), json!({"text": "B is done.", "files": []}));
+
+    let background = texts(&journal(&dir), 2);
+    assert_eq!(
+        background[background.len() - 2..],
+        [
+            said(2, "user", RERUN_PROMPT),
+            said(2, "assistant", "A is done."),
+        ]
+    );
+}
+
+#[test]
+fn the_cheap_tier_s_title_and_description_re_register_the_card_once() {
+    let small = RouteStatus {
+        alias: "small".into(),
+        state: RouteState::Ready,
+        vendor: None,
+        model: None,
+        resets_at: None,
+    };
+    let fake = FakeGateway::with_routes(
+        vec![
+            held("There are 42."),
+            text_step(r#"{"title": "Star count", "description": "Counts the stars tonight."}"#),
+        ],
+        RoutesAnswer {
+            routes: vec![small],
+        },
+    );
+    let hive = hive();
+    let (_dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+
+    let turn = owner(s, LONG);
+    until_detached(s, SESSION, &turn);
+    assert!(hive.wait_for("tools/call", 2));
+    fake.release();
+    ended(s, SESSION, &turn);
+
+    let first = json!({
+        "turn_id": turn,
+        "title": "Count the stars over the garden tonight, then compare the count with the one of",
+        "goal": LONG,
+        "description": LONG,
+        "details": format!("Owner session: {SESSION}\nTurn: {turn}"),
+    });
+    let mut titled = first.clone();
+    titled["title"] = json!("Star count");
+    titled["description"] = json!("Counts the stars tonight.");
+    assert_eq!(hive_calls(&hive, "hive_register_turn"), [first, titled]);
+    let sent = request(&turns(&fake)[1]);
+    assert_eq!(sent.route, "small");
+    assert!(
+        serde_json::to_string(&sent.messages)
+            .unwrap()
+            .contains("Count the stars over the garden tonight")
     );
 }

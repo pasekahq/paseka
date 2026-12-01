@@ -563,7 +563,7 @@ fn mod_rs(contracts: &[Contract]) -> String {
 
 fn fixtures_test(root: &Path, contracts: &[Contract]) -> Result<String, String> {
     let mut s = format!(
-        "{HEADER}\n\n//! Every valid fixture in `contracts/fixtures` deserializes into its generated type and\n//! serializes back to the same JSON (numbers compared as f64). A valid `extra_` case carries a\n//! field its open type does not know and serializes back without it; an invalid `extra_`\n//! case is refused by its closed type. Every invalid fixture is checked against the full\n//! schema by `cargo xtask contracts`.\n\n"
+        "{HEADER}\n\n//! Every valid fixture in `contracts/fixtures` deserializes into its generated type and\n//! serializes back to the same JSON (numbers compared as f64). A valid `extra_` case carries a\n//! field its open type does not know and serializes back without it; an invalid `extra_`\n//! case is refused by its closed type. Every invalid fixture is checked against the full\n//! schema by `cargo xtask contracts`.\n\n#![allow(\n    clippy::too_many_lines,\n    reason = \"each contract's test has one line per fixture\"\n)]\n\n"
     );
     s.push_str(
         r#"use serde::{Serialize, de::DeserializeOwned};

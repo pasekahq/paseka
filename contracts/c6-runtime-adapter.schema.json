@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c6-runtime-adapter.schema.json",
   "title": "RuntimeAdapter",
-  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
+  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
   "x-methods": [
     {
       "name": "inject",
@@ -44,6 +44,18 @@
       "name": "interrupt",
       "input": "#/$defs/InterruptRequest",
       "output": "#/$defs/InterruptResponse"
+    },
+    {
+      "name": "detached_turn",
+      "description": "The detached turn `turn` names, by its id alone (ADR-0140 section 4); a turn the runtime does not hold as detached is `not_found`.",
+      "input": "#/$defs/DetachedTurnRequest",
+      "output": "#/$defs/DetachedTurn"
+    },
+    {
+      "name": "rerun_detached",
+      "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn not held as detached is `not_found`; one that runs, or that ended other than `interrupted`, is `bad_request`.",
+      "input": "#/$defs/DetachedTurnRequest",
+      "output": "#/$defs/DetachedTurn"
     },
     {
       "name": "set_route",
@@ -844,11 +856,15 @@
     },
     "InterruptRequest": {
       "type": "object",
-      "description": "Stop the running turn of a session at once; the session and its history stay.",
+      "description": "Stop the running turn of a session at once, or with `turn` one detached turn of the session; the session and its history stay.",
       "properties": {
         "session": {
           "$ref": "#/$defs/SessionKey",
           "description": "The session."
+        },
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "A detached turn of the session to stop instead (ADR-0140 section 4): only that turn is interrupted, and the session's running turn and queue stay as they are. A turn that is not a running detached turn of the session answers `interrupted` false."
         }
       },
       "required": [
@@ -882,6 +898,90 @@
       "required": [
         "interrupted",
         "queue_depth"
+      ],
+      "additionalProperties": false
+    },
+    "DetachedTurnRequest": {
+      "type": "object",
+      "description": "Names one detached turn by its id alone, the job of its hive card (ADR-0140 section 4).",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "The detached turn."
+        }
+      },
+      "required": [
+        "turn"
+      ],
+      "additionalProperties": false
+    },
+    "DetachedTurn": {
+      "type": "object",
+      "description": "One detached turn as the runtime holds it: where it is, its step and last tool, and once it ended its outcome and answer.",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "The detached turn."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionKey",
+          "description": "The session it was detached from."
+        },
+        "card": {
+          "type": "string",
+          "description": "Its hive card.",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "description": "`running` while it runs, a run again included; `ended` once it ended.",
+          "enum": [
+            "running",
+            "ended"
+          ]
+        },
+        "since": {
+          "type": "number",
+          "description": "Unix time the turn started.",
+          "minimum": 0
+        },
+        "elapsed_s": {
+          "type": "number",
+          "description": "Seconds from its start to now, or to its end once it ended.",
+          "minimum": 0
+        },
+        "step": {
+          "type": "integer",
+          "description": "Model steps its current run has sent so far.",
+          "minimum": 0
+        },
+        "last_tool": {
+          "type": "string",
+          "description": "The tool its current run called last; absent before its first call.",
+          "minLength": 1
+        },
+        "outcome": {
+          "$ref": "#/$defs/TurnOutcome",
+          "description": "How it ended; present when `ended`."
+        },
+        "answer": {
+          "type": "string",
+          "description": "The text of the message that ended a `completed`, `max_steps` or `halted` turn; absent for the other outcomes and while it runs.",
+          "minLength": 1
+        },
+        "line": {
+          "type": "string",
+          "description": "The turn's `TurnReport.line` once it ended."
+        }
+      },
+      "required": [
+        "turn",
+        "session",
+        "card",
+        "state",
+        "since",
+        "elapsed_s",
+        "step"
       ],
       "additionalProperties": false
     },
