@@ -1,4 +1,4 @@
-# ADR-0148: «Финансы» phase 2: receipt photos and the assistant's own orders
+# ADR-0148: "Finances" phase 2: receipt photos and the assistant's own orders
 
 Status: proposed
 Date: 2026-12-01

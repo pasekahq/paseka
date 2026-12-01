@@ -1,6 +1,6 @@
--- Built-in kinds (ADR-0152): «Шаги» and «Бег» are the plugin's own, each marked by its `builtin`
+-- Built-in kinds (ADR-0152): "Steps" and "Running" are the plugin's own, each marked by its `builtin`
 -- key (`steps`, `running`). A source's steps or runs file into them without a question; the owner
--- can also turn «Шаги» on by hand. Every other kind stays the owner's own (ADR-0141 section 2).
+-- can also turn "Steps" on by hand. Every other kind stays the owner's own (ADR-0141 section 2).
 ALTER TABLE kind ADD COLUMN builtin TEXT;
 CREATE UNIQUE INDEX kind_builtin ON kind (builtin) WHERE builtin IS NOT NULL;
 

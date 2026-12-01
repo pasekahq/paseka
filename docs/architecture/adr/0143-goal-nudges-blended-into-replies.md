@@ -118,7 +118,7 @@ The core's settings of ADR-0139 (`core_state`, `setting.<key>`, C12 `core_settin
 | `goal_nudges_exclude` | plugin names | none | plugins whose goals are never nudged about |
 | `goal_nudges_lone_message` | bool | off | the evening message of section 8 |
 
-The web shows them in Settings → General, block «Подсказки по целям»:
+The web shows them in Settings → General, block "Goal nudges":
 
 - a switch «Подмешивать в ответы, чего не хватает до целей»;
 - «Как часто»: Редко / Обычно / Часто;
@@ -315,7 +315,7 @@ exclusions.
    - C12 0.1.3 (0.1.2 went to ADR-0144);
    - nutrition's `nutrition_goals`.
 2. The engine: the block in owner turns, the marker and its report, the four prompt ids, the evals.
-3. The web: the block «Подсказки по целям» and the quiet window in Settings → General.
+3. The web: the block "Goal nudges" and the quiet window in Settings → General.
 4. Activity: `activity_goals` with ADR-0141's phase 1.
 5. The lone evening message: C1 1.9.0, the host's check and the inbox policy.
 
@@ -442,7 +442,7 @@ because the text as written did not fit the engine:
 Phase 3 (`paseka-api`'s web client) follows section 4. What the text did not say, and how it is done:
 
 1. **Where the evening summary's time goes.** It stays in the block Time, as a row beside the day
-   start and the quiet window, not in «Подсказки по целям»: it is not a goal nudge (ADR-0139).
+   start and the quiet window, not in "Goal nudges": it is not a goal nudge (ADR-0139).
 2. **«Не напоминать про» and a plugin that is off.** The host lists the installed plugins with
    `[goals]`; the web shows a checkbox only for those that are on. A plugin that is off and was
    excluded stays in `goal_nudges_exclude` when another box changes, so turning it on again does
@@ -480,7 +480,7 @@ replaces what sections 4, 5, 6, 8 and 10, the phase 1 and 2 amendments and open 
 about a tone:
 
 1. **No setting.** `goal_nudges_tone` is no longer a core setting: `core_settings` does not list
-   it, `core_settings_set` refuses it as `not_found`, and the web's block «Подсказки по целям» has
+   it, `core_settings_set` refuses it as `not_found`, and the web's block "Goal nudges" has
    no tone row and no row for it in the settings search. A value an older host stored under
    `setting.goal_nudges_tone` (the reference deployment has `harsh`) is left in `core_state` and
    never read; nothing fails on it, and a rollback finds it in place.
