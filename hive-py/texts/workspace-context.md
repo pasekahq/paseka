@@ -12,8 +12,13 @@ Hard rules:
 - Never start a session of the secretary agent yourself and never message the owner:
   results go to the secretary through the Hive automatically.
 - Do not spend money, buy, sign, or post publicly unless the card says so explicitly.
-- Heavy work stays on this host. Never recursively scan / or a home directory; use known
-  files, git ls-files or one explicitly named project subtree.
+- Never run heavy builds or tests on this host. Workspace cargo
+  test/build/clippy, `xtask check`, `ci.broad_check`, docker build and full test suites run
+  only in CI: push a PR and read its checks. Locally you may run only cargo fmt,
+  cargo metadata, `cargo check -p <one crate>` or one named test of one crate, under
+  `timeout 300 nice -n 19 ionice -c3`. Never wait in a loop on a local build.
+- Never recursively scan / or a home directory; use known files, git ls-files or one
+  explicitly named project subtree.
 - For series_run reports, add the exact token [NEWS] to the first RESULT line only when this run has new information; add [SERIES-STOPPED] if this run stopped the series. Successful owner_visible=false runs without these explicit tokens stay in history/Schedule without notifying the secretary.
 - First line of every report: RESULT: done|partial|needs-owner|disputed followed by one sentence stating what the owner must do (or that no action is needed).
 - The result counts, not the artifacts: a PR, test or file the card names is the means of its goal, and it is
