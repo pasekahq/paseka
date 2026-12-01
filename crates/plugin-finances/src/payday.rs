@@ -357,8 +357,8 @@ fn day_month(token: &str) -> Option<(i64, i64, Option<i64>)> {
     ((1..=12).contains(&m) && (1..=31).contains(&d)).then_some((d, m, y))
 }
 
-/// The day an answer such as «4500 евро, 27.11», «пришла 27 ноября 4500», «вчера 4480» or
-/// `2026-11-27 4500 EUR` names, and the answer without it; `today` is the logical day. A date
+/// The day an answer such as «4500 евро, 27.11», «пришла 27 ноября 4500», «4480, 27-го»,
+/// «вчера 4480» or `2026-11-27 4500 EUR` names, and the answer without it; `today` is the logical day. A date
 /// later than today, or an impossible one, is no date.
 pub fn date_in(text: &str, today: &str) -> (Option<String>, String) {
     let Some(today) = time::parse_date(today) else {
@@ -407,6 +407,15 @@ pub fn date_in(text: &str, today: &str) -> (Option<String>, String) {
                     used[i + 1] = true;
                 }
             }
+        } else if let Some(digits) = token
+            .strip_suffix("-го")
+            .or_else(|| token.strip_suffix("го"))
+            .filter(|d| (1..=2).contains(&d.len()))
+            && let Ok(d) = digits.parse::<i64>()
+        {
+            // «27-го» alone: that day of this month, or of the last one when it is still ahead.
+            found = latest(today, 0, d);
+            used[i] = found.is_some();
         }
     }
     let rest: Vec<&str> = tokens
@@ -510,6 +519,16 @@ mod tests {
             date_in("27-го числа 4500", today),
             (Some("2026-12-27".to_owned()), "4500".to_owned())
         );
+        // The skill's own example: a bare «27-го» is the day of this month (or the last one).
+        assert_eq!(
+            date_in("пришла 4480, 27-го", today),
+            (Some("2026-12-27".to_owned()), "пришла 4480".to_owned())
+        );
+        assert_eq!(
+            date_in("4480 30-го", today),
+            (Some("2026-11-30".to_owned()), "4480".to_owned())
+        );
+        assert_eq!(date_in("4480-го", today).0, None);
         // A day later than today is of the year before: 30.12 on 2026-12-28 is 2025-12-30.
         assert_eq!(
             date_in("30.12 4500", today).0.as_deref(),
