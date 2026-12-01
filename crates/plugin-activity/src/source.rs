@@ -5,7 +5,7 @@
 //! - writes each record as an entry with `origin = source:garmin` and the device's id as
 //!   `source_ref`; a re-sync updates that entry in place (a revision only when the amount
 //!   changed) and never adds a second one;
-//! - files the day's steps and every run into the built-in kinds «Шаги» and «Бег» (ADR-0152),
+//! - files the day's steps and every run into the built-in kinds "Steps" and "Running" (ADR-0152),
 //!   created the first time a source supplies them, with no question; the run model is the
 //!   source's distance, duration and start, whatever the source (Garmin now, Strava later);
 //! - asks once per other device type which kind of the owner's it is, or never to record it, and
@@ -39,9 +39,9 @@ use crate::{Relay, amount, kind, time};
 pub const SYNC_TOOL: &str = "activity_source_sync";
 /// The first source (ADR-0141 section 4).
 pub const GARMIN: &str = "garmin";
-/// The device type of a day's step count, and the key of the built-in kind «Шаги».
+/// The device type of a day's step count, and the key of the built-in kind "Steps".
 pub const STEPS: &str = "steps";
-/// The key of the built-in kind «Бег».
+/// The key of the built-in kind "Running".
 pub const RUNNING: &str = "running";
 
 /// A built-in kind (ADR-0152): the plugin's own, filled by any source that supplies it.
@@ -205,7 +205,7 @@ pub fn run_of(data: &str) -> Option<Value> {
 }
 
 /// A run's duration, pace, heart rate and climb as the ledger shows them:
-/// `28 мин, 5:23 /км, пульс 146, набор высоты 12 м`; each part only when the run has it.
+/// `28 min, 5:23 /km, HR 146, climb 12 m`, in the reader's language; each part only when the run has it.
 pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(min) = run.get("duration_min").and_then(Value::as_f64) {
@@ -320,162 +320,159 @@ pub fn type_label(device_type: &str, ru: bool) -> (String, &'static str) {
     ((if ru { r } else { e }).to_owned(), unit)
 }
 
-/// One line on what each device type is, Russian and English, by the types that share it.
+/// One line on what each device type is, by the types that share it: the key of its text in the
+/// package's `locale.json` (`type_note.<key>`, `{en, ru}`) and the English default.
 const TYPE_NOTES: &[(&[&str], &str, &str)] = &[
     (
         &[STEPS],
-        "сколько шагов за день насчитали часы",
+        "steps",
         "how many steps your watch counted in the day",
     ),
     (
         &["running", "street_running", "run"],
-        "бег по улице или по парку",
+        "running",
         "running outdoors, on streets or in a park",
     ),
     (
         &["trail_running", "trailrun"],
-        "бег по тропам, лесу и горам, по неровной земле",
+        "trail_running",
         "running on trails, in woods or hills, on rough ground",
     ),
     (
         &["treadmill_running", "indoor_running"],
-        "бег в помещении, обычно на беговой дорожке",
+        "treadmill_running",
         "running indoors, usually on a treadmill",
     ),
     (
         &["walking", "casual_walking", "speed_walking", "walk"],
-        "прогулка пешком, которую часы записали как тренировку",
+        "walking",
         "a walk your watch recorded as a workout",
     ),
     (
         &["hiking", "hike"],
-        "долгая пешая прогулка по тропам или горам, с подъёмами",
+        "hiking",
         "a long walk on trails or in the hills, with climbs",
     ),
     (
         &["cycling", "road_biking", "gravel_cycling"],
-        "езда на велосипеде по дорогам",
+        "cycling",
         "riding a bike on roads",
     ),
     (
         &["mountain_biking"],
-        "езда на велосипеде по горным тропам и бездорожью",
+        "mountain_biking",
         "riding a bike on mountain trails and off road",
     ),
     (
         &["indoor_cycling"],
-        "велотренажёр или сайкл-класс в зале",
+        "indoor_cycling",
         "an exercise bike or a spin class",
     ),
     (
         &["lap_swimming", "open_water_swimming", "swimming"],
-        "плавание в бассейне или в открытой воде",
+        "lap_swimming",
         "swimming in a pool or in open water",
     ),
     (
         &["strength_training", "weighttraining"],
-        "упражнения с весом: штанга, гантели, тренажёры или своё тело",
+        "strength_training",
         "exercises with weight: barbell, dumbbells, machines or your own body",
     ),
     (
         &["yoga"],
-        "йога: позы, растяжка и спокойное дыхание",
+        "yoga",
         "yoga: poses, stretching and calm breathing",
     ),
     (
         &["pilates"],
-        "упражнения на мышцы корпуса, осанку и гибкость, на коврике или тренажёре",
+        "pilates",
         "exercises for the core, posture and flexibility, on a mat or a machine",
     ),
     (
         &["cardio", "indoor_cardio"],
-        "кардио в помещении: нагрузка на сердце и дыхание, например степ, прыжки, круговая",
+        "cardio",
         "indoor cardio: work for the heart and breath, such as step, jumps or circuits",
     ),
     (
         &["breathwork"],
-        "упражнения на медленное ровное дыхание; часы следят за дыханием и пульсом",
+        "breathwork",
         "exercises in slow, even breathing; the watch follows the breath and the pulse",
     ),
     (
         &["bouldering"],
-        "лазание по невысоким скалам или стенке без верёвки, над матами",
+        "bouldering",
         "climbing low rocks or a wall without a rope, over crash pads",
     ),
     (
         &["mountaineering"],
-        "восхождение в горы, часто со снаряжением: верёвка, кошки, ледоруб",
+        "mountaineering",
         "climbing mountains, often with gear: rope, crampons, an ice axe",
     ),
     (
         &["rock_climbing", "rockclimbing"],
-        "лазание по скалам с верёвкой и страховкой",
+        "rock_climbing",
         "climbing rocks with a rope and a belay",
     ),
     (
         &["indoor_climbing"],
-        "лазание по стене в зале с верёвкой",
+        "indoor_climbing",
         "climbing an indoor wall with a rope",
     ),
     (
         &["meditation"],
-        "медитация: спокойное сосредоточение, без нагрузки",
+        "meditation",
         "meditation: calm focus, no exertion",
     ),
     (
         &["stretching"],
-        "растяжка мышц и суставов",
+        "stretching",
         "stretching the muscles and joints",
     ),
     (
         &["floor_climbing", "stair_climbing"],
-        "подъём пешком по лестнице, этажи",
+        "floor_climbing",
         "walking up stairs, floors climbed",
     ),
     (
         &["resort_skiing", "resort_skiing_snowboarding", "alpineski"],
-        "катание на горных лыжах или сноуборде на склоне",
+        "resort_skiing",
         "downhill skiing or snowboarding on a slope",
     ),
     (
         &["cross_country_skiing", "nordicski"],
-        "бег на лыжах по лыжне",
+        "cross_country_skiing",
         "skiing along a cross-country track",
     ),
-    (
-        &["tennis"],
-        "игра в теннис на корте",
-        "playing tennis on a court",
-    ),
+    (&["tennis"], "tennis", "playing tennis on a court"),
     (
         &["multi_sport"],
-        "несколько видов подряд в одной записи, например триатлон",
+        "multi_sport",
         "several sports in a row in one record, such as a triathlon",
     ),
     (
         &["hiit"],
-        "интервалы: короткие рывки на пределе и отдых между ними",
+        "hiit",
         "intervals: short all-out bursts with rest between them",
     ),
     (
         &["elliptical"],
-        "эллиптический тренажёр: шаг без ударов по ногам",
+        "elliptical",
         "an elliptical trainer: striding with no impact",
     ),
     (
         &["indoor_rowing", "rowing"],
-        "гребля на тренажёре или в лодке",
+        "indoor_rowing",
         "rowing on a machine or in a boat",
     ),
 ];
 
 /// One line on what a device type is, for the owner who does not know the word (a type Paseka
 /// does not know has none).
-pub fn type_note(device_type: &str, ru: bool) -> Option<&'static str> {
+pub fn type_note(device_type: &str, ctx: &Ctx) -> Option<String> {
     TYPE_NOTES
         .iter()
         .find(|(types, _, _)| types.contains(&device_type))
-        .map(|(_, r, e)| if ru { *r } else { *e })
+        .map(|(_, key, en)| ctx.word(&format!("type_note.{key}"), en).to_owned())
 }
 
 /// A device type kept as `[a-z0-9_]`, at most 64 characters; none when nothing is left.
@@ -805,7 +802,7 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
 
 /// The question about `device_type` of `source` as it reads now: the type in the owner's words,
 /// how many of its records wait and since when, and options that say the choice is kept for good
-/// («Записывать в „Пилатес“ — сейчас и всегда», «Не записывать никогда»).
+/// ("Record in 'Pilates', now and always", "Never record").
 fn type_question(
     conn: &Connection,
     ctx: &Ctx,
@@ -872,8 +869,11 @@ fn type_question(
             1 => format!(" от {first}"),
             _ => format!(", первая {first}"),
         };
-        let note = type_note(device_type, true)
-            .map_or_else(String::new, |line| format!(" {title} — это {line}."));
+        let note = type_note(device_type, ctx).map_or_else(String::new, |line| {
+            format!(" {}", ctx.word("type_note.line", "{title}: {line}."))
+                .replace("{title}", &title)
+                .replace("{line}", &line)
+        });
         format!(
             "С часов {name}: {what}{since}.{note} Куда их записать? Выбор запомнится: следующие записи \
              этого типа пойдут туда сами, без вопроса. Изменить можно в Настройки → Плагины → \
@@ -890,7 +890,7 @@ fn type_question(
             1 => format!(" on {first}"),
             _ => format!(", the first on {first}"),
         };
-        let note = type_note(device_type, false)
+        let note = type_note(device_type, ctx)
             .map_or_else(String::new, |line| format!(" {title}: {line}."));
         format!(
             "From your {name} watch: {what}{since}.{note} Where should they go? The choice is kept: \
@@ -1737,7 +1737,7 @@ pub fn adopt(conn: &Connection, ctx: &Ctx, counts: &mut Counts) -> Result<(), Fa
     Ok(())
 }
 
-/// [`adopt`] and [`refresh_type_questions`] before «Ждёт вас» is read: answers the events of the
+/// [`adopt`] and [`refresh_type_questions`] before "Waiting for you" is read: answers the events of the
 /// days filed.
 ///
 /// # Errors
@@ -1792,7 +1792,7 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
     let mapping = mapped(conn, source, device_type)?;
     let (n, _) = waiting_of(conn, source, device_type)?;
     // The type in the owner's words with one line on what it is, then the source.
-    let mut shown = type_note(device_type, ctx.ru).map_or_else(
+    let mut shown = type_note(device_type, ctx).map_or_else(
         || format!("{title} · {}", source_label(source)),
         |line| format!("{title} — {line} · {}", source_label(source)),
     );

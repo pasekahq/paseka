@@ -613,7 +613,7 @@
         nextBox.appendChild(h('p.small.board-link', null, h('a', { href: '#/board', text: t('home_board_link') })));
       }
     };
-    // «Ждёт вас» is drawn from the server's list, and drawn again after a question leaves it and
+    // "Waiting for you" is drawn from the server's list, and drawn again after a question leaves it and
     // when the owner comes back to the page, so a question answered elsewhere does not stay
     // (msg:15263). It is not redrawn while an answer is on its way or turning green.
     const drawWaiting = function (home) {
@@ -1034,7 +1034,7 @@
     }) : h('span.small.muted', { text: t('goals_exclude_none') }));
   }
 
-  // The block «Подсказки по целям»: every value saved on change, N and M folded under «Подробнее».
+  // The block "Goal nudges": every value saved on change, N and M folded under «Подробнее».
   function goalNudges(box, byKey) {
     const title = box.firstChild;
     V.clear(box);

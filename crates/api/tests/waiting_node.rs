@@ -1,4 +1,4 @@
-//! «Ждёт вас» under Node (the owner, msg:15263): `tests/waiting_node.mjs` runs the dashboard's own
+//! "Waiting for you" under Node (the owner, msg:15263): `tests/waiting_node.mjs` runs the dashboard's own
 //! `waitingList` from `src/web/` on a stand-in DOM. An answer turns the question green and takes it
 //! off the list; a question already answered elsewhere leaves the same way in Russian, never as
 //! an error; any other failure keeps it and says so without the plugin's English words. Without
