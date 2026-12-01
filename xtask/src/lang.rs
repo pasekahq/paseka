@@ -346,7 +346,9 @@ mod tests {
                 ),
                 (
                     "plugins/x/views/web.json",
-                    &format!("{{\"title\": {{\"en\": \"Waiting\", \"ru\": \"{WAITING}\"}}}}\n"),
+                    &format!(
+                        "{{\n  \"title\": {{\n    \"en\": \"Waiting\",\n    \"ru\": \"{WAITING}\"\n  }}\n}}\n"
+                    ),
                 ),
                 ("binary.bin", "\0\u{416}"),
             ],
