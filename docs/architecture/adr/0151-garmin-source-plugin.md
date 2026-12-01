@@ -74,6 +74,10 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
    It keeps only the 24-hour token in its store. It never writes the key into an answer, an event
    or a log, and it refuses a key with a line break before building a header. A relayed call
    (`on_behalf_of`, the read tools `activity` calls) gets neither the broker nor a secret.
+   Neither does a package that declares C12 before 0.1.6 (nutrition declares 0.1.3 and lists a
+   network host): its program was built before these fields and refuses a request with a field it
+   does not know (`deny_unknown_fields`). A deployment that upgrades the host before a plugin's
+   program therefore keeps that plugin working.
 4. **Jobs (C12 0.1.6).** A `[[schedule]]` with `every` and `tool` and no `cron`, `at_setting` or
    `text` is a job. The daemon's loop calls the plugin's `write` tool with face `host` once per
    interval (at least `15m`, checked at install) while the plugin is on, and records the time in
