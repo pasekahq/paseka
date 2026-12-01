@@ -18,8 +18,10 @@ use paseka_contracts::generated::c12::{
 };
 
 /// The whole `goals_context` call, connect to last byte: a later answer starts the turn without
-/// the block (ADR-0143 section 5, as the garden's pointers of ADR-0077).
-pub const DEADLINE: Duration = Duration::from_millis(150);
+/// the block (ADR-0143 section 5, as the garden's pointers of ADR-0077). 400 ms like the garden's
+/// `DEFAULT_POINTERS_DEADLINE`: on the reference deployment the host answered Vlad's real turns
+/// in 157 ms twice, and a late offer is lost for the turn.
+pub const DEADLINE: Duration = Duration::from_millis(400);
 /// The whole `goals_nudged` report after the turn; the reply is already final then.
 pub const REPORT_DEADLINE: Duration = Duration::from_secs(2);
 /// The marker the agent begins its goal line with; the owner never sees it.
@@ -303,6 +305,12 @@ fn remove_marker(line: &str) -> String {
 mod tests {
     use super::*;
     use paseka_contracts::generated::c12::GoalOfferItem;
+
+    #[test]
+    fn the_goals_context_deadline_is_400_ms_like_the_gardens_pointers() {
+        assert_eq!(DEADLINE, Duration::from_millis(400));
+        assert_eq!(DEADLINE, crate::garden::DEFAULT_POINTERS_DEADLINE);
+    }
 
     fn offer(lang: Lang) -> GoalOffer {
         GoalOffer {
