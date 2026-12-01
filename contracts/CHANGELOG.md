@@ -5,6 +5,18 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.9.0
+- New tools (additive, ADR-0140 sections 4 and 9). `hive_register_turn` (`HiveRegisterTurnInput`:
+  `turn_id`, a C6 `TurnId`; `title`, `goal`, the owner's words verbatim, `description` and
+  `details`, the owner session and the turn) answered by `HiveCreateOutput`: it runs `hive.py
+  register-turn`, which registers a detached owner turn still running in the engine as a card of
+  class `turn` created `running`, its run on the external executor `engine` with the turn's id as
+  the job and a head slot taken through the urgent lane; a second call with the same `turn_id`
+  changes only the title and the description. `hive_accept_review` (`HiveAcceptReviewInput`:
+  `card_id`, `criteria`) answered by `Ack`: `hive.py accept-review` gives a card before its gate a
+  judge. `HiveListInput.card_class` gains `turn`; the descriptions of
+  `HiveCreateOutput.card_class` and `HiveInspectOutput` name the class and the snapshot's `turn`.
+
 ## C1 1.9.0
 - `Kind` gains `goal_nudge` (additive, ADR-0143 section 8): the core's lone evening goal nudge,
   off by default (core setting `goal_nudges_lone_message`). The plugin host publishes it at most

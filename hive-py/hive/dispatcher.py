@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -502,7 +503,8 @@ class Dispatcher:
                 return 1
             if c['panel'] is not None:
                 return self.handle_panel_run(c, r)
-            if self.stopped_for_overload(r):
+            # A turn that answered before its overload stop took effect has its result; it is not run again.
+            if self.stopped_for_overload(r) and not (c['card_class'] == api.TURN and r['status'] == 'exited'):
                 return self.requeue_overloaded(c, r)
             if c['script'] is not None:
                 if r['status'] == 'exited' and r['exit_code'] == 0:
@@ -795,7 +797,8 @@ class Dispatcher:
     def gate(self, c):
         before = self.round_leftovers(c)  # what ends while the acceptance runs was still waited on
         code, out, started = self.acceptance(c)
-        refused = self.placeholder_gate(c) if code == 0 else None
+        # The engine answers a turn's `get` only once the turn has ended: its first line is a final answer.
+        refused = self.placeholder_gate(c) if code == 0 and c['card_class'] != api.TURN else None
         if refused:
             code, out = PLACEHOLDER_EXIT, refused
         passed = code == 0
@@ -867,9 +870,10 @@ class Dispatcher:
         return worker is not None and worker['vendor'] != c['executor']
 
     def judge_due(self, c):
-        """A card in check whose gate passed in this round after a head's worker run, and whose reviewer, if it has
-        one, ended this round with a verdict."""
-        if c['state'] != 'check' or not self.head_round(c):
+        """A card in check whose gate passed in this round after a head's worker run, or a turn card given a judge
+        (accept_review), and whose reviewer, if it has one, ended this round with a verdict."""
+        judged_turn = c['card_class'] == api.TURN and c['acceptance_kind'] == 'judge'
+        if c['state'] != 'check' or not (self.head_round(c) or judged_turn):
             return False
         if not self.conn.execute('SELECT 1 FROM gates WHERE card_id=? AND round=? AND passed=1', (c['id'], c['round'])).fetchone():
             return False
@@ -1058,7 +1062,10 @@ class Dispatcher:
     def fail(self, c, reason, feedback=None, retry_state='queued', backoff=True):
         """Inside a tx. Only failures spend max_rounds; launch numbers remain monotonic.
         With [retry_backoff] and backoff, the retry launches no worker for min(max_s, base_s * 2**retry_streak);
-        retry_streak stops growing at the cap."""
+        retry_streak stops growing at the cap. A turn card is never run again for a failure: it blocks."""
+        if c['card_class'] == api.TURN:
+            self.finish(c, 'blocked', reason, feedback=feedback)
+            return
         max_rounds = self.cfg.get('max_rounds', 2)
         failures = self.conn.execute("SELECT count(*) FROM events WHERE card_id=? AND kind='retry'",
                                      (c['id'],)).fetchone()[0] + 1
@@ -1486,6 +1493,10 @@ class Dispatcher:
                 self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
                                      error='cancelled before start' WHERE id=? AND status='starting'""",
                                   (self.clock(), r['id']))
+            if r['vendor'] == store.ENGINE:
+                if not self.stop_turn(r, 'stopped for cancellation') and wait:
+                    raise api.CardError(f"cancelled {r['card_id']}; the engine did not stop turn {r['job']}; retry cancel")
+                continue
             self.kill(r)
             if wait:
                 self.await_exit(r)
@@ -1522,7 +1533,7 @@ class Dispatcher:
     def finish(self, c, state, reason, actor='dispatcher', event_id=None, **fields):
         now = self.clock()
         result = reason
-        if c['script'] is not None:
+        if c['script'] is not None or c['card_class'] == api.TURN:
             run = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1", (c['id'],)).fetchone()
             result = run['report'] if state == 'done' and run is not None else reason
         fields = {'finished_at': now, 'result': result, **fields}
@@ -1599,11 +1610,11 @@ class Dispatcher:
 
     # ── launching ──────────────────────────────────────────────────────────
     def active_runs(self, lane):
-        """The lane's one count of head runs holding a slot, ordinary and urgent-lane runs alike; an external executor
-        run (vendor = card executor) holds none."""
-        return self.conn.execute("""SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
-                                    WHERE r.status IN ('starting','running') AND c.lane=? AND r.vendor IS NOT c.executor
-                                    AND c.script IS NULL""", (lane,)).fetchone()[0]
+        """The lane's one count of runs holding a head slot, ordinary and urgent-lane runs alike, a turn card's engine run
+        among them; any other external executor run (vendor = card executor) holds none."""
+        return self.conn.execute(f"""SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
+                                     WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT}""",
+                                 (lane,)).fetchone()[0]
 
     def head_room(self, lane, urgent):
         """Free head slots of the lane for a start: an ordinary start below concurrency, an urgent-lane one below
@@ -1612,12 +1623,16 @@ class Dispatcher:
 
     def shed_overload(self, lane):
         """Stop the newest urgent-lane head runs while the lane is overloaded (head_room of an urgent start below
-        zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. An ordinary
-        run or a panel member is never stopped. Returns the runs stopped."""
+        zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. A turn card's
+        run is stopped by its engine client's `cancel`, asked again each tick until it answers. An ordinary run or a
+        panel member is never stopped. Returns the runs stopped."""
         rows = self.conn.execute(f"""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
-            WHERE r.status IN ('starting','running') AND c.lane=? AND r.vendor IS NOT c.executor AND c.script IS NULL
+            WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT}
             AND r.member IS NULL AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
         stopping = [r for r in rows if self.stopped_for_overload(r)]
+        for r in stopping:
+            if r['vendor'] == store.ENGINE:
+                self.stop_turn(r, 'stopped for overload')
         over = -self.head_room(lane, urgent=True) - len(stopping)
         n = 0
         for r in [r for r in rows if not self.stopped_for_overload(r)][:max(0, over)]:
@@ -1631,6 +1646,10 @@ class Dispatcher:
                 self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
                                      error='stopped before start for overload' WHERE id=? AND status='starting'""",
                                   (self.clock(), cur['id']))
+            if cur['vendor'] == store.ENGINE:
+                self.stop_turn(cur, 'stopped for overload')
+                n += 1
+                continue
             self.kill(cur)
             if not self.alive(cur):
                 with store.tx(self.conn):
@@ -1696,7 +1715,7 @@ class Dispatcher:
         for c in self.conn.execute("""SELECT * FROM cards WHERE state='queued' AND executor IS NOT NULL
                                       AND (retry_at IS NULL OR retry_at<=?)
                                       ORDER BY priority DESC, created_at""", (now,)).fetchall():
-            if api.admission_class(c, self.cfg) != cls:
+            if api.admission_class(c, self.cfg) != cls or c['card_class'] == api.TURN:
                 continue
             reason = self.head_round_reason(c) or self.admit_external(c['executor'])
             if reason is None:
@@ -1723,6 +1742,12 @@ class Dispatcher:
                     continue
                 if free <= 0:
                     break
+                if c['card_class'] == api.TURN:
+                    rid = self.rerun_turn(c)
+                    if rid:
+                        launched.append(rid)
+                        free -= 1
+                    continue
                 if c['state'] == 'queued' and c['executor'] is not None and c['id'] not in fallback:
                     continue
                 if limits is None:
@@ -2060,12 +2085,6 @@ class Dispatcher:
         return list(heads.VENDORS)
 
     # ── external executors ─────────────────────────────────────────────────
-    def external(self, name, *args):
-        """Run one call of an external executor client; never a blocking wait for its answer."""
-        ec = self.cfg['executors'][name]
-        return subprocess.run(list(ec['command']) + list(args), capture_output=True, text=True,
-                              timeout=ec['call_timeout_s'], stdin=subprocess.DEVNULL)
-
     def admit_external(self, name):
         """The only gate before an external `send`: None when the executor may take a card now, else the reason."""
         ec, now = self.cfg['executors'][name], self.clock()
@@ -2136,7 +2155,7 @@ class Dispatcher:
                                                         'executor': name,
                                                         'admission_class': api.admission_class(cur, self.cfg)})
         try:
-            p = self.external(name, 'send', prompt)
+            p = api.call_executor(self.cfg, name, 'send', prompt)
         except subprocess.TimeoutExpired:
             self.end_external(rid, 'crashed', None, SEND_UNKNOWN, f'send outcome unknown: {name} send timed out')
             return rid
@@ -2171,6 +2190,104 @@ class Dispatcher:
                 raise RuntimeError('CAS lost under write lock')
             store.event(self.conn, c['id'], 'external_unsent', {'run': rid, 'executor': r['vendor'], 'error': error})
             self.start_cooldown(r['vendor'], c['id'], rid)
+
+    # ── turn cards: a detached owner turn the engine runs ────────────────────
+    def register_turn(self, turn, title, goal, description, details, created_by):
+        """Register the detached owner turn `turn`, already running in the engine, as a `turn` card created `running`
+        with one worker run of the `engine` executor whose job is `turn`. Its slot is taken through the urgent lane
+        and never refused; shed_overload of the next tick may stop it. Registering `turn` again changes only the
+        title and the description. Under the dispatch lock. Returns (card_id, created)."""
+        if store.ENGINE not in self.cfg.get('executors', {}):
+            raise api.CardError('no [executors.engine] in the config: the hive cannot reach a turn')
+        fields = api.turn_fields(turn, title, goal, description, details, created_by)
+        lane = next(lane for lane in lanes(self.cfg) if lane.name == fields['lane'])
+        with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with store.tx(self.conn):
+                found = self.conn.execute('SELECT * FROM cards WHERE idem_key=?', (fields['idem_key'],)).fetchone()
+                if found is not None:
+                    api.describe_turn(self.conn, found, title, description, fields['created_by'])
+                    return found['id'], False
+                now = self.clock()
+                cid, _ = api.insert_card(self.conn, 'h_' + secrets.token_hex(4), fields, (), None, False, now)
+                c = api.card_row(self.conn, cid)
+                root = heads.prepare_workspace(self.cfg, c)
+                run_dir = root / '.hive' / f'r1-worker-{store.ENGINE}-{uuid.uuid4().hex}'
+                run_dir.mkdir(parents=True)
+                bypass = 'cap' if self.active_runs(lane.name) >= lane.slots else None
+                rid = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,
+                                                           status,started_at,run_dir,report_file,job)
+                                            VALUES(?,1,'worker',?,?,'external',?,?,?,'running',?,?,'REPORT.md',?)""",
+                                        (cid, store.ENGINE, store.ENGINE, c['step'], c['task_type'], heads.card_text(c), now,
+                                         str(run_dir), turn)).lastrowid
+                if not store.cas_card(self.conn, c, 'running', round=1, workdir=str(root)):
+                    raise RuntimeError('CAS lost under write lock')
+                store.event(self.conn, cid, 'turn_registered', {'run': rid, 'job': turn, 'details': details.strip()},
+                            actor=fields['created_by'])
+                store.event(self.conn, cid, 'claimed', {'run': rid, 'role': 'worker', 'round': 1, 'executor': store.ENGINE,
+                                                        'admission_class': 'urgent', 'bypass': bypass})
+                self.record_urgent(cid, rid, bypass)
+                return cid, True
+
+    def rerun_turn(self, c):
+        """Run the turn of a requeued turn card again in its engine: a new worker run of the same round and job,
+        claimed on the urgent lane, then the client's `rerun JOB`; the hive starts no head for it. Returns the run id,
+        None when the card moved since it was read."""
+        prior = self.conn.execute("SELECT * FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1",
+                                  (c['id'],)).fetchone()
+        lane = next(lane for lane in lanes(self.cfg) if lane.name == c['lane'])
+        with store.tx(self.conn):
+            cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
+            if cur['version'] != c['version'] or cur['state'] != 'queued':
+                return None
+            bypass = self.urgent_bypass(self.active_runs(lane.name), lane.slots)
+            rid = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,status,
+                                                       started_at,run_dir,report_file,job)
+                                        VALUES(?,?,'worker',?,?,'external',?,?,?,'starting',?,?,'REPORT.md',?)""",
+                                    (c['id'], cur['round'], store.ENGINE, store.ENGINE, cur['step'], cur['task_type'],
+                                     prior['prompt'], self.clock(), prior['run_dir'], prior['job'])).lastrowid
+            if not store.cas_card(self.conn, cur, 'running', retry_at=None):
+                raise RuntimeError('CAS lost under write lock')
+            store.event(self.conn, c['id'], 'claimed', {'run': rid, 'role': 'worker', 'round': cur['round'],
+                                                        'executor': store.ENGINE, 'admission_class': 'urgent',
+                                                        'bypass': bypass})
+            self.record_urgent(c['id'], rid, bypass)
+        try:
+            p = api.call_executor(self.cfg, store.ENGINE, 'rerun', prior['job'])
+        except subprocess.TimeoutExpired:
+            self.end_external(rid, 'crashed', None, SEND_UNKNOWN,
+                              f"rerun outcome unknown: {store.ENGINE} rerun of {prior['job']} timed out")
+            return rid
+        except OSError as e:
+            self.end_external(rid, 'failed_launch', None, 'failed_launch', f'{type(e).__name__}: {e}')
+            return rid
+        if p.returncode != 0:
+            self.end_external(rid, 'failed_launch', p.returncode, 'failed_launch',
+                              f'{store.ENGINE} rerun exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
+            return rid
+        with store.tx(self.conn):
+            self.conn.execute("UPDATE runs SET status='running' WHERE id=? AND status='starting'", (rid,))
+            store.event(self.conn, c['id'], 'turn_rerun', {'run': rid, 'job': prior['job']})
+        return rid
+
+    def stop_turn(self, r, error):
+        """Ask the engine client to `cancel` the turn of a turn card's run `r`. True once it answered exit 0: the run
+        ends `interrupted` with `error`. False, journalled as turn_stop_failed, while the turn may still run."""
+        try:
+            p = api.call_executor(self.cfg, store.ENGINE, 'cancel', r['job'])
+            failure = None if p.returncode == 0 else f'exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}'
+        except (OSError, subprocess.TimeoutExpired) as e:
+            failure = f'{type(e).__name__}: {e}'
+        now = self.clock()
+        with store.tx(self.conn):
+            if failure is None:
+                self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, duration_s=round(?-started_at, 1),
+                                     outcome='interrupted', error=? WHERE id=? AND status='running'""",
+                                  (now, now, error, r['id']))
+            else:
+                store.event(self.conn, r['card_id'], 'turn_stop_failed', {'run': r['id'], 'job': r['job'],
+                                                                          'error': failure})
+        return failure is None
 
     def end_external(self, rid, status, code, outcome, error, report=None, files=()):
         """Finish an external run once; a report is journalled as a fresh file report of this run."""
@@ -2211,7 +2328,7 @@ class Dispatcher:
                 continue
             n += 1
             try:
-                p = self.external(name, 'get', r['job'], '--json')
+                p = api.call_executor(self.cfg, name, 'get', r['job'], '--json')
             except (OSError, subprocess.TimeoutExpired) as e:
                 self.poll_failed(r, now, 'error', f'{name} get: {type(e).__name__}: {e}')
                 continue

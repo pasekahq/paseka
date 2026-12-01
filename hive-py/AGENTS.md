@@ -57,9 +57,10 @@ cards; an `owner_task` created with `urgent` (the engine passes it only from the
 of `[admission] urgent_sources` form the urgent lane. Ordinary and urgent-lane head runs are one count: an ordinary
 start needs it below `concurrency`, an urgent one below `concurrency` plus `api.URGENT_HEADROOM`, past the IO PSI gate
 and every other ceiling, held only by the RAM and disk floors; above that limit `Dispatcher.shed_overload` stops the
-newest urgent-lane run and its card is requeued first. `Dispatcher.spawn` puts a systemd head into
-`hive-heads.slice`, an urgent one into `hive-urgent.slice` with `CPUWeight=1000` and the best-effort IO class; no
-`IOWeight`. `store.OBSOLETE_KEYS` lists the keys a config may still name and the hive ignores with one stderr line.
+newest urgent-lane run and its card is requeued first. A `turn` card's run (`register-turn`, the engine's detached
+owner turn) is the one external run in that count; the dispatcher reaches it only through the `engine` client.
+`Dispatcher.spawn` puts a systemd head into `hive-heads.slice`, an urgent one into `hive-urgent.slice` with
+`CPUWeight=1000` and the best-effort IO class; no `IOWeight`. `store.OBSOLETE_KEYS` lists the keys a config may still name and the hive ignores with one stderr line.
 
 ## Snapshots (ADR-0086)
 
