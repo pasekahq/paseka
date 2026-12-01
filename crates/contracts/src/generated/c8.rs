@@ -188,7 +188,7 @@ pub struct PruneRearm {
     pub tokens: u64,
 }
 
-/// One conversation. The session with the highest `id` of a key among those without a `parent` is its current one. A background session, one with a `parent`, holds one detached turn (ADR-0140, ADR-0148).
+/// One conversation. The session with the highest `id` of a key among those without a `parent` is its current one. A background session, one with a `parent`, holds one detached turn (ADR-0140, ADR-0149).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
