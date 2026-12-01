@@ -31,3 +31,18 @@ The plugin's schedules are reminder series of the hive: the next ones show under
 One evening summary of the core carries a block from every plugin that is on (ADR-0139). It is off
 until you set its time in Settings → General (`summary_time`, `HH:MM` in `engine.timezone`), so
 turning a plugin on sends nothing unasked.
+
+## Finances («Финансы»)
+
+The plugin `finances` (ADR-0142, ADR-0144, [`plugins/finances`](../plugins/finances/README.md)) is a
+money journal. Tell the assistant what you spent or got ("такси 12 евро"), and it stores the record
+with your words, its category and its currency. It never guesses: without an amount or a currency it
+stores nothing and asks, and the question also waits under «Ждёт вас». Deposits you paid and debts
+are balances («Мне должны», «Я должен»), never expenses. Every record keeps its own currency; the
+totals are in the main currency, a setting of the plugin in Settings → Plugins → «Финансы» (EUR by
+default), converted at the reference rate of the record's day (the ECB's; for the dinar the
+National Bank of Serbia's, since the ECB publishes none), which the assistant fetches and stores.
+A total that lacks a rate says which amounts it left out. Its tab shows the month's expenses and
+income, the records, the expenses by category, the open deposits and debts, the expenses of each
+day over 30 days and six months by category, all in whole units with the currency. Its block in the
+evening summary is the day's expenses and open questions. Amounts never leave the install.

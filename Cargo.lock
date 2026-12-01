@@ -906,6 +906,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "paseka-plugin-finances"
+version = "0.0.1"
+dependencies = [
+ "paseka-contracts",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "paseka-plugin-nutrition"
 version = "0.0.1"
 dependencies = [

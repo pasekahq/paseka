@@ -1,0 +1,35 @@
+{
+ "persona": "fictional",
+ "cases": [
+  {
+   "id": "q-1",
+   "lang": "ru",
+   "question": "Сколько я потратил на такси в ноябре?",
+   "gold": {
+    "tool": "finances_by_category",
+    "args": {
+     "month": "2026-11"
+    },
+    "field": "items[name=транспорт].value"
+   }
+  },
+  {
+   "id": "q-2",
+   "lang": "ru",
+   "question": "Сколько я должен?",
+   "gold": {
+    "tool": "finances_balances",
+    "field": "i_owe.value"
+   }
+  },
+  {
+   "id": "q-3",
+   "lang": "en",
+   "question": "What did I spend this month?",
+   "gold": {
+    "tool": "finances_month",
+    "field": "expenses.value"
+   }
+  }
+ ]
+}
