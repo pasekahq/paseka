@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from hive import delivery, store
+from hive import classification, delivery, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
@@ -48,10 +48,15 @@ def schema(path):
     return rows
 
 
+def reform_cards(sql):
+    """The source cards table with REFORM_CARD_COLUMNS and its card_class CHECK taking the class `turn` too."""
+    return sql.replace(classification.NARROW_CHECK, classification.CHECK)[:-1] + REFORM_CARD_COLUMNS + ')'
+
+
 def source_schema_with_reform_columns():
-    """The schema the source store creates, its cards table extended by REFORM_CARD_COLUMNS, REFORM_INDEXES and
+    """The schema the source store creates, its cards table extended by reform_cards, REFORM_INDEXES and
     REFORM_TABLES only."""
-    return sorted([[kind, name, table, sql[:-1] + REFORM_CARD_COLUMNS + ')' if (kind, name) == ('table', 'cards') else sql]
+    return sorted([[kind, name, table, reform_cards(sql) if (kind, name) == ('table', 'cards') else sql]
                    for kind, name, table, sql in json.loads((HERE / 'source_schema.json').read_text())]
                   + REFORM_INDEXES + REFORM_TABLES,
                   key=lambda r: (r[0], r[1]))

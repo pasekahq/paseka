@@ -254,8 +254,11 @@ takes the one count and the overload rule of section 3: C2 0.8.1 (descriptions o
 `hive_health` and `hive_inspect` snapshots become version 3 of the hive's `health --json` and
 `inspect --json`, their `slots` giving `concurrency`, `headroom` and `used`, the one count.
 The detach of sections 1 to 3 is C6 0.18.0 (the terminal turn event `detached` with the hand-off
-in `text` and an optional `card`) and C9 0.30.0 (`engine.detach_after`); every other change of
-this section records its contract versions in an ADR of its own, as the ADR gate requires.
+in `text` and an optional `card`) and C9 0.30.0 (`engine.detach_after`). The card of section 4 is
+C2 0.9.0: `hive_register_turn` registers the running turn as a card of class `turn` on the hive's
+external executor `engine` (`hive.py register-turn`), `hive_accept_review` assigns its judge after
+creation (`hive.py accept-review`), and `hive_list` filters the class. Every other change of this
+section records its contract versions in an ADR of its own, as the ADR gate requires.
 
 ### 10. Differences from the reference
 
