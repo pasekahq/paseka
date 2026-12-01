@@ -5,6 +5,15 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.6
+- Additive (ADR-0151, source plugins): `Rights.secrets` names the owner's stash secrets (saved
+  with /secret) the host passes to the program, and `Request.secrets` carries their values on a
+  run that is not a relayed call. `Request.broker` is the socket of the run's network broker for
+  the hosts of `rights.network`: C11 `BrokerRequest` lines, the connected socket by `SCM_RIGHTS`.
+  A `Schedule` with `every` and `tool` and no `cron`, `at_setting` or `text` is a job the host
+  runs itself once per interval (at least `15m`), not a hive series. Packages declaring 0.1.x stay
+  compatible.
+
 ## C12 0.1.5
 - Additive (ADR-0150): `Schedule.day_setting` (the `int` setting whose value, 1 to 28, is the day
   of the month) and `Schedule.days` (1 to 7, the days in a row it falls on); with `at_setting` the

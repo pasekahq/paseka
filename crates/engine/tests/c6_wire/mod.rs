@@ -37,6 +37,24 @@ impl Engine {
             .unwrap();
         line
     }
+
+    /// The next line `serve` wrote to stderr that starts with `prefix`, read a byte at a time so
+    /// that no later line stays behind in a dropped buffer.
+    pub(crate) fn stderr_starting(&mut self, prefix: &str) -> String {
+        let stderr = self.child.stderr.as_mut().unwrap();
+        loop {
+            let mut line = Vec::new();
+            let mut byte = [0_u8; 1];
+            while line.last() != Some(&b'\n') {
+                assert_ne!(stderr.read(&mut byte).unwrap(), 0, "stderr closed");
+                line.push(byte[0]);
+            }
+            let line = String::from_utf8(line).unwrap();
+            if line.starts_with(prefix) {
+                return line;
+            }
+        }
+    }
 }
 
 impl Drop for Engine {

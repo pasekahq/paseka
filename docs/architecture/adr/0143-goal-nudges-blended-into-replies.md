@@ -399,6 +399,42 @@ these changes, each because the text as written did not work:
 8. **Open questions.** No different answer from the owner was found; phase 1 uses the defaults
    above. The reference deployment's tone is set to `harsh` on rollout (question 1).
 
+## Amendment of 2026-12-01: phase 2, the engine
+
+Phase 2 (`paseka-engine`, `src/goals.rs`) follows section 5 and 6 with these changes, each
+because the text as written did not fit the engine:
+
+1. **Which turns ask.** A turn asks `goals_context` only when it is a top-level owner turn
+   (`Origin::TopLevelOwner`: the owner's input on `engine.main_channel`) and `plugins.socket` is
+   set in the engine's config. That is section 5's list from the engine's side: inbox events,
+   reaction wake-ups and background heads are never such turns, and an owner message on another
+   channel (the web, a guest) is not one either. The engine does not assume the host's default
+   socket path: an install whose engine config has no `plugins.socket` never asks.
+2. **The marker in streamed text.** The engine hands C6 `interim` events whole assistant
+   messages, never partial text, so there is no tail to hold back: each interim text and the
+   final reply go through one `goals::Nudge` per turn. The first line of the turn that begins with
+   `⟦goal⟧` is kept without the marker, every later one is dropped, and a marker inside a line is
+   removed. The journal keeps the texts as the owner got them, without the marker.
+3. **No offer, no line.** In a turn without an offer (no socket, a late or failed call, or the
+   gate's `none`) a line that begins with the marker is dropped, not just unmarked. The quiet
+   window, the limits and a pause are then the gate's decision alone, whatever the model writes.
+4. **`used`.** `goals_nudged` reports `used` true when the turn kept a marked line, in an interim
+   text or in the final reply: the owner saw it either way. A turn that ends without a reply
+   reports `used` false.
+5. **The four prompts.** `goal_nudges` and `goal_nudges_tone_{soft,straight,harsh}` are guidance
+   texts of the store (C6 kind `guidance`, no new kind) that never reach the system prompt
+   (`prompt::core::TURN_ONLY`); the block takes the text in force of each when a turn has an offer.
+   The web labels them «Подсказки по целям: …» in «Настройки секретаря».
+6. **Evals.** `paseka-evals` has no runner for core suites yet (its `suites/` does not exist), so
+   the `core.goal-nudge` family of section 10 is not added in this phase. What is mechanical runs
+   in CI as `crates/engine/tests/goals.rs`: one kept line without the marker and the limit's
+   `none` on the next turn, no block, no line and no report without an offer (each reason of the
+   gate), the full list of section 7 in the block and a skipped report for a reply without a
+   line, one line per turn across interim and final texts, no ask outside a top-level owner turn
+   or without the socket, and a down or slow host. Whether the model leaves a serious topic alone
+   stays the model's judgement under the seed of section 7, checked live on the reference
+   deployment until the scenarios exist.
+
 ## Amendment of 2026-12-01: phase 4, activity
 
 `activity_goals` (ADR-0147 section 8) follows section 1 with one change:
