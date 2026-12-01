@@ -15,7 +15,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   nowhere. A missing amount or currency opens a question; it is never guessed.
 - Every number the owner sees about money is computed here; the tab shows whole units of the main
   currency with its code, the tools' answers keep the exact minor units.
-- The salary (`src/salary.rs`, ADR-0148) is asked three times a month at most and only while not
+- The salary (`src/payday.rs`, ADR-0148) is asked three times a month at most and only while not
   logged; its question holds a draft without an amount, and only the owner's answer completes it.
 - The store changes only by a new migration in `plugins/finances/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The tools' input schemas live in
