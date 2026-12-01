@@ -50,7 +50,7 @@ A total that lacks a rate says which amounts it left out. Its tab shows the mont
 income, the records, the expenses by category, the open deposits and debts, the expenses of each
 day over 30 days and six months by category, all in whole units with the currency. Its block in the
 evening summary is the day's expenses and open questions. Amounts never leave the install.
-The salary (ADR-0149): name its day of the month and currency in Settings → Plugins → «Финансы»
+The salary (ADR-0150): name its day of the month and currency in Settings → Plugins → «Финансы»
 (or tell the assistant), and on that day the assistant asks whether it came in, how much and on
 which day; unanswered, it asks again the next day, three times at most, and stops once the salary
 is logged. It never writes an amount you did not name, not even the usual one.

@@ -1409,7 +1409,7 @@ fn the_finances_package_is_a_plugin_of_the_host() {
             .any(|c| c.tool.as_deref() == Some("finances_period"))
     );
 
-    // ADR-0149: no salary plan, no series; the day of the month and the time make a monthly one
+    // ADR-0150: no salary plan, no series; the day of the month and the time make a monthly one
     // on that day and the two after it; a day out of 1 to 28 makes none.
     let monthly = |host: &Host| -> Vec<String> {
         host.wanted_series()

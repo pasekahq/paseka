@@ -66,10 +66,10 @@
   "C8": {
     "file": "c8-session-journal.schema.json",
     "kind": "json-schema",
-    "version": "0.11.1",
+    "version": "0.12.0",
     "status": "draft",
     "title": "Session journal",
-    "source": "ADR-0014, ADR-0102"
+    "source": "ADR-0014, ADR-0102, ADR-0149"
   },
   "C9": {
     "file": "c9-paseka-toml.schema.json",
@@ -103,7 +103,7 @@
     "version": "0.1.5",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0149"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",

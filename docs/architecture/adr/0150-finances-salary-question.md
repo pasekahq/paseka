@@ -1,4 +1,4 @@
-# ADR-0149: The salary question of «Финансы» (ADR-0142 phase 3) and a monthly schedule in C12
+# ADR-0150: The salary question of «Финансы» (ADR-0142 phase 3) and a monthly schedule in C12
 
 Status: proposed
 Date: 2026-12-01

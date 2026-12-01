@@ -10,7 +10,7 @@ ISO 4217 currency.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); the setting `main_currency` (EUR by default) and
   the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
-  schedule `salary` and the tool `finances_salary` (ADR-0149).
+  schedule `salary` and the tool `finances_salary` (ADR-0150).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
   schemas (`tools.json`) and the events' payloads (`events.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under

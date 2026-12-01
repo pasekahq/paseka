@@ -26,7 +26,7 @@ use paseka_engine::compress::{self, Compaction, Compressor, Window};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
-use paseka_engine::journal::{self, Journal, Writer, unix_now};
+use paseka_engine::journal::{self, Home, Journal, Writer, unix_now};
 use paseka_engine::mcp::{self, Server};
 use paseka_engine::policy::{
     Chain, Classifier, DEFAULT_TIMEOUT, GuardrailConfig, Hardline, INSTRUCTION_FIELDS, NOTE_FIELDS,
@@ -767,6 +767,7 @@ fn journaled(
     let (writer, journal, (session, base)) = open_journal(&db, run).map_err(|e| fail(&e))?;
     let route = route_of(run, &session, &base);
     let next = journal.next_turn(session.id).map_err(|e| fail(&e))?;
+    let home = Home::new(next);
     let stores = stores(config).map_err(|e| fail(&e))?;
     let (context, trace) = turn_context(config, stores.garden.as_ref(), run, (next, route));
     let seeds = Core::seeds(config, &env)
@@ -860,10 +861,11 @@ fn journaled(
     );
     sessions.close();
     timing(trace.as_ref(), run, &outcome, first_visible.get());
+    let at = home.turn();
     writer
         .write(
-            format_args!("append session={} turn={}", next.session, next.number),
-            |journal| journal.append(next, &input, &outcome, unix_now()),
+            format_args!("append session={} turn={}", at.session, at.number),
+            |journal| home.append(journal, &input, &outcome, unix_now()),
         )
         .map_err(|e| fail(&e))?;
     Ok(outcome)

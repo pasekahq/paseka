@@ -377,43 +377,30 @@ pub(crate) fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Chec
 /// Why a record is taken for one already logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repeat {
-    /// The same kind, amount, currency and category within ten minutes.
+    /// The same kind, amount, currency and category within ten minutes (for a receipt or an
+    /// order: of a record that is itself a receipt or an order).
     Near,
     /// The same photo of a receipt.
     Photo,
     /// The same receipt number or order id with the same amount (and the same shop when both
     /// name one).
     Source,
-    /// A receipt or an order whose purchase the owner already named in the chat that day.
+    /// A receipt or an order whose purchase the owner already named in the chat (within ten
+    /// minutes with its category, or that day with its amount).
     Named,
 }
 
 /// A record already logged that `r` repeats, and why (ADR-0144 section 6, ADR-0148 section 3);
-/// `same_only` looks only for the same photo or the same receipt or order (a correction).
+/// `same_only` looks only for the same photo or the same receipt or order (a correction). The
+/// same photo or number is looked for first, so that a receipt sent twice is never taken for a
+/// purchase to attach it to.
 pub(crate) fn duplicate_of(
     conn: &Connection,
     r: &Ready,
     except: Option<i64>,
     same_only: bool,
 ) -> Result<Option<(i64, Repeat)>, Fail> {
-    let category = r.category.as_ref().map_or(0, |c| c.id);
     let except = except.unwrap_or(0);
-    let near: Option<i64> = if same_only {
-        None
-    } else {
-        conn
-        .query_row(
-            "SELECT id FROM txn WHERE deleted = 0 AND id != ?6 AND kind = ?1 AND amount_minor = ?2
-               AND currency = ?3 AND IFNULL(category_id, 0) = ?4 AND at BETWEEN ?5 - 600 AND ?5 + 600
-             ORDER BY id LIMIT 1",
-            params![r.kind, r.amount, r.currency, category, r.when.at, except],
-            |row| row.get(0),
-        )
-        .optional()?
-    };
-    if let Some(id) = near {
-        return Ok(Some((id, Repeat::Near)));
-    }
     if let Some(photo) = &r.photo_ref {
         let same: Option<i64> = conn
             .query_row(
@@ -427,26 +414,34 @@ pub(crate) fn duplicate_of(
             return Ok(Some((id, Repeat::Photo)));
         }
     }
-    if let Some(source) = &r.source_ref {
-        let mut stmt = conn.prepare(
-            "SELECT id, counterparty FROM txn WHERE deleted = 0 AND id != ?5 AND source_ref = ?1
-               AND origin = ?2 AND amount_minor = ?3 AND currency = ?4 ORDER BY id",
-        )?;
-        let rows = stmt.query_map(
-            params![source, r.origin, r.amount, r.currency, except],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
-        )?;
-        let shop = r.counterparty.as_deref().map(key_of);
-        for row in rows {
-            let (id, other) = row?;
-            // Two shops print the same short number; the same shop never twice with one total.
-            let other = other.as_deref().map(key_of);
-            if shop.is_none() || other.is_none() || shop == other {
-                return Ok(Some((id, Repeat::Source)));
-            }
-        }
+    if let Some(id) = same_source(conn, r, except)? {
+        return Ok(Some((id, Repeat::Source)));
     }
-    if !same_only && matches!(r.origin.as_str(), "receipt" | "order") {
+    if same_only {
+        return Ok(None);
+    }
+    let source = matches!(r.origin.as_str(), "receipt" | "order");
+    let category = r.category.as_ref().map_or(0, |c| c.id);
+    let near: Option<(i64, bool)> = conn
+        .query_row(
+            "SELECT id, origin = 'chat' AND source_ref IS NULL FROM txn
+             WHERE deleted = 0 AND id != ?6 AND kind = ?1 AND amount_minor = ?2 AND currency = ?3
+               AND IFNULL(category_id, 0) = ?4 AND at BETWEEN ?5 - 600 AND ?5 + 600
+             ORDER BY id LIMIT 1",
+            params![r.kind, r.amount, r.currency, category, r.when.at, except],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, named)) = near {
+        // A receipt or an order of a purchase the owner named: attach it; anything else repeats.
+        let why = if source && named {
+            Repeat::Named
+        } else {
+            Repeat::Near
+        };
+        return Ok(Some((id, why)));
+    }
+    if source {
         let named: Option<i64> = conn
             .query_row(
                 "SELECT id FROM txn WHERE deleted = 0 AND id != ?5 AND kind = ?1
@@ -458,6 +453,31 @@ pub(crate) fn duplicate_of(
             .optional()?;
         if let Some(id) = named {
             return Ok(Some((id, Repeat::Named)));
+        }
+    }
+    Ok(None)
+}
+
+/// A live record with the same receipt number or order id, origin, amount and currency as `r`,
+/// unless both name a shop and the shops differ (two shops print the same short number).
+fn same_source(conn: &Connection, r: &Ready, except: i64) -> Result<Option<i64>, Fail> {
+    let Some(source) = &r.source_ref else {
+        return Ok(None);
+    };
+    let mut stmt = conn.prepare(
+        "SELECT id, counterparty FROM txn WHERE deleted = 0 AND id != ?5 AND source_ref = ?1
+           AND origin = ?2 AND amount_minor = ?3 AND currency = ?4 ORDER BY id",
+    )?;
+    let rows = stmt.query_map(
+        params![source, r.origin, r.amount, r.currency, except],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+    )?;
+    let shop = r.counterparty.as_deref().map(key_of);
+    for row in rows {
+        let (id, other) = row?;
+        let other = other.as_deref().map(key_of);
+        if shop.is_none() || other.is_none() || shop == other {
+            return Ok(Some(id));
         }
     }
     Ok(None)
@@ -475,11 +495,6 @@ fn repeat_refusal(id: i64, why: Repeat, r: &Ready) -> Fail {
         }
     );
     let message = match why {
-        Repeat::Near if matches!(r.origin.as_str(), "receipt" | "order") => format!(
-            "record {id} has the same amount, kind and category within ten minutes: it is this \
-             purchase; {attach}. Log it again with force = true only when the owner says it was \
-             another purchase"
-        ),
         Repeat::Near => format!(
             "record {id} has the same amount, kind and category within ten minutes; log it again \
              with force = true only when the owner says it is another one"
@@ -1043,7 +1058,7 @@ pub struct WaitingArgs {
 }
 
 /// The draft of a question completed by an answer: the answer's amount and currency over the
-/// draft's. The salary's question (ADR-0149) also takes the day the money came in from `at` or
+/// draft's. The salary's question (ADR-0150) also takes the day the money came in from `at` or
 /// the reply, today when none is named, and keeps the reply as the owner's words; a reply with
 /// more than one number besides its date is refused rather than read as an amount.
 fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Result<LogArgs, Fail> {
