@@ -301,6 +301,10 @@ its own, as the ADR gate requires.
   decision on a disputed card does; for a `turn` card the engine runs one more turn of the card's
   background session with the answer as its input, and that turn ends with the card's result
   (section 5). The card leaves the owner wait when the answer is delivered.
+- The hive's side is C2 0.11.0: `hive_ask` (`hive.py ask`) asks while the head runs and
+  `hive_answer` (`hive.py answer`) brings the answer back; the owner wait is the `blocked` state
+  with wait `owner`, and the engine client's verb `answer JOB` takes the answer of an ended `turn`
+  card's turn on stdin.
 
 ## Consequences
 

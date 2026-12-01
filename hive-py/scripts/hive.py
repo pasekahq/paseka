@@ -28,6 +28,10 @@
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
+  hive.py ask CARD QUESTION [--by ACTOR]   the running head of CARD asks the owner QUESTION: the card waits blocked
+                 for the owner's answer while the head goes on, and the question goes to the owner inbox
+  hive.py answer CARD TEXT [--by ACTOR]   the owner's answer to the question CARD waits on: a running head gets it as a
+                 steer, an ended head as the instructions of the card's next round (a turn card: `answer JOB`)
   hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--json]
                  register the engine's detached owner turn TURN, already running, as a `turn` card created running
                  that holds a head slot on the urgent lane; again with the same TURN: only a new title and description
@@ -334,6 +338,14 @@ def main(argv=None):
     rs.add_argument('decision', choices=api.RESOLUTIONS)
     rs.add_argument('text', nargs='?', default='', help='why (accept) or the instructions of the next round (rework)')
     rs.add_argument('--by', default='secretary', help="the card's author, secretary or config owner_actor")
+    ak = sub.add_parser('ask', help="the card's running head asks the owner a question; the card waits for the answer")
+    ak.add_argument('card')
+    ak.add_argument('question')
+    ak.add_argument('--by', default='head', help='who asks')
+    an = sub.add_parser('answer', help="the owner's answer to the question a card waits on, back to the head that asked")
+    an.add_argument('card')
+    an.add_argument('text')
+    an.add_argument('--by', default='secretary', help="the card's author, secretary or config owner_actor")
     rt = sub.add_parser('register-turn', help="register the engine's detached owner turn, already running, as a turn "
                         'card holding a head slot; again with the same turn: a new title and description only')
     rt.add_argument('--turn', required=True, help="the turn's id, the run's job for the engine client")
@@ -652,6 +664,25 @@ def main(argv=None):
             print(f'hive: resolve rejected: {e}', file=sys.stderr)
             return 2
         print(f'{a.card} dispute resolved: {a.decision}, now {state}')
+        return 0
+
+    if a.cmd == 'ask':
+        try:
+            event_id = dispatcher.Dispatcher(cfg, conn).ask(a.card, a.question, a.by)
+        except api.CardError as e:
+            print(f'hive: ask rejected: {e}', file=sys.stderr)
+            return 2
+        print(f"{a.card} asks the owner, {api.OWNER_WAIT_STATUS}: event {event_id}")
+        return 0
+
+    if a.cmd == 'answer':
+        try:
+            state = dispatcher.Dispatcher(cfg, conn).answer(a.card, a.text, a.by)
+        except api.CardError as e:
+            print(f'hive: answer rejected: {e}', file=sys.stderr)
+            return 2
+        how = 'the running head gets it as a steer' if state == 'running' else 'the next round gets it'
+        print(f'{a.card} answered, now {state}: {how}')
         return 0
 
     if a.cmd == 'register-turn':
