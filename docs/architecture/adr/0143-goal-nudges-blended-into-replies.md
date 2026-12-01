@@ -87,9 +87,11 @@ The core takes from each plugin's state the items that pass all of:
 1. `state` is `under` and `remaining` is above 0. An `over` is never a nudge: it cannot be undone
    today, and the evening summary reports it.
 2. The plugin is enabled and not excluded by the owner (section 4).
-3. **Behind pace.** A day goal is behind when `value < min × f × (1 − s)`. Here `f` is the share of
+3. **Behind pace.** A day goal is behind when `value < min × (f − s)` (amended in phase 1, see
+   the amendment below; it read `min × f × (1 − s)`). Here `f` is the share of
    the day's waking window already passed: from the end of the quiet window to its next start,
-   section 4. A week goal uses the same share over the week's waking windows. `s` is the slack of
+   section 4. A week goal (Monday to Sunday of logical days) uses the same share over the week's
+   waking windows. `s` is the slack of
    the intensity: 0.3 rarely, 0.2 normally, 0.1 often. `pace` false skips this rule. At 09:00
    nobody is "behind" on protein; at 18:00 with a third of the target eaten one is.
 4. **Not a crumb.** `remaining ≥ min × s`: "2 g of fibre" is not a gap.
@@ -133,7 +135,7 @@ says how the core talks about them.
 
 ### 5. The gate and the block in the turn
 
-**Gate.** The host answers a new client operation `goals_context` (C12 0.1.2, additive) with
+**Gate.** The host answers a new client operation `goals_context` (C12 0.1.3, additive; written as 0.1.2 before ADR-0144 took that version) with
 either no offer or one offer. It gives no offer when any of these holds:
 
 - goal nudges are off;
@@ -142,6 +144,7 @@ either no offer or one offer. It gives no offer when any of these holds:
 - the last used nudge was less than M hours ago;
 - an offer was skipped less than 30 minutes ago;
 - the owner paused nudges until a later day (`goal_nudges` tool below);
+- an offer given less than 10 minutes ago is not reported yet (amendment below);
 - no item passes section 3.
 
 The gate runs on the stored rows only. It never runs a plugin, so it answers in well under a
@@ -307,7 +310,7 @@ exclusions.
 1. The host:
    - `[goals]`, `goal_state`, the filters and the gate;
    - the settings of section 4, `goals_context`, `goals_nudged`, the `goal_nudges` tool;
-   - C12 0.1.2;
+   - C12 0.1.3 (0.1.2 went to ADR-0144);
    - nutrition's `nutrition_goals`.
 2. The engine: the block in owner turns, the marker and its report, the four prompt ids, the evals.
 3. The web: the block «Подсказки по целям» and the quiet window in Settings → General.
@@ -354,3 +357,44 @@ Each has a default the phases use unless the owner says otherwise.
   reply. The stored state changes only on writes, so it is enough.
 - **The goal lines in the system prompt**: they change during the day, and each change would cost
   the cached prompt's tail. The turn's ephemeral context costs nothing when there is no offer.
+
+## Amendment of 2026-12-01: phase 1, the host
+
+Phase 1 (C12 0.1.3, `paseka-plugins`, nutrition's `nutrition_goals`) follows this record with
+these changes, each because the text as written did not work:
+
+1. **Pace (section 3, rule 3): `value < min × (f − s)`, not `value < min × f × (1 − s)`.** With
+   the product form, a goal with nothing done yet is behind at any moment after the quiet window
+   ends (`0 < min × f × (1 − s)` for every `f > 0`), so the first owner turn after 08:00 would be
+   nudged about every unmet minimum. That contradicts the record's own example ("at 09:00 nobody
+   is behind on protein"). With the slack subtracted from the share, nobody is behind until `f`
+   exceeds `s`: about 11:24 at `normally` with the window 08:00–01:00, 09:42 at `often`, 13:06 at
+   `rarely`. The 18:00 example holds: `f = 10/17`, and a third eaten is below `f − 0.2 = 0.39`.
+   A consequence: a goal behind pace always misses more than `min × s`, so the crumb rule (4)
+   only acts on goals with `pace` false.
+2. **One offer at a time (section 5).** The gate gives no offer while an earlier one is still out
+   (given less than 10 minutes ago and not reported). Two overlapping owner turns could otherwise
+   both get an offer and both use it, two nudges within M hours.
+3. **A late report counts.** A report that comes after the 10 minutes still settles the offer: a
+   used one counts toward N and M, because the owner saw the line. A second report of the same
+   offer changes nothing.
+4. **Why no offer.** `goals_context` answers C12 `GoalsContext`: the `offer`, or `none` with the
+   reason (`GoalsNone`: `off`, `quiet`, `last_call`, `max_per_day`, `min_gap`, `skip_pause`,
+   `pending`, `paused`, `no_gaps`), for the engine's log and a live check. `goals_nudged` answers
+   `GoalsNudged` (`used` or `skipped`), and `not_found` for an unknown offer.
+5. **`goal_nudges_exclude` is a `set`.** C12 had no setting type for several values; `SettingType`
+   gains `set` (values of `options` separated by commas). The core lists the installed plugins
+   with `[goals]` as its options and their titles as its labels. `quiet_start` equal to
+   `quiet_end` is refused: the window would be empty and the last call undefined. An empty value
+   restores a setting's default.
+6. **Refreshes (section 2).** The host also fetches every goal state once when the daemon starts
+   (a stop may have missed a write or a new package), and drops a plugin's row when it is turned
+   off. A plugin's own setting change refreshes its row; a change of a core setting does not, as
+   no core setting changes what a plugin answers.
+7. **Nutrition's items.** `nutrition_goals` gives every target of `nutrition_day` the program can
+   judge that day: energy, fat and carbs as ranges (when the owner set them), protein and fibre as
+   minimums, the two shares as maximums. A target whose state is `unknown` is not an item. Grams
+   and kcal are rounded to whole numbers, shares to one decimal, labels and units in the install
+   language. The tool is served to `client` only: the agent reads `nutrition_day`.
+8. **Open questions.** No different answer from the owner was found; phase 1 uses the defaults
+   above. The reference deployment's tone is set to `harsh` on rollout (question 1).

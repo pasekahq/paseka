@@ -136,6 +136,14 @@ pub fn call(
             }
             day_view(conn, ctx, &day).map(Done::only)
         }
+        "nutrition_goals" => {
+            let args: DayArgs = parse(args)?;
+            let day = args.day.unwrap_or_else(|| ctx.day.clone());
+            if time::parse_date(&day).is_none() {
+                return Err(invalid("day must be YYYY-MM-DD"));
+            }
+            goals_view(conn, ctx, &day).map(Done::only)
+        }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
         "nutrition_waiting" => waiting(conn, ctx, &parse(args)?),
         "nutrition_close_day" => close_day(conn, ctx).map(Done::only),
@@ -1456,6 +1464,77 @@ fn day_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
         "targets": targets_json(&targets),
         "closed": closed,
     }))
+}
+
+/// The goals of `nutrition_goals`: the stat's key, its label and unit in Russian and English,
+/// and the decimals it is shown with.
+const GOALS: [(&str, &str, &str, &str, &str, i32); 7] = [
+    ("energy_kcal", "энергия", "energy", "ккал", "kcal", 0),
+    ("protein_g", "белок", "protein", "г", "g", 0),
+    ("fat_g", "жиры", "fat", "г", "g", 0),
+    ("carbs_g", "углеводы", "carbs", "г", "g", 0),
+    ("fibre_g", "клетчатка", "fibre", "г", "g", 0),
+    (
+        "free_sugar_share",
+        "свободный сахар",
+        "free sugar",
+        "% энергии",
+        "% of energy",
+        1,
+    ),
+    (
+        "sat_fat_share",
+        "насыщенные жиры",
+        "saturated fat",
+        "% энергии",
+        "% of energy",
+        1,
+    ),
+];
+
+fn shown(x: f64, decimals: i32) -> f64 {
+    let scale = 10_f64.powi(decimals);
+    (x * scale).round() / scale
+}
+
+/// The day's goals as C12 `GoalState` (ADR-0143 section 1): every target of `nutrition_day` in
+/// force that day whose state is judged, with the same totals, targets and states, the numbers
+/// rounded for display. Energy, fat and carbs are ranges (the lower bound is the minimum),
+/// protein and fibre minimums, the shares maximums. A target the program cannot judge
+/// (`unknown`) is not a goal item.
+fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
+    let (totals, _) = day_totals(conn, day)?;
+    let judged = stats(&totals, &targets(ctx, day));
+    let mut items = Vec::new();
+    for (key, ru, en, unit_ru, unit_en, decimals) in GOALS {
+        let stat = &judged[key];
+        let state = stat["state"].as_str().unwrap_or("unknown");
+        let Some(value) = stat["value"].as_f64() else {
+            continue;
+        };
+        if !matches!(state, "met" | "under" | "over") {
+            continue;
+        }
+        let min = stat["target"]["min"].as_f64();
+        let max = stat["target"]["max"].as_f64();
+        let mut item = Map::new();
+        item.insert("id".into(), json!(key));
+        item.insert("label".into(), json!(if ctx.ru { ru } else { en }));
+        item.insert("period".into(), json!("day"));
+        item.insert("unit".into(), json!(if ctx.ru { unit_ru } else { unit_en }));
+        item.insert("value".into(), json!(shown(value, decimals)));
+        if let Some(min) = min {
+            item.insert("min".into(), json!(min));
+            let left = if state == "under" { min - value } else { 0.0 };
+            item.insert("remaining".into(), json!(shown(left.max(0.0), decimals)));
+        }
+        if let Some(max) = max {
+            item.insert("max".into(), json!(max));
+        }
+        item.insert("state".into(), json!(state));
+        items.push(Value::Object(item));
+    }
+    Ok(json!({"day": day, "items": items}))
 }
 
 #[derive(Debug, Deserialize)]

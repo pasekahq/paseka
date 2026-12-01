@@ -27,6 +27,7 @@ report what it answers.
 - `nutrition_day`, `nutrition_period`: a day, a week, a month.
 - `nutrition_waiting`: open questions to the owner ("Ждёт вас" on the dashboard), asking and
   answering one.
+- `nutrition_goals` is not yours: the host reads it for the core's goal nudges (below).
 - `plugin_settings` (the host's tool, `plugin = "nutrition"`): the targets and the reminder
   times, read and set.
 
@@ -110,6 +111,20 @@ The evening summary is the core's, one a day (ADR-0139): at its time you get one
 `evening_summary` event whose blocks hold this plugin's `nutrition_day` result for the day. Send
 the day's totals against the targets from that block, as its policy says; do not call
 `nutrition_day` again for it and never send a second summary.
+
+## Goal nudges / Подсказки по целям
+
+Reminding the owner of a target is the core's, not this plugin's (ADR-0143). The plugin declares
+its targets as `[goals]` (`nutrition_goals`, the same numbers as `nutrition_day`); the core
+decides when a gap may be mentioned and adds it to an ordinary owner turn. There is no "remind me
+of protein at 18:00" schedule: when the owner asks for one, the answer is the core's goal nudges,
+set with the host's `goal_nudges` tool ("реже", "пожёстче", "не сегодня" as
+`pause_until: today`). A meal logged in this turn makes any earlier gap stale: name a gap only
+from the fresh `nutrition_log` answer, or say nothing.
+
+Напоминать о целях — дело ядра, а не плагина: плагин только отдаёт цели (`nutrition_goals`), ядро
+решает, когда можно одной строкой упомянуть недобор в обычном ответе. Настройки и пауза —
+инструмент `goal_nudges`.
 
 ## Not this plugin
 

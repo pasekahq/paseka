@@ -161,14 +161,15 @@
     },
     "SettingType": {
       "type": "string",
-      "description": "The type of a setting's value: `int`, `decimal` (a number), `bool`, `time` (`HH:MM`), `enum` (one of `options`) or `range` (`<min>-<max>`, either side may be empty).",
+      "description": "The type of a setting's value: `int`, `decimal` (a number), `bool`, `time` (`HH:MM`), `enum` (one of `options`), `range` (`<min>-<max>`, either side may be empty) or `set` (values of `options` separated by commas, each at most once; empty is none).",
       "enum": [
         "int",
         "decimal",
         "bool",
         "time",
         "enum",
-        "range"
+        "range",
+        "set"
       ]
     },
     "Setting": {
@@ -204,7 +205,7 @@
         },
         "options": {
           "type": "array",
-          "description": "The values of an `enum` setting.",
+          "description": "The values of an `enum` or `set` setting.",
           "items": {
             "type": "string",
             "description": "A value.",
@@ -299,6 +300,122 @@
         },
         "text": {
           "$ref": "#/$defs/Text"
+        }
+      }
+    },
+    "GoalsDecl": {
+      "type": "object",
+      "description": "The plugin's goals for the core's goal nudges (`[goals]`, ADR-0143): the host calls this `read` tool with `{\"day\": <the logical day>}` after each successful write of the plugin, each delivered event, on enable, at a day's close and on a settings change, and keeps its `GoalState`. The core, not the plugin, decides when a gap is mentioned.",
+      "required": [
+        "tool"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/ToolName"
+        }
+      }
+    },
+    "GoalPeriod": {
+      "type": "string",
+      "description": "The period of a goal: the logical `day` or the `week` (Monday to Sunday of logical days).",
+      "enum": [
+        "day",
+        "week"
+      ]
+    },
+    "GoalItemState": {
+      "type": "string",
+      "description": "The program's judgement of a goal: `met`, `under` (below its minimum) or `over` (above its maximum).",
+      "enum": [
+        "met",
+        "under",
+        "over"
+      ]
+    },
+    "GoalItem": {
+      "type": "object",
+      "description": "One goal in force on the day: what the program computed. The core only compares and filters these numbers; it never computes one the owner sees.",
+      "required": [
+        "id",
+        "label",
+        "period",
+        "unit",
+        "value",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable within the plugin, such as `protein` or `kind:42`.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "description": "Short, in the asked language, as the owner says it, such as `белок`.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "period": {
+          "$ref": "#/$defs/GoalPeriod"
+        },
+        "unit": {
+          "type": "string",
+          "description": "The display unit, such as `г` or `раз`.",
+          "maxLength": 16
+        },
+        "value": {
+          "type": "number",
+          "description": "The amount so far in the period, rounded for display."
+        },
+        "min": {
+          "type": "number",
+          "description": "The target's lower bound; absent when it has none."
+        },
+        "max": {
+          "type": "number",
+          "description": "The target's upper bound; absent when it has none."
+        },
+        "state": {
+          "$ref": "#/$defs/GoalItemState"
+        },
+        "remaining": {
+          "type": "number",
+          "description": "Left to the minimum, rounded for display; 0 when met; absent without a minimum.",
+          "minimum": 0
+        },
+        "due": {
+          "type": "string",
+          "description": "Local `HH:MM` after which the plugin holds the gap no longer closable today.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "pace": {
+          "type": "boolean",
+          "description": "False turns the core's pace rule off for this goal (a goal done in one go); default true."
+        }
+      }
+    },
+    "GoalState": {
+      "type": "object",
+      "description": "The answer of a plugin's `[goals]` tool: its goals in force on `day`.",
+      "required": [
+        "day",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "$ref": "#/$defs/Day"
+        },
+        "items": {
+          "type": "array",
+          "description": "One per goal in force that day.",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/GoalItem"
+          }
         }
       }
     },
@@ -468,7 +585,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -544,6 +661,9 @@
         },
         "evening": {
           "$ref": "#/$defs/EveningBlock"
+        },
+        "goals": {
+          "$ref": "#/$defs/GoalsDecl"
         },
         "input": {
           "type": "array",
@@ -1093,7 +1213,7 @@
     },
     "ClientOp": {
       "type": "string",
-      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139), such as `summary_time`, the time of the one evening summary.",
+      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5).",
       "enum": [
         "plugins",
         "toggle",
@@ -1107,7 +1227,9 @@
         "prompt_restore",
         "waiting",
         "core_settings",
-        "core_settings_set"
+        "core_settings_set",
+        "goals_context",
+        "goals_nudged"
       ]
     },
     "Lang": {
@@ -1169,6 +1291,16 @@
         "text": {
           "type": "string",
           "description": "`prompt_set`: the owner's text."
+        },
+        "offer_id": {
+          "type": "string",
+          "description": "`goals_nudged`: the `GoalOffer.id` reported.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "used": {
+          "type": "boolean",
+          "description": "`goals_nudged`: whether the final reply held the nudge."
         }
       }
     },
@@ -1185,10 +1317,150 @@
           "description": "Whether the operation succeeded."
         },
         "result": {
-          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list."
+          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`."
         },
         "refusal": {
           "$ref": "#/$defs/Refusal"
+        }
+      }
+    },
+    "GoalTone": {
+      "type": "string",
+      "description": "How a goal nudge sounds, the core setting `goal_nudges_tone`.",
+      "enum": [
+        "soft",
+        "straight",
+        "harsh"
+      ]
+    },
+    "GoalOfferItem": {
+      "type": "object",
+      "description": "One gap of an offer, with the plugin's own numbers.",
+      "required": [
+        "plugin",
+        "label",
+        "value",
+        "remaining",
+        "unit",
+        "period"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "label": {
+          "type": "string",
+          "description": "The goal's label as the plugin gave it.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "value": {
+          "type": "number",
+          "description": "The amount so far."
+        },
+        "min": {
+          "type": "number",
+          "description": "The minimum."
+        },
+        "remaining": {
+          "type": "number",
+          "description": "Left to the minimum.",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string",
+          "description": "The display unit.",
+          "maxLength": 16
+        },
+        "period": {
+          "$ref": "#/$defs/GoalPeriod"
+        }
+      }
+    },
+    "GoalOffer": {
+      "type": "object",
+      "description": "One goal-nudge offer for one owner turn: the gaps the agent may name in one line at the end of its reply, or say nothing.",
+      "required": [
+        "id",
+        "lang",
+        "tone",
+        "items"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique per offer; `goals_nudged` reports it.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "lang": {
+          "$ref": "#/$defs/Lang"
+        },
+        "tone": {
+          "$ref": "#/$defs/GoalTone"
+        },
+        "items": {
+          "type": "array",
+          "description": "At most three gaps, the largest share missing first.",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/GoalOfferItem"
+          }
+        }
+      }
+    },
+    "GoalsNone": {
+      "type": "string",
+      "description": "Why `goals_context` gave no offer: `off` (goal nudges are off), `quiet` (the quiet window), `last_call` (less than two hours before it), `max_per_day` (N used this logical day), `min_gap` (the last used less than M hours ago), `skip_pause` (one skipped less than 30 minutes ago), `pending` (one given less than 10 minutes ago is not reported yet), `paused` (the owner paused them), `no_gaps` (no item passes the filters).",
+      "enum": [
+        "off",
+        "quiet",
+        "last_call",
+        "max_per_day",
+        "min_gap",
+        "skip_pause",
+        "pending",
+        "paused",
+        "no_gaps"
+      ]
+    },
+    "GoalsContext": {
+      "type": "object",
+      "description": "The answer of `goals_context`: one `offer`, or `none` saying why there is none.",
+      "additionalProperties": false,
+      "properties": {
+        "offer": {
+          "$ref": "#/$defs/GoalOffer"
+        },
+        "none": {
+          "$ref": "#/$defs/GoalsNone"
+        }
+      }
+    },
+    "GoalsNudged": {
+      "type": "object",
+      "description": "The answer of `goals_nudged`: the offer and how it now counts (`used` toward N and M, or `skipped`, which starts the 30-minute pause).",
+      "required": [
+        "offer_id",
+        "outcome"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "offer_id": {
+          "type": "string",
+          "description": "The offer reported.",
+          "minLength": 1
+        },
+        "outcome": {
+          "type": "string",
+          "description": "`used` or `skipped`.",
+          "enum": [
+            "used",
+            "skipped"
+          ]
         }
       }
     },
@@ -1289,7 +1561,7 @@
         },
         "options": {
           "type": "array",
-          "description": "An `enum` setting's values.",
+          "description": "An `enum` or `set` setting's values.",
           "items": {
             "type": "string",
             "description": "A value."

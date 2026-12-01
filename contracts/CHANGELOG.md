@@ -12,6 +12,20 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   a copy of its parent's live set as its turn 1, origin `compaction`. The journal keeps both in
   table `sessions` of schema version 11; a 0.11.1 journal migrates with neither on its sessions.
 
+## C12 0.1.3
+- Additive (ADR-0143, goal nudges of the core): `Manifest.goals` (`GoalsDecl`: a `read` `tool`),
+  the plugin's goals; that tool answers `GoalState` (`day`, `items` of `GoalItem`: `id`, `label`,
+  `period` `GoalPeriod`, `unit`, `value`, optional `min` and `max`, `state` `GoalItemState`
+  `met`/`under`/`over`, optional `remaining`, `due` and `pace`). `ClientOp` values
+  `goals_context`, answered by `GoalsContext` (at most one `GoalOffer` with `GoalOfferItem`s and
+  its `GoalTone`, or `none`, a `GoalsNone` reason), and `goals_nudged`, with the new
+  `ClientRequest` fields `offer_id` and `used`, answered by `GoalsNudged`. `SettingType` gains
+  `set` (values of `options` separated by commas), the type of the core setting
+  `goal_nudges_exclude`. The core settings (`core_settings`) gain `quiet_start`, `quiet_end`,
+  `goal_nudges`, `goal_nudges_intensity`, `goal_nudges_max_per_day`,
+  `goal_nudges_min_gap_hours`, `goal_nudges_tone`, `goal_nudges_exclude` and
+  `goal_nudges_lone_message` (values, not schema).
+
 ## C9 0.29.0
 - Item sections `[api.routes.<alias>]` with keys `name` and `note` (`string`; additive, ADR-0130
   section 11): the owner's words for what a route alias of the qb gateway is for, shown by the

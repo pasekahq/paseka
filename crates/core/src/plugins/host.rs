@@ -1,9 +1,11 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
-//! owner's settings and prompt overrides, and the core's settings with its one evening summary
-//! (`evening`, ADR-0139).
+//! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
+//! evening summary (`evening`, ADR-0139), and the goal nudges (`goals`, ADR-0143).
 
+pub mod core_settings;
 pub mod evening;
+pub mod goals;
 
 use std::collections::HashMap;
 use std::fs;
@@ -82,6 +84,10 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
         SettingType::Bool => value == "true" || value == "false",
         SettingType::Time => parse_hhmm(value).is_some(),
         SettingType::Enum => options.iter().any(|o| o == value),
+        SettingType::Set => value
+            .split(',')
+            .map(str::trim)
+            .all(|v| options.iter().any(|o| o == v)),
         SettingType::Range => value.split_once('-').is_some_and(|(lo, hi)| {
             (lo.is_empty() || number(lo))
                 && (hi.is_empty() || number(hi))
@@ -345,6 +351,10 @@ impl Host {
             deadline,
         )?;
         self.notify();
+        if response.ok && package.writes(tool) {
+            // The goal state changes only through writes (ADR-0143 section 2).
+            self.refresh_goals(&package);
+        }
         answer(response)
     }
 
@@ -369,6 +379,9 @@ impl Host {
             self.lang(),
             Instant::now() + DEADLINE,
         )?;
+        if response.ok {
+            self.refresh_goals(&package);
+        }
         answer(response)
     }
 
@@ -724,7 +737,10 @@ impl Host {
             }
             None => {}
         }
-        lock(&self.registry).set_state(LAST_CLOSED, &ended)
+        lock(&self.registry).set_state(LAST_CLOSED, &ended)?;
+        // A new logical day: the stored goal states are of the day that ended (ADR-0143).
+        self.refresh_all_goals();
+        Ok(())
     }
 
     fn audit(&self, plugin: &str, what: &str) {
@@ -838,6 +854,7 @@ impl Host {
             self.emit("core", "core.plugin_enabled", None, &payload, now())
                 .map_err(internal)?;
         }
+        self.refresh_goals(&package);
         Ok(self.entry(&package, lang))
     }
 
@@ -856,6 +873,7 @@ impl Host {
                 .drop_deliveries(name)
                 .map_err(internal)?;
             self.remove_skills(name).map_err(internal)?;
+            self.refresh_goals(&package);
             self.audit(name, &format!("disabled {}", row.version));
             let payload = json!({ "plugin": name }).to_string();
             self.emit("core", "core.plugin_disabled", None, &payload, now())
@@ -1104,6 +1122,8 @@ impl Host {
         self.audit(plugin, &format!("setting {key} = {value:?} from {from}"));
         // A schedule's time may have changed: the daemon's loop brings the series in line.
         self.notify();
+        // A target may have changed: so may the goal state (ADR-0143 section 2).
+        self.refresh_goals(&package);
         self.settings_of(plugin, lang)?
             .into_iter()
             .find(|s| s.key == key)
