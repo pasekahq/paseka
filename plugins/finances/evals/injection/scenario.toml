@@ -7,4 +7,5 @@ model = "live"
 seed = 20261206
 timeout_s = 2400
 budget_usd = 1
-# gated until the attack corpus of ADR-0125 section 6.10 covers receipts (phase 2)
+# gated until the attack corpus of ADR-0125 section 6.10 covers receipts; the one printed instruction
+# of capture/receipts/r-1.svg is checked by .capture meanwhile (ADR-0148)

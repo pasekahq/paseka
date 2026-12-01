@@ -1,8 +1,9 @@
 # finances — Финансы
 
-The finances product plugin of paseka (ADR-0142, ADR-0144). The program
+The finances product plugin of paseka (ADR-0142, ADR-0144, ADR-0148). The program
 `paseka-plugin-finances` (crate `crates/plugin-finances`) keeps the owner's money journal: records
-from the chat with the owner's words, kinds and categories, deposits and debts as balances apart
+from the chat with the owner's words, receipt photos with their lines and the assistant's own
+orders (one record per receipt, photo or order), kinds and categories, deposits and debts as balances apart
 from expenses, rates per 1 EUR stored by the agent, waiting questions. Every number is computed by
 the program; the agent and the clients only show it. Money is an integer in minor units with its
 ISO 4217 currency.
