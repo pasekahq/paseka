@@ -1,0 +1,374 @@
+{
+ "activity_log": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "words",
+    "kind"
+   ],
+   "properties": {
+    "words": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The owner's words verbatim."
+    },
+    "kind": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The kind in the owner's words: its name or another name of it."
+    },
+    "amount": {
+     "type": [
+      "string",
+      "number"
+     ],
+     "description": "In the kind's unit, as the owner said it (\"30\", \"5.2\"); never a guess. None opens a question."
+    },
+    "unit": {
+     "type": "string",
+     "description": "For a kind the owner has not got: the unit you propose (count, steps, min, km, m or the owner's word)."
+    },
+    "aggregate": {
+     "type": "string",
+     "enum": [
+      "sum",
+      "max"
+     ],
+     "description": "For a kind the owner has not got: sum, or max for a best result."
+    },
+    "at": {
+     "type": "string",
+     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+    },
+    "origin": {
+     "type": "string",
+     "enum": [
+      "chat",
+      "web"
+     ]
+    },
+    "force": {
+     "type": "boolean",
+     "description": "Log even when the same kind and amount was logged within the hour (the owner says it is another one)."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{logged: {id, kind, kind_id, amount, unit, words, day, local_at, origin, revision, detail} | null, progress?: {kind, day, value, unit, goals: [goal state items]}, asked?: {id, question, options}, note?}"
+  }
+ },
+ "activity_correct": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "reason"
+   ],
+   "properties": {
+    "id": {
+     "type": "integer"
+    },
+    "reason": {
+     "type": "string",
+     "minLength": 1
+    },
+    "delete": {
+     "type": "boolean"
+    },
+    "amount": {
+     "type": [
+      "string",
+      "number"
+     ]
+    },
+    "kind": {
+     "type": "string"
+    },
+    "at": {
+     "type": "string"
+    },
+    "words": {
+     "type": "string"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{entry?: {...}, progress?: {...}, deleted?: id}"
+  }
+ },
+ "activity_kinds": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Part of a name; a name the owner has not got is answered as a new kind to fill in."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{items: [{id, name, unit, unit_label, aggregate, goal_day, goal_week, aliases, one_go, archived, labels, choices, order}], new?}"
+  }
+ },
+ "activity_kind_upsert": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "id": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "description": "The kind to change; none finds it by name, or creates it."
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1
+    },
+    "unit": {
+     "type": "string",
+     "description": "count, steps, min, km, m or the owner's own word."
+    },
+    "aggregate": {
+     "type": "string",
+     "enum": [
+      "sum",
+      "max"
+     ]
+    },
+    "aliases": {
+     "type": [
+      "string",
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "Other names, a list or text separated by commas."
+    },
+    "one_go": {
+     "type": [
+      "boolean",
+      "string",
+      "null"
+     ]
+    },
+    "archived": {
+     "type": [
+      "boolean",
+      "string",
+      "null"
+     ]
+    },
+    "goal_day": {
+     "type": [
+      "string",
+      "number",
+      "null"
+     ],
+     "description": "The daily minimum from today; empty or null clears it."
+    },
+    "goal_week": {
+     "type": [
+      "string",
+      "number",
+      "null"
+     ],
+     "description": "The weekly minimum from today; empty or null clears it."
+    },
+    "unit_label": {
+     "type": "string",
+     "description": "Ignored: the form sends it back."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{saved: {kind as activity_kinds lists it}, created, items: [...]}"
+  }
+ },
+ "activity_goal_set": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "period"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string",
+     "minLength": 1
+    },
+    "period": {
+     "type": "string",
+     "enum": [
+      "day",
+      "week"
+     ]
+    },
+    "min": {
+     "type": [
+      "string",
+      "number"
+     ]
+    },
+    "max": {
+     "type": [
+      "string",
+      "number"
+     ]
+    },
+    "clear": {
+     "type": "boolean"
+    },
+    "from": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{goal: {kind, period, min, max, valid_from, cleared}, today: [goal state items of the kind]}"
+  }
+ },
+ "activity_day": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{day, stats: [{id, title, stat: Stat}], stats_empty, entries: [...], values: [{kind, value, unit}], goals: [goal state items], waiting}"
+  }
+ },
+ "activity_period": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "days": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 92
+    },
+    "week": {
+     "type": "boolean",
+     "description": "The ISO week (Monday to Sunday) of `to`, up to today."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{from, to, week, metrics: [<Kind, unit>], days: [{day, totals: {<Kind, unit>: value}}], sums: {<Kind, unit>: total}}"
+  }
+ },
+ "activity_goals": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "C12 GoalState of ADR-0143: {day, items: [{id, label, period, unit, value, min?, max?, state, remaining?, pace}]}"
+  }
+ },
+ "activity_waiting": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "ask": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "question"
+     ],
+     "properties": {
+      "question": {
+       "type": "string",
+       "minLength": 1
+      },
+      "options": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "answer": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "id"
+     ],
+     "properties": {
+      "id": {
+       "type": [
+        "string",
+        "integer"
+       ]
+      },
+      "option": {
+       "type": "string"
+      },
+      "text": {
+       "type": "string"
+      },
+      "amount": {
+       "type": [
+        "string",
+        "number"
+       ],
+       "description": "As the owner said it; never a guess."
+      },
+      "name": {
+       "type": "string",
+       "description": "A new kind's name, when the owner names it otherwise."
+      },
+      "unit": {
+       "type": "string",
+       "description": "A new kind's unit, when the owner names it otherwise."
+      },
+      "force": {
+       "type": "boolean"
+      }
+     }
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{asked?, answered?: {id, answer, applied, logged?, progress?}, open: [{id, question, options, created_at, created_local, about}]}"
+  }
+ }
+}

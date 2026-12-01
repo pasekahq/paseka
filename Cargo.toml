@@ -23,6 +23,7 @@ members = [
   "crates/toml-subset",
   "crates/plugin-nutrition",
   "crates/plugin-finances",
+  "crates/plugin-activity",
   "crates/stash",
   "xtask",
 ]

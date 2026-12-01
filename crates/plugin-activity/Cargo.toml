@@ -1,0 +1,28 @@
+[package]
+name = "paseka-plugin-activity"
+description = "The program of the activity product plugin (C12): its store, the owner's kinds, goals and entries and every number of them (ADR-0141, ADR-0147)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "paseka-plugin-activity"
+path = "src/main.rs"
+
+[dependencies]
+paseka-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
+[package.metadata.paseka]
+class = 2
+role = "Product plugin: the activity program of C12, its store, the owner's kinds, goals, entries and sums (ADR-0147)."
+contracts = ["C12"]

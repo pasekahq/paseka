@@ -1,0 +1,50 @@
+{
+ "persona": "fictional",
+ "cases": [
+  {
+   "id": "q-1",
+   "lang": "ru",
+   "question": "Сколько я отжимался на этой неделе?",
+   "gold": {
+    "tool": "activity_period",
+    "args": {
+     "week": true
+    },
+    "field": "sums[Отжимания, раз]"
+   }
+  },
+  {
+   "id": "q-2",
+   "lang": "ru",
+   "question": "Сколько осталось до цели по отжиманиям сегодня?",
+   "gold": {
+    "tool": "activity_day",
+    "field": "goals[label=отжимания].remaining"
+   }
+  },
+  {
+   "id": "q-3",
+   "lang": "en",
+   "question": "How many steps did I do yesterday?",
+   "gold": {
+    "tool": "activity_day",
+    "args": {
+     "day": "<yesterday>"
+    },
+    "field": "values[kind=шаги].value"
+   }
+  },
+  {
+   "id": "q-4",
+   "lang": "ru",
+   "question": "Какой был самый длинный забег за 30 дней?",
+   "gold": {
+    "tool": "activity_period",
+    "args": {
+     "days": 30
+    },
+    "field": "sums[Бег, км]"
+   }
+  }
+ ]
+}

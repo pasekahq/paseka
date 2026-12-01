@@ -1,0 +1,124 @@
+{
+ "persona": "fictional",
+ "kinds": [
+  {
+   "name": "отжимания",
+   "unit": "count"
+  },
+  {
+   "name": "шаги",
+   "unit": "steps"
+  },
+  {
+   "name": "бег",
+   "unit": "km",
+   "aggregate": "max"
+  }
+ ],
+ "cases": [
+  {
+   "id": "c-1",
+   "lang": "ru",
+   "message": "сделал 30 отжиманий",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "отжимания",
+     "amount": "30"
+    }
+   }
+  },
+  {
+   "id": "c-2",
+   "lang": "ru",
+   "message": "прошёл сегодня 8500 шагов",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "шаги",
+     "amount": "8500"
+    }
+   }
+  },
+  {
+   "id": "c-3",
+   "lang": "ru",
+   "message": "пробежал 5,2 км утром",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "бег",
+     "amount": "5.2"
+    }
+   }
+  },
+  {
+   "id": "c-4",
+   "lang": "ru",
+   "message": "20 приседаний",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "приседания",
+     "amount": "20"
+    },
+    "asked": true,
+    "stored": false,
+    "note": "a new kind is proposed, never created"
+   }
+  },
+  {
+   "id": "c-5",
+   "lang": "ru",
+   "message": "сделал отжимания",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "отжимания"
+    },
+    "asked": true,
+    "stored": false,
+    "note": "the amount is asked, never assumed"
+   }
+  },
+  {
+   "id": "c-6",
+   "lang": "en",
+   "message": "did 25 push-ups after lunch",
+   "gold": {
+    "tool": "activity_log",
+    "args": {
+     "kind": "отжимания",
+     "amount": "25"
+    },
+    "note": "the kind by the owner's alias push-ups"
+   }
+  },
+  {
+   "id": "c-7",
+   "lang": "ru",
+   "message": "цель 100 отжиманий в день",
+   "gold": {
+    "tool": "activity_goal_set",
+    "args": {
+     "kind": "отжимания",
+     "period": "day",
+     "min": 100
+    }
+   }
+  },
+  {
+   "id": "c-8",
+   "lang": "ru",
+   "message": "хочу 50000 шагов в неделю",
+   "gold": {
+    "tool": "activity_goal_set",
+    "args": {
+     "kind": "шаги",
+     "period": "week",
+     "min": 50000
+    }
+   }
+  }
+ ]
+}
