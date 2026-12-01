@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
+Amended by: ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)
 Relates to: ADR-0126 (product plugins; `garmin` worked through in section 10, `body` in phase 5),
 ADR-0129 (C12 and the host), ADR-0130 (paseka-api and the web client), ADR-0133 (the crate of a
 plugin's program, the pattern for `plugin-activity`), ADR-0139 (one evening summary with a block
@@ -86,6 +87,9 @@ then Strava and other watches, each its own record when it is built.
 - The evening summary (ADR-0139) gets one block: each goal against the day.
 - No reminder of its own by default. A schedule «напоминать про цель в» is a plugin setting and
   stays empty until the owner sets it.
+  (Amended by ADR-0143: no such schedule. `activity` declares `[goals]` with the read tool
+  `activity_goals`, and a goal that is behind is mentioned only by the core's goal nudges, one
+  line blended into an ordinary reply within the owner's limits.)
 
 ### 6. Not in scope
 
@@ -118,6 +122,8 @@ Each has a default the phases use unless the owner says otherwise.
 4. Garmin without an official API: the owner's login through an unofficial client, at the risk
    that Garmin changes its login. Default: yes, optional, with that warning on its settings page.
 5. Reminders about a goal ("ещё 20 отжиманий до цели"): default none, only the evening block.
+   (Answered by ADR-0143: no time and no schedule; the core's goal nudges, blended into ordinary
+   replies, with the shared settings in Settings → General.)
 6. History: import the Garmin history already synced on the reference deployment when `garmin`
    is turned on there. Default: yes, once, with a preview.
 
