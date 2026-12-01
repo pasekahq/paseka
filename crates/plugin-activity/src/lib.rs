@@ -61,7 +61,16 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day_start,
         day: c.day.clone(),
         ru: matches!(c.lang, ContextLang::Ru),
+        words: locale(Path::new(&request.package)),
     })
+}
+
+/// The texts of the package's `locale.json` by key; none when it is missing or not an object.
+fn locale(package: &Path) -> Map<String, Value> {
+    std::fs::read(package.join("locale.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The read tools of the plugins this one uses (ADR-0126 section 10), reached through the host
