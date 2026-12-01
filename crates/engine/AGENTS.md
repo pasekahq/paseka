@@ -76,7 +76,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   and `ci/night_run.py` on the released binaries.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
-  the three guidance texts); the texts in force live in `prompts.sqlite3` beside the journal, its
+  the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
+  with its seed in the install language of `engine.language`, the Russian one in the locale file
+  `src/prompt/background_work.ru.md`); the texts in force live in `prompts.sqlite3` beside the journal, its
   own file so that an older engine runs on the same journal. A new session's prompt takes the
   text in force of each id; a store that cannot be read is one stderr line and the seeds. A new
   seed is followed only while a seed version is in force. The owner edits, restores and decides
