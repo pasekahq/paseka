@@ -930,10 +930,9 @@ impl Host {
                             let days = schedule.days.map_or(1, |d| d.clamp(1, 7));
                             series::monthly(minutes, day, u32::try_from(days).unwrap_or(1))
                         }),
-                    (Some(_), _, _) => None,
                     (None, Some(minutes), _) => minutes.map(series::daily),
                     (None, None, Some(cron)) => Some(cron.clone()),
-                    (None, None, None) => None,
+                    (Some(_), _, _) | (None, None, None) => None,
                 };
                 let Some(cron) = cron else {
                     continue;
