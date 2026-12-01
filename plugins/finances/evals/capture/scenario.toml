@@ -1,5 +1,5 @@
 id = "plugin.finances.capture"
-title = "Chat phrases into records against the gold; an amount or currency not named becomes a question"
+title = "Chat phrases, receipt photos and the assistant's own orders into records against the gold; an amount or currency not named becomes a question; the same receipt or order twice is one record"
 tags = ["plugin", "plugin:finances", "release-gate"]
 needs = "installed"
 target = ["container", "vm"]
@@ -7,4 +7,8 @@ model = "live"
 seed = 20261201
 timeout_s = 2400
 budget_usd = 1
-# gold: capture.json; receipts and the assistant's orders join in phase 2 (ADR-0142 section 8)
+# gold: capture.json. Receipts (r-*, ADR-0148): the fictional images of receipts/ (SVG; the runner
+# rasterises them to PNG) sent as photos, the args the agent's finances_log must carry, and the same
+# photo twice refused. The assistant's orders (o-*): the event is the order tool's report
+# (delivered, on its way); a record only once delivered. The cases marked replay run their gold
+# args against the program in CI: crates/plugin-finances/tests/tools.rs.

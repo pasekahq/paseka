@@ -140,7 +140,7 @@ Through the secretary, msg 15140 and 15142:
 6. Budgets: out of scope (default).
 7. Bank statements: later, their own card (default).
 
-Phase 1 is ADR-0144.
+Phase 1 is ADR-0144. Phase 2 is ADR-0148.
 
 ## Consequences
 

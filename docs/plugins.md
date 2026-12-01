@@ -34,10 +34,14 @@ turning a plugin on sends nothing unasked.
 
 ## Finances («Финансы»)
 
-The plugin `finances` (ADR-0142, ADR-0144, [`plugins/finances`](../plugins/finances/README.md)) is a
+The plugin `finances` (ADR-0142, ADR-0144, ADR-0148, [`plugins/finances`](../plugins/finances/README.md)) is a
 money journal. Tell the assistant what you spent or got ("такси 12 евро"), and it stores the record
 with your words, its category and its currency. It never guesses: without an amount or a currency it
-stores nothing and asks, and the question also waits under «Ждёт вас». Deposits you paid and debts
+stores nothing and asks, and the question also waits under «Ждёт вас». Send a photo of a receipt and
+the assistant logs it once with its shop, number and lines (the photo stays in your archive; the
+same receipt twice is refused, and a purchase you already named gets the receipt attached). An
+order the assistant places for you (food, a taxi) is logged by it once delivered or over, with the
+final amount and its lines, marked «заказ секретаря» on the tab. Deposits you paid and debts
 are balances («Мне должны», «Я должен»), never expenses. Every record keeps its own currency; the
 totals are in the main currency, a setting of the plugin in Settings → Plugins → «Финансы» (EUR by
 default), converted at the reference rate of the record's day (the ECB's; for the dinar the
