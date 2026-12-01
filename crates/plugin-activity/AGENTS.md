@@ -8,7 +8,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C12: the host runs this program once per operation under the connectors' launcher
   (ADR-0129 section 5); it has no network, no other file than its store and its package, and
-  never a model. No device code: sources such as Garmin are plugins of their own (phase 2).
+  never a model. No device code: sources such as Garmin are plugins of their own, read only
+  through their declared read tools on the `Relay` (`src/source.rs`, ADR-0147 phase 2); a source
+  that is off is unknown, never zero, and never fails a tool of this plugin.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
   question, never a kind, until the owner says yes (or saves it in Settings → Plugins).
 - An amount is an integer in thousandths of its kind's unit (`src/amount.rs`), read from decimal

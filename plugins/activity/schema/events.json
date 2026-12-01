@@ -34,5 +34,17 @@
     "type": "string"
    }
   }
+ },
+ "day_changed": {
+  "type": "object",
+  "required": [
+   "day"
+  ],
+  "additionalProperties": false,
+  "properties": {
+   "day": {
+    "type": "string"
+   }
+  }
  }
 }
