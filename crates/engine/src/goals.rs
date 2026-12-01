@@ -13,8 +13,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, ClientResponse, GoalOffer, GoalPeriod, GoalTone, GoalsContext,
-    GoalsNudged, Lang,
+    ClientOp, ClientRequest, ClientResponse, GoalOffer, GoalPeriod, GoalsContext, GoalsNudged, Lang,
 };
 
 /// The whole `goals_context` call, connect to last byte: a later answer starts the turn without
@@ -29,23 +28,10 @@ pub const MARKER: &str = "⟦goal⟧";
 /// Most bytes of a host answer.
 const MAX_ANSWER: usize = 256 * 1024;
 
-/// The ids of the core prompts of the block (ADR-0138): the rules, then one per tone.
+/// The id of the core prompt that frames the block (ADR-0138). The line speaks in the agent's
+/// usual voice, the one the owner shaped in its character and memory: no tone of its own
+/// (ADR-0143, amendment of the tone).
 pub const PROMPT_RULES: &str = "goal_nudges";
-/// The prompt of the tone `soft`.
-pub const PROMPT_SOFT: &str = "goal_nudges_tone_soft";
-/// The prompt of the tone `straight`.
-pub const PROMPT_STRAIGHT: &str = "goal_nudges_tone_straight";
-/// The prompt of the tone `harsh`.
-pub const PROMPT_HARSH: &str = "goal_nudges_tone_harsh";
-
-/// The core prompt id of `tone`.
-pub const fn tone_prompt(tone: GoalTone) -> &'static str {
-    match tone {
-        GoalTone::Soft => PROMPT_SOFT,
-        GoalTone::Straight => PROMPT_STRAIGHT,
-        GoalTone::Harsh => PROMPT_HARSH,
-    }
-}
 
 /// Why a call to the host failed.
 #[derive(Debug)]
@@ -183,9 +169,9 @@ fn timeout_or_io(e: io::Error) -> Error {
     }
 }
 
-/// The `<goals-today>` block of `offer`: the rules `rules`, the tone's prompt `tone`, then one
-/// line per item with the host's numbers as given.
-pub fn block(offer: &GoalOffer, rules: &str, tone: &str) -> String {
+/// The `<goals-today>` block of `offer`: the rules `rules`, then one line per item with the
+/// host's numbers as given.
+pub fn block(offer: &GoalOffer, rules: &str) -> String {
     let lines: Vec<String> = offer
         .items
         .iter()
@@ -224,9 +210,8 @@ pub fn block(offer: &GoalOffer, rules: &str, tone: &str) -> String {
         })
         .collect();
     format!(
-        "<goals-today>\n{}\n\n{}\n\n{}\n</goals-today>",
+        "<goals-today>\n{}\n\n{}\n</goals-today>",
         rules.trim(),
-        tone.trim(),
         lines.join("\n")
     )
 }
@@ -316,7 +301,7 @@ mod tests {
         GoalOffer {
             id: "o1".into(),
             lang,
-            tone: GoalTone::Harsh,
+            tone: None,
             items: vec![
                 GoalOfferItem {
                     plugin: "nutrition".into(),
@@ -350,16 +335,16 @@ mod tests {
     }
 
     #[test]
-    fn the_block_frames_the_rules_the_tone_and_one_line_per_item_with_the_given_numbers() {
+    fn the_block_frames_the_rules_and_one_line_per_item_with_the_given_numbers() {
         assert_eq!(
-            block(&offer(Lang::Ru), " Rules.\n", "Harsh."),
-            "<goals-today>\nRules.\n\nHarsh.\n\n- белок: ещё 15 г (105 из 120)\n\
+            block(&offer(Lang::Ru), " Rules.\n"),
+            "<goals-today>\nRules.\n\n- белок: ещё 15 г (105 из 120)\n\
              - отжимания: ещё 50 раз (0 из 50 за неделю)\n- клетчатка: ещё 7.5 г\n</goals-today>"
         );
         assert!(
-            block(&offer(Lang::En), "R", "T").contains("- белок: 15 г to go (105 of 120)\n"),
+            block(&offer(Lang::En), "R").contains("- белок: 15 г to go (105 of 120)\n"),
             "{}",
-            block(&offer(Lang::En), "R", "T")
+            block(&offer(Lang::En), "R")
         );
     }
 

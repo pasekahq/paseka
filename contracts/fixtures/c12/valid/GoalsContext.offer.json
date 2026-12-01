@@ -2,7 +2,6 @@
   "offer": {
     "id": "g-1768400000-1",
     "lang": "ru",
-    "tone": "harsh",
     "items": [
       {"plugin": "food", "label": "белок", "value": 40, "min": 120, "remaining": 80, "unit": "г", "period": "day"}
     ]
