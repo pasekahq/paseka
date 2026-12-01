@@ -367,8 +367,8 @@ fn a_run_carries_heart_rate_and_climb_from_garmin_or_strava() {
     assert_eq!(
         s.count(
             "SELECT COUNT(*) FROM entry WHERE source_ref = 'garmin:activity:301'
-               AND json_extract(source_data, '$.avg_hr') = 146
-               AND json_extract(source_data, '$.elevation_gain_m') = 12"
+               AND instr(source_data, '"avg_hr":146,') > 0
+               AND instr(source_data, '"elevation_gain_m":12}') > 0"
         ),
         1,
         "the stored entry keeps both"
