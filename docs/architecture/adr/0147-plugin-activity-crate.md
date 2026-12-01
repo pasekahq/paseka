@@ -80,6 +80,50 @@ owner's data with no list in the package; the calorie balance is out of scope.
   (ADR-0141 section 4, the owner's answers 3, 4 and 6). The store has `source_ref` and
   `source_map` already; `origin` takes only `chat` and `web` now.
 
+## Phase 2: sources (garmin)
+
+ADR-0141 section 4 and the owner's answer 3, on the side of `activity`; the source plugin itself
+is the garmin record, ADR-0151. Nothing of a device is compiled into this crate: it reads a source only
+through that plugin's declared read tools, relayed by the host.
+
+11. **The manifest** declares `[[uses]] plugin = "garmin"`, `version = "^0.1"`, the read tools
+    `garmin_day` and `garmin_activities_day`, the event `garmin.day_synced`, `required = false`,
+    and `[[on]] garmin.day_synced` → `activity_source_sync`, a `write` tool with no face (the
+    host only). The program answers a run's `Call` lines through a relay (`Relay`); a request
+    that may not call reads no source.
+12. **A sync** reads the event's day through both tools and makes one record of the day's steps
+    (`garmin:steps:<day>`) and one per activity (`garmin:activity:<id>`). Each becomes an entry
+    with `origin = source:garmin` and that `source_ref` (unique in the store); a re-sync updates
+    it in place, with a revision only when the amount changed, and never adds a second one. An
+    entry the owner deleted is never brought back. The event's id is kept: a second delivery is
+    answered `repeated`. A source that is off, not installed or of another version answers
+    `unavailable`: nothing is imported and the run succeeds (unknown, not zero); any other failure
+    is a refusal, so the host delivers the event again.
+13. **A device type is a question.** A type with no `source_map` row (the day's steps are the type
+    `steps`) is one question per type on «Ждёт вас»: one of the owner's kinds (for steps, those
+    counted in steps or times), a new kind named from the type (created only by this answer), or
+    "don't record". The records of the type wait in `source_pending` and are imported by the
+    answer, which is kept in `source_map`.
+14. **The amount** follows the kind's unit, exactly in thousandths: `steps` the steps, `km` the
+    metres (a thousandth of a km is a metre), `m` the metres, `min` the seconds rounded to a
+    thousandth of a minute, `count` one workout (the steps for the day's steps), a free unit one
+    workout (nothing for the day's steps). A record without the figure the unit needs is not an
+    entry. A kind that takes the day's steps does not add an activity's steps again.
+15. **A manual entry and a device's** of one kind and day may describe the same thing: the program
+    opens one question per kind and day (keep both, keep the watch's, keep mine) and does not
+    guess. Until the answer the owner's entry counts and the device's is **held**: kept, shown in
+    no total. «Keep both» releases it; «keep the watch's» releases it and deletes the owner's
+    entries of that kind and day with a revision; «keep mine» deletes the device's and remembers
+    their ids, so a re-sync does not bring them back. After the answer, later device entries of
+    that kind and day follow it («keep mine» skips them, the others count). A device entry is
+    never a duplicate of the owner's within the hour: it is this question.
+16. **A device title is data.** The activity's title is kept in `title` and shown; the entry's
+    words are neutral («Garmin: бег»), and no kind, question or instruction comes from a title.
+    Entries answer `source` (`garmin`) and their `detail` names it, so the tab labels them.
+17. **The store** gains `0002-sources.sql`: `entry.held`, `entry.title`, a unique `source_ref`,
+    `waiting.about_ref`, and the tables `source_pending`, `source_skip` and `source_event`. The
+    event `activity.day_changed {day}` says that a source's entries of a day changed.
+
 ## Consequences
 
 - Every number about the owner's activity is computed by this program; the agent and the clients

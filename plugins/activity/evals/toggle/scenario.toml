@@ -6,4 +6,4 @@ target = ["container", "vm"]
 model = "none"
 seed = 20261215
 timeout_s = 600
-# crates/core/tests/plugins.rs: the_activity_package_is_a_plugin_of_the_host
+# crates/core/tests/plugins.rs: the_activity_package_is_a_plugin_of_the_host; with garmin off, crates/plugin-activity/tests/sources.rs: garmin_off_leaves_activity_as_it_was
