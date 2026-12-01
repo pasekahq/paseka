@@ -808,13 +808,19 @@ fn the_assistants_settings_live_in_settings_with_the_warning() {
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("the nav");
-    assert!(!nav.contains("#/advanced"), "a top tab of the prompts: {nav}");
+    assert!(
+        !nav.contains("#/advanced"),
+        "a top tab of the prompts: {nav}"
+    );
     let tabs = app
         .split("function settingsTabs(main, current) {")
         .nth(1)
         .and_then(|rest| rest.split("\n  }\n").next())
         .expect("the settings' sub-tabs");
-    assert!(tabs.contains("tab(SECRETARY, t('adv_title'), 'secretary')"), "{tabs}");
+    assert!(
+        tabs.contains("tab(SECRETARY, t('adv_title'), 'secretary')"),
+        "{tabs}"
+    );
     assert!(app.contains("const SECRETARY = '#/settings/secretary';"));
     let page = app
         .split("function renderAdvanced() {")
