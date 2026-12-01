@@ -319,6 +319,45 @@ pub fn connect_remembering(
     (Sessions(sessions), warnings)
 }
 
+/// Calls tool `tool` of `server` once with `arguments` on a session of its own, ended after the
+/// call, outside any turn: the call's `structuredContent`, or the error text of a refused or
+/// failed call with secrets masked.
+///
+/// # Errors
+/// The server could not be reached, refused the call or answered without `structuredContent`.
+pub fn call_tool(server: &Server, tool: &str, arguments: &Value) -> Result<Value, String> {
+    let interrupt = Interrupt::new();
+    let (link, _) = Link::start(server, Arc::new(SystemClock), &interrupt, 0)?;
+    let params = serde_json::json!({"name": tool, "arguments": arguments});
+    let structured = Mutex::new(None);
+    let output = link.call(true, server.timeout, &interrupt, |session, deadline| {
+        let result = session.request(
+            "tools/call",
+            Some(params.clone()),
+            deadline,
+            Some(&interrupt),
+        )?;
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            let text = result
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("the tool answered an error without a text");
+            return Ok(crate::tools::Output::error(text));
+        }
+        *structured.lock().unwrap_or_else(PoisonError::into_inner) =
+            result.get("structuredContent").cloned();
+        Ok(crate::tools::Output::ok(String::new()))
+    });
+    link.close();
+    if output.is_error {
+        return Err(link.mask(&output.content));
+    }
+    structured
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or_else(|| format!("{tool} answered without structuredContent"))
+}
+
 /// Where a registration candidate comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Origin {

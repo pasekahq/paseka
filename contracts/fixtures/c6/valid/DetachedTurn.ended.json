@@ -1,0 +1,12 @@
+{
+  "turn": "1764590400000000-7",
+  "session": "owner",
+  "card": "h_0000000a",
+  "state": "ended",
+  "since": 1764590400.5,
+  "elapsed_s": 95.0,
+  "step": 5,
+  "last_tool": "web_search",
+  "outcome": "completed",
+  "answer": "There are 42."
+}

@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.19.0
+- `InterruptRequest.turn`, methods `detached_turn` and `rerun_detached` with `DetachedTurnRequest` and
+  `DetachedTurn` (additive, ADR-0140 sections 3, 4 and 9): `interrupt` with `turn` stops that detached
+  turn of the session only; `detached_turn` reads one detached turn by its id alone (its session,
+  card, state, step, elapsed seconds, last tool and, once ended, outcome, answer and line);
+  `rerun_detached` runs a detached turn an `interrupt` stopped again under the same id as a new turn
+  of its background session.
+
 ## C2 0.9.0
 - New tools (additive, ADR-0140 sections 4 and 9). `hive_register_turn` (`HiveRegisterTurnInput`:
   `turn_id`, a C6 `TurnId`; `title`, `goal`, the owner's words verbatim, `description` and

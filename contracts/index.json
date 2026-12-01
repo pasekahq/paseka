@@ -50,7 +50,7 @@
   "C6": {
     "file": "c6-runtime-adapter.schema.json",
     "kind": "json-schema",
-    "version": "0.18.0",
+    "version": "0.19.0",
     "status": "draft",
     "title": "Runtime adapter",
     "source": "product shape §2.3, ADR-0102, ADR-0109, ADR-0138, ADR-0140"

@@ -101,6 +101,7 @@ impl Engine for ChatSession {
     fn interrupt(&mut self) -> Result<Interrupted, EngineError> {
         let request = InterruptRequest {
             session: self.key.clone(),
+            turn: None,
         };
         let answer = self
             .client

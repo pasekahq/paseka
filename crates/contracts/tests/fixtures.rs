@@ -271,6 +271,9 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::Delivery>("c6/valid/Delivery.silent_done.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.no_answer.json");
     roundtrip::<c::DeliveryReport>("c6/valid/DeliveryReport.sent.json");
+    roundtrip::<c::DetachedTurn>("c6/valid/DetachedTurn.ended.json");
+    roundtrip::<c::DetachedTurn>("c6/valid/DetachedTurn.running.json");
+    roundtrip::<c::DetachedTurnRequest>("c6/valid/DetachedTurnRequest.basic.json");
     roundtrip::<c::DraftBugReport>("c6/valid/DraftBugReport.error.json");
     roundtrip::<c::DraftBugReport>("c6/valid/DraftBugReport.story.json");
     roundtrip::<c::DraftBugReportRequest>("c6/valid/DraftBugReportRequest.full.json");
@@ -291,6 +294,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::InjectResponse>("c6/valid/InjectResponse.accepted.json");
     roundtrip::<c::InjectResponse>("c6/valid/InjectResponse.busy.json");
     roundtrip::<c::InterruptRequest>("c6/valid/InterruptRequest.session.json");
+    roundtrip::<c::InterruptRequest>("c6/valid/InterruptRequest.turn.json");
     roundtrip::<c::InterruptResponse>("c6/valid/InterruptResponse.idle.json");
     roundtrip::<c::InterruptResponse>("c6/valid/InterruptResponse.running.json");
     roundtrip::<c::JobResult>("c6/valid/JobResult.ok.json");
@@ -356,6 +360,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
     refused::<c::CorePromptRestoreRequest>("c6/invalid/CorePromptRestoreRequest.extra_text.json");
+    refused::<c::DetachedTurnRequest>("c6/invalid/DetachedTurnRequest.extra_session.json");
     refused::<c::DraftBugReportRequest>("c6/invalid/DraftBugReportRequest.extra_tools.json");
     refused::<c::InboxTurnsRequest>("c6/invalid/InboxTurnsRequest.extra_field.json");
     refused::<c::InjectResponse>("c6/invalid/InjectResponse.extra_field.json");

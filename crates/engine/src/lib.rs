@@ -10,10 +10,12 @@ pub mod archive;
 pub mod compress;
 pub mod config;
 pub mod events;
+pub mod executor;
 pub mod feedback;
 pub mod garden;
 pub mod gateway;
 pub mod goals;
+pub mod hive;
 pub mod images;
 pub mod jobs;
 pub mod journal;
@@ -33,5 +35,5 @@ pub mod zone;
 
 /// Wire types of the contracts this module speaks (`[package.metadata.paseka] contracts`).
 pub mod wire {
-    pub use paseka_contracts::generated::{c4g, c6, c7, c8, c10, c12};
+    pub use paseka_contracts::generated::{c2, c4g, c6, c7, c8, c10, c12};
 }
