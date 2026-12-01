@@ -619,36 +619,16 @@ impl Host {
 
     /// The `(listener, tool)` pairs that take event `name` of `emitter` now.
     fn listeners(&self, emitter: &str, name: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for package in self.packages() {
-            if !self.enabled(package.name()) {
-                continue;
-            }
-            let listens = |event: &str| {
-                emitter == "core"
-                    || emitter == package.name()
-                    || package
-                        .manifest
-                        .uses
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|u| {
-                            u.plugin == emitter
-                                && u.events
-                                    .as_deref()
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .any(|e| e == event)
-                        })
-            };
-            for on in package.manifest.on.as_deref().unwrap_or_default() {
-                if on.event == name && listens(name) {
-                    out.push((package.name().to_owned(), on.tool.clone()));
-                }
-            }
-        }
-        out
+        listeners_among(&self.enabled_packages(), emitter, name)
+    }
+
+    /// The installed packages that are enabled now: one discovery of the manifests and one
+    /// registry read per package, so a caller with many events asks once, not once per event.
+    fn enabled_packages(&self) -> Vec<Package> {
+        self.packages()
+            .into_iter()
+            .filter(|p| self.enabled(p.name()))
+            .collect()
     }
 
     /// Writes the declared events of a successful response to the outbox in one transaction:
@@ -674,21 +654,25 @@ impl Host {
             .iter()
             .map(|e| Value::Object(e.payload.clone()).to_string())
             .collect();
-        let listeners: Vec<Vec<(String, String)>> = kept
-            .iter()
-            .map(|e| self.listeners(package.name(), &e.name))
-            .collect();
+        // The listeners of each event name once per response: an answer that files a hundred
+        // days read every manifest a hundred times before (seconds under a slow disk).
+        let enabled = self.enabled_packages();
+        let mut listeners: HashMap<&str, Vec<(String, String)>> = HashMap::new();
+        for e in &kept {
+            listeners
+                .entry(e.name.as_str())
+                .or_insert_with(|| listeners_among(&enabled, package.name(), &e.name));
+        }
         let events: Vec<Emitted<'_>> = kept
             .iter()
             .zip(&payloads)
-            .zip(&listeners)
-            .map(|((e, payload), listeners)| Emitted {
+            .map(|(e, payload)| Emitted {
                 emitter: package.name(),
                 name: &e.name,
                 day: e.day.as_deref(),
                 payload,
                 at: now,
-                listeners,
+                listeners: &listeners[e.name.as_str()],
             })
             .collect();
         let written = lock(&self.registry).emit_all(&events);
@@ -1351,6 +1335,37 @@ impl Host {
         );
         self.prompt(plugin, id)
     }
+}
+
+/// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`.
+fn listeners_among(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for package in packages {
+        let listens = |event: &str| {
+            emitter == "core"
+                || emitter == package.name()
+                || package
+                    .manifest
+                    .uses
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|u| {
+                        u.plugin == emitter
+                            && u.events
+                                .as_deref()
+                                .unwrap_or_default()
+                                .iter()
+                                .any(|e| e == event)
+                    })
+        };
+        for on in package.manifest.on.as_deref().unwrap_or_default() {
+            if on.event == name && listens(name) {
+                out.push((package.name().to_owned(), on.tool.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// The factory text of `package`'s prompt `id` and its sha256.
