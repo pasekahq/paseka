@@ -916,3 +916,48 @@ fn a_stat_never_says_unknown_twice() {
         "{stat}"
     );
 }
+
+#[test]
+fn the_models_page_compares_models_not_aliases() {
+    // The red line "in the server settings: ..." is for a config that names another model than the
+    // one in force. `chat` and `sonnet` both run claude-sonnet-5-5, so the line is for the
+    // resolved model (and effort), not for two different aliases.
+    let (_, asset) = paseka_api::assets::find("/app.js").unwrap();
+    let app = String::from_utf8_lossy(asset.bytes).into_owned();
+    let row = app
+        .split("function chatRow(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n  function windowRow(").next())
+        .expect("the conversation's row");
+    assert!(
+        row.contains("!sameRoute(chat.default, chat.configured)"),
+        "the line compares aliases: {row}"
+    );
+    assert!(
+        !row.contains("chat.default !== chat.configured"),
+        "the line compares aliases: {row}"
+    );
+    assert!(
+        row.contains("candidateText(c)") && row.contains("resolved(a) === resolved(b)"),
+        "two aliases are equal when their resolved model and effort are: {row}"
+    );
+}
+
+#[test]
+fn the_save_button_does_not_squeeze_the_model_list() {
+    // With "Сохранить" shown the list was left ~125 px and cut the name to «claude-sonn…»: the
+    // button wraps under the list instead, and the list keeps a basis for a whole model name.
+    let (_, asset) = paseka_api::assets::find("/base.css").unwrap();
+    let css = String::from_utf8_lossy(asset.bytes).into_owned();
+    let control = css
+        .lines()
+        .find(|l| l.starts_with(".mod-control {"))
+        .expect("the control's rule");
+    assert!(control.contains("flex-wrap: wrap"), "{control}");
+    assert!(!control.contains("nowrap"), "{control}");
+    let list = css
+        .lines()
+        .find(|l| l.starts_with(".mod-control select:first-child"))
+        .expect("the list's rule");
+    assert!(list.contains("flex: 1 1 15em"), "{list}");
+}

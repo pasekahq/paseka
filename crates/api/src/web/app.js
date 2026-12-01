@@ -1025,6 +1025,14 @@
       const c = all.find(function (x) { return x.alias === alias; });
       return c && c.model ? candidateText(c) + ' (' + alias + ')' : alias;
     };
+    // Two aliases are the same route for the owner when they run the same model with the same
+    // effort (`chat` and `sonnet` both on claude-sonnet-5-5); an alias the gateway does not
+    // resolve is only equal to itself.
+    const resolved = function (alias) {
+      const c = all.find(function (x) { return x.alias === alias; });
+      return c && c.model ? candidateText(c) : null;
+    };
+    const sameRoute = function (a, b) { return a === b || (resolved(a) !== null && resolved(a) === resolved(b)); };
     // The aliases offered: the ladder's, which `/model` names, and the ones in force or configured;
     // every alias of the gateway when that leaves no choice.
     const ladder = function (alias) { return (page_.routes || []).some(function (r) { return r.alias === alias && r.kind === 'ladder'; }); };
@@ -1059,7 +1067,7 @@
     }
     const lines = [];
     if (chat.current !== chat.default) lines.push(h('p.small.mod-reserve', { text: t('mod_chat_session', { m: label(chat.current), d: label(chat.default) }) }));
-    if (chat.configured && chat.default !== chat.configured) lines.push(h('p.small.mod-reserve.mod-differs', { text: t('mod_chat_differs', { m: label(chat.configured) }) }));
+    if (chat.configured && !sameRoute(chat.default, chat.configured)) lines.push(h('p.small.mod-reserve.mod-differs', { text: t('mod_chat_differs', { m: label(chat.configured) }) }));
     return h('li.mod-row.mod-chat', null,
       h('div.mod-what', null, h('b', { text: t('mod_use_conversation') }), h('span.small.muted.mod-hint', { text: t('mod_hint_conversation') })),
       control,
