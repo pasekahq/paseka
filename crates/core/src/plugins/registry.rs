@@ -400,12 +400,12 @@ impl Registry {
         let mut ids = Vec::with_capacity(events.len());
         {
             let mut outbox = tx
-                .prepare_cached(
+                .prepare(
                     "INSERT INTO outbox (emitter, name, day, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(|e| sql(&e))?;
             let mut delivery = tx
-                .prepare_cached(
+                .prepare(
                     "INSERT INTO delivery (outbox_id, listener, tool, next_at) VALUES (?1, ?2, ?3, ?4)",
                 )
                 .map_err(|e| sql(&e))?;
