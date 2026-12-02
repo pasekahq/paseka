@@ -3,8 +3,8 @@
 
 Every call is appended to STATE/calls.jsonl, a `steer` or `answer` call with the text it read on stdin. `get JOB --json`
 exits 2 until STATE/reply-JOB.json exists, then prints it. `status JOB --json` prints STATE/status.json. `cancel JOB`,
-`rerun JOB`, `steer JOB` and `answer JOB` exit 0, or 1 while STATE/VERB-mode reads `fail`. Any other verb, `send` among
-them, exits 1.
+`rerun JOB`, `steer JOB` and `answer JOB` exit 0. `get`, `cancel`, `rerun`, `steer` and `answer` exit 1 while
+STATE/VERB-mode reads `fail`. Any other verb, `send` among them, exits 1.
 """
 import json
 import sys
@@ -26,6 +26,9 @@ def failing(name):
 
 
 if verb == 'get':
+    if failing(verb):
+        print('get refused', file=sys.stderr)
+        sys.exit(1)
     reply = state / f'reply-{args[0]}.json'
     if not reply.exists():
         print('(turn running)')
