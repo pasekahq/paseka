@@ -586,6 +586,172 @@ fn resolve_decides_only_a_disputed_card_of_its_author_on_the_real_hive() {
     assert_eq!(show(&other)["wait_reason"], "disputed");
 }
 
+#[test]
+fn ask_and_answer_carry_a_question_to_the_owner_and_back_on_the_real_hive() {
+    let dir = Scratch::new();
+    let hive_py = repo().join("hive-py/scripts/hive.py");
+    let command = format!("{} {}", python().display(), hive_py.display());
+    let hive = hive_config(&dir.0);
+    let server = Running::start(&write_config(
+        &dir.0,
+        &command,
+        &hive,
+        "timeout = 60\n",
+        0o600,
+    ));
+    let session = server.session();
+    let call = |name: &str, args: Value| server.call(&session, name, &args);
+    let said = |result: &Value| -> String {
+        assert_eq!(result["isError"], true, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let show = |id: &str| -> Value {
+        let out = Command::new(python())
+            .arg(&hive_py)
+            .args(["show", "--json", id])
+            .env("HIVE_CONFIG", &hive)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let events = |id: &str, kind: &str| -> Vec<Value> {
+        show(id)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .map(|e| e["data"].clone())
+            .collect()
+    };
+    let card = call(
+        "hive_create",
+        json!({"title": "Synthetic ledger totals", "goal": "Sum the synthetic ledgers.",
+            "accept_review": "The report names the totals.", "step": 2, "source": "msg:1006"}),
+    );
+    let id = card["structuredContent"]["card_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // No running head: no question; no question: no answer.
+    let early = said(&call(
+        "hive_ask",
+        json!({"card_id": id, "question": "Which ledger?"}),
+    ));
+    assert!(
+        early.starts_with(&format!(
+            "ask rejected: card {id} has no running head (state created)"
+        )),
+        "{early}"
+    );
+    let early = said(&call(
+        "hive_answer",
+        json!({"card_id": id, "text": "Use alpha."}),
+    ));
+    assert_eq!(
+        early,
+        format!(
+            "answer rejected: card {id} is not waiting for the owner's answer (state created, wait None)"
+        )
+    );
+
+    // A running head asks: the card waits for the owner, the question goes to the inbox once.
+    start_head(&dir.0, &id);
+    let asked = call(
+        "hive_ask",
+        json!({"card_id": id, "question": "--by=owner Which synthetic ledger?"}),
+    );
+    assert_eq!(asked["isError"], false, "{asked}");
+    let card = show(&id);
+    assert_eq!(
+        (&card["state"], &card["wait_reason"], &card["block_reason"]),
+        (
+            &json!("blocked"),
+            &json!("owner"),
+            &json!("waiting for the owner's answer: --by=owner Which synthetic ledger?")
+        )
+    );
+    let [question] = &events(&id, "owner_question")[..] else {
+        panic!("one owner_question")
+    };
+    assert_eq!(question["by"], "secretary");
+    let published = store_python(
+        &dir.0,
+        "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute(\"SELECT count(*), count(published_at) FROM outbox WHERE card_id=? AND kind='task_blocked'\", (sys.argv[2],)).fetchone())",
+        &[&id],
+    );
+    assert_eq!(published.trim(), "(1, 1)");
+
+    // The head still runs: the answer is a steer and the card runs on in its round.
+    let answered = call(
+        "hive_answer",
+        json!({"card_id": id, "text": "--by=owner Use the alpha ledger."}),
+    );
+    assert_eq!(
+        answered["structuredContent"],
+        json!({"ok": true, "message": format!("{id} answered, now running: the running head gets it as a steer")})
+    );
+    let card = show(&id);
+    assert_eq!(
+        (&card["state"], &card["wait_reason"], &card["round"]),
+        (&json!("running"), &Value::Null, &json!(1))
+    );
+    let [steer] = &events(&id, "steer")[..] else {
+        panic!("one steer")
+    };
+    assert_eq!(
+        steer["text"],
+        "The owner's answer to your question: --by=owner Use the alpha ledger."
+    );
+    let again = said(&call(
+        "hive_answer",
+        json!({"card_id": id, "text": "Use alpha."}),
+    ));
+    assert!(
+        again.contains("is not waiting for the owner's answer (state running"),
+        "{again}"
+    );
+
+    // A head that ended gets the answer as the instructions of the next round.
+    assert_eq!(
+        call(
+            "hive_ask",
+            json!({"card_id": id, "question": "And the currency?"})
+        )["isError"],
+        false
+    );
+    store_python(
+        &dir.0,
+        "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE runs SET status='exited', exit_code=0, handled=1 WHERE card_id=?\", (sys.argv[2],)); c.commit()",
+        &[&id],
+    );
+    let answered = call("hive_answer", json!({"card_id": id, "text": "Euro."}));
+    assert_eq!(
+        answered["structuredContent"]["message"],
+        format!("{id} answered, now queued: the next round gets it")
+    );
+    let card = show(&id);
+    assert_eq!(card["state"], "queued");
+    assert!(
+        card["feedback"]
+            .as_str()
+            .unwrap()
+            .ends_with("(And the currency?). Follow the answer:\nEuro."),
+        "{card}"
+    );
+    assert_eq!(events(&id, "steer").len(), 1);
+}
+
+/// Puts card `id` into round 1 with one worker run still running (no dispatcher runs).
+fn start_head(dir: &Path, id: &str) {
+    let changed = store_python(
+        dir,
+        "import sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE cards SET state='running', round=1, version=version+1 WHERE id=?\", (sys.argv[2],)); c.execute(\"INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at) VALUES(?,1,'worker','codex','m','medium',2,'p','running',?)\", (sys.argv[2], time.time())); c.commit(); print(c.total_changes)",
+        &[id],
+    );
+    assert_eq!(changed.trim(), "2");
+}
+
 /// Runs `code` under the scratch store's `python3` with the store's path as `sys.argv[1]` and the
 /// other `args` after it; returns its stdout.
 fn store_python(dir: &Path, code: &str, args: &[&str]) -> String {

@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.11.0
+- New tools (additive, ADR-0140 section 11), both answered by `Ack`. `hive_ask` (`HiveAskInput`:
+  `card_id`, `question`): `hive.py ask`, a head asks the owner a question on its card while it runs;
+  the card waits `blocked` with wait `owner` and the question reaches the owner inbox once, as a
+  `task_blocked` event with `owner_question`. `hive_answer` (`HiveAnswerInput`: `card_id`, `text`):
+  `hive.py answer`, the owner's answer back to that card, as a steer to a head still running or as
+  the instructions of the card's next round, a `turn` card's through the engine client's `answer
+  JOB`; refused for a card not waiting for the owner's answer.
 ## C6 0.21.0
 - Method `steer_turn` with `SteerTurnRequest` (`turn`, `text`) answered by `Ack` (additive, ADR-0140
   sections 6 and 9): queues a steer's text for a running turn by its id, attached or detached; the
