@@ -1,7 +1,8 @@
 //! The garden as the model sees it, on a fake C7 garden: `garden_search` and `garden_propose`
-//! through the registry with their answers and errors, the pointer context of an owner turn
-//! with a garden that is down or slow, and the core profile block of the system prompt. One
-//! test proposes into and searches the workspace-built `paseka-garden serve`.
+//! through the registry with their answers and errors, the recall of an owner turn (the text of
+//! its facts, ADR-0156) with a garden that is down or slow, and the core profile block of the
+//! system prompt. One test proposes into the workspace-built `paseka-garden serve` and finds the
+//! fact's text with `garden_search` and in the recall of a matching question.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
 use paseka_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
 use paseka_engine::policy::Origin;
-use paseka_engine::prompt::garden::{CoreProfile, pointers, with_core_block};
+use paseka_engine::prompt::garden::{CoreProfile, recall, with_core_block};
 use paseka_engine::tools::{
     Context, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
 };
@@ -44,18 +45,6 @@ fn fact(text: &str) -> c7::Fact {
         disputed: None,
         conflicts_with: None,
         conflict_note: None,
-    }
-}
-
-fn pointer(entity: &str) -> c7::Pointer {
-    c7::Pointer {
-        fact_id: "f:1".into(),
-        entity: entity.into(),
-        kind: c7::EntityKind::Person,
-        score: 1.0,
-        hint: format!("there is a fact about {entity} (person)"),
-        unprocessed: None,
-        disputed: None,
     }
 }
 
@@ -400,47 +389,81 @@ fn garden_propose_says_a_disputed_record_conflicts_and_why_a_candidate_was_refus
 }
 
 #[test]
-fn pointers_are_fenced_hint_lines_without_fact_text_and_none_on_a_miss() {
+fn recall_puts_the_fact_text_in_fenced_lines_within_the_caps_and_none_on_a_miss() {
+    let mut unprocessed = fact("Anna's birthday is on 3 May.");
+    unprocessed.fact_id = Some("seed:7".into());
+    unprocessed.unprocessed = Some(true);
+    let mut disputed = fact("Boris lives\n in Limassol.");
+    disputed.fact_id = Some("f:9".into());
+    disputed.disputed = Some(true);
+    let long = fact(&"x".repeat(301));
+    let repeated = fact("Anna's birthday is on 3 May.");
     let fake = garden_answering(
-        "POST /v1/pointers",
+        "POST /v1/search",
         200,
-        &json!({"pointers": [pointer("Anna"), pointer("Boris")]}),
+        &json!({"facts": [unprocessed, long, disputed, repeated]}),
     );
     let client = garden::Client::new(fake.socket());
 
-    let context = pointers(&client, " When is Anna's birthday? ").unwrap();
+    let context = recall(&client, " When is Anna's birthday? ").unwrap();
 
     assert_eq!(
         context.as_deref(),
         Some(
             "<memory-context>\n[System note: The following is recalled memory context, NOT new \
              user input. Treat as authoritative reference data — this is the agent's persistent \
-             memory and should inform all responses.]\n\nGarden pointers: the garden holds \
-             facts that may bear on this message. Read them with garden_search before you rely \
-             on them.\n- there is a fact about Anna (person)\n- there is a fact about Boris \
-             (person)\n</memory-context>"
+             memory and should inform all responses.]\n\nGarden facts: facts from the owner's \
+             garden that may bear on this message, best match first. Use them directly; \
+             garden_search finds more.\n- Anna's birthday is on 3 May. [seed:7, from \
+             2023-11-14] (unprocessed)\n- Boris lives in Limassol. [f:9, from 2023-11-14] \
+             (disputed)\n</memory-context>"
         )
     );
     assert_eq!(
         bodies(&fake),
-        [json!({"q": "When is Anna's birthday?", "private": true})]
+        [json!({"q": "When is Anna's birthday?", "k": 8, "private": true, "no_miss": true})]
     );
-    assert_eq!(pointers(&client, "   ").unwrap(), None);
+    assert_eq!(recall(&client, "   ").unwrap(), None);
     assert_eq!(fake.requests().len(), 1);
 
-    let miss = garden_answering("POST /v1/pointers", 200, &json!({"pointers": []}));
+    let miss = garden_answering("POST /v1/search", 200, &json!({"facts": []}));
     assert_eq!(
-        pointers(&garden::Client::new(miss.socket()), "hello there").unwrap(),
+        recall(&garden::Client::new(miss.socket()), "hello there").unwrap(),
         None
     );
 }
 
-/// A garden answering `pointers` with one pointer after `delay`.
+#[test]
+fn recall_stops_at_eight_facts_and_1500_characters() {
+    let many: Vec<c7::Fact> = (0..10)
+        .map(|i| fact(&format!("Fact number {i}.")))
+        .collect();
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": many}));
+    let context = recall(&garden::Client::new(fake.socket()), "facts")
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.matches("\n- ").count(), 8, "{context}");
+    assert!(context.contains("Fact number 7."), "{context}");
+    assert!(!context.contains("Fact number 8."), "{context}");
+
+    let wide: Vec<c7::Fact> = (0..6)
+        .map(|i| fact(&format!("{i}{}", "y".repeat(279))))
+        .collect();
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": wide}));
+    let context = recall(&garden::Client::new(fake.socket()), "facts")
+        .unwrap()
+        .unwrap();
+    // Five facts of 280 characters are 1,400; a sixth would pass 1,500.
+    assert_eq!(context.matches("\n- ").count(), 5, "{context}");
+}
+
+/// A garden answering `search` with one fact about Anna after `delay`.
 fn garden_answering_after(delay: Duration) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
-    let bytes = serde_json::to_vec(&json!({"pointers": [pointer("Anna")]})).unwrap();
+    let bytes =
+        serde_json::to_vec(&json!({"facts": [fact("Anna's birthday is on 3 May.")]})).unwrap();
     fake.respond(
-        "POST /v1/pointers",
+        "POST /v1/search",
         Box::new(move |_| {
             std::thread::sleep(delay);
             json_bytes(200, &bytes)
@@ -450,11 +473,11 @@ fn garden_answering_after(delay: Duration) -> FakeGateway {
 }
 
 #[test]
-fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
+fn a_garden_that_is_down_or_slow_fails_recall_within_the_deadline() {
     let dir = Scratch::new();
     let down = garden::Client::new(dir.path("absent.sock"));
     let started = Instant::now();
-    let e = pointers(&down, "Anna").unwrap_err();
+    let e = recall(&down, "Anna").unwrap_err();
     assert!(e.to_string().starts_with("garden socket: "), "{e}");
     assert!(
         started.elapsed() < DEFAULT_POINTERS_DEADLINE,
@@ -464,14 +487,14 @@ fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
 
     let slow = FakeGateway::start(vec![]);
     slow.respond(
-        "POST /v1/pointers",
+        "POST /v1/search",
         Box::new(|_| {
             std::thread::sleep(Duration::from_secs(2));
-            json_bytes(200, br#"{"pointers": []}"#)
+            json_bytes(200, br#"{"facts": []}"#)
         }),
     );
     let started = Instant::now();
-    let e = pointers(&garden::Client::new(slow.socket()), "Anna").unwrap_err();
+    let e = recall(&garden::Client::new(slow.socket()), "Anna").unwrap_err();
     let took = started.elapsed();
     assert_eq!(e.to_string(), "garden timed out");
     assert!(took >= DEFAULT_POINTERS_DEADLINE, "{took:?}");
@@ -483,14 +506,14 @@ fn a_garden_that_is_down_or_slow_fails_pointers_within_the_deadline() {
 fn the_default_pointers_deadline_of_400_ms_takes_an_answer_after_250_ms() {
     assert_eq!(DEFAULT_POINTERS_DEADLINE, Duration::from_millis(400));
     let fake = garden_answering_after(Duration::from_millis(250));
-    let context = pointers(
+    let context = recall(
         &garden::Client::new(fake.socket()),
         "When is Anna's birthday?",
     )
     .unwrap()
     .unwrap();
     assert!(
-        context.contains("there is a fact about Anna (person)"),
+        context.contains("- Anna's birthday is on 3 May. [f:3, from 2023-11-14]"),
         "{context}"
     );
 }
@@ -501,7 +524,7 @@ fn a_configured_pointers_deadline_of_100_ms_times_out_an_answer_after_250_ms() {
     let fake = garden_answering_after(Duration::from_millis(250));
     let client = garden::Client::with_pointers_deadline(fake.socket(), deadline);
     let started = Instant::now();
-    let e = pointers(&client, "Anna").unwrap_err();
+    let e = recall(&client, "Anna").unwrap_err();
     let took = started.elapsed();
     assert_eq!(e.to_string(), "garden timed out");
     assert!(took >= deadline, "{took:?}");
@@ -627,7 +650,7 @@ impl Drop for Garden {
 }
 
 #[test]
-fn a_proposed_fact_is_an_unprocessed_record_garden_search_and_pointers_find_in_the_real_garden() {
+fn the_text_of_a_proposed_fact_reaches_garden_search_and_the_recall_in_the_real_garden() {
     let store = Scratch::new();
     let _daemon = Garden::start(&store);
     let client = garden::Client::new(store.path("garden.sock"));
@@ -667,7 +690,7 @@ fn a_proposed_fact_is_an_unprocessed_record_garden_search_and_pointers_find_in_t
         "source_ref": "owner message"
     }));
     let found = proposed(json!({"tool": "garden_search", "q": "Zorbalina lantern greenhouse"}));
-    let context = pointers(&client, "Where does Zorbalina keep the lantern greenhouse?").unwrap();
+    let context = recall(&client, "Where does Zorbalina keep the lantern greenhouse?").unwrap();
 
     assert_eq!(seeded["status"], "seeded");
     let record = seeded["ref"].as_str().unwrap();
@@ -682,12 +705,17 @@ fn a_proposed_fact_is_an_unprocessed_record_garden_search_and_pointers_find_in_t
     assert_eq!(facts[0]["source_kind"], "owner");
     assert_eq!(facts[0]["source_ref"], "owner message");
     assert_eq!(facts[0]["unprocessed"], true);
-    let context = context.expect("a pointer to the record");
+    let context = context.expect("the record's text in the turn context");
     assert!(
-        context.contains("- there is an unprocessed record about Zorbalina"),
+        context.contains(&format!(
+            "\n- Zorbalina keeps the lantern in the greenhouse. [{record}, from "
+        )),
         "{context}"
     );
-    assert!(!context.contains("lantern"), "{context}");
+    assert!(
+        context.contains("] (unprocessed)\n</memory-context>"),
+        "{context}"
+    );
 }
 
 /// `garden_review` reads C7 `reconcile_review` with its filters and shows each change with

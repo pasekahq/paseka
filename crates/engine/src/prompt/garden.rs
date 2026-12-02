@@ -1,15 +1,16 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The garden in the prompt (ADR-0047 section 3, ADR-0077): the pinned core profile the garden
-//! renders to `garden.core_file`, the last block of a session's system prompt, and the pointer
-//! lines of C7 `pointers`, the ephemeral context of an owner turn.
+//! renders to `garden.core_file`, the last block of a session's system prompt, and the recall of
+//! an owner turn, the text of the facts C7 `search` finds for it, its ephemeral context
+//! (ADR-0156).
 
 use std::path::PathBuf;
 
-use paseka_contracts::generated::c7::{PointersRequest, PointersResponse};
+use paseka_contracts::generated::c7::{Fact, SearchRequest};
 
 use super::Error;
 use super::memory::{FRAME, entries, render_framed};
-use crate::garden;
+use crate::{garden, zone};
 
 /// The garden's default `garden.core_char_limit` (ADR-0047 section 4).
 pub const DEFAULT_CORE_CHAR_LIMIT: usize = 1375;
@@ -17,9 +18,18 @@ pub const DEFAULT_CORE_CHAR_LIMIT: usize = 1375;
 /// The header of the core profile block.
 const CORE_HEADER: &str = "GARDEN CORE PROFILE (pinned facts about the owner, read-only)";
 
-/// The first line of the pointer lines; one `- <hint>` line per pointer follows.
-const POINTERS_HEADER: &str = "Garden pointers: the garden holds facts that may bear on this \
-    message. Read them with garden_search before you rely on them.";
+/// Most facts of an owner turn's recall (ADR-0156 section 1).
+pub const RECALL_K: usize = 8;
+/// Most characters of fact text of an owner turn's recall (ADR-0156 section 1).
+pub const RECALL_CHAR_BUDGET: usize = 1500;
+/// Characters of the longest fact an owner turn's recall shows; a longer one is left to
+/// `garden_search` (ADR-0156 section 1).
+pub const RECALL_MAX_FACT_CHARS: usize = 300;
+
+/// The first line of the recalled facts; one `- <text> [<fact id>, from <date>]` line per fact
+/// follows.
+const RECALL_HEADER: &str = "Garden facts: facts from the owner's garden that may bear on this \
+    message, best match first. Use them directly; garden_search finds more.";
 
 /// The fence and system note around recalled context in a turn's input.
 const MEMORY_CONTEXT_OPEN: &str = "<memory-context>\n[System note: The following is recalled \
@@ -66,37 +76,82 @@ pub fn with_core_block(prompt: &str, block: &str) -> String {
     }
 }
 
-/// The pointer context of an owner turn whose input is `prompt`: the header and one line per
-/// pointer C7 `pointers` returns, no fact text, in the fenced memory-context block; `None` for a
-/// blank prompt or a miss.
+/// The recall of an owner turn whose input is `prompt` (ADR-0156): the text of the facts C7
+/// `search` returns for it, best first, in the fenced memory-context block, within
+/// [`RECALL_K`] facts and [`RECALL_CHAR_BUDGET`] characters of fact text, a fact longer than
+/// [`RECALL_MAX_FACT_CHARS`] left out; `None` for a blank prompt or a miss. The call asks for
+/// private facts, queues no miss and ends within the client's `pointers` deadline.
 ///
 /// # Errors
-/// [`garden::Error`] of the call, a call past the client's `pointers` deadline included.
-pub fn pointers(garden: &garden::Client, prompt: &str) -> Result<Option<String>, garden::Error> {
+/// [`garden::Error`] of the call, a call past the client's deadline included.
+pub fn recall(garden: &garden::Client, prompt: &str) -> Result<Option<String>, garden::Error> {
     let q = prompt.trim();
     if q.is_empty() {
         return Ok(None);
     }
-    let found = garden.pointers(&PointersRequest {
+    let found = garden.recall(&SearchRequest {
         q: q.to_owned(),
-        k: None,
+        k: u64::try_from(RECALL_K).ok(),
         as_of: None,
         private: Some(true),
+        no_miss: Some(true),
     })?;
-    Ok(render_pointers(&found))
+    Ok(render_recall(&found.facts))
 }
 
-/// The header and one `- <hint>` line per pointer of `found` in the fenced memory-context
-/// block; `None` without pointers.
-fn render_pointers(found: &PointersResponse) -> Option<String> {
-    if found.pointers.is_empty() {
+/// The header and one line per fact of `facts` that fits the caps in the fenced memory-context
+/// block: `- <text> [<fact id>, from <date>]`, with `(unprocessed)` or `(disputed)` after it;
+/// `None` when no fact fits. A fact whose text repeats an earlier one is left out.
+fn render_recall(facts: &[Fact]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    let mut chars = 0;
+    for fact in facts {
+        if lines.len() == RECALL_K {
+            break;
+        }
+        let text = fact.fact.split_whitespace().collect::<Vec<_>>().join(" ");
+        let n = text.chars().count();
+        if n == 0 || n > RECALL_MAX_FACT_CHARS || texts.contains(&text) {
+            continue;
+        }
+        if chars + n > RECALL_CHAR_BUDGET {
+            break;
+        }
+        chars += n;
+        let mut line = format!("\n- {text} [");
+        if let Some(id) = fact.fact_id.as_deref() {
+            line.push_str(id);
+            line.push_str(", ");
+        }
+        line.push_str("from ");
+        line.push_str(&date(fact.valid_from));
+        line.push(']');
+        if fact.unprocessed == Some(true) {
+            line.push_str(" (unprocessed)");
+        }
+        if fact.disputed == Some(true) {
+            line.push_str(" (disputed)");
+        }
+        lines.push(line);
+        texts.push(text);
+    }
+    if lines.is_empty() {
         return None;
     }
-    let mut text = format!("{MEMORY_CONTEXT_OPEN}{POINTERS_HEADER}");
-    for pointer in &found.pointers {
-        text.push_str("\n- ");
-        text.push_str(&pointer.hint.replace(['\n', '\r'], " "));
-    }
-    text.push_str(MEMORY_CONTEXT_CLOSE);
-    Some(text)
+    Some(format!(
+        "{MEMORY_CONTEXT_OPEN}{RECALL_HEADER}{}{MEMORY_CONTEXT_CLOSE}",
+        lines.concat()
+    ))
+}
+
+/// The date of a Unix time, `YYYY-MM-DD`.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a Unix time in seconds"
+)]
+fn date(at: f64) -> String {
+    let at = zone::rfc3339(at.max(0.0) as u64);
+    at[..10].to_owned()
 }
