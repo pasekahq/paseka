@@ -1,12 +1,14 @@
 //! The client of the hive's executor `engine` (ADR-0140 section 4): `paseka-engine turn VERB JOB
-//! [--json]` reaches the detached turn JOB of `paseka-engine serve` over C6 by its id alone.
+//! [--json]` reaches the detached turn JOB of `paseka-engine serve` over C6 by its id alone, and
+//! `steer JOB` any running turn.
 
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
 use paseka_contracts::generated::c6::{
-    DetachedTurn, DetachedTurnRequest, DetachedTurnState, Error as WireError, InterruptRequest,
-    InterruptResponse, TurnOutcome,
+    Ack, DetachedTurn, DetachedTurnRequest, DetachedTurnState, Error as WireError,
+    InterruptRequest, InterruptResponse, SteerTurnRequest, TurnOutcome,
 };
 use serde_json::{Value, json};
 
@@ -53,17 +55,34 @@ impl Answer {
 /// Runs `verb` on detached turn `job` of the engine at `socket`: `get` answers [`RUNNING`] while
 /// the turn runs and, once it ended, `{"text", "files": []}`, its answer or a fixed line of its
 /// outcome; `status` its state, step, elapsed seconds, last tool, card and session; `cancel`
-/// interrupts it; `rerun` runs a stopped one again. Any other verb is refused.
-pub fn run(socket: &Path, verb: &str, job: &str) -> Answer {
+/// interrupts it; `rerun` runs a stopped one again; `steer` queues the text read from `stdin` for
+/// the running turn's next model request, 0 once queued or held already. Any other verb is
+/// refused.
+pub fn run(socket: &Path, verb: &str, job: &str, stdin: &mut dyn Read) -> Answer {
     let client = Client(gateway::Client::new(socket, TIMEOUT, TIMEOUT));
     let outcome = match verb {
         "get" => client.status(job).map(|turn| get(&turn)),
         "status" => client.status(job).map(|turn| Answer::ok(status(&turn))),
         "cancel" => client.cancel(job),
         "rerun" => client.rerun(job).map(|()| Answer::ok(String::new())),
+        "steer" => steer_text(stdin)
+            .and_then(|text| client.steer(job, text))
+            .map(|()| Answer::ok(String::new())),
         other => Err(format!("unsupported verb {other:?}")),
     };
     outcome.unwrap_or_else(|line| Answer::failed(&line))
+}
+
+/// The steer's text on `stdin`, which must not be empty.
+fn steer_text(stdin: &mut dyn Read) -> Result<String, String> {
+    let mut text = String::new();
+    stdin
+        .read_to_string(&mut text)
+        .map_err(|e| format!("steer: stdin: {e}"))?;
+    if text.is_empty() {
+        return Err("steer: no text on stdin".to_owned());
+    }
+    Ok(text)
 }
 
 /// The `get` answer of `turn`.
@@ -121,6 +140,23 @@ impl Client {
         serde_json::from_value::<DetachedTurn>(answer)
             .map(|_| ())
             .map_err(|_| "rerun_detached: answer off the contract".into())
+    }
+
+    /// C6 `steer_turn` of `job` with `text`.
+    fn steer(&self, job: &str, text: String) -> Result<(), String> {
+        let request = json!(SteerTurnRequest {
+            turn: job.into(),
+            text,
+        });
+        let answer = self.call("steer_turn", &request)?;
+        match serde_json::from_value::<Ack>(answer) {
+            Ok(Ack { ok: true, .. }) => Ok(()),
+            Ok(Ack { message, .. }) => Err(format!(
+                "steer_turn: not queued: {}",
+                message.as_deref().unwrap_or("no reason given")
+            )),
+            Err(_) => Err("steer_turn: answer off the contract".into()),
+        }
     }
 
     /// Interrupts `job` in its session; a turn an `interrupt` already stopped is stopped too.
