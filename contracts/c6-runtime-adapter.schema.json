@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c6-runtime-adapter.schema.json",
   "title": "RuntimeAdapter",
-  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
+  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `answer_detached`, `steer_turn`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
   "x-methods": [
     {
       "name": "inject",
@@ -55,6 +55,12 @@
       "name": "rerun_detached",
       "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn it never detached is `not_found`; one that runs, that ended other than `interrupted` (a `lost` one among them: it never runs again), or that it holds only in its journal is `bad_request`.",
       "input": "#/$defs/DetachedTurnRequest",
+      "output": "#/$defs/DetachedTurn"
+    },
+    {
+      "name": "answer_detached",
+      "description": "Runs one more turn of a detached turn that has ended, under the same id, as a new turn of its background session whose input is the owner's answer `text`, and answers it `running` (ADR-0140 section 11): the answer to the question its card asked, whose end is the card's result. A turn it never detached is `not_found`; one that runs, one that ended `lost` (it never runs again) or one it holds only in its journal is `bad_request`.",
+      "input": "#/$defs/AnswerDetachedRequest",
       "output": "#/$defs/DetachedTurn"
     },
     {
@@ -919,6 +925,26 @@
         "text": {
           "type": "string",
           "description": "The steer's text, verbatim.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "turn",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "AnswerDetachedRequest": {
+      "type": "object",
+      "description": "The owner's answer to the question of one ended detached turn's card, by the turn's id alone, the job of its hive card (ADR-0140 section 11).",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "The detached turn."
+        },
+        "text": {
+          "type": "string",
+          "description": "The owner's answer, verbatim.",
           "minLength": 1
         }
       },

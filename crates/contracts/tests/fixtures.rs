@@ -270,6 +270,7 @@ fn c5_fixtures_match_the_types() {
 #[test]
 fn c6_fixtures_match_the_types() {
     use paseka_contracts::generated::c6 as c;
+    roundtrip::<c::AnswerDetachedRequest>("c6/valid/AnswerDetachedRequest.basic.json");
     roundtrip::<c::CorePromptDecideRequest>("c6/valid/CorePromptDecideRequest.confirm.json");
     roundtrip::<c::CorePromptHistory>("c6/valid/CorePromptHistory.pending.json");
     roundtrip::<c::CorePromptRequest>("c6/valid/CorePromptRequest.basic.json");

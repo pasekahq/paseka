@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.22.0
+- Method `answer_detached` with `AnswerDetachedRequest` (`turn`, `text`) answered by `DetachedTurn`
+  (additive, ADR-0140 section 11): runs one more turn of an ended detached turn, under the same id,
+  as a new turn of its background session with the owner's answer as its input; its end is the
+  card's result. A turn that runs, ended `lost` or is held only in the journal is `bad_request`; one
+  the runtime never detached is `not_found`.
+
 ## C2 0.11.0
 - New tools (additive, ADR-0140 section 11), both answered by `Ack`. `hive_ask` (`HiveAskInput`:
   `card_id`, `question`): `hive.py ask`, a head asks the owner a question on its card while it runs;

@@ -61,7 +61,7 @@ use paseka_engine::zone::{self, Zone};
 use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
@@ -996,6 +996,12 @@ fn journaled(
         }
     };
     let sessions = connect_mcp(&servers, &mut tools, interrupt);
+    if let Some(detach) = detach {
+        let card = Arc::clone(detach.card());
+        tools.wrap(&mcp::prefixed_tool_name(hive::SERVER, hive::ASK), |inner| {
+            Box::new(hive::OwnCardAsk { inner, card })
+        });
+    }
     let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let template = Template {
         route: route.clone(),

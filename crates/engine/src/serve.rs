@@ -13,8 +13,9 @@
 //! ended background jobs to the owner inbox (ADR-0102). A top-level owner turn still running
 //! `engine.detach_after` after its start is detached without being stopped once its hive card is
 //! registered: it goes on writing a background session, its events end with `detached` and its
-//! session takes its next turn; `detached_turn`, `interrupt` with a turn and `rerun_detached` reach
-//! it by its id, and `steer_turn` queues a steer for a running turn's next model request (ADR-0140).
+//! session takes its next turn; `detached_turn`, `interrupt` with a turn, `rerun_detached` and
+//! `answer_detached`, one more turn on the owner's answer to its card's question, reach it by its
+//! id, and `steer_turn` queues a steer for a running turn's next model request (ADR-0140).
 //! The journal's record of a detached turn answers for it once memory no longer holds it, and
 //! [`lose_detached`] ends `lost` at the start every one a stop left running.
 
@@ -37,15 +38,15 @@ use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{Message, Role};
 use paseka_contracts::generated::c6::{
-    Ack, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
-    CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport, DetachedTurn as DetachedStatus,
-    DetachedTurnRequest, DetachedTurnState, DraftBugReport, DraftBugReportRequest, Empty,
-    Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
-    InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
-    RawMessage, RawSessionsPage, RawSessionsQuery, RawSkipped, RouteSet, SessionStatus,
-    SetRouteRequest, StatusRequest, SteerTurnRequest, SubmitTurnRequest, SubmitTurnResponse,
-    TurnEvent, TurnEventType, TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport,
-    TurnState,
+    Ack, AnswerDetachedRequest, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest,
+    CorePromptRestoreRequest, CorePromptSetRequest, CorePrompts, Delivery, DeliveryReport,
+    DetachedTurn as DetachedStatus, DetachedTurnRequest, DetachedTurnState, DraftBugReport,
+    DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
+    InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
+    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
+    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SteerTurnRequest,
+    SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
+    TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -208,11 +209,13 @@ pub struct Detaching {
 }
 
 /// What one run of a turn shares with the server: the journal home and input a runner seats for
-/// a turn that may detach, whether the server detached it, its progress and its steers.
+/// a turn that may detach, whether the server detached it and its card then, its progress and its
+/// steers.
 #[derive(Debug, Default)]
 pub struct Detach {
     seat: Mutex<Option<Seat>>,
     detached: AtomicBool,
+    card: Arc<OnceLock<String>>,
     progress: Arc<Progress>,
     steers: Arc<Steers>,
     background: Vec<Background>,
@@ -269,6 +272,11 @@ impl Detach {
     /// Set once the server detached the turn.
     pub fn detached(&self) -> &AtomicBool {
         &self.detached
+    }
+
+    /// The hive card of the turn, set as the server detaches it.
+    pub fn card(&self) -> &Arc<OnceLock<String>> {
+        &self.card
     }
 
     /// The turn's progress, which its runner records.
@@ -602,6 +610,7 @@ pub fn is_route_alias(text: &str) -> bool {
 /// A C6 method the server serves.
 #[derive(Debug, Clone, Copy)]
 enum Method {
+    AnswerDetached,
     CorePrompt(PromptMethod),
     DetachedTurn,
     DraftBugReport,
@@ -1439,7 +1448,10 @@ impl Server {
                 }
                 serde_json::to_vec(&self.inject(event, deadline)?)
             }
-            Method::Interrupt | Method::DetachedTurn | Method::RerunDetached => {
+            Method::Interrupt
+            | Method::DetachedTurn
+            | Method::RerunDetached
+            | Method::AnswerDetached => {
                 return self.handle(method, input).map(Some);
             }
             Method::DraftBugReport => {
@@ -2063,10 +2075,17 @@ impl Server {
 }
 
 impl Server {
-    /// The `200` answer of `interrupt`, `detached_turn` or `rerun_detached` with its `input`, or
-    /// its C6 error.
+    /// The `200` answer of `interrupt`, `detached_turn`, `rerun_detached` or `answer_detached`
+    /// with its `input`, or its C6 error.
     fn handle(&self, method: Method, input: Value) -> Result<Reply, Reply> {
-        let out = if let Method::Interrupt = method {
+        let out = if let Method::AnswerDetached = method {
+            let request: AnswerDetachedRequest =
+                serde_json::from_value(input).map_err(|_| invalid_body())?;
+            if !is_turn_id(&request.turn) || request.text.is_empty() {
+                return Err(invalid_body());
+            }
+            serde_json::to_vec(&self.again(&request.turn, Again::Answer(&request.text))?)
+        } else if let Method::Interrupt = method {
             let request: InterruptRequest =
                 serde_json::from_value(input).map_err(|_| invalid_body())?;
             if journal::check_key(&request.session).is_err()
@@ -2086,7 +2105,7 @@ impl Server {
             }
             serde_json::to_vec(&match method {
                 Method::DetachedTurn => self.detached_status(&request.turn)?,
-                _ => self.rerun(&request.turn)?,
+                _ => self.again(&request.turn, Again::Rerun)?,
             })
         }
         .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
@@ -2214,9 +2233,9 @@ impl Server {
         }
     }
 
-    /// Runs detached turn `turn`, which an `interrupt` stopped, again under its id as a new turn
-    /// of its background session ([`RERUN_PROMPT`]) on a thread of its own; its status then.
-    fn rerun(&self, turn: &str) -> Result<DetachedStatus, Reply> {
+    /// Runs detached turn `turn` once more under its id as a new turn of its background session
+    /// on a thread of its own, as `again` says; its status then.
+    fn again(&self, turn: &str, again: Again<'_>) -> Result<DetachedStatus, Reply> {
         let mut lanes = lock(&self.shared.lanes);
         let Some(detached) = lanes.detached_by_id(turn) else {
             drop(lanes);
@@ -2230,18 +2249,19 @@ impl Server {
                 },
             ));
         };
-        match &detached.record.ending {
-            None => return Err(error(ErrorCode::BadRequest, "the turn is running")),
-            Some((ending, _)) if ending.outcome != TurnOutcome::Interrupted => {
+        let prompt = match (&detached.record.ending, again) {
+            (None, _) => return Err(error(ErrorCode::BadRequest, "the turn is running")),
+            (Some((ending, _)), Again::Rerun) if ending.outcome != TurnOutcome::Interrupted => {
                 return Err(error(
                     ErrorCode::BadRequest,
                     "only a turn an interrupt stopped runs again",
                 ));
             }
-            Some(_) => {}
-        }
+            (Some(_), Again::Rerun) => RERUN_PROMPT,
+            (Some(_), Again::Answer(text)) => text,
+        };
         let mut request = detached.input.request.clone();
-        RERUN_PROMPT.clone_into(&mut request.prompt);
+        prompt.clone_into(&mut request.prompt);
         request.new = None;
         request.images = None;
         let input = Input {
@@ -2251,6 +2271,7 @@ impl Server {
         };
         let detach = Arc::new(Detach::default());
         detach.detached.store(true, Ordering::SeqCst);
+        detach.card.get_or_init(|| detached.record.card.clone());
         let interrupt = Interrupt::new();
         // Before the run starts, which journals its end with its last append.
         match self
@@ -2284,6 +2305,15 @@ impl Server {
         detached.steers = Arc::clone(&detach.steers);
         Ok(detached.status(now()))
     }
+}
+
+/// What runs a detached turn that has ended once more.
+#[derive(Debug, Clone, Copy)]
+enum Again<'a> {
+    /// `rerun_detached`: a turn an `interrupt` stopped continues ([`RERUN_PROMPT`]).
+    Rerun,
+    /// `answer_detached`: the owner's answer to its card's question is the input.
+    Answer(&'a str),
 }
 
 /// Starts `input` as turn `id` of its session, which runs none, on a thread that then runs the
@@ -2569,6 +2599,7 @@ fn commit(
             return None;
         }
     };
+    detach.card.get_or_init(|| card.to_owned());
     detach.detached.store(true, Ordering::SeqCst);
     let at = now();
     let next = lane.queue.pop_front();
@@ -2930,6 +2961,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         return Err(error(ErrorCode::BadRequest, "malformed request line"));
     }
     let method = match target.strip_prefix("/v1/").filter(|_| verb == "POST") {
+        Some("answer_detached") => Method::AnswerDetached,
         Some("core_prompts") => Method::CorePrompt(PromptMethod::List),
         Some("core_prompt") => Method::CorePrompt(PromptMethod::History),
         Some("core_prompt_set") => Method::CorePrompt(PromptMethod::Set),
