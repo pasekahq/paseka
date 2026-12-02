@@ -1256,12 +1256,12 @@ fn forget_in_an_owner_turn_sends_its_refs_to_the_garden_socket_of_the_config() {
         .clone()
         .unwrap();
     assert!(result.contains("\"queued\": 3"), "{result}");
-    // Each owner turn asks the garden for pointers first; without a responder they fail and the
-    // turns run without pointers.
+    // Each owner turn asks the garden for its recall first; without a responder it fails and the
+    // turns run without it.
     let sent: Vec<Value> = garden
         .requests()
         .iter()
-        .filter(|r| r.target() != "POST /v1/pointers")
+        .filter(|r| r.target() != "POST /v1/search")
         .map(|r| {
             assert_eq!(r.target(), "POST /v1/forget");
             serde_json::from_slice(&r.body).unwrap()
@@ -1433,9 +1433,9 @@ fn garden_config(fake: &FakeGateway, db: &Path, dir: &Path, garden: &str) -> Pat
 }
 
 #[test]
-fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carries_pointers() {
+fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carries_fact_text() {
     let fake = FakeGateway::start(vec![text_step("one"), text_step("two"), text_step("three")]);
-    let garden = pointing_garden();
+    let garden = recalling_garden();
     let dir = Scratch::new();
     let db = dir.0.join("journal.sqlite3");
     let core = dir.0.join("core.md");
@@ -1500,7 +1500,9 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
         "{first}"
     );
     assert!(
-        first.ends_with("\n- there is a fact about Anna (person)\n</memory-context>"),
+        first.ends_with(
+            "\n- Anna's birthday is on 3 May. [f:1, from 2023-11-14]\n</memory-context>"
+        ),
         "{first}"
     );
     assert!(!sent_input(&fake, 1).contains("<memory-context>"));
@@ -1509,15 +1511,15 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
         .requests()
         .iter()
         .map(|r| {
-            assert_eq!(r.target(), "POST /v1/pointers");
+            assert_eq!(r.target(), "POST /v1/search");
             serde_json::from_slice(&r.body).unwrap()
         })
         .collect();
     assert_eq!(
         asked,
         [
-            json!({"q": "When is Anna's birthday?", "private": true}),
-            json!({"q": "Thanks.", "private": true})
+            json!({"q": "When is Anna's birthday?", "k": 8, "private": true, "no_miss": true}),
+            json!({"q": "Thanks.", "k": 8, "private": true, "no_miss": true})
         ]
     );
     let rows = journal_rows(&db);
@@ -1534,15 +1536,15 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     );
 }
 
-/// A garden answering every `pointers` with one pointer to a fact about Anna.
-fn pointing_garden() -> FakeGateway {
+/// A garden answering every `search` with one fact about Anna.
+fn recalling_garden() -> FakeGateway {
     let garden = FakeGateway::start(vec![]);
     garden.respond(
-        "POST /v1/pointers",
+        "POST /v1/search",
         Box::new(|_| {
             json_bytes(
                 200,
-                br#"{"pointers": [{"fact_id": "f:1", "entity": "Anna", "kind": "person", "score": 1.0, "hint": "there is a fact about Anna (person)"}]}"#,
+                br#"{"facts": [{"fact": "Anna's birthday is on 3 May.", "entity": "e:1", "valid_from": 1700000000, "source_ref": "c8:1", "score": 1.0, "fact_id": "f:1"}]}"#,
             )
         }),
     );
@@ -1560,17 +1562,17 @@ fn tool_names(fake: &FakeGateway) -> Vec<String> {
 }
 
 #[test]
-fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_pointers_and_one_stderr_line() {
+fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_recall_and_one_stderr_line() {
     // The slow garden answers after 10 s; each turn must have ended before that.
     let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow = FakeGateway::start(vec![]);
     let flag = std::sync::Arc::clone(&answered);
     slow.respond(
-        "POST /v1/pointers",
+        "POST /v1/search",
         Box::new(move |_| {
             std::thread::sleep(std::time::Duration::from_secs(10));
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            json_bytes(200, br#"{"pointers": []}"#)
+            json_bytes(200, br#"{"facts": []}"#)
         }),
     );
     let dir = Scratch::new();
@@ -1598,10 +1600,10 @@ fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_pointers_and_one_s
         let lines = stderr(&out);
         assert_eq!(lines.lines().count(), 1, "{lines}");
         assert!(
-            lines.starts_with(&format!("paseka-engine: garden pointers: {said}")),
+            lines.starts_with(&format!("paseka-engine: garden recall: {said}")),
             "{lines}"
         );
-        assert!(lines.ends_with("; the turn runs without them\n"), "{lines}");
+        assert!(lines.ends_with("; the turn runs without it\n"), "{lines}");
         assert_eq!(sent_input(&fake, 0), "When is Anna's birthday?");
         assert!(!late, "{said}: the turn waited for the garden's answer");
     }

@@ -5,7 +5,8 @@ The garden: typed facts about the owner's life with two time axes and provenance
 ADR-0047. What it is and how to run it: `README.md`.
 
 The model sees the garden through `paseka-engine` (ADR-0077): the core profile file in the
-prompt, C7 `pointers` on owner turns, and C7 `search` and `propose` behind the tools
+prompt, the text of the facts C7 `search` finds for an owner turn's message (its recall,
+ADR-0156; the engine no longer calls `pointers`), and C7 `search` and `propose` behind the tools
 `garden_search` and `garden_propose`. The second-level providers over the wire are not built
 (ADR-0047 section 9): `garden.second_level` accepts only `none`. The daemon and its embedder
 helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, ADR-0104), are

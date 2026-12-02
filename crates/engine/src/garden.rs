@@ -1,8 +1,8 @@
 //! Client of the garden's C7 `forget`, `pointers`, `propose` and `search`: HTTP/1.1 with JSON
 //! bodies over its Unix socket, one request per connection, every connect, read and write within
-//! 5 s; a `pointers` call ends within its deadline, `garden.pointers_deadline_ms`, by default
-//! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose`
-//! that times out is sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one
+//! 5 s; a `pointers` call and the `search` of an owner turn's recall (ADR-0156) end within the
+//! deadline `garden.pointers_deadline_ms`, by default [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047
+//! section 3b, ADR-0107). A `propose` that times out is sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one
 //! connection at a time, so a busy daemon can write the record and answer after the client gave
 //! up, and the seedbed answers the same candidate again with the record it already holds.
 
@@ -129,6 +129,24 @@ impl Client {
             MAX_BODY,
         ))?;
         serde_json::from_slice(&answer).map_err(|_| malformed("not a PointersResponse"))
+    }
+
+    /// C7 `search` for the recall of an owner turn (ADR-0156): the same call as
+    /// [`Client::search`], the whole call within the client's `pointers` deadline.
+    ///
+    /// # Errors
+    /// [`Error`]; a call past the deadline is [`Error::Unreachable`] with
+    /// [`gateway::Error::Timeout`].
+    pub fn recall(&self, request: &SearchRequest) -> Result<SearchResponse, Error> {
+        let deadline = Instant::now() + self.pointers_deadline;
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer =
+            answer(
+                self.quick
+                    .exchange("POST /v1/search", Some(&body), Some(deadline), MAX_BODY),
+            )?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a SearchResponse"))
     }
 
     /// C7 `forget`.
