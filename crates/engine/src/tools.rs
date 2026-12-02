@@ -284,7 +284,9 @@ impl std::error::Error for DuplicateTool {}
 /// Tools by name, in registration order, and the read tracker of their session.
 #[derive(Default)]
 pub struct Registry {
-    entries: Vec<(c4g::Tool, Box<dyn Tool>)>,
+    /// Each tool under its name; its definition is built only for a request, which holds the
+    /// one copy.
+    entries: Vec<(String, Box<dyn Tool>)>,
     tracker: Shared,
     /// Directory of the results too large for the context; `None` keeps every result whole.
     spillover: Option<PathBuf>,
@@ -350,7 +352,10 @@ impl Registry {
             tools.push(Box::new(web::WebExtract { web: web.clone() }));
         }
         Self {
-            entries: tools.into_iter().map(|t| (t.definition(), t)).collect(),
+            entries: tools
+                .into_iter()
+                .map(|t| (t.definition().name, t))
+                .collect(),
             tracker,
             spillover: Some(spill::spillover_dir(spill_dir)),
             budget: Budget::default(),
@@ -400,22 +405,25 @@ impl Registry {
     /// # Errors
     /// [`DuplicateTool`] when a tool of that name is already registered.
     pub fn register(&mut self, tool: Box<dyn Tool>) -> Result<(), DuplicateTool> {
-        let definition = tool.definition();
-        if self.entries.iter().any(|(d, _)| d.name == definition.name) {
-            return Err(DuplicateTool(definition.name));
+        let name = tool.definition().name;
+        if self.entries.iter().any(|(held, _)| *held == name) {
+            return Err(DuplicateTool(name));
         }
-        self.entries.push((definition, tool));
+        self.entries.push((name, tool));
         Ok(())
     }
 
     /// Definitions of every registered tool, for a turn request.
     pub fn definitions(&self) -> Vec<c4g::Tool> {
-        self.entries.iter().map(|(d, _)| d.clone()).collect()
+        self.entries
+            .iter()
+            .map(|(_, tool)| tool.definition())
+            .collect()
     }
 
     /// Whether a tool of the name `name` is registered.
     pub fn knows(&self, name: &str) -> bool {
-        self.entries.iter().any(|(d, _)| d.name == name)
+        self.entries.iter().any(|(held, _)| held == name)
     }
 
     /// Runs the tool `name`; an unknown or empty name or an interrupted handle is an `is_error`
@@ -423,7 +431,7 @@ impl Registry {
     /// the references to the owner's secrets resolved, and its result has their values replaced
     /// by the references (ADR-0128); a call naming an unknown secret runs nothing.
     pub fn execute(&self, name: &str, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
-        let Some((_, tool)) = self.entries.iter().find(|(d, _)| d.name == name) else {
+        let Some((_, tool)) = self.entries.iter().find(|(held, _)| held == name) else {
             return Output {
                 content: self.invalid_name(name),
                 is_error: true,
@@ -445,7 +453,7 @@ impl Registry {
     /// The call of the tool `name` as [`Detached`] work, counted as dispatched, when that tool
     /// may go on as a background job; `None` for any other tool or an unknown name.
     pub fn detach(&self, name: &str, input: &Map<String, Value>, cwd: &Path) -> Option<Detached> {
-        let (_, tool) = self.entries.iter().find(|(d, _)| d.name == name)?;
+        let (_, tool) = self.entries.iter().find(|(held, _)| held == name)?;
         let detached: Detached = match self.stash.resolve(name, input) {
             Ok(resolved) => tool.detach(&resolved, cwd)?,
             Err(refused) => {
@@ -484,7 +492,7 @@ impl Registry {
                     otherwise reply in plain text."
                 .into();
         }
-        let mut names: Vec<&str> = self.entries.iter().map(|(d, _)| d.name.as_str()).collect();
+        let mut names: Vec<&str> = self.entries.iter().map(|(name, _)| name.as_str()).collect();
         crate::sort::sort(&mut names);
         format!(
             "Tool '{name}' does not exist. Available tools: {}",
