@@ -775,6 +775,7 @@ fn turn(gateway: &FakeGateway, registry: &Registry, chain: &mut Chain) -> Vec<(b
         images: &[],
         interim: None,
         trace: None,
+        steers: None,
     }
     .run(
         &[text_message(Role::User, "Go.")],

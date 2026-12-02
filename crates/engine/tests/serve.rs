@@ -32,13 +32,14 @@ use paseka_contracts::generated::c4g::{
     ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{
-    Ack, Delivery, Error as WireError, ErrorCode, IdleStatus, InboxTurns, InjectResponse,
-    InterruptResponse, RouteSet, SessionStatus, SubmitTurnResponse, TurnEventType, TurnEventsPage,
-    TurnOutcome, TurnReport, TurnState,
+    Ack, Delivery, DetachedTurn, DetachedTurnState, Error as WireError, ErrorCode, IdleStatus,
+    InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus, SubmitTurnResponse,
+    TurnEventType, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use paseka_engine::agent::text_message;
 use paseka_engine::gateway::{CANCEL_TIMEOUT, MAX_BODY};
+use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::{Home, Journal, Writer};
 use paseka_engine::serve::{
     Detach, Detaching, Ending, Input, KEPT_REPORTS, MAX_QUEUE, READ_TIMEOUT, RETRY_AFTER_S, Runner,
@@ -892,6 +893,43 @@ fn a_peer_of_another_uid_gets_403_before_its_request_is_read() {
     let error: WireError = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(error.code, ErrorCode::Forbidden);
     assert!(elapsed < READ_TIMEOUT, "{elapsed:?}");
+}
+
+#[test]
+fn a_detached_turn_the_journal_holds_unended_and_memory_does_not_reads_running() {
+    let dir = Scratch::new();
+    {
+        let mut journal = Journal::open(&dir.path("journal.sqlite3")).unwrap();
+        let session = journal.session("chat").unwrap().id;
+        let record = Start {
+            turn: "1764590400000000-7",
+            card: "h_0000002a",
+            since: 1.0,
+        };
+        let prompt = [text_message(Role::User, "Count the stars.")];
+        let hand_off = text_message(Role::Assistant, "It goes on.");
+        let turn = journal.next_turn(session).unwrap();
+        journal
+            .detach(turn, record, (&prompt, &hand_off), 2)
+            .unwrap();
+    }
+    let server = server(&dir, own_uid(), READ_TIMEOUT);
+
+    let body = br#"{"turn": "1764590400000000-7"}"#;
+    let (raw, _) = serve_pair(&server, &request("detached_turn", body));
+
+    let response = parse(&raw);
+    assert_eq!(response.status, 200, "{}", response.head);
+    let turn: DetachedTurn = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(
+        (
+            turn.state,
+            turn.session.as_str(),
+            turn.card.as_str(),
+            turn.outcome
+        ),
+        (DetachedTurnState::Running, "chat", "h_0000002a", None)
+    );
 }
 
 #[test]

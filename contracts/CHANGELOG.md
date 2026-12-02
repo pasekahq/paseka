@@ -13,6 +13,13 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `hive.py answer`, the owner's answer back to that card, as a steer to a head still running or as
   the instructions of the card's next round, a `turn` card's through the engine client's `answer
   JOB`; refused for a card not waiting for the owner's answer.
+## C6 0.21.0
+- Method `steer_turn` with `SteerTurnRequest` (`turn`, `text`) answered by `Ack` (additive, ADR-0140
+  sections 6 and 9): queues a steer's text for a running turn by its id, attached or detached; the
+  turn's next model request carries it without interrupting the tool calls in flight. A text the
+  turn already holds, queued or journaled, is acknowledged and not added again; an ended or queued
+  turn is `bad_request` and one the runtime does not hold `not_found`.
+
 ## C6 0.20.0
 - `TurnOutcome` value `lost` (additive, ADR-0140 sections 3 and 9): an engine stop or restart ends
   every detached turn, and the next start ends it `lost`. `DetachedTurn.answer` of a `lost` turn is
