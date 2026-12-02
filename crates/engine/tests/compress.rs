@@ -260,6 +260,7 @@ fn next_turn(journal: &Journal, session: u64, history: &[Message], cwd: &Path) -
         images: &[],
         interim: None,
         trace: None,
+        steers: None,
     }
     .run(
         &history,
@@ -916,6 +917,7 @@ fn turn_at(
         images: &[],
         interim: Some(&mut rehome),
         trace: None,
+        steers: None,
     }
     .run(&history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
     home.append(journal, &[user(prompt)], &out, NOW).unwrap();
