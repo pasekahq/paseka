@@ -137,7 +137,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   stopping step takes as one more; a text the turn holds, queued or in its background session's
   journal, is acknowledged and not added again. `paseka-engine turn` (`src/executor.rs`) is the
   hive's executor client over them, `steer` with the text on stdin. A background session's append
-  ends its detached record in the same transaction. Tests: `tests/detach.rs`.
+  ends its detached record in the same transaction. A turn of the owner's input that starts while
+  detached turns of its session run gets them in its `serve::Detach::background`, read from their
+  records at its start; a top-level owner turn carries them as the `<background-now>` block after
+  `<goals-today>` in its ephemeral context (`serve::background_block`: card, title, time run, step,
+  last tool, framed in `engine.language`, the Russian in the locale file `src/background.ru.txt`),
+  never journaled; any other turn carries none. Tests: `tests/detach.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:
   every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
   read-write `Journal`, made, migrated and switched to WAL at the start of `serve` and `run`),
