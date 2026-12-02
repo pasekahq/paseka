@@ -1,0 +1,68 @@
+# ADR-0159: Connectors and plugins: a connector is the owner's access to one external service, a plugin is a product function
+
+Status: proposed (draft for the owner's grilling, not for merge)
+Date: 2026-12-02
+Affects: none yet (cards follow after the grilling)
+Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
+
+## Context
+
+- The owner, 2026-12-02 (msg 15535, 15537): split the extensions into **plugins** and **connectors**. The connectors he sees: Google (mail, calendar, drive and more), Exa, GitHub, Groq (free speech to text for a server too small for a local model), Cloudflare (free backups, maybe a site). Google today takes a developer project and an own OAuth app per user, and no faster way is known.
+- What exists. Every external service has its own path, with its own config keys and its own way to hold the key:
+
+| Service | Today | Key | Where it is decided |
+|---|---|---|---|
+| Exa | `engine.web_helper` (paseka-web), tools `web_search`, `web_extract` | `engine.web_env_file` (EXA_API_KEY) | ADR-0015, ADR-0016 |
+| Groq | `telegram.stt_*`, a channel service before the turn | `telegram.stt_env_file` (GROQ_API_KEY) | ADR-0035 |
+| Garmin | the source plugin `garmin`, C12 `rights.network` through the broker | the stash, /secret `GARMIN_API_KEY` | ADR-0151 |
+| Any source to the archive | C11 connector, `[connectors.<name>]`, the runner `paseka-connectors` | `connectors.<name>.key_file` | ADR-0056, ADR-0059 |
+| Remote MCP (OAuth) | `paseka-mcp-remote`, `engine.mcp.<server>.oauth.*` | its own OAuth state | ADR-0093 |
+| Backups off the host | restic repositories of `paseka-backup`; not chosen | per repository | ADR-0057, ADR-0118 |
+| GitHub | nothing in the product; on the reference host the agent uses `gh` and two stash tokens | stash | none |
+| Google | nothing in the product; the reference deployment (Hermes) holds one OAuth client (desktop type) and one token with the scopes calendar, gmail.modify, gmail.send, spreadsheets, drive | files in the Hermes profile | none |
+| Cloudflare | nothing in the product; the reference host has an rclone `r2` remote (S3) | rclone config | none |
+
+- So "connector" today means only "a source that fills the archive" (C11), and a source can also be a plugin (garmin). Nothing names the shared part: an account at a service, its credential, what it may reach, and whether it still works.
+
+## Decision (proposed)
+
+### 1. Two words
+
+- **Connector**: the owner's access to one external service. It is: the service, the account, the credential in the stash (an API key, or an OAuth client and token), the scopes or rights granted, the network hosts, and a health check (`paseka doctor` and the dashboard show whether it works and when the credential ends). A connector does nothing alone; it gives **capabilities**.
+- **Plugin**: a product function for the owner with its own data, logic and dashboard tab (nutrition, finances, activity, garmin's sport view). A plugin may use connectors; it does not hold credentials itself.
+
+### 2. Capabilities of a connector
+
+A connector declares one or more of:
+
+| Capability | Meaning | Examples |
+|---|---|---|
+| `tools` | typed tools for the agent's turns | Exa search and extract; GitHub issues and PRs; Gmail send; Calendar events; Cloudflare DNS |
+| `source` | scheduled pull of raw items into the archive (C11) | Gmail, Calendar, Drive, GitHub notifications, Garmin |
+| `storage` | a target for backups or files | Cloudflare R2, Google Drive |
+| `service` | a model-free service used by the core | Groq speech to text |
+
+The existing paths become the first connectors without changing their behaviour: `exa` (tools), `groq` (service), and C11 stays the contract of the `source` capability.
+
+### 3. One connector per account, not per product of a vendor
+
+Google is **one** connector with one OAuth client; mail, calendar, drive and sheets are scopes switched on in it. The developer project and the OAuth client are made once, at the first Google capability; each further one is a re-consent with a wider scope, not a new setup. Same for Cloudflare: one API token, R2 and DNS as its rights.
+
+### 4. Credentials only in the stash
+
+Every connector credential is entered with /secret and read through the stash. The env-files of `engine.web_env_file` and `telegram.stt_env_file` are migrated into it. A process gets its own credential only (ADR-0056 section 5).
+
+### 5. Health and expiry
+
+Each connector has a check (one cheap call) and, when known, the credential's end date. The dashboard shows it; the agent warns a week before the end and when a check fails, the same way for Garmin's key, Google's refresh token and a GitHub token.
+
+## Open questions for the owner
+
+- Q1. Do the two words and the four capabilities fit, or is a connector only what brings data in?
+- Q2. Google: one connector with scopes switched on one by one, or one setup that asks for everything at once?
+- Q3. Google's app status: "Testing" (refresh token dies in 7 days) or "In production" unverified (a warning screen once; gmail and drive are restricted scopes). To verify on Google's docs before deciding.
+- Q4. Where Groq goes when the host can run a local model: the connector stays as a fallback or is turned off.
+- Q5. GitHub: the owner's own token through /secret, or a GitHub App.
+- Q6. Cloudflare: storage for backups only, or also DNS and a site (tools).
+- Q7. Does garmin stay a plugin with its own key (ADR-0151), or does it split into a `garmin` connector and the activity plugin.
+- Q8. Order of building after the ADR.
