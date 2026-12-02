@@ -64,6 +64,5 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - Q4. **Answered (owner, msg 15545): Groq is an optional fallback.** When the host's own speech model fits, setup does not offer Groq; the owner can still add it from the connector settings, and then it serves when the local model fails. When no local model fits, setup offers Groq.
 - Q5. **Answered (owner, msg 15547): a token through /secret**, fine-grained or classic PAT as the owner chooses; the guide explains both. No GitHub App.
 - Q6. **Answered (owner, msg 15553): one Cloudflare connector with one token; no dedicated tools.** The agent takes the token from the stash and does what a task needs (DNS, a site) with its general tools. Connecting it sets up the R2 backup target automatically. In general a connector with an API key needs no typed tools to be useful: it hands the agent its credential.
-- Q7. Does garmin stay a plugin with its own key (ADR-0151), or does it split into a `garmin` connector and the activity plugin.
-- Q8. Order of building after the ADR.
 - Q7. **Answered (owner, msg 15571): migrate now.** The first connectors sprint turns Garmin into a connector used by the activity plugin, and moves the Exa and Groq keys into the stash; no mixed old and new scheme.
+- Q8. Order of building after the ADR.
