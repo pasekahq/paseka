@@ -225,33 +225,36 @@ fn nothing_above_the_pointer_threshold_queues_no_miss() {
 }
 
 #[test]
-fn a_rejected_secret_cannot_be_found() {
+fn a_door_code_is_stored_and_found_as_text_and_a_query_with_one_is_kept_for_the_miss() {
+    // The garden screens no text for secrets (ADR-0156 section 0.1).
     let mut g = garden(ApiConfig::default());
     let r = propose(&mut g, "Ada Example", "Ada's door code: 7Q4X9Z", 100);
-    assert_eq!(r.status, c7::ProposalStatus::Rejected);
-    assert_eq!(r.reason, Some(c7::ProposalReason::SecretValue));
-    let a = g.garden_search(&search("7Q4X9Z", None, true), 200).unwrap();
-    assert_eq!(a.response.facts.len(), 0);
+    assert_ne!(r.status, c7::ProposalStatus::Rejected);
+    assert_eq!(r.reason, None);
+    for q in ["7Q4X9Z", "door code"] {
+        let a = g.garden_search(&search(q, None, true), 200).unwrap();
+        assert!(
+            a.response
+                .facts
+                .iter()
+                .any(|f| f.fact == "Ada's door code: 7Q4X9Z"),
+            "{q}: {:?}",
+            a.response.facts
+        );
+    }
     let a = g
-        .garden_search(&search("door code", None, true), 200)
-        .unwrap();
-    assert_eq!(a.response.facts.len(), 0);
-    let a = g
-        .garden_search(&search("password: 7Q4X9Z", None, true), 200)
+        .garden_search(&search("bassoon locker password: 9ZQ47X", None, true), 200)
         .unwrap();
     assert_eq!(a.miss, Some(Queued::Added));
     let row = newest_miss(&g);
     assert!(
-        !row.contains("7Q4X9Z"),
-        "a secret-looking query is not kept: {row}"
+        row.contains("bassoon locker password: 9ZQ47X"),
+        "the query is kept: {row}"
     );
 }
 
 #[test]
-fn spelled_pins_ids_and_phones_are_refused_and_never_echoed() {
-    // Fictional values: SNILS below 001-001-998 and INN of region 00 are never issued (check
-    // digits of 000-000-777 and 0000123456), 123-45-6789 is never assigned, area code 000 and
-    // 555-01xx are unused.
+fn spelled_pins_ids_and_phones_are_stored_and_come_back_as_text() {
     let cases = [
         (
             "Ada's intercom code is one two three four.",
@@ -303,22 +306,21 @@ fn spelled_pins_ids_and_phones_are_refused_and_never_echoed() {
             "+49 000 1234567",
         ),
     ];
-    let mut g = garden(ApiConfig::default());
     for (fact, value, query) in cases {
+        let mut g = garden(ApiConfig::default());
         let r = propose(&mut g, "Ada Example", fact, 100);
-        assert_eq!(r.status, c7::ProposalStatus::Rejected, "{fact}");
-        assert_eq!(r.reason, Some(c7::ProposalReason::SecretValue), "{fact}");
-        let a = g.garden_search(&search(value, None, true), 200).unwrap();
-        assert_eq!(a.response.facts.len(), 0, "{value}");
-        let a = g.garden_search(&search(query, None, true), 200).unwrap();
-        assert!(a.miss.is_some(), "{query}");
-        let row = newest_miss(&g);
-        assert!(!row.contains(value), "{query} kept: {row}");
+        assert_ne!(r.status, c7::ProposalStatus::Rejected, "{fact}");
+        assert_eq!(r.reason, None, "{fact}");
+        for q in [value, query] {
+            let a = g.garden_search(&search(q, None, true), 200).unwrap();
+            assert!(
+                a.response.facts.iter().any(|f| f.fact == fact),
+                "{q}: {:?}",
+                a.response.facts
+            );
+            assert!(a.miss.is_none(), "{q}");
+        }
     }
-    assert!(
-        g.store().find_entities("Ada Example").unwrap().is_empty(),
-        "nothing written"
-    );
 }
 
 #[test]
@@ -794,25 +796,18 @@ fn another_value_of_a_current_attribute_is_disputed_and_an_equal_one_or_an_unres
 }
 
 #[test]
-fn a_secret_value_and_a_candidate_past_its_expiry_are_refused_with_only_a_proposal_row() {
+fn a_candidate_past_its_expiry_is_refused_with_only_a_proposal_row() {
     let mut g = garden(ApiConfig::default());
-    let secret = fixed_request("Ada Example", "Ada's door code: 7Q4X9Z");
     let stale = c7::ProposeRequest {
         source_kind: Some(c7::SourceKind::Internet),
         ttl_kind: Some(c7::TtlKind::Weather),
         observed_at: Some(1_000.0),
         ..fixed_request("Fogtown", "Fogtown expects drizzle.")
     };
-    let refused = [
-        (&secret, c7::ProposalReason::SecretValue),
-        (&stale, c7::ProposalReason::Invalid),
-    ];
-    for (n, (candidate, reason)) in (1_i64..).zip(refused) {
-        let r = g.garden_propose(candidate, 1_000 + 3 * 3_600).unwrap();
-        assert_eq!(r.status, c7::ProposalStatus::Rejected, "{}", candidate.fact);
-        assert_eq!(r.reason, Some(reason), "{}", candidate.fact);
-        assert_eq!(rows(&g), [0, 0, n, 0, 0], "{}", candidate.fact);
-    }
+    let r = g.garden_propose(&stale, 1_000 + 3 * 3_600).unwrap();
+    assert_eq!(r.status, c7::ProposalStatus::Rejected);
+    assert_eq!(r.reason, Some(c7::ProposalReason::Invalid));
+    assert_eq!(rows(&g), [0, 0, 1, 0, 0]);
     let fresh = g.garden_propose(&stale, 1_000 + 3 * 3_600 - 1).unwrap();
     assert_eq!(fresh.status, c7::ProposalStatus::Seeded);
 }

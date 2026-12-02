@@ -2815,13 +2815,11 @@ fn attr_outcomes(
 #[test]
 fn places_write_creates_places_reports_refused_attributes_and_a_repeated_batch_changes_nothing() {
     use c7::AttrOutcome::{Refused, Unchanged, Written};
-    use c7::PlaceRefusal::{BadValue, SecretValue};
+    use c7::PlaceRefusal::BadValue;
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
     let socket = scratch.socket();
     let at = 1_930_435_200;
-    // Assembled at run time so no key-shaped literal exists in the repository.
-    let keyed = format!("https://maps.example/embed?key={}", "f3A9".repeat(10));
     let batch = json!([
         {"name": "Lantern Noodle Bar", "status": "active", "source": "import:places.md", "attrs": [
             {"key": "location", "value": "0.5041, -25.0032", "checked_at": at, "source": "fixture-osm"},
@@ -2833,7 +2831,6 @@ fn places_write_creates_places_reports_refused_attributes_and_a_repeated_batch_c
             {"key": "notes", "value": "book by phone +7 912 345-67-89, спросить столик у окна",
              "checked_at": at, "source": "owner"},
             {"key": "rating", "value": "4,5", "checked_at": at, "source": "fixture-maps"},
-            {"key": "maps_url", "value": keyed, "checked_at": at + 1, "source": "owner"},
         ]},
         {"name": "Tidepool Kitchen", "status": "candidate", "source": "fixture-delivery-app",
          "attrs": [
@@ -2857,7 +2854,6 @@ fn places_write_creates_places_reports_refused_attributes_and_a_repeated_batch_c
             ("address", Written, None),
             ("notes", Written, None),
             ("rating", Refused, Some(BadValue)),
-            ("maps_url", Refused, Some(SecretValue)),
         ]
     );
     assert_eq!(
@@ -3089,16 +3085,11 @@ fn places_verdict_is_written_once_per_source_ref_and_refusals_are_errors() {
     let mut out_of_range = verdict.clone();
     out_of_range["verdict"] = json!(2);
     out_of_range["source_ref"] = json!("chat:msg-9004");
-    let mut secret_note = verdict.clone();
-    secret_note["note"] = json!("the door code is 4821");
-    secret_note["source_ref"] = json!("chat:msg-9005");
-    for bad in [out_of_range, secret_note] {
-        assert_eq!(
-            refused(post(&socket, "places_verdict", &bad)),
-            (400, c7::ErrorCode::InvalidRequest),
-            "{bad}"
-        );
-    }
+    assert_eq!(
+        refused(post(&socket, "places_verdict", &out_of_range)),
+        (400, c7::ErrorCode::InvalidRequest),
+        "{out_of_range}"
+    );
     assert_eq!(bed_rows(&scratch), rows);
 }
 
@@ -3143,7 +3134,6 @@ fn places_profile_keeps_one_row_per_key_but_ban_and_refusals_are_errors() {
     for bad in [
         row("min_rating", "high", 1_928_275_200),
         row("home", "north of the river", 1_928_275_200),
-        row("ban", "the door code is 4821", 1_928_275_200),
         row("colour", "green", 1_928_275_200),
         json!({"key": "currency", "value": "EUR", "source_ref": " ", "set_at": 1_928_275_200}),
     ] {
