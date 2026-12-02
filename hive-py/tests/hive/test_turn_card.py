@@ -5,8 +5,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from fake_delivery import FakeAdapter
 from test_hive import Clock, env, hive_cli  # noqa: F401
-from hive import api, dispatcher, store
+from hive import api, delivery, dispatcher, store
 
 FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
 ENGINE_SECTION = """
@@ -290,3 +291,89 @@ def test_a_turn_past_its_timeout_is_cancelled_through_the_engine_client_before_i
     d.tick()
     assert len(client_calls(cfg, 'cancel')) == refused + 1
     assert not any(cmd == 'rerun' for cmd, _ in calls(cfg))
+
+
+STOPPED_TEXT = 'The task was stopped before it finished.'
+LOST_TEXT = ('The engine restarted while this task ran in the background, so it stopped before it finished. It will '
+             'not run again by itself; ask again if it is still needed.')
+
+
+@pytest.fixture
+def inbox(turns, monkeypatch):
+    """The delivery adapter of the `turns` dispatcher: it keeps every event handed to the owner inbox."""
+    adapter = FakeAdapter()
+    monkeypatch.setitem(delivery.ADAPTERS, 'fake', lambda c: adapter)
+    monkeypatch.setitem(turns[0], 'delivery', 'fake')
+    return adapter
+
+
+def outbox(conn):
+    return conn.execute('SELECT * FROM outbox ORDER BY created_at').fetchall()
+
+
+def answer_turn(cfg, d, clock, text):
+    """The engine client's `get` answers `text` for turn-7 and the next poll takes it."""
+    reply(cfg, 'turn-7', text)
+    clock.offset += 61
+    d.tick()
+
+
+def assert_one_result(conn, adapter, cid, text):
+    """The card's one outbox row is its `done` task_result, published once to the owner inbox with `text`."""
+    [row] = outbox(conn)
+    assert (row['event_id'], row['card_id'], row['kind']) == (f'hive:{cid}:done', cid, 'task_result')
+    assert row['published_at'] is not None and row['error'] is None
+    payload = json.loads(row['payload'])
+    assert (payload['state'], payload['card_class'], payload['report_excerpt']) == ('done', 'turn', text)
+    [event] = adapter.events
+    assert (event.kind, event.id) == ('task_result', row['event_id'])
+    assert json.loads(event.payload)['text'] == text
+    assert kinds_of(conn, cid, 'secretary_event') == [{'event_id': row['event_id'], 'kind': 'task_result'}]
+    assert kinds_of(conn, cid, 'result_delivered') == []
+
+
+@pytest.mark.parametrize('text', ['The cheapest is 84 EUR on Tuesday.', STOPPED_TEXT, LOST_TEXT,
+                                  'The task ended without an answer (failed): synthetic gateway error'],
+                         ids=['answer', 'interrupted', 'lost', 'failed'])
+def test_a_turns_answer_is_the_cards_result_and_one_task_result_published_once(turns, inbox, monkeypatch, capsys,
+                                                                               text):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    answer_turn(cfg, d, clock, text)
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['result']) == ('done', text)
+    assert_one_result(conn, inbox, cid, text)
+
+
+def test_a_turn_cards_end_handled_twice_leaves_one_row_and_one_publication(turns, inbox, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    running = api.card_row(conn, cid)
+    answer_turn(cfg, d, clock, 'The cheapest is 84 EUR on Tuesday.')
+    with store.tx(conn):
+        assert not d.finish(running, 'done', 'gate passed')
+        d.finish(api.card_row(conn, cid), 'done', 'gate passed')
+    assert d.publish() == 0
+    clock.offset += 61
+    d.tick()
+    assert api.card_row(conn, cid)['result'] == 'The cheapest is 84 EUR on Tuesday.'
+    assert_one_result(conn, inbox, cid, 'The cheapest is 84 EUR on Tuesday.')
+
+
+def test_nothing_of_a_running_turn_but_its_final_answer_makes_an_outbox_row(turns, inbox, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    api.steer(conn, cid, 'only direct flights, please', actor='owner')
+    d.tick()
+    fail_verb(cfg, 'get')
+    clock.offset = 61
+    d.tick()
+    fail_verb(cfg, 'get', failing=False)
+    clock.offset = cfg['head_wait_nudge']['interval_s'] + 5
+    d.tick()
+    assert [len(kinds_of(conn, cid, k)) for k in ('steer_queued', 'external_poll_failed', 'wait_nudge')] == [1, 1, 1]
+    assert [c for c, _ in calls(cfg)].count('get') == 2
+    assert api.card_row(conn, cid)['state'] == 'running'
+    assert outbox(conn) == [] and inbox.events == []
+    answer_turn(cfg, d, clock, 'Direct only: 120 EUR on Wednesday.')
+    assert_one_result(conn, inbox, cid, 'Direct only: 120 EUR on Wednesday.')
