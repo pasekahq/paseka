@@ -131,12 +131,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Runner::register_card` (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused
   registration leaves the turn attached and a lost race withdraws the card
   (`Runner::withdraw_card`); then `Runner::title_card` (route `small`) retitles it. C6
-  `detached_turn`, `interrupt` with `turn` and `rerun_detached` reach a detached turn by its id;
+  `detached_turn`, `interrupt` with `turn`, `rerun_detached` and `answer_detached` (one more turn
+  of an ended, not `lost`, detached turn with the owner's answer as its input, ADR-0140 section
+  11) reach a detached turn by its id;
   `steer_turn` queues a steer for any running turn by its id (`agent::steer::Steers`, one per
   run, shared through `serve::Detach`), which the loop adds to its next model request and a
   stopping step takes as one more; a text the turn holds, queued or in its background session's
   journal, is acknowledged and not added again. `paseka-engine turn` (`src/executor.rs`) is the
-  hive's executor client over them, `steer` with the text on stdin. A background session's append
+  hive's executor client over them, `steer` and `answer` with the text on stdin. A turn with a
+  card (`serve::Detach::card`, set at the detach) calls the hive's `hive_ask` on its own card:
+  `hive::OwnCardAsk` sets `card_id`, and a request built once the card is known offers the tool
+  without it. A background session's append
   ends its detached record in the same transaction. A turn of the owner's input that starts while
   detached turns of its session run gets them in its `serve::Detach::background`, read from their
   records at its start; a top-level owner turn carries them as the `<background-now>` block after
