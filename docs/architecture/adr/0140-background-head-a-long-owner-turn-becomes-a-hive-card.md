@@ -319,6 +319,14 @@ versions in an ADR of its own, as the ADR gate requires.
   `hive_answer` (`hive.py answer`) brings the answer back; the owner wait is the `blocked` state
   with wait `owner`, and the engine client's verb `answer JOB` takes the answer of an ended `turn`
   card's turn on stdin.
+- The engine's side is C6 0.22.0: `answer_detached` with `AnswerDetachedRequest` (`turn`, `text`),
+  answered by `DetachedTurn`, which `answer JOB` calls, runs one more turn of the ended detached
+  turn under the same id as a new turn of its background session with the answer verbatim as its
+  input, and `get` answers that turn's end; a turn that runs, ended `lost` or is held only in the
+  journal is refused, as `rerun_detached` refuses it. A detached turn asks with the hive's
+  `hive_ask` on the engine's MCP server `hive`: the engine sets the call's `card_id` to the turn's
+  own card, which the turn does not know, and offers the tool without `card_id` to a request built
+  once the card is known. An attached turn's call goes through as the model made it.
 
 ## Consequences
 
