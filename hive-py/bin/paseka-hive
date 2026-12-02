@@ -7,8 +7,20 @@
 #   paseka-hive steward ARGS...       scripts/hive_steward.py
 #   paseka-hive rotation ARGS...      scripts/hive_worktree_rotation.py
 #   paseka-hive ARGS...               scripts/hive.py, the hive CLI (hive.py daemon, board, migrate, ...)
-# The config is HIVE_CONFIG or --config, as for hive.py itself.
+# The config is --config or HIVE_CONFIG, as for hive.py itself; without HIVE_CONFIG this command sets
+# it to ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml when that file exists, the config the
+# units and the installer use.
 set -eu
+if [ -z "${HIVE_CONFIG:-}" ]; then
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) config=$XDG_CONFIG_HOME/paseka/hive.toml ;;
+    *) config=${HOME:-/nonexistent}/.config/paseka/hive.toml ;;
+  esac
+  if [ -e "$config" ]; then
+    HIVE_CONFIG=$config
+    export HIVE_CONFIG
+  fi
+fi
 self=$(readlink -f "$0")
 root=${self%/bin/*}
 python=$root/venv/bin/python
