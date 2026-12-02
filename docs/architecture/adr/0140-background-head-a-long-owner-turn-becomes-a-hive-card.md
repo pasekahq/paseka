@@ -2,8 +2,7 @@
 
 Status: accepted
 Date: 2026-12-01
-Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C2, contract:C6,
-  contract:C8, contract:C9
+Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C2, contract:C6, contract:C8, contract:C9
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
