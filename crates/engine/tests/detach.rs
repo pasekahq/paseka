@@ -78,19 +78,27 @@ fn tool_answer(output: &Value) -> Value {
 /// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` answers ok, with no
 /// tools listed.
 fn hive() -> FakeMcp {
-    let created =
-        json!({"card_id": CARD, "created": true, "state": "running", "card_class": "turn"});
-    hive_with(Reply::Json(tool_answer(&created)))
+    hive_with(registered(), Vec::new())
 }
 
-/// A hive whose `hive_register_turn` answers `register`.
-fn hive_with(register: Reply) -> FakeMcp {
+/// The answer of a `hive_register_turn` that registered [`CARD`].
+fn registered() -> Reply {
+    let created =
+        json!({"card_id": CARD, "created": true, "state": "running", "card_class": "turn"});
+    Reply::Json(tool_answer(&created))
+}
+
+/// A hive whose `hive_register_turn` answers `register`, listing `tools`, each of which answers
+/// ok as `hive_cancel` does.
+fn hive_with(register: Reply, tools: Vec<Value>) -> FakeMcp {
+    let ok = Reply::Json(tool_answer(&json!({"ok": true})));
     let mut spec = Spec::new(Vec::new())
         .reply("hive_register_turn", register)
-        .reply(
-            "hive_cancel",
-            Reply::Json(tool_answer(&json!({"ok": true}))),
-        );
+        .reply("hive_cancel", ok.clone());
+    for tool in tools {
+        spec = spec.reply(tool["name"].as_str().unwrap(), ok.clone());
+        spec.tools.push(tool);
+    }
     spec.capabilities = json!({"tools": {}});
     FakeMcp::start(spec)
 }
@@ -797,7 +805,7 @@ fn a_refused_registration_keeps_the_turn_attached_to_its_end() {
         "content": [{"type": "text", "text": "no [executors.engine] in the config"}],
         "isError": true,
     });
-    let hive = hive_with(Reply::Json(refused));
+    let hive = hive_with(Reply::Json(refused), Vec::new());
     let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
 
@@ -975,6 +983,9 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
         (&json!("ended"), &json!("lost"), &json!(CARD))
     );
     assert_eq!(client(&dir, "rerun", &turn).0, 1);
+    let (code, refused) = piped(&dir, "answer", &turn, ANSWER);
+    assert_eq!(code, 1);
+    assert!(refused.contains("never runs again"), "{refused}");
     let background = [
         said(1, "user", "Посчитай звёзды."),
         said(1, "assistant", lost(Language::Ru)),
@@ -1044,16 +1055,17 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     );
 }
 
-/// `paseka-engine turn --config <dir's config> steer JOB` with `text` on stdin: its exit status.
-fn steer(dir: &Scratch, job: &str, text: &str) -> i32 {
+/// `paseka-engine turn --config <dir's config> VERB JOB` with `text` on stdin: its exit status
+/// and stderr.
+fn piped(dir: &Scratch, verb: &str, job: &str, text: &str) -> (i32, String) {
     let config = dir.path("paseka.toml");
     let mut child = command(
         &dir.0,
-        &["turn", "--config", config.to_str().unwrap(), "steer", job],
+        &["turn", "--config", config.to_str().unwrap(), verb, job],
     )
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
-    .stderr(Stdio::null())
+    .stderr(Stdio::piped())
     .spawn()
     .unwrap();
     child
@@ -1062,7 +1074,16 @@ fn steer(dir: &Scratch, job: &str, text: &str) -> i32 {
         .unwrap()
         .write_all(text.as_bytes())
         .unwrap();
-    child.wait().unwrap().code().unwrap()
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// `paseka-engine turn --config <dir's config> steer JOB` with `text` on stdin: its exit status.
+fn steer(dir: &Scratch, job: &str, text: &str) -> i32 {
+    piped(dir, "steer", job, text).0
 }
 
 /// How many blocks of the `n`th turn request of `fake` are the steer of `text`.
@@ -1378,4 +1399,127 @@ fn the_background_block_speaks_the_install_language() {
         ),
         ", шаг 1, последний инструмент: terminal",
     );
+}
+
+/// The hive's `hive_ask` as the hive lists it.
+fn hive_ask() -> Value {
+    json!({
+        "name": "hive_ask",
+        "description": "Ask the owner a clarifying question on a card.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_id": {"type": "string"},
+                "question": {"type": "string"},
+            },
+            "required": ["card_id", "question"],
+        },
+    })
+}
+
+/// The input schema of `hive_ask` the `n`th turn request of `fake` offers.
+fn ask_schema(fake: &FakeGateway, n: usize) -> Value {
+    let sent = request(&turns(fake)[n]);
+    let tool = sent
+        .tools
+        .unwrap_or_default()
+        .into_iter()
+        .find(|t| t.name == "mcp__hive__hive_ask")
+        .expect("hive_ask offered");
+    Value::Object(tool.input_schema)
+}
+
+const QUESTION: &str = "Which bed should I plant: the north or the south one?";
+const ANSWER: &str = "The north bed.";
+
+#[test]
+fn a_detached_turn_s_hive_ask_reaches_the_hive_once_on_its_own_card() {
+    let fake = FakeGateway::start(vec![
+        Answer::Held(vec![
+            route(),
+            call("q1", "mcp__hive__hive_ask", json!({"question": QUESTION})),
+            stop(StopReason::ToolUse),
+        ]),
+        text_step("I asked the owner."),
+    ]);
+    let hive = hive_with(registered(), vec![hive_ask()]);
+    let (_dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+
+    let turn = owner(s, "Plant the seedlings.");
+    until_detached(s, SESSION, &turn);
+    fake.release();
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+
+    assert_eq!(
+        hive_calls(&hive, "hive_ask"),
+        [json!({"question": QUESTION, "card_id": CARD})]
+    );
+    let (output, failed) = result(&fake, 1, "q1");
+    assert!(!failed, "{output}");
+    assert_eq!(
+        ask_schema(&fake, 0)["required"],
+        json!(["card_id", "question"])
+    );
+}
+
+#[test]
+fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_session() {
+    let fake = FakeGateway::start(vec![held(QUESTION), held("Planted in the north bed.")]);
+    let hive = hive_with(registered(), vec![hive_ask()]);
+    let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+    let turn = owner(s, "Plant the seedlings.");
+    until_detached(s, SESSION, &turn);
+
+    let (code, running) = piped(&dir, "answer", &turn, ANSWER);
+    assert_eq!(code, 1);
+    assert!(running.contains("the turn is running"), "{running}");
+    fake.release();
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(got(&dir, &turn), json!({"text": QUESTION, "files": []}));
+
+    assert_eq!(piped(&dir, "answer", &turn, ANSWER), (0, String::new()));
+    assert_eq!(client(&dir, "get", &turn).0, 2);
+    fake.release();
+    assert_eq!(
+        ended(s, SESSION, &turn).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": "Planted in the north bed.", "files": []})
+    );
+
+    let journal = journal(&dir);
+    assert_eq!(
+        texts(&journal, 2),
+        [
+            said(1, "user", "Plant the seedlings."),
+            said(1, "assistant", QUESTION),
+            said(2, "user", ANSWER),
+            said(2, "assistant", "Planted in the north bed."),
+        ]
+    );
+    assert_eq!(
+        texts(&journal, 1),
+        [
+            said(1, "user", "Plant the seedlings."),
+            said(1, "assistant", HAND_OFF_EN),
+        ]
+    );
+    let schema = ask_schema(&fake, 1);
+    assert_eq!(
+        (&schema["required"], schema["properties"].get("card_id")),
+        (&json!(["question"]), None)
+    );
+    let (code, unknown) = piped(&dir, "answer", "1764590400000000-99", ANSWER);
+    assert_eq!(code, 1);
+    assert!(unknown.contains("not_found"), "{unknown}");
 }

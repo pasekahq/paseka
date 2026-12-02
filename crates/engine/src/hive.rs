@@ -1,23 +1,28 @@
-//! The engine's side of the hive card of a detached turn (ADR-0140 section 4): its registration
-//! and withdrawal through the hive's typed tools on the engine's MCP server [`SERVER`], the title
-//! and description the cheap tier writes for it, and the policy that records a turn's tools.
+//! The engine's side of the hive card of a detached turn (ADR-0140 sections 4 and 11): its
+//! registration and withdrawal through the hive's typed tools on the engine's MCP server
+//! [`SERVER`], the title and description the cheap tier writes for it, the turn's question to the
+//! owner on its own card, and the policy that records a turn's tools.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use paseka_contracts::generated::c2::{HiveCancelInput, HiveCreateOutput, HiveRegisterTurnInput};
-use paseka_contracts::generated::c4g::{Role, ToolCall, TurnRequest};
-use serde_json::{Value, json};
+use paseka_contracts::generated::c4g::{self, Role, ToolCall, TurnRequest};
+use serde_json::{Map, Value, json};
 
 use crate::agent::{side_turn, text_message};
 use crate::gateway::Client;
 use crate::mcp::{self, Server};
 use crate::policy::{Policy, Verdict};
 use crate::serve::{Progress, TurnCard};
-use crate::tools::Interrupt;
+use crate::tools::{Context, Interrupt, Output, Tool};
 
 /// The name of the engine's MCP server that serves the hive's typed tools.
 pub const SERVER: &str = "hive";
+/// The hive's typed tool a head asks the owner a question with (C2 `hive_ask`).
+pub const ASK: &str = "hive_ask";
+/// The argument of [`ASK`] that names the card.
+const CARD_ID: &str = "card_id";
 /// The gateway's route alias of the cheap tier that titles a card.
 pub const TITLE_ROUTE: &str = "small";
 /// Most characters of a title the hive takes.
@@ -125,5 +130,40 @@ impl Policy for Tracked {
     fn pre_tool(&mut self, call: &ToolCall, _cwd: &std::path::Path) -> Verdict {
         self.0.called(&call.name);
         Verdict::Allow
+    }
+}
+
+/// The hive's [`ASK`] tool of a turn that may detach: once the turn has a card, the card's id is
+/// the call's `card_id`, which the turn does not know, and a request built then offers the tool
+/// without it. Before that every call goes through as the model made it.
+pub struct OwnCardAsk {
+    /// The server's tool.
+    pub inner: Box<dyn Tool>,
+    /// The turn's card, set as it detaches.
+    pub card: Arc<OnceLock<String>>,
+}
+
+impl Tool for OwnCardAsk {
+    fn definition(&self) -> c4g::Tool {
+        let mut definition = self.inner.definition();
+        if self.card.get().is_some() {
+            let schema = &mut definition.input_schema;
+            if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+                properties.remove(CARD_ID);
+            }
+            if let Some(Value::Array(required)) = schema.get_mut("required") {
+                required.retain(|name| name != CARD_ID);
+            }
+        }
+        definition
+    }
+
+    fn run(&self, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
+        let Some(card) = self.card.get() else {
+            return self.inner.run(input, ctx);
+        };
+        let mut input = input.clone();
+        input.insert(CARD_ID.to_owned(), Value::from(card.as_str()));
+        self.inner.run(&input, ctx)
     }
 }

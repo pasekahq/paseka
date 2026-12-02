@@ -413,6 +413,14 @@ impl Registry {
         Ok(())
     }
 
+    /// Replaces tool `name`, when one is registered, by what `wrap` makes of it, in its place.
+    pub fn wrap(&mut self, name: &str, wrap: impl FnOnce(Box<dyn Tool>) -> Box<dyn Tool>) {
+        if let Some(at) = self.entries.iter().position(|(held, _)| held == name) {
+            let (held, tool) = self.entries.remove(at);
+            self.entries.insert(at, (held, wrap(tool)));
+        }
+    }
+
     /// Definitions of every registered tool, for a turn request.
     pub fn definitions(&self) -> Vec<c4g::Tool> {
         self.entries
