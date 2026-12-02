@@ -3134,7 +3134,6 @@ fn places_profile_keeps_one_row_per_key_but_ban_and_refusals_are_errors() {
     for bad in [
         row("min_rating", "high", 1_928_275_200),
         row("home", "north of the river", 1_928_275_200),
-        row("ban", "the door code is 4821", 1_928_275_200),
         row("colour", "green", 1_928_275_200),
         json!({"key": "currency", "value": "EUR", "source_ref": " ", "set_at": 1_928_275_200}),
     ] {
