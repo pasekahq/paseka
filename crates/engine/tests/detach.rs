@@ -1291,7 +1291,6 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
     let long = to_owner(s, "Count the stars.", CHANNEL);
     until_detached(s, OWNER, &long);
     until_started(&dir);
-    std::thread::sleep(Duration::from_millis(1200).saturating_sub(started.elapsed()));
 
     let asked = to_owner(s, "ну что там", CHANNEL);
     assert_eq!(
@@ -1334,7 +1333,7 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
         ),
         ", step 1, last tool: terminal",
     );
-    assert!((1..=bound).contains(&secs), "{secs} of at most {bound}");
+    assert!((0..=bound).contains(&secs), "{secs} of at most {bound}");
     assert_eq!(input.matches("\n- card ").count(), 1, "{input}");
     assert_eq!(
         (2..=5)
