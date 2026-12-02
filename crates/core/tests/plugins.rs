@@ -1362,9 +1362,18 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
     assert_eq!(n.exclude, ["nutrition"]);
 }
 
+/// An `engine.day_start` that puts the logical day's start `minutes` before the real now (UTC,
+/// the tests' zone): a negative value puts the next boundary `-minutes` after it.
+fn day_start_before_now(minutes: i64) -> u32 {
+    let minute = now().rem_euclid(86_400) / 60;
+    u32::try_from((minute - minutes).rem_euclid(1_440)).unwrap()
+}
+
 #[test]
 fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
-    let (_scratch, settings) = install("goals-gate");
+    let (_scratch, mut settings) = install("goals-gate");
+    // Reproduction: the next day boundary 60 minutes after now, as on a run at 01:00 UTC.
+    settings.day_start = day_start_before_now(-60);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
