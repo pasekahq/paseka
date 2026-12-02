@@ -9,7 +9,9 @@ Worker and synthesis reports start with a single sentence, for example:
 The first line is the first payload field (`result_line`), and `report_excerpt`
 contains that line plus the last 2500 characters for long reports. Short reports
 are preserved whole. This is a report contract, not a new card state; historical
-reports remain readable without a RESULT line.
+reports remain readable without a RESULT line. A `needs-owner` line asks the owner the
+rest of the line and parks the card waiting for the answer (`hive-py/AGENTS.md`, Owner
+questions).
 
 Every outbox row reaches the secretary through the delivery interface `hive/delivery.py`. The
 dispatcher's publish loop picks the row's destination (`owner-inbox` or `local`) and hands an
@@ -255,7 +257,11 @@ urgent lane has room. A run past the executor's `timeout_s` ends as a `timeout` 
 client's `cancel JOB` stopped the turn, asked again each tick. `inspect` shows `turn`: the
 client's `status JOB --json` (`state`, `step`, `elapsed_s`, `last_tool`) or its error. A steer
 and a wait nudge reach the running turn through the client's `steer JOB`, the text on stdin
-(`hive/LIVE_STEER.md`, Turn cards); a turn card that is not running refuses a steer.
+(`hive/LIVE_STEER.md`, Turn cards); a turn card that is not running refuses a steer. The owner's
+answer to a question the turn asked reaches a turn that has ended through the client's `answer
+JOB`, the answer on stdin, with a new run of the same round and job (`hive-py/AGENTS.md`, Owner
+questions). The engine client's verbs are `get`, `status`, `cancel`, `rerun`, `steer` and
+`answer`.
 
 An urgent head or script counts against no other ceiling (`max_local_runs`,
 `script_concurrency`); an urgent script holds no head slot. An urgent launch passes the IO

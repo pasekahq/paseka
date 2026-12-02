@@ -131,6 +131,7 @@ Every other card is placed by the first matching row:
 | `blocked` | `wait_reason` `judge` (a judge turn failed with a non-retryable class or answered no verdict) | `waiting` | `external` | `judge` | `reason`: `block_reason`, naming the class and, for a tagged card's failed turn, the tag |
 | `blocked` | `wait_reason` `tag` (the launcher refused a tagged head, or no tag-capable vendor may run it) | `waiting` | `external` | `tag` | `reason`: `block_reason`, naming the tag and the refusal class or the vendors |
 | `blocked` | `wait_reason` `disputed` (the worker or the judge disputes the task itself; its author decides with `resolve`) | `waiting` | `external` | `disputed` | `reason`: `block_reason`, `disputed:` and who disputes what |
+| `blocked` | `wait_reason` `owner` (a head asked the owner a question; the active head brings the answer with `answer`) | `waiting` | `external` | `owner` | `reason`: `block_reason`, `waiting for the owner's answer: ` and the question's first line |
 | `blocked` | `wait_reason` `dependency` | `waiting` | `card` | `dependency` | `cards`: blockers not done or cancelled; `reason`: `block_reason` |
 | `blocked` | `wait_reason` `children` (an epic) | `waiting` | `card` | `children` | `cards`: required children not done or cancelled; `reason`: `block_reason` |
 | `blocked` | `wait_reason` `reminder` (a due reminder) | `waiting` | `external` | `reminder` | `reason`: the reminder's state, `due` or `claimed` |
@@ -151,11 +152,11 @@ do not count.
 | State | Events |
 |---|---|
 | `created` | `created`, `dependency_cleared` |
-| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved` |
+| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved`, `owner_answered` |
 | `running` | `claimed`, `run_reaped`, `run_finished`, `panel_report`, `retry` |
 | `review` | `review_requested`, `claimed`, `run_reaped`, `run_finished` |
 | `check` | `run_finished`, `panel_synthesized`, `children_done`, `gate`, `judge`, and `process_wait` (a card parked on its head's processes after an exit 0 goes on to `check` without an event) |
-| `blocked`, `wait_reason` empty, `stuck`, `judge`, `tag`, `disputed` | `blocked` |
+| `blocked`, `wait_reason` empty, `stuck`, `judge`, `tag`, `disputed`, `owner` | `blocked` |
 | `blocked`, `process` | `process_wait` |
 | `blocked`, `dependency` | `dependency_wait` |
 | `blocked`, `children` | `children_wait` |
@@ -295,6 +296,30 @@ never decide it; neither has the context in which the card was written. The auth
 round with corrected instructions) or `cancel` (the card was not worth doing). The author asks the owner only
 when the decision needs knowledge that only the owner has, and then in one sentence; every other dispute is
 settled without the owner.
+
+## Owner questions
+
+Any head of the hive, whatever its card's class or executor, can ask the owner a clarifying question on its card
+(ADR-0140 section 11). It asks while it runs with `hive.py ask CARD QUESTION` (C2 `hive_ask`), or ends its round with a
+report whose RESULT line has the status `needs-owner` (`dispatcher.NEEDS_OWNER_RE`), the rest of that line being the
+question (`Dispatcher.owner_question`; the whole line when nothing follows the status). A report that asks goes to no
+gate; a steer that arrived meanwhile gets its round first, as before a dispute. `Dispatcher.ask_owner` writes the event
+`owner_question` (round, run, by, question) and blocks the card with `wait_reason` `owner` and `block_reason` `waiting
+for the owner's answer: <question>`, the hive's owner wait with no state of its own; a head still running goes on, and
+a run that ends meanwhile is ignored (`run_ignored`). The secretary gets one `task_blocked` event
+`hive:<card>:owner_question:<event id>` with `owner_question` (round, by, question, author) and a note
+(`dispatcher.OWNER_QUESTION_NOTE`), always through the inbox; `ask` publishes it at once. `ask` refuses a card without a
+running worker run of its round and one whose head takes no steer (a script, a panel, an external executor other than
+a `turn` card's engine).
+
+The active head asks the owner and brings the answer back with `hive.py answer CARD TEXT` (C2 `hive_answer`); only
+the card's author, the secretary or the owner actor can, and a card not waiting `owner` is refused. `Dispatcher.answer`
+writes the event `owner_answered` (round, question, text, by, delivery) and the card leaves the wait: with a worker run of
+its round still running, the card is `running` again in the same round and the answer is a steer to that head
+(delivery `steer`, `hive/LIVE_STEER.md`; a `turn` card's through the engine client's `steer JOB`); otherwise the card is
+`queued` (delivery `round`): an ordinary card's next round has the answer and the question as its feedback, as after a
+`resolve rework`, and a `turn` card's engine gets the answer on stdin of the client's `answer JOB` when the card is
+launched again (`Dispatcher.rerun_turn`, event `turn_answered`). `release` refuses a card waiting `owner`.
 
 ## Journal contract
 
