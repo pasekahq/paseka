@@ -674,6 +674,7 @@ fn the_key_reaches_only_the_exa_header() {
         images: &[],
         interim: None,
         trace: None,
+        steers: None,
     }
     .run(
         std::slice::from_ref(&prompt),
