@@ -4,7 +4,10 @@
 # (ADR-0073), the backup paseka-backup (ADR-0118), the feedback paseka-feedback (ADR-0131), the
 # garden's embedder helper paseka-garden-embed with the encoder engine (`native`, ADR-0075,
 # ADR-0104), and the plugins' host paseka-plugins with the first-party plugins' programs and their
-# packages under plugins/ (ADR-0133, ADR-0144, ADR-0147, ADR-0151).
+# packages under plugins/ (ADR-0133, ADR-0144, ADR-0147, ADR-0151), and the Python hive under hive-py/
+# (ADR-0158): its package, scripts, texts, example config and runtime lock as tracked, its command
+# bin/paseka-hive, VERSION with the build identity and the wheel of each runtime lock pin, fetched by
+# pip with --require-hashes.
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
 # Builds into ./target with the reproducibility settings of section 10, copies the binaries into
 # OUT_DIR and the test connector into OUT_DIR/connectors/test (its binary and the manifest of
@@ -31,7 +34,16 @@ TEST=connectors/test
 EXECUTABLES=("${BINS[@]}" "$TEST/paseka-connector-test")
 # The first-party plugin packages (ADR-0126 section 2, ADR-0129 section 10): every file of plugins/.
 mapfile -t PLUGIN_FILES < <(cd "$(dirname "$0")/.." && find plugins -type f | LC_ALL=C sort)
-FILES=("${EXECUTABLES[@]}" "$TEST/connector.json" "${PLUGIN_FILES[@]}")
+# The hive (ADR-0158): the tracked files it runs from, its VERSION and one wheel per pin of its runtime
+# lock, each a pure-Python py3-none-any wheel, the only kind deploy/install.sh installs without pip.
+mapfile -t HIVE_TRACKED < <(cd "$(dirname "$0")/.." && git ls-files hive-py/hive hive-py/scripts hive-py/texts \
+  hive-py/bin hive-py/config.example.toml hive-py/requirements.lock | LC_ALL=C sort)
+mapfile -t HIVE_WHEELS < <(sed -nE 's/^([A-Za-z0-9_.-]+)==([A-Za-z0-9_.+!-]+) .*/\1 \2/p' \
+  "$(dirname "$0")/../hive-py/requirements.lock" | while read -r name version; do
+    echo "hive-py/wheels/$(printf '%s' "$name" | tr '.-' '__')-$version-py3-none-any.whl"
+  done)
+HIVE_FILES=("${HIVE_TRACKED[@]}" hive-py/VERSION "${HIVE_WHEELS[@]}")
+FILES=("${EXECUTABLES[@]}" "$TEST/connector.json" "${PLUGIN_FILES[@]}" "${HIVE_FILES[@]}")
 
 usage() {
   echo "usage: ci/release.sh OUT_DIR [REBUILD_DIR]" >&2
@@ -135,6 +147,20 @@ build() (
   for file in "${PLUGIN_FILES[@]}"; do
     install -D -m 0644 "$root/$file" "$out_dir/$file"
   done
+  for file in "${HIVE_TRACKED[@]}"; do
+    mode=0644
+    case "$file" in hive-py/bin/*) mode=0755 ;; esac
+    install -D -m "$mode" "$root/$file" "$out_dir/$file"
+  done
+  printf '%s\n' "$PASEKA_BUILD_VERSION" > "$out_dir/hive-py/VERSION"
+  chmod 0644 "$out_dir/hive-py/VERSION"
+  # Every wheel must match a hash of the lock; touch only the wheels, whose bytes the hashes fix.
+  python3 -m pip download --isolated --quiet --disable-pip-version-check --no-deps --only-binary=:all: \
+    --require-hashes -r "$root/hive-py/requirements.lock" -d "$out_dir/hive-py/wheels"
+  for wheel in "${HIVE_WHEELS[@]}"; do
+    [ -f "$out_dir/$wheel" ] || { echo "release: pip download gave no $wheel" >&2; exit 1; }
+    chmod 0644 "$out_dir/$wheel"
+  done
   cd "$out_dir"
   sha256sum "${FILES[@]}" > SHA256SUMS
 )
@@ -161,6 +187,13 @@ for bin in "${BINS[@]}"; do
     status=1
   fi
 done
+if said=$("$out/hive-py/bin/paseka-hive" --version 2>&1 </dev/null) &&
+  [ "$said" = "paseka-hive $PASEKA_BUILD_VERSION" ]; then
+  versions="$versions$said"$'\n'
+else
+  annotate error "version paseka-hive" "--version answers '$said', not 'paseka-hive $PASEKA_BUILD_VERSION'"
+  status=1
+fi
 if [ -n "$versions" ]; then annotate notice versions "${versions%$'\n'}"; fi
 static=""
 for bin in "${BINS[@]}" "$TEST/paseka-connector-test"; do

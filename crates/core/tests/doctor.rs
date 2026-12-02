@@ -260,13 +260,16 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
         .arg(&missing)
         .env("PATH", &bin)
         .env("XDG_RUNTIME_DIR", &dir.0)
+        .env("HOME", &dir.0)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .output()
         .expect("run doctor");
 
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8(output.stdout).expect("UTF-8");
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 6, "{stdout}");
+    assert_eq!(lines.len(), 7, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -283,7 +286,43 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
         assert!(line.starts_with(&format!("FAIL {check}: ")), "{line}");
         assert!(line.contains(&missing), "{line}");
     }
-    assert!(lines[5].starts_with("FAIL bot: "), "{}", lines[5]);
+    assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
+    assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
+}
+
+#[test]
+fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
+    let own = "v1.2.3-0-gabcdef0";
+    let config = Path::new("/home/example/.config/paseka/hive.toml");
+    assert_eq!(
+        doctor::hive(Ok(None), own, None),
+        ok("ok hive: not installed, no hive.toml")
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some(own)), own, Some(config)),
+        ok("ok hive: v1.2.3-0-gabcdef0, the release of these binaries")
+    );
+    assert_eq!(
+        doctor::hive(Ok(Some("v1.2.2-0-g1234567")), own, Some(config)),
+        fail(
+            "FAIL hive: v1.2.2-0-g1234567, but these binaries are v1.2.3-0-gabcdef0, \
+             install one release with deploy/bootstrap.sh or deploy/install.sh"
+        )
+    );
+    assert_eq!(
+        doctor::hive(Ok(None), own, Some(config)),
+        fail(
+            "FAIL hive: not installed, but /home/example/.config/paseka/hive.toml exists, \
+             install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
+             python3 3.12 or newer for the hive"
+        )
+    );
+    assert_eq!(
+        doctor::hive(Err("/x/VERSION: Permission denied"), own, None),
+        fail(
+            "FAIL hive: /x/VERSION: Permission denied, run deploy/install.sh of the release again"
+        )
+    );
 }
 
 #[test]

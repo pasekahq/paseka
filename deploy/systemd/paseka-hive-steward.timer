@@ -1,0 +1,13 @@
+# paseka hive steward's timer (user unit, ADR-0158): starts paseka-hive-steward.service every
+# morning at 07:30 of the host's time zone, and at the next start of the user manager after a
+# morning it missed. A drop-in with an empty OnCalendar= and a new one moves it.
+[Unit]
+Description=paseka hive steward, every morning
+
+[Timer]
+OnCalendar=*-*-* 07:30:00
+Persistent=true
+Unit=paseka-hive-steward.service
+
+[Install]
+WantedBy=timers.target
