@@ -929,6 +929,11 @@ fn journaled(
         .map_err(|e| fail(&e))?;
     let offer = goal_offer(config, origin, trace.as_ref());
     let context = with_goals(context, offer.as_ref(), (&db, &seeds, &brain));
+    let background = detach
+        .filter(|_| origin == Origin::TopLevelOwner)
+        .map_or(&[][..], Detach::background);
+    let language = config.language().map_err(|e| fail(&e))?;
+    let context = with_background(context, background, language);
     journal_tools(
         &mut tools,
         &db,
@@ -1112,6 +1117,21 @@ fn with_goals(
     }
     let text = |id: &str| core.text(id).unwrap_or_default().to_owned();
     let block = goals::block(offer, &text(goals::PROMPT_RULES));
+    Some(match context {
+        Some(context) => format!("{context}\n\n{block}"),
+        None => block,
+    })
+}
+
+/// `context` with the "now in the background" block of `background` in `language` after it.
+fn with_background(
+    context: Option<String>,
+    background: &[serve::Background],
+    language: paseka_contracts::config::Language,
+) -> Option<String> {
+    let Some(block) = serve::background_block(background, language) else {
+        return context;
+    };
     Some(match context {
         Some(context) => format!("{context}\n\n{block}"),
         None => block,
