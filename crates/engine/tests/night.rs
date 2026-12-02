@@ -470,7 +470,7 @@ fn seedbed_records_go_through_the_model_to_seedbed_done_with_their_evidence() {
         turn["system"]
             .as_str()
             .unwrap()
-            .contains("refuses secret values")
+            .contains("other contacts are ordinary facts")
     );
     let state = rig.state.lock().unwrap();
     let first = &state.seeds[0].done.as_ref().unwrap()[0];

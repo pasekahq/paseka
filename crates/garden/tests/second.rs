@@ -360,12 +360,12 @@ fn a_miss_the_source_finds_nothing_for_is_published_with_its_query() {
     );
 }
 
-/// The café's hours with a value that looks secret, and with an empty `source_ref`: both
-/// refused by the edge's screen.
+/// The café's hours with a blank text, and with an empty `source_ref`: both refused by the
+/// edge as invalid.
 fn refused_hours() -> Vec<c7::ProposeRequest> {
     vec![
         c7::ProposeRequest {
-            fact: "Cafe Lumen wifi password: hunter2x".into(),
+            fact: "  ".into(),
             ..hours()
         },
         c7::ProposeRequest {
@@ -399,17 +399,22 @@ fn candidates_the_refusal_screen_rejects_store_no_record_are_counted_and_leave_t
 }
 
 #[test]
-fn a_query_that_looks_secret_is_never_handed_to_the_source() {
+fn a_query_with_a_password_is_handed_to_the_source_and_published_like_any_other() {
+    // The garden screens no query for secrets (ADR-0156 section 0.1).
     let scratch = Scratch::new();
     let clock = Fake(Rc::new(Cell::new(NOW)));
-    let source = Scripted::new(vec![Answer::Finds(vec![hours()])]);
+    let source = Scripted::new(vec![Answer::Finds(Vec::new())]);
     let (mut server, mut worker) = scratch.daemon(&clock, &source);
     search(&mut server, "wifi password: hunter2x");
 
     let fake = inbox(&scratch.inbox_socket());
     worker.tick();
-    fake.join().unwrap();
-    assert_eq!(source.asked().len(), 0);
+    let body = fake.join().unwrap();
+    assert_eq!(source.asked(), vec!["wifi password: hunter2x".to_owned()]);
+    assert_eq!(
+        body["packet"]["payload"],
+        "The garden has nothing for: wifi password: hunter2x"
+    );
 }
 
 /// Set in the child run of the test below, which re-runs it in a process of its own.

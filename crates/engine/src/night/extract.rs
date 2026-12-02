@@ -36,8 +36,9 @@ price, availability, timetable, opening_hours, contacts, product, law, place.
 
 Give an empty candidates list for a record that holds no lasting fact (a greeting, a passing \
 remark, a question, a finished errand) or that only repeats another record of the input. \
-Never write a password, token, key, card number or any other secret value into a fact: the \
-garden refuses secret values. A fact may only say that a secret exists and what it is for.
+Phone numbers, e-mail and street addresses and other contacts are ordinary facts: write them \
+as text. Never write a password, token, key or card number into a fact: the owner keeps those \
+in the stash, so a fact may only say that such a secret exists and what it is for.
 
 Answer with one JSON object and nothing else, naming every record of the input exactly once and \
 using no other keys:
@@ -69,8 +70,9 @@ a relative date counts from the message's time.
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the session is of the fact.
 
-Never write a password, token, key, card number or any other secret value into a fact: the \
-garden refuses secret values. A fact may only say that a secret exists and what it is for.
+Phone numbers, e-mail and street addresses and other contacts are ordinary facts: write them \
+as text. Never write a password, token, key or card number into a fact: the owner keeps those \
+in the stash, so a fact may only say that such a secret exists and what it is for.
 
 Also write summary: what the session was about in two to four sentences, at most 600 \
 characters, in the session's main language, without secret values.

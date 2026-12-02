@@ -16,7 +16,6 @@ use crate::model::{
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
-use crate::secret::looks_secret;
 use crate::store::{PASSAGE_TRIES, Store, StoreError, sqlite_class};
 use crate::translit;
 use crate::wire::c7;
@@ -80,8 +79,6 @@ pub enum Hinted {
 /// Why a candidate was refused. Refused candidates are never stored or logged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
-    /// The candidate contains something that looks like a secret value.
-    SecretValue,
     /// Live data (a never-cached `ttl_kind`) is never stored.
     LiveData,
     /// The candidate is malformed: blank text, bad time interval, unknown domain, or a
@@ -95,7 +92,6 @@ impl Rejection {
     /// The C7 reason.
     pub fn wire(self) -> c7::ProposalReason {
         match self {
-            Self::SecretValue => c7::ProposalReason::SecretValue,
             Self::LiveData => c7::ProposalReason::LiveData,
             Self::Invalid => c7::ProposalReason::Invalid,
             Self::OwnerRejected => c7::ProposalReason::OwnerRejected,
@@ -1231,8 +1227,8 @@ impl<'a> Edge<'a> {
                 })
             }
             Err(EdgeError::Store(StoreError::Invalid(_))) => {
-                // The preflight already ran the pointer-only check, so a refusal here is about
-                // the write (e.g. a version recorded after `now`), never a leaked secret.
+                // The preflight already ran the fact's checks, so a refusal here is about the
+                // write (e.g. a version recorded after `now`).
                 let reason = Rejection::Invalid;
                 self.close(id, "rejected", Some(reason.wire().as_str()), None, now)?;
                 Ok(Outcome::Rejected {
@@ -1265,16 +1261,8 @@ impl<'a> Edge<'a> {
             (None, None) => return Some(Rejection::Invalid),
         };
         let fact = build_fact(c, id, span, 1, now);
-        // A check that only a secret pointer fails is about its value leaking.
-        let public = Fact {
-            sensitivity: Sensitivity::Public,
-            ..fact.clone()
-        };
-        if public.validate().is_err() {
-            return Some(Rejection::Invalid);
-        }
         if fact.validate().is_err() {
-            return Some(Rejection::SecretValue);
+            return Some(Rejection::Invalid);
         }
         let observed = fact.provenance.observed_at;
         let stale = self
@@ -1594,21 +1582,9 @@ fn slug(name: &str) -> String {
 
 /// Why `c` must be refused before it touches the garden, if it must.
 fn refusal(c: &c7::ProposeRequest) -> Option<Rejection> {
-    let fields = [
-        Some(c.fact.as_str()),
-        c.entity.as_deref(),
-        Some(c.source_ref.as_str()),
-        c.attribute.as_deref(),
-        c.domain.as_deref(),
-        c.secret_ref.as_deref(),
-    ];
-    if fields.into_iter().flatten().any(looks_secret) {
-        return Some(Rejection::SecretValue);
-    }
-    // Anything but a vault reference in `secret_ref` may be the value itself.
-    if c.secret_ref.as_deref().is_some_and(|r| !is_vault_ref(r)) {
-        return Some(Rejection::SecretValue);
-    }
+    // The garden screens no text for secrets (ADR-0156 section 0.1); `secret_ref` is a typed
+    // field and holds only a vault reference.
+    let bad_ref = c.secret_ref.as_deref().is_some_and(|r| !is_vault_ref(r));
     let bad_interval = matches!((c.valid_from, c.valid_to), (Some(a), Some(b)) if b <= a);
     let blank = |s: &str| s.trim().is_empty();
     if blank(&c.fact)
@@ -1616,6 +1592,7 @@ fn refusal(c: &c7::ProposeRequest) -> Option<Rejection> {
         || blank(&c.source_ref)
         || c.attribute.as_deref().is_some_and(blank)
         || bad_interval
+        || bad_ref
     {
         return Some(Rejection::Invalid);
     }
