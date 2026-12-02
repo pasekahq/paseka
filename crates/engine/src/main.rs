@@ -957,6 +957,8 @@ fn journaled(
     )
     .map_err(|e| fail(&*e))?;
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
+    // Its last read: the memory of the connection is free before the turn's requests are built.
+    drop(journal);
     let system = system_prompt(
         &writer,
         &session,
