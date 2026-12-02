@@ -64,6 +64,11 @@ DISPUTE_NOTE = ('Disputed card: the worker or the judge says the task itself is 
                 '`resolve <card> accept` closes it done with the worker\'s result, `resolve <card> rework TEXT` starts '
                 'a new round with TEXT as its instructions, `cancel` drops it. Ask the owner one sentence only when the '
                 'decision needs knowledge only the owner has.')
+# «RESULT: needs-owner ...»: the round ends with a question for the owner, the rest of that line (Dispatcher.ask_owner).
+NEEDS_OWNER_RE = re.compile(r'needs?[-_ ]owner\b[\s:.,;*_`\u2013\u2014-]*', re.I)
+OWNER_QUESTION_NOTE = ("A head asks the owner the question in `owner_question` and its card waits for the answer. Ask the "
+                       'owner, then bring the answer back with `answer <card> TEXT`: a head still running gets it as a '
+                       'steer, an ended one as the instructions of the next round.')
 
 
 def _now():
@@ -562,6 +567,11 @@ class Dispatcher:
                 if r['status'] == 'exited' and r['exit_code'] == 0:
                     if self.repeated_report(c, r):
                         return 1
+                    question = self.owner_question(r['report'])
+                    if question is not None:
+                        if not self.reopen_for_steer(c):  # a clarification that arrived meanwhile may answer it
+                            self.ask_owner(c, question, 'worker', r['id'])
+                        return 1
                     if self.steers_acknowledged(c, r):
                         store.cas_card(self.conn, c, 'check')
                     return 1
@@ -902,6 +912,94 @@ class Dispatcher:
         store.event(self.conn, c['id'], 'disputed', {'round': c['round'], 'by': by, 'reason': reason})
         self.finish(c, 'blocked', f"disputed by the {by}: {(reason.splitlines() or [''])[0][:200]}", feedback=reason,
                     wait_reason=api.WAIT_DISPUTED, event_id=f"hive:{c['id']}:disputed:{c['round']}")
+
+    @staticmethod
+    def owner_question(report):
+        """The question of a report whose RESULT line has the status `needs-owner`: the rest of that line, or the whole
+        line when nothing follows the status; None for any other report."""
+        first = ((report or '').strip().splitlines() or [''])[0]
+        label = RESULT_LINE_RE.match(first)
+        rest = first[label.end():].lstrip(' *_`') if label else ''
+        status = NEEDS_OWNER_RE.match(rest)
+        if not status:
+            return None
+        return rest[status.end():].strip() or first.strip()
+
+    def ask_owner(self, c, question, by, run):
+        """Inside a tx. The head of `run` asks the owner `question`: the card waits blocked for the answer (WAIT_OWNER)
+        while that head, if still running, goes on, and the outbox gets one event per question. Returns that event's
+        id, None when the card moved since it was read."""
+        store.event(self.conn, c['id'], 'owner_question', {'round': c['round'], 'run': run, 'by': by, 'question': question},
+                    actor=by)
+        event_id = f"hive:{c['id']}:owner_question:{self.conn.execute('SELECT last_insert_rowid()').fetchone()[0]}"
+        if not self.finish(c, 'blocked', f"{api.OWNER_WAIT_STATUS}: {question.splitlines()[0][:200]}",
+                           wait_reason=api.WAIT_OWNER, event_id=event_id):
+            return None
+        return event_id
+
+    def ask(self, card_id, question, actor):
+        """A running head asks the owner `question` on its card (ask_owner), then the question is published. Under the
+        dispatch lock. Refuses a blank question, a card without a running head and one whose head cannot take the
+        answer as a steer. Returns the outbox event id."""
+        question = (question or '').strip()
+        if not question:
+            raise api.CardError('the question is required')
+        with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with store.tx(self.conn):
+                c = api.card_row(self.conn, card_id)
+                api.refuse_steer(c)
+                run = self.conn.execute("""SELECT id FROM runs WHERE card_id=? AND round=? AND role='worker'
+                                           AND status IN ('starting','running') ORDER BY id DESC LIMIT 1""",
+                                        (card_id, c['round'])).fetchone()
+                if c['state'] != 'running' or run is None:
+                    raise api.CardError(f"card {card_id} has no running head (state {c['state']}); a head asks while it "
+                                        'runs or ends its round with `RESULT: needs-owner`')
+                event_id = self.ask_owner(c, question, actor, run['id'])
+                if event_id is None:
+                    raise api.CardError(f'card {card_id} changed concurrently')
+        self.publish(event_id=event_id)
+        return event_id
+
+    def answer(self, card_id, text, actor='secretary'):
+        """The owner's answer, brought back by the active head, to the question the card waits on. A head still running
+        gets it as a steer and the card runs on in the same round; otherwise the card is queued: an ordinary card's next
+        round has the answer as its instructions, a `turn` card's engine gets it through `answer JOB` (rerun_turn).
+        Under the dispatch lock. Returns the card's new state."""
+        text = (text or '').strip()
+        if not text:
+            raise api.CardError("the owner's answer is required")
+        with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with store.tx(self.conn):
+                c = api.card_row(self.conn, card_id)
+                if c['state'] != 'blocked' or c['wait_reason'] != api.WAIT_OWNER:
+                    raise api.CardError(f"card {card_id} is not {api.OWNER_WAIT_STATUS} (state {c['state']}, wait "
+                                        f"{c['wait_reason']})")
+                if actor not in (self.cfg['owner_actor'], 'secretary', c['created_by']):
+                    raise api.CardError(f"the owner's answer is brought by the card's author {c['created_by']}, the "
+                                        f"secretary or {self.cfg['owner_actor']}")
+                asked = self.conn.execute("SELECT id, data FROM events WHERE card_id=? AND kind='owner_question' "
+                                          'ORDER BY id DESC LIMIT 1', (card_id,)).fetchone()
+                question = json.loads(asked['data'])['question']
+                run = self.conn.execute("""SELECT id FROM runs WHERE card_id=? AND round=? AND role='worker'
+                                           AND status IN ('starting','running') ORDER BY id DESC LIMIT 1""",
+                                        (card_id, c['round'])).fetchone()
+                store.event(self.conn, card_id, 'owner_answered',
+                            {'round': c['round'], 'question': asked['id'], 'text': text, 'by': actor,
+                             'delivery': 'steer' if run is not None else 'round'}, actor=actor)
+                cleared = {'wait_reason': None, 'block_reason': None, 'finished_at': None, 'result': None}
+                if run is not None:
+                    if not store.cas_card(self.conn, c, 'running', **cleared):
+                        raise api.CardError(f'card {card_id} changed concurrently')
+                    api.steer_event(self.conn, card_id, f"The owner's answer to your question: {text}", actor)
+                    return 'running'
+                feedback = c['feedback'] if c['card_class'] == api.TURN else (
+                    f"The owner answered your question of round {c['round']} ({question.splitlines()[0][:200]}). "
+                    f"Follow the answer:\n{text}")
+                if not store.cas_card(self.conn, c, 'queued', retry_at=None, feedback=feedback, **cleared):
+                    raise api.CardError(f'card {card_id} changed concurrently')
+                return 'queued'
 
     def resolve(self, card_id, decision, text='', actor='secretary'):
         """The author's decision on a disputed card: `accept` finishes it done with the worker's result, `rework` queues
@@ -1667,6 +1765,13 @@ class Dispatcher:
             payload['disputed'] = {'round': data.get('round'), 'by': data.get('by'), 'reason': data.get('reason'),
                                    'author': c['created_by']}
             payload['note'] = DISPUTE_NOTE
+        if state == 'blocked' and c['wait_reason'] == api.WAIT_OWNER:
+            row = self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='owner_question' ORDER BY id DESC LIMIT 1",
+                                    (card_id,)).fetchone()
+            data = json.loads(row['data'])
+            payload['owner_question'] = {'round': data['round'], 'by': data['by'], 'question': data['question'],
+                                         'author': c['created_by']}
+            payload['note'] = OWNER_QUESTION_NOTE
         if state == 'blocked' and c['wait_reason'] == api.WAIT_STUCK:
             broken = sorted(self.broken_rounds(card_id).values())[-STUCK_ROUNDS:]
             payload['stuck'] = [{'run': r['id'], 'role': r['role'], 'reason': r['error']} for r in runs if r['id'] in broken]
@@ -2294,12 +2399,23 @@ class Dispatcher:
                 self.record_urgent(cid, rid, bypass)
                 return cid, True
 
+    def turn_answer(self, card_id):
+        """The owner's answer that queued the ended turn card `card_id` and that no `answer JOB` call has taken yet,
+        else None."""
+        row = self.conn.execute("""SELECT kind, data FROM events WHERE card_id=? AND (kind='turn_answered'
+                                     OR kind='owner_answered' AND json_extract(data, '$.delivery')='round')
+                                     ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
+        return json.loads(row['data'])['text'] if row is not None and row['kind'] == 'owner_answered' else None
+
     def rerun_turn(self, c):
-        """Run the turn of a requeued turn card again in its engine: a new worker run of the same round and job,
-        claimed on the urgent lane, then the client's `rerun JOB`; the hive starts no head for it. Returns the run id,
-        None when the card moved since it was read."""
+        """Run the turn of a queued turn card again in its engine: a new worker run of the same round and job,
+        claimed on the urgent lane, then the client's `answer JOB` with the owner's answer on stdin when `answer`
+        queued the card (turn_answer), else its `rerun JOB`; the hive starts no head for it. Returns the run id, None
+        when the card moved since it was read."""
         prior = self.conn.execute("SELECT * FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1",
                                   (c['id'],)).fetchone()
+        answer = self.turn_answer(c['id'])
+        verb = 'rerun' if answer is None else 'answer'
         lane = next(lane for lane in lanes(self.cfg) if lane.name == c['lane'])
         with store.tx(self.conn):
             cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
@@ -2318,21 +2434,22 @@ class Dispatcher:
                                                         'bypass': bypass})
             self.record_urgent(c['id'], rid, bypass)
         try:
-            p = api.call_executor(self.cfg, store.ENGINE, 'rerun', prior['job'])
+            p = api.call_executor(self.cfg, store.ENGINE, verb, prior['job'], stdin_text=answer)
         except subprocess.TimeoutExpired:
             self.end_external(rid, 'crashed', None, SEND_UNKNOWN,
-                              f"rerun outcome unknown: {store.ENGINE} rerun of {prior['job']} timed out")
+                              f"{verb} outcome unknown: {store.ENGINE} {verb} of {prior['job']} timed out")
             return rid
         except OSError as e:
             self.end_external(rid, 'failed_launch', None, 'failed_launch', f'{type(e).__name__}: {e}')
             return rid
         if p.returncode != 0:
             self.end_external(rid, 'failed_launch', p.returncode, 'failed_launch',
-                              f'{store.ENGINE} rerun exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
+                              f'{store.ENGINE} {verb} exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
             return rid
         with store.tx(self.conn):
             self.conn.execute("UPDATE runs SET status='running' WHERE id=? AND status='starting'", (rid,))
-            store.event(self.conn, c['id'], 'turn_rerun', {'run': rid, 'job': prior['job']})
+            store.event(self.conn, c['id'], 'turn_rerun' if answer is None else 'turn_answered',
+                        {'run': rid, 'job': prior['job']})
         return rid
 
     def stop_turn(self, r, error, status='interrupted'):
@@ -2509,7 +2626,7 @@ class Dispatcher:
                     destination = 'owner-inbox'
                 payload = json.loads(o['payload'])
                 if (o['kind'].startswith(('provider_', 'reminder_', 'watchdog_')) or payload.get('loop_stopped')
-                        or payload.get('state') == 'missed' or payload.get('disputed')):
+                        or payload.get('state') == 'missed' or payload.get('disputed') or payload.get('owner_question')):
                     destination = 'owner-inbox'  # global provider episodes keep their existing inbox contract
                 # Pending pre-deploy rows obey the same explicit metadata contract.
                 result = payload.get('result', {})
