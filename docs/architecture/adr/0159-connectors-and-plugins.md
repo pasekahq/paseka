@@ -62,7 +62,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - Q2. **Answered (owner, msg 15541):** the dashboard shows one checkbox per Google service. Any checkbox opens the setup guide; at the step where Google lists the access to grant, the guide says "you can grant only X, or at once every other service you want, and they connect automatically". Every service whose scope was granted turns on by itself; a later checkbox reuses the same client and asks only for the missing scope.
 - Q3. **Answered (owner, msg 15543): "In production", unverified.** Google issues a 7-day refresh token to an external app in "Testing" (developers.google.com/identity/protocols/oauth2), so Testing is unusable. Each owner makes their own app and is its only user, so the unverified-app user cap does not bite. The guide shows the "Google hasn't verified this app" screen with a screenshot and says it is expected: it is the owner's own app.
 - Q4. **Answered (owner, msg 15545): Groq is an optional fallback.** When the host's own speech model fits, setup does not offer Groq; the owner can still add it from the connector settings, and then it serves when the local model fails. When no local model fits, setup offers Groq.
-- Q5. GitHub: the owner's own token through /secret, or a GitHub App.
+- Q5. **Answered (owner, msg 15547): a token through /secret**, fine-grained or classic PAT as the owner chooses; the guide explains both. No GitHub App.
 - Q6. Cloudflare: storage for backups only, or also DNS and a site (tools).
 - Q7. Does garmin stay a plugin with its own key (ADR-0151), or does it split into a `garmin` connector and the activity plugin.
 - Q8. Order of building after the ADR.
