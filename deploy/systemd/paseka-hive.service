@@ -1,0 +1,31 @@
+# paseka hive dispatcher (user unit, ADR-0158): `paseka-hive daemon`, the hive.py dispatcher of the
+# release deploy/install.sh installed (its link $HOME/.local/bin/paseka-hive), the only mover of the
+# hive's cards. Its config is %E/paseka/hive.toml; without it the unit does not start. It has no
+# sandbox: it runs the cards' gates and scripts, which act as the account, and starts each head in
+# a transient unit of its own in hive-heads.slice or hive-urgent.slice through this user manager,
+# so a restart of this unit stops no head (KillMode=process keeps a running gate too). An upgrade
+# is deploy/install.sh, which migrates the store with the new release's code before it switches
+# hive/current, then `systemctl --user try-restart paseka-hive.service`.
+[Unit]
+Description=paseka hive dispatcher
+ConditionPathExists=%E/paseka/hive.toml
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Slice=paseka.slice
+Type=simple
+Environment=HIVE_CONFIG=%E/paseka/hive.toml
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/paseka-hive daemon --interval 10
+Restart=always
+RestartSec=5
+Nice=5
+IOSchedulingClass=idle
+IOWeight=10
+KillMode=process
+
+[Install]
+WantedBy=default.target

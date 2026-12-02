@@ -1,0 +1,21 @@
+# paseka hive steward (user unit, ADR-0158): `paseka-hive steward --apply` (hive_steward.py of the
+# installed release) runs once and exits: the daily cleanup of the hive's cards and the decisions it
+# leaves for the owner, through the head vendor its --vendor names (the first of the hive's vendors
+# by default; a drop-in with an empty ExecStart= and a new one picks another). Its config is
+# %E/paseka/hive.toml; without it the unit does not start. No sandbox: the steward's model turn
+# runs as the account, as the hive's heads do. paseka-hive-steward.timer starts it; it has no
+# [Install].
+[Unit]
+Description=paseka hive steward
+ConditionPathExists=%E/paseka/hive.toml
+
+[Service]
+Slice=background.slice
+Type=oneshot
+Environment=HIVE_CONFIG=%E/paseka/hive.toml
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/paseka-hive steward --apply
+TimeoutStartSec=45min
+Nice=10
+IOSchedulingClass=idle

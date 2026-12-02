@@ -7,7 +7,8 @@
 //! the sockets check connects to each socket, so a path nobody listens on fails; the qb check
 //! asks the gateway's `health` and the state of the routes the config's turns run on, then
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
-//! file (ADR-0121).
+//! file (ADR-0121); the hive check compares the build identity of the hive release
+//! `deploy/install.sh` made current with these binaries' own (ADR-0158).
 
 use std::ffi::OsStr;
 use std::fs;
@@ -71,8 +72,8 @@ impl Line {
     }
 }
 
-/// The six checks against the config `flag` names, else the one [`Config::read`] finds:
-/// kernel, systemd, units, sockets, qb and bot, in that order.
+/// The seven checks against the config `flag` names, else the one [`Config::read`] finds:
+/// kernel, systemd, units, sockets, qb, hive and bot, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -104,8 +105,82 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(config) => qb(config),
             Err(reason) => Line::fail("qb", reason, "fix paseka.toml or pass --config"),
         },
+        hive_check(),
         bot(bot_config),
     ]
+}
+
+/// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
+const HIVE_DIR: &str = "paseka/hive";
+/// The hive's config, under the config directory, that its units and the installer read.
+const HIVE_CONFIG: &str = "paseka/hive.toml";
+
+/// The hive check (ADR-0158): `installed` is the build identity in `VERSION` of the hive release
+/// `deploy/install.sh` made current, `None` without one, or why it cannot be read; `own` is the
+/// build identity of these binaries; `config` is the hive's config when it exists. No hive and no
+/// config passes, as does a hive of the binaries' own release; a hive of another release, or a
+/// config without a hive, fails.
+#[must_use]
+pub fn hive(installed: Result<Option<&str>, &str>, own: &str, config: Option<&Path>) -> Line {
+    match (installed, config) {
+        (Err(reason), _) => {
+            Line::fail("hive", reason, "run deploy/install.sh of the release again")
+        }
+        (Ok(None), None) => Line::ok("hive", "not installed, no hive.toml"),
+        (Ok(None), Some(config)) => Line::fail(
+            "hive",
+            &format!("not installed, but {} exists", config.display()),
+            "install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
+             python3 3.12 or newer for the hive",
+        ),
+        (Ok(Some(version)), _) if version == own => {
+            Line::ok("hive", &format!("{version}, the release of these binaries"))
+        }
+        (Ok(Some(version)), _) => Line::fail(
+            "hive",
+            &format!("{version}, but these binaries are {own}"),
+            "install one release with deploy/bootstrap.sh or deploy/install.sh",
+        ),
+    }
+}
+
+/// The base directory of the XDG variable `var`, else `$HOME/<fallback>`; `None` without either.
+fn xdg_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+    match std::env::var_os(var).map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => Some(dir),
+        _ => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .map(|home| home.join(fallback)),
+    }
+}
+
+/// The hive check of this account: `current/VERSION` of the hive's releases and `hive.toml`.
+fn hive_check() -> Line {
+    let (Some(data), Some(config)) = (
+        xdg_dir("XDG_DATA_HOME", ".local/share"),
+        xdg_dir("XDG_CONFIG_HOME", ".config"),
+    ) else {
+        return Line::fail("hive", "HOME is not an absolute path", "run as the account");
+    };
+    let version_file = data.join(HIVE_DIR).join("current/VERSION");
+    let config = config.join(HIVE_CONFIG);
+    let config = config.exists().then_some(config.as_path());
+    match fs::read_to_string(&version_file) {
+        Ok(text) => hive(
+            Ok(Some(text.lines().next().unwrap_or_default().trim())),
+            paseka_contracts::BUILD_VERSION,
+            config,
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            hive(Ok(None), paseka_contracts::BUILD_VERSION, config)
+        }
+        Err(e) => hive(
+            Err(&format!("{}: {}", version_file.display(), io_text(&e))),
+            paseka_contracts::BUILD_VERSION,
+            config,
+        ),
+    }
 }
 
 /// The kernel check of a `uname -r` release: at least [`MIN_KERNEL`]; a release without a

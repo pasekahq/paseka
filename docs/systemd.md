@@ -10,7 +10,8 @@ garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the ones
 uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
 its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
 oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
-`paseka-backup backup` (ADR-0118). They run as the account that owns the deployment,
+`paseka-backup backup` (ADR-0118), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
+and `paseka-hive-rotation.service` with their timers (ADR-0158, below). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
 
@@ -95,7 +96,19 @@ and the hive's config come from `$XDG_CONFIG_HOME/paseka/hive-watchdog.env` (`HI
 `HIVE_CONFIG`), and a drop-in names the directory of the hive's store in `ReadWritePaths=`. It
 allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-watchdog.timer`
 starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](runbooks/mvp-pilot-cutover.md)
-part 7.
+part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hive`.
+
+`paseka-hive.service` is the hive's dispatcher, `paseka-hive daemon --interval 10` of the release
+`deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
+class and `KillMode=process`: each head runs in a transient unit of its own in `hive-heads.slice` or
+`hive-urgent.slice`, so a restart stops no head. `paseka-hive-steward.service` (`paseka-hive steward
+--apply`, its timer every morning at 07:30 host time) and `paseka-hive-rotation.service`
+(`paseka-hive rotation --apply`, its timer every 4 hours from 07:10) are oneshots in
+`background.slice`. All three read `HIVE_CONFIG=$XDG_CONFIG_HOME/paseka/hive.toml`, start only
+while that file exists, and have no sandbox: the hive runs the cards' gates, scripts, git and model
+turns as the account (exposure threshold 9.4 in job `systemd-units`). A drop-in with an empty
+`ExecStart=` and a new one changes their arguments, such as the steward's `--vendor`; an empty
+`OnCalendar=` and a new one moves a timer. [Install: Hive](install.md#hive).
 
 `paseka-backup.service` runs the release binary `paseka-backup backup` once (ADR-0118): it reads
 `$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d/*.toml` beside it, the
