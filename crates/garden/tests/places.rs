@@ -290,7 +290,7 @@ fn a_found_place_keeps_its_status_on_a_candidate_write_and_only_gone_makes_it_go
 }
 
 #[test]
-fn ordinary_place_values_pass_the_secret_screen() {
+fn ordinary_place_values_are_stored() {
     let mut s = Store::open_in_memory().unwrap();
     let id = place(&mut s, "Чайхана «Тёплый двор»");
     let values = [
@@ -331,10 +331,10 @@ fn ordinary_place_values_pass_the_secret_screen() {
 }
 
 #[test]
-fn a_key_shaped_token_in_a_place_value_is_refused() {
+fn a_key_shaped_token_in_a_place_value_is_stored() {
+    // The bed screens no text for secrets (ADR-0156 section 0.1).
     let mut s = Store::open_in_memory().unwrap();
     let id = place(&mut s, "Lantern Noodle Bar");
-    let before = rows(&s);
     // Assembled at run time so no key-shaped literal exists in the repository.
     let google = ["AI", "za", "Sy", &"Q7x".repeat(11), "Zz"].concat();
     let github = ["gh", "p_", &"a1B2c3".repeat(6)].concat();
@@ -361,14 +361,11 @@ fn a_key_shaped_token_in_a_place_value_is_refused() {
         ("notes", "code: 4821 at the gate".to_owned()),
         ("notes", "код 4821".to_owned()),
     ];
-    for (key, value) in &cases {
-        assert_eq!(
-            refusal(observe(&mut s, &id, &obs(key, value, T0, "owner"))),
-            Refusal::SecretValue,
-            "{value}"
-        );
+    for (i, (key, value)) in cases.iter().enumerate() {
+        let at = T0 + i64::try_from(i).unwrap() * DAY;
+        let o = obs(key, value, at, "owner");
+        assert!(observe(&mut s, &id, &o).is_ok(), "{value}");
     }
-    assert_eq!(rows(&s), before);
 }
 
 #[test]
@@ -672,14 +669,12 @@ fn values_that_do_not_fit_their_form_are_refused_and_write_nothing() {
 }
 
 #[test]
-fn observations_without_a_key_provenance_or_safe_value_are_refused_and_write_nothing() {
+fn observations_without_a_key_or_provenance_are_refused_and_write_nothing() {
     let mut s = Store::open_in_memory().unwrap();
     let id = place(&mut s, "Lantern Noodle Bar");
     let stranger = EntityId("pl-nowhere".into());
     let before = rows(&s);
-    // Assembled at run time so no token-shaped literal exists in the repository.
-    let tokened = format!("https://maps.example/p?key={}", "f3A9".repeat(10));
-    let cases: [(Observation<'_>, Refusal); 7] = [
+    let cases: [(Observation<'_>, Refusal); 5] = [
         (
             obs("smell", "fresh bread", T0, "owner"),
             Refusal::UnknownKey("smell".into()),
@@ -692,11 +687,6 @@ fn observations_without_a_key_provenance_or_safe_value_are_refused_and_write_not
             },
             Refusal::MissingCheckedAt,
         ),
-        (
-            obs("notes", "the door code is 4821", T0, "owner"),
-            Refusal::SecretValue,
-        ),
-        (obs("maps_url", &tokened, T0, "owner"), Refusal::SecretValue),
         (
             Observation {
                 confidence: 1.5,
@@ -721,7 +711,7 @@ fn observations_without_a_key_provenance_or_safe_value_are_refused_and_write_not
 }
 
 #[test]
-fn verdicts_profiles_and_places_without_provenance_or_safe_text_are_refused_and_write_nothing() {
+fn verdicts_profiles_and_places_without_provenance_are_refused_and_write_nothing() {
     let mut s = Store::open_in_memory().unwrap();
     let id = place(&mut s, "Lantern Noodle Bar");
     let stranger = EntityId("pl-nowhere".into());
@@ -730,17 +720,6 @@ fn verdicts_profiles_and_places_without_provenance_or_safe_text_are_refused_and_
     assert_eq!(
         refusal(bed.verdict(&id, &verdict(1, T0, " "), NOW)),
         Refusal::EmptySourceRef
-    );
-    assert_eq!(
-        refusal(bed.verdict(
-            &id,
-            &VerdictWrite {
-                note: Some("the pin is 1234"),
-                ..verdict(1, T0, "chat:msg-9001")
-            },
-            NOW
-        )),
-        Refusal::SecretValue
     );
     assert_eq!(
         refusal(bed.verdict(
@@ -762,10 +741,6 @@ fn verdicts_profiles_and_places_without_provenance_or_safe_text_are_refused_and_
         Refusal::EmptySourceRef
     );
     assert_eq!(
-        refusal(bed.profile("ban", "password: hunter2x", "owner", T0)),
-        Refusal::SecretValue
-    );
-    assert_eq!(
         refusal(bed.place(
             &PlaceWrite {
                 place: PlaceRef::Name("Lantern Noodle Bar"),
@@ -777,19 +752,6 @@ fn verdicts_profiles_and_places_without_provenance_or_safe_text_are_refused_and_
             NOW
         )),
         Refusal::EmptySource
-    );
-    assert_eq!(
-        refusal(bed.place(
-            &PlaceWrite {
-                place: PlaceRef::Name("Card 4111 1111 1111 1111"),
-                status: Status::Candidate,
-                source: "owner",
-                osm_id: None,
-                location: None,
-            },
-            NOW
-        )),
-        Refusal::SecretValue
     );
     assert_eq!(
         refusal(bed.place(

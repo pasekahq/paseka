@@ -34,8 +34,9 @@ const PROPOSE_DESCRIPTION: &str = "Propose a fact for the garden when the owner 
     remember something or corrects a fact. It is recorded in the seedbed as an unprocessed \
     record; the garden's night review checks it against what the garden holds and decides. \
     One self-contained fact per call, about one entity, with source_ref saying where it comes \
-    from (for example the message). Never put a secret value (a password, token or card \
-    number) into a fact: say only that the secret exists and where it is kept.";
+    from (for example the message). Phone numbers, e-mail and street addresses are ordinary \
+    facts: propose them as text. Never put a password, token or card number into a fact: say \
+    only that the secret exists and where it is kept.";
 
 /// `garden_search` over the garden of `garden`.
 pub struct GardenSearch {

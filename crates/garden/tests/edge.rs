@@ -472,14 +472,10 @@ fn resolve_replace_writes_the_replacement() {
         edge.resolve(&pid, c7::ResolveAction::Replace, None, None, 900),
         Err(EdgeError::MissingReplacement)
     ));
-    let leak = address(
-        "Ada's card is 4111 1111 1111 1111",
-        c7::SourceKind::Owner,
-        800.0,
-    );
+    let blank = address("   ", c7::SourceKind::Owner, 800.0);
     assert!(matches!(
-        edge.resolve(&pid, c7::ResolveAction::Replace, Some(&leak), None, 900),
-        Err(EdgeError::ReplacementRefused(Rejection::SecretValue))
+        edge.resolve(&pid, c7::ResolveAction::Replace, Some(&blank), None, 900),
+        Err(EdgeError::ReplacementRefused(Rejection::Invalid))
     ));
     assert_eq!(edge.digest(10).unwrap().len(), 1, "still open");
     let fix = address("Ada lives at 8 Sample Lane.", c7::SourceKind::Owner, 800.0);
@@ -492,9 +488,12 @@ fn resolve_replace_writes_the_replacement() {
 }
 
 #[test]
-fn secret_values_are_rejected_and_never_stored() {
+fn values_that_look_secret_are_stored_as_text() {
+    // The garden screens no text for secrets (ADR-0156 section 0.1): phones, codes, cards and
+    // keys are facts like any other.
     let mut store = Store::open_in_memory().unwrap();
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let mut ids = Vec::new();
     for text in [
         "Ada's card number is 4111-1111-1111-1111.",
         "Ada's IBAN is GB82 WEST 1234 5698 7654 32.",
@@ -515,42 +514,41 @@ fn secret_values_are_rejected_and_never_stored() {
         "seed phrase: apple banana cherry",
         "password: vaultkeeper77",
         &["Ada's api key is sk-", "proj-abcdefghijklmnopqrstuvwx"].concat(),
+        "Ada's phone is +357 99 000 123.",
     ] {
-        let o = edge.propose(&cand("Ada Example", text), 100).unwrap();
-        assert!(
-            matches!(
-                o,
-                Outcome::Rejected {
-                    reason: Rejection::SecretValue,
-                    ..
-                }
-            ),
-            "{text}"
-        );
-        assert_eq!(o.to_wire().status, c7::ProposalStatus::Rejected);
+        let id = accepted(&edge.propose(&cand("Ada Example", text), 100).unwrap());
+        ids.push((id, text.to_owned()));
     }
-    // A secret value with a vault reference is still a secret value.
-    let c = c7::ProposeRequest {
-        secret_ref: Some("vault:ada-card".into()),
-        ..cand("Ada Example", "Ada's card is 4111 1111 1111 1111.")
-    };
-    assert!(matches!(
-        edge.propose(&c, 100).unwrap(),
-        Outcome::Rejected { .. }
-    ));
-    // The store refuses digits in a secret pointer; the edge says so before writing anything.
-    let c = c7::ProposeRequest {
-        secret_ref: Some("vault:bo-passport".into()),
-        ..cand("Bo Sample", "Bo's passport from 2019 is in the vault.")
-    };
-    assert!(matches!(
-        edge.propose(&c, 100).unwrap(),
-        Outcome::Rejected {
-            reason: Rejection::SecretValue,
-            ..
-        }
-    ));
-    // A value in place of the reference.
+    for (id, text) in ids {
+        assert_eq!(store.fact(&id).unwrap().unwrap().text, text);
+    }
+}
+
+#[test]
+fn a_pointer_whose_text_holds_digits_is_accepted_and_a_value_in_place_of_the_reference_is_invalid()
+{
+    let mut store = Store::open_in_memory().unwrap();
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let mut ids = Vec::new();
+    for (entity, text, vault_ref) in [
+        (
+            "Ada Example",
+            "Ada's card is 4111 1111 1111 1111.",
+            "vault:ada-card",
+        ),
+        (
+            "Bo Sample",
+            "Bo's passport from 2019 is in the vault.",
+            "vault:bo-passport",
+        ),
+    ] {
+        let c = c7::ProposeRequest {
+            secret_ref: Some(vault_ref.into()),
+            ..cand(entity, text)
+        };
+        ids.push((accepted(&edge.propose(&c, 100).unwrap()), text));
+    }
+    // `secret_ref` holds only a vault reference.
     let c = c7::ProposeRequest {
         secret_ref: Some("hunter2".into()),
         ..cand("Cy Sample", "Cy's mail password exists.")
@@ -558,18 +556,14 @@ fn secret_values_are_rejected_and_never_stored() {
     assert!(matches!(
         edge.propose(&c, 100).unwrap(),
         Outcome::Rejected {
-            reason: Rejection::SecretValue,
+            reason: Rejection::Invalid,
             ..
         }
     ));
-    assert_eq!(edge.digest(10).unwrap().len(), 0);
-    for name in ["Bo Sample", "Cy Sample"] {
-        assert!(store.find_entities(name).unwrap().is_empty(), "{name}");
+    for (id, text) in ids {
+        assert_eq!(store.fact(&id).unwrap().unwrap().text, text);
     }
-    assert!(
-        store.find_entities("Ada Example").unwrap().is_empty(),
-        "nothing written"
-    );
+    assert!(store.find_entities("Cy Sample").unwrap().is_empty());
 }
 
 #[test]

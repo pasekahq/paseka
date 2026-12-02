@@ -1400,7 +1400,6 @@ pub(crate) fn wire_refusal(r: &Refusal) -> c7::PlaceRefusal {
         Refusal::TimeOutOfRange => c7::PlaceRefusal::TimeOutOfRange,
         Refusal::BadConfidence => c7::PlaceRefusal::BadConfidence,
         Refusal::EmptyName => c7::PlaceRefusal::EmptyName,
-        Refusal::SecretValue => c7::PlaceRefusal::SecretValue,
         Refusal::UnknownPlace(_) => c7::PlaceRefusal::UnknownPlace,
         Refusal::AmbiguousPlace(_) => c7::PlaceRefusal::AmbiguousPlace,
         Refusal::NotAPlace(_) => c7::PlaceRefusal::NotAPlace,

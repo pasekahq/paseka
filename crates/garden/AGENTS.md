@@ -21,8 +21,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - `model` is the shared vocabulary of the crate; storage, retrieval, the edge and the C7 API
   build on it and do not redefine its types.
-- A secret never enters the garden: a fact may only say that a secret exists and point to the
-  vault entry (`Sensitivity::Secret`). No code path stores, logs or returns a secret value.
+- The garden screens no text for secrets (ADR-0156 section 0.1, the owner's decision): no
+  refusal on input (edge, store, places bed) and no filter on output (search, recall, the miss
+  outbox). A phone number, a code or a key in a fact is stored and returned as text. A fact the
+  proposer marks with `secret_ref` (a `vault:` reference) is a secret pointer
+  (`Sensitivity::Secret`) and stays out of the index and of search.
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
 - `store` owns the SQLite schema (ADR-0044): a schema change is a new entry at the end of
@@ -94,8 +97,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   entity's `PlaceAttrs` follow the current `location` and `osm_id`. `bed_verdict` is append-only
   with one row per place and `source_ref`; the latest by `said_at`, then `seq`, is the place's
   verdict. `bed_profile` keeps one row per key apart from `ban`. A value of a free form (`list`,
-  `hours`, `url`, `text`), a verdict's note, a free-form profile value, a name, `source` or
-  `source_ref` that `secret::may_carry_credential` flags is refused. A C7 `places_write` batch
+  `hours`, `url`, `text`), a verdict's note, a free-form profile value, a name, `source` and
+  `source_ref` are not screened for secrets (ADR-0156 section 0.1). A C7 `places_write` batch
   is one unit of work in which each place and observation is a nested one, so a refusal skips
   only its own write. Bed rows never enter facts, `fact_fts`, vectors, the seedbed, pointers,
   the core profile or a C1 event.
@@ -295,7 +298,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   method opens its transaction through the store's unit, never a deferred one.
 - A `search` miss is a row of the miss outbox (`miss`), which holds the query's HMAC under
   the producer key (never an unkeyed hash) and the query only until the worker hands it to the
-  second level (`second::Source`), never a query that looks secret. A row with a candidate of
+  second level (`second::Source`); no query is screened for secrets. A row with a candidate of
   the second level stored as a seedbed record is removed unpublished, so the record answers
   the same question the same day; the worker signs every other row
   as a C1 `garden_miss` with the producer key and publishes it to the inbox itself, retrying

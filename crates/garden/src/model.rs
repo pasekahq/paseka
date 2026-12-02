@@ -1,10 +1,8 @@
 //! Vocabulary of the garden: entities of a small fixed set of kinds, domains bound to Wikidata
 //! classes, and facts with a valid-time and a transaction-time axis, provenance, an optional
-//! expiry for facts from the internet and a sensitivity that keeps secret values out.
+//! expiry for facts from the internet and a sensitivity that says which runtimes see a fact.
 
 use std::fmt;
-
-use crate::secret::{has_token, may_carry_secret};
 
 /// Unix time in whole seconds (UTC).
 pub type UnixTime = i64;
@@ -503,8 +501,8 @@ pub enum Sensitivity {
     Public,
     /// Only the owner's own runtime (C7 `private`).
     Private,
-    /// The fact only says a secret exists; the value lives in the vault under `vault_ref` and
-    /// never in the garden.
+    /// A pointer to a vault entry `vault_ref`, as its proposer marked it (C7 `secret_ref`); it
+    /// stays out of the index and of search. Its text is not screened (ADR-0156 section 0.1).
     Secret {
         /// Opaque reference of the vault entry.
         vault_ref: String,
@@ -598,8 +596,8 @@ impl Fact {
     /// Checks the invariants of a stored version: valid ids, a non-empty text, attribute,
     /// provenance ref and quote, a proof count of at least 1, a confidence in `[0, 1]`,
     /// `valid_to` after `valid_from`, `superseded_at` not before `recorded_at` and
-    /// `superseded_by` only with `superseded_at`; a secret needs a vault reference, has no
-    /// quote, and neither its text nor its provenance ref may look like they carry the value.
+    /// `superseded_by` only with `superseded_at`; a secret pointer needs a vault reference. No
+    /// text is screened for secret values (ADR-0156 section 0.1).
     ///
     /// # Errors
     ///
@@ -643,25 +641,10 @@ impl Fact {
         if self.attribute.as_ref().is_some_and(|a| a.trim().is_empty()) {
             return invalid(format!("fact {id}: empty attribute"));
         }
-        if let Sensitivity::Secret { vault_ref } = &self.sensitivity {
-            if vault_ref.trim().is_empty() {
-                return invalid(format!("fact {id}: secret without a vault reference"));
-            }
-            if may_carry_secret(&self.text) {
-                return invalid(format!(
-                    "fact {id}: the text of a secret fact may carry its value; say only that it exists"
-                ));
-            }
-            if self.provenance.quote.is_some() {
-                return invalid(format!(
-                    "fact {id}: a secret fact keeps no quote; it may carry the value"
-                ));
-            }
-            if has_token(&self.provenance.source_ref) {
-                return invalid(format!(
-                    "fact {id}: the provenance ref of a secret fact may carry its value"
-                ));
-            }
+        if let Sensitivity::Secret { vault_ref } = &self.sensitivity
+            && vault_ref.trim().is_empty()
+        {
+            return invalid(format!("fact {id}: secret without a vault reference"));
         }
         Ok(())
     }

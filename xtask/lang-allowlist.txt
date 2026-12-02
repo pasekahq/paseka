@@ -124,7 +124,6 @@ debt   crates/feedback/src/report.rs 13
 debt   crates/feedback/src/text.rs 9
 debt   crates/garden/src/embed/tokenizer.rs 3
 debt   crates/garden/src/morph.rs 59
-debt   crates/garden/src/secret.rs 104
 debt   crates/garden/src/store.rs 7
 debt   crates/garden/src/translit.rs 51
 debt   crates/garden/tests/eval_synthetic.rs 4

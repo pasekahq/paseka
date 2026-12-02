@@ -92,21 +92,18 @@ class Ctx:
 
 def fill(res: C.Result, d: C.Daemon, rows: list[dict]) -> None:
     t0 = time.time()
-    bad, secret = 0, 0
+    bad = 0
     for p in rows:
+        # The garden screens no text for secrets (ADR-0156 section 0.1): every row is seeded.
         answer = C.propose(d.sock, p["entity"], p["text"])
-        if answer.get("status") == "rejected" and answer.get("reason") == "secret_value":
-            # The edge's secret screen refuses a few synthetic texts that name a token or a
-            # passport (ADR-0055); policy, not the embedder's business: counted, not failed.
-            secret += 1
-        elif answer.get("status") != "seeded":
+        if answer.get("status") != "seeded":
             bad += 1
     outcomes = C.night(d.sock)
     res.metrics.setdefault("fill", []).append({"facts": len(rows), "seconds": round(time.time() - t0, 1),
-                                               "outcomes": outcomes, "refused_as_secret": secret})
-    res.check(f"{len(rows)} proposes seeded and accepted (but the edge's secret refusals)",
-              bad == 0 and outcomes.get("accepted", 0) == len(rows) - secret,
-              {"not_seeded": bad, "refused_as_secret": secret, **outcomes}, "all accepted")
+                                               "outcomes": outcomes})
+    res.check(f"{len(rows)} proposes seeded and accepted",
+              bad == 0 and outcomes.get("accepted", 0) == len(rows),
+              {"not_seeded": bad, **outcomes}, "all accepted")
 
 
 def counts(root: Path, model_prefix: str | None = None) -> tuple[int, int]:
@@ -610,7 +607,7 @@ def daemon_kills(ctx: Ctx) -> C.Result:
     res.check("every seedbed record processed", seeds[0] == seeds[1], seeds, "all")
     res.check("no fact written twice", dup == 0, dup, 0)
     refused = repeat.get("rejected", 0)
-    res.check("one current fact per proposed row (but the secret refusals)", current == len(rows) - refused,
+    res.check("one current fact per proposed row (but the refusals)", current == len(rows) - refused,
               current, len(rows) - refused)
     res.metrics.update({"kills": kills, "proposed": sent, "seedbed": seeds})
     res.metrics["reference"] = reference_check(res, ctx, d.root, E5)
@@ -1051,6 +1048,7 @@ def fixture(a) -> int:
     try:
         for p in passages[:a.facts]:
             answer = C.propose(d.sock, p["entity"], p["text"])
+            # The old release still refuses secret-looking texts; this one does not.
             if answer.get("status") != "seeded" and answer.get("reason") != "secret_value":
                 raise C.Failure(f"propose: {answer}")
         C.night(d.sock)

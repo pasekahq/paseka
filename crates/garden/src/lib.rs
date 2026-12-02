@@ -32,7 +32,6 @@ pub mod profile;
 pub mod rerank;
 pub mod search;
 pub mod second;
-pub mod secret;
 pub mod serve;
 pub mod store;
 pub mod translit;
