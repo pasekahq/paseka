@@ -3,7 +3,8 @@
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
 //! end in its background session, the turns that stay attached, the owner call budget, the
 //! marks of both turns, the journal answering for a detached turn after a restart, which ends it
-//! `lost`, and once memory keeps it no longer, and the steer of a running turn by its id.
+//! `lost`, and once memory keeps it no longer, the steer of a running turn by its id, and the
+//! "now in the background" block of an owner turn while a detached turn of its session runs.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -1228,4 +1229,153 @@ fn a_steer_of_an_attached_turn_waits_for_its_tool_call_and_reaches_its_next_requ
         [0, 1]
     );
     assert_eq!(journaled_steers(&journal(&dir), 1, STEER), 1);
+}
+
+/// Submits `prompt` to the owner session [`OWNER`] on `channel`; its turn id.
+fn to_owner(socket: &Path, prompt: &str, channel: &str) -> String {
+    let answer = submit(
+        socket,
+        &json!({"session": OWNER, "prompt": prompt, "channel": channel}),
+    );
+    assert!(answer.accepted);
+    answer.turn.unwrap()
+}
+
+/// The input of the `n`th turn request of `fake`, with its ephemeral context.
+fn sent_input(fake: &FakeGateway, n: usize) -> String {
+    let sent = request(&turns(fake)[n]);
+    sent.messages.last().unwrap().content[0]
+        .text
+        .clone()
+        .unwrap()
+}
+
+/// Whether the `n`th turn request of `fake` carries a "now in the background" block.
+fn has_background(fake: &FakeGateway, n: usize) -> bool {
+    String::from_utf8(turns(fake)[n].clone())
+        .unwrap()
+        .contains("<background-now>")
+}
+
+/// The seconds of the row of `input`'s background block that starts with `prefix`, after checking
+/// the rest of it: 0 `minutes`, the seconds with `seconds`, then `suffix`.
+fn row_seconds(input: &str, (prefix, minutes, seconds): (&str, &str, &str), suffix: &str) -> u64 {
+    let row = input
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no row {prefix:?} in {input}"));
+    let rest = row[prefix.len()..]
+        .strip_prefix(&format!("0 {minutes} "))
+        .unwrap();
+    let (secs, tail) = rest.split_once(&format!(" {seconds}")).unwrap();
+    assert_eq!(tail, suffix, "{row}");
+    secs.parse().unwrap()
+}
+
+#[test]
+fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_other_turn_does() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![
+            gated_call("a1"),
+            text_step("Still counting."),
+            text_step("From the terminal, noted."),
+            text_step("Noted."),
+            text_step("There are 42."),
+            text_step("You are welcome."),
+        ],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let started = Instant::now();
+    let long = to_owner(s, "Count the stars.", CHANNEL);
+    until_detached(s, OWNER, &long);
+    until_started(&dir);
+
+    let asked = to_owner(s, "ну что там", CHANNEL);
+    assert_eq!(
+        ended(s, OWNER, &asked).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    let bound = started.elapsed().as_secs();
+    let cli = to_owner(s, "From the terminal.", "cli");
+    assert_eq!(ended(s, OWNER, &cli).outcome, Some(TurnOutcome::Completed));
+    let _inbox = open_inbox(s);
+    let event = inject(s, "ev-1", 1).turn.unwrap();
+    assert_eq!(
+        ended(s, OWNER, &event).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    fs::write(dir.path("go"), "").unwrap();
+    assert_eq!(ended(s, OWNER, &long).outcome, Some(TurnOutcome::Completed));
+    let thanks = to_owner(s, "Thanks.", CHANNEL);
+    assert_eq!(
+        ended(s, OWNER, &thanks).outcome,
+        Some(TurnOutcome::Completed)
+    );
+
+    let input = sent_input(&fake, 1);
+    assert!(
+        input.starts_with(
+            "ну что там\n\n<background-now>\nNow in the background: the tasks of this \
+             conversation that still run as hive cards. When the owner asks how they are going, \
+             answer from this block, and steer a task through its card.\n\n"
+        ),
+        "{input}"
+    );
+    assert!(input.ends_with("\n</background-now>"), "{input}");
+    let secs = row_seconds(
+        &input,
+        (
+            &format!("- card {CARD}: Count the stars.; running "),
+            "min",
+            "s",
+        ),
+        ", step 1, last tool: terminal",
+    );
+    assert!((0..=bound).contains(&secs), "{secs} of at most {bound}");
+    assert_eq!(input.matches("\n- card ").count(), 1, "{input}");
+    assert_eq!(
+        (2..=5)
+            .map(|n| has_background(&fake, n))
+            .collect::<Vec<_>>(),
+        [false, false, false, false],
+        "the other channel's, the inbox event's, the detached turn's own and the next owner turn"
+    );
+}
+
+#[test]
+fn the_background_block_speaks_the_install_language() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![gated_call("a1"), text_step("Считаю."), text_step("Их 42.")],
+        "language = \"ru\"",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let long = to_owner(s, "Посчитай звёзды.", CHANNEL);
+    until_detached(s, OWNER, &long);
+    until_started(&dir);
+
+    let asked = to_owner(s, "ну что там", CHANNEL);
+    assert_eq!(
+        ended(s, OWNER, &asked).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    fs::write(dir.path("go"), "").unwrap();
+    assert_eq!(ended(s, OWNER, &long).outcome, Some(TurnOutcome::Completed));
+
+    let input = sent_input(&fake, 1);
+    assert!(
+        input.starts_with("ну что там\n\n<background-now>\nСейчас в фоне: задачи этого разговора"),
+        "{input}"
+    );
+    row_seconds(
+        &input,
+        (
+            &format!("- карточка {CARD}: Посчитай звёзды.; идёт "),
+            "мин",
+            "с",
+        ),
+        ", шаг 1, последний инструмент: terminal",
+    );
 }

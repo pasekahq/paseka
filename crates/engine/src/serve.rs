@@ -122,6 +122,65 @@ pub fn lost(language: Language) -> &'static str {
     }
 }
 
+/// The framing of the "now in the background" block and the template of its rows, in English.
+const BACKGROUND_EN: &str = "Now in the background: the tasks of this conversation that still run \
+    as hive cards. When the owner asks how they are going, answer from this block, and steer a task \
+    through its card.
+- card {card}: {title}; running {min} min {sec} s, step {step}, last tool: {tool}";
+/// The same in Russian, a locale file: the framing on its first line, the row on its second.
+const BACKGROUND_RU: &str = include_str!("background.ru.txt");
+
+/// A detached turn of a session still running as a later owner turn of it starts, as that turn's
+/// "now in the background" block names it (ADR-0140 section 2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Background {
+    /// Its hive card.
+    pub card: String,
+    /// The card's title.
+    pub title: String,
+    /// Seconds it has run.
+    pub elapsed_s: f64,
+    /// Model steps it has sent.
+    pub step: u64,
+    /// The tool it called last.
+    pub last_tool: Option<String>,
+}
+
+/// The `<background-now>` block of `turns` in `language`: the framing, then one row per turn;
+/// none without a turn or when the text of `language` lacks its row line.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "whole seconds of a non-negative duration"
+)]
+pub fn background_block(turns: &[Background], language: Language) -> Option<String> {
+    if turns.is_empty() {
+        return None;
+    }
+    let (framing, row) = match language {
+        Language::En => BACKGROUND_EN,
+        Language::Ru => BACKGROUND_RU,
+    }
+    .trim_end()
+    .split_once('\n')?;
+    let rows: Vec<String> = turns
+        .iter()
+        .map(|turn| {
+            let secs = turn.elapsed_s.max(0.0) as u64;
+            row.replace("{card}", &turn.card)
+                .replace("{min}", &(secs / 60).to_string())
+                .replace("{sec}", &(secs % 60).to_string())
+                .replace("{step}", &turn.step.to_string())
+                .replace("{tool}", turn.last_tool.as_deref().unwrap_or("-"))
+                .replace("{title}", &turn.title)
+        })
+        .collect();
+    Some(format!(
+        "<background-now>\n{framing}\n\n{}\n</background-now>",
+        rows.join("\n")
+    ))
+}
+
 /// Ends `lost` with [`lost`] in `language` every detached turn `writer`'s journal holds as running
 /// (ADR-0140 section 3), one stderr line each: no turn survives the engine, and none runs again.
 ///
@@ -156,6 +215,7 @@ pub struct Detach {
     detached: AtomicBool,
     progress: Arc<Progress>,
     steers: Arc<Steers>,
+    background: Vec<Background>,
 }
 
 /// The model steps a run has sent and the tools it called, the latest [`KEPT_TOOLS`].
@@ -221,6 +281,12 @@ impl Detach {
         &self.steers
     }
 
+    /// The detached turns of the run's session still running as the run started, when the owner's
+    /// input started it; none for any other run.
+    pub fn background(&self) -> &[Background] {
+        &self.background
+    }
+
     fn seated(&self) -> bool {
         self.seat
             .lock()
@@ -257,6 +323,8 @@ pub struct DetachedTurn {
     pub background: u64,
     /// Its hive card.
     pub card: String,
+    /// The card's title: the owner's first words, then the cheap tier's once it wrote one.
+    pub title: String,
     /// Unix time it started.
     pub since: f64,
     /// Unix time it was detached.
@@ -870,13 +938,22 @@ struct Running {
 }
 
 impl Running {
-    /// The turn `turn` started at `since`; the inbox turn of `event_id` when one is given.
-    fn new(turn: TurnId, since: f64, event_id: Option<String>) -> Self {
+    /// The turn `turn` started at `since` with the detached turns `background` of its session;
+    /// the inbox turn of `event_id` when one is given.
+    fn new(
+        turn: TurnId,
+        since: f64,
+        event_id: Option<String>,
+        background: Vec<Background>,
+    ) -> Self {
         Self {
             turn,
             since,
             interrupt: Interrupt::new(),
-            detach: Arc::new(Detach::default()),
+            detach: Arc::new(Detach {
+                background,
+                ..Detach::default()
+            }),
             events: vec![event(1, TurnEventType::Start)],
             inbox: event_id.map(|event_id| Inbox {
                 event_id,
@@ -933,12 +1010,12 @@ impl Running {
         }
     }
 
-    /// The detached turn this turn of `input` becomes at `at`, writing `background`, with `card`:
-    /// its events end with `detached` carrying `hand_off`.
+    /// The detached turn this turn of `input` becomes at `at`, writing `background`, with `card`
+    /// titled `title`: its events end with `detached` carrying `hand_off`.
     fn detach(
         self,
         input: &Input,
-        (background, card): (u64, String),
+        (background, card, title): (u64, String, String),
         hand_off: &str,
         at: f64,
     ) -> Detached {
@@ -954,6 +1031,7 @@ impl Running {
                 turn: self.turn,
                 background,
                 card,
+                title,
                 since: self.since,
                 detached: at,
                 ending: None,
@@ -1019,6 +1097,28 @@ impl Detached {
             line,
         }
     }
+}
+
+/// The running detached turns of `input`'s session at `now` when the owner wrote `input` in that
+/// session; none for any other input.
+fn background(detached: &VecDeque<Detached>, input: &Input, now: f64) -> Vec<Background> {
+    if input.sender != Sender::Owner || input.background.is_some() {
+        return Vec::new();
+    }
+    detached
+        .iter()
+        .filter(|d| d.record.session == input.request.session && d.record.ending.is_none())
+        .map(|d| {
+            let status = d.status(now);
+            Background {
+                card: status.card,
+                title: d.record.title.clone(),
+                elapsed_s: status.elapsed_s,
+                step: status.step,
+                last_tool: status.last_tool,
+            }
+        })
+        .collect()
 }
 
 /// An ended or dropped turn's report and events.
@@ -2199,7 +2299,9 @@ fn start(
         .sessions
         .entry(input.request.session.clone())
         .or_default();
-    let running = Running::new(id.clone(), now(), event);
+    let since = now();
+    let background = background(&lanes.detached, &input, since);
+    let running = Running::new(id.clone(), since, event, background);
     let handles = (running.interrupt.clone(), Arc::clone(&running.detach));
     lane.running = Some(running);
     let shared = Arc::clone(shared);
@@ -2243,7 +2345,8 @@ fn drive(
         };
         let ending = run(shared, &input, &interrupt, &detach, &mut interim);
         let ended = now();
-        let mut lanes = lock(&shared.lanes);
+        let mut guard = lock(&shared.lanes);
+        let lanes = &mut *guard;
         if detach.detached.load(Ordering::SeqCst) {
             lanes.end_detached(&shared.writer, &id, ending, ended);
             shared.appended.notify_all();
@@ -2254,8 +2357,9 @@ fn drive(
             lane.keep(running.end(ending, ended));
         }
         let next = lane.queue.pop_front();
-        if let Some((next, _)) = &next {
-            let running = Running::new(next.clone(), ended, None);
+        if let Some((next, queued)) = &next {
+            let background = background(&lanes.detached, queued, ended);
+            let running = Running::new(next.clone(), ended, None, background);
             interrupt = running.interrupt.clone();
             detach = Arc::clone(&running.detach);
             lane.running = Some(running);
@@ -2379,7 +2483,12 @@ fn detach_at(
             return;
         }
     };
-    let Some(steps) = commit(shared, (hand_off, &registered), (id, input), detach) else {
+    let Some(steps) = commit(
+        shared,
+        (hand_off, &registered, &card.title),
+        (id, input),
+        detach,
+    ) else {
         if let Err(e) = shared.runner.withdraw_card(&registered) {
             eprintln!(
                 "paseka-engine: card {registered} of turn {id}, which stays attached, not withdrawn: {}",
@@ -2393,29 +2502,35 @@ fn detach_at(
         .title_card(&card, &steps)
         .and_then(|(title, description)| {
             shared.runner.register_card(&TurnCard {
-                title,
+                title: title.clone(),
                 description,
                 ..card
-            })
+            })?;
+            Ok(title)
         });
-    if let Err(e) = titled {
-        eprintln!(
+    match titled {
+        Ok(title) => {
+            if let Some(detached) = lock(&shared.lanes).detached_by_id(id) {
+                detached.record.title = title;
+            }
+        }
+        Err(e) => eprintln!(
             "paseka-engine: card {registered} of turn {id} keeps its first words: {}",
             e.replace('\n', " ")
-        );
+        ),
     }
 }
 
-/// Under the lanes lock, detaches turn `id` of `input` with its card `card`, when it still runs in
-/// its lane, its runner still holds its seat and no `interrupt` claimed it: its home moved to a
-/// background session with the request and `hand_off` journaled in its session as one turn, its
-/// events ended with `detached`, its record kept and its session's next queued turn started; the
-/// texts of its interim events and the tools it called, the steps it did so far. None leaves the
-/// turn attached; a failed journal write is said in one stderr line unless the turn had already
-/// appended.
+/// Under the lanes lock, detaches turn `id` of `input` with its card `card` titled `title`, when
+/// it still runs in its lane, its runner still holds its seat and no `interrupt` claimed it: its
+/// home moved to a background session with the request and `hand_off` journaled in its session as
+/// one turn, its events ended with `detached`, its record kept and its session's next queued turn
+/// started; the texts of its interim events and the tools it called, the steps it did so far. None
+/// leaves the turn attached; a failed journal write is said in one stderr line unless the turn had
+/// already appended.
 fn commit(
     shared: &Arc<Shared>,
-    (hand_off, card): (&str, &str),
+    (hand_off, card, title): (&str, &str, &str),
     (id, input): (&TurnId, &Input),
     detach: &Arc<Detach>,
 ) -> Option<Vec<String>> {
@@ -2471,7 +2586,12 @@ fn commit(
             .into_iter()
             .map(|tool| format!("called {tool}")),
     );
-    let detached = turn.detach(input, (background, card.to_owned()), hand_off, at);
+    let detached = turn.detach(
+        input,
+        (background, card.to_owned(), title.to_owned()),
+        hand_off,
+        at,
+    );
     lanes.detached.push_back(detached);
     if let Some((next, queued)) = next
         && let Err((_, body)) = start(shared, &mut lanes, next.clone(), queued, None)
