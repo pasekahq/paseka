@@ -182,6 +182,43 @@ corrupted file: delete it and convert again.
 
 Roll back: `rm -r <MODEL_DIR>`; nothing reads it yet.
 
+The same steps in one command, which also checks the token order file and leaves the weight file
+in `"$g/e5/model"` (that directory is then `<MODEL_DIR>`; remove `"$g/e5/checkpoint"` and
+`"$g/e5/order.u32"` afterwards):
+
+```sh
+python3 <PASEKA_CHECKOUT>/ci/encoder_model.py weights e5 "$g/e5" <RELEASE_DIR>/paseka-garden-embed
+```
+
+Expected: one line `intfloat/multilingual-e5-small at 614241f622f5 converted, OK ...` with the
+pinned digest.
+
+#### 5.1.1 bge-m3 instead (measured, not for the owner turn)
+
+The helper also runs BAAI/bge-m3 (CLS pooling, no prefixes, 1024 dimensions; ADR-0087 section
+4.1). Its weight file is built the same way, but the checkpoint is a 2.3 GB `pytorch_model.bin`
+that a venv with torch turns into safetensors first, and the conversion peaks at about 2.7 GiB RSS:
+run it on a machine with the room, not on a small garden host, and copy `model.paseka-infer`
+over.
+
+```sh
+python3 -m venv <VENV> && <VENV>/bin/pip install torch safetensors numpy
+python3 <PASEKA_CHECKOUT>/ci/encoder_model.py weights bge <OUT> <RELEASE_DIR>/paseka-garden-embed <VENV>/bin/python
+```
+
+Expected: `BAAI/bge-m3 at 5617a9f61b02 converted, OK <OUT>/model/model.paseka-infer: content
+sha256 <digest>, 602605584 bytes, ulei-infer/bert-int8/4`. The written safetensors file need not
+be byte-identical to the one of ADR-0087 section 4.1 (on 2026-12-02, torch 2.15.0+cpu and
+safetensors 0.8.0 gave `bf065381…` instead of `993b2248…`); then two warnings say so and that the
+content digest differs from the pinned one (`6362c964…` instead of `60691050…`). The tensors are the
+same model's; the digest is the identity the garden keys its vectors by, so a garden that
+changes files embeds every fact again.
+
+Before switching a garden to it, read ADR-0087 section 4.2: on the pilot host's class a
+600-character query takes seconds, over `garden.pointers_deadline_ms`, and re-embedding the
+stored facts takes hours. Roll back as in 5.2; the worker then embeds every fact again with
+e5-small.
+
 ### 5.2 The helper and the config
 
 On a host whose `paseka.toml` already has `[garden.embedder]`, keep both for the roll back first:

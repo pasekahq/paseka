@@ -1137,6 +1137,101 @@ results above. **No engine or converter change was needed**: `bert::Config` read
     L2, so they are streamed once per token row [inferred].
   - That makes several rows per pass (section 5.3 (b)) the first kernel lever for bge-m3. Not done here.
 
+### 4.2 bge-m3 against e5-small on the garden (2026-12-02, measurement only)
+
+Neither the engine nor the helper changed: the release helper converts and serves bge-m3 as it does e5-small.
+`ci/encoder_model.py weights bge OUT HELPER PYTHON` builds the weight file for a host (runbook garden-service step
+5.1.1). The live garden was not switched. Measured on an hourly 4 vCPU Xeon Gold 6150 (2.7 GHz, 7.9 GiB) rented
+for the run and destroyed after it. The data was a read-only copy of the pilot host's garden: 22 136 facts,
+22 131 passages, 21 680 of them current. The gold set had 56 garden questions. Release build of a6b955a; one
+process at a time unless stated.
+
+- **Calibration.** The live garden on the pilot host answers the 56 gold searches at p50 190 / p95 295 ms. The
+  rented host answers them at 150 / 192 ms with the same e5-small file. The pilot host is about 1.3× (p50) to
+  1.5× (p95) slower. Helper-only timings taken on the pilot host inside a cgroup capped at 0.5 CPU (nice 19) are
+  upper bounds; they are marked "capped".
+- **bge-m3's file** came out at content digest `6362c964…` instead of the pinned `60691050…`. The safetensors step
+  (torch 2.15.0+cpu, safetensors 0.8.0) wrote `bf065381…` instead of `993b2248…` (section 4.1). The tensors are the
+  same; the identity differs.
+
+| | e5-small | bge-m3 |
+|---|---|---|
+| Weight file | 127 294 800 B (121.4 MiB) | 602 605 584 B (574.7 MiB) |
+| Dimension; vector bytes per fact | 384; 1 536 | 1 024; 4 096 |
+| Helper RSS after the queries (anonymous) | 55 MB (1.4 MB) | 356 MB (4.7 MB) |
+| Daemon anonymous RSS with the resident matrix | 75 MB | 182 MB |
+| Query, 31 characters avg, helper only, avg / p95 | 15.8 / 20.3 ms | 144.9 / 190.7 ms |
+| Query, 594 characters avg, helper only, avg / p95 | 176.7 / 204.7 ms | 1 946 / 2 189 ms |
+| Same, pilot host, capped: short; long | 38 / 82 ms; 405 / 508 ms | 341 / 461 ms; 4 425 / 5 696 ms |
+| `search`, short; long, avg / p95 | 150 / 187 ms; 635 / 771 ms | 324 / 386 ms; 2 362 / 2 670 ms |
+| `pointers`, short; long, avg / p95 | 41 / 63 ms; 521 / 635 ms | 207 / 268 ms; 2 236 / 2 524 ms |
+| Indexing, one process, per 1 000 passages | 42.8 s | 471.8 s |
+| Dense only: R@3 / MRR@3 / R@10 | 0.357 / 0.253 / 0.607 | 0.393 / 0.268 / 0.643 |
+| Hybrid `search` (k 3): R@3 / MRR | 0.607 / 0.461 | 0.607 / 0.473 |
+
+- **Quality.** On this gold set bge-m3 adds 2 dense-only hits of 56 and none in the hybrid result. On the same
+  56 questions the live hybrid gives the same 0.607 / 0.461 as the copy.
+- **Speed and the turn's budget.** bge-m3 is about 9× e5-small on a short query and 11× on a long one or on a
+  passage. A long query takes 2 s on the rented host and 4.4 to 8.6 s capped on the pilot host, near the query
+  lane's `CALL_DEADLINE` of 5 s (section 9). It does not fit `garden.pointers_deadline_ms` (500 ms) for owner
+  messages. Re-embedding the copy would take about 2.9 h of one core on the rented host and 3.8 to 4.4 h on the
+  pilot host. e5-small takes about 16 min.
+- **Long queries, the lexical side.** In the same runs, a lexical-only `search` of a 600-character message took
+  345 ms avg on the rented host, more than e5-small's embedding of it (177 ms). For e5-small, the lexical side is
+  most of a long query's time.
+- **Cosine thresholds.** Neither model separates relevant from irrelevant facts by an absolute cosine. A relevant
+  fact is the dense top 1 for 10 of the 56 questions with either model. e5-small's scores sit in 0.72 to 0.92:
+  - the best relevant fact per question has p05 0.816 and p50 0.851;
+  - the best irrelevant fact has p05 0.841 and p50 0.871;
+  - top 1 of questions the garden cannot answer has p05 0.830 and p50 0.854.
+  - A cut at 0.80 keeps 98 % of the questions' relevant facts but leaves a median of 2 200 irrelevant facts above
+    it. A cut at 0.85 loses 45 % of them and still leaves 15.
+
+  bge-m3 spreads the scores lower and wider:
+  - the best relevant fact has p05 0.471, p50 0.587 and max 0.768;
+  - the best irrelevant fact has p50 0.631.
+  - A cut at 0.80 drops every relevant fact. 0.45 keeps 96 % of them and leaves a median of 628 irrelevant facts
+    above it.
+
+  A relative cut (keep what is within δ of top 1) does no better: e5-small needs δ 0.08 and bge-m3 more than 0.08
+  to keep every relevant fact. The hybrid's RRF and the pointer gate rank instead; a threshold could only be a
+  model-specific noise floor (e5-small about 0.80, bge-m3 about 0.45), not a relevance test.
+- **Query shaping for long messages** (embed a selection of the message, keep the full message on the lexical
+  side). Every gold question was padded with everyday chat before and after it to about 600 characters. Variants:
+  punctuated (P), and the same text with the punctuation stripped (U). The dense side got one of:
+  - the full message;
+  - its head cut to 64 tokens;
+  - IDF selection, sentences: the best sentence by the sum of its terms' IDF in the garden's own FTS5 vocabulary,
+    plus the second best when the union fits 64 tokens. A sentence over 20 words, or a text without punctuation,
+    falls back to windows of 14 words with stride 7;
+  - IDF selection over windows only;
+  - the bare gold question (oracle: the bound of any selection).
+
+  Hybrid `search` on the rented host, R@3 / MRR, `search` avg in ms:
+
+| Dense side | e5-small P | e5-small U | bge-m3 P | bge-m3 U |
+|---|---|---|---|---|
+| none (lexical only) | 0.071 / 0.042, 348 | 0.071 / 0.042, 344 | 0.071 / 0.042, 351 | 0.071 / 0.042, 337 |
+| full message | 0.071 / 0.051, 601 | 0.054 / 0.033, 522 | 0.214 / 0.131, 2 419 | 0.179 / 0.104, 2 121 |
+| head, 64 tokens | 0.054 / 0.033, 426 | 0.071 / 0.027, 432 | 0.036 / 0.012, 1 131 | 0.036 / 0.015, 1 107 |
+| IDF, sentences | 0.036 / 0.015, 395 | 0.054 / 0.024, 431 | 0.036 / 0.012, 800 | 0.196 / 0.110, 829 |
+| IDF, windows | 0.107 / 0.057, 421 | 0.054 / 0.024, 423 | 0.143 / 0.077, 910 | 0.196 / 0.110, 836 |
+| oracle: the bare question | 0.393 / 0.271, 377 | 0.393 / 0.271, 379 | 0.464 / 0.312, 612 | 0.464 / 0.312, 612 |
+| (the bare question on both sides) | 0.607 / 0.461 | | 0.607 / 0.473 | |
+
+  - Padding alone takes the hybrid from 0.607 to 0.07 with e5-small and to 0.21 with bge-m3.
+  - Summed IDF picks the filler. In this garden the question's words are common ("address" is in 485 of 44 743
+    rows), and a chat sentence with one rare everyday word outscores a short question. The selection kept 14 % of
+    the question's terms (P, sentences) and 33 % (windows). Windows beat sentences because a short question
+    sentence cannot win a sum against a longer one.
+  - On unpunctuated text the sentence splitter falls back to windows on every message (U sentences = U windows).
+  - The oracle shows the bound: a selection that found the question would recover 0.39 (e5-small) or 0.46
+    (bge-m3). The rest of the loss is the lexical side's, run on the full message.
+  - The selection costs 0.7 to 0.8 ms per message (Python).
+  - Embedding at most 64 tokens takes e5-small 84 to 180 ms avg capped on the pilot host. Even so, the hybrid
+    `search` of a shaped long message, about 400 ms on the rented host, nears 500 ms on the pilot host. The
+    lexical side over the full message takes about 345 ms of it.
+
 ### 5. Kernels per instruction set
 
 The int8 GEMM (activations int8 × weights int8 → int32) is the hot spot. One portable
