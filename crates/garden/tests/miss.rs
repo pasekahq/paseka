@@ -395,7 +395,8 @@ fn a_repeated_query_is_queued_and_published_once_a_day() {
 }
 
 #[test]
-fn a_secret_query_is_neither_in_the_outbox_row_nor_in_the_published_packet() {
+fn a_query_with_a_password_is_kept_in_the_outbox_row_and_the_published_packet() {
+    // The garden screens no query for secrets (ADR-0156 section 0.1).
     let scratch = Scratch::new();
     let clock = Fake::at(base());
     let (mut server, _wake, mut worker) = scratch.daemon(&clock);
@@ -415,10 +416,12 @@ fn a_secret_query_is_neither_in_the_outbox_row_nor_in_the_published_packet() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert!(!rows[0].contains("7Q4X9Z"), "{}", rows[0]);
+    assert!(rows[0].contains("7Q4X9Z"), "{}", rows[0]);
     let body = fake.join().unwrap()[0].to_string();
-    assert!(!body.contains("7Q4X9Z"), "{body}");
-    assert!(body.contains("The garden has nothing for a query (not shown)."));
+    assert!(
+        body.contains("The garden has nothing for: password: 7Q4X9Z"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -578,7 +581,12 @@ fn a_pin_query_leaves_no_unkeyed_digest_in_the_row_or_the_published_id() {
         assert!(!row.contains(digest.as_str()), "{digest} in {row}");
         assert!(!id.contains(digest.as_str()), "{digest} in {id}");
     }
-    assert!(!row.contains("4821") && !id.contains("4821"), "{row} {id}");
+    // The payload shows the query (ADR-0156 section 0.1); the id holds only the keyed hash.
+    assert!(!id.contains("4821"), "{id}");
+    assert!(
+        row.contains("The garden has nothing for: PIN 4821"),
+        "{row}"
+    );
 }
 
 #[test]

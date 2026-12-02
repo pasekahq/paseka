@@ -929,7 +929,9 @@ fn secrets_stay_out_of_fts_and_vectors() {
         },
         ..fact("s3", "p-mira", "Mira's bank PIN is 4821.", 0, 1)
     };
-    assert!(invalid(s.insert_fact(&value)).contains("value"));
+    // No text is screened for a value (ADR-0156 section 0.1); the pointer stays out of the index.
+    s.insert_fact(&value).unwrap();
+    assert_eq!(s.lexical("4821", 5, 10, 10, true).unwrap().len(), 0);
 }
 
 #[test]
@@ -1318,8 +1320,16 @@ fn provenance_confidence_and_replacement_are_kept() {
         },
         ..fact("s1", "p-mira", "The home wifi password exists.", 0, 10)
     };
+    let unreferenced = Fact {
+        sensitivity: Sensitivity::Secret {
+            vault_ref: " ".into(),
+        },
+        ..secret.clone()
+    };
+    assert!(invalid(s.insert_fact(&unreferenced)).contains("vault reference"));
+    // No text of a secret pointer is screened for its value (ADR-0156 section 0.1).
     secret.provenance.quote = Some("the password is hunter".into());
-    assert!(invalid(s.insert_fact(&secret)).contains("quote"));
+    s.insert_fact(&secret).unwrap();
 }
 
 #[test]

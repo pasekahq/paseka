@@ -20,7 +20,6 @@ use crate::api::as_f64;
 use crate::client::{PostError, post};
 use crate::edge::normalise;
 use crate::model::UnixTime;
-use crate::secret::looks_secret;
 use crate::store::{Store, StoreError};
 use crate::wire::c1;
 
@@ -55,8 +54,8 @@ pub enum Queued {
 
 /// Queues the miss of `q` at `now` unless its normalised form has a row younger than
 /// [`COALESCE`] or one still unpublished. The row is keyed by [`ProducerKey::query_hash`] and
-/// holds `q` for the second level; a query that looks secret is kept only as that hash and a
-/// payload that does not repeat it. Published rows past [`COALESCE`] are removed.
+/// holds `q` for the second level and in its payload; no query is screened for secrets
+/// (ADR-0156 section 0.1). Published rows past [`COALESCE`] are removed.
 ///
 /// # Errors
 ///
@@ -68,15 +67,8 @@ pub fn queue(
     now: UnixTime,
 ) -> Result<Queued, StoreError> {
     let hash = key.query_hash(&normalise(q));
-    let (payload, query) = if looks_secret(q) {
-        (
-            "The garden has nothing for a query (not shown).".to_owned(),
-            None,
-        )
-    } else {
-        let shown: String = q.chars().take(SHOWN_CHARS).collect();
-        (format!("The garden has nothing for: {shown}"), Some(q))
-    };
+    let shown: String = q.chars().take(SHOWN_CHARS).collect();
+    let payload = format!("The garden has nothing for: {shown}");
     let since = now.saturating_sub(COALESCE);
     store.atomically(|s| {
         let c = s.conn();
@@ -98,7 +90,7 @@ pub fn queue(
         c.execute(
             "INSERT INTO miss_outbox (query_hash, payload, missed_at, next_attempt, query)
              VALUES (?1, ?2, ?3, ?3, ?4)",
-            params![hash, payload, now, query],
+            params![hash, payload, now, q],
         )?;
         let dropped = c.execute(
             "DELETE FROM miss_outbox WHERE seq IN (

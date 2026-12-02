@@ -23,8 +23,9 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
 - Provenance on every fact (source kind owner, raw, internet or agent, `source_ref`,
   confidence) and a TTL kind whose row gives `expires_at`. An expired fact waits for the second
   level to find a new version (ADR-0044, ADR-0047 section 6).
-- Secrets only by pointer: a secret fact says that the secret exists and names its vault
-  entry. No value is stored, logged, indexed or returned (ADR-0043, ADR-0044).
+- No secret screen (ADR-0156 section 0.1): a phone number, a code or any other value in a fact
+  is stored and returned as text. A fact proposed with a `vault:` `secret_ref` is a secret
+  pointer, kept out of the index and of search (ADR-0043, ADR-0044).
 - The seedbed: `propose` writes a candidate as a record of the day once the edge's refusal
   screen passes it, and marks it disputed when it gives another value of an attribute a
   current fact of its entity holds; it writes no fact and tells the owner nothing (ADR-0055

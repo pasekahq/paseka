@@ -12,7 +12,6 @@ use crate::edge::{Edge, EdgeConfig, EdgeError, Named, free_id, one_edit_alike};
 use crate::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs, UnixTime};
 use crate::places_search::haversine;
 use crate::second::SourceError;
-use crate::secret::may_carry_credential;
 use crate::store::{Store, StoreError};
 use crate::translit;
 use crate::wire::c7;
@@ -124,11 +123,6 @@ impl Form {
         .into_iter()
         .find(|f| f.as_str() == s)
     }
-
-    /// Free forms can hold any text, so their values go through the bed's secret screen.
-    fn is_free(self) -> bool {
-        matches!(self, Self::List | Self::Hours | Self::Url | Self::Text)
-    }
 }
 
 /// Why a bed write was refused.
@@ -155,8 +149,6 @@ pub enum Refusal {
     BadConfidence,
     /// A blank place name.
     EmptyName,
-    /// A text that may carry a credential (`secret::may_carry_credential`).
-    SecretValue,
     /// No place of the bed has this id.
     UnknownPlace(EntityId),
     /// Two or more places of the bed have this name: the write names one by id.
@@ -180,7 +172,6 @@ impl fmt::Display for Refusal {
             Self::TimeOutOfRange => f.write_str("checked_at out of range"),
             Self::BadConfidence => f.write_str("confidence outside [0, 1]"),
             Self::EmptyName => f.write_str("empty name"),
-            Self::SecretValue => f.write_str("the text may carry a secret"),
             Self::UnknownPlace(id) => write!(f, "no place {id:?} in the bed"),
             Self::AmbiguousPlace(name) => write!(f, "two or more places are named {name:?}"),
             Self::NotAPlace(id) => write!(f, "entity {id:?} is not a place"),
@@ -474,7 +465,7 @@ impl<'a> Bed<'a> {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] for a blank or secret-looking name or source, a name of two or more bed
+    /// A [`Refusal`] for a blank name or source, a name of two or more bed
     /// places, an unknown id or one of an entity that is not a place; failures of the store.
     pub fn place(&mut self, w: &PlaceWrite<'_>, now: UnixTime) -> Result<Placed, BedError> {
         let source = provenance(w.source, Refusal::EmptySource)?;
@@ -493,9 +484,6 @@ impl<'a> Bed<'a> {
                     let name = name.trim();
                     if name.is_empty() {
                         return Err(Refusal::EmptyName.into());
-                    }
-                    if may_carry_credential(name) {
-                        return Err(Refusal::SecretValue.into());
                     }
                     let osm_id = w
                         .osm_id
@@ -555,9 +543,9 @@ impl<'a> Bed<'a> {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] for a missing `checked_at`, a blank or secret-looking source, a confidence
-    /// outside `[0, 1]`, an unknown place or key, a `verdict` key, a value that does not fit
-    /// its form or a free-form value that may carry a secret; failures of the store.
+    /// A [`Refusal`] for a missing `checked_at`, a blank source, a confidence outside `[0, 1]`,
+    /// an unknown place or key, a `verdict` key or a value that does not fit its form; failures
+    /// of the store.
     pub fn observe(
         &mut self,
         place: &EntityId,
@@ -707,9 +695,9 @@ impl<'a> Bed<'a> {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] for a blank or secret-looking `source_ref`, a verdict outside -1..=1, a
-    /// blank note or one that may carry a secret, an unknown place or `better_than`, a type
-    /// without a `verdict` policy row; failures of the store.
+    /// A [`Refusal`] for a blank `source_ref`, a verdict outside -1..=1, a blank note, an
+    /// unknown place or `better_than`, a type without a `verdict` policy row; failures of the
+    /// store.
     pub fn verdict(
         &mut self,
         place: &EntityId,
@@ -727,9 +715,6 @@ impl<'a> Bed<'a> {
         let note = v.note.map(str::trim);
         if note.is_some_and(str::is_empty) {
             return Err(bad().into());
-        }
-        if note.is_some_and(may_carry_credential) {
-            return Err(Refusal::SecretValue.into());
         }
         self.store.atomically(|s| {
             let ty = bed_type(s.conn(), place)?;
@@ -774,8 +759,7 @@ impl<'a> Bed<'a> {
     /// # Errors
     ///
     /// A [`Refusal`] for a key that is not one of `bed_profile`, a value that does not fit the
-    /// key's form or a free-form one that may carry a secret, a blank or secret-looking
-    /// `source_ref`; failures of the store.
+    /// key's form or a blank `source_ref`; failures of the store.
     pub fn profile(
         &mut self,
         key: &str,
@@ -935,14 +919,11 @@ fn back_off(c: &Connection, a: &Asked, now: UnixTime) -> Result<(), BedError> {
     Ok(())
 }
 
-/// `text` trimmed, refused with `blank` when empty and when it looks secret.
+/// `text` trimmed, refused with `blank` when empty.
 fn provenance(text: &str, blank: Refusal) -> Result<&str, Refusal> {
     let t = text.trim();
     if t.is_empty() {
         return Err(blank);
-    }
-    if may_carry_credential(t) {
-        return Err(Refusal::SecretValue);
     }
     Ok(t)
 }
@@ -1164,7 +1145,7 @@ fn policy(c: &Connection, ty: &str, key: &str) -> Result<(Form, Option<i64>), Be
 }
 
 /// `num` of `value` when it fits `form`: the number of a `number` or `count`, the low end of
-/// a `range`. A free-form value that may carry a credential is refused.
+/// a `range`.
 fn fit(key: &str, form: Form, value: &str) -> Result<Option<f64>, Refusal> {
     let bad = || Refusal::BadValue {
         key: key.into(),
@@ -1172,9 +1153,6 @@ fn fit(key: &str, form: Form, value: &str) -> Result<Option<f64>, Refusal> {
     };
     if value.is_empty() {
         return Err(bad());
-    }
-    if form.is_free() && may_carry_credential(value) {
-        return Err(Refusal::SecretValue);
     }
     let num = match form {
         Form::Number => Some(decimal(value, true).ok_or_else(bad)?),

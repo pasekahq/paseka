@@ -4,8 +4,10 @@ Status: accepted
 Date: 2026-12-01
 Affects: crates/garden, crates/engine, contract:C7, contract:C9
 Amends: ADR-0047 section 3b (passive pointers on every request), ADR-0046 section 2 (the edge's
-reject step on `secret::looks_secret`, the phone rule among it), ADR-0044 section 6 (secret facts
-never indexed), ADR-0077 (what the engine puts in an owner turn), ADR-0107 (the deadline key)
+reject step on `secret::looks_secret`, the phone rule among it), ADR-0044 section 5 (the leak
+checks of a secret pointer's text), ADR-0044 section 6 (secret facts never indexed), ADR-0047
+section 5 (the redaction of a secret-looking miss query), ADR-0080 section 1 (the places bed's
+credential check), ADR-0077 (what the engine puts in an owner turn), ADR-0107 (the deadline key)
 Supersedes: the C7 `Pointer` contract of C7 0.3.0 to 0.14.1 ("one line, never the text") once
 step 6 below lands
 Relates to: ADR-0045 (hybrid search), ADR-0050 (the real-gold procedure), ADR-0081 (provenance
@@ -207,9 +209,52 @@ garden change:
 - The trace's `garden` probe keeps its fields; `pointers` now counts the recalled facts. A
   failed or late call is one stderr line, `garden recall: ...; the turn runs without it`.
 - Not in this step: the C7 `recall` method and its timings (sections 1 and 5), the
-  calibration (section 2), the edge's secret screen (section 3, so phone numbers proposed
-  from now on are still refused until that step lands), the migration (section 4) and the
-  context digest (section 6). Nothing in the owner's garden is re-extracted or migrated.
+  calibration (section 2), the edge's secret screen (section 3, removed by step 0.1 below), the
+  migration (section 4) and the context digest (section 6). Nothing in the owner's garden is
+  re-extracted or migrated.
+
+### 0.1. Second step (accepted and shipped 2026-12-02): no secret screen in the garden at all
+
+After step 0 the edge still refused the owner's phone numbers. The owner decided (msg 15529,
+2026-12-02):
+
+> Убирай фильтр совсем полностью и выкатывай все вместе
+
+Translation: "Remove the filter completely, entirely, and roll everything out together."
+
+So the garden has no secret filter on input or on output. This replaces the "Not changed now"
+list of section 3:
+
+- **Edge.** `edge::refusal` no longer calls `looks_secret`: no candidate is refused for a value
+  that looks like a phone number, card, IBAN, national id, passport, PIN, password, code or key,
+  in any field. The `secret_value` rejection is gone from the edge. The structural rejections
+  stay: blank text, entity, attribute or `source_ref`, an inverted interval, an unknown domain,
+  `never_cache` kinds, and a `secret_ref` that is not a `vault:` reference (a typed field, now
+  `invalid`).
+- **Store.** A secret pointer's text, quote and provenance ref are no longer checked for a
+  value that may leak (`may_carry_secret`, `has_token`); it still needs a vault reference.
+- **Places bed.** Names, sources, `source_ref`, free-form values, verdict notes and profile
+  values are no longer checked by `may_carry_credential`; the `secret_value` place refusal is
+  gone from the bed.
+- **Miss outbox.** Every miss keeps its query for the second level and shows it in the
+  `garden_miss` payload; no query is hidden as "not shown".
+- **The detectors.** `crates/garden/src/secret.rs` and its tests are deleted.
+- **Engine guidance.** The night's extraction prompts and the `garden_propose` description no
+  longer say the garden refuses secret values. They say phone numbers, e-mail and street
+  addresses are ordinary facts to write as text. They still ask the model to keep passwords,
+  tokens, keys and card numbers out of facts and in the stash. That is guidance to the model,
+  not a garden screen, and the garden accepts such a fact if one comes.
+- **Kept on purpose.** The C7 enum values `ProposalReason::secret_value` and
+  `PlaceRefusal::secret_value` stay in the contract, because removing them would be a breaking
+  change. This garden never sends them, and the engine still words them for an older garden. A
+  vault pointer (`secret_ref`, `Sensitivity::Secret`) still stays out of the index and of
+  search. It is the stash's pointer form (ADR-0128), chosen by the proposer, not a screen of
+  text. No producer sets it, and the owner's garden holds none (0 on 2026-12-02). Section 3's
+  plan to index such pointers waits for the stash-and-gate ADR. Other systems keep their own
+  guards: the engine's tool redaction, the stash, the feedback guards and gitleaks.
+- **The live garden.** It is not rebuilt or re-extracted. Facts refused before this step stay
+  refused (820 `secret_value` proposals, 2026-11-25 to 2026-12-02). Section 4 re-proposes them
+  if wanted, and a new proposal of the same fact is now accepted.
 
 ### 1. `recall` replaces `pointers` on every owner turn: fact text, not hints
 
@@ -283,10 +328,10 @@ garden change:
   returned like private ones (amending ADR-0044 section 6). A secret fact's text is a mention by
   the store's rule (ADR-0044 section 5); that rule stays, since it defines the vault-pointer
   form of the stash (ADR-0128), not a filter.
-- Not changed now: the redaction of a secret-looking query in a `garden_miss` event
-  (`miss.rs`, the event leaves the garden for the inbox and the night's model), the places
-  bed's credential check (`places.rs`) and the core profile, which leaves secret pointers out.
-  `secret.rs` and its tests stay, used by those.
+- Not changed in the first plan: the redaction of a secret-looking query in a `garden_miss`
+  event, the places bed's credential check and the core profile, which leaves secret pointers
+  out. Step 0.1 (2026-12-02, msg 15529) removed the first two and `secret.rs` itself. The core
+  profile and the vault pointers stay as section 0.1 says.
 - Consequence, accepted by the owner: a password or card number the owner states in a chat or a
   curated file can become a fact and appear as text in a turn's context, which is sent to the
   model provider through qb. It was already in the same chat or file. Secrets are revisited
