@@ -32,7 +32,10 @@
 # disables those of another profile, and keeps the profile, what it enabled and the unit files and
 # drop-ins it installed new in bootstrap.record beside paseka.toml. Profile full
 # leaves paseka-backup.timer out while restic or sqlite3 is not on PATH, in one line naming them and
-# the apt-get command, and enables it on the first run that finds both.
+# the apt-get command, and enables it on the first run that finds both. In any profile, while
+# hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
+# paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
+# it enables and restarts; install.sh has migrated the hive's store before that.
 # The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
@@ -67,7 +70,8 @@
 # questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
 # sqlite3 whose command is not on PATH.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files and
-# drop-ins, the binaries the install record names and that record, and keeps
+# drop-ins, the binaries the install record names and that record, the hive's releases under
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and keeps hive.toml,
 # paseka.toml, the token file and the state directory, naming them. As root it first disables and
 # removes the system units of the root record and NAME's qb gateway files it recorded, runs that
 # as NAME, then removes the recorded qbd files, group or membership and qb binary, turns linger
@@ -80,6 +84,8 @@ asset=paseka-x86_64-unknown-linux-musl.tar.gz
 nl="
 "
 minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-api.service"
+# The hive's units (ADR-0158), in any profile while hive.toml exists.
+hive_units="paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
   paseka-backup.timer"
@@ -416,7 +422,7 @@ cleanup() {
 
 # Prints the paths of the kept configuration, token and state that exist.
 kept() {
-  for path in "$toml" "$tokenfile" "$statedir"; do
+  for path in "$toml" "$tokenfile" "$confdir/hive.toml" "$statedir"; do
     if [ -e "$path" ]; then echo "kept $path"; fi
   done
 }
@@ -470,6 +476,20 @@ uninstall() {
     done < "$work/bins"
     rm -f "$record" || fail record "cannot remove $record"
     echo "removed $record"
+  fi
+  # The hive's code (ADR-0158); its config and store are where hive.toml puts them and stay.
+  if [ -L "$bindir/paseka-hive" ]; then
+    rm -f "$bindir/paseka-hive" || fail hive "cannot remove $bindir/paseka-hive"
+    echo "removed $bindir/paseka-hive"
+  fi
+  for path in "$hivedir/current" "$hivedir/previous" "$hivedir/releases"; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      rm -rf "$path" || fail hive "cannot remove $path"
+      echo "removed $path"
+    fi
+  done
+  if [ -d "$hivedir" ] && [ -z "$(ls -A "$hivedir")" ]; then
+    rmdir "$hivedir" || fail hive "cannot remove $hivedir"
   fi
   if [ -e "$own" ]; then
     rm -f "$own" || fail record "cannot remove $own"
@@ -677,6 +697,10 @@ account_main() {
     /*) state_home=$XDG_STATE_HOME ;;
     *) state_home=$HOME/.local/state ;;
   esac
+  case "${XDG_DATA_HOME:-}" in
+    /*) hivedir=$XDG_DATA_HOME/paseka/hive ;;
+    *) hivedir=$HOME/.local/share/paseka/hive ;;
+  esac
   confdir=$config_home/paseka
   statedir=$state_home/paseka
   toml=$confdir/paseka.toml
@@ -784,7 +808,10 @@ account_main() {
     sed '/^next, as this account:$/,$d' "$work/install.out"
   fi
   installed=0
-  if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' "$work/install.out"; then installed=1; changed=1; fi
+  if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' -e '^switched the hive ' "$work/install.out"; then
+    installed=1
+    changed=1
+  fi
   units_changed=0
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
   sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
@@ -807,6 +834,7 @@ account_main() {
   if [ "$engine" = system ] && [ "$profile" = minimal ]; then shown=system; fi
   units=$minimal_units
   if [ "$profile" = full ]; then units=$full_units; fi
+  if [ -f "$confdir/hive.toml" ] && [ -L "$bindir/paseka-hive" ]; then units="$units $hive_units"; fi
   units=$(printf '%s' "$units" | tr -s ' \n' '  ')
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
@@ -869,6 +897,9 @@ account_main() {
   echo "config $toml and bot token $tokenfile (mode 0600); rename the bot with engine.bot_name there"
   if [ "$profile" = full ]; then
     echo "the connector runner, the night gardener, the hive tools and the hive watchdog need their own sections and files before they run (docs/paseka.example.toml, docs/runbooks)"
+  fi
+  if [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
+    echo "the hive $("$bindir/paseka-hive" --version | sed 's/^paseka-hive //') is installed and off: write $confdir/hive.toml from $hivedir/current/config.example.toml and run bootstrap.sh again to start it (docs/install.md)"
   fi
   if [ "$engine" = system ]; then
     echo "the engine runs from the system unit $system_unit, which root starts and restarts"

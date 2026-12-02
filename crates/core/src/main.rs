@@ -17,7 +17,7 @@ const USAGE: &str =
 | doctor [--config PATH] | report export [--config PATH] [--out PATH] | feedback ARGS...
 | plugin list|enable NAME|disable NAME [--config PATH] | --help]
   status   the daemons, the owner session and the gateway routes, one line each
-  doctor   after an install: kernel, systemd, units, sockets, qb health and the bot token,
+  doctor   after an install: kernel, systemd, units, sockets, qb health, the hive's release and the bot token,
            one ok or FAIL line each; exit 0 only when every check is ok
   report   export the engine's event journal, which holds no conversation text, into one
            file to send by hand; nothing is sent

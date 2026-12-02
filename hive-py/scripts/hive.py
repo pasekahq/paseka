@@ -25,6 +25,8 @@
                  relative to it, or @out/NAME for a results file the card's goal names
   hive.py reader            the hive read only for one long-lived client (the dashboard's paseka-api): JSON lines of
                  board and card requests on stdin, one answer line each on stdout, until stdin ends (hive/reader.py)
+  hive.py migrate           bring the store's schema up to date and exit; deploy/install.sh runs it with the new
+                 release's code before it switches to it (ADR-0158)
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
@@ -330,6 +332,7 @@ def main(argv=None):
     fl.add_argument('--offset', type=int, default=0)
     fl.add_argument('--limit', type=int, default=inspect.FILE_CHARS)
     sub.add_parser('reader', help='the hive read only for one long-lived client: JSON lines on stdin and stdout')
+    sub.add_parser('migrate', help="bring the store's schema up to date and exit (the installer runs it, ADR-0158)")
     rl = sub.add_parser('release', help='lift the not_before hold of a created card (its trigger happened)')
     rl.add_argument('card')
     rl.add_argument('--by', default='secretary')
@@ -447,6 +450,10 @@ def main(argv=None):
     conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2,
                          owner_actor=cfg['owner_actor'])
 
+    if a.cmd == 'migrate':
+        # store.connect above applied every additive migration of this release; nothing else to do.
+        print(f"migrated {cfg['db']}: the store has the schema of this release")
+        return 0
     if a.cmd == 'cancel':
         try:
             changed = dispatcher.Dispatcher(cfg, conn).cancel(a.card, a.reason, a.by, expected_version=a.if_version, steward_check=a.steward, keep_card=a.keep_card, keep_version=a.keep_version)
