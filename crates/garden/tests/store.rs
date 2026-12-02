@@ -929,7 +929,9 @@ fn secrets_stay_out_of_fts_and_vectors() {
         },
         ..fact("s3", "p-mira", "Mira's bank PIN is 4821.", 0, 1)
     };
-    assert!(invalid(s.insert_fact(&value)).contains("value"));
+    // No text is screened for a value (ADR-0156 section 0.1); the pointer stays out of the index.
+    s.insert_fact(&value).unwrap();
+    assert_eq!(s.lexical("4821", 5, 10, 10, true).unwrap().len(), 0);
 }
 
 #[test]
