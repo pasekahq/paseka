@@ -563,7 +563,10 @@ fn a_pointer_whose_text_holds_digits_is_accepted_and_a_value_in_place_of_the_ref
     for (id, text) in ids {
         assert_eq!(store.fact(&id).unwrap().unwrap().text, text);
     }
-    assert!(store.find_entities("Cy Sample").unwrap().is_empty());
+    assert!(
+        store.find_entities("Cy Sample").unwrap().is_empty(),
+        "nothing written"
+    );
 }
 
 #[test]
