@@ -58,7 +58,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 
 ## Open questions for the owner
 
-- Q1. Do the two words and the four capabilities fit, or is a connector only what brings data in?
+- Q1. **Answered (owner, msg 15539): any access to an external service is a connector**, not only what brings data in; the four capabilities stand.
 - Q2. Google: one connector with scopes switched on one by one, or one setup that asks for everything at once?
 - Q3. Google's app status: "Testing" (refresh token dies in 7 days) or "In production" unverified (a warning screen once; gmail and drive are restricted scopes). To verify on Google's docs before deciding.
 - Q4. Where Groq goes when the host can run a local model: the connector stays as a fallback or is turned off.
