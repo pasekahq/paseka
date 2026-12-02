@@ -132,8 +132,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   registration leaves the turn attached and a lost race withdraws the card
   (`Runner::withdraw_card`); then `Runner::title_card` (route `small`) retitles it. C6
   `detached_turn`, `interrupt` with `turn` and `rerun_detached` reach a detached turn by its id;
-  `paseka-engine turn` (`src/executor.rs`) is the hive's executor client over them. Tests:
-  `tests/detach.rs`.
+  `steer_turn` queues a steer for any running turn by its id (`agent::steer::Steers`, one per
+  run, shared through `serve::Detach`), which the loop adds to its next model request and a
+  stopping step takes as one more; a text the turn holds, queued or in its background session's
+  journal, is acknowledged and not added again. `paseka-engine turn` (`src/executor.rs`) is the
+  hive's executor client over them, `steer` with the text on stdin. A background session's append
+  ends its detached record in the same transaction. Tests: `tests/detach.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:
   every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
   read-write `Journal`, made, migrated and switched to WAL at the start of `serve` and `run`),

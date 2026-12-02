@@ -332,6 +332,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::SetRouteRequest>("c6/valid/SetRouteRequest.global.json");
     roundtrip::<c::StatusRequest>("c6/valid/StatusRequest.session.json");
     roundtrip::<c::StatusRequest>("c6/valid/StatusRequest.turn.json");
+    roundtrip::<c::SteerTurnRequest>("c6/valid/SteerTurnRequest.basic.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.context.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.images.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.message_id.json");

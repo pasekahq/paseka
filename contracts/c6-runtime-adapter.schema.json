@@ -58,6 +58,12 @@
       "output": "#/$defs/DetachedTurn"
     },
     {
+      "name": "steer_turn",
+      "description": "Queues a steer's text for the running turn `turn` names, by its id alone, attached or detached (ADR-0140 section 6), and answers `ok` once it is queued: the turn's next model request carries it, after the results of the tool calls in flight, which it does not interrupt, and a turn whose model step ends without a tool call takes it as one more step instead of ending. A text the turn already holds, queued or in its journaled conversation (a turn run again after a stop), is answered `ok` with a `message` and not added again. A turn that has ended or has not started is `bad_request`; one the runtime does not hold is `not_found`.",
+      "input": "#/$defs/SteerTurnRequest",
+      "output": "#/$defs/Ack"
+    },
+    {
       "name": "set_route",
       "input": "#/$defs/SetRouteRequest",
       "output": "#/$defs/RouteSet"
@@ -899,6 +905,26 @@
       "required": [
         "interrupted",
         "queue_depth"
+      ],
+      "additionalProperties": false
+    },
+    "SteerTurnRequest": {
+      "type": "object",
+      "description": "A steer of one running turn by its id alone, the job of its hive card for a detached turn (ADR-0140 section 6).",
+      "properties": {
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "The running turn."
+        },
+        "text": {
+          "type": "string",
+          "description": "The steer's text, verbatim.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "turn",
+        "text"
       ],
       "additionalProperties": false
     },
