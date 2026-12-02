@@ -136,7 +136,7 @@ file with the same bytes as it is, so a second run changes nothing. It keeps the
 replaced outside it (`docs/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
 not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
 `/usr/local/lib/paseka/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
-part 5.2, ADR-0073). It
+part 5.2, ADR-0073). It also installs the release's hive with its venv (see [Hive](#hive) below). It
 never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
 The bot needs nothing in front of it: Telegram updates go straight to `paseka-tg`, and the guest
@@ -174,7 +174,10 @@ route main ready, but the model is not connected: login anthropic-1 has no crede
 $HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user
 reload qb-gateway.service; stty echo`, a command to paste as printed into any shell of the account,
 `su - <account>` included (doctor only looks the file up, never reads it;
-without that gateway config the line says the credential was not checked; ADR-0121), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+without that gateway config the line says the credential was not checked; ADR-0121), the hive is of
+the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
+installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
+hive, is a `FAIL` naming the install to run; ADR-0158), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 
@@ -188,3 +191,79 @@ same way and installs the one connector into `<connectors-dir>/test/` (`connecto
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
 `paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
 puts the items into the archive daemon `paseka-memory`, released and installed with the others.
+
+## Upgrade and rollback
+
+An upgrade is the install again: the root command above (or, as the account, the command without
+`--user`) with Enter at each question, or with the same flags. It installs the newest release,
+or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
+state directory, and restarts the units it enabled when anything changed. Installing an older tag
+is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
+the release does the same for the files, and prints the `systemctl --user` commands to run.
+
+## Hive
+
+The task hive (`hive-py/`, ADR-0068) ships in every release (ADR-0158): its Python code, its
+command `paseka-hive`, `VERSION` with the release's build identity, and the wheel of each pin of
+`hive-py/requirements.lock`. `deploy/install.sh` installs it for the account. It needs `python3`
+3.12 or newer, which Ubuntu 24.04 has. It needs neither pip nor the `python3-venv` package, and
+without a suitable `python3` it skips the hive with one line and installs the rest.
+
+| Path | What |
+|---|---|
+| `~/.local/share/paseka/hive/releases/<identity>/` | One release's hive: `hive/`, `scripts/`, `texts/`, `config.example.toml`, `bin/paseka-hive` and its own `venv/` |
+| `~/.local/share/paseka/hive/current`, `previous` | Links to the release in use and to the one before it; other releases are removed |
+| `~/.local/bin/paseka-hive` | Link to `current/bin/paseka-hive`: `paseka-hive <hive.py command>`, `paseka-hive steward ...`, `paseka-hive rotation ...`, `paseka-hive --version`; without `HIVE_CONFIG` it reads `~/.config/paseka/hive.toml` |
+| `~/.config/paseka/hive.toml` | The hive's config, which you write; no install writes or changes it. Its `db` key places the store |
+
+(`~/.local/share` is `$XDG_DATA_HOME` and `~/.config` is `$XDG_CONFIG_HOME` when they are set.)
+
+To turn the hive on, write `~/.config/paseka/hive.toml` from
+`~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic
+value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Then run the bootstrap command
+again. While `hive.toml` exists it enables and starts the dispatcher `paseka-hive.service` and the
+timers of the daily steward `paseka-hive-steward.timer` (07:30 host time) and of the worktree
+rotation `paseka-hive-rotation.timer` (every 4 hours from 07:10). With `install.sh` alone:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer
+paseka-hive board
+```
+
+On an upgrade, `install.sh` stages the new release's hive and venv before it writes any binary,
+and runs that release's `paseka-hive migrate` on `hive.toml`. The migrate checks the config with
+the new code and brings the store's schema up to date; the migrations are additive, so the running
+dispatcher and an older release keep working on the store. A config the new release refuses fails
+the install with one `install.sh: hive: ...` line before any file in use changes. Then it points
+`current` at the new release, `previous` at the old one, and the bootstrap script restarts
+`paseka-hive.service`. Installing the older release again is the rollback. `paseka doctor`'s `hive`
+line says which release runs. Clients of the hive name the command, not a path into a release:
+`hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
+`~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.
+
+### Moving a hive that runs from a git checkout
+
+A host whose hive runs from a checkout of `hive-py/`, with a venv and units of its own, moves once,
+in a quiet window:
+
+1. Install a release that holds the hive (`deploy/bootstrap.sh` or `deploy/install.sh`). Nothing
+   running changes: the new units are installed but not enabled, and without `hive.toml` nothing is
+   migrated.
+2. Make the hive's config `~/.config/paseka/hive.toml`. Move it there, or link the existing file:
+   `ln -s <the config> ~/.config/paseka/hive.toml`. The store stays where its `db` key says.
+3. In that config, replace every path into the checkout or its venv with `paseka-hive`
+   (`card_show_command`); the texts the config names stay where they are. Do the same for
+   `hive_command` in `paseka.toml` (and any other config of `paseka-hive-mcp` or `paseka-api`) and
+   for `HIVE_CLI` in `hive-watchdog.env`.
+4. Check the config and migrate the store with the release's code:
+   `HIVE_CONFIG=~/.config/paseka/hive.toml paseka-hive migrate`.
+5. Stop and disable the old units (dispatcher, steward and rotation, and their timers), then
+   enable the new ones as above, or rerun the bootstrap command. Running heads live in their own
+   transient units and keep running.
+6. Check: `systemctl --user status paseka-hive.service`, `paseka-hive board`, `paseka doctor`,
+   then restart the units that call the hive (`paseka-hive-mcp.service`, `paseka-api.service`).
+
+To go back: disable the new units, enable the old ones and restore the three settings; the store
+needs nothing, because the migration is additive. Remove the checkout and its venv once the new
+units have run for a while.

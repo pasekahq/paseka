@@ -762,6 +762,10 @@ jobs:
               paseka-plugins.service) threshold=58 ;;
               # Loopback listener and the plugin host's Unix socket, as paseka-hive-mcp.service.
               paseka-api.service) threshold=58 ;;
+              # No sandbox (ADR-0158): the hive's dispatcher, steward and rotation run the cards'
+              # gates, model turns and git as the account, as the hive ran before its release.
+              # Measured 9.4 on systemd 255.4.
+              paseka-hive.service | paseka-hive-steward.service | paseka-hive-rotation.service) threshold=94 ;;
               *) echo "::error title=exposure $name::no exposure threshold"; status=1; continue ;;
             esac
             limit="$((threshold / 10)).$((threshold % 10))"
