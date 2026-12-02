@@ -30,7 +30,9 @@ use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
     Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
 };
-use paseka_engine::wire::c8::{InboxDelivery, InboxDeliveryDelivery, Mark, MessageOrigin, Session};
+use paseka_engine::wire::c8::{
+    DetachedOutcome, InboxDelivery, InboxDeliveryDelivery, Mark, MessageOrigin, Session,
+};
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
@@ -127,6 +129,7 @@ fn run(
         images: &[],
         interim: None,
         trace: None,
+        steers: None,
     };
     agent.run(
         history,
@@ -712,6 +715,39 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
     let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
     home.append(journal, &prompt, &out, AT + 1).unwrap();
     (owner, child)
+}
+
+#[test]
+fn a_detached_turn_s_last_append_ends_its_record_with_its_answer_before_the_start_up_sweep() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let (_, child) = detached_turn(&mut journal);
+
+    let record = journal.detached("s1-t2").unwrap().unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let ended = Some((AT + 1) as f64);
+    assert_eq!(
+        (
+            record.ended,
+            record.outcome,
+            record.answer.as_deref(),
+            record.step
+        ),
+        (
+            ended,
+            Some(DetachedOutcome::Completed),
+            Some("There are 42."),
+            Some(1)
+        )
+    );
+    assert_eq!(
+        journal.lose_detached("Lost.", 2.0, AT + 2).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        journal.messages(child).unwrap().last(),
+        Some(&assistant("There are 42."))
+    );
 }
 
 #[test]

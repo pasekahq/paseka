@@ -2,8 +2,8 @@
 //! built binary on its C6 socket, its turns on the fake gateway: the `detached` event within the
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
 //! end in its background session, the turns that stay attached, the owner call budget, the
-//! marks of both turns, and the journal answering for a detached turn after a restart, which ends
-//! it `lost`, and once memory keeps it no longer.
+//! marks of both turns, the journal answering for a detached turn after a restart, which ends it
+//! `lost`, and once memory keeps it no longer, and the steer of a running turn by its id.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -13,7 +13,9 @@ mod fake_mcp;
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use c6_wire::{
@@ -30,7 +32,7 @@ use paseka_contracts::generated::c4g::{
     BlockType, ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
-use paseka_engine::agent::{Ended, Outcome, text_message};
+use paseka_engine::agent::{Ended, Outcome, steer, text_message};
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, RERUN_PROMPT, lost};
 use serde_json::{Value, json};
@@ -1039,4 +1041,191 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
         got(&dir, evicted[0]),
         json!({"text": "The answer.", "files": []})
     );
+}
+
+/// `paseka-engine turn --config <dir's config> steer JOB` with `text` on stdin: its exit status.
+fn steer(dir: &Scratch, job: &str, text: &str) -> i32 {
+    let config = dir.path("paseka.toml");
+    let mut child = command(
+        &dir.0,
+        &["turn", "--config", config.to_str().unwrap(), "steer", job],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    child.wait().unwrap().code().unwrap()
+}
+
+/// How many blocks of the `n`th turn request of `fake` are the steer of `text`.
+fn steers_in(fake: &FakeGateway, n: usize, text: &str) -> usize {
+    let wanted = steer::block(text);
+    request(&turns(fake)[n])
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter(|b| **b == wanted)
+        .count()
+}
+
+/// How many messages of journal session `session` hold the steer of `text`.
+fn journaled_steers(journal: &Journal, session: u64, text: &str) -> usize {
+    let wanted = serde_json::to_value(steer::block(text)).unwrap();
+    journal
+        .records(session)
+        .unwrap()
+        .iter()
+        .filter(|r| r.message["content"].as_array().unwrap().contains(&wanted))
+        .count()
+}
+
+/// A `terminal` call `id` that appends `started` to `calls.txt`, waits for the file `go` and then
+/// appends `finished`: a tool call that runs until the test lets it end.
+fn gated_call(id: &str) -> Answer {
+    tool_step(vec![call(
+        id,
+        "terminal",
+        json!({"command": "echo started >> calls.txt; while [ ! -e go ]; do sleep 0.05; done; echo finished >> calls.txt"}),
+    )])
+}
+
+/// Waits at most 10 s until `calls.txt` in `dir` says `started`.
+fn until_started(dir: &Scratch) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(dir.path("calls.txt")).is_ok_and(|t| t.contains("started")) {
+        assert!(Instant::now() < deadline, "the gated call never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+const STEER: &str = "Count the planets too.";
+
+#[test]
+fn a_steer_reaches_the_detached_turn_s_next_request_after_its_tool_call_and_no_other_turn() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![
+            gated_call("a1"),
+            Answer::Held(vec![
+                route(),
+                call("b1", "terminal", json!({"command": "true"})),
+                stop(StopReason::ToolUse),
+            ]),
+            text_step("B is done."),
+            text_step("A is done."),
+        ],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let a = owner(s, "Task A.");
+    until_detached(s, SESSION, &a);
+    until_started(&dir);
+    let b = owner(s, "Task B.");
+    until_detached(s, SESSION, &b);
+
+    assert_eq!(steer(&dir, &a, STEER), 0);
+    fake.release();
+    assert_eq!(ended(s, SESSION, &b).outcome, Some(TurnOutcome::Completed));
+    fs::write(dir.path("go"), "").unwrap();
+    assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
+
+    assert_eq!(
+        fs::read_to_string(dir.path("calls.txt")).unwrap(),
+        "started\nfinished\n"
+    );
+    let (output, failed) = result(&fake, 3, "a1");
+    assert!(!failed, "{output}");
+    assert_eq!(
+        (0..4)
+            .map(|n| steers_in(&fake, n, STEER))
+            .collect::<Vec<_>>(),
+        [0, 0, 0, 1]
+    );
+    let journal = journal(&dir);
+    assert_eq!(
+        (1..=3)
+            .map(|session| journaled_steers(&journal, session, STEER))
+            .collect::<Vec<_>>(),
+        [0, 1, 0]
+    );
+    assert_ne!(steer(&dir, &a, "Count the moons too."), 0);
+    assert_ne!(steer(&dir, "1764590400000000-99", STEER), 0);
+}
+
+#[test]
+fn a_steer_the_stopped_run_journaled_is_acknowledged_and_not_added_again_after_a_rerun() {
+    let (fake, dir, engine, _hive) = engine(
+        vec![
+            gated_call("a1"),
+            Answer::Hang(vec![route()]),
+            Answer::Held(vec![
+                route(),
+                call("a2", "terminal", json!({"command": "true"})),
+                stop(StopReason::ToolUse),
+            ]),
+            text_step("A is done."),
+        ],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let a = owner(s, "Task A.");
+    until_detached(s, SESSION, &a);
+    until_started(&dir);
+    assert_eq!(steer(&dir, &a, STEER), 0);
+    fs::write(dir.path("go"), "").unwrap();
+    assert!(fake.wait_hanging("s1-t1-"));
+    assert_eq!(client(&dir, "cancel", &a).0, 0);
+    assert_eq!(
+        ended(s, SESSION, &a).outcome,
+        Some(TurnOutcome::Interrupted)
+    );
+
+    assert_eq!(client(&dir, "rerun", &a).0, 0);
+    assert!(fake.wait_hanging("s2-t2-"));
+    assert_eq!(steer(&dir, &a, STEER), 0);
+    fake.release();
+    assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
+
+    assert_eq!(
+        (0..4)
+            .map(|n| steers_in(&fake, n, STEER))
+            .collect::<Vec<_>>(),
+        [0, 1, 1, 1]
+    );
+    assert_eq!(journaled_steers(&journal(&dir), 2, STEER), 1);
+}
+
+#[test]
+fn a_steer_of_an_attached_turn_waits_for_its_tool_call_and_reaches_its_next_request() {
+    let fake = FakeGateway::start(vec![gated_call("a1"), text_step("A is done.")]);
+    let dir = Scratch::new();
+    let engine = start(&dir.0, &settings(&dir, &fake, None, "detach_after = 0"));
+    let s = &engine.socket;
+    let a = owner(s, "Task A.");
+    until_started(&dir);
+
+    assert_eq!(steer(&dir, &a, STEER), 0);
+    assert_eq!(report(s, SESSION, &a).state, TurnState::Running);
+    fs::write(dir.path("go"), "").unwrap();
+    assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
+
+    assert_eq!(
+        fs::read_to_string(dir.path("calls.txt")).unwrap(),
+        "started\nfinished\n"
+    );
+    assert_eq!(
+        (0..2)
+            .map(|n| steers_in(&fake, n, STEER))
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(journaled_steers(&journal(&dir), 1, STEER), 1);
 }
