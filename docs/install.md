@@ -213,7 +213,7 @@ without a suitable `python3` it skips the hive with one line and installs the re
 |---|---|
 | `~/.local/share/paseka/hive/releases/<identity>/` | One release's hive: `hive/`, `scripts/`, `texts/`, `config.example.toml`, `bin/paseka-hive` and its own `venv/` |
 | `~/.local/share/paseka/hive/current`, `previous` | Links to the release in use and to the one before it; other releases are removed |
-| `~/.local/bin/paseka-hive` | Link to `current/bin/paseka-hive`: `paseka-hive <hive.py command>`, `paseka-hive steward ...`, `paseka-hive rotation ...`, `paseka-hive --version` |
+| `~/.local/bin/paseka-hive` | Link to `current/bin/paseka-hive`: `paseka-hive <hive.py command>`, `paseka-hive steward ...`, `paseka-hive rotation ...`, `paseka-hive --version`; without `HIVE_CONFIG` it reads `~/.config/paseka/hive.toml` |
 | `~/.config/paseka/hive.toml` | The hive's config, which you write; no install writes or changes it. Its `db` key places the store |
 
 (`~/.local/share` is `$XDG_DATA_HOME` and `~/.config` is `$XDG_CONFIG_HOME` when they are set.)

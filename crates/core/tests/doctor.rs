@@ -293,7 +293,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
 #[test]
 fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     let own = "v1.2.3-0-gabcdef0";
-    let config = Path::new("/home/example/.config/paseka/hive.toml");
+    let config = Path::new("/srv/example/config/paseka/hive.toml");
     assert_eq!(
         doctor::hive(Ok(None), own, None),
         ok("ok hive: not installed, no hive.toml")
@@ -312,7 +312,7 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     assert_eq!(
         doctor::hive(Ok(None), own, Some(config)),
         fail(
-            "FAIL hive: not installed, but /home/example/.config/paseka/hive.toml exists, \
+            "FAIL hive: not installed, but /srv/example/config/paseka/hive.toml exists, \
              install the release with deploy/bootstrap.sh or deploy/install.sh, which need \
              python3 3.12 or newer for the hive"
         )
