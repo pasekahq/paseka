@@ -20,7 +20,9 @@ and its ``apt-get install``, an uninstall of such an install in another HOME, a 
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
 ``paseka-backup`` among them, through the install record, and the units and keeping the
-configuration, the token file, the state and a slice that was there before, and a second uninstall
+configuration, the token file, the state and a slice that was there before, with a ``hive.toml``
+the hive's units enabled after its store is migrated and an uninstall removing the hive's releases
+and keeping ``hive.toml`` (ADR-0158), and a second uninstall
 doing nothing.
 
 Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, runs the script with
@@ -87,7 +89,7 @@ from typing import Callable
 
 from annotations import Notices, annotate
 from inbox_load import Failure
-from install_run import BINS, UNIT_DIR, path_without, snapshot
+from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
 from tg_idle import TOKEN as BOT_TOKEN
 from tg_idle import FakeBotApi
 
@@ -107,6 +109,8 @@ FULL_EXTRA = (
 )
 UNIT_FILES = tuple(sorted(p.name for p in UNIT_DIR.iterdir() if p.is_file()))
 PRESENT_SLICE = "hive.slice"
+# The hive's units, enabled in any profile while hive.toml exists (ADR-0158).
+HIVE_UNITS = ("paseka-hive.service", "paseka-hive-steward.timer", "paseka-hive-rotation.timer")
 MODES = ("account", "root")
 ACCOUNT = "pasekaboot"
 SYSTEM_DIR = Path("/etc/systemd/system")
@@ -562,6 +566,31 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"the uninstall left {left}")
         return f"profile full without restic, then --uninstall: {want}"
 
+    def hive_on() -> str:
+        other = work / "home-hive"
+        (other / ".config/paseka").mkdir(parents=True)
+        config = hive_config(release, other / ".config/paseka/hive.toml")
+        calls = len(bootstrap.calls())
+        done = bootstrap(other, ("--release-dir", str(release), *answers))
+        ok(done)
+        enable = "--user enable --now " + " ".join((*MINIMAL, *HIVE_UNITS))
+        if enable not in new_calls(calls):
+            raise Failure(f"with hive.toml the calls {new_calls(calls)} lack {enable!r}")
+        migrated = [line for line in done.stdout.splitlines() if line.startswith("migrated ")]
+        if len(migrated) != 1 or not (other / ".config/paseka/data/hive.db").is_file():
+            raise Failure(f"with hive.toml not one migrate line and its store: {done.stdout[-800:]}")
+        calls = len(bootstrap.calls())
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        want = ["--user disable --now " + " ".join((*MINIMAL, *HIVE_UNITS)), "--user daemon-reload"]
+        if new_calls(calls) != want:
+            raise Failure(f"the uninstall's calls {new_calls(calls)}, want {want}")
+        left = [str(p) for p in (other / HIVE_LINK, other / HIVE) if p.exists() or p.is_symlink()]
+        if left or not config.is_file() or f"kept {config}" not in done.stdout:
+            raise Failure(f"the uninstall left {left} or did not keep and name {config}")
+        return (f"with hive.toml: {enable!r} and {migrated[0]!r}; --uninstall disables them, removes "
+                "the hive's releases and paseka-hive and keeps hive.toml and its store")
+
     def backup_tools() -> str:
         bootstrap.provide("restic")
         calls = len(bootstrap.calls())
@@ -668,6 +697,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap full profile", full),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
+            check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap corrupted asset", corrupted),

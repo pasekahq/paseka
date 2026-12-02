@@ -19,9 +19,20 @@ On a fresh Ubuntu 24.04 host, as root, for the account that will own the assista
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
 ```
 
-It installs the newest [release](https://github.com/pasekahq/paseka/releases), asks for your
-Telegram bot token and id, and starts the services. Without root, verifying downloads and
-the other options: [docs/install.md](docs/install.md).
+It installs the newest [release](https://github.com/pasekahq/paseka/releases), which holds the
+binaries, the task hive with its own Python venv and the systemd user units. It asks for your
+Telegram bot token and id, and starts the services.
+
+- **Upgrade:** run the same command again and press Enter at each question to keep the answer.
+  It installs the newest release, migrates the stores, keeps your config and data, and restarts
+  what changed. `--tag <tag>` installs a given release instead; an older tag is a rollback.
+- **Config:** `~/.config/paseka/paseka.toml` and the bot token beside it, both written by the
+  installer. The hive is off until you write its config `~/.config/paseka/hive.toml`, starting
+  from `~/.local/share/paseka/hive/current/config.example.toml`, and run the command again.
+- **Check:** as the account, `~/.local/bin/paseka doctor` prints one `ok` or `FAIL` line per
+  check, with what to do for each `FAIL`; exit 0 means everything is up.
+
+Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
 
 ## What is inside
 

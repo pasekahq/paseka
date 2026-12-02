@@ -24,17 +24,20 @@ BINARIES = ("paseka", "paseka-inbox", "paseka-engine", "paseka-web", "paseka-tg"
             "paseka-garden-embed", "paseka-plugins", "paseka-plugin-nutrition", "paseka-plugin-finances", "paseka-plugin-activity", "paseka-plugin-garmin",
             "paseka-api")
 CONNECTOR = ("connectors/test/paseka-connector-test", "connectors/test/connector.json")
+# The hive files deploy/install.sh --verify requires (ADR-0158); VERSION holds a build identity.
+HIVE = ("hive-py/VERSION", "hive-py/bin/paseka-hive", "hive-py/scripts/hive.py", "hive-py/requirements.lock")
 FOLD = "release assets"
 
 
 def make_release(path: Path, skip: str = "") -> dict[str, tuple[bytes, int]]:
     """A release directory of synthetic files with SHA256SUMS; its files by relative path."""
     files: dict[str, tuple[bytes, int]] = {}
-    for name in (*BINARIES, *CONNECTOR):
+    for name in (*BINARIES, *CONNECTOR, *HIVE):
         if name == skip:
             continue
-        mode = 0o644 if name.endswith(".json") else 0o755
-        files[name] = (f"synthetic {name}\n".encode(), mode)
+        mode = 0o644 if name.endswith((".json", ".py", ".lock", "VERSION")) else 0o755
+        data = b"v0.0.0-synthetic-0-g0000000\n" if name == "hive-py/VERSION" else f"synthetic {name}\n".encode()
+        files[name] = (data, mode)
     for name, (data, mode) in files.items():
         target = path / name
         target.parent.mkdir(parents=True, exist_ok=True)
