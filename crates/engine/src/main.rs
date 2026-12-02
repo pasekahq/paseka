@@ -1611,9 +1611,10 @@ fn route_of<'a>(run: &'a Run, session: &'a Session, default: &'a String) -> &'a 
     }
 }
 
-/// The ephemeral context of `run`: the caller's, then in an owner turn the pointers of the
-/// garden of `garden` for its prompt, joined by a blank line. A failed or late `pointers` call
-/// is one stderr line and no pointers, and the turn goes on. With `engine.trace_file` or
+/// The ephemeral context of `run`: the caller's, then in an owner turn the recall of the
+/// garden of `garden` for its prompt, the text of its facts (ADR-0156), joined by a blank line.
+/// A failed or late recall is one stderr line and no facts, and the turn goes on. The trace's
+/// `garden` probe keeps its key `pointers` for the number of recalled facts. With `engine.trace_file` or
 /// `engine.events_file` set, also the trace of the turn `next` on `route`, its `turn` line
 /// written (ADR-0092, ADR-0116).
 #[allow(
@@ -1627,24 +1628,23 @@ fn turn_context(
     (next, route): (journal::Turn, &str),
 ) -> (Option<String>, Option<Trace>) {
     let mut probe = None;
-    let pointers = garden
+    let recalled = garden
         .filter(|_| run.sender == Sender::Owner)
         .and_then(|garden| {
             let start = trace::now();
-            let found = garden_prompt::pointers(garden, &run.prompt);
+            let found = garden_prompt::recall(garden, &run.prompt);
             let ms = trace::millis(start, trace::now());
-            let pointers = found.unwrap_or_else(|e| {
-                let line =
-                    format!("paseka-engine: garden pointers: {e}; the turn runs without them");
+            let recalled = found.unwrap_or_else(|e| {
+                let line = format!("paseka-engine: garden recall: {e}; the turn runs without it");
                 let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
                 probe = Some(serde_json::json!({"ms": ms, "pointers": 0, "error": e.to_string()}));
                 None
             });
             if probe.is_none() {
-                let count = pointers.as_deref().map_or(0, |p| p.matches("\n- ").count());
+                let count = recalled.as_deref().map_or(0, |p| p.matches("\n- ").count());
                 probe = Some(serde_json::json!({"ms": ms, "pointers": count, "error": null}));
             }
-            pointers
+            recalled
         });
     let trace = trace_of(config, next);
     if let Some(trace) = &trace {
@@ -1687,11 +1687,11 @@ fn turn_context(
     }
     let context = match (
         run.context.as_deref().filter(|c| !c.is_empty()),
-        pointers.as_deref(),
+        recalled.as_deref(),
     ) {
         (None, None) => None,
         (Some(one), None) | (None, Some(one)) => Some(one.to_owned()),
-        (Some(caller), Some(pointers)) => Some(format!("{caller}\n\n{pointers}")),
+        (Some(caller), Some(recalled)) => Some(format!("{caller}\n\n{recalled}")),
     };
     (context, trace)
 }
