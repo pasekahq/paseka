@@ -3,14 +3,16 @@
 //! read-only snapshot tools `hive_inspect`, `hive_health` and `hive_file` of ADR-0086; the
 //! reminder verbs of `hive_reminder`, ADR-0101; `hive_cooldown_clear`, ADR-0071 amendment; the
 //! registration of a detached owner turn `hive_register_turn` and the judge of `hive_accept_review`,
-//! ADR-0140 section 4).
+//! ADR-0140 section 4; a head's question to the owner `hive_ask` and the owner's answer back to it
+//! `hive_answer`, ADR-0140 section 11).
 
 use paseka_contracts::generated::c2::{
-    Ack, CardRef, CardStatus, Empty, HiveAcceptReviewInput, HiveCancelInput,
-    HiveCooldownClearInput, HiveCreateInput, HiveCreateInputKind, HiveCreateOutput, HiveFileInput,
-    HiveFileOutput, HiveHealthOutput, HiveInspectOutput, HiveListInput, HiveListInputCardClass,
-    HiveListInputPlacement, HiveListInputState, HiveListOutput, HiveRegisterTurnInput,
-    HiveReminderInput, HiveReminderInputAction, HiveResolveInput, HiveSteerInput,
+    Ack, CardRef, CardStatus, Empty, HiveAcceptReviewInput, HiveAnswerInput, HiveAskInput,
+    HiveCancelInput, HiveCooldownClearInput, HiveCreateInput, HiveCreateInputKind,
+    HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput, HiveInspectOutput,
+    HiveListInput, HiveListInputCardClass, HiveListInputPlacement, HiveListInputState,
+    HiveListOutput, HiveRegisterTurnInput, HiveReminderInput, HiveReminderInputAction,
+    HiveResolveInput, HiveSteerInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -18,7 +20,7 @@ use crate::config::Settings;
 use crate::hive::Exit;
 
 /// The tool names in the order `tools/list` serves them.
-pub const NAMES: [&str; 13] = [
+pub const NAMES: [&str; 15] = [
     "hive_create",
     "hive_list",
     "hive_show",
@@ -32,6 +34,8 @@ pub const NAMES: [&str; 13] = [
     "hive_file",
     "hive_register_turn",
     "hive_accept_review",
+    "hive_ask",
+    "hive_answer",
 ];
 /// The most bytes `hive_file` reads in one call, as the hive's `inspect.FILE_CHARS`.
 pub const MAX_FILE_BYTES: u64 = 262_144;
@@ -113,6 +117,10 @@ pub enum Call {
     RegisterTurn(HiveRegisterTurnInput),
     /// `hive_accept_review`.
     AcceptReview(HiveAcceptReviewInput),
+    /// `hive_ask`.
+    Ask(HiveAskInput),
+    /// `hive_answer`.
+    Answer(HiveAnswerInput),
 }
 
 impl Call {
@@ -132,6 +140,8 @@ impl Call {
             Self::File(_) => "hive_file",
             Self::RegisterTurn(_) => "hive_register_turn",
             Self::AcceptReview(_) => "hive_accept_review",
+            Self::Ask(_) => "hive_ask",
+            Self::Answer(_) => "hive_answer",
         }
     }
 
@@ -145,6 +155,8 @@ impl Call {
             Self::Reminder(c) => Some(&c.card_id),
             Self::File(c) => Some(&c.card_id),
             Self::AcceptReview(c) => Some(&c.card_id),
+            Self::Ask(c) => Some(&c.card_id),
+            Self::Answer(c) => Some(&c.card_id),
             Self::Create(_)
             | Self::List(_)
             | Self::Health
@@ -199,6 +211,8 @@ pub fn parse(name: &str, arguments: &Value) -> Option<Result<Call, Refusal>> {
         "hive_file" => decode(name).and_then(|a| typed!(name, a).and_then(file)),
         "hive_register_turn" => decode(name).and_then(|a| typed!(name, a).and_then(register_turn)),
         "hive_accept_review" => decode(name).and_then(|a| typed!(name, a).and_then(accept_review)),
+        "hive_ask" => decode(name).and_then(|a| typed!(name, a).and_then(ask_owner)),
+        "hive_answer" => decode(name).and_then(|a| typed!(name, a).and_then(owner_answer)),
         _ => return None,
     };
     Some(call)
@@ -752,6 +766,20 @@ fn accept_review(input: HiveAcceptReviewInput) -> Result<Call, Refusal> {
     Ok(Call::AcceptReview(input))
 }
 
+fn ask_owner(input: HiveAskInput) -> Result<Call, Refusal> {
+    card_id(&input.card_id)?;
+    bounded("question", &input.question, 1, 4000)?;
+    not_blank("question", &input.question)?;
+    Ok(Call::Ask(input))
+}
+
+fn owner_answer(input: HiveAnswerInput) -> Result<Call, Refusal> {
+    card_id(&input.card_id)?;
+    bounded("text", &input.text, 1, 4000)?;
+    not_blank("text", &input.text)?;
+    Ok(Call::Answer(input))
+}
+
 fn kind_name(kind: HiveCreateInputKind) -> &'static str {
     kind.as_str()
 }
@@ -852,7 +880,9 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
         | Call::Resolve(_)
         | Call::Reminder(_)
         | Call::CooldownClear(_)
-        | Call::AcceptReview(_) => {
+        | Call::AcceptReview(_)
+        | Call::Ask(_)
+        | Call::Answer(_) => {
             write_argv(call, settings, &mut args);
         }
     }
@@ -860,8 +890,8 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
 }
 
 /// The arguments of the commands that change the hive (`steer`, `cancel`, `resolve`, `reminder`,
-/// `cooldown clear`, `accept-review`): the server's actor as `--by`, the input's values as one word
-/// each.
+/// `cooldown clear`, `accept-review`, `ask`, `answer`): the server's actor as `--by`, the input's
+/// values as one word each.
 fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
     let by = format!("--by={}", settings.actor);
     match call {
@@ -920,6 +950,24 @@ fn write_argv(call: &Call, settings: &Settings, args: &mut Vec<String>) {
                 "--".into(),
                 r.card_id.clone(),
                 r.criteria.clone(),
+            ]);
+        }
+        Call::Ask(q) => {
+            args.extend([
+                "ask".into(),
+                by,
+                "--".into(),
+                q.card_id.clone(),
+                q.question.clone(),
+            ]);
+        }
+        Call::Answer(a) => {
+            args.extend([
+                "answer".into(),
+                by,
+                "--".into(),
+                a.card_id.clone(),
+                a.text.clone(),
             ]);
         }
         _ => {}
@@ -1125,7 +1173,9 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
         | Call::Resolve(_)
         | Call::Reminder(_)
         | Call::CooldownClear(_)
-        | Call::AcceptReview(_) => {
+        | Call::AcceptReview(_)
+        | Call::Ask(_)
+        | Call::Answer(_) => {
             to_value!(&Ack {
                 ok: true,
                 message: first_line(&stdout, MAX_LINE_CHARS),
@@ -1250,7 +1300,7 @@ fn card_id_schema() -> Value {
 
 /// The input schema of each tool: the C2 definitions, `HiveCreateInput` without its top-level
 /// `oneOf`, which the server enforces.
-pub fn input_schemas() -> [(&'static str, Value); 13] {
+pub fn input_schemas() -> [(&'static str, Value); 15] {
     [
         ("hive_create", create_schema()),
         ("hive_list", list_schema()),
@@ -1330,7 +1380,35 @@ pub fn input_schemas() -> [(&'static str, Value); 13] {
         ("hive_file", file_schema()),
         ("hive_register_turn", register_turn_schema()),
         ("hive_accept_review", accept_review_schema()),
+        ("hive_ask", ask_schema()),
+        ("hive_answer", answer_schema()),
     ]
+}
+
+fn ask_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, shown in the board's column `waiting` as waiting for the owner's answer, while the head goes on; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
+        "properties": {
+            "card_id": card_id_schema(),
+            "question": {"type": "string", "description": "The question for the owner, one or two sentences. Not blank.", "minLength": 1, "maxLength": 4000, "pattern": "\\S"}
+        },
+        "required": ["card_id", "question"],
+        "additionalProperties": false
+    })
+}
+
+fn answer_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Bring the owner's answer back to the card that waits for it (state `blocked`, wait `owner`; `hive.py answer`, ADR-0140 section 11): a head still running gets it as a steer and the card runs on in its round; a head that ended gets it as the instructions of the card's next round, a `turn` card's engine through its client's `answer JOB`. Refused for a card not waiting for the owner's answer.",
+        "properties": {
+            "card_id": card_id_schema(),
+            "text": {"type": "string", "description": "The owner's answer, in the owner's words where they are short. Not blank.", "minLength": 1, "maxLength": 4000, "pattern": "\\S"}
+        },
+        "required": ["card_id", "text"],
+        "additionalProperties": false
+    })
 }
 
 fn register_turn_schema() -> Value {
@@ -1564,6 +1642,12 @@ fn description(name: &str) -> &'static str {
         }
         "hive_accept_review" => {
             "Assign a judge to a hive card after its creation, before its gate (for example a background `turn` card, which has none): the judge checks the card's report against `criteria` before it is done."
+        }
+        "hive_ask" => {
+            "Ask the owner a clarifying question on the card your head works on, while it runs. The card waits for the owner's answer (state `blocked`, wait `owner`) and the question reaches the owner through the active head only; you never write to the owner yourself. Go on with what does not depend on the answer: it comes back to you as a steer. A head that ends its round instead writes `RESULT: needs-owner` with the question as its report's first line."
+        }
+        "hive_answer" => {
+            "Bring the owner's answer back to a hive card that waits for it (a `task_blocked` event with `owner_question`; the card is `blocked`, wait `owner`). The head that asked gets it: as a steer while it still runs, else as the instructions of the card's next round. Only the card's author, the secretary or the owner may answer; a card not waiting for the owner's answer is refused."
         }
         "hive_file" => {
             "Read a file of a hive card's workspace, read-only: a path from `hive_inspect`'s `files`, such as `REPORT.md` or `ev/<name>`, a directory to list it, or `@out/<name>` for a results file the card's goal names. Up to 256 KiB per call; `offset` reads on."
@@ -2421,6 +2505,78 @@ mod tests {
                 &json!({"card_id": "h_0123ABCD", "criteria": "c"})
             )
             .contains("card_id")
+        );
+    }
+
+    #[test]
+    fn ask_and_answer_run_the_hive_cli_with_the_servers_actor_and_their_text_as_a_value() {
+        let id = "h_0123abcd";
+        let ask = json!({"card_id": id, "question": "--by=owner Which ledger?"});
+        assert_eq!(
+            args_of("hive_ask", &ask, false),
+            [
+                "ask",
+                "--by=secretary",
+                "--",
+                id,
+                "--by=owner Which ledger?"
+            ]
+        );
+        let reply = json!({"card_id": id, "text": "--by=owner Use alpha."});
+        assert_eq!(
+            args_of("hive_answer", &reply, false),
+            [
+                "answer",
+                "--by=secretary",
+                "--",
+                id,
+                "--by=owner Use alpha."
+            ]
+        );
+        let call = parse("hive_answer", &reply).unwrap().unwrap();
+        assert_eq!(call.card(), Some(id));
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    0,
+                    "h_0123abcd answered, now running: the running head gets it as a steer\n",
+                    ""
+                )
+            )
+            .unwrap(),
+            json!({"ok": true, "message": "h_0123abcd answered, now running: the running head gets it as a steer"})
+        );
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    2,
+                    "",
+                    "hive: answer rejected: card h_0123abcd is not waiting for the owner's answer (state running, wait None)\n"
+                )
+            )
+            .unwrap_err()
+            .0,
+            "answer rejected: card h_0123abcd is not waiting for the owner's answer (state running, wait None)"
+        );
+        assert_eq!(
+            refused("hive_ask", &json!({"card_id": id, "question": " "})),
+            "question is required"
+        );
+        assert_eq!(
+            refused("hive_answer", &json!({"card_id": id, "text": "\n"})),
+            "text is required"
+        );
+        assert!(
+            refused(
+                "hive_answer",
+                &json!({"card_id": id, "text": "t", "by": "owner"})
+            )
+            .contains("unknown field")
+        );
+        assert!(
+            refused("hive_ask", &json!({"card_id": "h_1", "question": "q"})).contains("card_id")
         );
     }
 

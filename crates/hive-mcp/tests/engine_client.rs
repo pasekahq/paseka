@@ -239,7 +239,9 @@ fn the_engine_registers_and_calls_the_five_hive_tools() {
             "mcp__hive__hive_health",
             "mcp__hive__hive_file",
             "mcp__hive__hive_register_turn",
-            "mcp__hive__hive_accept_review"
+            "mcp__hive__hive_accept_review",
+            "mcp__hive__hive_ask",
+            "mcp__hive__hive_answer"
         ]
     );
     let create = turns[0]["tools"]

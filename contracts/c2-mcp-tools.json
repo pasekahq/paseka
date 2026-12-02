@@ -70,6 +70,16 @@
       "output": "#/$defs/Ack"
     },
     {
+      "name": "hive_ask",
+      "input": "#/$defs/HiveAskInput",
+      "output": "#/$defs/Ack"
+    },
+    {
+      "name": "hive_answer",
+      "input": "#/$defs/HiveAnswerInput",
+      "output": "#/$defs/Ack"
+    },
+    {
       "name": "garden_search",
       "input": "#/$defs/GardenSearchInput",
       "output": "#/$defs/GardenSearchOutput"
@@ -810,6 +820,52 @@
       "required": [
         "card_id",
         "criteria"
+      ],
+      "additionalProperties": false
+    },
+    "HiveAskInput": {
+      "type": "object",
+      "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, shown in the board's column `waiting` as waiting for the owner's answer, while the head goes on; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
+      "properties": {
+        "card_id": {
+          "type": "string",
+          "description": "Card id, e.g. `h_48b892d9`.",
+          "pattern": "^h_[0-9a-f]{8}$"
+        },
+        "question": {
+          "type": "string",
+          "description": "The question for the owner, one or two sentences. Not blank.",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "card_id",
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "HiveAnswerInput": {
+      "type": "object",
+      "description": "Bring the owner's answer back to the card that waits for it (state `blocked`, wait `owner`; `hive.py answer`, ADR-0140 section 11): a head still running gets it as a steer and the card runs on in its round; a head that ended gets it as the instructions of the card's next round, a `turn` card's engine through its client's `answer JOB`. Refused for a card not waiting for the owner's answer.",
+      "properties": {
+        "card_id": {
+          "type": "string",
+          "description": "Card id, e.g. `h_48b892d9`.",
+          "pattern": "^h_[0-9a-f]{8}$"
+        },
+        "text": {
+          "type": "string",
+          "description": "The owner's answer, in the owner's words where they are short. Not blank.",
+          "minLength": 1,
+          "maxLength": 4000,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "card_id",
+        "text"
       ],
       "additionalProperties": false
     },
