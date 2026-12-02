@@ -581,7 +581,12 @@ fn a_pin_query_leaves_no_unkeyed_digest_in_the_row_or_the_published_id() {
         assert!(!row.contains(digest.as_str()), "{digest} in {row}");
         assert!(!id.contains(digest.as_str()), "{digest} in {id}");
     }
-    assert!(!row.contains("4821") && !id.contains("4821"), "{row} {id}");
+    // The payload shows the query (ADR-0156 section 0.1); the id holds only the keyed hash.
+    assert!(!id.contains("4821"), "{id}");
+    assert!(
+        row.contains("The garden has nothing for: PIN 4821"),
+        "{row}"
+    );
 }
 
 #[test]
