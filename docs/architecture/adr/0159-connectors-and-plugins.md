@@ -1,6 +1,6 @@
 # ADR-0159: Connectors and plugins: a connector is the owner's access to one external service, a plugin is a product function
 
-Status: proposed (draft for the owner's grilling, not for merge)
+Status: accepted
 Date: 2026-12-02
 Affects: none yet (cards follow after the grilling)
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
@@ -65,4 +65,4 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - Q5. **Answered (owner, msg 15547): a token through /secret**, fine-grained or classic PAT as the owner chooses; the guide explains both. No GitHub App.
 - Q6. **Answered (owner, msg 15553): one Cloudflare connector with one token; no dedicated tools.** The agent takes the token from the stash and does what a task needs (DNS, a site) with its general tools. Connecting it sets up the R2 backup target automatically. In general a connector with an API key needs no typed tools to be useful: it hands the agent its credential.
 - Q7. **Answered (owner, msg 15571): migrate now.** The first connectors sprint turns Garmin into a connector used by the activity plugin, and moves the Exa and Groq keys into the stash; no mixed old and new scheme.
-- Q8. Order of building after the ADR.
+- Q8. **Answered (owner, msg 15575): build order.** (1) The base: the connector registry, keys in the stash, the `doctor` and settings check; Exa, Groq and Garmin move onto it (Q7). (2) GitHub and Cloudflare: full connectors (manifest, token guide, live check) without typed tools (Q6); Cloudflare also sets up the R2 backup target. (3) Google with the checkbox wizard (Q2, Q3).
