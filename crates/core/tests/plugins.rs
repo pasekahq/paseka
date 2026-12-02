@@ -1372,8 +1372,11 @@ fn day_start_before_now(minutes: i64) -> u32 {
 #[test]
 fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let (_scratch, mut settings) = install("goals-gate");
-    // Reproduction: the next day boundary 60 minutes after now, as on a run at 01:00 UTC.
-    settings.day_start = day_start_before_now(-60);
+    // The scenario runs about 2.7 h of host time from the real now. The logical day starts 6 h
+    // before now, so its next boundary is 18 h away and the day never turns inside it; with
+    // the fixed 02:00 the test failed from 23:17 to 02:00 UTC (a boundary 60 minutes after now
+    // reproduces it: no offer "after M").
+    settings.day_start = day_start_before_now(360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
