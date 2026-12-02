@@ -24,13 +24,15 @@ owner-designed addition, not a port.
 
 ### 1. The prompts and their seeds
 
-The core's prompts are nine ids: the six of ADR-0054 (`no_unasked_messages`,
+The core's prompts are eleven ids: the six of ADR-0054 (`no_unasked_messages`,
 `no_unfiled_promises`, `no_irreversible_deletion`, `search`, `terminal_and_files`,
-`task_delegation`) and three guidance texts, `task_completion`, `parallel_tool_calls` and
-`memory_guidance`. The seed of an id is the text the code ships, after the settings of ADR-0054
-section 2 (`engine.core.<id>.file`, the task board of `task_delegation`); the guidance ids have no
-`engine.core` settings. SOUL.md, MEMORY.md and USER.md stay files of the brain; the frames of
-the memory blocks, the skills index, the host block and the started line stay code.
+`task_delegation`) and five guidance texts, `task_completion`, `background_work` (ADR-0140
+section 8, its seed in `engine.language`), `parallel_tool_calls`, `memory_guidance` and
+`goal_nudges` (ADR-0143 section 6). The seed of an id is the text the code ships, after the
+settings of ADR-0054 section 2 (`engine.core.<id>.file`, the task board of `task_delegation`); the
+guidance ids have no `engine.core` settings. SOUL.md, MEMORY.md and USER.md stay files of the
+brain; the frames of the memory blocks, the skills index, the host block and the started line stay
+code.
 
 ### 2. The store
 

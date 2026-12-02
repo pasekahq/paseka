@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-01
-Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C6, contract:C9
+Affects: crates/engine, crates/core, crates/channels, crates/hive-mcp, hive-py, contract:C2, contract:C6, contract:C8, contract:C9
 Relates to: ADR-0028 (C6 session methods: one turn at a time, no steer), ADR-0102 (the owner call
 budget and the engine's background jobs), ADR-0068 and ADR-0071 (the hive and its typed tools),
 ADR-0036 and ADR-0135 (the owner inbox's delivery into the session), ADR-0093 (remote MCP servers),
@@ -202,7 +202,8 @@ is it going" from it and steers the turn through the card (section 6).
   `step`, `elapsed_s`, `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
   `rerun` is `rerun_detached`; `steer` reads the steer's text on stdin and is `steer_turn`
   (section 6), exit 0 once the text is queued or the turn holds it already and 1 when it is
-  refused; any other verb exits 1.
+  refused; `answer` reads the owner's answer on stdin and is `answer_detached` (section 11), exit 0
+  once that turn started; any other verb exits 1.
 - The card belongs to its own class `turn`, one owner-visible card per detached turn: the same model
   as the turn, no judge and no ladder (no escalation to another model).
 - The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
@@ -244,59 +245,58 @@ is it going" from it and steers the turn through the card (section 6).
 
 ### 7. Tools of the owner turn
 
-The owner turn has every tool from its start, web search and the browser included, without a
-separate one-shot turn. An MCP server's tool schemas are not sent in every request: the engine
-ports the reference's lazy servers (`tools/mcp_tool.py` `_resolve_server_lazy`,
-`_register_from_cache_sync`, which ADR-0026 did not port). A server's schemas are cached, the turn's
-request names the server, and its schemas join the request from the step that uses it.
+Deferred by the owner and not implemented (issue:ee8d6abbc02dc000a20d): the engine has no lazy
+MCP servers; every configured server's tools are registered when a run starts (ADR-0026). When it
+is taken up, the owner turn has every tool from its start, web search and the browser included,
+and the engine ports the reference's lazy servers (`tools/mcp_tool.py` `_resolve_server_lazy`,
+`_register_from_cache_sync`, which ADR-0026 did not port): a server's schemas are cached, the
+turn's request names the server, and its schemas join the request from the step that uses it.
 
 ### 8. The prompt
 
 - The assistant's prompt states the flow: a clearly big task goes to a card at once with a short
   answer that the result will come; any other task the assistant does itself, fully, without
   timers or self-imposed time limits; the machinery may move the turn to the background, and then
-  the card's result comes back as an event.
-- The rule "delegate anything that can hang" and every time limit in seconds leave the prompt.
-- The text lives in the core prompt store (ADR-0138) in both install languages. Its wording: "A
-  clearly big task: create a card at once and say that the result will come. Otherwise do it
-  yourself. Do not count time and do not mention seconds. Do not say that background work is done
-  before its result has arrived." The prompt may be refined once the code exists.
+  the card's result comes back as an event; the assistant does not say that background work is
+  done before its result has arrived.
+- The prompt holds no rule to delegate anything that can hang and no time limit in seconds.
+- The text is the core prompt `background_work`, a guidance text of the core prompt store
+  (ADR-0138) whose seed the engine ships in both install languages and takes in `engine.language`;
+  the owner edits it as any core prompt.
 
 ### 9. Contracts
 
-C6 (the `detached` event, a target turn for `interrupt` and status, the steer of section 6, the list
-of detached turns, the run again of a `turn` card stopped for overload), C8 (the background
-session's parent and the detached turn's record), C9 (`engine.detach_after`) and the hive's
-contract change additively. The hive's typed tools gain the class `turn`, the call of section 4 that
-registers a running card and takes its slot through the urgent lane, and the owner question of
-section 11 (a head's question on its card and the owner's answer back to it). The hive's urgent lane
-takes the one count and the overload rule of section 3: C2 0.8.1 (descriptions only), whose
-`hive_health` and `hive_inspect` snapshots become version 3 of the hive's `health --json` and
-`inspect --json`, their `slots` giving `concurrency`, `headroom` and `used`, the one count.
-The detach of sections 1 to 3 is C6 0.18.0 (the terminal turn event `detached` with the hand-off
-in `text` and an optional `card`) and C9 0.30.0 (`engine.detach_after`). The card of section 4 is
-C2 0.9.0: `hive_register_turn` registers the running turn as a card of class `turn` on the hive's
-external executor `engine` (`hive.py register-turn`), `hive_accept_review` assigns its judge after
-creation (`hive.py accept-review`), and `hive_list` filters the class. The handles of section 4
-are C6 0.19.0: `interrupt` gains `turn`, a detached turn of the session to stop alone;
-`detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card,
-and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again
-under the same id. The lost turn of section 3 is C6 0.20.0 and C8 0.13.0: `TurnOutcome` gains
-`lost`, `DetachedTurn.answer` of a `lost` turn is its fixed text, `detached_turn` answers from the
-journal a turn memory no longer holds (after a restart or past the ended turns kept in memory) and
-`rerun_detached` refuses a `lost` turn; C8 `Detached` is the record of a detached turn, table
-`detached` of journal schema version 12. The steer of section 6 is C6 0.21.0: `steer_turn` with
-`SteerTurnRequest` (`turn`, `text`) answered by `Ack` queues a steer's text for a running turn,
-attached or detached, by its id. Every other change of this section records its contract
-versions in an ADR of its own, as the ADR gate requires.
+Every contract change of this record is additive. The versions, as `contracts/index.json` and
+`contracts/CHANGELOG.md` hold them:
+
+| Version | Change | Sections |
+|---|---|---|
+| C2 0.8.1 | Descriptions only: `hive_create`'s `urgent` takes a free head slot or the urgent headroom; `hive_health` and `hive_inspect` describe version 3 of the hive's `health --json` and `inspect --json`, whose `slots` give `concurrency`, `headroom` and `used`, the one count | 3 |
+| C2 0.9.0 | `hive_register_turn` (`hive.py register-turn`) registers the running turn as a card of class `turn` on the external executor `engine`; `hive_accept_review` (`hive.py accept-review`) assigns its judge after creation; `hive_list` filters the class | 4 |
+| C2 0.11.0 | `hive_ask` and `hive_answer`, the owner question | 11 |
+| C6 0.18.0 | The terminal turn event `detached` with the hand-off in `text` and an optional `card` | 2 |
+| C6 0.19.0 | `interrupt` gains `turn`, a detached turn of the session to stop alone; `detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card, and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again under the same id | 4 |
+| C6 0.20.0 | `TurnOutcome` gains `lost`; `DetachedTurn.answer` of a `lost` turn is its fixed text; `detached_turn` answers from the journal a turn memory no longer holds; `rerun_detached` refuses a `lost` turn and one held only in the journal | 3 |
+| C6 0.21.0 | `steer_turn` with `SteerTurnRequest` (`turn`, `text`) answered by `Ack` queues a steer's text for a running turn, attached or detached, by its id | 6 |
+| C6 0.22.0 | `answer_detached`, the owner's answer to an ended detached turn | 11 |
+| C8 0.12.0 | `Session.parent` and `Session.detached_turn`, the background session; recorded in ADR-0149 | 2 |
+| C8 0.13.0 | `Detached`, the record of a detached turn, table `detached` of journal schema version 12 | 3 |
+| C9 0.30.0 | `engine.detach_after` | 1 |
+
+The rows of section 11 name versions whose methods that section describes. The executor client
+`paseka-engine turn VERB JOB` of section 4 and the hive's class `turn` are interfaces of the hive's
+external executor and its config, not contracts. The core prompt `background_work` (section 8) is
+an id of the core prompt store (ADR-0138), not a contract.
 
 ### 10. Differences from the reference
 
 | Behaviour | Reference module | Why |
 |---|---|---|
-| A top-level owner turn still running at `engine.detach_after` is detached onto a background session and a hive card, and the session takes its next turn | `run_agent.py` `run_conversation`; the gateway's `busy_input_mode` (queue, steer, interrupt) | The owner's design of this record: a long turn must not hold the chat, and it must not be cut off or restarted. The reference keeps the turn attached until it ends. |
+| A top-level owner turn still running at `engine.detach_after` is detached onto a background session and a hive card, the chat gets the machinery's fixed hand-off line, and the session takes its next turn | `run_agent.py` `run_conversation`; the gateway's `busy_input_mode` (queue, steer, interrupt) | The owner's design of this record: a long turn must not hold the chat, and it must not be cut off or restarted. The reference keeps the turn attached until it ends. |
 | The detached turn's interim texts, reactions and direct messages do not reach the chat; its final answer is a card result | the reference's per-turn delivery of interim and final messages | The owner's decision: every message to the owner goes through the active head (section 3). |
 | A steer of a detached turn comes through the hive's steer delivery and a C6 method that hands its text to the turn's next model request | `run_agent.py` `steer`; `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results` | The detached turn is a hive card, and the hive already steers a running head without a kill, journalled and acknowledged; one steer path for every card (section 6). |
+| A head asks the owner on its card (`hive_ask` or `RESULT: needs-owner`); the card waits `blocked` with wait `owner`, the active head relays the question and the answer comes back as a steer or as one more turn of the ended detached turn | `tools/clarify_tool.py` `clarify_tool`; `gateway/run.py` `_clarify_send_then_wait` | The owner's decision: every message to the owner goes through the active head, and any head of the hive can ask. The reference's turn asks in the chat itself and blocks until the answer or a timeout (section 11). |
+| An engine stop or restart ends a detached turn; the next start ends it `lost` with a fixed text as its card's result and never runs it again (`rerun_detached` refuses it) | `gateway/session.py` `mark_resume_pending`; `gateway/run.py` `_schedule_resume_pending_sessions`, `build_resume_recovery_note` | A detached turn is a hive card whose result the owner hears through the active head; a restart that ran it again unasked could repeat its side effects. The reference marks an interrupted session and continues its turn on the next start (section 3). |
 
 ### 11. A head asks the owner a question
 
