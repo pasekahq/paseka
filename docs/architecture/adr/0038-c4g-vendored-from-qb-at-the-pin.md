@@ -21,7 +21,7 @@ entry for it.
 ### 1. Pin
 
 `ecosystem.lock` `[products.qb]` pins `repo = "https://github.com/pasekahq/quota-balancer"` at
-`commit = "9147270801526a2ffe412b2e61913b778b2a9e9d"`, the commit of qb's release tag `v0.3.0`
+`commit = "b6c63342efa5265dbd214d45cca221a2ba3e8152"`, the commit of qb's release tag `v0.3.0`
 (`version = "0.3.0"`). The vendored sources at that commit:
 
 | File at the pin | Vendored as | sha256 |
