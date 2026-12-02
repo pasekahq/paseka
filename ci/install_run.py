@@ -37,7 +37,17 @@ that a second run changes nothing and changes nothing, and a run without ``--san
 sandbox's drop-ins it keeps; it refuses an unknown key, a relative path and a run without root or
 ``--root`` with one line before writing, and ``--params`` or ``--owner-full-access`` without
 ``--sandbox`` with its usage; drop-ins 10 to 40 without 05, as a host installed before ADR-0117
-has them, make a run without ``--sandbox`` fail with one line before writing. Each check's result is one GitHub annotation; any failed check makes the
+has them, make a run without ``--sandbox`` fail with one line before writing.
+The hive (ADR-0158): every install puts the release's ``hive-py/`` files, but its wheels, into
+``~/.local/share/paseka/hive/releases/<identity>/`` with their modes, a venv there that imports the
+pinned wheel, ``current`` pointing at it and ``~/.local/bin/paseka-hive`` linked to
+``current/bin/paseka-hive``, whose ``--version`` names the identity. With a ``hive.toml`` the install
+migrates its store before any binary; an upgrade to a second release points ``current`` at it and
+``previous`` at the first, a third removes the first, and the first installed again (a rollback)
+points ``current`` back at it, keeps the store and removes the release neither link names; a
+``hive.toml`` the new release refuses fails the install with one ``hive`` line, its release neither
+current nor any binary written; a ``python3`` older than 3.12 skips the hive with one line and the
+rest installs. Each check's result is one GitHub annotation; any failed check makes the
 exit status 1.
 """
 
@@ -68,8 +78,9 @@ UNITS = (
     "paseka-connectors.service",
     "paseka-memory.service", "paseka-hive-mcp.service", "paseka-garden.service", "paseka-night.service",
     "paseka-night.timer", "paseka-uncertain.service", "paseka-uncertain.timer", "paseka-hive-watchdog.service",
-    "paseka-hive-watchdog.timer", "paseka-backup.service", "paseka-backup.timer", "paseka-api.service", "paseka.slice",
-    "hive.slice",
+    "paseka-hive-watchdog.timer", "paseka-backup.service", "paseka-backup.timer", "paseka-api.service",
+    "paseka-hive.service", "paseka-hive-steward.service", "paseka-hive-steward.timer", "paseka-hive-rotation.service",
+    "paseka-hive-rotation.timer", "paseka.slice", "hive.slice",
 )
 TIMERS = ("paseka-uncertain.timer", "paseka-hive-watchdog.timer", "paseka-backup.timer")
 HIVE_WEIGHT = "30"
@@ -128,6 +139,9 @@ USER_NAMESPACE = (
 )
 # Tenths: the threshold of the engine's user unit with its sandbox in job systemd-units.
 EXPOSURE = 58
+# The hive of the release (ADR-0158), under the default XDG_DATA_HOME, and its command's link.
+HIVE = ".local/share/paseka/hive"
+HIVE_LINK = ".local/bin/paseka-hive"
 
 
 class Failure(Exception):
@@ -135,13 +149,17 @@ class Failure(Exception):
 
 
 def snapshot(home: Path) -> dict[str, tuple[str, int, int, int]]:
-    """Every file under ``home`` by relative path: its SHA-256, mode, inode and mtime."""
+    """Every file under ``home`` by relative path: its SHA-256 (a symbolic link: its target), mode,
+    inode and mtime."""
     found = {}
     for path in sorted(home.rglob("*")):
         st = path.lstat()
-        if path.is_dir() and not path.is_symlink():
+        if path.is_symlink():
+            digest = f"-> {os.readlink(path)}"
+        elif path.is_dir():
             continue
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
         mode = st.st_mode & 0o7777
         found[str(path.relative_to(home))] = (digest, mode, st.st_ino, st.st_mtime_ns)
     return found
@@ -175,7 +193,8 @@ class Installer:
     def invoke(
         self, args: list[str], home: Path, config: Path | None = None
     ) -> subprocess.CompletedProcess:
-        env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "HIVE_CONFIG", "HIVE_DB")}
         env["HOME"] = str(home)
         env["PATH"] = f"{self.bindir}{os.pathsep}{env.get('PATH', '')}"
         if config is not None:
@@ -409,11 +428,17 @@ def expect_installed(
         if name.startswith("plugins/"):
             target = home / ".local/share/paseka" / name
             want[target] = ((release / name).read_bytes(), 0o644)
+    # The hive's files but its wheels (ADR-0158); its venv and links are checked by expect_hive.
+    hive = home / HIVE / "releases" / hive_identity(release)
+    for name, data in hive_files(release).items():
+        want[hive / name] = (data, 0o755 if name.startswith("bin/") else 0o644)
     roots = {home, units}
     if config is not None:
         want[config] = (config.read_bytes(), config.stat().st_mode & 0o7777)
         roots.add(config.parent)
-    written = {p for root in roots if root.exists() for p in root.rglob("*") if not p.is_dir()}
+    written = {p for root in roots if root.exists() for p in root.rglob("*")
+               if not p.is_dir() and hive / "venv" not in p.parents and p != home / HIVE_LINK
+               and "__pycache__" not in p.parts}
     if written != set(want):
         raise Failure(f"wrote {sorted(map(str, written ^ set(want)))} beyond the expected files")
     for path, (data, mode) in want.items():
@@ -437,7 +462,83 @@ def expect_installed(
     for timer in TIMERS:
         if not any(timer in words for words in enables):
             raise Failure(f"no printed enable line names {timer}")
-    return f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}"
+    return (f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}; "
+            f"{expect_hive(release, home)}")
+
+
+def hive_identity(release: Path) -> str:
+    return (release / "hive-py/VERSION").read_text(encoding="utf-8").strip()
+
+
+def hive_files(release: Path) -> dict[str, bytes]:
+    """The release's hive files but its wheels, by path under its release directory, with their
+    bytes."""
+    found = {}
+    for line in (release / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        name = line.split(maxsplit=1)[-1].lstrip("*")
+        if name.startswith("hive-py/") and not name.startswith("hive-py/wheels/"):
+            found[name.removeprefix("hive-py/")] = (release / name).read_bytes()
+    return found
+
+
+def expect_hive(release: Path, home: Path, identity: str | None = None) -> str:
+    """``current`` at the release ``identity`` (default: ``release``'s), ``paseka-hive`` linked to it
+    answering ``--version`` with it, and its venv importing the pinned wheels; returns them."""
+    identity = identity or hive_identity(release)
+    root = home / HIVE
+    current = os.readlink(root / "current") if (root / "current").is_symlink() else None
+    if current != f"releases/{identity}":
+        raise Failure(f"{root / 'current'} points at {current}, not releases/{identity}")
+    link = home / HIVE_LINK
+    if not link.is_symlink() or os.readlink(link) != str(root / "current/bin/paseka-hive"):
+        raise Failure(f"{link} is no link to {root / 'current/bin/paseka-hive'}")
+    said = subprocess.run([str(link), "--version"], capture_output=True, text=True, timeout=TIMEOUT,
+                          check=False)
+    if said.returncode != 0 or said.stdout != f"paseka-hive {identity}\n":
+        raise Failure(f"paseka-hive --version: exit {said.returncode}, {said.stdout!r} {said.stderr!r}")
+    venv = root / "releases" / identity / "venv"
+    marker = (venv / ".paseka-hive").read_text(encoding="utf-8")
+    wheels = [line.split()[-1] for line in marker.splitlines() if line.startswith("sha256 ")]
+    modules = [wheel.split("-")[0] for wheel in wheels]
+    imported = subprocess.run([str(venv / "bin/python"), "-I", "-c", f"import {', '.join(modules)}"],
+                              capture_output=True, text=True, timeout=TIMEOUT, check=False)
+    if not modules or imported.returncode != 0:
+        raise Failure(f"the venv {venv} does not import {modules}: {imported.stderr.strip()}")
+    return (f"the hive {identity}: {len(hive_files(release))} files, current, {link} answering "
+            f"{said.stdout.strip()!r}, its venv importing {', '.join(modules)}")
+
+
+def hive_config(release: Path, path: Path) -> Path:
+    """A synthetic hive config at ``path`` from the release's example: delivery ``paseka`` with a
+    producer key, the release's texts and its store under ``path``'s directory."""
+    base = path.parent
+    key = base / "producer.key"
+    key.write_bytes(bytes(32))
+    key.chmod(0o600)
+    text = ((release / "hive-py/config.example.toml").read_text(encoding="utf-8")
+            .replace('delivery = "drop"', 'delivery = "paseka"')
+            .replace('"/srv/hive/keys/hive-producer.key"', f'"{key}"')
+            .replace('"texts/', f'"{release / "hive-py/texts"}/')
+            .replace("/srv/hive/data", str(base / "data")))
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def hive_release(release: Path, tree: Path, identity: str) -> Path:
+    """At ``tree``, ``release`` through symlinks with ``hive-py/VERSION`` holding ``identity``."""
+    for path in release.rglob("*"):
+        if path.is_dir() or path.name == "SHA256SUMS" or path.relative_to(release) == Path("hive-py/VERSION"):
+            continue
+        target = tree / path.relative_to(release)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(path)
+    version = f"{identity}\n".encode()
+    (tree / "hive-py/VERSION").write_bytes(version)
+    digest = hashlib.sha256(version).hexdigest()
+    sums = [f"{digest}  hive-py/VERSION" if line.endswith("  hive-py/VERSION") else line
+            for line in (release / "SHA256SUMS").read_text(encoding="utf-8").splitlines()]
+    (tree / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    return tree
 
 
 def expect_connector(
@@ -636,6 +737,94 @@ def run(release: Path, work: Path) -> bool:
         if (record.read_bytes(), record.stat().st_ino) != kept:
             raise Failure(f"the failed install changed {record}")
         return f"exit 1 with {lines[0]!r}; {RECORD} keeps its bytes and inode"
+
+    def hive() -> str:
+        other = work / "home-hive"
+        other.mkdir()
+        done = installer.run(release, other)
+        first = expect_installed(release, other, other / ".config/systemd/user", done)
+        (other / ".config/paseka").mkdir(parents=True, exist_ok=True)
+        config = hive_config(release, other / ".config/paseka/hive.toml")
+        db = other / ".config/paseka/data/hive.db"
+        ident = hive_identity(release)
+        steps = []
+
+        def upgrade(identity: str) -> subprocess.CompletedProcess:
+            tree = hive_release(release, work / f"release-{identity}", identity)
+            done = installer.run(tree, other)
+            if done.returncode != 0:
+                raise Failure(f"exit {done.returncode} installing {identity}: {done.stderr.strip()}")
+            migrated = [line for line in done.stdout.splitlines() if line.startswith(f"migrated {db}: ")]
+            first_bin = [i for i, line in enumerate(done.stdout.splitlines()) if "/.local/bin/paseka" in line
+                         and line.startswith(("installed ", "replaced ", "unchanged "))]
+            line = done.stdout.splitlines().index(migrated[0]) if len(migrated) == 1 else -1
+            if line < 0 or (first_bin and first_bin[0] < line):
+                raise Failure(f"installing {identity}: not one migrate line before the binaries: {done.stdout!r}")
+            expect_hive(tree, other, identity)
+            return done
+
+        done = installer.run(release, other)
+        if done.returncode != 0 or f"migrated {db}: the store has the schema of this release" not in done.stdout:
+            raise Failure(f"with {config}: exit {done.returncode}, no migrate line: {done.stdout!r} {done.stderr!r}")
+        if not db.is_file():
+            raise Failure(f"the migrate made no store {db}")
+        steps.append(f"with hive.toml the store {db.name} migrated")
+        upgrade(f"{ident}.next")
+        root = other / HIVE
+        if os.readlink(root / "previous") != f"releases/{ident}":
+            raise Failure(f"after the upgrade previous points at {os.readlink(root / 'previous')}")
+        steps.append(f"an upgrade to {ident}.next with previous {ident}")
+        done = upgrade(f"{ident}.third")
+        if f"removed the hive release {root / 'releases' / ident}, neither current nor previous" not in done.stdout:
+            raise Failure(f"a third release did not remove {ident}: {done.stdout!r}")
+        steps.append(f"a third release removing {ident}")
+        done = installer.run(release, other)
+        if done.returncode != 0:
+            raise Failure(f"the rollback: exit {done.returncode}: {done.stderr.strip()}")
+        expect_hive(release, other)
+        kept = sorted(p.name for p in (root / "releases").iterdir())
+        if kept != sorted([ident, f"{ident}.third"]) or os.readlink(root / "previous") != f"releases/{ident}.third":
+            raise Failure(f"after the rollback the releases are {kept}, previous {os.readlink(root / 'previous')}")
+        if not db.is_file():
+            raise Failure(f"the rollback lost {db}")
+        steps.append(f"a rollback to {ident} keeping the store, releases {kept}")
+        record = (other / ".local/bin" / RECORD).read_bytes()
+        config.write_text(config.read_text(encoding="utf-8").replace("owner_tz = ", "unknown_owner_tz = ", 1),
+                          encoding="utf-8")
+        tree = hive_release(release, work / "release-refused", f"{ident}.refused")
+        done = installer.run(tree, other)
+        lines = done.stderr.strip().splitlines()
+        if done.returncode != 1 or len(lines) != 1 or not lines[0].startswith("install.sh: hive: "):
+            raise Failure(f"a refused hive.toml: exit {done.returncode}, {done.stderr!r}")
+        expect_hive(release, other)
+        if (other / ".local/bin" / RECORD).read_bytes() != record:
+            raise Failure("the refused install changed the install record")
+        steps.append(f"a refused hive.toml: exit 1, {lines[0][:90]!r}..., current and the binaries kept")
+        return f"{first.split('; ')[-1]}; " + "; ".join(steps)
+
+    def hive_old_python() -> str:
+        other = work / "home-hive-old-python"
+        other.mkdir()
+        fake = work / "python-3.11"
+        fake.mkdir()
+        (fake / "python3").write_text("#!/bin/sh\necho 3.11.9\nexit 1\n", encoding="utf-8")
+        (fake / "python3").chmod(0o755)
+        env_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{fake}{os.pathsep}{env_path}"
+        try:
+            done = installer.run(release, other)
+        finally:
+            os.environ["PATH"] = env_path
+        if done.returncode != 0:
+            raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
+        said = [line for line in done.stdout.splitlines() if line.startswith("skipped the hive ")]
+        if len(said) != 1 or "python3 is 3.11.9" not in said[0]:
+            raise Failure(f"not one line skipping the hive for python3 3.11.9: {done.stdout!r}")
+        if (other / HIVE).exists() or (other / HIVE_LINK).exists():
+            raise Failure("the skipped hive left files")
+        if not (other / ".local/bin/paseka-engine").is_file():
+            raise Failure("the binaries were not installed beside the skipped hive")
+        return f"{said[0]!r}, no hive file, the binaries installed"
 
     def host_io() -> str:
         other = work / "home-host-io"
@@ -997,6 +1186,8 @@ def run(release: Path, work: Path) -> bool:
         check("install names the keys a replaced slice drops", slice_dropped),
         check("install XDG_CONFIG_HOME", config_home),
         check("install idempotent", again),
+        check("install the hive: migrate, upgrade, rollback, refusal", hive),
+        check("install the hive skipped without python3 3.12", hive_old_python),
         check("install --verify names a binary replaced outside the installer", outside_verify),
         check("install names a binary replaced outside it before any copy", outside_install),
         check("install failed leaves the previous record", outside_failed),

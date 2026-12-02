@@ -207,3 +207,25 @@ def test_config_is_required(monkeypatch):
     monkeypatch.delenv('HIVE_CONFIG', raising=False)
     with pytest.raises(ValueError, match='HIVE_CONFIG is not set'):
         store.load_config()
+
+
+def test_migrate_command_brings_a_source_store_to_this_schema(tmp_path, monkeypatch, capsys):
+    """`hive.py migrate`, which deploy/install.sh runs with a new release's code before it switches to it
+    (ADR-0158): a store of the SOURCE schema gains this release's columns, indexes and tables, and a second run
+    changes nothing."""
+    import importlib.util
+    db = tmp_path / 'hive.db'
+    conn = sqlite3.connect(db)
+    for kind, name, _, sql in sorted(json.loads((HERE / 'source_schema.json').read_text()), key=lambda r: r[0] != 'table'):
+        if sql is not None and name != 'sqlite_sequence':
+            conn.execute(sql)
+    conn.close()
+    monkeypatch.setenv('HIVE_CONFIG', str(example_with(tmp_path, 'drop')))
+    monkeypatch.setenv('HIVE_DB', str(db))
+    spec = importlib.util.spec_from_file_location('hive_cli_migrate', HERE.parents[1] / 'scripts' / 'hive.py')
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    for _ in range(2):
+        assert cli.main(['migrate']) == 0
+        assert capsys.readouterr().out == f'migrated {db}: the store has the schema of this release\n'
+        assert schema(db) == source_schema_with_reform_columns()

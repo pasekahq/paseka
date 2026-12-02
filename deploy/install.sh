@@ -9,7 +9,8 @@
 #   deploy/install.sh --system ACCOUNT [--sandbox [--params FILE] [--owner-full-access]] [--root DIR]
 # Before copying anything, all three check every file RELEASE_DIR/SHA256SUMS lists against it, and
 # that it lists every paseka binary and otherwise only the root helper paseka-priv, connector files
-# connectors/<name>/<file> and plugin package files plugins/<name>/...; the third stops there and
+# connectors/<name>/<file>, plugin package files plugins/<name>/... and the hive's files hive-py/...
+# (ADR-0158); the third stops there and
 # writes nothing. The first also copies the plugin packages into
 # ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/plugins (mode 0644; ADR-0129). The first puts the binaries into $HOME/.local/bin (mode 0755) and the
 # user units beside this script into ${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user (mode 0644),
@@ -42,6 +43,17 @@
 # A file already in place with the same bytes is left as it is, and one with other bytes is
 # replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
+# The release's hive (ADR-0158), the files hive-py/... of SHA256SUMS, among them hive-py/VERSION
+# (the build identity), hive-py/bin/paseka-hive and the wheels of hive-py/requirements.lock: the
+# first, with python3 3.12 or newer on PATH (else one line says the hive was skipped), puts them,
+# before any binary, into ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive/releases/<identity>/
+# with a venv of its own (python3 -m venv --without-pip, each pure-Python wheel unpacked after its
+# sha256 is found in the lock), and when ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml exists
+# runs `paseka-hive migrate` of that release on it, which checks the config and brings the store's
+# schema up to date (additive, ADR-0068 section 5); a refusal fails before any binary is written.
+# After the units it points hive/current at that release and hive/previous at the one before,
+# removes the other releases and links $HOME/.local/bin/paseka-hive to current/bin/paseka-hive. An
+# older release installed again is a rollback. It never writes hive.toml nor the hive's store.
 set -eu
 
 fail() {
@@ -393,6 +405,127 @@ and as $account the user units' drop-ins of docs/runbooks/mvp-pilot-cutover.md p
 EOF
 }
 
+# Says the hive was skipped and why; the rest of the install goes on.
+hive_skip() {
+  hive_target=""
+  echo "skipped the hive $hive_identity: $1; install python3 3.12 or newer and run this script again (ADR-0158)"
+}
+
+# Puts the release's hive into $hive_target with its venv, before any binary, and with hive.toml
+# runs its migrate (ADR-0158). Sets $hive_target, empty when skipped.
+hive_stage() {
+  hive_target=$hive_dir/releases/$hive_identity
+  if ! command -v python3 > /dev/null 2>&1; then
+    hive_skip "python3 is not on PATH"
+    return 0
+  fi
+  if ! pyver=$(python3 -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.version_info < (3, 12))' 2>&1); then
+    hive_skip "python3 is $pyver"
+    return 0
+  fi
+  changed=0
+  wheels=""
+  while IFS= read -r file; do
+    case "$file" in
+      "") continue ;;
+      hive-py/wheels/*)
+        wheels="$wheels$file$nl"
+        continue ;;
+      hive-py/bin/*) mode=0755 ;;
+      *) mode=0644 ;;
+    esac
+    target=$hive_target/${file#hive-py/}
+    reason=$(mkdir -p "${target%/*}" 2>&1) || fail hive "$reason"
+    place "$release/$file" "$target" "$mode" > /dev/null || fail hive "$reason"
+  done <<HIVE
+$hive_files
+HIVE
+  marker="python $pyver$nl"
+  while IFS= read -r wheel; do
+    [ -n "$wheel" ] || continue
+    case "${wheel##*/}" in
+      *-py3-none-any.whl) ;;
+      *) fail hive "$wheel is no pure-Python py3-none-any wheel, the only kind this script installs" ;;
+    esac
+    sum=$(sum_of "$wheel" "$release_sums")
+    grep -q -e "--hash=sha256:$sum" "$release/hive-py/requirements.lock" ||
+      fail hive "$wheel (sha256 $sum) is not pinned in hive-py/requirements.lock"
+    marker="${marker}sha256 $sum ${wheel##*/}$nl"
+  done <<WHEELS
+$wheels
+WHEELS
+  venv=$hive_target/venv
+  if [ -f "$venv/.paseka-hive" ] && [ "$(cat "$venv/.paseka-hive")$nl" = "$marker" ]; then
+    venv_line="its venv unchanged"
+  else
+    made=$hive_target/.venv.$$
+    rm -rf "$made"
+    reason=$(python3 -I -m venv --without-pip "$made" 2>&1) || { rm -rf "$made"; fail hive "python3 -m venv --without-pip: $reason"; }
+    site=$("$made/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' 2>&1) ||
+      { rm -rf "$made"; fail hive "the venv's site-packages: $site"; }
+    while IFS= read -r wheel; do
+      [ -n "$wheel" ] || continue
+      reason=$("$made/bin/python" -I -m zipfile -e "$release/$wheel" "$site" 2>&1) ||
+        { rm -rf "$made"; fail hive "cannot unpack $wheel: $reason"; }
+    done <<WHEELS
+$wheels
+WHEELS
+    printf '%s' "$marker" > "$made/.paseka-hive" || { rm -rf "$made"; fail hive "cannot write $made/.paseka-hive"; }
+    reason=$( { rm -rf "$venv" && mv "$made" "$venv"; } 2>&1) || fail hive "cannot move $made to $venv: $reason"
+    changed=1
+    venv_line="a new venv of python $pyver"
+  fi
+  if [ "$changed" -eq 1 ]; then
+    echo "installed the hive $hive_identity into $hive_target, $venv_line"
+  else
+    echo "unchanged the hive $hive_identity in $hive_target, $venv_line"
+  fi
+  if [ -e "$hive_config" ]; then
+    said=$(HIVE_CONFIG=$hive_config "$hive_target/bin/paseka-hive" migrate 2>&1 < /dev/null) ||
+      fail hive "the hive $hive_identity refuses $hive_config or its store, so neither it nor a binary was switched: $said"
+    echo "$said"
+  fi
+}
+
+# Points hive/current at $hive_target and hive/previous at the release before it, removes the
+# other releases and links $bindir/paseka-hive (ADR-0158).
+hive_switch() {
+  [ -n "$hive_target" ] || return 0
+  now_at=releases/$hive_identity
+  was=""
+  if [ -L "$hive_dir/current" ]; then was=$(readlink "$hive_dir/current"); fi
+  if [ "$was" != "$now_at" ]; then
+    reason=$( { ln -sfn "$now_at" "$hive_dir/.current.$$" && mv -Tf "$hive_dir/.current.$$" "$hive_dir/current"; } 2>&1) ||
+      fail hive "cannot point $hive_dir/current at $now_at: $reason"
+    if [ -n "$was" ]; then
+      reason=$( { ln -sfn "$was" "$hive_dir/.previous.$$" && mv -Tf "$hive_dir/.previous.$$" "$hive_dir/previous"; } 2>&1) ||
+        fail hive "cannot point $hive_dir/previous at $was: $reason"
+      echo "switched the hive $hive_dir/current to $hive_identity, previous ${was#releases/}"
+    else
+      echo "switched the hive $hive_dir/current to $hive_identity"
+    fi
+  fi
+  kept=""
+  if [ -L "$hive_dir/previous" ]; then kept=$(readlink "$hive_dir/previous"); fi
+  for old in "$hive_dir"/releases/*; do
+    [ -d "$old" ] || continue
+    case "releases/${old##*/}" in
+      "$now_at" | "$kept") continue ;;
+    esac
+    reason=$(rm -rf "$old" 2>&1) || fail hive "cannot remove $old: $reason"
+    echo "removed the hive release $old, neither current nor previous"
+  done
+  link=$bindir/paseka-hive
+  want=$hive_dir/current/bin/paseka-hive
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$want" ]; then
+    return 0
+  fi
+  [ ! -d "$link" ] || fail hive "$link is a directory"
+  reason=$( { ln -sfn "$want" "$link.install.$$" && mv -Tf "$link.install.$$" "$link"; } 2>&1) ||
+    fail hive "cannot link $link: $reason"
+  echo "installed $link -> $want"
+}
+
 here=$(dirname "$0")
 if [ "${1:-}" = --system ]; then
   [ "$#" -ge 2 ] || usage
@@ -440,7 +573,8 @@ set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors 
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
-  paseka-backup.timer paseka-api.service"
+  paseka-backup.timer paseka-api.service paseka-hive.service paseka-hive-steward.service paseka-hive-steward.timer
+  paseka-hive-rotation.service paseka-hive-rotation.timer"
 slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
@@ -456,8 +590,10 @@ fi
 sums=$release/SHA256SUMS
 [ -f "$sums" ] || fail verify "no SHA256SUMS in $release"
 [ -r "$sums" ] || fail verify "cannot read $sums"
-listed=" " released=" " release_sums="" plugin_files=""
-alien="which is neither a paseka binary, paseka-priv, a file connectors/<name>/<file> nor a file plugins/<name>/..."
+nl="
+"
+listed=" " released=" " release_sums="" plugin_files="" hive_files=$nl
+alien="which is neither a paseka binary, paseka-priv, a file connectors/<name>/<file>, a file plugins/<name>/... nor a file hive-py/..."
 while IFS= read -r line || [ -n "$line" ]; do
   entry "$line"
   case "$want" in
@@ -467,6 +603,11 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$file" in
     connectors/*/*/* | connectors/*/.* | connectors/*/ | *[!A-Za-z0-9._/-]* | plugins/*/.* | plugins/*/)
       fail verify "SHA256SUMS lists $file, $alien" ;;
+    hive-py/*)
+      case "$file" in
+        */./* | */../* | */.* | */) fail verify "SHA256SUMS lists $file, $alien" ;;
+      esac
+      hive_files="$hive_files$file$nl" ;;
     plugins/*/*)
       case "$file" in
         */./* | */../* | */.*) fail verify "SHA256SUMS lists $file, $alien" ;;
@@ -502,11 +643,21 @@ for bin in "$@"; do
     *) fail verify "SHA256SUMS does not list $bin" ;;
   esac
 done
+for file in hive-py/VERSION hive-py/bin/paseka-hive hive-py/scripts/hive.py hive-py/requirements.lock; do
+  case "$hive_files" in
+    *"$nl$file$nl"*) ;;
+    *) fail verify "SHA256SUMS does not list $file" ;;
+  esac
+done
+read -r hive_identity < "$release/hive-py/VERSION" || fail verify "cannot read $release/hive-py/VERSION"
+case "$hive_identity" in
+  "" | .* | *[!A-Za-z0-9._+-]*) fail verify "hive-py/VERSION holds no build identity: $hive_identity" ;;
+esac
 bins=$*
 bindir=$HOME/.local/bin
 record=$bindir/paseka-install.record
 if [ "$verify_mode" -eq 1 ]; then
-  echo "verified $release: SHA256SUMS matches every file it lists, among them the $# binaries this script installs: $*"
+  echo "verified $release: SHA256SUMS matches every file it lists, among them the $# binaries this script installs: $* and the hive $hive_identity"
   outside
   exit 0
 fi
@@ -555,7 +706,16 @@ sandbox_dropin=$here/systemd/paseka-engine.service.d/05-sandbox.conf
 host_io "$config/paseka/paseka.toml"
 cpus=$(nproc 2>&1) || fail slices "nproc: $cpus"
 
+case "${XDG_DATA_HOME:-}" in
+  /*) datadir=$XDG_DATA_HOME ;;
+  *) datadir=$HOME/.local/share ;;
+esac
+hive_dir=$datadir/paseka/hive
+hive_config=$config/paseka/hive.toml
+
 outside
+
+hive_stage
 
 reason=$(mkdir -p "$bindir" 2>&1) || fail binaries "$reason"
 changed=0
@@ -590,10 +750,7 @@ fi
 
 # The first-party plugin packages (ADR-0129 section 10) into plugins.dir's default; a plugin stays
 # off until the owner turns it on.
-case "${XDG_DATA_HOME:-}" in
-  /*) plugindir=$XDG_DATA_HOME/paseka/plugins ;;
-  *) plugindir=$HOME/.local/share/paseka/plugins ;;
-esac
+plugindir=$datadir/paseka/plugins
 while IFS= read -r file; do
   [ -n "$file" ] || continue
   target=$plugindir/${file#plugins/}
@@ -607,6 +764,7 @@ reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
 for unit in $units; do
   place "$here/systemd/$unit" "$unitdir/$unit" 0644 || fail units "$reason"
 done
+hive_switch
 # The engine's sandbox (ADR-0117): 05 only on request; this script removes no drop-in.
 dropdir=$unitdir/paseka-engine.service.d
 kept_sandbox=0
@@ -673,7 +831,12 @@ the hive tools for the engine, once paseka.toml has [hive_mcp] and a drop-in nam
 (docs/runbooks/mvp-pilot-cutover.md):
   systemctl --user enable --now paseka-hive-mcp.service
   systemctl --user try-restart paseka-hive-mcp.service  # on an upgrade
-the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive (HIVE_CLI,
+the hive (ADR-0158), once $hive_config is the hive's config (from
+$hive_dir/current/config.example.toml); an upgrade's install.sh migrates its store first:
+  systemctl --user enable --now paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer
+  systemctl --user try-restart paseka-hive.service  # on an upgrade
+  $bindir/paseka-hive board
+the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive (HIVE_CLI=$bindir/paseka-hive,
 HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
 (docs/runbooks/mvp-pilot-cutover.md part 7):
   systemctl --user enable --now paseka-hive-watchdog.timer

@@ -1,0 +1,18 @@
+# paseka hive worktree rotation (user unit, ADR-0158): `paseka-hive rotation --apply`
+# (hive_worktree_rotation.py of the installed release) runs once and exits: it removes the clean,
+# pushed git checkouts in the workspaces of finished cards. Its config is %E/paseka/hive.toml;
+# without it the unit does not start. No sandbox: the workspaces are wherever the hive's config
+# puts them. paseka-hive-rotation.timer starts it; it has no [Install].
+[Unit]
+Description=paseka hive worktree rotation
+ConditionPathExists=%E/paseka/hive.toml
+
+[Service]
+Slice=background.slice
+Type=oneshot
+Environment=HIVE_CONFIG=%E/paseka/hive.toml
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/paseka-hive rotation --apply
+TimeoutStartSec=60min
+Nice=19
+IOSchedulingClass=idle

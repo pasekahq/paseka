@@ -1,0 +1,40 @@
+#!/bin/sh
+# The hive's command of a release (ADR-0158). deploy/install.sh puts each release's hive-py under
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive/releases/<identity>/ with its own venv and links
+# $HOME/.local/bin/paseka-hive to .../hive/current/bin/paseka-hive, so this file runs the code of the
+# release it belongs to:
+#   paseka-hive --version             paseka-hive <identity>, the release's build identity (ADR-0109)
+#   paseka-hive steward ARGS...       scripts/hive_steward.py
+#   paseka-hive rotation ARGS...      scripts/hive_worktree_rotation.py
+#   paseka-hive ARGS...               scripts/hive.py, the hive CLI (hive.py daemon, board, migrate, ...)
+# The config is --config or HIVE_CONFIG, as for hive.py itself; without HIVE_CONFIG this command sets
+# it to ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml when that file exists, the config the
+# units and the installer use.
+set -eu
+if [ -z "${HIVE_CONFIG:-}" ]; then
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) config=$XDG_CONFIG_HOME/paseka/hive.toml ;;
+    *) config=${HOME:-/nonexistent}/.config/paseka/hive.toml ;;
+  esac
+  if [ -e "$config" ]; then
+    HIVE_CONFIG=$config
+    export HIVE_CONFIG
+  fi
+fi
+self=$(readlink -f "$0")
+root=${self%/bin/*}
+python=$root/venv/bin/python
+case "${1:-}" in
+  --version)
+    read -r identity < "$root/VERSION"
+    echo "paseka-hive $identity"
+    exit 0 ;;
+  steward) shift; script=hive_steward.py ;;
+  rotation) shift; script=hive_worktree_rotation.py ;;
+  *) script=hive.py ;;
+esac
+if [ ! -x "$python" ]; then
+  echo "paseka-hive: no venv at $root/venv; run deploy/install.sh of this release again" >&2
+  exit 1
+fi
+exec "$python" "$root/scripts/$script" "$@"
