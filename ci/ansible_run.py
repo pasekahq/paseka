@@ -138,7 +138,7 @@ class Box:
         )
         info = json.loads(sh(["docker", "inspect", name]).stdout)[0]["NetworkSettings"]
         self.ip = info["IPAddress"] or next(iter(info["Networks"].values()))["IPAddress"]
-        self.box.gateway = info["Gateway"] or next(iter(info["Networks"].values()))["Gateway"]
+        self.gateway = info["Gateway"] or next(iter(info["Networks"].values()))["Gateway"]
         deadline = time.time() + 120
         while time.time() < deadline:
             state = self.run("systemctl is-system-running", check=False).stdout.strip()
