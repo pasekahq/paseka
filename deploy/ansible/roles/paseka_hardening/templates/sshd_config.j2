@@ -1,0 +1,67 @@
+# Managed by Ansible.
+# paseka deploy/ansible, role paseka_hardening (ADR-0162). Set the role's variables instead of
+# editing this file. This sshd reads only this file: the distribution's /etc/ssh/sshd_config and
+# /etc/ssh/sshd_config.d/ are not used.
+{% if _ph_render_probe | default(false) %}
+# The probe: the same settings on the probe port, every login runs one fixed command.
+Port {{ paseka_hardening_probe_port | int }}
+{% if _ph_probe_loopback | bool %}
+ListenAddress 127.0.0.1
+{% endif %}
+PidFile none
+ForceCommand touch {{ _ph_probe_dir }}/ok && echo {{ _ph_probe_word }}
+{% else %}
+Port {{ paseka_hardening_ssh_port | int }}
+PidFile /run/sshd.pid
+{% endif %}
+
+HostKey {{ _ph_hostkey }}
+
+# Post-quantum hybrids only: a break needs both halves broken. Key exchange ML-KEM-768 with
+# X25519; host and user keys ML-DSA-44 with Ed25519 (OpenSSH 10.6). Nothing classical alone.
+KexAlgorithms mlkem768x25519-sha256{{ ',sntrup761x25519-sha512' if paseka_hardening_ssh_allow_sntrup | bool else '' }}
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+CASignatureAlgorithms ssh-mldsa44-ed25519
+HostbasedAcceptedAlgorithms ssh-mldsa44-ed25519
+# Symmetric ciphers with 256-bit keys (Grover leaves them 128-bit strong) and AEAD only.
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+# Log a client that negotiates a key exchange that is not post-quantum (none can get through the
+# list above; this also covers a later edit of it).
+WarnWeakCrypto yes
+
+# Keys only, no root.
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+HostbasedAuthentication no
+AuthorizedKeysFile .ssh/authorized_keys
+StrictModes yes
+{% if paseka_hardening_ssh_allow_users | length > 0 %}
+AllowUsers {{ paseka_hardening_ssh_allow_users | join(' ') }}
+{% endif %}
+UsePAM yes
+
+MaxAuthTries {{ paseka_hardening_ssh_max_auth_tries | int }}
+LoginGraceTime 30
+MaxStartups 10:30:60
+ClientAliveInterval 300
+ClientAliveCountMax 2
+LogLevel VERBOSE
+{% if paseka_hardening_ssh_penalty_exempt | length > 0 %}
+PerSourcePenaltyExemptList {{ paseka_hardening_ssh_penalty_exempt | join(',') }}
+{% endif %}
+
+# Local forwarding stays (ssh -L and ssh -W, which the role's own probe uses); no remote,
+# agent or X11 forwarding.
+AllowTcpForwarding local
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PrintMotd no
+AcceptEnv LANG LC_*
+Subsystem sftp internal-sftp

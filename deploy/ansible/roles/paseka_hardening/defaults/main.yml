@@ -1,0 +1,72 @@
+---
+# Every variable of the role; README.md explains them with examples.
+
+# The account that logs in over ssh after hardening. It must exist, must not be root and must be
+# allowed to use sudo. Empty means the account Ansible connects as.
+paseka_hardening_admin_user: ""
+
+# ssh-mldsa44-ed25519 public keys (whole authorized_keys lines) added to the account's
+# ~/.ssh/authorized_keys. The probe key's .pub is always added as well.
+paseka_hardening_admin_pubkeys: []
+
+# How the role proves, before it changes sshd, that the account can log in with the post-quantum
+# key (the lockout guard):
+#   controller - this machine's ssh client logs in to a temporary sshd that already has the new
+#                settings, through the current ssh connection (jump) or straight to its port
+#                (direct);
+#   manual     - the role prints the command and waits until the owner runs it from their own
+#                computer (for a run on the server itself, where no client key is present).
+paseka_hardening_probe: controller
+paseka_hardening_probe_via: jump
+# The controller's private key of the account (or a key loaded in ssh-agent with this .pub
+# beside it). Its .pub file must be next to it.
+paseka_hardening_probe_private_key: ~/.ssh/id_mldsa44_ed25519
+# The controller's ssh client; it must be OpenSSH 10.6 or newer.
+paseka_hardening_controller_ssh: ssh
+# The temporary sshd's port, open only while the probe runs.
+paseka_hardening_probe_port: 22022
+# How long the manual probe waits for the owner's login, in seconds.
+paseka_hardening_probe_timeout: 600
+
+# The sshd port (also the firewall's ssh port).
+paseka_hardening_ssh_port: 22
+# Optional AllowUsers list; it must hold the admin account.
+paseka_hardening_ssh_allow_users: []
+paseka_hardening_ssh_max_auth_tries: 3
+# Addresses (CIDR) sshd's own per-source penalties (OpenSSH 9.8+) never refuse, for example an
+# office or a monitoring host; fail2ban has its own list below.
+paseka_hardening_ssh_penalty_exempt: []
+# sntrup761x25519-sha512 beside mlkem768x25519-sha256. Every client that can use an
+# ssh-mldsa44-ed25519 key (OpenSSH 10.6+) also has ML-KEM, so it is off.
+paseka_hardening_ssh_allow_sntrup: false
+
+# Where sshd comes from:
+#   auto     - the distribution's package when it is OpenSSH 10.6 or newer, else the backport;
+#   distro   - only the distribution's package; fail when it is older than 10.6;
+#   backport - always the backport.
+paseka_hardening_openssh_source: auto
+# The backport: upstream portable OpenSSH, built on the host into its own prefix. The tarball is
+# checked against this SHA-256 (taken from the release whose signature by the OpenSSH release key
+# was verified when the pin was set).
+paseka_hardening_openssh_version: "10.6p2"
+paseka_hardening_openssh_sha256: 9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
+paseka_hardening_openssh_url: "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-{{ paseka_hardening_openssh_version }}.tar.gz"
+paseka_hardening_openssh_prefix: "/opt/paseka-openssh/{{ paseka_hardening_openssh_version }}"
+
+# The firewall: everything inbound is dropped but loopback, replies, ICMP, DHCP replies, ssh and
+# these ports.
+paseka_hardening_firewall: true
+paseka_hardening_tcp_ports: []
+paseka_hardening_udp_ports: []
+
+# fail2ban's sshd jail.
+paseka_hardening_fail2ban: true
+paseka_hardening_fail2ban_maxretry: 5
+paseka_hardening_fail2ban_findtime: 10m
+paseka_hardening_fail2ban_bantime: 1h
+paseka_hardening_fail2ban_ignoreip: []
+
+# Automatic security updates (unattended-upgrades with the distribution's security origins).
+paseka_hardening_auto_updates: true
+paseka_hardening_auto_reboot: false
+paseka_hardening_auto_reboot_time: "04:00"

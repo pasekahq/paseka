@@ -1,0 +1,195 @@
+---
+# The lockout guard: a temporary sshd with the candidate settings on another port must let the
+# admin account in with its post-quantum key before the live sshd changes. Any failure stops the
+# run with the live sshd as it was.
+- name: Probe settings
+  ansible.builtin.set_fact:
+    _ph_probe_cfg: /etc/ssh/paseka/sshd_config.probe
+    _ph_probe_dir: /run/paseka-ssh-probe
+    _ph_probe_loopback: "{{ paseka_hardening_probe == 'controller' and paseka_hardening_probe_via == 'jump' }}"
+    _ph_probe_word: "paseka-pq-probe-ok"
+
+- name: Stop a probe left by an earlier run
+  ansible.builtin.command: systemctl stop paseka-sshd-probe.service
+  changed_when: false
+  failed_when: false
+
+- name: Make the probe's marker directory
+  ansible.builtin.file:
+    path: "{{ _ph_probe_dir }}"
+    state: directory
+    owner: "{{ _ph_admin }}"
+    mode: "0700"
+
+- name: Remove an old marker
+  ansible.builtin.file:
+    path: "{{ _ph_probe_dir }}/ok"
+    state: absent
+
+- name: Write the probe config (the candidate on the probe port, with a fixed command)
+  ansible.builtin.template:
+    src: sshd_config.j2
+    dest: "{{ _ph_probe_cfg }}"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: "{{ _ph_sshd }} -t -f %s"
+  vars:
+    _ph_render_probe: true
+
+- name: Read the host key
+  ansible.builtin.slurp:
+    src: "{{ _ph_hostkey }}.pub"
+  register: _ph_hostkey_pub
+
+- name: Read the host key's fingerprint
+  ansible.builtin.command: "{{ _ph_keygen }} -l -f {{ _ph_hostkey }}.pub"
+  changed_when: false
+  register: _ph_hostkey_fp
+
+- name: Probe
+  block:
+    - name: Start the probe sshd
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --unit=paseka-sshd-probe
+          - --collect
+          - --property=Type=notify
+          - "--property=RuntimeMaxSec={{ paseka_hardening_probe_timeout | int + 120 }}"
+          - "{{ _ph_sshd }}"
+          - -D
+          - -f
+          - "{{ _ph_probe_cfg }}"
+      changed_when: true
+
+    - name: Open the probe port in the firewall
+      ansible.builtin.shell: |
+        if nft list set inet paseka_filter probe_ports >/dev/null 2>&1; then
+          nft add element inet paseka_filter probe_ports '{ {{ paseka_hardening_probe_port | int }} }'
+        fi
+      changed_when: false
+      when: not _ph_probe_loopback | bool
+
+    - name: Log in from the controller
+      when: paseka_hardening_probe == 'controller'
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Make a known_hosts file for the probe
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .known_hosts
+          register: _ph_probe_known
+
+        - name: Trust the host key read over the current connection
+          ansible.builtin.copy:
+            dest: "{{ _ph_probe_known.path }}"
+            content: "paseka-probe {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+            mode: "0600"
+
+        - name: Log in with the post-quantum key
+          ansible.builtin.command:
+            argv: "{{ _ph_probe_argv }}"
+          vars:
+            _ph_proxy: >-
+              {{ paseka_hardening_controller_ssh | quote }} {{ _ph_connection_args }}
+              -p {{ _ph_connection_port | int }}
+              {{ ('-i ' ~ (_ph_connection_key | expanduser | quote)) if _ph_connection_key else '' }}
+              -l {{ _ph_connection_user | quote }} -o BatchMode=yes
+              -W 127.0.0.1:{{ paseka_hardening_probe_port | int }} {{ _ph_connection_host | quote }}
+            _ph_probe_argv: >-
+              {{ [paseka_hardening_controller_ssh, '-F', 'none',
+                  '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30',
+                  '-o', 'StrictHostKeyChecking=yes',
+                  '-o', 'UserKnownHostsFile=' ~ _ph_probe_known.path,
+                  '-o', 'GlobalKnownHostsFile=/dev/null',
+                  '-o', 'HostKeyAlias=paseka-probe',
+                  '-o', 'KexAlgorithms=mlkem768x25519-sha256',
+                  '-o', 'HostKeyAlgorithms=ssh-mldsa44-ed25519',
+                  '-o', 'PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519',
+                  '-o', 'PreferredAuthentications=publickey',
+                  '-o', 'IdentitiesOnly=yes',
+                  '-i', paseka_hardening_probe_private_key | expanduser,
+                  '-p', paseka_hardening_probe_port | string,
+                  '-l', _ph_admin]
+                 + (['-o', 'ProxyCommand=' ~ (_ph_proxy | trim)] if _ph_probe_loopback | bool else [])
+                 + ['127.0.0.1' if _ph_probe_loopback | bool else _ph_connection_host, 'true'] }}
+          changed_when: false
+          failed_when: false
+          register: _ph_probe_login
+
+        - name: The controller's login worked
+          ansible.builtin.assert:
+            that:
+              - _ph_probe_login.rc == 0
+              - _ph_probe_word in _ph_probe_login.stdout
+            fail_msg: >-
+              STOPPED, NOTHING CHANGED IN SSHD: {{ _ph_admin }} could not log in with
+              {{ paseka_hardening_probe_private_key }} to a test sshd with the new post-quantum
+              settings on port {{ paseka_hardening_probe_port }} ({{ 'through the current ssh
+              connection' if _ph_probe_loopback | bool else 'directly' }}). ssh said:
+              {{ (_ph_probe_login.stderr | default(_ph_probe_login.msg | default(''))) | trim }}.
+              The live sshd still runs its old settings. Check that the key's .pub is the one in
+              {{ _ph_home }}/.ssh/authorized_keys, that {{ _ph_home }} and ~/.ssh are not
+              writable by others, and that the key is unencrypted or loaded in ssh-agent.
+            quiet: true
+
+      always:
+        - name: Remove the probe's known_hosts file
+          ansible.builtin.file:
+            path: "{{ _ph_probe_known.path }}"
+            state: absent
+          when: _ph_probe_known.path is defined
+
+    - name: Ask the owner to log in
+      when: paseka_hardening_probe == 'manual'
+      block:
+        - name: Tell the owner what to run
+          ansible.builtin.debug:
+            msg:
+              - "Before sshd changes, log in once with your post-quantum key from your own computer"
+              - "(OpenSSH 10.6 or newer), within {{ paseka_hardening_probe_timeout }} s:"
+              - "  ssh -p {{ paseka_hardening_probe_port }} {{ _ph_admin }}@{{ ansible_facts['default_ipv4']['address'] | default(_ph_connection_host) }}"
+              - "The host key it shows must be {{ _ph_hostkey_fp.stdout }}"
+              - "It prints {{ _ph_probe_word }} and closes."
+
+        - name: Wait for the owner's login
+          ansible.builtin.wait_for:
+            path: "{{ _ph_probe_dir }}/ok"
+            timeout: "{{ paseka_hardening_probe_timeout | int }}"
+          failed_when: false
+
+    - name: Look the marker up
+      ansible.builtin.stat:
+        path: "{{ _ph_probe_dir }}/ok"
+      register: _ph_probe_marker
+
+    - name: The login reached the host
+      ansible.builtin.assert:
+        that: _ph_probe_marker.stat.exists
+        fail_msg: >-
+          STOPPED, NOTHING CHANGED IN SSHD: no post-quantum login of {{ _ph_admin }} reached the
+          test sshd on port {{ paseka_hardening_probe_port }}{{ ' within ' ~ paseka_hardening_probe_timeout ~ ' s'
+          if paseka_hardening_probe == 'manual' else '' }}. The live sshd still runs its old settings.
+        quiet: true
+
+  always:
+    - name: Stop the probe sshd
+      ansible.builtin.command: systemctl stop paseka-sshd-probe.service
+      changed_when: false
+      failed_when: false
+
+    - name: Close the probe port
+      ansible.builtin.shell: |
+        nft delete element inet paseka_filter probe_ports '{ {{ paseka_hardening_probe_port | int }} }' 2>/dev/null || true
+      changed_when: false
+      when: not _ph_probe_loopback | bool
+
+    - name: Remove the probe files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ _ph_probe_cfg }}"
+        - "{{ _ph_probe_dir }}"

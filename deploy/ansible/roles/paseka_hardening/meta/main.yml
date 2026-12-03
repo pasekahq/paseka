@@ -1,0 +1,13 @@
+---
+galaxy_info:
+  role_name: paseka_hardening
+  author: paseka
+  description: Post-quantum ssh, nftables firewall, fail2ban and security updates (ADR-0162)
+  license: AGPL-3.0-only
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Ubuntu
+      versions: [noble, resolute]
+    - name: Debian
+      versions: [trixie, forky]
+dependencies: []

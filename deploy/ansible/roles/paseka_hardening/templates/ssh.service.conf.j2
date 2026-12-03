@@ -1,0 +1,17 @@
+# Managed by Ansible.
+# paseka deploy/ansible, role paseka_hardening (ADR-0162): ssh.service runs
+# {{ _ph_sshd }} on /etc/ssh/paseka/sshd_config (post-quantum algorithms only).
+[Service]
+Type=notify
+EnvironmentFile=
+ExecStartPre=
+ExecStartPre={{ _ph_sshd }} -t -f {{ _ph_cfg }}
+ExecStart=
+ExecStart={{ _ph_sshd }} -D -f {{ _ph_cfg }}
+ExecReload=
+ExecReload={{ _ph_sshd }} -t -f {{ _ph_cfg }}
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
