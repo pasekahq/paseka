@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.10
+- Additive (ADR-0160 section 6): `PluginEntry.provides` and `PluginEntry.consumes`, the
+  `DataType`s of the package's `[[provides]]` and `[[consumes]]` in manifest order, each empty
+  when it declares none, so a client draws a consumer's "Sources" from the `plugins` answer.
+
 ## C12 0.1.9
 - Additive (ADR-0160 sections 1 to 4): `PluginClass` value `connector`; `Manifest.provides`
   (`Provides`: `type`, `replay`) and `Manifest.consumes` (`Consumes`: `type`, `tool`); `DataType`

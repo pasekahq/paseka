@@ -1760,6 +1760,20 @@
           "type": "integer",
           "description": "Its settings.",
           "minimum": 0
+        },
+        "provides": {
+          "type": "array",
+          "description": "The data types its `[[provides]]` declares, in manifest order; empty when it declares none. A host before C12 0.1.10 leaves it out.",
+          "items": {
+            "$ref": "#/$defs/DataType"
+          }
+        },
+        "consumes": {
+          "type": "array",
+          "description": "The data types its `[[consumes]]` declares, in manifest order; empty when it declares none. A host before C12 0.1.10 leaves it out.",
+          "items": {
+            "$ref": "#/$defs/DataType"
+          }
         }
       }
     },
