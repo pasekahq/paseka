@@ -24,9 +24,11 @@ chat and the model, but it does not stop root or the assistant itself, which lev
 
 The keys of the connectors are stash entries too ([connectors](connectors.md#the-connector-registry)):
 send `/secret EXA_API_KEY` for web search, `/secret GROQ_API_KEY` for speech to text,
-`/secret GARMIN_API_KEY` for Garmin and `/secret GITHUB_TOKEN` with a GitHub personal access token
-for GitHub, which the assistant then uses as `{{secret:GITHUB_TOKEN}}`; `paseka doctor` then shows
-`ok exa`, `ok groq`, `ok garmin` and `ok github` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
+`/secret GARMIN_API_KEY` for Garmin, `/secret GITHUB_TOKEN` with a GitHub personal access token
+for GitHub, which the assistant then uses as `{{secret:GITHUB_TOKEN}}`, and
+`/secret CLOUDFLARE_API_TOKEN` with a Cloudflare user API token for Cloudflare, which it uses as
+`{{secret:CLOUDFLARE_API_TOKEN}}`; `paseka doctor` then shows `ok exa`, `ok groq`, `ok garmin`,
+`ok github` and `ok cloudflare` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
 still names an env-file of the Exa or Groq key is refused by every paseka binary, `paseka doctor`
 included, with a line naming the line to delete and the stash entry to send.
 

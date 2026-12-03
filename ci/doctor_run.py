@@ -44,6 +44,7 @@ CONNECTORS = {
     "exa": "EXA_API_KEY",
     "groq": "GROQ_API_KEY",
     "github": "GITHUB_TOKEN",
+    "cloudflare": "CLOUDFLARE_API_TOKEN",
 }
 CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", *CONNECTORS]
 NOT_CONNECTED = [f"ok {name}: not connected: no {secret} in the stash"

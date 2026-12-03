@@ -35,7 +35,7 @@ any setting, general or of a plugin, and a plugin setting found there can be sav
 Connectors (ADR-0159 section 6, ADR-0160 section 6) lists every connector of the registry in the
 host's order with what it gives and the state its live check found: connected with the check's
 line, not connected with the `/secret <NAME>` to send the bot, or failing with what to do and the
-check's line. A connector whose entry has a guide (github) shows its numbered steps with the pages
+check's line. A connector whose entry has a guide (github, cloudflare) shows its numbered steps with the pages
 they open above the `/secret` line or what to do, while it is not connected or failing. The checks run on every visit and on "Check again" and may take up to half a minute.
 A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
 switch and its own settings are on its page, Settings → Connectors → its name.

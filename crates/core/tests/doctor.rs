@@ -284,7 +284,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
 
     assert_eq!(code, Some(1));
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 11, "{stdout}");
+    assert_eq!(lines.len(), 12, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -303,7 +303,10 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
-    for (line, name) in lines[7..].iter().zip(["garmin", "exa", "groq", "github"]) {
+    for (line, name) in lines[7..]
+        .iter()
+        .zip(["garmin", "exa", "groq", "github", "cloudflare"])
+    {
         assert!(line.starts_with(&format!("FAIL {name}: ")), "{line}");
     }
 }
@@ -341,7 +344,7 @@ fn a_connector_env_file_left_in_the_config_fails_naming_the_line_to_delete_and_t
 }
 
 #[test]
-fn the_binary_gives_exa_groq_and_github_their_lines_by_their_live_checks_and_never_a_key() {
+fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_key() {
     tg_beside(Path::new(INBOX));
     let dir = Scratch::new();
     let stash = dir.0.join("stash");
@@ -354,29 +357,40 @@ fn the_binary_gives_exa_groq_and_github_their_lines_by_their_live_checks_and_nev
             assert!(!stdout.contains(key), "a key is in the output: {stdout}");
         }
         let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
-        lines[lines.len() - 3..].to_vec()
+        lines[lines.len() - 4..].to_vec()
     };
     let exa = "the contents call of one page at api.exa.ai";
     let groq = "the model list at api.groq.com";
     let github = "the signed-in user at api.github.com";
+    let cloudflare = "the token verification at api.cloudflare.com";
 
     assert_eq!(
         last(&checks),
         [
             "ok exa: not connected: no EXA_API_KEY in the stash",
             "ok groq: not connected: no GROQ_API_KEY in the stash",
-            "ok github: not connected: no GITHUB_TOKEN in the stash"
+            "ok github: not connected: no GITHUB_TOKEN in the stash",
+            "ok cloudflare: not connected: no CLOUDFLARE_API_TOKEN in the stash"
         ]
     );
     assert!(checks.requests.try_recv().is_err());
 
-    put_keys(&stash, &["EXA_API_KEY", "GROQ_API_KEY", "GITHUB_TOKEN"]);
+    put_keys(
+        &stash,
+        &[
+            "EXA_API_KEY",
+            "GROQ_API_KEY",
+            "GITHUB_TOKEN",
+            "CLOUDFLARE_API_TOKEN",
+        ],
+    );
     assert_eq!(
         last(&checks),
         [
             format!("ok exa: connected: {exa} answered HTTP 200"),
             format!("ok groq: connected: {groq} answered HTTP 200"),
-            format!("ok github: connected: {github} answered HTTP 200")
+            format!("ok github: connected: {github} answered HTTP 200"),
+            format!("ok cloudflare: connected: {cloudflare} answered HTTP 200")
         ]
     );
     checks.answer("401 Unauthorized");
@@ -394,6 +408,10 @@ fn the_binary_gives_exa_groq_and_github_their_lines_by_their_live_checks_and_nev
             format!(
                 "FAIL github: paseka-tg connector: {github} answered HTTP 401, send the bot \
                  /secret with the name GITHUB_TOKEN and a key that works"
+            ),
+            format!(
+                "FAIL cloudflare: paseka-tg connector: {cloudflare} answered HTTP 401, send the \
+                 bot /secret with the name CLOUDFLARE_API_TOKEN and a key that works"
             )
         ]
     );
@@ -404,9 +422,11 @@ fn the_binary_gives_exa_groq_and_github_their_lines_by_their_live_checks_and_nev
             "POST /contents HTTP/1.1",
             "GET /openai/v1/models HTTP/1.1",
             "GET /user HTTP/1.1",
+            "GET /client/v4/user/tokens/verify HTTP/1.1",
             "POST /contents HTTP/1.1",
             "GET /openai/v1/models HTTP/1.1",
-            "GET /user HTTP/1.1"
+            "GET /user HTTP/1.1",
+            "GET /client/v4/user/tokens/verify HTTP/1.1"
         ]
     );
 }

@@ -89,11 +89,11 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   $1 per 1,000 pages, so $0.001 per check); Exa lists no free authenticated call.
 - **`groq`** follows: capability `service`, secret `GROQ_API_KEY`, host `api.groq.com:443`, check
   `GET /openai/v1/models` with `Authorization: Bearer <key>`, the model list, which costs nothing.
-- **`github`** is last (Q5, Q8 step 2): capability `tools`, secret `GITHUB_TOKEN`, host
+- **`github`** follows (Q5, Q8 step 2): capability `tools`, secret `GITHUB_TOKEN`, host
   `api.github.com:443`, check `GET /user` with `Authorization: Bearer <token>`, which a
   fine-grained and a classic personal access token both accept, and `Accept:
   application/vnd.github+json`; GitHub refuses a request without a `User-Agent`. No other GitHub
-  host or call. Its guide, the only one so far, names the two kinds and where each is made, a
+  host or call. Its guide names the two kinds and where each is made, a
   fine-grained token at `https://github.com/settings/personal-access-tokens/new`, limited to the
   repositories and permissions chosen, and a classic one at `https://github.com/settings/tokens/new`,
   whose ticked scopes apply to every repository the account reaches; says the assistant can do on
@@ -101,6 +101,20 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   expiry date; and ends with `/secret GITHUB_TOKEN`. It recommends no permission set. There are no
   typed GitHub tools and no GitHub App (Q6): the agent writes `{{secret:GITHUB_TOKEN}}` where a
   command of its general tools needs the token (ADR-0128).
+- **`cloudflare`** is last (Q6, Q8 step 2): capability `tools`, secret `CLOUDFLARE_API_TOKEN`, host
+  `api.cloudflare.com:443`, check `GET /client/v4/user/tokens/verify` with `Authorization: Bearer
+  <token>` and `Accept: application/json`, which any user API token may call whatever it grants and
+  which costs nothing. No other Cloudflare host or call. One user API token covers what the owner
+  wants done; an account-owned token verifies only at its account's path, so it does not pass this
+  check and is not supported. Its guide says to make a user API token at
+  `https://dash.cloudflare.com/profile/api-tokens` (My Profile, API Tokens) and why not an
+  account-owned one; that the assistant can do on Cloudflare exactly what the token allows (DNS,
+  sites and anything else granted), so the owner grants what they want it to do; to include Account,
+  Workers R2 Storage, Edit for backups to R2, the permission the R2 backup target needs; to limit
+  the token to the accounts and zones meant and set an expiry date if wanted; and ends with
+  `/secret CLOUDFLARE_API_TOKEN`. It recommends no other permission set. There are no typed
+  Cloudflare tools (Q6): the agent writes `{{secret:CLOUDFLARE_API_TOKEN}}` where a command of its
+  general tools needs the token.
 - **Their keys only from the stash.** `engine.web_env_file` (and `PASEKA_ENGINE_WEB_ENV_FILE`) and
   `telegram.stt_env_file` leave C9 in the breaking C9 0.31.0; nothing reads an env-file of either
   key. The engine passes `paseka-web` the stash directory of its config in the request on stdin,

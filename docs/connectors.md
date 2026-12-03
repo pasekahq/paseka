@@ -108,6 +108,7 @@ the key only in the check's header and never prints it.
 | `exa` | `tools`: `web_search` and `web_extract` through `paseka-web` | `EXA_API_KEY` | `POST /contents` at `api.exa.ai` of one page with no text, highlights or summary, `x-api-key: <key>` |
 | `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
 | `github` | `tools`: the agent's general tools with `{{secret:GITHUB_TOKEN}}` | `GITHUB_TOKEN` | `GET /user` at `api.github.com`, `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` |
+| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}` | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
 
 The owner connects one by sending the bot `/secret` with the stash entry's name and the key. An
 entry may carry a guide, the steps in English and Russian with the pages they open, which Settings,
@@ -117,8 +118,14 @@ chosen, made at `https://github.com/settings/personal-access-tokens/new`, and a 
 ticked scopes apply to every repository the account reaches, made at
 `https://github.com/settings/tokens/new`; the assistant can do on GitHub exactly what the token
 allows. The owner grants what they want it to do, sets an expiry date and sends the token with
-`/secret GITHUB_TOKEN`. No GitHub tool reads it: the agent writes `{{secret:GITHUB_TOKEN}}` where a
-command needs it ([secrets](secrets.md)). The processes read the key from the stash of their config at each call: `paseka-web` reads only
+`/secret GITHUB_TOKEN`. `cloudflare`'s guide asks for a user API token made under My Profile, API
+Tokens at `https://dash.cloudflare.com/profile/api-tokens`, since a token an account owns does not
+pass the user check; the assistant can do on Cloudflare exactly what the token allows (DNS, sites
+and anything else granted), so the owner grants what they want it to do, includes Account, Workers
+R2 Storage, Edit for backups to R2, limits the token to the accounts and zones they mean, may set an
+expiry date and sends it with `/secret CLOUDFLARE_API_TOKEN`. No GitHub or Cloudflare tool reads
+these tokens: the agent writes `{{secret:GITHUB_TOKEN}}` or `{{secret:CLOUDFLARE_API_TOKEN}}` where
+a command needs one ([secrets](secrets.md)). The processes read the key from the stash of their config at each call: `paseka-web` reads only
 `EXA_API_KEY`, and without it a web tool answers that the owner should send `/secret EXA_API_KEY`;
 `paseka-tg` reads only `GROQ_API_KEY`, and without it a voice note reaches the agent as its file
 and a note. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` still choose

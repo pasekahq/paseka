@@ -40,7 +40,7 @@ struct Case {
     accept: &'static str,
 }
 
-const CASES: [Case; 4] = [
+const CASES: [Case; 5] = [
     Case {
         name: "garmin",
         secret: "GARMIN_API_KEY",
@@ -80,6 +80,16 @@ const CASES: [Case; 4] = [
         carrier: "authorization: bearer ",
         body: "",
         accept: "accept: application/vnd.github+json",
+    },
+    Case {
+        name: "cloudflare",
+        secret: "CLOUDFLARE_API_TOKEN",
+        key: "cloudflare-cloudflare-0000",
+        call: "the token verification at api.cloudflare.com",
+        request_line: "GET /client/v4/user/tokens/verify HTTP/1.1",
+        carrier: "authorization: bearer ",
+        body: "",
+        accept: "accept: application/json",
     },
 ];
 
