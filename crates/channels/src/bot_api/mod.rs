@@ -13,6 +13,7 @@ mod poller;
 mod sender;
 mod types;
 
+pub(crate) use client::transport;
 pub use client::{ALL_UPDATE_TYPES, Client};
 pub use clock::{Clock, Stop, SystemClock};
 pub use config::{Config, DEFAULT_BASE_URL, DEFAULT_FILE_BASE_URL};

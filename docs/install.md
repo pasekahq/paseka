@@ -177,8 +177,14 @@ reload qb-gateway.service; stty echo`, a command to paste as printed into any sh
 without that gateway config the line says the credential was not checked; ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158), and the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
-token). A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
+hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+token), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
+beside it, which sends the key only in the check's request): `ok garmin: not connected: no
+GARMIN_API_KEY in the stash` without the key (a fresh install has none), `ok garmin: connected:
+the key-for-token exchange at personal.connectapi.garmin.com answered HTTP 200` when the check
+passes, else a `FAIL` naming the HTTP status or the transport error and the todo to send the bot
+/secret with the key's name. A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 
 To report a fault, `paseka report export [--config PATH] [--out PATH]` collects the engine's event

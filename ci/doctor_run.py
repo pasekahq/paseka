@@ -18,7 +18,9 @@ line naming ``qb login`` and exit 1; then with the system engine ``inactive``, t
 socket file left, nobody listening) and ``getMe`` answered 401, which must give exactly the
 ``units`` (naming the system engine and its ``journalctl -u``), ``sockets`` (``qb.socket``
 refused), ``qb`` and ``bot`` FAIL lines and exit 1. Every run's ``hive`` line is ``ok``: no hive and no
-``hive.toml`` under the scratch HOME (ADR-0158). The token must appear in no output.
+``hive.toml`` under the scratch HOME (ADR-0158); every run's last line is the connector
+``garmin`` ``ok`` and not connected: no stash under the scratch HOME (ADR-0159). The token must
+appear in no output.
 """
 
 from __future__ import annotations
@@ -36,7 +38,8 @@ from annotations import annotate
 from status_run import ANSWERS, Failure, serve
 
 TOKEN = "123456:synthetic-doctor-token"
-CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot"]
+CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", "garmin"]
+GARMIN = "ok garmin: not connected: no GARMIN_API_KEY in the stash"
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
         "--no-pager paseka-engine.service paseka-priv.service paseka-qb-proxy.socket")
 SYSTEMCTL = """#!/bin/sh
@@ -120,6 +123,8 @@ def doctor(paseka: str, config: Path, env: dict[str, str]) -> tuple[int, list[st
     names = [check_of(line) for line in lines]
     if names != CHECKS:
         raise Failure(f"checks {names}, expected {CHECKS}: {done.stdout}")
+    if lines[-1] != GARMIN:
+        raise Failure(f"the garmin line is {lines[-1]!r}, want {GARMIN!r}")
     return done.returncode, lines
 
 
@@ -175,7 +180,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
     )
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
-    for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME"):
+    for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
         env.pop(name, None)
     listeners = {}
     try:
@@ -189,8 +194,8 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         failed = [line for line in green if not line.startswith("ok ")]
         if code != 0 or failed:
             raise Failure(f"the healthy run exited {code} with {failed}")
-        if green[-1] != "ok bot: getMe @doctor_bot":
-            raise Failure(f"the bot line of the healthy run is {green[-1]!r}")
+        if green[6] != "ok bot: getMe @doctor_bot":
+            raise Failure(f"the bot line of the healthy run is {green[6]!r}")
         # No hive under the scratch HOME and no hive.toml (ADR-0158).
         if green[5] != "ok hive: not installed, no hive.toml":
             raise Failure(f"the hive line of the healthy run is {green[5]!r}")

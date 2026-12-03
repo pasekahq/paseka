@@ -7,6 +7,8 @@
 //! - [`store`]: the secrets at rest under a directory the caller names, each value sealed with
 //!   AES-256-GCM under the key file beside it.
 //! - [`placeholders`]: the `{{secret:NAME}}` references the engine replaces at execution time.
+//! - [`connectors`]: the connector registry, the services whose credentials live here
+//!   (ADR-0159).
 //!
 //! The crate reads no environment or config and opens no socket: the caller hands it the
 //! directory and the values ([`default_dir`] takes the variables as arguments).
@@ -16,6 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod b64;
+pub mod connectors;
 pub mod form;
 pub mod store;
 

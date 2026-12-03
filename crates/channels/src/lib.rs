@@ -9,6 +9,7 @@ pub mod alert;
 pub mod bot_api;
 mod c1;
 pub mod c6;
+pub mod connector;
 pub mod ingress;
 pub mod notify;
 pub mod render;
