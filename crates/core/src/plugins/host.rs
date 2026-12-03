@@ -301,6 +301,8 @@ impl Host {
             has_program: m.program.is_some(),
             tabs,
             settings_count: u64::try_from(m.setting.as_ref().map_or(0, Vec::len)).unwrap_or(0),
+            provides: Some(package.provides().iter().map(|p| p.r#type).collect()),
+            consumes: Some(package.consumes().iter().map(|c| c.r#type).collect()),
         }
     }
 

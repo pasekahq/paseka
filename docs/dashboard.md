@@ -39,6 +39,12 @@ check's line. The checks run on every visit and on "Check again" and may take up
 A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
 switch and its own settings are on its page, Settings → Connectors → its name.
 
+A plugin that takes standard data types (Sport and movement takes steps and workouts) has a block
+"Sources" at the top of its tab and of its settings page: one line per installed connector package
+that gives one of those types, with the same state words as Connectors, or "Off" while its switch is
+off. "Connect" opens the connector's page; "Disconnect" asks first, then turns the package off and
+keeps its key in the stash.
+
 General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window
 and the evening summary's time. The block "Goal nudges" (ADR-0143 section 4) says how the assistant
 blends what is still missing for the owner's goals into its replies: on or off, how often, which

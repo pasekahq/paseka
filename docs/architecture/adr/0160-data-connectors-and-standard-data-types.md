@@ -143,6 +143,13 @@ the contract and out of activity's mapper.
   "Sources": one line per connector that provides `steps_day` or `workout`, with its state from the
   C12 operation `connectors` (ADR-0159: not connected, working with the last sync, or failing with
   its todo), "Connect" (the guide) or "Disconnect", and "Primary" when two or more are connected.
+- The section is generic: the dashboard draws it at the top of the tab and of the settings page
+  of every enabled plugin whose C12 `PluginEntry.consumes` is not empty, with one line per
+  installed package of class `connector` whose `PluginEntry.provides` shares a type with it (C12
+  0.1.10 adds both lists, filled by the host from the manifest). A package that is off reads
+  "Off" whatever its check says. "Connect" opens the connector's page in Settings -> Connectors;
+  "Disconnect", after a confirmation, turns the package off and keeps its stash key. A failure
+  of the `connectors` operation shows inside the section only.
 - "Steps" and "Running" stay built-in (ADR-0152): "Steps" can be turned on and kept by hand, and the
   kind switches on and fills itself when a connector of `steps_day` is connected.
 - Garmin's own settings (the history import and `history_days`, its "Waiting for you" question about

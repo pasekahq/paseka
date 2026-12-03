@@ -306,6 +306,16 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .conn-row[data-state="failing"] .conn-state { color: var(--attn); font-weight: 600; }
 .conn-caps, .conn-how, .conn-todo, .conn-observed { margin: 2px 0 0; max-width: 80ch; overflow-wrap: anywhere; }
 .conn-secret { overflow-wrap: anywhere; }
+.blk-sources { margin-bottom: 16px; }
+.blk-sources .src-rows { list-style: none; margin: 4px 0 0; padding: 0; }
+.blk-sources .src-row { padding: 8px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.blk-sources .src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.blk-sources .src-name { font-weight: 600; }
+.blk-sources .src-state { font-size: 14px; color: var(--muted); }
+.blk-sources .src-row[data-state="connected"] .src-state { color: var(--on); font-weight: 600; }
+.blk-sources .src-row[data-state="failing"] .src-state { color: var(--attn); font-weight: 600; }
+.blk-sources .src-head .btn { margin-left: auto; text-decoration: none; }
+.blk-sources .src-types, .blk-sources .src-todo, .blk-sources .src-note, .blk-sources .src-none { margin: 2px 0 0; overflow-wrap: anywhere; }
 
 /* ---------- the agents' board ---------- */
 .board-status { margin: -12px 0 12px; }

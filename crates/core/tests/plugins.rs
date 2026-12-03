@@ -22,7 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, Event, Face, GoalsNone, GoalsNudgedOutcome, RefusalCode, ViewKind,
+    ClientOp, ClientRequest, DataType, Event, Face, GoalsNone, GoalsNudgedOutcome, PluginEntry,
+    RefusalCode, ViewKind,
 };
 use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
@@ -2041,6 +2042,33 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
     assert_eq!(synced["synced"], json!(false));
     host.disable("garmin", "ru").unwrap();
     assert_eq!(host.run_jobs(start + 3_600), None);
+}
+
+/// The client operation `plugins` lists each real package's declared data types (ADR-0160
+/// section 6): garmin provides and activity consumes steps and workouts, nutrition neither.
+#[test]
+fn the_plugins_operation_gives_the_packages_data_types() {
+    let (_scratch, settings) = install("data-types");
+    for name in ["activity", "garmin"] {
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins")
+                .join(name),
+            &settings.dir.join(name),
+        );
+    }
+    let host = Host::open(settings).unwrap();
+    let answer = client::handle(&host, &request(ClientOp::Plugins, None));
+    assert!(answer.ok, "{answer:?}");
+    let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
+    let types = |name: &str| {
+        let entry = entries.iter().find(|e| e.name == name).unwrap();
+        (entry.provides.clone(), entry.consumes.clone())
+    };
+    let both = Some(vec![DataType::StepsDay, DataType::Workout]);
+    assert_eq!(types("garmin"), (both.clone(), Some(vec![])));
+    assert_eq!(types("activity"), (Some(vec![]), both));
+    assert_eq!(types("nutrition"), (Some(vec![]), Some(vec![])));
 }
 
 /// A package declaring C12 before 0.1.6 (nutrition declares 0.1.3 with a network host) gets

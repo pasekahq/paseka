@@ -698,20 +698,27 @@
     return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } });
   }
 
+  // Turns plugin `p` on or off through the host and puts its fresh entry into the list and the nav; resolves with it.
+  function setEnabled(p, want) {
+    return api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
+      state.views = {};
+      const fresh = entry && typeof entry === 'object' ? Object.assign({}, p, entry) : Object.assign({}, p, { enabled: want });
+      const list = state.plugins || [];
+      const at = list.findIndex(function (x) { return x.name === p.name; });
+      if (at >= 0) list[at] = fresh;
+      if (fresh.enabled) state.justOn = p.name;
+      renderNav();
+      return fresh;
+    });
+  }
+
   function toggleSwitch(p, onDone) {
     const id = 'sw-' + p.name;
     const input = h('input.switch', { type: 'checkbox', role: 'switch', id: id, checked: p.enabled });
     input.addEventListener('change', function () {
       const want = input.checked;
       input.disabled = true;
-      api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
-        state.views = {};
-        const fresh = entry && typeof entry === 'object' ? Object.assign({}, p, entry) : Object.assign({}, p, { enabled: want });
-        const list = state.plugins || [];
-        const at = list.findIndex(function (x) { return x.name === p.name; });
-        if (at >= 0) list[at] = fresh;
-        if (fresh.enabled) state.justOn = p.name;
-        renderNav();
+      setEnabled(p, want).then(function (fresh) {
         input.disabled = false;
         onDone(fresh, null);
       }, function (err) {
@@ -797,7 +804,7 @@
     }
     const dayBar = h('div.daybar');
     const body = h('div.view');
-    V.append(main, [dayBar, body]);
+    V.append(main, [sourcesBlock(p), dayBar, body]);
     // A view spec changes only with the plugin's version: kept for this page's life, dropped
     // when a plugin is turned on or off.
     const viewKey = name + '/' + I.lang();
@@ -1285,11 +1292,13 @@
     off.hidden = p.enabled;
     const tabLink = h('a.small', { href: '#/tab/' + encodeURIComponent(p.name), text: t('set_plugin_open_tab') });
     tabLink.hidden = !hasTab(p);
+    const sources = sourcesBlock(p);
     const sw = toggleSwitch(p, function (fresh, err) {
       if (err) { note.textContent = t('fn_failed', { m: err.message }); return; }
       stateText.textContent = fresh.enabled ? t('fn_on') : t('fn_off');
       stateText.classList.toggle('is-on', fresh.enabled);
       off.hidden = fresh.enabled;
+      if (sources) sources.hidden = !fresh.enabled;
       tabLink.hidden = !hasTab(fresh);
       note.textContent = fresh.enabled ? t('fn_on_note', { t: fresh.title }) : t('fn_off_note');
     });
@@ -1298,7 +1307,7 @@
       h('p.crumb.small', null, h('a', { href: '#/settings/' + section, text: t(SECTION_TITLES[section]) }), ' › ', p.title),
       h('div.ps-head', null, h('h2.h2', { text: p.title }), h('span.fn-switch', null, sw, stateText), tabLink),
       p.summary ? h('p.small.muted', { text: p.summary }) : null,
-      off, note, body,
+      sources, off, note, body,
     ]);
     main.appendChild(b);
     api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
@@ -1346,6 +1355,9 @@
 
   // ---------- Settings → connectors (ADR-0159 section 6, ADR-0160 section 6) ----------
 
+  // A connector's state in words: a C12 `ConnectorState`, or `off` for a connector package whose switch is off.
+  function connectorStateText(st) { return tOr('conn_state_' + st, st); }
+
   // One connector of the registry as the host's live check left it: its title, what it gives and its state in
   // words; `connected` with the check's line, `not_connected` with the /secret to send, `failing` with the host's
   // `todo` and the check's line. A connector that is an installed plugin links to its page.
@@ -1355,7 +1367,7 @@
       ? h('a.conn-name', { href: pluginSettingsHref(p), text: c.title })
       : h('span.conn-name', { text: c.title });
     const row = h('li.conn-row', { 'data-connector': c.name, 'data-state': c.state },
-      h('div.conn-head', null, name, h('span.conn-state', { text: tOr('conn_state_' + c.state, c.state) })),
+      h('div.conn-head', null, name, h('span.conn-state', { text: connectorStateText(c.state) })),
       h('p.small.muted.conn-caps', { text: (c.capabilities || []).map(function (cap) { return tOr('conn_cap_' + cap, cap); }).join(', ') }));
     if (c.state === 'not_connected') {
       row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
@@ -1400,6 +1412,74 @@
     V.append(b, [h('div.conn-bar', null, h('p.muted.conn-lead', { text: t('conn_lead') }), again), status, list]);
     main.appendChild(b);
     load();
+  }
+
+  // ---------- "Sources" of a plugin that consumes data types (ADR-0160 section 6) ----------
+
+  // The data types connector package `c` provides and plugin `p` consumes.
+  function sharedTypes(c, p) {
+    return (c.provides || []).filter(function (ty) { return (p.consumes || []).indexOf(ty) >= 0; });
+  }
+
+  // One source of plugin `p`: connector package `c` with its registry entry `entry` (null when the registry has
+  // none). An off package reads "Off"; "Connect" opens its page unless it is on and connected, when "Disconnect"
+  // turns it off after a confirmation and keeps its stash key.
+  function sourceRow(c, entry, p) {
+    const row = h('li.src-row', { 'data-connector': c.name });
+    const draw = function (pkg) {
+      V.clear(row);
+      const st = !pkg.enabled ? 'off' : entry ? entry.state : null;
+      row.setAttribute('data-state', st || 'unchecked');
+      const note = h('p.fn-note.src-note', { role: 'status' });
+      const action = st === 'connected'
+        ? h('button.btn.btn-small.src-disconnect', {
+          type: 'button',
+          text: t('src_disconnect'),
+          onclick: function () {
+            if (!window.confirm(t('src_disconnect_confirm', { t: pkg.title, k: entry.secret }))) return;
+            action.disabled = true;
+            setEnabled(pkg, false).then(draw, function (err) { action.disabled = false; note.textContent = t('fn_failed', { m: err.message }); });
+          },
+        })
+        : h('a.btn.btn-small.src-connect', { href: pluginSettingsHref(pkg), text: t('src_connect') });
+      V.append(row, [
+        h('div.src-head', null,
+          h('span.src-name', { text: pkg.title }),
+          h('span.src-state', { text: st ? connectorStateText(st) : t('src_unchecked') }),
+          action),
+        h('p.small.muted.src-types', { text: sharedTypes(pkg, p).map(function (ty) { return tOr('src_type_' + ty, ty); }).join(', ') }),
+        st === 'failing' && entry.todo ? h('p.small.src-todo', { text: t('conn_todo', { t: entry.todo }) }) : null,
+        note,
+      ]);
+    };
+    draw(c);
+    return row;
+  }
+
+  // The block "Sources" of an enabled plugin with a non-empty `consumes`, null for any other: one line per installed
+  // connector package that provides one of its types. A failure of `GET /api/connectors` shows inside the block.
+  function sourcesBlock(p) {
+    if (!p.enabled || !(p.consumes || []).length) return null;
+    const b = block(t('src_title'), '.blk-sources');
+    const sources = (state.plugins || []).filter(function (c) { return isConnector(c) && sharedTypes(c, p).length; });
+    if (!sources.length) {
+      b.appendChild(h('p.muted.src-none', null, t('src_none'), ' ', h('a', { href: '#/settings/connectors', text: t('src_none_link') })));
+      return b;
+    }
+    const list = h('div.src-list', null, h('p.muted.src-status', { role: 'status', text: t('conn_checking') }));
+    b.appendChild(list);
+    api('GET', '/api/connectors').then(function (entries) {
+      if (!Array.isArray(entries)) throw new Error(t('conn_bad_answer'));
+      const byName = {};
+      entries.forEach(function (e) { byName[e.name] = e; });
+      V.clear(list);
+      list.appendChild(h('ul.src-rows', null, sources.map(function (c) { return sourceRow(c, byName[c.name] || null, p); })));
+    }).catch(function (err) {
+      if (err.status === 401) return;
+      V.clear(list);
+      list.appendChild(h('p.notice.notice-warn.src-error', { text: t('error', { m: err.message }) }));
+    });
+    return b;
   }
 
   function routeStateText(state_, resets) {

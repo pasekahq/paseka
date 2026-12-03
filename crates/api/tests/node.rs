@@ -48,3 +48,11 @@ fn an_answered_question_turns_green_and_leaves_and_already_answered_is_no_error(
 fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_functions() {
     node("connectors_node.mjs");
 }
+
+/// "Sources" on the tab and settings page of a plugin that consumes data types: each connector package that gives
+/// one of them with its live state or "Off", "Connect" to its page, "Disconnect" confirmed and sent once, a connectors
+/// failure inside the block only, one line to Settings → Connectors without any, and no block without `consumes`.
+#[test]
+fn a_consumer_plugin_shows_its_sources_with_their_live_state() {
+    node("sources_node.mjs");
+}

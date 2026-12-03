@@ -625,6 +625,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
+    roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.connector.json");
+    roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.consumer.json");
     roundtrip::<c::PromptEntry>("c12/valid/PromptEntry.basic.json");
     roundtrip::<c::PromptText>("c12/valid/PromptText.basic.json");
     roundtrip::<c::Request>("c12/valid/Request.call.json");
