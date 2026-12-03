@@ -93,3 +93,24 @@ on stderr, clears the environment, sets `HOME` and `TMPDIR` to `DATA_DIR`, `PATH
 125, which the run records as outcome `refused` with that code. A program that is missing, or a link
 in `DIR` to one outside the execute paths, fails `execve` after the Landlock line; that refusal has
 code `exec_failed`, and the run takes it only as the line right after the Landlock line.
+
+## The connector registry
+
+A connector is the owner's access to one external service: its key in the stash, the hosts it
+reaches and one cheap call that tells whether the key works (ADR-0159). The registry
+`paseka_stash::connectors` lists them; `paseka doctor` prints one line per entry, the dashboard's
+Settings, Connectors page shows one row per entry, both from `paseka-tg connector NAME`, which sends
+the key only in the check's header and never prints it.
+
+| Name | Gives | Stash entry | Check |
+|---|---|---|---|
+| `garmin` | `source`: the garmin plugin's pulls | `GARMIN_API_KEY` | `POST` of the key-for-token exchange at `personal.connectapi.garmin.com`, `Authorization: ApiKey <key>` |
+| `exa` | `tools`: `web_search` and `web_extract` through `paseka-web` | `EXA_API_KEY` | `POST /contents` at `api.exa.ai` of one page with no text, highlights or summary, `x-api-key: <key>` |
+| `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
+
+The owner connects one by sending the bot `/secret` with the stash entry's name and the key. The
+processes read the key from the stash of their config at each call: `paseka-web` reads only
+`EXA_API_KEY`, and without it a web tool answers that the owner should send `/secret EXA_API_KEY`;
+`paseka-tg` reads only `GROQ_API_KEY`, and without it a voice note reaches the agent as its file
+and a note. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` still choose
+the endpoints.

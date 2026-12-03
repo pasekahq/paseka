@@ -35,7 +35,6 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<LIVE_BOT_CREDENTIAL_FILE>` | Case (gate): the credential the gate gives the old runtime, in a file of mode 0600 owned by `<PASEKA_USER>`. It has the shape of a bot token (`digits:chars`) but is not the token. |
 | `<GUEST_GATE_TOKEN_FILE>` | A copy of the bearer token the guest gate's `/internal/telegram` checks (the token the old runtime's `guest-gate-ingress` plugin reads), mode 0600, owned by `<PASEKA_USER>`, outside the brain directories and outside `<HERMES_HOME>`. Only when a guest gate runs on the host. |
 | `<SECRETARY_CHECKOUT>`, `<SECRETARY_BRAIN>`, `<HEALTH_LOG_DIR>`, `<HEALTH_DATA_DIR>` | Case (b), drop-in 30 of 6.3: the secretary's checkout (with `secrets/` and `brain/` in it), its brain repository, the health log directory and the health data directory. |
-| `<STT_ENV_FILE>` | Env-file with the speech to text key of voice notes (ADR-0035 section 3); mode 0600. |
 | `<PILOT_ROOT>` | `<STATE_HOME>/paseka/inbox`, the pilot's inbox root. |
 | `<COPY_DIR>` | A fresh directory of `<PASEKA_USER>`, outside `<LIVE_ROOT>`, for the shadow's copy. |
 | `<HIVE_TASK>` | A small task the owner hands to the hive, in the words used with the old runtime. |
@@ -277,13 +276,12 @@ socket = "<QB_GATEWAY_SOCKET>"
 token_file = "<PILOT_BOT_TOKEN_FILE>"
 owner_ids = "<OWNER_CHAT_ID>"
 attachments_dir = "<STATE_HOME>/paseka/telegram/attachments"
-stt_env_file = "<STT_ENV_FILE>"
 ```
 
 ```sh
 realpath <PILOT_ROOT> <LIVE_ROOT>
 systemctl --user show-environment | grep '^PASEKA_'
-stat -c '%a %U %n' <CONFIG_HOME>/paseka/paseka.toml <PILOT_BOT_TOKEN_FILE> <STT_ENV_FILE>
+stat -c '%a %U %n' <CONFIG_HOME>/paseka/paseka.toml <PILOT_BOT_TOKEN_FILE>
 ```
 
 Expected: two different paths, neither inside the other; `grep` prints nothing; each file `600
@@ -818,8 +816,12 @@ Send: a voice note of a few seconds saying "Reply with the word: voice".
 Must come back: first `🎙️ "<transcript>"` with the words spoken, then the reply `voice` (ADR-0035
 section 7).
 
+Before it: the speech to text key is in the stash (send the bot `/secret GROQ_API_KEY` with the
+key once), and `paseka doctor` shows `ok groq: connected: ...`.
+
 Fail: no echo and a reply about an audio file: the transcription failed, and the `paseka-tg` journal
-holds `paseka-tg: voice transcription failed for <path>: <error>`.
+holds `paseka-tg: voice transcription failed for <path>: <error>`; or no echo and a note of the
+voice message's file without that line: the stash holds no `GROQ_API_KEY`.
 
 ### 4.2 Photo
 

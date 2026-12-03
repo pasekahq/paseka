@@ -1160,7 +1160,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         before = signed_in()
         su = su_shell(run_doctor)
         unset = su.stdout.splitlines()
-        if su.returncode != 0 or [x.split(" ", 1)[0] for x in unset] != ["ok"] * 8:
+        if su.returncode != 0 or [x.split(" ", 1)[0] for x in unset] != ["ok"] * 10:
             raise Failure(f"paseka doctor in a login shell of {ACCOUNT} without XDG_RUNTIME_DIR "
                           f"exited {su.returncode} with {unset} {su.stderr.strip()} "
                           f"{journal(su.stdout)}")

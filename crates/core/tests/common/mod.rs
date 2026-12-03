@@ -4,6 +4,7 @@
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
 
+pub(crate) mod checks;
 pub(crate) mod daemon;
 pub(crate) mod http;
 

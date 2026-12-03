@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.31.0
+- Breaking (ADR-0159 sections 4 and 6): `engine.web_env_file` and `telegram.stt_env_file` are
+  removed; the Exa and Groq keys are read only from the stash, as the connectors `exa` and
+  `groq`. A file that still holds either key is refused with a line naming the key and the stash
+  entry it needs. Operator steps: send the bot `/secret EXA_API_KEY` and `/secret GROQ_API_KEY`
+  with the keys, delete `engine.web_env_file` and `telegram.stt_env_file` from `paseka.toml`, then
+  run `paseka doctor`, which shows `ok exa` and `ok groq`.
+
 ## C12 0.1.10
 - Additive (ADR-0160 section 6): `PluginEntry.provides` and `PluginEntry.consumes`, the
   `DataType`s of the package's `[[provides]]` and `[[consumes]]` in manifest order, each empty

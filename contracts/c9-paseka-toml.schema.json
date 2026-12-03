@@ -161,10 +161,6 @@
           "type": "string",
           "description": "Base URL of the web search API."
         },
-        "web_env_file": {
-          "type": "string",
-          "description": "The env-file holding the web search key."
-        },
         "web_store": {
           "type": "string",
           "description": "Directory of the full texts of truncated pages."
@@ -413,10 +409,6 @@
         "coalesce_max": {
           "type": ["integer", "string"],
           "description": "Cap of a coalesced turn in seconds."
-        },
-        "stt_env_file": {
-          "type": "string",
-          "description": "The env-file holding the speech-to-text key; set, voice notes are transcribed."
         },
         "stt_base_url": {
           "type": "string",

@@ -22,6 +22,13 @@ encrypted under the key file beside it, both 0600, and backed up with the rest o
 key lies on the same host: this keeps values out of plain-text files, backups read as text, the
 chat and the model, but it does not stop root or the assistant itself, which level 1 trusts.
 
+The keys of the connectors are stash entries too ([connectors](connectors.md#the-connector-registry)):
+send `/secret EXA_API_KEY` for web search, `/secret GROQ_API_KEY` for speech to text and
+`/secret GARMIN_API_KEY` for Garmin; `paseka doctor` then shows `ok exa`, `ok groq` and
+`ok garmin` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
+still names an env-file of the Exa or Groq key is refused by every paseka binary, `paseka doctor`
+included, with a line naming the line to delete and the stash entry to send.
+
 ## Limits of level 1
 
 - **Converted values are not masked.** A value coming back in a tool's output is replaced by its

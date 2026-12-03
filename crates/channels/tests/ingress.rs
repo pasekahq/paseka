@@ -107,20 +107,28 @@ enum Stt {
 struct FakeStt(Option<&'static str>);
 
 impl Transcriber for FakeStt {
-    fn transcribe(&self, path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    fn transcribe(
+        &self,
+        path: &Path,
+    ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
         assert!(path.exists());
-        self.0.map(str::to_owned).ok_or_else(|| "stt down".into())
+        self.0
+            .map(|t| Some(t.to_owned()))
+            .ok_or_else(|| "stt down".into())
     }
 }
 
 struct SequenceStt(&'static [&'static str], std::cell::Cell<usize>);
 
 impl Transcriber for SequenceStt {
-    fn transcribe(&self, path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    fn transcribe(
+        &self,
+        path: &Path,
+    ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
         assert!(path.exists());
         let n = self.1.get();
         self.1.set(n + 1);
-        Ok(self.0[n].to_owned())
+        Ok(Some(self.0[n].to_owned()))
     }
 }
 
