@@ -98,7 +98,7 @@ debt   crates/api/src/web/views.js 4
 debt   crates/api/tests/api.rs 38
 debt   crates/channels/src/alert.rs 5
 debt   crates/channels/src/ingress/command.rs 20
-debt   crates/channels/src/ingress/forward.rs 9
+debt   crates/channels/src/ingress/forward.rs 7
 debt   crates/channels/src/ingress/guest.rs 33
 debt   crates/channels/src/ingress/pipeline.rs 2
 debt   crates/channels/src/ingress/prepare.rs 1
