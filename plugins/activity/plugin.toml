@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.1.0"
-contract = "0.1.4"
+version = "0.2.0"
+contract = "0.1.9"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -118,7 +118,7 @@ output = "schema/tools.json#/activity_waiting/output"
 name = "activity_source_types"
 kind = "read"
 faces = ["agent", "client"]
-description_en = "Each workout type a watch has sent (garmin) and where it goes: one of the owner's kinds, never, or not decided yet (a question in activity_waiting). Steps and runs go to the built-in kinds «Шаги» and «Бег» by themselves."
+description_en = "Each workout type the connectors have sent and where it goes: one of the owner's kinds, never, or not decided yet (a question in activity_waiting). Steps and runs go to the built-in kinds «Шаги» and «Бег» by themselves."
 description_ru = "Типы тренировок с часов и куда каждый записывается: в вид владельца, никогда или ещё не решено. Шаги и бег идут во встроенные виды сами."
 input = "schema/tools.json#/activity_source_types/input"
 output = "schema/tools.json#/activity_source_types/output"
@@ -127,19 +127,19 @@ output = "schema/tools.json#/activity_source_types/output"
 name = "activity_source_type_set"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Change where a watch's workout type goes, for good, when the owner asks: kind:<id> of his kind, new (a new kind of the type's name) or ignore (never record). The type's entries already recorded move with it, those that waited are filed, and later ones follow without a question."
+description_en = "Change where a workout type goes, for good and for every connector, when the owner asks: kind:<id> of his kind, new (a new kind of the type's name) or ignore (never record). The type's entries already recorded move with it, those that waited are filed, and later ones follow without a question."
 description_ru = "Изменить, куда записываются тренировки типа с часов, по просьбе владельца: в его вид, в новый вид или никогда. Уже записанные переносятся, будущие идут туда сами."
 input = "schema/tools.json#/activity_source_type_set/input"
 output = "schema/tools.json#/activity_source_type_set/output"
 
 [[tool]]
-name = "activity_source_sync"
+name = "activity_data"
 kind = "write"
 faces = []
-description_en = "On a source's day_synced (garmin), read the day through the source's read tools and write its steps and workouts as entries with origin source:garmin and the device's id; steps and runs go to the built-in kinds «Шаги» and «Бег»; a re-sync updates in place; another device type without a kind, or a manual entry and a device's of one kind and day, becomes one question. Idempotent on the event id."
-description_ru = "По событию источника (garmin) прочитать день его инструментами чтения и записать шаги и тренировки с origin source:garmin и id устройства; повторная синхронизация обновляет на месте; тип без вида или ручная запись рядом с записью с часов — один вопрос."
-input = "schema/tools.json#/activity_source_sync/input"
-output = "schema/tools.json#/activity_source_sync/output"
+description_en = "Takes a connector's steps_day and workout records (the host delivers them): each is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
+description_ru = "Принимает записи шагов и тренировок от коннекторов: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
+input = "schema/tools.json#/activity_data/input"
+output = "schema/tools.json#/activity_data/output"
 
 [[input]]
 kind = "text"
@@ -159,17 +159,14 @@ description_en = "An entry was corrected or deleted: its id and day."
 [[event]]
 name = "activity.day_changed"
 payload = "schema/events.json#/day_changed"
-description_en = "A source's entries of a day were added, updated or decided by the owner: the day."
+description_en = "A connector's entries of a day were added, updated or decided by the owner: the day."
 
-# Sources are optional plugins (ADR-0141 section 4): activity works the same with garmin off,
-# not installed or of another version; its calls then answer unavailable and nothing is imported.
-[[uses]]
-plugin = "garmin"
-version = "^0.1"
-tools = ["garmin_day", "garmin_activities_day"]
-events = ["garmin.day_synced"]
-required = false
+# Steps and workouts from any connector, by type (ADR-0160 section 3): optional, the plugin works
+# with no connector.
+[[consumes]]
+type = "steps_day"
+tool = "activity_data"
 
-[[on]]
-event = "garmin.day_synced"
-tool = "activity_source_sync"
+[[consumes]]
+type = "workout"
+tool = "activity_data"

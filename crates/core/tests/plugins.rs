@@ -1991,8 +1991,8 @@ fn activity_goals_feed_the_goal_nudges() {
 /// The garmin package of this repository with its real program (ADR-0151, evals
 /// `plugin.garmin.toggle` and `.rights`): off by default, its only view is the settings page,
 /// the hourly job runs at once on enable and, without the owner's key in the stash, fetches
-/// nothing and says in the status to send /secret; its read tools answer a day without data as
-/// null; off, no job runs. No network is reached: a run without the key never asks the broker.
+/// nothing and says in the status to send /secret; off, no job runs. No network is reached: a
+/// run without the key never asks the broker.
 #[test]
 fn the_garmin_package_is_a_source_plugin_of_the_host() {
     let (scratch, mut settings) = install("garmin");
@@ -2035,10 +2035,6 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
         first.contains("/secret") && first.contains("GARMIN_API_KEY"),
         "{first}"
     );
-    let day = host
-        .call("garmin", "garmin_day", Map::new(), Face::Agent, "ru")
-        .unwrap();
-    assert_eq!(day["steps"], Value::Null);
     let synced = host
         .call("garmin", "garmin_sync", Map::new(), Face::Agent, "ru")
         .unwrap();

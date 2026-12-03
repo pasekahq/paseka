@@ -387,20 +387,15 @@
    "description": "{asked?, answered?: {id, answer, applied, logged?, progress?}, open: [{id, question, options, created_at, created_local, about}]}"
   }
  },
- "activity_source_sync": {
+ "activity_data": {
   "input": {
    "type": "object",
    "additionalProperties": false,
-   "properties": {
-    "day": {
-     "type": "string",
-     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-    }
-   }
+   "properties": {}
   },
   "output": {
    "type": "object",
-   "description": "{day, imported, updated, held, pending, asked: [question ids]}, or {day, imported: 0, reason: \"unavailable\"} when the source is off, or {day, imported: 0, repeated: true} for an event already handled"
+   "description": "{records, imported, updated, held, pending, asked: [question ids]}, or {records, imported: 0, repeated: true} for an event already handled"
   }
  },
  "activity_source_types": {
@@ -416,7 +411,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{items: [{id: \"<source>:<device type>\", title, kind: \"kind:<id>\" | \"ignore\" | \"ask\", labels, choices, order}], hint}"
+   "description": "{items: [{id: \"<device type>\", title, kind: \"kind:<id>\" | \"ignore\" | \"ask\", labels, choices, order}], hint}"
   }
  },
  "activity_source_type_set": {
@@ -430,7 +425,7 @@
    "properties": {
     "id": {
      "type": "string",
-     "description": "<source>:<device type>, as activity_source_types lists it."
+     "description": "The device type (steps or a C12 sport), as activity_source_types lists it."
     },
     "kind": {
      "type": "string",
