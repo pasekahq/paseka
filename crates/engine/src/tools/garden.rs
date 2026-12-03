@@ -31,10 +31,13 @@ const SEARCH_DESCRIPTION: &str = "Search the garden: the typed facts about the o
     archive_search, which also asks the garden first.";
 
 const PROPOSE_DESCRIPTION: &str = "Propose a fact for the garden when the owner asks you to \
-    remember something or corrects a fact. It is recorded in the seedbed as an unprocessed \
-    record; the garden's night review checks it against what the garden holds and decides. \
-    One self-contained fact per call, about one entity, with source_ref saying where it comes \
-    from (for example the message). Phone numbers, e-mail and street addresses are ordinary \
+    remember something or corrects a fact: this is the place for every fact about the owner's \
+    life, the people, affairs, places and dates in it, never MEMORY.md or USER.md (the memory \
+    tool keeps only short agreements about how you work). It is recorded in the seedbed as an \
+    unprocessed record; the garden's night review checks it against what the garden holds and \
+    decides. One self-contained fact per call, about one entity, naming who or what it is \
+    about and its date when there is one, with source_ref saying where it comes from (for \
+    example the message). Phone numbers, e-mail and street addresses are ordinary \
     facts: propose them as text. Never put a password, token or card number into a fact: say \
     only that the secret exists and where it is kept.";
 
@@ -425,4 +428,16 @@ fn fact(fact: &c7::Fact) -> String {
     }
     fields.push(("score", Value::from(fact.score).to_string()));
     json_object(fields)
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::PROPOSE_DESCRIPTION;
+
+    #[test]
+    fn garden_propose_is_the_place_for_every_fact_the_owner_asks_to_remember() {
+        assert!(PROPOSE_DESCRIPTION.contains("asks you to remember something"));
+        assert!(PROPOSE_DESCRIPTION.contains("never MEMORY.md or USER.md"));
+        assert!(PROPOSE_DESCRIPTION.contains("its date when there is one"));
+    }
 }
