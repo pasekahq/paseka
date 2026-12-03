@@ -156,7 +156,8 @@ class Box:
     def put(self, path: str, text: str, owner: str = "root", mode: str = "0600") -> None:
         sh(
             ["docker", "exec", "-i", self.name, "sh", "-c",
-             f"mkdir -p \"$(dirname {path})\" && cat > {path} && chown {owner}: {path} && chmod {mode} {path}"],
+             f"install -d -o {owner} -m 0700 \"$(dirname {path})\" && cat > {path} "
+             f"&& chown {owner}: {path} && chmod {mode} {path}"],
             input=text,
         )
 
@@ -200,7 +201,6 @@ class Suite:
         # The admin account comes in with a classic key, as on a fresh VPS; root has both keys so
         # that its refusal is by PermitRootLogin, not by a missing key.
         self.box.put(f"/home/{ADMIN}/.ssh/authorized_keys", self.classic_pub + "\n", owner=ADMIN)
-        self.box.run(f"chmod 0700 /home/{ADMIN}/.ssh")
         self.box.put("/root/.ssh/authorized_keys", f"{self.classic_pub}\n{self.pq_pub}\n")
 
     # -- helpers -------------------------------------------------------------------------------
@@ -224,6 +224,8 @@ class Suite:
             "paseka_hardening_controller_ssh": self.ssh,
             "paseka_hardening_tcp_ports": [OPEN_PORT],
             "paseka_hardening_probe_port": PROBE_PORT,
+            # The refusals below are deliberate; sshd's own penalties must not refuse the runner.
+            "paseka_hardening_ssh_penalty_exempt": [f"{self.box.gateway}/32"],
             **extra,
         }
         (self.tmp / "vars.json").write_text(json.dumps(variables))

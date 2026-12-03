@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-03
-Affects: deploy/ansible, ci/ansible_run.py, ci/requirements-ansible.lock, .github/workflows/hardening.yml
+Affects: deploy/ansible, ci/ansible_run.py, deploy/ansible/requirements.lock, .github/workflows/hardening.yml
 Relates to: ADR-0114 (`deploy/bootstrap.sh`, which will run it as its first step in a later
 change), ADR-0042 section 10 (the install)
 
@@ -84,7 +84,7 @@ the lockout guard, the first run over a classic key, the post-quantum login with
 ML-DSA negotiated, the refusal of every classic key exchange, host key type and user key, of
 root and passwords and of the runner's OpenSSH 9.6, `sshd -T`, the firewall, fail2ban banning,
 updates, idempotence (a second run changes nothing) and the manual probe. ansible-core is pinned
-with hashes in `ci/requirements-ansible.lock`. The workflow is path-filtered and weekly, not a
+with hashes in `deploy/ansible/requirements.lock`. The workflow is path-filtered and weekly, not a
 required check.
 
 ### 4. Not in this change

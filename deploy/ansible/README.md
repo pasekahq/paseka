@@ -59,7 +59,7 @@ prints its fingerprint.
 
 You need an account on the server that may use sudo (the playbook turns root logins off), and
 ansible-core 2.17 or newer on your computer (CI uses the version in
-`ci/requirements-ansible.lock`).
+`deploy/ansible/requirements.lock`).
 
 ```sh
 cp inventory.example.ini inventory.ini   # fill in the address and account
@@ -102,6 +102,8 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
 | `paseka_hardening_ssh_port` | `22` | the ssh port |
 | `paseka_hardening_tcp_ports`, `_udp_ports` | `[]` | other ports the firewall opens, for example `[80, 443]` |
 | `paseka_hardening_ssh_allow_users` | `[]` | optional `AllowUsers` |
+| `paseka_hardening_ssh_penalty_exempt` | `[]` | addresses (CIDR) sshd's own per-source penalties never refuse |
+| `paseka_hardening_fail2ban_ignoreip` | `[]` | addresses fail2ban never bans |
 | `paseka_hardening_openssh_source` | `auto` | `distro` or `backport` |
 | `paseka_hardening_auto_reboot` | `false` | reboot after updates that need it, at `_auto_reboot_time` |
 | `paseka_hardening_firewall`, `_fail2ban`, `_auto_updates` | `true` | turn a part off |

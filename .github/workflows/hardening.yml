@@ -14,14 +14,14 @@ on:
     paths:
       - "deploy/ansible/**"
       - "ci/ansible_run.py"
-      - "ci/requirements-ansible.lock"
+      - "deploy/ansible/requirements.lock"
       - ".github/workflows/hardening.yml"
   pull_request:
     branches: [main]
     paths:
       - "deploy/ansible/**"
       - "ci/ansible_run.py"
-      - "ci/requirements-ansible.lock"
+      - "deploy/ansible/requirements.lock"
       - ".github/workflows/hardening.yml"
   schedule:
     - cron: "23 4 * * 1"
@@ -71,7 +71,7 @@ jobs:
       - name: Install ansible-core from the lock
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/pip" install -q --require-hashes --no-deps -r ci/requirements-ansible.lock
+          "$RUNNER_TEMP/ansible/bin/pip" install -q --require-hashes --no-deps -r deploy/ansible/requirements.lock
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" --version
       - name: Syntax check
         run: |

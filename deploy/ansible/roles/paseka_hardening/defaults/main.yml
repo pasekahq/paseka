@@ -33,6 +33,9 @@ paseka_hardening_ssh_port: 22
 # Optional AllowUsers list; it must hold the admin account.
 paseka_hardening_ssh_allow_users: []
 paseka_hardening_ssh_max_auth_tries: 3
+# Addresses (CIDR) sshd's own per-source penalties (OpenSSH 9.8+) never refuse, for example an
+# office or a monitoring host; fail2ban has its own list below.
+paseka_hardening_ssh_penalty_exempt: []
 # sntrup761x25519-sha512 beside mlkem768x25519-sha256. Every client that can use an
 # ssh-mldsa44-ed25519 key (OpenSSH 10.6+) also has ML-KEM, so it is off.
 paseka_hardening_ssh_allow_sntrup: false

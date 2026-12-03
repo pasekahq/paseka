@@ -52,6 +52,9 @@ MaxStartups 10:30:60
 ClientAliveInterval 300
 ClientAliveCountMax 2
 LogLevel VERBOSE
+{% if paseka_hardening_ssh_penalty_exempt | length > 0 %}
+PerSourcePenaltyExemptList {{ paseka_hardening_ssh_penalty_exempt | join(',') }}
+{% endif %}
 
 # Local forwarding stays (ssh -L and ssh -W, which the role's own probe uses); no remote,
 # agent or X11 forwarding.

@@ -1,5 +1,5 @@
-# ansible-core for the host hardening playbook's CI (ci/ansible_run.py, workflow hardening.yml,
-# ADR-0161) and the version README.md of deploy/ansible names for the owner's controller.
+# ansible-core for the host hardening playbook (hardening.yml beside it, ADR-0161): its CI
+# (ci/ansible_run.py, workflow hardening.yml) and a later bootstrap step install it from here.
 # Dev-only, installed with --require-hashes --no-deps into a venv; not a dependency of any crate.
 # Every file of each pinned release is hashed (x86_64 and aarch64 wheels, sdists).
 ansible-core==2.21.7 \
