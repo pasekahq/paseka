@@ -66,7 +66,7 @@
     - name: Write a known_hosts file for the local check
       ansible.builtin.copy:
         dest: "{{ _ph_cfg_dir }}/known_hosts.check"
-        content: "[127.0.0.1]:{{ paseka_hardening_ssh_port | int }} {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+        content: "paseka-local {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
         mode: "0600"
 
     - name: The live sshd negotiates post-quantum and wants a public key
@@ -81,6 +81,10 @@
           - StrictHostKeyChecking=yes
           - -o
           - "UserKnownHostsFile={{ _ph_cfg_dir }}/known_hosts.check"
+          - -o
+          - GlobalKnownHostsFile=/dev/null
+          - -o
+          - HostKeyAlias=paseka-local
           - -o
           - KexAlgorithms=mlkem768x25519-sha256
           - -o

@@ -495,7 +495,9 @@ def main() -> int:
         else:
             Suite(args).main()
     except (Failure, subprocess.TimeoutExpired) as e:
-        annotate("error", f"hardening {getattr(args, 'image', 'client')}", str(e)[-6000:])
+        # The whole text (a playbook's output) goes to the log; the annotation gets its first line.
+        print(str(e), flush=True)
+        annotate("error", f"hardening {getattr(args, 'image', 'client')}", str(e).splitlines()[0][:500])
         return 1
     return 0
 
