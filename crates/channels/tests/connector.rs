@@ -1,6 +1,7 @@
 //! `paseka-tg connector NAME` for every connector of the registry against a loopback fake of its
 //! check, reached through the `connector-loopback-http` test switch: the exit status and the one
-//! line of each outcome, the request it sends, and the key in none of the outputs.
+//! line of each outcome, the request it sends with its `Accept` and `User-Agent`, and the key in
+//! none of the outputs.
 
 #[allow(
     dead_code,
@@ -35,9 +36,11 @@ struct Case {
     /// The start of the lowercased header line that carries the key.
     carrier: &'static str,
     body: &'static str,
+    /// The lowercased `Accept` header line.
+    accept: &'static str,
 }
 
-const CASES: [Case; 3] = [
+const CASES: [Case; 4] = [
     Case {
         name: "garmin",
         secret: "GARMIN_API_KEY",
@@ -46,6 +49,7 @@ const CASES: [Case; 3] = [
         request_line: "POST /personalapitoken-service/personal-api/personal-api-key/token HTTP/1.1",
         carrier: "authorization: apikey ",
         body: "",
+        accept: "accept: */*",
     },
     Case {
         name: "exa",
@@ -55,6 +59,7 @@ const CASES: [Case; 3] = [
         request_line: "POST /contents HTTP/1.1",
         carrier: "x-api-key: ",
         body: r#"{"urls":["https://exa.ai"]}"#,
+        accept: "accept: */*",
     },
     Case {
         name: "groq",
@@ -64,6 +69,17 @@ const CASES: [Case; 3] = [
         request_line: "GET /openai/v1/models HTTP/1.1",
         carrier: "authorization: bearer ",
         body: "",
+        accept: "accept: */*",
+    },
+    Case {
+        name: "github",
+        secret: "GITHUB_TOKEN",
+        key: "github-github-0000",
+        call: "the signed-in user at api.github.com",
+        request_line: "GET /user HTTP/1.1",
+        carrier: "authorization: bearer ",
+        body: "",
+        accept: "accept: application/vnd.github+json",
     },
 ];
 
@@ -195,6 +211,14 @@ fn a_key_the_service_accepts_passes_and_travels_only_in_the_check_header() {
             "{head:?}"
         );
         assert_eq!(received.body, case.body, "{}", case.name);
+        let lower: Vec<String> = head.iter().map(|line| line.to_ascii_lowercase()).collect();
+        assert!(lower.iter().any(|line| line == case.accept), "{head:?}");
+        assert!(
+            lower
+                .iter()
+                .any(|line| line.starts_with("user-agent: paseka-tg/")),
+            "{head:?}"
+        );
         if !case.body.is_empty() {
             assert!(
                 head.iter()

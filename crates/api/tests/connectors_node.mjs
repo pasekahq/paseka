@@ -1,8 +1,8 @@
 // Settings → Connectors under Node: the dashboard's own `i18n.js`, `views.js` and `app.js` on the stand-in DOM of
 // `dom.mjs`, with `fetch` answering fixtures. The host's entries show in its order with each state's words, "Check
-// again" asks the host once more, a host failure is the page's error; a plugin of class `connector` has its page
-// under Connectors with its settings view and is not on Functions, in the nav or in Settings → Plugins, while a
-// product plugin stays on Functions.
+// again" asks the host once more, a guide shows on a row still to connect, a host failure is the page's error; a
+// plugin of class `connector` has its page under Connectors with its settings view and is not on Functions, in the
+// nav or in Settings → Plugins, while a product plugin stays on Functions.
 // usage: node connectors_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -141,6 +141,53 @@ check(again.disabled && !status().hidden && rows().length === 0, 'the loading li
 release();
 await settle();
 check(rows().length === 1 && rows()[0].getAttribute('data-connector') === 'weather' && !again.disabled, 'the page shows the new answer only');
+
+// A guide shows on a `not_connected` and on a `failing` row, above the /secret line and the todo, with its steps in
+// order and each step's links; a `connected` row shows none, and an entry without one draws as before.
+const GUIDE = [
+  { text: 'Choose one of the two kinds of token.' },
+  { text: 'Fine-grained: make one here:', links: ['https://github.com/settings/personal-access-tokens/new'] },
+  { text: 'Classic: make one here:', links: ['https://github.com/settings/tokens/new'] },
+  { text: 'Send it with /secret GITHUB_TOKEN.' },
+];
+const GUIDED = [
+  { name: 'github', title: 'GitHub', capabilities: ['tools'], secret: 'GITHUB_TOKEN', state: 'not_connected', observed: 'not connected: no GITHUB_TOKEN in the stash', guide: GUIDE },
+  { name: 'hosting', title: 'Hosting', capabilities: ['tools'], secret: 'HOSTING_TOKEN', state: 'connected', observed: 'connected: the account answered HTTP 200', guide: GUIDE },
+  { name: 'mail', title: 'Mail', capabilities: ['tools'], secret: 'MAIL_TOKEN', state: 'failing', observed: 'the account answered HTTP 401', todo: 'send the bot /secret with the name MAIL_TOKEN', guide: GUIDE },
+  CONNECTORS[1],
+];
+routes['GET /api/connectors'] = function () { return { body: GUIDED }; };
+again.click();
+await settle();
+{
+  const r = row('github');
+  const guide = r.querySelector('ol.conn-guide');
+  const steps = guide ? guide.children : [];
+  check(JSON.stringify(steps.map(function (li) { return li.textContent; })) === JSON.stringify([
+    'Choose one of the two kinds of token.',
+    'Fine-grained: make one here: https://github.com/settings/personal-access-tokens/new',
+    'Classic: make one here: https://github.com/settings/tokens/new',
+    'Send it with /secret GITHUB_TOKEN.',
+  ]), 'not_connected: the guide\'s steps in order, got «' + steps.map(function (li) { return li.textContent; }).join(' | ') + '»');
+  const links = guide ? guide.querySelectorAll('a') : [];
+  check(JSON.stringify(links.map(function (a) { return a.getAttribute('href'); })) === JSON.stringify(['https://github.com/settings/personal-access-tokens/new', 'https://github.com/settings/tokens/new']),
+    'not_connected: the guide links each page it names');
+  check(links.every(function (a) { return a.getAttribute('rel') === 'noopener noreferrer'; }), 'a guide link opens without the opener');
+  check(r.querySelector('.conn-how').textContent === 'To connect it, send the bot /secret GITHUB_TOKEN', 'not_connected with a guide: the /secret line still shows');
+  check(r.children.indexOf(guide) >= 0 && r.children.indexOf(guide) < r.children.indexOf(r.querySelector('.conn-how')), 'the guide shows above the /secret line');
+}
+check(row('hosting').querySelector('ol.conn-guide') === null, 'connected: no guide');
+{
+  const r = row('mail');
+  const guide = r.querySelector('ol.conn-guide');
+  check(guide && guide.children.length === GUIDE.length, 'failing: the guide shows');
+  check(r.children.indexOf(guide) < r.children.indexOf(r.querySelector('.conn-todo')), 'failing: the guide shows above the todo');
+}
+{
+  const r = row('searcher');
+  check(r.querySelector('ol.conn-guide') === null, 'an entry without a guide shows none');
+  check(r.querySelector('.conn-how').textContent === 'To connect it, send the bot /secret SEARCHER_API_KEY', 'an entry without a guide keeps its /secret line');
+}
 
 // A host failure is the page's error, never an empty list.
 routes['GET /api/connectors'] = function () { return { status: 503, body: { refusal: { code: 'unavailable', message: 'the host is busy' } } }; };

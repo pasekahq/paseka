@@ -16,7 +16,8 @@ pub enum Capability {
 }
 
 /// The cheap call of a connector's check: `method` of `path` on its first host over HTTPS, with
-/// `body` and its first secret in the header `header` after `prefix`; a 2xx answer passes.
+/// `body`, the media type `accept` and its first secret in the header `header` after `prefix`; a
+/// 2xx answer passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Check {
     /// What the call is, in the owner's words.
@@ -31,6 +32,39 @@ pub struct Check {
     pub prefix: &'static str,
     /// The JSON body, sent as `application/json`; empty for none.
     pub body: &'static str,
+    /// The `Accept` header.
+    pub accept: &'static str,
+}
+
+/// How the owner gets a connector's credential: one step per line of `en` and of `ru`, and the
+/// links of each step in step order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guide {
+    /// The steps in English.
+    pub en: &'static str,
+    /// The steps in Russian.
+    pub ru: &'static str,
+    /// The `https://` links of each step.
+    pub links: &'static [&'static [&'static str]],
+}
+
+/// One step of a guide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    /// What the owner does.
+    pub text: &'static str,
+    /// The pages the step opens.
+    pub links: &'static [&'static str],
+}
+
+impl Guide {
+    /// The steps in `lang`, Russian for `ru` and English otherwise.
+    pub fn steps(&self, lang: &str) -> impl Iterator<Item = Step> {
+        let text = if lang == "ru" { self.ru } else { self.en };
+        text.lines()
+            .zip(self.links)
+            .map(|(text, links)| Step { text, links })
+    }
 }
 
 /// One connector.
@@ -50,6 +84,8 @@ pub struct Connector {
     pub hosts: &'static [&'static str],
     /// Its check.
     pub check: Check,
+    /// How the owner gets its credential, when the settings explain it.
+    pub guide: Option<Guide>,
 }
 
 impl Connector {
@@ -81,7 +117,9 @@ pub const CONNECTORS: &[Connector] = &[
             header: "Authorization",
             prefix: "ApiKey ",
             body: "",
+            accept: "*/*",
         },
+        guide: None,
     },
     Connector {
         name: "exa",
@@ -98,7 +136,9 @@ pub const CONNECTORS: &[Connector] = &[
             header: "x-api-key",
             prefix: "",
             body: r#"{"urls":["https://exa.ai"]}"#,
+            accept: "*/*",
         },
+        guide: None,
     },
     Connector {
         name: "groq",
@@ -114,7 +154,40 @@ pub const CONNECTORS: &[Connector] = &[
             header: "Authorization",
             prefix: "Bearer ",
             body: "",
+            accept: "*/*",
         },
+        guide: None,
+    },
+    Connector {
+        name: "github",
+        title_en: "GitHub",
+        title_ru: "GitHub",
+        capabilities: &[Capability::Tools],
+        secrets: &["GITHUB_TOKEN"],
+        hosts: &["api.github.com:443"],
+        // Both a fine-grained and a classic token may read their own user; GitHub refuses a call
+        // without a User-Agent and names its own media type for `Accept`.
+        check: Check {
+            what: "the signed-in user",
+            method: "GET",
+            path: "/user",
+            header: "Authorization",
+            prefix: "Bearer ",
+            body: "",
+            accept: "application/vnd.github+json",
+        },
+        guide: Some(Guide {
+            en: include_str!("guides/github.en.txt"),
+            ru: include_str!("guides/github.ru.txt"),
+            links: &[
+                &[],
+                &["https://github.com/settings/personal-access-tokens/new"],
+                &["https://github.com/settings/tokens/new"],
+                &[],
+                &[],
+                &[],
+            ],
+        }),
     },
 ];
 

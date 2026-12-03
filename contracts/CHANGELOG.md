@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.11
+- Additive (ADR-0159 section 6): `ConnectorEntry.guide`, the steps by which the owner gets the
+  connector's credential in the request's `lang`, each a `ConnectorGuideStep` (`text`, `links`,
+  the `https://` pages it opens), present only for an entry whose registry entry has a guide.
+
 ## C9 0.31.0
 - Breaking (ADR-0159 sections 4 and 6): `engine.web_env_file` and `telegram.stt_env_file` are
   removed; the Exa and Groq keys are read only from the stash, as the connectors `exa` and

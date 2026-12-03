@@ -610,6 +610,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.ok.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.failing.json");
+    roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.guide.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.not_connected.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_workout.json");

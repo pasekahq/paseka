@@ -72,9 +72,14 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   stash names of its credential; the first is the one the check sends), `hosts` (`host:port`, as
   C12 `rights.network` writes them; the check calls the first) and `check`: `what` (the call in
   the owner's words), `method`, `path`, and the header that carries the secret with the text
-  before it, and `body`, a JSON body sent as `application/json`, empty for none. A 2xx answer
-  passes; nothing of the answer is read or shown. A later entry whose check needs more (an OAuth
-  refresh for Google) adds that field with it.
+  before it, `body`, a JSON body sent as `application/json`, empty for none, and `accept`, the
+  `Accept` header (`*/*` unless the service names its own); every check also sends the
+  `User-Agent` `paseka-tg/<identity>`. A 2xx answer passes; nothing of the answer is read or
+  shown. A later entry whose check needs more (an OAuth refresh for Google) adds that field with
+  it. An entry may also hold a `guide`: how the owner gets the credential, a short ordered list of
+  steps in English and in Russian with the `https://` links each step opens. The Russian text lives
+  in the locale file `crates/stash/src/guides/<name>.ru.txt` (ADR-0155) and the English one beside
+  it, one step per line; the links stay in the table.
 - **The first entry** is `garmin`: capability `source`, secret `GARMIN_API_KEY`, host
   `personal.connectapi.garmin.com:443`, check `POST` of Garmin's key-for-token path with
   `Authorization: ApiKey <key>`, the call the garmin plugin makes first (ADR-0151).
@@ -82,8 +87,20 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `POST /contents` with `x-api-key: <key>` and the body `{"urls":["https://exa.ai"]}`: the
   contents of one page with no text, highlights or summary, the cheapest call Exa prices (at most
   $1 per 1,000 pages, so $0.001 per check); Exa lists no free authenticated call.
-- **`groq`** is last: capability `service`, secret `GROQ_API_KEY`, host `api.groq.com:443`, check
+- **`groq`** follows: capability `service`, secret `GROQ_API_KEY`, host `api.groq.com:443`, check
   `GET /openai/v1/models` with `Authorization: Bearer <key>`, the model list, which costs nothing.
+- **`github`** is last (Q5, Q8 step 2): capability `tools`, secret `GITHUB_TOKEN`, host
+  `api.github.com:443`, check `GET /user` with `Authorization: Bearer <token>`, which a
+  fine-grained and a classic personal access token both accept, and `Accept:
+  application/vnd.github+json`; GitHub refuses a request without a `User-Agent`. No other GitHub
+  host or call. Its guide, the only one so far, names the two kinds and where each is made, a
+  fine-grained token at `https://github.com/settings/personal-access-tokens/new`, limited to the
+  repositories and permissions chosen, and a classic one at `https://github.com/settings/tokens/new`,
+  whose ticked scopes apply to every repository the account reaches; says the assistant can do on
+  GitHub exactly what the token allows, so the owner grants what they want it to do; asks for an
+  expiry date; and ends with `/secret GITHUB_TOKEN`. It recommends no permission set. There are no
+  typed GitHub tools and no GitHub App (Q6): the agent writes `{{secret:GITHUB_TOKEN}}` where a
+  command of its general tools needs the token (ADR-0128).
 - **Their keys only from the stash.** `engine.web_env_file` (and `PASEKA_ENGINE_WEB_ENV_FILE`) and
   `telegram.stt_env_file` leave C9 in the breaking C9 0.31.0; nothing reads an env-file of either
   key. The engine passes `paseka-web` the stash directory of its config in the request on stdin,
@@ -120,10 +137,14 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   The plugin host answers the C12 client operation `connectors` (C12 0.1.8) with one
   `ConnectorEntry` per entry in registry order: `name`, `title` in the request's `lang`,
   `capabilities`, `secret` (the stash name, never its value), `state`, `observed` (the
-  subcommand's line) and, with `failing`, `todo`; it runs the checks of one request at once with
+  subcommand's line), with `failing` `todo`, and, for an entry with a guide, `guide` (C12 0.1.11,
+  additive): its steps in the request's `lang`, each a `ConnectorGuideStep` of `text` and, when it
+  opens pages, `links`; it runs the checks of one request at once with
   the config it was started with, so the answer waits at most the bound of one check.
   `paseka-api` passes it through as `GET /api/connectors`, with a session like every `/api/`
-  route but `login`, a host refusal keeping its code.
+  route but `login`, a host refusal keeping its code. Settings, Connectors shows an entry's guide
+  as numbered steps with their links on a `not_connected` and on a `failing` row, above the
+  `/secret` line and the todo.
 - **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never
   in a release build, `PASEKA_CONNECTOR_TEST_URL` names an `http://` loopback address that
   replaces `https://<host>` of every check.

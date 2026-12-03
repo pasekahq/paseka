@@ -2009,6 +2009,38 @@
           "type": "string",
           "description": "With `failing` only: what the owner does next, such as sending the bot /secret with `secret`, checking again later or installing the release.",
           "minLength": 1
+        },
+        "guide": {
+          "type": "array",
+          "description": "How the owner gets the credential, in the request's language: the steps in order, for a connector whose registry entry has a guide; absent otherwise.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ConnectorGuideStep"
+          }
+        }
+      }
+    },
+    "ConnectorGuideStep": {
+      "type": "object",
+      "description": "One step of a connector's guide.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "What the owner does.",
+          "minLength": 1
+        },
+        "links": {
+          "type": "array",
+          "description": "The pages the step opens, in order; absent for none.",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^https://"
+          }
         }
       }
     }

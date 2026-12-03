@@ -1358,9 +1358,19 @@
   // A connector's state in words: a C12 `ConnectorState`, or `off` for a connector package whose switch is off.
   function connectorStateText(st) { return tOr('conn_state_' + st, st); }
 
+  // The steps of a connector's guide in order, each with the pages it opens.
+  function connectorGuide(guide) {
+    return h('ol.conn-guide', null, guide.map(function (step) {
+      return h('li', null, step.text, (step.links || []).map(function (url) {
+        return [' ', h('a.conn-link', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url })];
+      }));
+    }));
+  }
+
   // One connector of the registry as the host's live check left it: its title, what it gives and its state in
-  // words; `connected` with the check's line, `not_connected` with the /secret to send, `failing` with the host's
-  // `todo` and the check's line. A connector that is an installed plugin links to its page.
+  // words; `connected` with the check's line, `not_connected` with its guide and the /secret to send, `failing`
+  // with its guide, the host's `todo` and the check's line. A connector that is an installed plugin links to its
+  // page.
   function connectorRow(c) {
     const p = plugin(c.name);
     const name = p && isConnector(p)
@@ -1369,6 +1379,7 @@
     const row = h('li.conn-row', { 'data-connector': c.name, 'data-state': c.state },
       h('div.conn-head', null, name, h('span.conn-state', { text: connectorStateText(c.state) })),
       h('p.small.muted.conn-caps', { text: (c.capabilities || []).map(function (cap) { return tOr('conn_cap_' + cap, cap); }).join(', ') }));
+    if (c.guide && (c.state === 'not_connected' || c.state === 'failing')) row.appendChild(connectorGuide(c.guide));
     if (c.state === 'not_connected') {
       row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
     } else if (c.state === 'failing') {
