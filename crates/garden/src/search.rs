@@ -18,7 +18,8 @@ use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
 use crate::rerank::Reranker;
 use crate::store::{Indexed, SeedRecord, Store, StoreError};
 
-/// Knobs of one hybrid search. Defaults are the promoted profile of the reference prototype.
+/// Knobs of one hybrid search. Defaults are the profile promoted by the owner's gold set
+/// ([`RRF_K`], [`DENSE_WEIGHT`], [`HISTORY_WEIGHT`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchParams {
     /// Results to return.
@@ -45,12 +46,23 @@ pub struct SearchParams {
     pub history_weight: f32,
 }
 
+/// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03). On the owner's gold set
+/// (56 questions, the live garden after its cleanup) `rrf_k` 5 with [`DENSE_WEIGHT`] 2 raised
+/// answer recall@3 from 0.679 to 0.732 against `rrf_k` 0 with weights 1 and 1, three questions
+/// won and none lost, at no added latency.
+pub const RRF_K: f32 = 5.0;
+
+/// Default of [`SearchParams::dense_weight`]; see [`RRF_K`]. The lexical weight stays 1.
+pub const DENSE_WEIGHT: f32 = 2.0;
+
 /// Default of [`SearchParams::history_weight`] (ADR-0081). Facts the night lifts from the
 /// conversation history often restate a curated document's fact or tell a stale event, and
-/// they far outnumber the curated ones. With `rrf_k` 0 a fused score is a sum of `1/rank`, so
-/// the weight acts as a rank divisor: a history hit needs a ten times better rank than a
-/// document hit to pass it, and still ranks where no document hit matches. A weight of 0.5
-/// only ties with the next rank and changed nothing on the measured gold set; 0.1 did best.
+/// they far outnumber the curated ones. A fused score is a sum of `weight / (rrf_k + rank)`,
+/// so with [`RRF_K`] 5 a history hit at rank `h` of a source passes a document hit at rank `d`
+/// of it only when `5 + d > 10 * (5 + h)`, i.e. `d > 45 + 10h`: a history hit falls behind
+/// every document hit of the first 55 ranks and still ranks where no document hit matches.
+/// The weight was measured with `rrf_k` 0, where it was a plain rank divisor: 0.5 only tied
+/// with the next rank and changed nothing on the gold set; 0.1 did best.
 pub const HISTORY_WEIGHT: f32 = 0.1;
 
 impl SearchParams {
@@ -88,8 +100,8 @@ impl SearchParams {
         Self {
             k: 3,
             candidates: 100,
-            rrf_k: 0.0,
-            dense_weight: 1.0,
+            rrf_k: RRF_K,
+            dense_weight: DENSE_WEIGHT,
             lexical_weight: 1.0,
             rewrite: true,
             valid_at: now,
