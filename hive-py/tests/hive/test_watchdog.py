@@ -6,6 +6,7 @@ delivered."""
 import datetime
 import fcntl
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -204,7 +205,7 @@ def test_a_healthy_hive_fires_none(hive, tmp_path):
     with store.tx(conn):
         store.meta_set(conn, 'dispatcher_tick', {'advanced': 0})
     summary = hive.run(START + 3600)
-    assert summary == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': []}
+    assert summary == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': [], 'skipped': []}
     assert hive.adapter.events == [] and tg_calls(tmp_path) == []
 
 
@@ -416,23 +417,51 @@ def iso(at):
     return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def head_waiting_on(h, command, gh_answer, gh_exit=0):
+def head_waiting_on(h, command, gh_answer, gh_exit=0, n=0):
     """A running card whose worker head (unit synthetic-run-7) waits on the unit synthetic-poll, whose process has run
-    `command` for 1400 s; gh_command prints `gh_answer`. Returns the card."""
-    cid = running(h.conn, 'synthetic card waiting on CI')
+    `command` for 1400 s; gh_command prints `gh_answer`. `n` > 0 makes another such card beside the first, with its own
+    pids and units (synthetic-run-7-N, synthetic-poll-N). Returns the card."""
+    cid = running(h.conn, f'synthetic card waiting on CI {n}')
+    base, suffix = 500 + 1000 * n, f'-{n}' if n else ''
     h.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,pid,unit,started_at)
-                      VALUES(?,1,'worker','claude','claude-small','medium',1,'p','running',500,'synthetic-run-7',?)""",
-                   (cid, START - 3000))
-    manager(h.tmp / 'cg')
-    proc(h.tmp, 500, 1, ['python', '-m', 'hive.runner'], 3000)
-    proc(h.tmp, 501, 500, ['vendor-cli', '--print'], 2990)
-    proc(h.tmp, 502, 501, ['/bin/bash', '-c', 'while systemctl --user is-active -q synthetic-poll; do sleep 30; done'],
-         1500)
-    unit(h.tmp, 'synthetic-run-7', [500, 501, 502])
-    proc(h.tmp, 600, 1, ['/bin/bash', '-c', command], 1400)
-    unit(h.tmp, 'synthetic-poll', [600])
+                      VALUES(?,1,'worker','claude','claude-small','medium',1,'p','running',?,?,?)""",
+                   (cid, base, f'synthetic-run-7{suffix}', START - 3000))
+    if not n:
+        manager(h.tmp / 'cg')
+    proc(h.tmp, base, 1, ['python', '-m', 'hive.runner'], 3000)
+    proc(h.tmp, base + 1, base, ['vendor-cli', '--print'], 2990)
+    proc(h.tmp, base + 2, base + 1, ['/bin/bash', '-c', f'while systemctl --user is-active -q synthetic-poll{suffix}; '
+                                     'do sleep 30; done'], 1500)
+    unit(h.tmp, f'synthetic-run-7{suffix}', [base, base + 1, base + 2])
+    proc(h.tmp, base + 100, 1, ['/bin/bash', '-c', command], 1400)
+    unit(h.tmp, f'synthetic-poll{suffix}', [base + 100])
     h.section['gh_command'] = h.source('gh', json.dumps(gh_answer), gh_exit)
     return cid
+
+
+def gh_needs_repo(h, answer):
+    """A gh_command that, like gh started outside a git repository, fails without --repo and prints `answer` with it;
+    its calls are in `gh/calls.jsonl`."""
+    root = h.tmp / 'gh'
+    root.mkdir(exist_ok=True)
+    script = root / 'gh.py'
+    script.write_text(f"""import json, sys
+with open({str(root / 'calls.jsonl')!r}, 'a') as f:
+    f.write(json.dumps(sys.argv[1:]) + '\\n')
+if '--repo' not in sys.argv:
+    sys.exit('failed to run git: fatal: not a git repository (or any of the parent directories): .git')
+print({json.dumps(answer)!r})
+""")
+    h.section['gh_command'] = [sys.executable, str(script)]
+
+
+def workspace_with_repo(h, cid, remote):
+    """The card's workspace holds one git repository, `paseka`, whose origin is `remote`."""
+    ws = h.tmp / f'ws-{cid}'
+    (ws / 'paseka').mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', str(ws / 'paseka')], check=True)
+    subprocess.run(['git', '-C', str(ws / 'paseka'), 'remote', 'add', 'origin', remote], check=True)
+    h.conn.execute('UPDATE cards SET workdir=? WHERE id=?', (str(ws), cid))
 
 
 def pull_request(completed_at, pending=False):
@@ -467,13 +496,13 @@ def test_a_unit_still_polling_a_pull_request_whose_checks_passed_11_min_ago_aler
 
 def test_checks_finished_5_min_ago_are_no_alert_yet(hive):
     head_waiting_on(hive, POLL, pull_request(START - 300))
-    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': []}
+    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': [], 'skipped': []}
 
 
 def test_a_pending_pull_request_is_a_legitimate_wait_and_silences_wait_nudge_repeat(hive):
     cid = head_waiting_on(hive, POLL, pull_request(START - 3600, pending=True))
     nudge(hive.conn, cid, 600, 600, 600)
-    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': []}
+    assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': [], 'skipped': []}
     assert len(hive.calls('gh')) == 1  # one lookup serves both conditions
 
 
@@ -498,13 +527,42 @@ def test_a_unit_still_watching_a_completed_workflow_run_alerts(hive):
     assert hive.calls('gh')[0][:3] == ['run', 'view', '77']
 
 
-def test_a_failed_gh_lookup_is_a_source_error_and_the_rest_still_fires(hive):
+def test_a_failed_gh_lookup_is_skipped_and_the_rest_still_fires(hive):
     cid = head_waiting_on(hive, POLL, {}, gh_exit=1)
     nudge(hive.conn, cid, 600, 600, 600)
     cooldown(hive.conn)
     summary = hive.run(START)
-    assert [e.split(':')[0] for e in summary['errors']] == ['wait_on_finished']
+    assert summary['errors'] == []
+    assert [e.split(':')[0] for e in summary['skipped']] == ['wait_on_finished']
     assert {f['condition'] for f in summary['fired']} == {'vendor_cooldown', 'wait_nudge_repeat'}
+
+
+NO_REPO = 'timeout 3600 gh pr checks 421 --watch --fail-fast --interval 90'
+
+
+def test_a_command_without_repo_is_looked_up_in_the_repository_of_the_cards_workspace(hive):
+    # The head's cwd is unreadable (the fake /proc has none, the unit's sandbox neither): gh gets --repo explicitly.
+    cid = head_waiting_on(hive, NO_REPO, {})
+    workspace_with_repo(hive, cid, 'https://github.com/org/repo.git')
+    gh_needs_repo(hive, pull_request(START - 660))
+    summary = hive.run(START)
+    assert (summary['errors'], summary['skipped']) == ([], [])
+    [fired] = summary['fired']
+    assert fired['key'] == f'wait_on_finished:{cid}:pr:421'
+    assert hive.events('watchdog_alert')[0][1]['facts']['repo'] == 'org/repo'
+    [argv] = hive.calls('gh')
+    assert argv[:3] == ['pr', 'view', '421'] and argv[-2:] == ['--repo', 'org/repo']
+
+
+def test_one_cards_failed_lookup_does_not_fail_the_run_and_the_other_card_still_alerts(hive):
+    lost = head_waiting_on(hive, NO_REPO, {})  # no repository in its workspace: gh without --repo fails
+    other = head_waiting_on(hive, POLL, {}, n=1)
+    gh_needs_repo(hive, pull_request(START - 660))
+    summary = hive.run(START)
+    assert summary['errors'] == []
+    assert summary['skipped'] == [f'wait_on_finished: card {lost}: pr 421: gh exit 1: failed to run git: fatal: not a '
+                                  'git repository (or any of the parent directories): .git']
+    assert [f['key'] for f in summary['fired']] == [f'wait_on_finished:{other}:pr:421']
 
 
 # ── an expired or refused login ──────────────────────────────────────────────

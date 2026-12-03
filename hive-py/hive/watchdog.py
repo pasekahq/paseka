@@ -116,10 +116,12 @@ class Watchdog:
         self.d = dispatcher.Dispatcher(cfg, conn, limits_fetcher=limits_fetcher, clock=self.clock,
                                        cgroup_root=cgroup_root, proc_root=proc_root)
         self._waits = None
+        self.skipped = []
 
     def run(self):
         """The fallback of the open alerts, then every condition, then the publication of the watchdog's unpublished
-        events. Returns {'sent', 'lock', 'fired', 'published', 'errors'}; `errors` names each source that failed."""
+        events. Returns {'sent', 'lock', 'fired', 'published', 'errors', 'skipped'}; `errors` names each source that
+        failed (exit 1), `skipped` each card a condition could not check (a failed gh lookup of its head's wait)."""
         with self.dispatch_lock() as held:
             sent = reminder.fallback(self.d, ACTOR, created_by=ACTOR)
         now = self.clock()
@@ -139,7 +141,7 @@ class Watchdog:
                                  (ACTOR,)).fetchall()
         published = sum(self.d.publish(r['event_id']) for r in rows)
         return {'sent': sent, 'lock': 'held' if held else 'timeout', 'fired': fired, 'published': published,
-                'errors': errors}
+                'errors': errors, 'skipped': self.skipped}
 
     @contextlib.contextmanager
     def dispatch_lock(self):
@@ -364,7 +366,8 @@ class Watchdog:
                               gh=tuple(self.section['gh_command']))
         by_card, errors, looked = {}, [], {}
         for r in self.conn.execute(wait_nudge.ACTIVE_WORKERS + ' ORDER BY r.card_id, r.id', (now,)).fetchall():
-            entry, looked[r['card_id']] = inspect.head_waits(probe, r, None, looked.get(r['card_id'], 0))
+            workdir = self.conn.execute('SELECT workdir FROM cards WHERE id=?', (r['card_id'],)).fetchone()['workdir']
+            entry, looked[r['card_id']] = inspect.head_waits(probe, r, None, looked.get(r['card_id'], 0), workdir)
             found = by_card.setdefault(r['card_id'], [])
             for kind, items in (('pr', entry['pull_requests']), ('run', entry['workflow_runs'])):
                 for item in items:
@@ -380,7 +383,8 @@ class Watchdog:
     def wait_on_finished(self, now):
         """A running card's head, or a unit it names, still runs a command that waits on a pull request or workflow
         run that finished finished_wait_s or longer ago (merged, closed, every check completed, the run completed),
-        and has waited at least as long. A failed gh lookup is this condition's SourceError; the others still fire."""
+        and has waited at least as long. A failed gh lookup of one card goes to the run's `skipped` (logged, not a
+        failed run); the other cards still fire."""
         by_card, errors = self.waits(now)
         least = self.section['finished_wait_s']
         out = []
@@ -403,8 +407,7 @@ class Watchdog:
                 out.append((f"wait_on_finished:{card}:{w['kind']}:{w['id']}", facts,
                             f"Hive watchdog: card {card} has waited {minutes(w['waiting_s'])} min on {what} "
                             f"(unit {w['unit']}: `{command}`), {done}."))
-        if errors:
-            raise SourceError('; '.join(errors), out)
+        self.skipped.extend(f'wait_on_finished: {e}' for e in errors)
         return out
 
     def wait_nudge_repeat(self, now):
