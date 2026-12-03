@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, dep:ort, dep:spm_precompiled
-Amended by: ADR-0081 (a hit whose evidence is a history archive item has its fused score times `history_weight`, 0.1 by default).
+Amended by: ADR-0081 (a hit whose evidence is a history archive item has its fused score times `history_weight`, 0.1 by default); the amendment of 2026-12-03 below (default `rrf_k = 5`, dense weight 2).
 
 ## Context
 
@@ -177,3 +177,22 @@ reference agent (`ref-agent` in `THIRD_PARTY_NOTICES.md`) to port as they are:
   up to some ten thousand facts. An ANN index is the step beyond that (ADR-0047 section 3c).
 - The pointer gate is on raw per-source scores whose scale depends on the model and the
   corpus; its thresholds are set on the real corpus by the procedure of ADR-0050.
+
+## Amendment 2026-12-03: default `rrf_k = 5`, dense weight 2
+
+`SearchParams::at` now defaults to `rrf_k = 5` (`search::RRF_K`) and dense weight 2
+(`search::DENSE_WEIGHT`); the lexical weight stays 1, `candidates` 100, `history_weight` 0.1
+(ADR-0081). The owner asked for this default after a measurement on their own gold set: 56 questions
+over a copy of the live garden after its cleanup (14,692 facts, the e5 embedder, FTS5), scored
+by path recall and by answer recall (a hit counts when it is the gold file or a fact a judge
+accepted as holding the reference answer).
+
+| Profile | path R@3 | path R@8 | answer R@3 | answer R@8 |
+|---|---|---|---|---|
+| `rrf_k = 0`, weights 1 and 1 (before) | 0.571 | 0.661 | 0.679 | 0.804 |
+| `rrf_k = 5`, dense 2, lexical 1 (now) | 0.589 | 0.661 | 0.732 | 0.786 |
+
+Answer R@3 won three questions and lost none (paired sign test p = 0.25, so not significant on
+56 questions); answer R@8 lost one. The change adds no work per query. The knobs stay constants
+of the build, not keys of C9. Morphology (lemmas), entity aliases and replacing e5 with bge-m3
+changed nothing or less on the same set and are not adopted here.

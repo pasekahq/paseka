@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/garden, crates/memory, deploy/systemd
+Amended by: the amendment of 2026-12-03 below (the weight under the default `rrf_k = 5`).
 
 ## Context
 
@@ -101,3 +102,12 @@ keeps warm.
   leave the stored 11,000 facts as they are; the `archive:` prefix already names the evidence.
 - **Keep 32M and cache the counts in memory.** It fixes `health` only; every `search` and
   `forest_search` on a multi-GB archive still reads its indexes from disk.
+
+## Amendment 2026-12-03: the weight under `rrf_k = 5`
+
+ADR-0045's amendment of 2026-12-03 sets the default `rrf_k` to 5 and the dense weight to 2.
+The weight is no longer a plain rank divisor: a history hit at rank `h` of one source passes a
+hit of other evidence at rank `d` of it only when `5 + d > 10 * (5 + h)`, i.e. `d > 45 + 10h`,
+so it falls behind every other hit of the first 55 ranks and still ranks first when no other
+hit matches. The default 0.1 is kept; it was measured with `rrf_k = 0`, and the new profile was
+measured with it in place.
