@@ -612,12 +612,15 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.failing.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.not_connected.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
+    roundtrip::<c::Event>("c12/valid/Event.data_workout.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
     roundtrip::<c::GoalState>("c12/valid/GoalState.food.json");
     roundtrip::<c::GoalsContext>("c12/valid/GoalsContext.none.json");
     roundtrip::<c::GoalsContext>("c12/valid/GoalsContext.offer.json");
     roundtrip::<c::GoalsDecl>("c12/valid/GoalsDecl.food.json");
     roundtrip::<c::GoalsNudged>("c12/valid/GoalsNudged.used.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.connector.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.consumer.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");
@@ -635,8 +638,13 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Stat>("c12/valid/Stat.met.json");
     roundtrip::<c::Stat>("c12/valid/Stat.no_target.json");
     roundtrip::<c::Stat>("c12/valid/Stat.unknown.json");
+    roundtrip::<c::StepsDay>("c12/valid/StepsDay.basic.json");
+    roundtrip::<c::StepsDayPayload>("c12/valid/StepsDayPayload.two.json");
     roundtrip::<c::View>("c12/valid/View.web.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
+    roundtrip::<c::Workout>("c12/valid/Workout.run.json");
+    roundtrip::<c::Workout>("c12/valid/Workout.unmeasured.json");
+    roundtrip::<c::WorkoutPayload>("c12/valid/WorkoutPayload.two.json");
     refused::<c::ClientRequest>("c12/invalid/ClientRequest.extra_user.json");
     refused::<c::Manifest>("c12/invalid/Manifest.extra_key.json");
 }

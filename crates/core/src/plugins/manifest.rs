@@ -7,14 +7,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Manifest, SettingType, Text, Tool, ToolKind, View, ViewKind,
+    Consumes, Manifest, PluginClass, Provides, SettingType, Text, Tool, ToolKind, View, ViewKind,
 };
 use paseka_toml_subset::{Entry, Value as TomlValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.1.7";
+pub const CONTRACT: &str = "0.1.9";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -148,6 +148,82 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+/// The data type rules (ADR-0160): a `connector` provides and has no tab view (`has_tab`),
+/// `[evening]`, `[goals]`, `[[uses]]` or `[[consumes]]`; only it provides; a type once per side;
+/// each `replay` and consumer `tool` is its tool; no `[[event]]` or `[[on]]` is in `data.`.
+///
+/// # Errors
+/// One line naming what is wrong.
+pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
+    let provides = manifest.provides.as_deref().unwrap_or_default();
+    let consumes = manifest.consumes.as_deref().unwrap_or_default();
+    if manifest.class == PluginClass::Connector {
+        let foreign = [
+            (has_tab, "tab view views/web.json"),
+            (manifest.evening.is_some(), "[evening]"),
+            (manifest.goals.is_some(), "[goals]"),
+            (
+                manifest.uses.as_ref().is_some_and(|u| !u.is_empty()),
+                "[[uses]]",
+            ),
+            (!consumes.is_empty(), "[[consumes]]"),
+        ];
+        if let Some((_, what)) = foreign.iter().find(|(has, _)| *has) {
+            return Err(format!("a connector has no {what}"));
+        }
+        if provides.is_empty() {
+            return Err("a connector provides at least one data type in [[provides]]".to_owned());
+        }
+    } else if !provides.is_empty() {
+        return Err(format!(
+            "[[provides]] is for class connector, not {}",
+            manifest.class.as_str()
+        ));
+    }
+    let tools = manifest.tool.as_deref().unwrap_or_default();
+    let declared = |name: &str| tools.iter().any(|t| t.name == name);
+    let sides = provides
+        .iter()
+        .map(|p| ("[[provides]]", p.r#type, "replay", &p.replay))
+        .chain(
+            consumes
+                .iter()
+                .map(|c| ("[[consumes]]", c.r#type, "tool", &c.tool)),
+        );
+    let mut seen = Vec::new();
+    for (table, ty, key, tool) in sides {
+        let ty = ty.as_str();
+        if seen.contains(&(table, ty)) {
+            return Err(format!("{table} {ty} twice"));
+        }
+        seen.push((table, ty));
+        if !declared(tool) {
+            return Err(format!(
+                "{table} {ty} {key} {tool} is not a tool of the plugin"
+            ));
+        }
+    }
+    let namespaced = manifest
+        .event
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|e| ("[[event]]", &e.name))
+        .chain(
+            manifest
+                .on
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|o| ("[[on]]", &o.event)),
+        )
+        .find(|(_, name)| super::host::data::in_namespace(name));
+    if let Some((table, name)) = namespaced {
+        return Err(format!("{table} {name}: the namespace data is the host's"));
+    }
+    Ok(())
+}
+
 /// The JSON value of one TOML value.
 fn json_of(value: &TomlValue) -> Value {
     match value {
@@ -268,6 +344,8 @@ impl Package {
             ));
         }
         check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
+        let has_tab = dir.join("views").join("web.json").is_file();
+        check_data(&manifest, has_tab).map_err(|e| format!("{}: {e}", path.display()))?;
         for schedule in manifest.schedule.as_deref().unwrap_or_default() {
             let job = schedule.cron.is_none()
                 && schedule.at_setting.is_none()
@@ -334,6 +412,16 @@ impl Package {
             .as_ref()
             .and_then(|r| r.secrets.as_deref())
             .unwrap_or_default()
+    }
+
+    /// The data types it provides (class `connector`).
+    pub fn provides(&self) -> &[Provides] {
+        self.manifest.provides.as_deref().unwrap_or_default()
+    }
+
+    /// The data types it consumes.
+    pub fn consumes(&self) -> &[Consumes] {
+        self.manifest.consumes.as_deref().unwrap_or_default()
     }
 
     /// The plugin's name.

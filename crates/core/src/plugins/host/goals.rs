@@ -21,7 +21,7 @@ use super::core_settings::{
     EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
     REMOVED_TONE, set_values,
 };
-use super::{DEADLINE, Host, answer, lock, parse_hhmm, refusal};
+use super::{DEADLINE, Host, answer, is_day, lock, parse_hhmm, refusal};
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::OfferLedger;
 
@@ -533,17 +533,6 @@ impl Host {
     }
 }
 
-/// Whether `text` is `YYYY-MM-DD`.
-fn is_day(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,10 +809,5 @@ mod tests {
             .map(|i| i.label)
             .collect();
         assert_eq!(labels, ["b", "d", "c"]);
-    }
-
-    #[test]
-    fn goal_days_are_checked() {
-        assert!(is_day("2026-12-01") && !is_day("2026-1-01") && !is_day("today"));
     }
 }

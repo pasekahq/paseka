@@ -183,8 +183,8 @@ third-party connector, not now.
 ### 9. Migration, with nothing of the owner's lost
 
 - One release moves both at once (no old and new side by side, ADR-0159 Q7): C12 gains the class,
-  `[[provides]]`, `[[consumes]]`, the `data` namespace, `steps_day`, `workout` and `Sport` (the next
-  C12 minor after the `connectors` operation's, recorded here in place by the contract's card); `garmin` 0.2.0 sends
+  `[[provides]]`, `[[consumes]]`, the `data` namespace, `steps_day`, `workout` and `Sport` (C12
+  0.1.9); `garmin` 0.2.0 sends
   `data.steps_day` and `data.workout` from what it stores and drops `garmin.day_synced` and its two
   read tools; `activity` 0.2.0 drops `[[uses]] garmin` and `[[on]] garmin.day_synced` and consumes the
   two types.
