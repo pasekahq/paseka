@@ -1264,6 +1264,13 @@
   // (`section`): the only place where a plugin's form is drawn. A plugin that is off keeps its settings; they act
   // when it is on again.
   function renderPluginSettings(name, section) {
+    // A plugin's page lives in its class's tab: a link to the other tab lands there.
+    const found = plugin(name);
+    if (found && settingsSection(found) !== section) {
+      window.history.replaceState(null, '', pluginSettingsHref(found));
+      renderPluginSettings(name, settingsSection(found));
+      return;
+    }
     const main = page(t('set_title'));
     main.setAttribute('data-page', 'plugin-settings');
     settingsTabs(main, section);
@@ -1878,16 +1885,9 @@
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings':
         if (parts[1] === 'models' && state.session.models) renderModels();
-        else if ((parts[1] === 'plugins' || parts[1] === 'connectors') && parts[2]) {
-          // A plugin's page lives in its class's tab: a link to the other tab lands there.
-          const p = plugin(parts[2]);
-          if (p && settingsSection(p) !== parts[1]) {
-            window.history.replaceState(null, '', pluginSettingsHref(p));
-            render();
-            return;
-          }
-          renderPluginSettings(parts[2], parts[1]);
-        } else if (parts[1] === 'plugins') renderSettingsPlugins();
+        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2], 'plugins');
+        else if (parts[1] === 'connectors' && parts[2]) renderPluginSettings(parts[2], 'connectors');
+        else if (parts[1] === 'plugins') renderSettingsPlugins();
         else if (parts[1] === 'connectors') renderConnectors();
         else if (parts[1] === 'secretary' && parts[2] === '_core' && parts[3]) renderCorePrompt(parts[3]);
         else if (parts[1] === 'secretary' && parts[2] && parts[3]) renderPrompt(parts[2], parts[3]);
