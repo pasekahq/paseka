@@ -370,9 +370,9 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        repo = REPO_FLAG.search(p['scan'])
+        flag = REPO_FLAG.search(p['scan'])
         for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), repo.group(1) if repo else None)
+            key = (int(m.group(1)), flag.group(1) if flag else None)
             if key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
