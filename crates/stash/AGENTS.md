@@ -19,7 +19,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A value never appears in an error, a `Debug` output or a file in clear; errors name files and
   secret names only.
 - `connectors` is data only: one constant entry per connector (name, titles, capabilities,
-  secret names, hosts, check call) and the exit statuses of `paseka-tg connector NAME`. It runs
-  no check; that subcommand does. A new
+  secret names, hosts, check call, optional guide) and the exit statuses of `paseka-tg connector
+  NAME`. It runs no check; that subcommand does. A guide's steps are `src/guides/<name>.en.txt`
+  and the locale file `src/guides/<name>.ru.txt`, one step per line, with the links of each step
+  in the entry. A new
   connector is a new entry here, decided in its ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -1,0 +1,6 @@
+Choose one of the two kinds of personal access token on GitHub.
+Fine-grained: it works only on the repositories you pick, with only the permissions you pick. Make one here:
+Classic: the scopes you tick apply to every repository your account reaches. Make one here:
+The assistant can do on GitHub exactly what the token allows, so grant what you want it to do.
+Set an expiry date.
+Copy the token and send it to the bot with /secret GITHUB_TOKEN.

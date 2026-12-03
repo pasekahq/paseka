@@ -53,7 +53,7 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
     let mut request = ureq::http::Request::builder()
         .method(connector.check.method)
         .uri(format!("{}{}", base_url(connector), connector.check.path))
-        .header("Accept", "*/*")
+        .header("Accept", connector.check.accept)
         .header(
             connector.check.header,
             format!("{}{value}", connector.check.prefix),

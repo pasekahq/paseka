@@ -1,0 +1,21 @@
+{
+  "name": "github",
+  "title": "GitHub",
+  "capabilities": [
+    "tools"
+  ],
+  "secret": "GITHUB_TOKEN",
+  "state": "not_connected",
+  "observed": "not connected: no GITHUB_TOKEN in the stash",
+  "guide": [
+    {
+      "text": "Choose one of the two kinds of personal access token."
+    },
+    {
+      "text": "Make a fine-grained token here:",
+      "links": [
+        "https://github.com/settings/personal-access-tokens/new"
+      ]
+    }
+  ]
+}
