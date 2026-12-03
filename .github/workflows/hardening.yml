@@ -1,6 +1,6 @@
 name: Hardening
 
-# ADR-0161: the host hardening playbook deploy/ansible/hardening.yml on Ubuntu 24.04 LTS,
+# ADR-0162: the host hardening playbook deploy/ansible/hardening.yml on Ubuntu 24.04 LTS,
 # Ubuntu 26.04 LTS and Debian 13, each on x86_64 and native aarch64, in a systemd container
 # driven over real ssh by ci/ansible_run.py: refusals before any change, the lockout guard,
 # the first run with the OpenSSH backport, post-quantum algorithms only (classic ones refused),

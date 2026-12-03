@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stdlib test of the host hardening playbook `deploy/ansible/hardening.yml` (ADR-0161) on one
+"""Stdlib test of the host hardening playbook `deploy/ansible/hardening.yml` (ADR-0162) on one
 distribution image in a systemd container, driven over real ssh like an owner's first run.
 
 `client DIR` builds the pinned OpenSSH release (the role's defaults) into DIR: the controller's

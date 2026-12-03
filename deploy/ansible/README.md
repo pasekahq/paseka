@@ -1,6 +1,6 @@
 # Host hardening (Ansible)
 
-`hardening.yml` gives a fresh server base protection before paseka is installed (ADR-0161):
+`hardening.yml` gives a fresh server base protection before paseka is installed (ADR-0162):
 
 - **ssh with post-quantum hybrid algorithms only**: key exchange `mlkem768x25519-sha256`
   (ML-KEM-768 with X25519), host and user keys `ssh-mldsa44-ed25519` (ML-DSA-44 with Ed25519).

@@ -1,4 +1,4 @@
-# ADR-0161: Host hardening playbook with post-quantum-only ssh
+# ADR-0162: Host hardening playbook with post-quantum-only ssh
 
 Status: accepted
 Date: 2026-12-03

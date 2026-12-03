@@ -20,7 +20,7 @@
     dest: /etc/fail2ban/filter.d/sshd.local
     content: |
       # Managed by Ansible.
-      # paseka deploy/ansible, role paseka_hardening (ADR-0161).
+      # paseka deploy/ansible, role paseka_hardening (ADR-0162).
       [DEFAULT]
       _daemon = sshd(?:-session|-auth)?
     owner: root
