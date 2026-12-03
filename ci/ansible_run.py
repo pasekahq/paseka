@@ -138,7 +138,7 @@ class Box:
         )
         info = json.loads(sh(["docker", "inspect", name]).stdout)[0]["NetworkSettings"]
         self.ip = info["IPAddress"] or next(iter(info["Networks"].values()))["IPAddress"]
-        self.gateway = info["Gateway"] or next(iter(info["Networks"].values()))["Gateway"]
+        self.box.gateway = info["Gateway"] or next(iter(info["Networks"].values()))["Gateway"]
         deadline = time.time() + 120
         while time.time() < deadline:
             state = self.run("systemctl is-system-running", check=False).stdout.strip()
@@ -335,7 +335,7 @@ class Suite:
     def pq(self) -> None:
         # The runner's own address must not get banned by the refusals below; the ban scenario
         # takes this back.
-        self.box.run(f"fail2ban-client set sshd addignoreip {self.gateway}")
+        self.box.run(f"fail2ban-client set sshd addignoreip {self.box.gateway}")
         p = self.login(verbose=True, command="echo pq-ok")
         if p.returncode != 0 or "pq-ok" not in p.stdout:
             raise Failure(f"pq-login: exit {p.returncode}: {p.stderr[-2000:]}")
@@ -446,21 +446,21 @@ class Suite:
         self.idempotent("idempotent-manual", extra)
 
     def ban(self) -> None:
-        self.box.run(f"fail2ban-client set sshd delignoreip {self.gateway}")
+        self.box.run(f"fail2ban-client set sshd delignoreip {self.box.gateway}")
         for _ in range(8):
             self.login(user="nosuchuser")
         deadline = time.time() + 60
         while time.time() < deadline:
             status = self.box.run("fail2ban-client status sshd").stdout
-            if self.gateway in status:
+            if self.box.gateway in status:
                 break
             time.sleep(2)
         else:
-            raise Failure(f"ban: {self.gateway} not banned: {status}")
+            raise Failure(f"ban: {self.box.gateway} not banned: {status}")
         if reachable(self.box.ip, 22, 3) and self.login().returncode == 0:
             raise Failure("ban: the banned address still logs in")
         self.box.run("fail2ban-client unban --all")
-        self.ok("ban", f"{self.gateway} banned after failed logins of an unknown account, then unbanned")
+        self.ok("ban", f"{self.box.gateway} banned after failed logins of an unknown account, then unbanned")
 
     def main(self) -> None:
         try:

@@ -11,9 +11,9 @@
     update_cache: true
   when: _ph_apt_lists.matched == 0
 
-- name: Install the ssh server
+- name: Install the ssh server and client (the client checks the switched sshd)
   ansible.builtin.apt:
-    name: openssh-server
+    name: [openssh-server, openssh-client]
     state: present
     update_cache: true
     cache_valid_time: 3600
