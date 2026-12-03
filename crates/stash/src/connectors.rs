@@ -189,6 +189,37 @@ pub const CONNECTORS: &[Connector] = &[
             ],
         }),
     },
+    Connector {
+        name: "cloudflare",
+        title_en: "Cloudflare",
+        title_ru: "Cloudflare",
+        capabilities: &[Capability::Tools],
+        secrets: &["CLOUDFLARE_API_TOKEN"],
+        hosts: &["api.cloudflare.com:443"],
+        // Any user API token may verify itself, whatever it grants; an account-owned token answers
+        // only at its account's path.
+        check: Check {
+            what: "the token verification",
+            method: "GET",
+            path: "/client/v4/user/tokens/verify",
+            header: "Authorization",
+            prefix: "Bearer ",
+            body: "",
+            accept: "application/json",
+        },
+        guide: Some(Guide {
+            en: include_str!("guides/cloudflare.en.txt"),
+            ru: include_str!("guides/cloudflare.ru.txt"),
+            links: &[
+                &["https://dash.cloudflare.com/profile/api-tokens"],
+                &[],
+                &[],
+                &[],
+                &[],
+                &[],
+            ],
+        }),
+    },
 ];
 
 /// The connector named `name`.

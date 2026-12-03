@@ -92,46 +92,58 @@ fn connectors_in(socket: &Path, lang: Lang) -> Vec<ConnectorEntry> {
     serde_json::from_value(answer.result.expect("result")).expect("ConnectorEntry list")
 }
 
-/// The host's `connectors` answer in English with github's guide checked and taken out, so that
-/// the rest compares whole.
+/// The host's `connectors` answer in English with each guide checked and taken out, so that the
+/// rest compares whole.
 fn connectors(socket: &Path) -> Vec<ConnectorEntry> {
     let mut entries = connectors_in(socket, Lang::En);
     for entry in &mut entries {
         let guide = entry.guide.take();
-        if entry.name == "github" {
-            github_guide(&guide.expect("github has a guide"), "GITHUB_TOKEN");
-        } else {
-            assert_eq!(guide, None, "{}", entry.name);
+        match GUIDES.iter().find(|(name, ..)| *name == entry.name) {
+            Some(want) => checked_guide(&guide.expect("a guide"), want),
+            None => assert_eq!(guide, None, "{}", entry.name),
         }
     }
     entries
 }
 
-/// The links github's guide opens, in order.
-const GITHUB_LINKS: [&str; 2] = [
-    "https://github.com/settings/personal-access-tokens/new",
-    "https://github.com/settings/tokens/new",
+/// Each connector with a guide, its secret and the links its guide opens, in order.
+const GUIDES: [(&str, &str, &[&str]); 2] = [
+    (
+        "github",
+        "GITHUB_TOKEN",
+        &[
+            "https://github.com/settings/personal-access-tokens/new",
+            "https://github.com/settings/tokens/new",
+        ],
+    ),
+    (
+        "cloudflare",
+        "CLOUDFLARE_API_TOKEN",
+        &["https://dash.cloudflare.com/profile/api-tokens"],
+    ),
 ];
 
-/// Checks that `steps` open the fine-grained and the classic token pages, in that order, and that
-/// the last one names `/secret` with `secret`.
-fn github_guide(steps: &[ConnectorGuideStep], secret: &str) {
+/// Checks that `steps` open the links of `want` in its order and that the last one names
+/// `/secret` with its secret.
+fn checked_guide(steps: &[ConnectorGuideStep], want: &(&str, &str, &[&str])) {
+    let (name, secret, want) = *want;
     let links: Vec<&str> = steps
         .iter()
         .flat_map(|step| step.links.iter().flatten())
         .map(String::as_str)
         .collect();
-    assert_eq!(links, GITHUB_LINKS, "{steps:?}");
+    assert_eq!(links, want, "{name}: {steps:?}");
     let last = &steps.last().expect("a step").text;
     assert!(last.contains(&format!("/secret {secret}")), "{last}");
 }
 
 /// What each check calls, in registry order.
-const CALLS: [&str; 4] = [
+const CALLS: [&str; 5] = [
     "the key-for-token exchange at personal.connectapi.garmin.com",
     "the contents call of one page at api.exa.ai",
     "the model list at api.groq.com",
     "the signed-in user at api.github.com",
+    "the token verification at api.cloudflare.com",
 ];
 
 /// One entry per connector in registry order, each in `state` with the line and todo `line`
@@ -145,6 +157,7 @@ fn entries(
         ("exa", "Exa", ConnectorCapability::Tools),
         ("groq", "Groq", ConnectorCapability::Service),
         ("github", "GitHub", ConnectorCapability::Tools),
+        ("cloudflare", "Cloudflare", ConnectorCapability::Tools),
     ]
     .into_iter()
     .enumerate()
@@ -219,6 +232,7 @@ fn connectors_gives_each_state_with_its_todo_and_never_the_key() {
     let mut requests: Vec<String> = checks.requests.try_iter().collect();
     requests.sort();
     let mut want: Vec<String> = [
+        "GET /client/v4/user/tokens/verify HTTP/1.1",
         "GET /openai/v1/models HTTP/1.1",
         "GET /user HTTP/1.1",
         "POST /contents HTTP/1.1",
@@ -232,7 +246,7 @@ fn connectors_gives_each_state_with_its_todo_and_never_the_key() {
 }
 
 #[test]
-fn connectors_gives_github_its_guide_in_the_request_language_and_no_other_connector_one() {
+fn connectors_gives_each_guide_in_the_request_language_with_the_same_links_per_step() {
     let dir = Scratch::new();
     let stash = dir.0.join("stash");
     let checks = Checks::start();
@@ -253,20 +267,23 @@ fn connectors_gives_github_its_guide_in_the_request_language_and_no_other_connec
         assert_eq!(guide(&en, name), None, "{name}");
         assert_eq!(guide(&ru, name), None, "{name}");
     }
-    let en = guide(&en, "github").expect("an English guide");
-    let ru = guide(&ru, "github").expect("a Russian guide");
-    github_guide(&en, "GITHUB_TOKEN");
-    github_guide(&ru, "GITHUB_TOKEN");
-    assert_eq!(en.len(), ru.len());
-    for (en, ru) in en.iter().zip(&ru) {
-        assert_eq!(en.links, ru.links);
-        assert!(en.text.is_ascii(), "{}", en.text);
-        assert!(
-            ru.text
-                .chars()
-                .any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)),
-            "{}",
-            ru.text
-        );
+    for want in &GUIDES {
+        let name = want.0;
+        let en = guide(&en, name).expect("an English guide");
+        let ru = guide(&ru, name).expect("a Russian guide");
+        checked_guide(&en, want);
+        checked_guide(&ru, want);
+        assert_eq!(en.len(), ru.len(), "{name}");
+        for (en, ru) in en.iter().zip(&ru) {
+            assert_eq!(en.links, ru.links, "{name}");
+            assert!(en.text.is_ascii(), "{}", en.text);
+            assert!(
+                ru.text
+                    .chars()
+                    .any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)),
+                "{}",
+                ru.text
+            );
+        }
     }
 }

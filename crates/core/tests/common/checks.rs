@@ -11,11 +11,12 @@ use std::thread;
 use paseka_stash::{Secret, Store};
 
 /// The stash name and synthetic value of each connector's key, in registry order.
-pub(crate) const KEYS: [(&str, &str); 4] = [
+pub(crate) const KEYS: [(&str, &str); 5] = [
     ("GARMIN_API_KEY", "garmin-garmin-0000"),
     ("EXA_API_KEY", "exa-exa-exa-0000"),
     ("GROQ_API_KEY", "groq-groq-groq-0000"),
     ("GITHUB_TOKEN", "github-github-0000"),
+    ("CLOUDFLARE_API_TOKEN", "cloudflare-cloudflare-0000"),
 ];
 
 /// Puts the synthetic key of each of `names` into the stash under `stash`.
