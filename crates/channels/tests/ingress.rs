@@ -495,12 +495,10 @@ fn a_named_zone_is_read_from_the_first_directory_that_holds_it() {
 
 #[test]
 fn messages_no_handler_reads_are_counted_not_delivered() {
-    for name in ["contact"] {
-        let mut h = H::new();
-        empty(&h.send(&fixture(name), ms(0)));
-        assert_eq!(h.ingress.next_deadline(), None, "{name}");
-        assert_eq!(h.ingress.stats().unhandled, 1, "{name}");
-    }
+    let mut h = H::new();
+    empty(&h.send(&fixture("contact"), ms(0)));
+    assert_eq!(h.ingress.next_deadline(), None);
+    assert_eq!(h.ingress.stats().unhandled, 1);
     // A button press is a `Callback`; the ingress makes nothing of it (the guest gate's buttons
     // went to the gate before, ADR-0083) and counts it skipped.
     let mut h = H::new();
