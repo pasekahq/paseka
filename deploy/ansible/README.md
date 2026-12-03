@@ -1,0 +1,125 @@
+# Host hardening (Ansible)
+
+`hardening.yml` gives a fresh server base protection before paseka is installed (ADR-0162):
+
+- **ssh with post-quantum hybrid algorithms only**: key exchange `mlkem768x25519-sha256`
+  (ML-KEM-768 with X25519), host and user keys `ssh-mldsa44-ed25519` (ML-DSA-44 with Ed25519).
+  A break needs both halves broken; nothing classical alone is accepted. `WarnWeakCrypto` on.
+- **ssh keys only, no root, no passwords.**
+- **A firewall** (nftables): inbound dropped except ssh and the ports you list.
+- **fail2ban** on sshd.
+- **Automatic security updates** (unattended-upgrades).
+
+Supported: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 13, and Debian testing, on x86_64 and
+arm64. CI runs the playbook on each of them (workflow `hardening.yml`).
+
+## OpenSSH 10.6
+
+`ssh-mldsa44-ed25519` keys need OpenSSH 10.6 or newer on both ends. In December 2026 the
+supported distributions ship older versions:
+
+| Distribution | OpenSSH in its repositories | What the playbook does |
+|---|---|---|
+| Ubuntu 24.04 LTS | 9.6p1 | builds the pinned upstream release |
+| Ubuntu 26.04 LTS | 10.2p1 | builds the pinned upstream release |
+| Debian 13 | 10.0p1 (backports 10.3p1) | builds the pinned upstream release |
+| Debian testing (forky) | 10.6p2 | uses the distribution's package |
+
+The build is upstream portable OpenSSH (`paseka_hardening_openssh_version`, checked by its pinned
+SHA-256), compiled on the server into `/opt/paseka-openssh/<version>` in about two minutes.
+`ssh.service` runs it through a drop-in, and the distribution's `openssh-server` package stays
+installed. apt does not update this build: a newer pin in the role and a rerun does. Once your
+distribution ships 10.6 or newer, the next run switches to its package. To refuse the build,
+set `paseka_hardening_openssh_source=distro`; the run then stops on a distribution older than
+10.6.
+
+## Your computer
+
+You need OpenSSH 10.6 or newer on the computer you connect from (`ssh -V`):
+
+- Debian testing/unstable: `apt install openssh-client`.
+- macOS with Homebrew: `brew install openssh` (check `ssh -V`; use `$(brew --prefix)/bin/ssh`).
+- Anywhere else, until your system has it: build the same release,
+  `./configure && make ssh ssh-keygen`, from the tarball in the role's defaults.
+
+PuTTY, most mobile ssh apps and older OpenSSH cannot connect to a hardened server yet.
+
+Make the key and copy its public half to the server's account (any way that works now, for
+example `ssh-copy-id -i ~/.ssh/id_mldsa44_ed25519.pub admin@SERVER`, or let the playbook add it):
+
+```sh
+ssh-keygen -t mldsa44-ed25519 -f ~/.ssh/id_mldsa44_ed25519
+```
+
+Then connect as usual: `ssh admin@SERVER`. OpenSSH 10.6 tries `~/.ssh/id_mldsa44_ed25519` by
+default. The server gets a new host key, so ssh asks once about `ssh-mldsa44-ed25519`; the run
+prints its fingerprint.
+
+## Run it
+
+You need an account on the server that may use sudo (the playbook turns root logins off), and
+ansible-core 2.17 or newer on your computer (CI uses the version in
+`deploy/ansible/requirements.lock`).
+
+```sh
+cp inventory.example.ini inventory.ini   # fill in the address and account
+ansible-playbook -i inventory.ini hardening.yml
+```
+
+The first run may connect with your current (classic) key; it authorizes the post-quantum key's
+`.pub`. Every later run connects with the post-quantum key:
+`-e ansible_ssh_private_key_file=~/.ssh/id_mldsa44_ed25519`.
+
+### It does not lock you out
+
+Before sshd changes, the playbook starts a temporary sshd with exactly the new settings on port
+22022 and logs in to it with your post-quantum key, through your current ssh connection (no port
+is opened). Only when that login works does the real sshd switch; after the switch it checks the
+real port again and rolls back if that fails. If the probe fails the run stops with
+`STOPPED, NOTHING CHANGED IN SSHD` and the reason. Common reasons: the client is older than
+10.6, the key is passphrase-protected and not in `ssh-agent`, the `.pub` is not the key's.
+
+Running on the server itself (no key of yours there)? Use the manual probe: the run prints a
+command, and you run it from your computer while it waits.
+
+```sh
+ansible-playbook -i inventory.ini hardening.yml \
+  -e paseka_hardening_probe=manual \
+  -e '{"paseka_hardening_admin_pubkeys": ["ssh-mldsa44-ed25519 AAAA... you@laptop"]}'
+```
+
+## Variables
+
+All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely to set:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `paseka_hardening_admin_user` | the account Ansible connects as | the account that logs in after hardening; not root, may use sudo |
+| `paseka_hardening_admin_pubkeys` | `[]` | more `ssh-mldsa44-ed25519` public keys to authorize |
+| `paseka_hardening_probe_private_key` | `~/.ssh/id_mldsa44_ed25519` | your post-quantum key, with its `.pub` beside it |
+| `paseka_hardening_controller_ssh` | `ssh` | your ssh client, 10.6 or newer |
+| `paseka_hardening_probe` / `_probe_via` | `controller` / `jump` | `manual`; `direct` logs in to the probe port instead of through the connection |
+| `paseka_hardening_ssh_port` | `22` | the ssh port |
+| `paseka_hardening_tcp_ports`, `_udp_ports` | `[]` | other ports the firewall opens, for example `[80, 443]` |
+| `paseka_hardening_ssh_allow_users` | `[]` | optional `AllowUsers` |
+| `paseka_hardening_ssh_penalty_exempt` | `[]` | addresses (CIDR) sshd's own per-source penalties never refuse |
+| `paseka_hardening_fail2ban_ignoreip` | `[]` | addresses fail2ban never bans |
+| `paseka_hardening_openssh_source` | `auto` | `distro` or `backport` |
+| `paseka_hardening_auto_reboot` | `false` | reboot after updates that need it, at `_auto_reboot_time` |
+| `paseka_hardening_firewall`, `_fail2ban`, `_auto_updates` | `true` | turn a part off |
+
+## What it changes on the server
+
+- `/etc/ssh/paseka/sshd_config` and `/etc/systemd/system/ssh.service.d/50-paseka-pq.conf`;
+  `ssh.socket` disabled and masked; host key `/etc/ssh/ssh_host_mldsa44_ed25519_key`. The
+  distribution's `/etc/ssh/sshd_config` and `sshd_config.d/` are no longer read: change the
+  role's variables, not those files.
+- `/opt/paseka-openssh/<version>` (the build, when needed).
+- `/etc/paseka/firewall.nft` and `paseka-firewall.service` (`nft list table inet paseka_filter`).
+- `/etc/fail2ban/jail.d/paseka-sshd.local`, `/etc/fail2ban/filter.d/sshd.local`
+  (`fail2ban-client status sshd`).
+- `/etc/apt/apt.conf.d/20auto-upgrades`, `/etc/apt/apt.conf.d/52paseka-unattended-upgrades`.
+- The admin account's `~/.ssh/authorized_keys` (keys added, none removed).
+
+To undo the ssh part: remove the drop-in, `systemctl daemon-reload`, `systemctl unmask ssh.socket`
+(Ubuntu: `systemctl enable --now ssh.socket`), `systemctl restart ssh.service`.

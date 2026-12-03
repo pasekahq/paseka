@@ -1,0 +1,81 @@
+name: Hardening
+
+# ADR-0162: the host hardening playbook deploy/ansible/hardening.yml on Ubuntu 24.04 LTS,
+# Ubuntu 26.04 LTS and Debian 13, each on x86_64 and native aarch64, in a systemd container
+# driven over real ssh by ci/ansible_run.py: refusals before any change, the lockout guard,
+# the first run with the OpenSSH backport, post-quantum algorithms only (classic ones refused),
+# firewall, fail2ban, automatic updates, idempotence and the manual probe. Debian testing
+# (OpenSSH 10.6 in the distribution, no backport) runs informationally. Path-filtered, so not a
+# required check; weekly, because the images and their packages move.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/ansible/**"
+      - "ci/ansible_run.py"
+      - "deploy/ansible/requirements.lock"
+      - ".github/workflows/hardening.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/ansible/**"
+      - "ci/ansible_run.py"
+      - "deploy/ansible/requirements.lock"
+      - ".github/workflows/hardening.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hardening-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  playbook:
+    name: ${{ matrix.image }} ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "ubuntu:26.04", "debian:trixie"]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - image: "debian:testing"
+            runner: ubuntu-24.04
+            backport: "no"
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.image == 'debian:testing' }}
+    timeout-minutes: 45
+    env:
+      IMAGE: ${{ matrix.image }}
+      BACKPORT: ${{ matrix.backport || 'yes' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The controller's ssh: the release the role pins, built once per architecture and pin.
+      - id: client
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/openssh-client
+          key: openssh-client-${{ runner.arch }}-${{ hashFiles('deploy/ansible/roles/paseka_hardening/defaults/main.yml', 'ci/ansible_run.py') }}
+      - name: Build the controller's OpenSSH
+        if: steps.client.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential libssl-dev zlib1g-dev
+          python3 ci/ansible_run.py client "$HOME/openssh-client"
+      - name: Install ansible-core from the lock
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install -q --require-hashes --no-deps -r deploy/ansible/requirements.lock
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" --version
+      - name: Syntax check
+        run: |
+          printf '[all]\nx ansible_host=127.0.0.1\n' > "$RUNNER_TEMP/syntax.ini"
+          "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i "$RUNNER_TEMP/syntax.ini" --syntax-check deploy/ansible/hardening.yml
+      - name: Playbook on ${{ matrix.image }}
+        run: python3 ci/ansible_run.py run --image "$IMAGE" --openssh "$HOME/openssh-client" --ansible "$RUNNER_TEMP/ansible/bin" --backport "$BACKPORT"

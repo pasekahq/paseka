@@ -240,7 +240,9 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    or a unit its command lines name, has run a command `finished_wait_s`, 600, or longer that waits on a pull request
    merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago; read
    through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
-   `inspect.MAX_PULLS` lookups per card; a failed lookup is this condition's error) and
+   `inspect.MAX_PULLS` lookups per card; a command without `--repo` is looked up with the explicit `--repo` of its
+   cwd's GitHub origin, else of the card workspace's only GitHub repository (`inspect.default_repo`); a failed lookup
+   skips that card only: a `skipped` entry, not an error) and
    `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running card
    whose head waits on no pull request or workflow run that is still pending; once per card and pid);
 3. publishes its own unpublished outbox rows through the delivery adapter.
@@ -249,8 +251,9 @@ An alert is a reminder card of the actor `watchdog` (class `system`, title `watc
 `watchdog:<key>:<n>`), due at once with the outbox event `hive:<card>:watchdog_alert` whose payload carries the text,
 `condition`, `key` and `facts`; the meta row `watchdog:<key>` keeps the last alert of the key. The text is a fixed
 template of the facts, never model output. The secretary claims, sends and withdraws it as a reminder; the dispatcher's
-tick sends it as an overdue reminder too. The summary `{sent, lock, fired, published, errors}` is one JSON line on
-stdout; a source that fails is one stderr line each, the other conditions still run, and the exit is 1.
+tick sends it as an overdue reminder too. The summary `{sent, lock, fired, published, errors, skipped}` is one JSON
+line on stdout; a source that fails is one stderr line each, the other conditions still run, and the exit is 1; a card a
+condition could not check (`skipped`) is one stderr line `hive: watchdog: skipped: ...` each and leaves the exit 0.
 
 ## Rotation
 
