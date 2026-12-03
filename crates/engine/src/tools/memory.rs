@@ -35,13 +35,17 @@ const DESCRIPTION: &str = "Save durable facts to persistent memory that survive 
     free room AND add new ones, even when an add alone would overflow. The response reports \
     current/limit chars and confirms completion; one batch call finishes the update, so don't \
     repeat it. Use the bare action/content/old_text fields only for a single lone change.\n\n\
-    WHEN: save proactively when the user states a preference, correction, or personal detail, \
-    or you learn a stable fact about their environment, conventions, or workflow. Priority: \
-    user preferences & corrections > environment facts > procedures. The best memory stops \
-    the user repeating themselves.\n\nIF FULL: an add is rejected with the current entries \
+    WHEN: save proactively when the user states a preference about how you work or a \
+    correction of you, or you learn a stable fact about their environment, conventions, or \
+    workflow. Priority: user preferences & corrections > environment facts > procedures. The \
+    best memory stops the user repeating themselves.\n\nNOT HERE: facts about the user's \
+    life (people, affairs, work, money, documents, places, events, dates), even when the \
+    user says 'remember': propose those to the garden with garden_propose when you have it; \
+    only without that tool do they come here.\n\nIF FULL: an add is rejected with the current entries \
     shown. Reissue as ONE batch that removes or shortens enough stale entries and adds the new \
-    one together.\n\nTARGETS: 'user' = who the user is (name, role, preferences, style). \
-    'memory' = your notes (environment, conventions, tool quirks, lessons).\n\nSKIP: \
+    one together.\n\nTARGETS: 'user' = how the user wants you to work (name, role, \
+    preferences, style). 'memory' = your notes (environment, conventions, tool quirks, \
+    lessons).\n\nSKIP: \
     trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, \
     completed-work logs, temporary TODO state (use session_search for those). Reusable \
     procedures belong in a skill, not memory.";
@@ -721,4 +725,16 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DESCRIPTION;
+
+    #[test]
+    fn the_memory_tool_sends_facts_about_the_owners_life_to_the_garden() {
+        assert!(DESCRIPTION.contains("NOT HERE: facts about the user's"));
+        assert!(DESCRIPTION.contains("propose those to the garden with garden_propose"));
+        assert!(!DESCRIPTION.contains("personal detail"));
+    }
 }

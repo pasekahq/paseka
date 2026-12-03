@@ -501,6 +501,54 @@ fn seedbed_records_go_through_the_model_to_seedbed_done_with_their_evidence() {
     assert_eq!(lines.last().unwrap()["stop"], "done");
 }
 
+/// The regression of seed 9436 of the owner's garden (issue 08445638bb5e8030e296): a line of a
+/// 2026-10-19 log section about a contractor vacancy, imported with its file's date 2026-11-22,
+/// became an `employer` fact about the owner dated 2026-11-22. The model now sees the record's
+/// source_ref and its section date and not the file's date, and a fact it leaves undated starts
+/// on the section's date.
+#[test]
+fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule() {
+    let section = 1_792_368_000.0; // 2026-10-19
+    let file_date = 1_795_305_600.0; // 2026-11-22
+    let fixture: c7::ProposeRequest =
+        serde_json::from_str(include_str!("fixtures/night/seed-9436.json")).unwrap();
+    assert_eq!(fixture.valid_from, Some(file_date));
+    let answer = json!({"records": [
+        {"ref": "seed:1", "candidates": [{"entity": "Bellingcat", "kind": "event",
+            "fact": "Bellingcat offers an AI Engineer contract of 20 or 40 h/week.",
+            "confidence": 0.7}]}]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], Vec::new());
+    rig.state.lock().unwrap().seeds.push(Seed {
+        seq: 1,
+        candidate: fixture.clone(),
+        done: None,
+    });
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let turn: Value = serde_json::from_slice(&rig.gateway.requests()[0].body).unwrap();
+    let prompt = turn["messages"][0]["content"][0]["text"].as_str().unwrap();
+    let line: Value = serde_json::from_str(prompt.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        line["source_ref"].as_str(),
+        Some(fixture.source_ref.as_str())
+    );
+    assert_eq!(line["section_date"], "2026-10-19");
+    assert!(
+        line.get("valid_from").is_none(),
+        "the file's date never reaches the model as the fact's start: {prompt}"
+    );
+    let system = turn["system"].as_str().unwrap();
+    assert!(system.contains("Keep the subject of the clause each fact comes from"));
+    assert!(system.contains("never a current-state fact or an attribute such as employer"));
+    let state = rig.state.lock().unwrap();
+    let done = &state.seeds[0].done.as_ref().unwrap()[0];
+    assert_eq!(done.entity.as_deref(), Some("Bellingcat"));
+    assert_eq!(done.source_ref, fixture.source_ref);
+    assert_eq!(done.valid_from, Some(section));
+    assert_eq!(done.observed_at, Some(section));
+}
+
 #[test]
 fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night() {
     let rig = Rig::new(

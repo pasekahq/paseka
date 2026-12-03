@@ -2,7 +2,8 @@
 //! `paseka-engine run` on the fake gateway: the seed in force gives the prompt the code built
 //! before, an owner edit reaches the next new session only, an agent's proposal made with
 //! `core_prompt_propose` stays out until the owner confirms it, a new seed keeps an owner
-//! edit and flags it, and the background-work flow follows `engine.language`.
+//! edit and flags it, the background-work flow and the memory guidance follow `engine.language`,
+//! and the memory guidance sends facts the owner asks to remember to the garden (ADR-0161).
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,7 +16,7 @@ use std::process::Command;
 
 use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
 use paseka_contracts::config::Language;
-use paseka_engine::prompt::core::{BACKGROUND_WORK, Core};
+use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE};
 use paseka_engine::prompt::store::{self, Seed, Store};
 use paseka_engine::wire::c6::{
     CorePromptHistory, CorePromptKind, CorePrompts, PromptAuthor, PromptStatus,
@@ -423,4 +424,107 @@ fn the_background_work_prompt_is_listed_edited_and_restored_to_the_install_langu
     let back = history("core_prompt_restore", json!({"id": BACKGROUND_WORK}));
     assert_eq!(back.prompt.text, seed);
     assert_eq!(back.prompt.author, PromptAuthor::Seed);
+}
+
+/// The shipped memory guidance in `language`.
+fn memory_guidance(language: Language) -> String {
+    Core::defaults(None, language)
+        .text(MEMORY_GUIDANCE)
+        .unwrap()
+        .to_owned()
+}
+
+/// The guidance of the release before ADR-0161 opened with this line and sent durable facts,
+/// personal ones included, to the memory tool.
+const OLD_MEMORY_GUIDANCE: &str = "You have persistent memory across sessions. Save durable \
+facts using the memory tool: user preferences, environment details, tool quirks, and stable \
+conventions.";
+
+#[test]
+fn the_memory_guidance_sends_remembered_facts_to_the_garden_in_both_languages() {
+    let en = memory_guidance(Language::En);
+    assert!(!cyrillic(&en));
+    assert!(
+        en.contains("propose it at once with garden_propose"),
+        "{en}"
+    );
+    assert!(
+        en.contains("Do not put such facts into MEMORY.md or USER.md"),
+        "{en}"
+    );
+    assert!(
+        en.contains("holds only short working agreements about how you behave"),
+        "{en}"
+    );
+    assert!(en.contains("Without the garden_propose tool"), "{en}");
+    assert!(
+        !en.contains("Save durable facts using the memory tool"),
+        "{en}"
+    );
+    let ru = memory_guidance(Language::Ru);
+    assert!(cyrillic(&ru));
+    assert!(
+        ru.contains("garden_propose") && ru.contains("source_ref"),
+        "{ru}"
+    );
+    assert!(ru.contains("MEMORY.md") && ru.contains("USER.md"), "{ru}");
+    // The garden comes before the memory stores, and the memory tool only after both.
+    let garden = ru.find("garden_propose").unwrap();
+    assert!(garden < ru.find("MEMORY.md").unwrap(), "{ru}");
+    assert_ne!(en, ru);
+    for (name, language, other) in [
+        ("en", Language::En, Language::Ru),
+        ("ru", Language::Ru, Language::En),
+    ] {
+        let (fake, _dir, engine) = serve_in(name, vec![text_step("Done.")]);
+        let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Remember my dentist.");
+        c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
+        let system = systems(&fake).remove(0);
+        assert!(
+            system.contains(&memory_guidance(language)),
+            "{name}: {system}"
+        );
+        assert!(
+            !system.contains(&memory_guidance(other)),
+            "{name}: {system}"
+        );
+    }
+}
+
+#[test]
+fn a_host_on_the_old_memory_seed_gets_the_new_one_and_an_owner_edit_stays() {
+    let old = || {
+        let mut seeds = shipped();
+        for seed in &mut seeds {
+            if seed.id == MEMORY_GUIDANCE {
+                OLD_MEMORY_GUIDANCE.clone_into(&mut seed.text);
+            }
+        }
+        seeds
+    };
+    let core = Core::defaults(None, Language::En);
+    let dir = Scratch::new();
+
+    let mut untouched = Store::open(&dir.path("untouched.sqlite3")).unwrap();
+    untouched.sync(&old(), 1).unwrap();
+    let applied = untouched.apply(&shipped(), &core, 2).unwrap();
+    assert_eq!(
+        applied.text(MEMORY_GUIDANCE).unwrap(),
+        memory_guidance(Language::En)
+    );
+
+    let mut edited = Store::open(&dir.path("edited.sqlite3")).unwrap();
+    edited
+        .set(
+            &old(),
+            MEMORY_GUIDANCE,
+            "Mine: keep everything in MEMORY.md.",
+            1,
+        )
+        .unwrap();
+    let applied = edited.apply(&shipped(), &core, 2).unwrap();
+    assert_eq!(
+        applied.text(MEMORY_GUIDANCE).unwrap(),
+        "Mine: keep everything in MEMORY.md."
+    );
 }

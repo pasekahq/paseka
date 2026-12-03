@@ -57,24 +57,32 @@ Only serialize calls when a later call genuinely depends on an earlier \
 call's result (e.g. you must read a file before you can patch it). When \
 in doubt and the calls are independent, batch them.";
 
-/// Guidance that comes with the `memory` tool: what to save and how to phrase it; the seed of
-/// `core::MEMORY_GUIDANCE`.
-const MEMORY_GUIDANCE: &str = "You have persistent memory across sessions. Save durable \
-facts using the memory tool: user preferences, environment details, tool quirks, and stable \
-conventions. Memory is injected into every turn, so keep it compact and focused on facts that will still matter later.\n\
-Prioritize what reduces future user steering — the most valuable memory is one that prevents \
-the user from having to correct or remind you again. User preferences and recurring \
-corrections matter more than procedural task details.\nDo NOT save task progress, session \
-outcomes, completed-work logs, or temporary TODO state to memory; use session_search to \
-recall those from past transcripts. Specifically: do not record PR numbers, issue numbers, \
-commit SHAs, 'fixed bug X', 'submitted PR Y', 'Phase N done', file counts, or any artifact \
-that will be stale in 7 days. If a fact will be stale in a week, it does not belong in \
-memory. If you've discovered a new way to do something, solved a problem that could be \
-necessary later, save it as a skill with the skill tool.\nWrite memories as declarative \
-facts, not instructions to yourself. 'User prefers concise responses' ✓ — 'Always respond \
-concisely' ✗. 'Project uses pytest with xdist' ✓ — 'Run tests with pytest -n 4' ✗. Imperative \
-phrasing gets re-read as a directive in later sessions and can cause repeated work or \
-override the user's current request. Procedures and workflows belong in skills, not memory.";
+/// Guidance that comes with the `memory` tool: what goes to the garden and what to the memory
+/// stores, and how to phrase a memory entry; the English seed of `core::MEMORY_GUIDANCE`
+/// (ADR-0161: facts the owner asks to remember go to the garden, not to MEMORY.md).
+const MEMORY_GUIDANCE: &str = "You have two places to remember things across sessions.\n\
+Facts about the owner's life go to the garden: about him, the people around him, his affairs, \
+work, money, documents, places, events and dates. When the owner asks you to remember such a \
+fact (\"remember\", \"note that\", \"don't forget\") or corrects one, propose it at once with \
+garden_propose: one self-contained fact per call, naming who or what it is about, its date when \
+there is one, and source_ref the message. Do not put such facts into MEMORY.md or USER.md, and \
+do not keep them only in the conversation. Without the garden_propose tool (no garden is \
+configured), save them with the memory tool instead, compactly.\n\
+The memory tool (MEMORY.md and USER.md, injected into every turn, small and capped) holds only \
+short working agreements about how you behave: the owner's preferences about style and \
+conduct, his recurring corrections of you, environment details, tool quirks and stable \
+conventions. Prioritize what reduces future user steering: the most valuable entry is one that \
+prevents the owner from having to correct or remind you again.\n\
+Do NOT save task progress, session outcomes, completed-work logs, or temporary TODO state; use \
+session_search to recall those from past transcripts. Do not record PR numbers, issue numbers, \
+commit SHAs, 'fixed bug X', 'submitted PR Y', 'Phase N done', file counts, or any artifact that \
+will be stale in 7 days. If you've discovered a new way to do something, solved a problem that \
+could be necessary later, save it as a skill with the skill tool.\n\
+Write memory entries as declarative facts, not instructions to yourself. 'User prefers concise \
+responses' ✓ — 'Always respond concisely' ✗. 'Project uses pytest with xdist' ✓ — 'Run tests \
+with pytest -n 4' ✗. Imperative phrasing gets re-read as a directive in later sessions and can \
+cause repeated work or override the user's current request. Procedures and workflows belong in \
+skills, not memory.";
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday",
