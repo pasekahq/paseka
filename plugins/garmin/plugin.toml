@@ -1,11 +1,11 @@
-# The garmin source plugin (ADR-0141 section 4, ADR-0151): the owner's Garmin steps and workouts
-# through Garmin's official Personal API with the owner's own key, saved with /secret. Its JSON
-# form is C12 `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru`
-# are one text per language.
+# The garmin data connector (ADR-0151, ADR-0160): the owner's Garmin steps and workouts through
+# Garmin's official Personal API with the owner's own key, saved with /secret, sent as the C12
+# types `steps_day` and `workout`. Its JSON form is C12 `Manifest`; read with the strict TOML
+# subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.1.0"
-contract = "0.1.6"
-class = "product"
+version = "0.2.0"
+contract = "0.1.9"
+class = "connector"
 default_enabled = false
 title_en = "Garmin"
 title_ru = "Garmin"
@@ -87,6 +87,23 @@ description_en = "Open questions about Garmin («Ждёт вас»): list them, 
 description_ru = "Открытые вопросы о Garmin («Ждёт вас»): список или ответ владельца. После первой синхронизации — один вопрос, загрузить ли историю, с предпросмотром."
 input = "schema/tools.json#/garmin_waiting/input"
 output = "schema/tools.json#/garmin_waiting/output"
+
+[[tool]]
+name = "garmin_replay"
+kind = "write"
+faces = ["client"]
+description_en = "Send the stored records of a type again (steps_day or workout, from a day on when given) as data events; the host calls it when a consumer of the type is turned on. Consumers keep each record once, so nothing is doubled."
+description_ru = "Отправить сохранённые записи типа заново (steps_day или workout, с указанного дня) событиями данных; хост вызывает это, когда включается потребитель типа. Дублей не бывает."
+input = "schema/tools.json#/garmin_replay/input"
+output = "schema/tools.json#/garmin_replay/output"
+
+[[provides]]
+type = "steps_day"
+replay = "garmin_replay"
+
+[[provides]]
+type = "workout"
+replay = "garmin_replay"
 
 [[setting]]
 key = "history_days"
