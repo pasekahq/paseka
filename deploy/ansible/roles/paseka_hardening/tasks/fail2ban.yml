@@ -19,7 +19,7 @@
   ansible.builtin.copy:
     dest: /etc/fail2ban/filter.d/sshd.local
     content: |
-      # {{ ansible_managed | comment | trim }}
+      # Managed by Ansible.
       # paseka deploy/ansible, role paseka_hardening (ADR-0161).
       [DEFAULT]
       _daemon = sshd(?:-session|-auth)?

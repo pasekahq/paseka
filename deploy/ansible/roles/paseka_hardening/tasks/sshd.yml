@@ -42,6 +42,15 @@
   loop_control:
     label: "{{ item.split()[:1] | join }} {{ item.split()[2:] | join(' ') }}"
 
+# sshd -t (and the probe) need it; ssh.service makes it only while it runs.
+- name: Make sure sshd's privilege separation directory exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Write the candidate sshd config
   ansible.builtin.template:
     src: sshd_config.j2

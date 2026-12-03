@@ -26,14 +26,6 @@
     path: "{{ _ph_probe_dir }}/ok"
     state: absent
 
-- name: Make sure sshd's privilege separation directory exists
-  ansible.builtin.file:
-    path: /run/sshd
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
 - name: Write the probe config (the candidate on the probe port, with a fixed command)
   ansible.builtin.template:
     src: sshd_config.j2

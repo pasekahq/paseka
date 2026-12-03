@@ -370,7 +370,7 @@ class Suite:
             "pubkeyacceptedalgorithms": "ssh-mldsa44-ed25519",
             "casignaturealgorithms": "ssh-mldsa44-ed25519",
             "hostbasedacceptedalgorithms": "ssh-mldsa44-ed25519",
-            "warnweakcrypto": "yes",
+            "warnweakcrypto": "true",
             "permitrootlogin": "no",
             "passwordauthentication": "no",
             "kbdinteractiveauthentication": "no",
