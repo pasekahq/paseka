@@ -6,6 +6,10 @@ Affects: crates/plugin-activity, plugins/activity, crates/core, crates/plugin-ga
 Amends: ADR-0141 (section 2, «the package ships no list of kinds», and section 4, «steps are a kind like any other»), ADR-0147 (phase 2, the device-type question)
 Relates to: ADR-0151 (the garmin source plugin), ADR-0130 (a plugin's settings have one place, Settings → Plugins)
 
+Amended by ADR-0160: the run types per source (section 3) move into the connectors, which map their
+native types to the C12 `sport` vocabulary; the question of section 5 is asked once per `sport`,
+not per source and type.
+
 ## Context
 
 The owner, after the Garmin history arrived (2026-12-01, msg 15261 and msg 15268):
