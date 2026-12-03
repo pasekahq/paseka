@@ -1,0 +1,48 @@
+---
+# An nftables table of its own, loaded by its own unit: other tables (fail2ban's, Docker's) are
+# never flushed, and the table is replaced atomically.
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+
+- name: Make /etc/paseka
+  ansible.builtin.file:
+    path: /etc/paseka
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the ruleset
+  ansible.builtin.template:
+    src: firewall.nft.j2
+    dest: /etc/paseka/firewall.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  register: _ph_fw_rules
+
+- name: Write the firewall unit
+  ansible.builtin.template:
+    src: paseka-firewall.service.j2
+    dest: /etc/systemd/system/paseka-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: _ph_fw_unit
+
+- name: Start the firewall at boot and now
+  ansible.builtin.systemd_service:
+    name: paseka-firewall.service
+    enabled: true
+    state: started
+    daemon_reload: "{{ _ph_fw_unit is changed }}"
+  register: _ph_fw_started
+
+- name: Load a changed ruleset
+  ansible.builtin.systemd_service:
+    name: paseka-firewall.service
+    state: reloaded
+  when: (_ph_fw_rules is changed or _ph_fw_unit is changed) and _ph_fw_started is not changed

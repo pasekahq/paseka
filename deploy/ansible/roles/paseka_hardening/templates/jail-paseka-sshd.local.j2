@@ -1,0 +1,16 @@
+# {{ ansible_managed | comment | trim }}
+# paseka deploy/ansible, role paseka_hardening (ADR-0161).
+[sshd]
+enabled = true
+backend = systemd
+journalmatch = _SYSTEMD_UNIT=ssh.service
+mode = aggressive
+port = {{ paseka_hardening_ssh_port | int }}
+banaction = nftables[type=multiport]
+maxretry = {{ paseka_hardening_fail2ban_maxretry | int }}
+findtime = {{ paseka_hardening_fail2ban_findtime }}
+bantime = {{ paseka_hardening_fail2ban_bantime }}
+bantime.increment = true
+bantime.maxtime = 1w
+ignoreip = 127.0.0.1/8 ::1{% for ip in paseka_hardening_fail2ban_ignoreip %} {{ ip }}{% endfor %}
+

@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Stdlib test of the host hardening playbook `deploy/ansible/hardening.yml` (ADR-0161) on one
+distribution image in a systemd container, driven over real ssh like an owner's first run.
+
+`client DIR` builds the pinned OpenSSH release (the role's defaults) into DIR: the controller's
+ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's computer.
+
+`run --image IMAGE --openssh DIR --ansible BIN [--backport yes|no]`, in order, each a check:
+  refused   the role stops before any change (changed=0) with its own line for a controller ssh
+            older than 10.6, a classic probe key, root as the admin account and an account
+            without sudo;
+  lockout   a probe login that sshd refuses (the controller's private key does not match the
+            .pub beside it) stops the run before the live sshd changes: no drop-in, no probe
+            sshd left, and the classic login still works;
+  first     the default run (probe through the current connection) over a classic key: the
+            backport built (or not, on a distribution with OpenSSH 10.6), sshd switched;
+  pq        the post-quantum login works with ML-KEM and ML-DSA negotiated; a classic key
+            exchange, sntrup761, a classic host key type, a classic user key, root, password and
+            keyboard-interactive, and the runner's own older ssh are each refused; sshd -T shows
+            exactly the hybrid lists, WarnWeakCrypto, no root and no passwords; ssh.socket
+            masked; the firewall passes ssh and the listed port and drops another; fail2ban's sshd
+            jail runs; unattended-upgrades is on and its dry run passes;
+  idempotent a second run over the post-quantum key changes nothing;
+  manual    a changed sshd setting with the manual probe: the run waits until a login on the
+            probe port (opened in the firewall for it) comes, then switches; a rerun changes
+            nothing;
+  ban       repeated logins of an unknown account get the runner's address banned by fail2ban
+            through nftables.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+from annotations import annotate
+
+ROOT = Path(__file__).resolve().parent.parent
+PLAYBOOK = ROOT / "deploy/ansible/hardening.yml"
+DEFAULTS = ROOT / "deploy/ansible/roles/paseka_hardening/defaults/main.yml"
+ADMIN = "admin"
+PROBE_PORT = 22022
+OPEN_PORT = 8443
+CLOSED_PORT = 8081
+DOCKERFILE = """\
+ARG IMAGE
+FROM ${IMAGE}
+ENV container=docker DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \\
+ && apt-get install -y --no-install-recommends systemd systemd-sysv dbus openssh-server sudo \\
+    python3 python3-apt iproute2 ca-certificates \\
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash -G sudo admin && usermod -p '*' admin \\
+ && useradd -m -s /bin/bash nosudo && usermod -p '*' nosudo \\
+ && echo 'admin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/admin && chmod 0440 /etc/sudoers.d/admin
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+"""
+
+
+class Failure(Exception):
+    pass
+
+
+def pins() -> tuple[str, str, str]:
+    """The role's OpenSSH version, SHA-256 and URL template from its defaults."""
+    text = DEFAULTS.read_text()
+
+    def value(key: str) -> str:
+        m = re.search(rf'^{key}:\s*"?([^"\n]+)"?\s*$', text, re.M)
+        if not m:
+            raise Failure(f"{DEFAULTS}: no {key}")
+        return m.group(1).strip()
+
+    version = value("paseka_hardening_openssh_version")
+    url = value("paseka_hardening_openssh_url").replace(
+        "{{ paseka_hardening_openssh_version }}", version
+    )
+    return version, value("paseka_hardening_openssh_sha256"), url
+
+
+def sh(argv: list[str], timeout: float = 120, check: bool = True, **kw) -> subprocess.CompletedProcess:
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kw)
+    if check and p.returncode != 0:
+        raise Failure(f"{' '.join(argv[:6])}: exit {p.returncode}: {(p.stderr or p.stdout)[-1500:]}")
+    return p
+
+
+def build_client(out: Path) -> None:
+    version, sha256, url = pins()
+    work = Path(tempfile.mkdtemp(prefix="openssh-src-"))
+    tarball = work / f"openssh-{version}.tar.gz"
+    with urllib.request.urlopen(url, timeout=120) as r:
+        tarball.write_bytes(r.read())
+    got = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    if got != sha256:
+        raise Failure(f"{url}: sha256 {got}, the role pins {sha256}")
+    sh(["tar", "xzf", str(tarball), "-C", str(work)])
+    src = work / f"openssh-{version}"
+    sh(["./configure", "--without-zlib-version-check"], timeout=600, cwd=src)
+    sh(["make", f"-j{os.cpu_count() or 2}", "ssh", "ssh-keygen"], timeout=1200, cwd=src)
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("ssh", "ssh-keygen"):
+        shutil.copy2(src / name, out / name)
+    v = sh([str(out / "ssh"), "-V"]).stderr.strip()
+    annotate("notice", "client", f"built {v} from {url} (sha256 {sha256})")
+
+
+class Box:
+    """One systemd container of the image under test."""
+
+    def __init__(self, image: str, name: str) -> None:
+        self.name = name
+        tag = f"paseka-hardening-test:{re.sub(r'[^a-z0-9.]+', '-', image)}"
+        sh(
+            ["docker", "build", "--build-arg", f"IMAGE={image}", "-t", tag, "-"],
+            timeout=900,
+            input=DOCKERFILE,
+        )
+        sh(["docker", "rm", "-f", name], check=False)
+        sh(
+            [
+                "docker", "run", "-d", "--name", name, "--hostname", "paseka-test",
+                "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw",
+                "--tmpfs", "/run:rw,exec,mode=755", "--tmpfs", "/run/lock", tag,
+            ]
+        )
+        info = json.loads(sh(["docker", "inspect", name]).stdout)[0]["NetworkSettings"]
+        self.ip = info["IPAddress"] or next(iter(info["Networks"].values()))["IPAddress"]
+        self.gateway = info["Gateway"] or next(iter(info["Networks"].values()))["Gateway"]
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            state = self.run("systemctl is-system-running", check=False).stdout.strip()
+            if state in ("running", "degraded"):
+                break
+            time.sleep(2)
+        else:
+            raise Failure(f"{image}: systemd did not come up ({state})")
+        self.run("systemctl start ssh.socket 2>/dev/null || systemctl start ssh.service")
+        wait_port(self.ip, 22)
+
+    def run(self, script: str, check: bool = True, timeout: float = 300) -> subprocess.CompletedProcess:
+        return sh(["docker", "exec", self.name, "sh", "-c", script], check=check, timeout=timeout)
+
+    def put(self, path: str, text: str, owner: str = "root", mode: str = "0600") -> None:
+        sh(
+            ["docker", "exec", "-i", self.name, "sh", "-c",
+             f"mkdir -p \"$(dirname {path})\" && cat > {path} && chown {owner}: {path} && chmod {mode} {path}"],
+            input=text,
+        )
+
+    def remove(self) -> None:
+        sh(["docker", "rm", "-f", self.name], check=False)
+
+
+def wait_port(host: str, port: int, timeout: float = 60) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if reachable(host, port, 2):
+            return
+        time.sleep(1)
+    raise Failure(f"{host}:{port} did not open")
+
+
+def reachable(host: str, port: int, timeout: float) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+class Suite:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.image = args.image
+        self.client = Path(args.openssh).resolve()
+        self.ssh = str(self.client / "ssh")
+        self.ansible = Path(args.ansible).resolve() / "ansible-playbook"
+        self.expect_backport = args.backport == "yes"
+        self.tmp = Path(tempfile.mkdtemp(prefix="hardening-"))
+        self.passed: list[str] = []
+        self.version = pins()[0]
+        keygen = str(self.client / "ssh-keygen")
+        for name, kind in (("classic", "ed25519"), ("pq", "mldsa44-ed25519")):
+            sh([keygen, "-q", "-t", kind, "-N", "", "-C", f"ci-{name}", "-f", str(self.tmp / name)])
+        self.box = Box(self.image, "paseka-hardening")
+        self.classic_pub = (self.tmp / "classic.pub").read_text().strip()
+        self.pq_pub = (self.tmp / "pq.pub").read_text().strip()
+        # The admin account comes in with a classic key, as on a fresh VPS; root has both keys so
+        # that its refusal is by PermitRootLogin, not by a missing key.
+        self.box.put(f"/home/{ADMIN}/.ssh/authorized_keys", self.classic_pub + "\n", owner=ADMIN)
+        self.box.run(f"chmod 0700 /home/{ADMIN}/.ssh")
+        self.box.put("/root/.ssh/authorized_keys", f"{self.classic_pub}\n{self.pq_pub}\n")
+
+    # -- helpers -------------------------------------------------------------------------------
+
+    def ok(self, name: str, detail: str) -> None:
+        self.passed.append(f"{name}: {detail}")
+        print(f"ok {name}: {detail}", flush=True)
+
+    def playbook(self, key: str, extra: dict, timeout: float = 1800, background: bool = False):
+        inventory = self.tmp / "inventory.ini"
+        inventory.write_text(
+            "[hosts]\n"
+            f"target ansible_host={self.box.ip} ansible_user={ADMIN} "
+            f"ansible_ssh_private_key_file={self.tmp / key} ansible_ssh_executable={self.ssh} "
+            "ansible_ssh_common_args='-F none -o StrictHostKeyChecking=no "
+            "-o UserKnownHostsFile=/dev/null' ansible_ssh_transfer_method=piped "
+            "ansible_pipelining=true ansible_python_interpreter=/usr/bin/python3\n"
+        )
+        variables = {
+            "paseka_hardening_probe_private_key": str(self.tmp / "pq"),
+            "paseka_hardening_controller_ssh": self.ssh,
+            "paseka_hardening_tcp_ports": [OPEN_PORT],
+            "paseka_hardening_probe_port": PROBE_PORT,
+            **extra,
+        }
+        (self.tmp / "vars.json").write_text(json.dumps(variables))
+        control = Path(tempfile.mkdtemp(prefix="cp-", dir=self.tmp))
+        env = {
+            **os.environ,
+            "ANSIBLE_NOCOLOR": "1",
+            "ANSIBLE_HOST_KEY_CHECKING": "False",
+            # A control master of an earlier run (another key, maybe the old sshd) is never reused.
+            "ANSIBLE_SSH_CONTROL_PATH_DIR": str(control),
+            "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=60s",
+        }
+        argv = [str(self.ansible), "-i", str(inventory), str(PLAYBOOK), "-e", f"@{self.tmp / 'vars.json'}"]
+        if background:
+            return subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+
+    @staticmethod
+    def recap(output: str) -> dict[str, int]:
+        m = re.search(r"^target\s*:\s*(.*)$", output, re.M)
+        if not m:
+            raise Failure(f"no play recap in:\n{output[-3000:]}")
+        return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", m.group(1))}
+
+    def expect_refusal(self, name: str, key: str, extra: dict, line: str) -> None:
+        rc, out = self.playbook(key, extra)
+        recap = self.recap(out)
+        if rc == 0 or line not in " ".join(out.split()):
+            raise Failure(f"{name}: expected a refusal with {line!r}, exit {rc}:\n{out[-4000:]}")
+        if recap.get("changed", 0) != 0:
+            raise Failure(f"{name}: the refusal changed the host: {recap}\n{out[-4000:]}")
+        self.ok(name, f"refused before any change: {line}")
+
+    def known_hosts(self, alias: str) -> str:
+        pub = self.box.run("cat /etc/ssh/ssh_host_mldsa44_ed25519_key.pub").stdout.split()
+        path = self.tmp / f"known_hosts.{alias}"
+        path.write_text(f"{alias} {pub[0]} {pub[1]}\n")
+        return str(path)
+
+    def login(self, *opts: str, key: str = "pq", user: str = ADMIN, port: int = 22,
+              ssh: str | None = None, verbose: bool = False, command: str = "true"):
+        argv = [ssh or self.ssh, "-F", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+                "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts('box')}",
+                "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlias=box",
+                "-o", "IdentitiesOnly=yes", "-i", str(self.tmp / key), "-p", str(port)]
+        if verbose:
+            argv.append("-v")
+        argv += [*opts, f"{user}@{self.box.ip}", command]
+        return sh(argv, check=False, timeout=60)
+
+    def refused(self, name: str, needle: str, *opts: str, **kw) -> None:
+        p = self.login(*opts, **kw)
+        if p.returncode == 0 or needle not in p.stderr:
+            raise Failure(f"{name}: expected {needle!r}, exit {p.returncode}: {p.stderr[-1500:]}")
+        self.ok(name, needle)
+
+    def sshd(self) -> str:
+        prefix = f"/opt/paseka-openssh/{self.version}/sbin/sshd"
+        return prefix if self.expect_backport else "/usr/sbin/sshd"
+
+    # -- scenarios -----------------------------------------------------------------------------
+
+    def refused_runs(self) -> None:
+        self.expect_refusal("refused-old-client", "classic",
+                            {"paseka_hardening_controller_ssh": "/usr/bin/ssh"},
+                            "cannot use ssh-mldsa44-ed25519 keys")
+        self.expect_refusal("refused-classic-key", "classic",
+                            {"paseka_hardening_probe_private_key": str(self.tmp / "classic")},
+                            "is a ssh-ed25519 key")
+        self.expect_refusal("refused-root", "classic", {"paseka_hardening_admin_user": "root"},
+                            "root will not be allowed to log in over ssh")
+        self.expect_refusal("refused-no-sudo", "classic", {"paseka_hardening_admin_user": "nosudo"},
+                            "nosudo may not use sudo")
+
+    def lockout(self) -> None:
+        # The controller's private key does not match the .pub beside it (the owner copied the
+        # wrong file): the role authorizes the .pub, the probe login with the key is refused.
+        keygen = str(self.client / "ssh-keygen")
+        sh([keygen, "-q", "-t", "mldsa44-ed25519", "-N", "", "-C", "ci-wrong", "-f", str(self.tmp / "wrong")])
+        shutil.copy2(self.tmp / "pq.pub", self.tmp / "wrong.pub")
+        rc, out = self.playbook("classic", {"paseka_hardening_probe_private_key": str(self.tmp / "wrong")})
+        flat = " ".join(out.split())
+        if rc == 0 or "STOPPED, NOTHING CHANGED IN SSHD" not in flat:
+            raise Failure(f"lockout: expected the probe to stop the run, exit {rc}:\n{out[-5000:]}")
+        if self.box.run("test -e /etc/systemd/system/ssh.service.d/50-paseka-pq.conf", check=False).returncode == 0:
+            raise Failure("lockout: the drop-in was installed although the probe failed")
+        if self.box.run("systemctl is-active paseka-sshd-probe.service", check=False).stdout.strip() == "active":
+            raise Failure("lockout: the probe sshd is still running")
+        p = sh([self.ssh, "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
+                "-i", str(self.tmp / "classic"), f"{ADMIN}@{self.box.ip}", "true"], check=False)
+        if p.returncode != 0:
+            raise Failure(f"lockout: the old sshd no longer lets the classic key in: {p.stderr[-1500:]}")
+        self.ok("lockout", "a refused probe login stopped the run; live sshd unchanged, classic login still works")
+
+    def first(self) -> None:
+        rc, out = self.playbook("classic", {})
+        if rc != 0:
+            raise Failure(f"first: exit {rc}:\n{out[-8000:]}")
+        recap = self.recap(out)
+        built = self.box.run(f"test -x /opt/paseka-openssh/{self.version}/sbin/sshd", check=False).returncode == 0
+        if built != self.expect_backport:
+            raise Failure(f"first: backport built {built}, expected {self.expect_backport}")
+        self.ok("first", f"exit 0, changed={recap.get('changed')}, backport {'built' if built else 'not needed'}")
+
+    def pq(self) -> None:
+        # The runner's own address must not get banned by the refusals below; the ban scenario
+        # takes this back.
+        self.box.run(f"fail2ban-client set sshd addignoreip {self.gateway}")
+        p = self.login(verbose=True, command="echo pq-ok")
+        if p.returncode != 0 or "pq-ok" not in p.stdout:
+            raise Failure(f"pq-login: exit {p.returncode}: {p.stderr[-2000:]}")
+        for needle in ("kex: algorithm: mlkem768x25519-sha256", "kex: host key algorithm: ssh-mldsa44-ed25519",
+                       "Server accepts key: " + str(self.tmp / "pq") + " MLDSA44-ED25519"):
+            if needle not in p.stderr:
+                raise Failure(f"pq-login: {needle!r} not in the client's log: {p.stderr[-3000:]}")
+        self.ok("pq-login", "mlkem768x25519-sha256, ssh-mldsa44-ed25519 host and user key")
+        self.refused("refused-classic-kex", "no matching key exchange method",
+                     "-o", "KexAlgorithms=curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256")
+        self.refused("refused-sntrup", "no matching key exchange method",
+                     "-o", "KexAlgorithms=sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com")
+        self.refused("refused-classic-hostkey", "no matching host key type",
+                     "-o", "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512")
+        self.refused("refused-classic-userkey", "Permission denied (publickey)", key="classic")
+        self.refused("refused-root", "Permission denied (publickey)", user="root")
+        self.refused("refused-password", "Permission denied (publickey)",
+                     "-o", "PubkeyAuthentication=no",
+                     "-o", "PreferredAuthentications=password,keyboard-interactive")
+        old = shutil.which("ssh", path="/usr/bin")
+        if old:
+            p = sh([old, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                    f"{ADMIN}@{self.box.ip}", "true"], check=False, timeout=60)
+            version = sh([old, "-V"]).stderr.strip()
+            if p.returncode == 0 or "no matching" not in p.stderr:
+                raise Failure(f"refused-old-client: {version}: exit {p.returncode}: {p.stderr[-1000:]}")
+            self.ok("refused-old-client", f"{version}: {p.stderr.strip().splitlines()[-1]}")
+        conf = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config").stdout
+        want = {
+            "kexalgorithms": "mlkem768x25519-sha256",
+            "hostkeyalgorithms": "ssh-mldsa44-ed25519",
+            "pubkeyacceptedalgorithms": "ssh-mldsa44-ed25519",
+            "casignaturealgorithms": "ssh-mldsa44-ed25519",
+            "hostbasedacceptedalgorithms": "ssh-mldsa44-ed25519",
+            "warnweakcrypto": "yes",
+            "permitrootlogin": "no",
+            "passwordauthentication": "no",
+            "kbdinteractiveauthentication": "no",
+            "authenticationmethods": "publickey",
+        }
+        got = dict(line.split(" ", 1) for line in conf.splitlines() if " " in line)
+        bad = {k: got.get(k) for k, v in want.items() if got.get(k) != v}
+        if bad:
+            raise Failure(f"sshd -T: {bad}")
+        self.ok("sshd-T", ", ".join(f"{k} {v}" for k, v in want.items()))
+        units = self.box.run("systemctl is-active ssh.service; systemctl is-enabled ssh.socket 2>/dev/null || echo absent; "
+                             "systemctl show -p ExecStart --value ssh.service").stdout
+        if not units.startswith("active\n") or units.split("\n")[1] not in ("masked", "absent") or self.sshd() not in units:
+            raise Failure(f"units: {units}")
+        self.ok("units", f"ssh.service active on {self.sshd()}, ssh.socket {units.split(chr(10))[1]}")
+        self.box.run(f"cd /tmp && (nohup python3 -m http.server {OPEN_PORT} >/dev/null 2>&1 &) "
+                     f"&& (nohup python3 -m http.server {CLOSED_PORT} >/dev/null 2>&1 &)")
+        self.box.run(f"for i in $(seq 50); do ss -Htln | grep -q ':{CLOSED_PORT} ' && exit 0; sleep 0.2; done; exit 1")
+        if not reachable(self.box.ip, OPEN_PORT, 5) or reachable(self.box.ip, CLOSED_PORT, 3):
+            raise Failure("firewall: the listed port is not open or the other one is not dropped")
+        self.box.run("nft list table inet paseka_filter >/dev/null && systemctl is-enabled paseka-firewall.service")
+        self.ok("firewall", f"port {OPEN_PORT} open, {CLOSED_PORT} dropped, ssh open, paseka-firewall enabled")
+        jail = self.box.run("fail2ban-client status sshd").stdout
+        if "Currently banned" not in jail:
+            raise Failure(f"fail2ban: {jail}")
+        self.ok("fail2ban", "jail sshd running")
+        dump = self.box.run("apt-config dump").stdout
+        for line in ('APT::Periodic::Unattended-Upgrade "1";', 'APT::Periodic::Update-Package-Lists "1";'):
+            if line not in dump:
+                raise Failure(f"updates: {line} not in apt-config dump")
+        self.box.run("systemctl is-enabled apt-daily-upgrade.timer apt-daily.timer")
+        self.box.run("unattended-upgrade --dry-run", timeout=600)
+        self.ok("updates", "periodic update and unattended upgrade on, timers enabled, dry run passes")
+
+    def idempotent(self, name: str, extra: dict) -> None:
+        rc, out = self.playbook("pq", extra)
+        recap = self.recap(out)
+        if rc != 0 or recap.get("changed", -1) != 0:
+            changed = re.findall(r"^changed: \[target\].*$|^TASK \[(.*)\]", out, re.M)
+            raise Failure(f"{name}: exit {rc}, recap {recap}:\n{out[-6000:]}\n{changed}")
+        self.ok(name, f"second run over the post-quantum key: {recap}")
+
+    def manual(self) -> None:
+        extra = {"paseka_hardening_probe": "manual", "paseka_hardening_admin_pubkeys": [self.pq_pub],
+                 "paseka_hardening_ssh_max_auth_tries": 4}
+        proc = self.playbook("pq", extra, background=True)
+        deadline = time.time() + 600
+        try:
+            while time.time() < deadline:
+                state = self.box.run("systemctl is-active paseka-sshd-probe.service", check=False).stdout.strip()
+                if state == "active" and reachable(self.box.ip, PROBE_PORT, 2):
+                    break
+                if proc.poll() is not None:
+                    raise Failure(f"manual: the run ended before the probe: {proc.stdout.read()[-5000:]}")
+                time.sleep(2)
+            else:
+                raise Failure("manual: no probe sshd on the probe port")
+            p = self.login(port=PROBE_PORT, command="true")
+            if p.returncode != 0 or "paseka-pq-probe-ok" not in p.stdout:
+                raise Failure(f"manual: probe login exit {p.returncode}: {p.stderr[-1500:]}")
+            out, _ = proc.communicate(timeout=600)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        if proc.returncode != 0:
+            raise Failure(f"manual: exit {proc.returncode}:\n{out[-6000:]}")
+        got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep '^maxauthtries '").stdout.strip()
+        if got != "maxauthtries 4":
+            raise Failure(f"manual: {got}")
+        if self.login().returncode != 0:
+            raise Failure("manual: no post-quantum login after the switch")
+        self.ok("manual", f"waited for the owner's login on port {PROBE_PORT} (opened for it), then switched: {got}")
+        self.idempotent("idempotent-manual", extra)
+
+    def ban(self) -> None:
+        self.box.run(f"fail2ban-client set sshd delignoreip {self.gateway}")
+        for _ in range(8):
+            self.login(user="nosuchuser")
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            status = self.box.run("fail2ban-client status sshd").stdout
+            if self.gateway in status:
+                break
+            time.sleep(2)
+        else:
+            raise Failure(f"ban: {self.gateway} not banned: {status}")
+        if reachable(self.box.ip, 22, 3) and self.login().returncode == 0:
+            raise Failure("ban: the banned address still logs in")
+        self.box.run("fail2ban-client unban --all")
+        self.ok("ban", f"{self.gateway} banned after failed logins of an unknown account, then unbanned")
+
+    def main(self) -> None:
+        try:
+            self.refused_runs()
+            self.lockout()
+            self.first()
+            self.pq()
+            self.idempotent("idempotent", {})
+            self.manual()
+            self.ban()
+        finally:
+            if self.passed:
+                annotate("notice", f"hardening {self.image}: {len(self.passed)} checks", "\n".join(self.passed))
+            if os.environ.get("KEEP_BOX") != "1":
+                self.box.remove()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("client")
+    c.add_argument("out")
+    r = sub.add_parser("run")
+    r.add_argument("--image", required=True)
+    r.add_argument("--openssh", required=True)
+    r.add_argument("--ansible", required=True)
+    r.add_argument("--backport", choices=["yes", "no"], default="yes")
+    args = ap.parse_args()
+    try:
+        if args.cmd == "client":
+            build_client(Path(args.out))
+        else:
+            Suite(args).main()
+    except (Failure, subprocess.TimeoutExpired) as e:
+        annotate("error", f"hardening {getattr(args, 'image', 'client')}", str(e)[-6000:])
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

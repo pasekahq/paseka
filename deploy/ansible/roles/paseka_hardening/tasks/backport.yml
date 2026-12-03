@@ -1,0 +1,84 @@
+---
+# Upstream portable OpenSSH built on the host into its own prefix, for distributions whose
+# package is older than 10.6. The distribution's openssh-server stays installed (its account,
+# PAM config and unit); only the drop-in of ssh.service runs this sshd instead.
+- name: Look the backport up
+  ansible.builtin.stat:
+    path: "{{ paseka_hardening_openssh_prefix }}/sbin/sshd"
+  register: _ph_backport_sshd
+
+- name: Build the backport
+  when: not _ph_backport_sshd.stat.exists
+  vars:
+    _ph_src_root: /usr/local/src/paseka-openssh
+    _ph_src: "/usr/local/src/paseka-openssh/openssh-{{ paseka_hardening_openssh_version }}"
+  block:
+    - name: Install the build dependencies
+      ansible.builtin.apt:
+        name: [build-essential, pkg-config, libssl-dev, zlib1g-dev, libpam0g-dev]
+        state: present
+
+    - name: Make the source directory
+      ansible.builtin.file:
+        path: "{{ _ph_src_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download the release, checked by its SHA-256
+      ansible.builtin.get_url:
+        url: "{{ paseka_hardening_openssh_url }}"
+        dest: "{{ _ph_src_root }}/openssh-{{ paseka_hardening_openssh_version }}.tar.gz"
+        checksum: "sha256:{{ paseka_hardening_openssh_sha256 }}"
+        mode: "0644"
+
+    - name: Unpack it
+      ansible.builtin.unarchive:
+        src: "{{ _ph_src_root }}/openssh-{{ paseka_hardening_openssh_version }}.tar.gz"
+        dest: "{{ _ph_src_root }}"
+        remote_src: true
+        owner: root
+        group: root
+        creates: "{{ _ph_src }}/configure"
+
+    - name: Configure
+      ansible.builtin.command:
+        argv:
+          - ./configure
+          - "--prefix={{ paseka_hardening_openssh_prefix }}"
+          - --sysconfdir=/etc/ssh
+          - --with-privsep-path=/run/sshd
+          - --with-privsep-user=sshd
+          - --with-pid-dir=/run
+          - --with-pam
+        chdir: "{{ _ph_src }}"
+        creates: "{{ _ph_src }}/Makefile"
+
+    - name: Build
+      ansible.builtin.command:
+        argv: [make, "-j{{ ansible_facts['processor_vcpus'] | default(1) }}"]
+        chdir: "{{ _ph_src }}"
+        creates: "{{ _ph_src }}/sshd"
+
+    - name: Install without touching /etc/ssh
+      ansible.builtin.command:
+        argv: [make, install-nosysconf]
+        chdir: "{{ _ph_src }}"
+        creates: "{{ paseka_hardening_openssh_prefix }}/sbin/sshd"
+
+    - name: Remove the build tree
+      ansible.builtin.file:
+        path: "{{ _ph_src }}"
+        state: absent
+
+- name: Read the backport's version
+  ansible.builtin.command: "{{ paseka_hardening_openssh_prefix }}/bin/ssh -V"
+  changed_when: false
+  register: _ph_backport_version
+
+- name: The backport is the pinned release
+  ansible.builtin.assert:
+    that: ("OpenSSH_" ~ paseka_hardening_openssh_version) in _ph_backport_version.stderr
+    fail_msg: "{{ paseka_hardening_openssh_prefix }} holds {{ _ph_backport_version.stderr }}."
+    quiet: true

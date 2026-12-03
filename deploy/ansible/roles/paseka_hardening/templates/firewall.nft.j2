@@ -1,0 +1,33 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed | comment | trim }}
+# paseka deploy/ansible, role paseka_hardening (ADR-0161), loaded by paseka-firewall.service.
+# Only this table is replaced; other tables (fail2ban's, Docker's) stay.
+table inet paseka_filter
+delete table inet paseka_filter
+
+table inet paseka_filter {
+	# The role's probe port while it checks a login; empty otherwise.
+	set probe_ports {
+		type inet_service
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iif "lo" accept
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto icmp accept
+		meta l4proto ipv6-icmp accept
+		# DHCP and DHCPv6 replies (address leases of the VPS).
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		tcp dport { {{ _ph_fw_ssh_ports | map('int') | join(', ') }} } accept
+		tcp dport @probe_ports accept
+{% if paseka_hardening_tcp_ports | length > 0 %}
+		tcp dport { {{ paseka_hardening_tcp_ports | map('int') | join(', ') }} } accept
+{% endif %}
+{% if paseka_hardening_udp_ports | length > 0 %}
+		udp dport { {{ paseka_hardening_udp_ports | map('int') | join(', ') }} } accept
+{% endif %}
+	}
+}

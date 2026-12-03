@@ -1,0 +1,189 @@
+---
+# The live switch, after a good probe. Sessions survive (KillMode=process); a failed restart or
+# a failed check afterwards puts the previous files and units back.
+- name: Remember the live files
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    mode: preserve
+  loop:
+    - { src: "{{ _ph_cfg }}", dest: "{{ _ph_cfg }}.previous", exists: "{{ _ph_files.results[1].stat.exists }}" }
+    - { src: "{{ _ph_dropin }}", dest: "{{ _ph_cfg_dir }}/ssh.service.conf.previous", exists: "{{ _ph_files.results[3].stat.exists }}" }
+  when: item.exists | bool
+  loop_control:
+    label: "{{ item.src }}"
+
+- name: Switch
+  block:
+    - name: Install the sshd config
+      ansible.builtin.copy:
+        src: "{{ _ph_cfg }}.candidate"
+        dest: "{{ _ph_cfg }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Make the drop-in directory of ssh.service
+      ansible.builtin.file:
+        path: "{{ _ph_dropin | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the drop-in of ssh.service
+      ansible.builtin.copy:
+        src: "{{ _ph_cfg_dir }}/ssh.service.conf.candidate"
+        dest: "{{ _ph_dropin }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+
+    # One command, so the socket (Ubuntu's default) is never stopped without the service coming
+    # back: ssh.socket is disabled first (its RequiredBy= link would keep a masked socket in
+    # front of ssh.service), then masked so a package upgrade cannot turn it on again.
+    - name: Restart ssh.service on the new sshd, ssh.socket off
+      ansible.builtin.shell: |
+        set -e
+        systemctl daemon-reload
+        if systemctl cat ssh.socket >/dev/null 2>&1; then
+          systemctl disable --now ssh.socket
+          systemctl mask ssh.socket
+        fi
+        systemctl enable ssh.service
+        systemctl restart ssh.service
+      changed_when: true
+
+    - name: Wait for the port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ paseka_hardening_ssh_port | int }}"
+        timeout: 30
+
+    - name: Write a known_hosts file for the local check
+      ansible.builtin.copy:
+        dest: "{{ _ph_cfg_dir }}/known_hosts.check"
+        content: "[127.0.0.1]:{{ paseka_hardening_ssh_port | int }} {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+        mode: "0600"
+
+    - name: The live sshd negotiates post-quantum and wants a public key
+      ansible.builtin.command:
+        argv:
+          - "{{ _ph_ssh }}"
+          - -F
+          - none
+          - -o
+          - BatchMode=yes
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - "UserKnownHostsFile={{ _ph_cfg_dir }}/known_hosts.check"
+          - -o
+          - KexAlgorithms=mlkem768x25519-sha256
+          - -o
+          - HostKeyAlgorithms=ssh-mldsa44-ed25519
+          - -o
+          - PubkeyAuthentication=no
+          - -p
+          - "{{ paseka_hardening_ssh_port | int }}"
+          - "paseka-check@127.0.0.1"
+          - "true"
+      changed_when: false
+      register: _ph_live_check
+      failed_when: "'Permission denied (publickey)' not in _ph_live_check.stderr"
+
+    - name: Log in from the controller to the live sshd
+      when: paseka_hardening_probe == 'controller'
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Make a known_hosts file
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .known_hosts
+          register: _ph_live_known
+
+        - name: Trust the host key
+          ansible.builtin.copy:
+            dest: "{{ _ph_live_known.path }}"
+            content: "paseka-live {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
+            mode: "0600"
+
+        - name: Log in
+          ansible.builtin.command:
+            argv:
+              - "{{ paseka_hardening_controller_ssh }}"
+              - -F
+              - none
+              - -o
+              - BatchMode=yes
+              - -o
+              - ConnectTimeout=30
+              - -o
+              - StrictHostKeyChecking=yes
+              - -o
+              - "UserKnownHostsFile={{ _ph_live_known.path }}"
+              - -o
+              - GlobalKnownHostsFile=/dev/null
+              - -o
+              - HostKeyAlias=paseka-live
+              - -o
+              - IdentitiesOnly=yes
+              - -i
+              - "{{ paseka_hardening_probe_private_key | expanduser }}"
+              - -p
+              - "{{ paseka_hardening_ssh_port | int }}"
+              - -l
+              - "{{ _ph_admin }}"
+              - "{{ _ph_connection_host }}"
+              - "true"
+          changed_when: false
+
+      always:
+        - name: Remove the known_hosts file
+          ansible.builtin.file:
+            path: "{{ _ph_live_known.path }}"
+            state: absent
+          when: _ph_live_known.path is defined
+
+  rescue:
+    - name: Put the previous sshd back
+      ansible.builtin.shell: |
+        set -e
+        cd {{ _ph_cfg_dir | quote }}
+        if [ -f sshd_config.previous ]; then mv -f sshd_config.previous sshd_config; else rm -f sshd_config; fi
+        if [ -f ssh.service.conf.previous ]; then
+          mv -f ssh.service.conf.previous {{ _ph_dropin | quote }}
+        else
+          rm -f {{ _ph_dropin | quote }}
+        fi
+        systemctl daemon-reload
+        if [ {{ _ph_socket_state | quote }} = enabled ]; then
+          systemctl stop ssh.service
+          systemctl unmask ssh.socket
+          systemctl enable --now ssh.socket
+          systemctl start ssh.service
+        else
+          [ {{ _ph_socket_state | quote }} = masked ] || [ {{ _ph_socket_state | quote }} = absent ] || systemctl unmask ssh.socket
+          systemctl restart ssh.service
+        fi
+      changed_when: true
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: >-
+          ROLLED BACK: the new sshd did not pass its check after the switch
+          ({{ ansible_failed_result.msg | default('') }} {{ ansible_failed_result.stderr | default('') }}).
+          The previous sshd settings and units are back.
+
+- name: Forget the previous files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ _ph_cfg }}.previous"
+    - "{{ _ph_cfg_dir }}/ssh.service.conf.previous"
+    - "{{ _ph_cfg_dir }}/known_hosts.check"

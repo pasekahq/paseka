@@ -1,0 +1,20 @@
+# {{ ansible_managed | comment | trim }}
+# paseka deploy/ansible, role paseka_hardening (ADR-0161): the table inet paseka_filter.
+[Unit]
+Description=paseka host firewall (nftables table inet paseka_filter)
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=nftables.service
+PartOf=nftables.service
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/paseka/firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/paseka/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet paseka_filter
+
+[Install]
+WantedBy=sysinit.target

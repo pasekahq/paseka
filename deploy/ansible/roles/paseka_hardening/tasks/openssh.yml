@@ -1,0 +1,43 @@
+---
+- name: Install the ssh server
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Read the distribution's OpenSSH version
+  ansible.builtin.command: dpkg-query -W -f=${Version} openssh-server
+  changed_when: false
+  register: _ph_dpkg_openssh
+
+- name: Choose the OpenSSH
+  ansible.builtin.set_fact:
+    # "1:9.6p1-3ubuntu13.20" -> "9.6"
+    _ph_distro_openssh: "{{ _ph_dpkg_openssh.stdout.split(':')[-1].split('p')[0] }}"
+
+- name: Backport or not
+  ansible.builtin.set_fact:
+    _ph_backport: >-
+      {{ paseka_hardening_openssh_source == 'backport'
+         or (paseka_hardening_openssh_source == 'auto' and _ph_distro_openssh is version('10.6', '<')) }}
+
+- name: The distribution's OpenSSH can do post-quantum signatures
+  ansible.builtin.assert:
+    that: paseka_hardening_openssh_source != 'distro' or _ph_distro_openssh is version('10.6', '>=')
+    fail_msg: >-
+      {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }} ships OpenSSH
+      {{ _ph_dpkg_openssh.stdout }}; ssh-mldsa44-ed25519 needs 10.6. Use
+      paseka_hardening_openssh_source=auto (builds the pinned upstream release into
+      {{ paseka_hardening_openssh_prefix }}) or a newer distribution.
+    quiet: true
+
+- name: Backport of upstream OpenSSH
+  ansible.builtin.import_tasks: backport.yml
+  when: _ph_backport | bool
+
+- name: Pick the binaries
+  ansible.builtin.set_fact:
+    _ph_sshd: "{{ (paseka_hardening_openssh_prefix ~ '/sbin/sshd') if _ph_backport | bool else '/usr/sbin/sshd' }}"
+    _ph_ssh: "{{ (paseka_hardening_openssh_prefix ~ '/bin/ssh') if _ph_backport | bool else '/usr/bin/ssh' }}"
+    _ph_keygen: "{{ (paseka_hardening_openssh_prefix ~ '/bin/ssh-keygen') if _ph_backport | bool else '/usr/bin/ssh-keygen' }}"
