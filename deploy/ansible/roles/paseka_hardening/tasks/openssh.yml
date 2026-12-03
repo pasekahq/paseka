@@ -1,4 +1,16 @@
 ---
+# Some minimal images ship without package lists; apt's cache_valid_time alone does not see that.
+- name: Look for package lists
+  ansible.builtin.find:
+    paths: /var/lib/apt/lists
+    patterns: "*_Packages*"
+  register: _ph_apt_lists
+
+- name: Fetch the package lists when there are none
+  ansible.builtin.apt:
+    update_cache: true
+  when: _ph_apt_lists.matched == 0
+
 - name: Install the ssh server
   ansible.builtin.apt:
     name: openssh-server
