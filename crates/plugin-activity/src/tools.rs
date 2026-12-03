@@ -159,9 +159,10 @@ pub fn call(
         "activity_goals" => report::goals(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_types" => crate::source::types(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_type_set" => crate::source::type_set(conn, ctx, &parse(args)?),
-        "activity_source_sync" => Err(invalid(
-            "activity_source_sync is called by the host with an event and a relay",
-        )),
+        crate::source::DATA_TOOL => Err(invalid(format!(
+            "{} is called by the host with a data event",
+            crate::source::DATA_TOOL
+        ))),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
             message: format!("no tool {other}"),
@@ -374,7 +375,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The source plugin of a device entry (`garmin`), none for the owner's own.
+    /// The connector of a source entry, none for the owner's own.
     pub fn source(&self) -> Option<&str> {
         self.origin.strip_prefix("source:")
     }

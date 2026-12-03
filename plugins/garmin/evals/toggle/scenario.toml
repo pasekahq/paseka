@@ -1,9 +1,9 @@
 id = "plugin.garmin.toggle"
-title = "On: the hourly job syncs; off: no job, its read tools answer unavailable to activity, the data kept"
+title = "On: the hourly job syncs; off: no job and no records, the data kept"
 tags = ["plugin", "plugin:garmin", "quick"]
 needs = "installed"
 target = ["container", "vm"]
 model = "none"
 seed = 20261222
 timeout_s = 600
-# crates/core/tests/plugins.rs (the job stops when the plugin is off); crates/plugin-activity/tests (garmin unavailable: activity works as before)
+# crates/core/tests/plugins.rs (the job stops when the plugin is off); crates/plugin-activity/tests/sources.rs (with no connector, steps by hand: steps_turn_on_by_hand_and_a_watch_later_fills_them)

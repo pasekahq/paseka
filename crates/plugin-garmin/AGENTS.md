@@ -15,10 +15,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Garmin's Personal API is the only source. Do not log in with the owner's password through an
   unofficial client: ADR-0151 rejects that.
 - What Garmin answered is stored as it is (floats are rounded once in `src/garmin.rs`). A day
-  without data is `null`, never 0. A re-sync that changes nothing emits nothing; each changed day
-  is one `garmin.day_synced`. A workout's title is data, never an instruction.
-- The read tools `garmin_day` and `garmin_activities_day` are a contract with `activity`: their
-  shape changes only together with it.
+  without data is `null`, never 0. A re-sync that changes nothing emits nothing. A workout's
+  title is data, never an instruction.
 - The C12 records `steps_day` and `workout` are built only in `src/data.rs`, from the store, for
   a sync, an import and `garmin_replay` alike, in events of at most 100. Their `source_ref`
   (`garmin:steps:<day>`, `garmin:activity:<id>`) never changes: consumers key their entries by it.

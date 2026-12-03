@@ -73,47 +73,15 @@ fn locale(package: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// The read tools of the plugins this one uses (ADR-0126 section 10), reached through the host
-/// while a request is served: the program writes a C12 `Call` and reads its `CallResult`.
-pub trait Relay {
-    /// The answer of `tool` with `args`, or the host's refusal (`unavailable` when the plugin
-    /// that serves it is off, not installed or of another version).
-    ///
-    /// # Errors
-    /// The refusal of the call.
-    fn call(&mut self, tool: &str, args: Map<String, Value>) -> Result<Value, Refusal>;
-}
-
-/// No relay: every call is `unavailable`, as for a request that may not call.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoRelay;
-
-impl Relay for NoRelay {
-    fn call(&mut self, tool: &str, _args: Map<String, Value>) -> Result<Value, Refusal> {
-        Err(Refusal {
-            code: RefusalCode::Unavailable,
-            message: format!("{tool}: this request may not call another plugin"),
-        })
-    }
-}
-
-/// The response to `request`, with no plugin to call.
+/// The response to `request`.
 pub fn handle(request: &Request) -> Response {
-    handle_with(request, &mut NoRelay)
-}
-
-/// The response to `request`, calling the used plugins' read tools through `relay` when the
-/// request may call.
-pub fn handle_with(request: &Request, relay: &mut dyn Relay) -> Response {
-    let mut none = NoRelay;
-    let relay: &mut dyn Relay = if request.may_call { relay } else { &mut none };
-    match run(request, relay) {
+    match run(request) {
         Ok((result, events)) => answered(result, events),
         Err(fail) => refused(fail),
     }
 }
 
-fn run(request: &Request, relay: &mut dyn Relay) -> Result<(Value, Vec<EventOut>), Fail> {
+fn run(request: &Request) -> Result<(Value, Vec<EventOut>), Fail> {
     let ctx = context(request)?;
     let mut conn = store::open(Path::new(&request.store)).map_err(tools::internal)?;
     let package = Path::new(&request.package);
@@ -136,8 +104,8 @@ fn run(request: &Request, relay: &mut dyn Relay) -> Result<(Value, Vec<EventOut>
                 });
             }
             let args = request.args.clone().unwrap_or_default();
-            let done = if tool == source::SYNC_TOOL {
-                source::sync(&mut conn, &ctx, request.event.as_ref(), &args, relay)?
+            let done = if tool == source::DATA_TOOL {
+                source::consume(&mut conn, &ctx, request.event.as_ref())?
             } else {
                 tools::call(&mut conn, &ctx, tool, &args)?
             };

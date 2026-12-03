@@ -12,17 +12,17 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 - `skills/activity-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-activity` while the plugin is on.
 - `views/web.json`: the tab; `views/settings.json`: the kinds and goals form of Settings →
-  Plugins → "Sport and movement" and the list of workout types from watches with where each goes
-  (C12 0.1.4 view `settings`).
+  Plugins → "Sport and movement" and the list of workout types from connectors with where each
+  goes (C12 view `settings`).
 - `evals/`: the scenarios of ADR-0141 section 7.
 
 Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
-activity`; turn it off with `paseka plugin disable activity` (the data is kept). Devices such as
-Garmin are optional plugins of their own: with `garmin` on, its steps and workouts arrive on
-`garmin.day_synced` (`activity_source_sync`). Steps and runs file into the built-in "Steps" and
-"Running", which appear by themselves; a run shows its distance, duration and pace, and its average
-heart rate and elevation gain when the source sent them. Each other device type is asked once on
-"Waiting for you" (what the type is, in one line; how many wait and since when; the answer is kept and
-can be changed in Settings), and so is each manual
-entry next to the watch's of the same kind and day (ADR-0147 phase 2, ADR-0152). Without it
-nothing changes.
+activity`; turn it off with `paseka plugin disable activity` (the data is kept). It consumes the
+C12 data types `steps_day` and `workout` from any connector, such as `garmin` (ADR-0160): the host
+delivers them to `activity_data`, which keeps each record once by its `source_ref`, so a replay
+never doubles. Steps and runs file into the built-in "Steps" and "Running", which appear by
+themselves; a run shows its distance, duration and pace, and its average heart rate and elevation
+gain when the connector sent them. Each other sport is asked once on "Waiting for you", whatever
+the connector (what the sport is, in one line; how many wait and since when; the answer is kept
+and can be changed in Settings), and so is each manual entry next to a connector's of the same
+kind and day (ADR-0152). Without a connector nothing changes.

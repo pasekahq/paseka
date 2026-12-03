@@ -1,6 +1,5 @@
 //! The tools of the garmin connector (ADR-0151, ADR-0160): the request's context, refusals, the
-//! dispatch, the read tools `activity` calls (`garmin_day`, `garmin_activities_day`), the status
-//! for the settings page, «sync now», the history's preview and import, its question on "Waiting
+//! dispatch, the status for the settings page, «sync now», the history's preview and import, its question on "Waiting
 //! for you", and the replay of the stored records as `data.<type>` events.
 
 use paseka_contracts::generated::c12::{DataType, EventOut, RefusalCode};
@@ -13,9 +12,6 @@ use crate::net::Https;
 use crate::sync::{self, Found, Source};
 use crate::time::{date, local_at, parse_date};
 use crate::{KEY_SECRET, garmin};
-
-/// The event of a day that a sync added or changed.
-pub const DAY_SYNCED: &str = "garmin.day_synced";
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +93,6 @@ pub fn call(
 ) -> Result<Answer, Fail> {
     match tool {
         "garmin_status" => Ok((status(conn, ctx)?, Vec::new())),
-        "garmin_day" => Ok((day(conn, ctx, args)?, Vec::new())),
-        "garmin_activities_day" => Ok((activities_day(conn, ctx, args)?, Vec::new())),
         "garmin_sync" => sync_now(conn, ctx, args, connect),
         "garmin_history" => history(conn, ctx, args, connect),
         "garmin_waiting" => waiting(conn, ctx, args, connect),
@@ -108,63 +102,6 @@ pub fn call(
             message: format!("garmin has no tool {other}"),
         }),
     }
-}
-
-/// The day of `args.day`, else the request's.
-fn day_arg(ctx: &Ctx, args: &Map<String, Value>) -> Result<String, Fail> {
-    match args.get("day") {
-        None | Some(Value::Null) => Ok(ctx.day.clone()),
-        Some(Value::String(d)) if parse_date(d).is_some() => Ok(d.clone()),
-        Some(_) => Err(invalid("day is YYYY-MM-DD")),
-    }
-}
-
-/// `garmin_day`: the day's steps as Garmin counted them; `steps` null without data.
-fn day(conn: &Connection, ctx: &Ctx, args: &Map<String, Value>) -> Result<Value, Fail> {
-    let day = day_arg(ctx, args)?;
-    let row: Option<(i64, Option<i64>, i64)> = conn
-        .query_row(
-            "SELECT steps, distance_m, synced_at FROM day WHERE day = ?1",
-            params![day],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(match row {
-        Some((steps, distance, at)) => {
-            json!({"day": day, "steps": steps, "distance_m": distance, "synced_at": at})
-        }
-        None => json!({"day": day, "steps": null, "distance_m": null, "synced_at": null}),
-    })
-}
-
-fn activity_json(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    Ok(json!({
-        "id": row.get::<_, String>(0)?,
-        "type": row.get::<_, String>(1)?,
-        "name": row.get::<_, String>(2)?,
-        "start_local": row.get::<_, String>(3)?,
-        "day": row.get::<_, String>(4)?,
-        "duration_s": row.get::<_, i64>(5)?,
-        "distance_m": row.get::<_, Option<i64>>(6)?,
-        "steps": row.get::<_, Option<i64>>(7)?,
-        "kcal": row.get::<_, Option<i64>>(8)?,
-        "avg_hr": row.get::<_, Option<i64>>(9)?,
-        "elevation_gain_m": row.get::<_, Option<i64>>(10)?,
-    }))
-}
-
-/// `garmin_activities_day`: the day's workouts, earliest first.
-fn activities_day(conn: &Connection, ctx: &Ctx, args: &Map<String, Value>) -> Result<Value, Fail> {
-    let day = day_arg(ctx, args)?;
-    let mut stmt = conn.prepare(
-        "SELECT id, kind, name, start_local, day, duration_s, distance_m, steps, kcal, avg_hr,
-                elevation_gain_m
-         FROM activity WHERE day = ?1 ORDER BY start_local, id",
-    )?;
-    let list = stmt
-        .query_map(params![day], activity_json)?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({"day": day, "activities": list}))
 }
 
 /// The client and the key of a run that goes to Garmin.
@@ -203,32 +140,6 @@ fn words(ctx: &Ctx, trouble: &Trouble) -> String {
             &format!("Garmin is unreachable: {detail}"),
         ),
     }
-}
-
-/// One `garmin.day_synced` per changed day.
-fn events(found: &Found) -> Vec<EventOut> {
-    found
-        .changed
-        .iter()
-        .map(|day| {
-            let mut payload = Map::new();
-            payload.insert("day".to_owned(), Value::String(day.clone()));
-            EventOut {
-                name: DAY_SYNCED.to_owned(),
-                day: Some(day.clone()),
-                payload,
-            }
-        })
-        .collect()
-}
-
-/// The events of what `found` added or changed, `garmin.day_synced` and `data.<type>`, and the
-/// answer's `sent`.
-fn announce(conn: &Connection, found: &Found) -> Result<(Value, Vec<EventOut>), Fail> {
-    let (sent, data_events) = data::send_found(conn, found)?;
-    let mut out = events(found);
-    out.extend(data_events);
-    Ok((sent, out))
 }
 
 /// The answer of a try that failed: recorded for the status, answered as `synced: false`.
@@ -282,13 +193,11 @@ fn sync_now(
     sync::record(&tx, ctx.now, None).map_err(internal)?;
     let asked = ask_history(&tx, ctx, &mut source)?;
     tx.commit()?;
-    let (sent, events) = announce(conn, &found)?;
-    let changed: Vec<&String> = found.changed.iter().collect();
+    let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
             "synced": true,
             "days": days,
-            "changed": changed,
             "step_days": found.step_days,
             "activities": found.activities,
             "history_asked": asked,
@@ -453,13 +362,12 @@ fn history(
         params![ctx.now],
     )?;
     tx.commit()?;
-    let (sent, events) = announce(conn, &found)?;
+    let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
             "imported": true,
             "activities": found.activities,
             "step_days": found.step_days,
-            "changed_days": found.changed.len(),
             "sent": sent,
         }),
         events,
@@ -489,7 +397,7 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
         params![ctx.now],
     )?;
     tx.commit()?;
-    let (sent, events) = announce(conn, &found)?;
+    let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
             "imported": true,
@@ -497,7 +405,6 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
             "skipped": read.skipped,
             "activities": found.activities,
             "step_days": found.step_days,
-            "changed_days": found.changed.len(),
             "sent": sent,
         }),
         events,
