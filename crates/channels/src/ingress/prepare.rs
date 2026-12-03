@@ -7,6 +7,7 @@ use std::error::Error;
 use std::path::Path;
 
 use super::event::{Event, MessageKind, ReplyContext};
+use super::forward::{Chunk, render_forward_batch};
 use super::media::{Attachment, display_name_of};
 use crate::render::pytext::extension;
 
@@ -99,7 +100,33 @@ pub(crate) fn prepare(event: Event, stt: Option<&dyn Transcriber>) -> Turn {
         }
     }
     let mut transcripts = Vec::new();
-    if !stt_inputs.is_empty() {
+    let forward_batch = event
+        .chunks
+        .as_deref()
+        .filter(|chunks| chunks.iter().any(|c| c.forwarded));
+    if let Some(chunks) = forward_batch.filter(|_| !stt_inputs.is_empty()) {
+        // Each transcript goes under its own message's label, not all under the first one.
+        let mut rest = stt_inputs;
+        let chunks: Vec<Chunk> = chunks
+            .iter()
+            .map(|c| {
+                let (own, others): (Vec<&Attachment>, Vec<&Attachment>) = std::mem::take(&mut rest)
+                    .into_iter()
+                    .partition(|a| c.paths.contains(&a.path));
+                rest = others;
+                let text = if own.is_empty() {
+                    c.text.clone()
+                } else {
+                    with_transcripts(&c.text, &own, stt, &mut transcripts)
+                };
+                Chunk { text, ..c.clone() }
+            })
+            .collect();
+        text = render_forward_batch(&chunks);
+        if !rest.is_empty() {
+            text = with_transcripts(&text, &rest, stt, &mut transcripts);
+        }
+    } else if !stt_inputs.is_empty() {
         text = with_transcripts(&text, &stt_inputs, stt, &mut transcripts);
     }
     for path in audio_files {
@@ -210,7 +237,7 @@ fn document_note(display_name: &str, path: &Path, mime: &str) -> String {
 }
 
 /// `M:SS` or `H:MM:SS`.
-fn format_duration(total: u64) -> String {
+pub(crate) fn format_duration(total: u64) -> String {
     let (hours, rem) = (total / 3600, total % 3600);
     let (minutes, secs) = (rem / 60, rem % 60);
     if hours > 0 {

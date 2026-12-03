@@ -1,7 +1,7 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! One normalised inbound message before coalescing, and the rules that merge several of them.
 
-use super::forward::render_forward_batch;
+use super::forward::{Chunk, render_forward_batch};
 use super::media::Attachment;
 
 /// What a message (or a merged turn) mainly is; drives how attachments become text.
@@ -48,8 +48,8 @@ pub(crate) struct Event {
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) reply: Option<ReplyContext>,
     pub(crate) forwarded: bool,
-    /// `(forwarded, text)` of each message merged by the text batcher.
-    pub(crate) chunks: Option<Vec<(bool, String)>>,
+    /// Each message merged by the text batcher or the turn coalescer.
+    pub(crate) chunks: Option<Vec<Chunk>>,
     pub(crate) last_chunk_len: usize,
 }
 
@@ -59,20 +59,29 @@ impl Event {
         self.text.trim_start().starts_with('/')
     }
 
-    fn own_chunks(&self) -> Vec<(bool, String)> {
-        self.chunks
-            .clone()
-            .unwrap_or_else(|| vec![(self.forwarded, self.text.clone())])
+    /// The event as one chunk of a batch.
+    pub(crate) fn as_chunk(&self) -> Chunk {
+        Chunk {
+            forwarded: self.forwarded,
+            text: self.text.clone(),
+            paths: self.attachments.iter().map(|a| a.path.clone()).collect(),
+        }
+    }
+
+    fn own_chunks(&self) -> Vec<Chunk> {
+        self.chunks.clone().unwrap_or_else(|| vec![self.as_chunk()])
     }
 
     /// Text batcher: appends a follow-up message of the same chat.
     pub(crate) fn append_text_chunk(&mut self, next: Event) {
-        let mut chunks = self
-            .chunks
-            .take()
-            .unwrap_or_else(|| vec![(false, self.text.clone())]);
-        chunks.push((next.forwarded, next.text.clone()));
-        if chunks.iter().any(|(fwd, _)| *fwd) {
+        let mut chunks = self.chunks.take().unwrap_or_else(|| {
+            vec![Chunk {
+                forwarded: false,
+                ..self.as_chunk()
+            }]
+        });
+        chunks.push(next.as_chunk());
+        if chunks.iter().any(|c| c.forwarded) {
             self.text = render_forward_batch(&chunks);
         } else if !next.text.is_empty() {
             self.text = if self.text.is_empty() {
@@ -130,13 +139,13 @@ pub(crate) fn merge_coalesced(mut parts: Vec<Event>) -> Event {
     if parts.len() == 1 {
         return parts.remove(0);
     }
-    let chunks: Vec<(bool, String)> = parts.iter().flat_map(Event::own_chunks).collect();
-    let text = if chunks.iter().any(|(fwd, _)| *fwd) {
+    let chunks: Vec<Chunk> = parts.iter().flat_map(Event::own_chunks).collect();
+    let text = if chunks.iter().any(|c| c.forwarded) {
         render_forward_batch(&chunks)
     } else {
         chunks
             .iter()
-            .map(|(_, t)| t.as_str())
+            .map(|c| c.text.as_str())
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
