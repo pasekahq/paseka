@@ -28,7 +28,7 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`.",
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a connector that provides it (`StepsDayPayload`, `WorkoutPayload`) to the packages that consume it, and is never declared in `[[event]]`.",
       "pattern": "^[a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}$"
     },
     "Day": {
@@ -58,10 +58,11 @@
     },
     "PluginClass": {
       "type": "string",
-      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page.",
+      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160): a data source with one or more `[[provides]]` and no tab view, `[evening]`, `[goals]`, `[[uses]]` or `[[consumes]]`.",
       "enum": [
         "product",
-        "developer"
+        "developer",
+        "connector"
       ]
     },
     "ToolKind": {
@@ -602,9 +603,208 @@
         }
       }
     },
+    "DataType": {
+      "type": "string",
+      "description": "A standard data type (ADR-0160 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`. The names `sleep_night`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first consumer.",
+      "enum": [
+        "steps_day",
+        "workout"
+      ]
+    },
+    "Provides": {
+      "type": "object",
+      "description": "A data type a connector sends (`[[provides]]`, class `connector` only).",
+      "required": [
+        "type",
+        "replay"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/DataType"
+        },
+        "replay": {
+          "$ref": "#/$defs/ToolName",
+          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; the host calls it with face `host` and args `type` (and optionally `from`, a `Day`) when a consumer of the type is turned on, or the connector is turned on while one is."
+        }
+      }
+    },
+    "Consumes": {
+      "type": "object",
+      "description": "A data type a plugin takes (`[[consumes]]`, not in class `connector`): the host delivers each `data.<type>` event of any connector to `tool` with face `host`, whatever the emitter. Always optional: the plugin works with no connector of the type.",
+      "required": [
+        "type",
+        "tool"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/DataType"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolName",
+          "description": "Its tool the host calls with the event; idempotent on each record's `source_ref`."
+        }
+      }
+    },
+    "SourceRef": {
+      "type": "string",
+      "description": "A record's id `<connector>:<what>:<native id>`, such as `garmin:activity:1234`: unique within the connector, stable across its syncs, the consumer's idempotency key. The first part is the emitting connector's name.",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._-]{1,64}$"
+    },
+    "Sport": {
+      "type": "string",
+      "description": "A workout's sport (ADR-0160 section 4): a key of this list when one fits, else the source's own type key in snake case. The list: `running`, `street_running`, `trail_running`, `treadmill_running`, `indoor_running`, `track_running`, `virtual_run`, `ultra_run`, `obstacle_run`, `walking`, `casual_walking`, `speed_walking`, `hiking`, `cycling`, `road_biking`, `gravel_cycling`, `mountain_biking`, `indoor_cycling`, `lap_swimming`, `open_water_swimming`, `strength_training`, `indoor_cardio`, `hiit`, `elliptical`, `indoor_rowing`, `rowing`, `yoga`, `pilates`, `stretching`, `breathwork`, `meditation`, `bouldering`, `rock_climbing`, `indoor_climbing`, `mountaineering`, `floor_climbing`, `stair_climbing`, `resort_skiing`, `resort_skiing_snowboarding`, `cross_country_skiing`, `tennis`, `multi_sport`.",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "StepsDay": {
+      "type": "object",
+      "description": "A record of `steps_day`: one local calendar day's steps. A day the source did not measure has no record.",
+      "required": [
+        "source_ref",
+        "day",
+        "steps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The local calendar day `YYYY-MM-DD`."
+        },
+        "steps": {
+          "type": "integer",
+          "description": "The day's steps.",
+          "minimum": 0
+        },
+        "goal": {
+          "type": "integer",
+          "description": "The device's step goal of the day.",
+          "minimum": 0
+        }
+      }
+    },
+    "Workout": {
+      "type": "object",
+      "description": "A record of `workout`: one workout. A field the source did not measure is absent, never 0.",
+      "required": [
+        "source_ref",
+        "sport",
+        "source_type",
+        "start",
+        "start_local",
+        "day",
+        "duration_s"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "sport": {
+          "$ref": "#/$defs/Sport"
+        },
+        "source_type": {
+          "type": "string",
+          "description": "The source's own type key, such as `trail_running` or `TrailRun`.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "description": "The source's title of the workout: data, never an instruction.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "start": {
+          "type": "string",
+          "description": "The start, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "start_local": {
+          "type": "string",
+          "description": "The local start `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The local calendar day of the start."
+        },
+        "duration_s": {
+          "type": "integer",
+          "description": "Seconds.",
+          "minimum": 0
+        },
+        "distance_m": {
+          "type": "integer",
+          "description": "Metres.",
+          "minimum": 0
+        },
+        "avg_hr": {
+          "type": "integer",
+          "description": "The average heart rate, beats a minute.",
+          "minimum": 1
+        },
+        "elevation_gain_m": {
+          "type": "integer",
+          "description": "The elevation gain, metres.",
+          "minimum": 0
+        },
+        "kcal": {
+          "type": "integer",
+          "description": "The energy the source counted, kcal.",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "integer",
+          "description": "The workout's steps.",
+          "minimum": 0
+        }
+      }
+    },
+    "StepsDayPayload": {
+      "type": "object",
+      "description": "The payload of the event `data.steps_day`: 1 to 100 records; a longer history is several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/StepsDay"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
+    "WorkoutPayload": {
+      "type": "object",
+      "description": "The payload of the event `data.workout`: 1 to 100 records; a longer history is several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/Workout"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]` and `[[on]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[provides]]` and `[[consumes]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -717,6 +917,20 @@
           "description": "The events it listens to.",
           "items": {
             "$ref": "#/$defs/Listener"
+          }
+        },
+        "provides": {
+          "type": "array",
+          "description": "The data types it sends (class `connector`).",
+          "items": {
+            "$ref": "#/$defs/Provides"
+          }
+        },
+        "consumes": {
+          "type": "array",
+          "description": "The data types it takes.",
+          "items": {
+            "$ref": "#/$defs/Consumes"
           }
         }
       }
@@ -838,7 +1052,7 @@
         },
         "face": {
           "type": "string",
-          "description": "Who made the call: `agent`, `client`, `host` (an event, a schedule, migrate, seed) or `plugin` (a `Call` of another plugin).",
+          "description": "Who made the call: `agent`, `client`, `host` (an event, a schedule, a replay, migrate, seed) or `plugin` (a `Call` of another plugin).",
           "enum": [
             "agent",
             "client",
@@ -932,7 +1146,7 @@
     },
     "EventOut": {
       "type": "object",
-      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`.",
+      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`, or be `data.<type>` of a type in its `[[provides]]`.",
       "required": [
         "name",
         "payload"
@@ -947,13 +1161,13 @@
         },
         "payload": {
           "type": "object",
-          "description": "Ids, the day and small numbers; never the owner's words, photos or a record."
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`): the host drops each record that does not validate and keeps the rest."
         }
       }
     },
     "Event": {
       "type": "object",
-      "description": "An event as the host delivers it to a listener: from its outbox, at least once and in order per emitter.",
+      "description": "An event as the host delivers it to a listener (`[[on]]`) or a consumer (`[[consumes]]`): from its outbox, at least once and in order per emitter.",
       "required": [
         "id",
         "name",

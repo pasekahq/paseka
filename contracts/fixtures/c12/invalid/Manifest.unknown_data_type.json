@@ -1,0 +1,59 @@
+{
+  "name": "watch",
+  "version": "0.2.0",
+  "contract": "0.1.9",
+  "class": "connector",
+  "default_enabled": false,
+  "title": {
+    "en": "Watch"
+  },
+  "summary": {
+    "en": "Steps and workouts from a fictional watch."
+  },
+  "program": "paseka-plugin-watch",
+  "rights": {
+    "network": [
+      "api.watch.invalid:443"
+    ],
+    "secrets": [
+      "WATCH_API_KEY"
+    ]
+  },
+  "tool": [
+    {
+      "name": "watch_sync",
+      "kind": "write",
+      "faces": [
+        "agent",
+        "client"
+      ],
+      "description": {
+        "en": "Syncs now."
+      },
+      "input": "schema/tools.json#/watch_sync/input"
+    },
+    {
+      "name": "watch_replay",
+      "kind": "read",
+      "faces": [],
+      "description": {
+        "en": "Sends the stored records again."
+      },
+      "input": "schema/tools.json#/watch_replay/input"
+    }
+  ],
+  "schedule": [
+    {
+      "id": "sync",
+      "every": "1h",
+      "tool": "watch_sync",
+      "quiet_hours": false
+    }
+  ],
+  "provides": [
+    {
+      "type": "sleep_night",
+      "replay": "watch_replay"
+    }
+  ]
+}

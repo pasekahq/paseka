@@ -1,0 +1,16 @@
+{
+  "records": [
+    {
+      "source_ref": "watch:steps:2026-01-14",
+      "day": "2026-01-14",
+      "steps": 8412,
+      "goal": 7500
+    },
+    {
+      "source_ref": "watch:steps:2026-01-15",
+      "day": "2026-01-15",
+      "steps": 0,
+      "goal": 7500
+    }
+  ]
+}

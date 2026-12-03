@@ -1,0 +1,20 @@
+{
+  "id": "41",
+  "name": "data.workout",
+  "emitter": "watch",
+  "day": "2026-01-14",
+  "at": 1768356000,
+  "payload": {
+    "records": [
+      {
+        "source_ref": "watch:activity:90312",
+        "sport": "yoga",
+        "source_type": "yoga",
+        "start": "2026-01-14T18:30:00Z",
+        "start_local": "2026-01-14 21:30",
+        "day": "2026-01-14",
+        "duration_s": 1800
+      }
+    ]
+  }
+}

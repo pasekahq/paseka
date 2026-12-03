@@ -1,0 +1,35 @@
+{
+  "name": "moves",
+  "version": "0.2.0",
+  "contract": "0.1.9",
+  "class": "product",
+  "default_enabled": false,
+  "title": {
+    "en": "Moves"
+  },
+  "summary": {
+    "en": "Keeps fictional workouts."
+  },
+  "program": "paseka-plugin-moves",
+  "tool": [
+    {
+      "name": "moves_data",
+      "kind": "write",
+      "faces": [],
+      "description": {
+        "en": "Takes records."
+      },
+      "input": "schema/tools.json#/moves_data/input"
+    }
+  ],
+  "consumes": [
+    {
+      "type": "workout",
+      "tool": "moves_data"
+    },
+    {
+      "type": "steps_day",
+      "tool": "moves_data"
+    }
+  ]
+}
