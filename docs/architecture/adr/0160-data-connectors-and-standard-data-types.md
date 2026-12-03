@@ -38,7 +38,7 @@ What is built today (main at 9b4f06d6):
   and Strava would need a second `[[uses]]` and a second mapper inside activity.
 - ADR-0159 section 6 (sprint 1566) made the connector registry (`paseka_stash::connectors`, entry
   `garmin`) with a live check in `paseka-tg connector NAME` and the doctor's line; the C12 client
-  operation `connectors` for the dashboard is in progress (ulei-330).
+  operation `connectors` for the dashboard is in progress in the same sprint.
 - The reference deployment holds the owner's 1619 imported Garmin records in activity's store (1230
   step days, 389 workouts), each by its `source_ref` `garmin:steps:<day>` or
   `garmin:activity:<activityId>`, and his answers per workout type in `source_map`.
