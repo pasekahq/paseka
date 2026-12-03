@@ -504,7 +504,7 @@ fn seedbed_records_go_through_the_model_to_seedbed_done_with_their_evidence() {
 /// The regression of seed 9436 of the owner's garden (issue 08445638bb5e8030e296): a line of a
 /// 2026-10-19 log section about a contractor vacancy, imported with its file's date 2026-11-22,
 /// became an `employer` fact about the owner dated 2026-11-22. The model now sees the record's
-/// source_ref and its section date and not the file's date, and a fact it leaves undated starts
+/// `source_ref` and its section date and not the file's date, and a fact it leaves undated starts
 /// on the section's date.
 #[test]
 fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule() {

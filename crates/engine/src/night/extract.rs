@@ -142,7 +142,7 @@ pub struct History {
 /// How a model answer breaks the output schema.
 pub type Malformed = &'static str;
 
-/// The date of the section a source_ref points into, as Unix time of its first second: the
+/// The date of the section a `source_ref` points into, as Unix time of its first second: the
 /// fragment after `#` starting with `YYYY-MM-DD`, as an importer writes a dated heading of a log
 /// (`journal/queue.md#2026-10-19 11:00 — ...`). `None` without such a fragment.
 #[must_use]
@@ -155,8 +155,8 @@ pub fn section_date(source_ref: &str) -> Option<f64> {
         .map(|at| at as f64)
 }
 
-/// The input line of a seedbed record: its ref, the date written, its source, its source_ref and
-/// the date of its section, and its text with what the record already types; a given valid_from
+/// The input line of a seedbed record: its ref, the date written, its source, its `source_ref` and
+/// the date of its section, and its text with what the record already types; a given `valid_from`
 /// later than the section's date is left out.
 #[must_use]
 pub fn seed_line(record: &SeedRecord) -> String {
