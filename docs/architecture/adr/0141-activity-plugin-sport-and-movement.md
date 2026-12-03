@@ -72,6 +72,11 @@ second one.
   kind is it, or should it be ignored. The answer is kept.
 - A manual entry and a device entry of the same kind and day may describe the same thing.
   The program does not guess: it opens one question (keep both, keep the device's, keep mine).
+
+(Amended by ADR-0160: a device or service is a **connector** package, not a plugin. `activity`
+names no source: it declares `[[consumes]]` of the standard C12 data types `steps_day` and
+`workout`, which the host delivers from any connector as `data.<type>` events; two sources of
+the same workout are merged by time overlap, the primary source's data first.)
 - Steps are a kind like any other. Connecting a source that counts steps proposes the kind
   «шаги» with a goal the owner sets.
 
