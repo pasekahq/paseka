@@ -376,7 +376,8 @@ class Suite:
             "kbdinteractiveauthentication": "no",
             "authenticationmethods": "publickey",
         }
-        got = dict(line.split(" ", 1) for line in conf.splitlines() if " " in line)
+        # OpenSSH 10.4 and newer print the directives in mixed case.
+        got = {k.lower(): v for k, v in (line.split(" ", 1) for line in conf.splitlines() if " " in line)}
         bad = {k: got.get(k) for k, v in want.items() if got.get(k) != v}
         if bad:
             raise Failure(f"sshd -T: {bad}")
@@ -437,7 +438,7 @@ class Suite:
                 proc.kill()
         if proc.returncode != 0:
             raise Failure(f"manual: exit {proc.returncode}:\n{out[-6000:]}")
-        got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep '^maxauthtries '").stdout.strip()
+        got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep -i '^maxauthtries '").stdout.strip().lower()
         if got != "maxauthtries 4":
             raise Failure(f"manual: {got}")
         if self.login().returncode != 0:
