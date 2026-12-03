@@ -395,7 +395,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{records, imported, updated, held, pending, asked: [question ids]}, or {records, imported: 0, repeated: true} for an event already handled"
+   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}, or {records, imported: 0, repeated: true} for an event already handled"
   }
  },
  "activity_source_types": {
