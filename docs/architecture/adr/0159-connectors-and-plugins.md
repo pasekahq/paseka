@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-02
-Affects: none yet (cards follow after the grilling)
+Affects: crates/stash, crates/channels, crates/core
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -55,6 +55,37 @@ Every connector credential is entered with /secret and read through the stash. T
 ### 5. Health and expiry
 
 Each connector has a check (one cheap call) and, when known, the credential's end date. The dashboard shows it; the agent warns a week before the end and when a check fails, the same way for Garmin's key, Google's refresh token and a GitHub token.
+
+### 6. The registry and the doctor's live check
+
+- **Where.** The registry is the module `connectors` of the library `paseka-stash` (ADR-0128,
+  ADR-0072): a constant table `CONNECTORS` with `find(name)`. The stash's users are exactly the
+  processes that hold or read connector credentials, `paseka-core` (the plugin host and
+  `paseka doctor`), `paseka-engine` and `paseka-channels` (the writer of /secret), so each reads
+  the one table without a new crate, dependency or contract. No contract version changes.
+- **An entry** holds: `name` (the doctor's check name, later the settings' key), `title_en` and
+  `title_ru`, `capabilities` (section 2: `tools`, `source`, `storage`, `service`), `secrets` (the
+  stash names of its credential; the first is the one the check sends), `hosts` (`host:port`, as
+  C12 `rights.network` writes them; the check calls the first) and `check`: `what` (the call in
+  the owner's words), `method`, `path`, and the header that carries the secret with the text
+  before it. A 2xx answer passes; nothing of the answer is read or shown. A later entry whose
+  check needs more (a request body for Exa, an OAuth refresh for Google) adds that field with it.
+- **The first entry** is `garmin`: capability `source`, secret `GARMIN_API_KEY`, host
+  `personal.connectapi.garmin.com:443`, check `POST` of Garmin's key-for-token path with
+  `Authorization: ApiKey <key>`, the call the garmin plugin makes first (ADR-0151).
+- **Who runs the check.** `paseka-tg connector NAME [--config PATH]` (ADR-0032's binary, which
+  already links ureq with rustls and the stash): it reads the stash of the config, prints `not
+  connected: no <SECRET> in the stash` and exits `NOT_CONNECTED_EXIT` (4) without the secret,
+  prints `connected: <what> at <host> answered HTTP <status>` and exits 0 on a 2xx answer, else
+  writes one stderr line with the status or the transport error and exits 1. The secret goes
+  only into the check's header, never into an output or error. `paseka-core` links no TLS stack;
+  `paseka doctor` runs the subcommand from its own directory, as its bot check runs
+  `paseka-tg getme`, and prints one line per entry after the bot line: `ok <name>` when connected
+  and passing or not connected, else `FAIL <name>` with the todo to send the bot /secret with the
+  secret's name, which makes doctor exit 1.
+- **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never
+  in a release build, `PASEKA_CONNECTOR_TEST_URL` names an `http://` loopback address that
+  replaces `https://<host>` of every check.
 
 ## Open questions for the owner
 

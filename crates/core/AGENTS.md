@@ -18,8 +18,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `su - <account>` leaves it, through `/run/user/<uid>` when the account owns it) and the
   system manager (the system units whose engine names this config, and root units), connects to
   each socket and sends nothing, and checks the
-  bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
-  the two constants there.
+  bot through `paseka-tg getme` and each connector of the registry `paseka_stash::connectors`
+  through `paseka-tg connector NAME` from its own directory, never from `PATH`, so the core links
+  no TLS stack (ADR-0159 section 6); its version minimums are the two constants there.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.

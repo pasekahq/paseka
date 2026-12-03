@@ -4,6 +4,7 @@
 //! `paseka-tg notify` sends one technical notice from stdin or a file (ADR-0097) and exits;
 //! `paseka-tg uncertain` tells the owner of the inbox's uncertain events once (ADR-0097 section 5).
 //! `paseka-tg getme` checks the token with `getMe` and prints the bot's name, never the token.
+//! `paseka-tg connector NAME` runs the live check of one connector of the registry (ADR-0159).
 
 #![forbid(unsafe_code)]
 
@@ -20,16 +21,21 @@ use paseka_channels::alert::Alerter;
 use paseka_channels::bot_api::Client;
 use paseka_channels::bot_api::{Sender, Stop, SystemClock};
 use paseka_channels::c6;
+use paseka_channels::connector::{self, Outcome};
 use paseka_channels::notify::{self, MAX_TEXT_BYTES};
 use paseka_channels::tg::{
     AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Stash, Transport, load_bot,
+    load_stash,
 };
+use paseka_stash::Store;
+use paseka_stash::connectors::{self, NOT_CONNECTED_EXIT};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n       \
                      paseka-tg notify [--config PATH] [--file PATH]\n       \
                      paseka-tg uncertain [--config PATH] --state PATH\n       \
-                     paseka-tg getme [--config PATH]\n";
+                     paseka-tg getme [--config PATH]\n       \
+                     paseka-tg connector NAME [--config PATH]\n";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -44,6 +50,7 @@ fn main() -> ExitCode {
         Some("notify") => return notify_main(&args[1..]),
         Some("uncertain") => return uncertain_main(&args[1..]),
         Some("getme") => return getme_main(&args[1..]),
+        Some("connector") => return connector_main(&args[1..]),
         _ => {}
     }
     let path = match args.as_slice() {
@@ -133,6 +140,41 @@ fn getme_main(args: &[OsString]) -> ExitCode {
         },
     };
     let _ = writeln!(io::stderr().lock(), "paseka-tg getme: {line}");
+    ExitCode::from(code)
+}
+
+/// `paseka-tg connector NAME [--config PATH]`: what the check of the connector `NAME` found on
+/// stdout, with exit 0 when it passed and `NOT_CONNECTED_EXIT` when the stash lacks its secret;
+/// else one stderr line and `EXIT_REFUSED` for an unusable config or `EXIT_FAILURE` for a failed
+/// check.
+fn connector_main(args: &[OsString]) -> ExitCode {
+    let Some((name, rest)) = args.split_first() else {
+        return usage();
+    };
+    let (Some(found), Some([config])) = (
+        name.to_str().and_then(connectors::find),
+        path_flags(rest, ["--config"]),
+    ) else {
+        return usage();
+    };
+    let outcome = match load_stash(config).map(|settings| settings.dir) {
+        Err(e) => Err(e.to_string()),
+        Ok(None) => Err("no stash directory: set stash.dir, XDG_STATE_HOME or HOME".to_owned()),
+        Ok(Some(dir)) => Ok(connector::check(found, &Store::new(dir))),
+    };
+    let print = |line: &str, code: ExitCode| match writeln!(io::stdout().lock(), "{line}") {
+        Ok(()) => code,
+        Err(_) => ExitCode::from(EXIT_FAILURE),
+    };
+    let (code, line) = match outcome {
+        Err(line) => (EXIT_REFUSED, line),
+        Ok(Outcome::Failed(line)) => (EXIT_FAILURE, line),
+        Ok(Outcome::Passed(line)) => return print(&line, ExitCode::SUCCESS),
+        Ok(Outcome::NotConnected(line)) => {
+            return print(&line, ExitCode::from(NOT_CONNECTED_EXIT));
+        }
+    };
+    let _ = writeln!(io::stderr().lock(), "paseka-tg connector: {line}");
     ExitCode::from(code)
 }
 

@@ -8,9 +8,10 @@
 //! asks the gateway's `health` and the state of the routes the config's turns run on, then
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
 //! file (ADR-0121); the hive check compares the build identity of the hive release
-//! `deploy/install.sh` made current with these binaries' own (ADR-0158).
+//! `deploy/install.sh` made current with these binaries' own (ADR-0158); each connector of the
+//! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -22,6 +23,7 @@ use std::time::{Duration, Instant};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
+use paseka_stash::connectors::{CONNECTORS, Connector, NOT_CONNECTED_EXIT};
 use paseka_toml_subset::{Table, Value};
 
 use crate::c6;
@@ -38,6 +40,8 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound of `paseka-tg getme`: above its default connect and read limits, so its own reason
 /// comes first.
 pub const BOT_TIMEOUT: Duration = Duration::from_secs(35);
+/// Bound of `paseka-tg connector NAME`: above its own connect and call limits.
+pub const CONNECTOR_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a running command is looked at.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -72,13 +76,14 @@ impl Line {
     }
 }
 
-/// The seven checks against the config `flag` names, else the one [`Config::read`] finds:
-/// kernel, systemd, units, sockets, qb, hive and bot, in that order.
+/// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
+/// systemd, units, sockets, qb, hive and bot, then one per connector of the registry, in that
+/// order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
-    let bot_config = config.as_ref().map_or(flag, |c| Some(c.path.as_path()));
-    vec![
+    let tg_config = config.as_ref().map_or(flag, |c| Some(c.path.as_path()));
+    let mut lines = vec![
         match command(Path::new("uname"), &["-r"], None, COMMAND_TIMEOUT).and_then(success) {
             Ok(release) => kernel(&release),
             Err(reason) => Line::fail(
@@ -106,8 +111,10 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Err(reason) => Line::fail("qb", reason, "fix paseka.toml or pass --config"),
         },
         hive_check(),
-        bot(bot_config),
-    ]
+        bot(tg_config),
+    ];
+    lines.extend(CONNECTORS.iter().map(|c| connector_check(c, tg_config)));
+    lines
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
@@ -981,22 +988,24 @@ fn qb(config: &Config) -> Line {
     }
 }
 
-/// The bot check: `paseka-tg getme` from the directory of this executable, never from `PATH`.
-fn bot(config: Option<&Path>) -> Line {
-    let tg = match std::env::current_exe() {
-        Ok(exe) => exe.with_file_name("paseka-tg"),
-        Err(e) => {
-            return Line::fail(
-                "bot",
-                &format!("own executable path: {}", io_text(&e)),
-                "run the installed paseka",
-            );
-        }
-    };
-    let mut args = vec![OsStr::new("getme")];
+/// `paseka-tg` in the directory of this executable, never from `PATH`, and its arguments
+/// `sub` then `--config <config>` when given; the failure is the reason.
+fn tg(sub: &[&OsStr], config: Option<&Path>) -> Result<(PathBuf, Vec<OsString>), String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("own executable path: {}", io_text(&e)))?;
+    let mut args: Vec<OsString> = sub.iter().map(|&a| a.to_owned()).collect();
     if let Some(path) = config {
-        args.extend([OsStr::new("--config"), path.as_os_str()]);
+        args.extend([OsString::from("--config"), path.as_os_str().to_owned()]);
     }
+    Ok((exe.with_file_name("paseka-tg"), args))
+}
+
+/// The bot check: `paseka-tg getme`.
+fn bot(config: Option<&Path>) -> Line {
+    let (tg, args) = match tg(&[OsStr::new("getme")], config) {
+        Ok(found) => found,
+        Err(reason) => return Line::fail("bot", &reason, "run the installed paseka"),
+    };
     match command(&tg, &args, None, BOT_TIMEOUT).and_then(success) {
         Ok(name) => Line::ok("bot", &format!("getMe {}", name.trim())),
         Err(reason) => Line::fail(
@@ -1005,6 +1014,55 @@ fn bot(config: Option<&Path>) -> Line {
             "check the token in telegram.token_file and telegram.base_url",
         ),
     }
+}
+
+/// What `paseka-tg connector NAME` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    /// The check passed: what it observed.
+    Passed(String),
+    /// The stash lacks the connector's secret: its line.
+    NotConnected(String),
+    /// The check failed or could not run: why.
+    Failed(String),
+}
+
+/// The line of `connector` named by its name: `ok` when it passed or is not connected, else a
+/// failure whose todo is to send its secret with /secret.
+#[must_use]
+pub fn connector(connector: &Connector, checked: &Checked) -> Line {
+    match checked {
+        Checked::Passed(observed) | Checked::NotConnected(observed) => {
+            Line::ok(connector.name, observed)
+        }
+        Checked::Failed(reason) => Line::fail(
+            connector.name,
+            reason,
+            &format!(
+                "send the bot /secret with the name {} and a key that works",
+                connector.secret()
+            ),
+        ),
+    }
+}
+
+/// The check of `found` by `paseka-tg connector NAME`.
+fn connector_check(found: &Connector, config: Option<&Path>) -> Line {
+    let sub = [OsStr::new("connector"), OsStr::new(found.name)];
+    let checked = match tg(&sub, config) {
+        Err(reason) => Checked::Failed(reason),
+        Ok((tg, args)) => match command(&tg, &args, None, CONNECTOR_TIMEOUT) {
+            Err(reason) => Checked::Failed(reason),
+            Ok(done) if done.status.code() == Some(i32::from(NOT_CONNECTED_EXIT)) => {
+                Checked::NotConnected(done.stdout.trim().to_owned())
+            }
+            Ok(done) => match success(done) {
+                Ok(observed) => Checked::Passed(observed.trim().to_owned()),
+                Err(reason) => Checked::Failed(reason),
+            },
+        },
+    };
+    connector(found, &checked)
 }
 
 /// What a finished command left.

@@ -1,6 +1,6 @@
-//! `paseka-inbox doctor`: the version checks, the units and sockets checks through their public
-//! functions, the user runtime directory of `systemctl --user`, and the binary on a fake
-//! `systemctl` with an unusable config.
+//! `paseka-inbox doctor`: the version checks, the units and sockets checks and the connector
+//! lines through their public functions, the user runtime directory of `systemctl --user`, and
+//! the binary on a fake `systemctl` with an unusable config.
 
 mod common;
 
@@ -13,7 +13,8 @@ use std::process::Command;
 use common::Scratch;
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
-use paseka_core::doctor::{self, Enabled, Line};
+use paseka_core::doctor::{self, Checked, Enabled, Line};
+use paseka_stash::connectors;
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 
@@ -269,7 +270,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8(output.stdout).expect("UTF-8");
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{stdout}");
+    assert_eq!(lines.len(), 8, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -288,6 +289,32 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
+    assert!(lines[7].starts_with("FAIL garmin: "), "{}", lines[7]);
+}
+
+#[test]
+fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_todo() {
+    let garmin = connectors::find("garmin").expect("garmin is in the registry");
+    let none = "not connected: no GARMIN_API_KEY in the stash";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::NotConnected(none.to_owned())),
+        ok(&format!("ok garmin: {none}"))
+    );
+    let passed = "connected: the key-for-token exchange at personal.connectapi.garmin.com \
+                  answered HTTP 200";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Passed(passed.to_owned())),
+        ok(&format!("ok garmin: {passed}"))
+    );
+    let refused = "paseka-tg connector: the key-for-token exchange at \
+                   personal.connectapi.garmin.com answered HTTP 401";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Failed(refused.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {refused}, send the bot /secret with the name GARMIN_API_KEY and a key \
+             that works"
+        ))
+    );
 }
 
 #[test]

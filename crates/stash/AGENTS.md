@@ -1,8 +1,8 @@
 # AGENTS.md: `paseka-stash`
 
 Stash level 1 (ADR-0128): the one-time form protocol v1 of the owner's secrets (`form`), the
-encrypted store at rest (`store`) and the `{{secret:NAME}}` references (`placeholders`,
-`substitute`).
+encrypted store at rest (`store`), the `{{secret:NAME}}` references (`placeholders`,
+`substitute`) and the connector registry (`connectors`, ADR-0159 section 6).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -18,4 +18,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   Node (it fails without `node` when `CI` is set).
 - A value never appears in an error, a `Debug` output or a file in clear; errors name files and
   secret names only.
+- `connectors` is data only: one constant entry per connector (name, titles, capabilities,
+  secret names, hosts, check call). It runs no check; `paseka-tg connector NAME` does. A new
+  connector is a new entry here, decided in its ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

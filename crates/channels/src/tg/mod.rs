@@ -25,5 +25,5 @@ pub use link::{Counts, Link, spawn_vital};
 pub use outbound::{Closed, Outbound, Outbox};
 pub use provider::FailureReply;
 pub use sent::SentTexts;
-pub use settings::{AlertSettings, Settings, SettingsError, Transport, load_bot};
+pub use settings::{AlertSettings, Settings, SettingsError, Transport, load_bot, load_stash};
 pub use stash::{DEFAULT_FORM_URL, Reply, Stash, StashSettings};

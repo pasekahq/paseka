@@ -132,6 +132,16 @@ pub fn load_bot(flag: Option<&Path>) -> Result<Config, SettingsError> {
     Reader(&file).bot()
 }
 
+/// Decodes the config file as [`Settings::load`] does and reads only the `stash` keys; it creates
+/// nothing.
+///
+/// # Errors
+/// No file is found, it is unreadable or refused by the decoder, or a `stash` key is invalid.
+pub fn load_stash(flag: Option<&Path>) -> Result<StashSettings, SettingsError> {
+    let file = File::read(flag).map_err(|e| fail(e.to_string()))?;
+    Reader(&file).stash()
+}
+
 impl AlertSettings {
     /// Decodes the config file as [`Transport::load`] does and reads `inbox.socket` and
     /// `engine.language` besides.
