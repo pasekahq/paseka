@@ -26,6 +26,8 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8741";
 /// What the host reads from `paseka.toml` and its environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// The `paseka.toml` the host was started with, which the connectors' checks read.
+    pub config: PathBuf,
     /// `plugins.dir`: the installed packages.
     pub dir: PathBuf,
     /// `plugins.state`: the registry and the plugins' stores.
@@ -165,6 +167,7 @@ impl Settings {
             .map(Path::to_path_buf)
             .ok_or_else(|| "the host's binary has no directory".to_owned())?;
         Ok(Self {
+            config: config.path.clone(),
             dir,
             state,
             socket,

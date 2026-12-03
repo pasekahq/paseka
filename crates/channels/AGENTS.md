@@ -30,9 +30,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `paseka-tg connector NAME` (`connector.rs`, ADR-0159 section 6) reads only the `stash` keys
   (`tg::load_stash`) and runs the check of the registry entry `NAME` of `paseka-stash` with its
   secret: exit 0 and the observation on stdout, `NOT_CONNECTED_EXIT` and the not-connected line
-  without the secret, exit 1 and one stderr line with the status or the transport error of
-  `bot_api::transport`. The secret goes only into the check's header. `paseka doctor` runs it
-  for each connector. The feature `connector-loopback-http` is a test switch only: an `http://`
+  without the secret; else one stderr line: `UNAVAILABLE_EXIT` with HTTP 429, a 5xx or the
+  transport error of `bot_api::transport`, `CONFIG_EXIT` for unusable stash settings, exit 1 with
+  any other status (401 or 403 for a refused key) or an unreadable stash. The secret goes only
+  into the check's header. `paseka doctor` and the plugin host's `connectors` run it for each
+  connector. The feature `connector-loopback-http` is a test switch only: an `http://`
   loopback base URL from `PASEKA_CONNECTOR_TEST_URL`.
 - The stash (`tg::stash`, ADR-0128) is an owner-designed addition, not a port: `/secret`,
   `/secrets`, `/secret_delete` and every owner message with `web_app_data` become

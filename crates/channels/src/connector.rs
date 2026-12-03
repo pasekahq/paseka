@@ -23,7 +23,10 @@ pub enum Outcome {
     NotConnected(String),
     /// The call answered 2xx.
     Passed(String),
-    /// The stash could not be read, the call failed or it answered another status.
+    /// The service did not answer usably: HTTP 429, a 5xx or a transport error.
+    Unavailable(String),
+    /// The stash could not be read, or the call answered another status, such as 401 or 403 for
+    /// a refused key.
     Failed(String),
 }
 
@@ -64,11 +67,18 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
             "connected: {call} answered HTTP {}",
             response.status().as_u16()
         )),
-        Ok(response) => Outcome::Failed(format!(
-            "{call} answered HTTP {}",
-            response.status().as_u16()
-        )),
-        Err(e) => Outcome::Failed(format!("{call} failed: {}", crate::bot_api::transport(e).1)),
+        Ok(response) => {
+            let status = response.status();
+            let line = format!("{call} answered HTTP {}", status.as_u16());
+            if status.is_server_error() || status == ureq::http::StatusCode::TOO_MANY_REQUESTS {
+                Outcome::Unavailable(line)
+            } else {
+                Outcome::Failed(line)
+            }
+        }
+        Err(e) => {
+            Outcome::Unavailable(format!("{call} failed: {}", crate::bot_api::transport(e).1))
+        }
     }
 }
 

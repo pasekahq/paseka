@@ -20,7 +20,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   each socket and sends nothing, and checks the
   bot through `paseka-tg getme` and each connector of the registry `paseka_stash::connectors`
   through `paseka-tg connector NAME` from its own directory, never from `PATH`, so the core links
-  no TLS stack (ADR-0159 section 6); its version minimums are the two constants there.
+  no TLS stack (ADR-0159 section 6): `doctor::check` runs it within `CONNECTOR_TIMEOUT` and
+  `doctor::classify` turns its exit status into the state and todo that both the doctor and the
+  plugin host's `connectors` use; its version minimums are the two constants there.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
@@ -86,7 +88,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reader). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
   every value checked before any is stored); the client socket serves C12 `ClientRequest`, the
-  core's own settings (`core_settings`) among them. With `hive_mcp.hive_command` and
+  core's own settings (`core_settings`) among them, and `connectors` (`plugins/host/connectors.rs`):
+  every connector of the registry with the verdict of `doctor::check` with the host's config, the
+  checks of one request on threads at once. With `hive_mcp.hive_command` and
   `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled plugin whose time is set as one
   hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
   only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of

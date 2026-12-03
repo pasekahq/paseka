@@ -150,6 +150,7 @@ fn install(tag: &str) -> (Scratch, Settings) {
         day_start: 120,
         lang: "en",
         launcher,
+        config: root.join("paseka.toml"),
         bin_dir: bin_dir(),
         hive: None,
         inbox: None,

@@ -1,0 +1,11 @@
+{
+  "name": "garmin",
+  "title": "Garmin",
+  "capabilities": [
+    "source"
+  ],
+  "secret": "GARMIN_API_KEY",
+  "state": "failing",
+  "observed": "paseka-tg connector: the key-for-token exchange at personal.connectapi.garmin.com answered HTTP 401",
+  "todo": "send the bot /secret with the name GARMIN_API_KEY and a key that works"
+}

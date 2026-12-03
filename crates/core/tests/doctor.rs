@@ -318,6 +318,42 @@ fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_tod
 }
 
 #[test]
+fn a_connector_that_is_unavailable_or_cannot_run_fails_with_its_own_todo() {
+    let garmin = connectors::find("garmin").expect("garmin is in the registry");
+    for (status, checked) in [
+        ("503", Checked::Unavailable as fn(String) -> Checked),
+        ("429", Checked::Unavailable),
+    ] {
+        let line = format!(
+            "paseka-tg connector: the key-for-token exchange at \
+             personal.connectapi.garmin.com answered HTTP {status}"
+        );
+        assert_eq!(
+            doctor::connector(garmin, &checked(line.clone())),
+            fail(&format!(
+                "FAIL garmin: {line}, check again later: the service is limiting calls, failing \
+                 or unreachable"
+            ))
+        );
+    }
+    let missing = "/srv/example/bin/paseka-tg: No such file or directory";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Unrunnable(missing.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {missing}, install the release with deploy/install.sh, which puts \
+             paseka-tg beside paseka"
+        ))
+    );
+    let config = "paseka-tg connector: stash.dir must be an absolute path";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Config(config.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {config}, fix the stash settings in paseka.toml"
+        ))
+    );
+}
+
+#[test]
 fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     let own = "v1.2.3-0-gabcdef0";
     let config = Path::new("/srv/example/config/paseka/hive.toml");

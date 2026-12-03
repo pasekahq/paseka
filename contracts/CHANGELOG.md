@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.8
+- Additive (ADR-0159 section 6): `ClientOp` value `connectors`, answered by a list of
+  `ConnectorEntry` (`name`, `title` in the request's `lang`, `capabilities` of
+  `ConnectorCapability`, `secret`, the stash name and never its value, `state` of `ConnectorState`
+  `not_connected`/`connected`/`failing`, `observed`, the check's line, and with `failing` its
+  `todo`), one per connector of the registry in its order, each state from the live check
+  `paseka-tg connector NAME` the host runs.
+
 ## C6 0.22.0
 - Method `answer_detached` with `AnswerDetachedRequest` (`turn`, `text`) answered by `DetachedTurn`
   (additive, ADR-0140 section 11): runs one more turn of an ended detached turn, under the same id,

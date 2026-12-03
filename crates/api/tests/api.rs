@@ -82,6 +82,11 @@ fn answers(request: &Value) -> Value {
             "value": "21:30", "default": "21:30", "label": "Вечерняя сводка в", "dated": false}]}),
         "core_settings_set" => json!({"ok": true, "result": {"key": "summary_time", "type": "time",
             "value": request["value"], "default": "21:30", "label": "Вечерняя сводка в", "dated": false}}),
+        "connectors" => json!({"ok": true, "result": [{"name": "garmin", "title": "Garmin",
+            "capabilities": ["source"], "secret": "GARMIN_API_KEY", "state": "failing",
+            "observed": "paseka-tg connector: the key-for-token exchange at \
+            personal.connectapi.garmin.com answered HTTP 503",
+            "todo": "check again later: the service is limiting calls, failing or unreachable"}]}),
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
@@ -100,12 +105,20 @@ fn bed(name: &str, host_up: bool) -> Bed {
 }
 
 fn bed_with(name: &str, host_up: bool, day_start: Option<&str>) -> Bed {
+    bed_of(
+        name,
+        host_up.then_some(answers as fn(&Value) -> Value),
+        day_start,
+    )
+}
+
+/// A bed whose host answers with `answer`, or is down without it.
+fn bed_of(name: &str, answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
     let dir = Scratch::new(name);
     let socket = dir.0.join("plugins.sock");
-    let seen = if host_up {
-        fake_host(&socket, answers)
-    } else {
-        Arc::new(Mutex::new(Vec::new()))
+    let seen = match answer {
+        Some(answer) => fake_host(&socket, answer),
+        None => Arc::new(Mutex::new(Vec::new())),
     };
     let settings = Settings {
         listen: HOST.parse().unwrap(),
@@ -359,6 +372,54 @@ fn the_core_settings_pass_through_to_the_host() {
             json!({"op": "core_settings", "lang": "ru"}),
             json!({"op": "core_settings_set", "key": "summary_time", "value": "21:45", "lang": "ru"}),
         ]
+    );
+}
+
+#[test]
+fn the_connectors_pass_through_unchanged_with_a_session_only() {
+    let bed = bed("connectors", true);
+    let refused = bed
+        .server
+        .handle(&request("GET", "/api/connectors", &[], ""));
+    assert_eq!(refused.status, 401);
+    assert_eq!(bed.seen.lock().unwrap().len(), 0);
+
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let list = bed
+        .server
+        .handle(&request("GET", "/api/connectors?lang=en", &c, ""));
+    assert_eq!(list.status, 200);
+    assert_eq!(
+        body(&list),
+        answers(&json!({"op": "connectors"}))["result"].clone()
+    );
+    assert_eq!(
+        bed.seen.lock().unwrap().clone(),
+        vec![json!({"op": "connectors", "lang": "en"})]
+    );
+}
+
+#[test]
+fn a_refused_connectors_request_keeps_the_hosts_code() {
+    let bed = bed_of(
+        "connectors-refused",
+        Some(
+            |_| json!({"ok": false, "refusal": {"code": "unavailable", "message": "the host is busy"}}),
+        ),
+        None,
+    );
+    let cookie = sign_in(&bed);
+    let answer = bed.server.handle(&request(
+        "GET",
+        "/api/connectors",
+        &[("cookie", cookie.as_str())],
+        "",
+    ));
+    assert_eq!(answer.status, 503);
+    assert_eq!(
+        body(&answer),
+        json!({"refusal": {"code": "unavailable", "message": "the host is busy"}})
     );
 }
 

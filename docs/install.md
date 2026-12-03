@@ -183,8 +183,10 @@ the connector's key in the stash passes its live check (through `paseka-tg conne
 beside it, which sends the key only in the check's request): `ok garmin: not connected: no
 GARMIN_API_KEY in the stash` without the key (a fresh install has none), `ok garmin: connected:
 the key-for-token exchange at personal.connectapi.garmin.com answered HTTP 200` when the check
-passes, else a `FAIL` naming the HTTP status or the transport error and the todo to send the bot
-/secret with the key's name. A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
+passes, else a `FAIL` naming the HTTP status or the transport error with its todo: to send the bot
+/secret with the key's name when the service refused the key (HTTP 401 or 403) or the stash could
+not be read, to check again later after HTTP 429, a 5xx or a transport error, and to install the
+release when `paseka-tg` is missing or cannot run. A check that cannot run is a `FAIL` naming why; it exits 0 only when every check is `ok`,
 else 1.
 
 To report a fault, `paseka report export [--config PATH] [--out PATH]` collects the engine's event
