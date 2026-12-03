@@ -271,7 +271,8 @@ class Suite:
         argv = [ssh or self.ssh, "-F", "none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
                 "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={self.known_hosts('box')}",
                 "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlias=box",
-                "-o", "IdentitiesOnly=yes", "-i", str(self.tmp / key), "-p", str(port)]
+                "-o", "IdentitiesOnly=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+                "-i", str(self.tmp / key), "-p", str(port)]
         if verbose:
             argv.append("-v")
         argv += [*opts, f"{user}@{self.box.ip}", command]
@@ -448,16 +449,18 @@ class Suite:
 
     def ban(self) -> None:
         self.box.run(f"fail2ban-client set sshd delignoreip {self.box.gateway}")
-        for _ in range(8):
-            self.login(user="nosuchuser")
-        deadline = time.time() + 60
-        while time.time() < deadline:
+        deadline = time.time() + 120
+        while True:
             status = self.box.run("fail2ban-client status sshd").stdout
             if self.box.gateway in status:
                 break
-            time.sleep(2)
-        else:
-            raise Failure(f"ban: {self.box.gateway} not banned: {status}")
+            if time.time() > deadline:
+                raise Failure(f"ban: {self.box.gateway} not banned: {status}")
+            # A login under way when the ban lands hangs (its packets are dropped); that is fine.
+            try:
+                self.login(user="nosuchuser")
+            except subprocess.TimeoutExpired:
+                pass
         if reachable(self.box.ip, 22, 3) and self.login().returncode == 0:
             raise Failure("ban: the banned address still logs in")
         self.box.run("fail2ban-client unban --all")
