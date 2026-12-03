@@ -1,12 +1,13 @@
-//! The tools of the garmin source plugin (ADR-0151): the request's context, refusals, the
+//! The tools of the garmin connector (ADR-0151, ADR-0160): the request's context, refusals, the
 //! dispatch, the read tools `activity` calls (`garmin_day`, `garmin_activities_day`), the status
-//! for the settings page, «sync now», the history's preview and import, and its question on
-//! "Waiting for you".
+//! for the settings page, «sync now», the history's preview and import, its question on "Waiting
+//! for you", and the replay of the stored records as `data.<type>` events.
 
-use paseka_contracts::generated::c12::{EventOut, RefusalCode};
+use paseka_contracts::generated::c12::{DataType, EventOut, RefusalCode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
+use crate::data::{self, Pick};
 use crate::garmin::{Activity, Trouble};
 use crate::net::Https;
 use crate::sync::{self, Found, Source};
@@ -101,6 +102,7 @@ pub fn call(
         "garmin_sync" => sync_now(conn, ctx, args, connect),
         "garmin_history" => history(conn, ctx, args, connect),
         "garmin_waiting" => waiting(conn, ctx, args, connect),
+        "garmin_replay" => replay(conn, args),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
             message: format!("garmin has no tool {other}"),
@@ -220,6 +222,15 @@ fn events(found: &Found) -> Vec<EventOut> {
         .collect()
 }
 
+/// The events of what `found` added or changed, `garmin.day_synced` and `data.<type>`, and the
+/// answer's `sent`.
+fn announce(conn: &Connection, found: &Found) -> Result<(Value, Vec<EventOut>), Fail> {
+    let (sent, data_events) = data::send_found(conn, found)?;
+    let mut out = events(found);
+    out.extend(data_events);
+    Ok((sent, out))
+}
+
 /// The answer of a try that failed: recorded for the status, answered as `synced: false`.
 fn failed(conn: &Connection, ctx: &Ctx, trouble: &Trouble) -> Result<Answer, Fail> {
     sync::record(conn, ctx.now, Some(trouble)).map_err(internal)?;
@@ -271,6 +282,7 @@ fn sync_now(
     sync::record(&tx, ctx.now, None).map_err(internal)?;
     let asked = ask_history(&tx, ctx, &mut source)?;
     tx.commit()?;
+    let (sent, events) = announce(conn, &found)?;
     let changed: Vec<&String> = found.changed.iter().collect();
     Ok((
         json!({
@@ -280,8 +292,9 @@ fn sync_now(
             "step_days": found.step_days,
             "activities": found.activities,
             "history_asked": asked,
+            "sent": sent,
         }),
-        events(&found),
+        events,
     ))
 }
 
@@ -381,9 +394,8 @@ fn import(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<Found
         today,
     )?;
     found.activities = all.len();
-    found.changed.extend(
-        sync::store_activities(conn, &all, ctx.day_start, ctx.now).map_err(Trouble::Failed)?,
-    );
+    sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
+        .map_err(Trouble::Failed)?;
     Ok(found)
 }
 
@@ -441,14 +453,16 @@ fn history(
         params![ctx.now],
     )?;
     tx.commit()?;
+    let (sent, events) = announce(conn, &found)?;
     Ok((
         json!({
             "imported": true,
             "activities": found.activities,
             "step_days": found.step_days,
             "changed_days": found.changed.len(),
+            "sent": sent,
         }),
-        events(&found),
+        events,
     ))
 }
 
@@ -465,12 +479,9 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
         activities: read.activities.len(),
         ..Found::default()
     };
-    found
-        .changed
-        .extend(sync::store_steps(&tx, &read.days, ctx.now).map_err(internal)?);
-    found.changed.extend(
-        sync::store_activities(&tx, &read.activities, ctx.day_start, ctx.now).map_err(internal)?,
-    );
+    sync::store_steps(&tx, &read.days, ctx.now, &mut found).map_err(internal)?;
+    sync::store_activities(&tx, &read.activities, ctx.day_start, ctx.now, &mut found)
+        .map_err(internal)?;
     tx.execute("UPDATE sync SET history = 'imported' WHERE id = 1", [])?;
     tx.execute(
         "UPDATE waiting SET answered_at = ?1, answer = 'import'
@@ -478,6 +489,7 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
         params![ctx.now],
     )?;
     tx.commit()?;
+    let (sent, events) = announce(conn, &found)?;
     Ok((
         json!({
             "imported": true,
@@ -486,8 +498,34 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
             "activities": found.activities,
             "step_days": found.step_days,
             "changed_days": found.changed.len(),
+            "sent": sent,
         }),
-        events(&found),
+        events,
+    ))
+}
+
+/// `garmin_replay`: every stored record of `type` (of a day on or after `from` when given) again
+/// as `data.<type>` events; the host calls it when a consumer of the type is turned on.
+fn replay(conn: &Connection, args: &Map<String, Value>) -> Result<Answer, Fail> {
+    let ty: DataType = args
+        .get("type")
+        .cloned()
+        .and_then(|t| serde_json::from_value(t).ok())
+        .ok_or_else(|| invalid("type is steps_day or workout"))?;
+    let from = match args.get("from") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(d)) if parse_date(d).is_some() => Some(d.as_str()),
+        Some(_) => return Err(invalid("from is YYYY-MM-DD")),
+    };
+    let sent = data::send(conn, ty, Pick::From(from))?;
+    Ok((
+        json!({
+            "type": ty.as_str(),
+            "sent": sent.records,
+            "events": sent.events.len(),
+            "defects": sent.defects,
+        }),
+        sent.events,
     ))
 }
 

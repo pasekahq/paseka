@@ -70,13 +70,14 @@ are optional plugins of their own (Garmin below); the calorie balance is out of 
 
 ## Garmin
 
-The plugin `garmin` (ADR-0151, [`plugins/garmin`](../plugins/garmin/README.md)) is off by
-default. Turn it on, create a Personal API key in Garmin Connect (Settings → Personal API,
+The data connector `garmin` (ADR-0151, ADR-0160, [`plugins/garmin`](../plugins/garmin/README.md))
+is off by default. Turn it on, create a Personal API key in Garmin Connect (Settings → Personal API,
 `connect.garmin.com/app/settings/personalApiToken`) and send the bot `/secret` with the name
 `GARMIN_API_KEY`. The key stays in the secrets store; the plugin never sees it in the chat and
 never keeps it. Every hour the host syncs the last three days of steps and workouts through
-Garmin's official Personal API, and "Sport and movement" takes each day's steps and each workout
-once (a re-sync changes an entry in place, never adds one). A device type it does not know yet is
+Garmin's official Personal API and sends them as the standard data types `steps_day` and
+`workout`; "Sport and movement" takes each day's steps and each workout once (a re-sync changes
+an entry in place, never adds one). A device type it does not know yet is
 one question under "Waiting for you": which of your kinds it is, or to ignore it. When a manual entry and
 the watch's describe the same thing, it asks which to keep. After the first sync it asks once
 whether to import the history, with a preview of how many workouts by type since when. Settings →
