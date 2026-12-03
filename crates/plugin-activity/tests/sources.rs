@@ -9,6 +9,7 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
@@ -65,12 +66,15 @@ fn run(id: u64, sport: &str, start: &str, metres: Option<u64>, seconds: u64, tit
 
 struct Store {
     dir: Scratch,
+    /// The owner's settings sent with every request.
+    settings: RefCell<Map<String, Value>>,
 }
 
 impl Store {
     fn new(tag: &str) -> Self {
         let store = Self {
             dir: Scratch::new(tag),
+            settings: RefCell::default(),
         };
         store.migrate(&package());
         store
@@ -80,6 +84,7 @@ impl Store {
     fn at_0_1_0(tag: &str) -> Self {
         let store = Self {
             dir: Scratch::new(tag),
+            settings: RefCell::default(),
         };
         let old = store.dir.0.join("package-0.1.0");
         std::fs::create_dir_all(old.join("schema")).unwrap();
@@ -127,7 +132,7 @@ impl Store {
             },
             package: package().display().to_string(),
             store: self.dir.0.display().to_string(),
-            settings: Map::new(),
+            settings: self.settings.borrow().clone(),
             dated: None,
             face: if event.is_some() {
                 RequestFace::Host
@@ -203,6 +208,13 @@ impl Store {
             .iter()
             .find(|v| v["kind"] == kind)
             .map_or(Value::Null, |v| v["value"].clone())
+    }
+
+    /// The owner sets `primary_source`.
+    fn set_primary(&self, name: &str) {
+        self.settings
+            .borrow_mut()
+            .insert("primary_source".to_owned(), json!(name));
     }
 
     fn kind(&self, name: &str, unit: &str) {
@@ -1354,4 +1366,281 @@ fn a_store_of_0_1_0_keeps_everything_through_the_upgrade_and_a_replay() {
             .starts_with("С часов Garmin, Strava: «боулдеринг» — 2 тренировки, первая 14.01.2026."),
         "{boulder}"
     );
+}
+
+/// `record` as `emitter` sends it: its `source_ref` under the emitter's name, and without its
+/// title when `title` is none.
+fn from(emitter: &str, mut record: Value, title: Option<&str>) -> Value {
+    let sref = record["source_ref"]
+        .as_str()
+        .unwrap()
+        .replacen("garmin", emitter, 1);
+    record["source_ref"] = json!(sref);
+    match title {
+        Some(t) => record["title"] = json!(t),
+        None => {
+            record.as_object_mut().unwrap().remove("title");
+        }
+    }
+    record
+}
+
+/// The live entries of `day` as `activity_day` lists them.
+fn entries(s: &Store, day: &str) -> Vec<Value> {
+    s.ok("activity_day", json!({"day": day}))["entries"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Two emitters' runs of one morning: alpha's 50 min from 07:00 without a title, beta's from
+/// 07:05 with one and a heart rate.
+fn two_runs() -> (Value, Value) {
+    let alpha = from(
+        "alpha",
+        run(1, "running", "2026-01-14T07:00:00", Some(7000), 3000, ""),
+        None,
+    );
+    let mut beta = from(
+        "beta",
+        run(2, "running", "2026-01-14T07:05:00", Some(7100), 2940, ""),
+        Some("Tempo by the river"),
+    );
+    beta["avg_hr"] = json!(151);
+    (alpha, beta)
+}
+
+/// ADR-0160 section 5: a second emitter's run overlapping the first's by at least half joins its
+/// entry and adds none; the entry shows field by field the primary's values (the first emitter by
+/// default) and the other's where the primary has none; a re-delivery of either record changes
+/// nothing.
+#[test]
+fn an_overlapping_run_from_a_second_emitter_joins_the_first_entry() {
+    let s = Store::new("join");
+    let (alpha, beta) = two_runs();
+    let first = s.deliver_from("a1", "alpha", "workout", std::slice::from_ref(&alpha));
+    assert_eq!(first["imported"], json!(1), "{first}");
+    let second = s.deliver_from("b1", "beta", "workout", std::slice::from_ref(&beta));
+    assert_eq!(
+        (second["imported"].clone(), second["linked"].clone()),
+        (json!(0), json!(1)),
+        "{second}"
+    );
+    let day = entries(&s, "2026-01-14");
+    assert_eq!(day.len(), 1, "{day:?}");
+    let entry = &day[0];
+    assert_eq!(entry["amount"], json!(7), "the primary's distance");
+    assert_eq!(
+        entry["local_at"],
+        json!("2026-01-14 07:00"),
+        "the primary's start"
+    );
+    assert_eq!(entry["source"], json!("alpha"));
+    assert_eq!(
+        entry["title"],
+        json!("Tempo by the river"),
+        "the other's title"
+    );
+    assert_eq!(entry["run"]["avg_hr"], json!(151), "the other's heart rate");
+    assert_eq!(entry["run"]["duration_min"], json!(50));
+    assert_eq!(entry["revision"], json!(1));
+    assert_eq!(s.value("2026-01-14", "Бег"), json!(7));
+
+    for (event, emitter, record) in [("a2", "alpha", &alpha), ("b2", "beta", &beta)] {
+        let again = s.deliver_from(event, emitter, "workout", std::slice::from_ref(record));
+        assert_eq!(
+            (
+                again["imported"].clone(),
+                again["linked"].clone(),
+                again["updated"].clone()
+            ),
+            (json!(0), json!(0), json!(0)),
+            "{emitter}: {again}"
+        );
+    }
+    assert_eq!(entries(&s, "2026-01-14"), day);
+    assert_eq!(s.count("SELECT COUNT(*) FROM entry"), 1);
+    assert_eq!(s.count("SELECT COUNT(*) FROM entry_revision"), 0);
+}
+
+/// An overlap of less than half of the shorter run, or an overlapping workout of another kind,
+/// makes a second entry.
+#[test]
+fn a_short_overlap_or_another_kind_makes_a_second_entry() {
+    let s = Store::new("apart");
+    s.kind("силовая", "min");
+    let alpha = from(
+        "alpha",
+        run(1, "running", "2026-01-14T07:00:00", Some(7000), 3000, ""),
+        None,
+    );
+    s.deliver_from("a1", "alpha", "workout", &[alpha]);
+    // 07:40 to 08:30 overlaps 07:00 to 07:50 by 10 of the shorter 50 minutes.
+    let late = from(
+        "beta",
+        run(2, "running", "2026-01-14T07:40:00", Some(6000), 3000, ""),
+        None,
+    );
+    let apart = s.deliver_from("b1", "beta", "workout", &[late]);
+    assert_eq!(
+        (apart["imported"].clone(), apart["linked"].clone()),
+        (json!(1), json!(0)),
+        "{apart}"
+    );
+    assert_eq!(s.value("2026-01-14", "Бег"), json!(13));
+
+    let gym = from(
+        "beta",
+        run(
+            3,
+            "strength_training",
+            "2026-01-14T07:00:00",
+            None,
+            3000,
+            "",
+        ),
+        None,
+    );
+    s.deliver_from("b2", "beta", "workout", &[gym]);
+    let open = s.open();
+    let answered = s.answer(&open[0]["id"], "Записывать в „силовая“ — сейчас и всегда");
+    assert_eq!(answered["imported"], json!(1), "{answered}");
+    assert_eq!(s.value("2026-01-14", "силовая"), json!(50));
+    assert_eq!(entries(&s, "2026-01-14").len(), 3);
+}
+
+/// One day's steps from two emitters are one entry with the primary's count, never the sum.
+#[test]
+fn steps_of_one_day_from_two_emitters_are_the_primarys_count() {
+    let s = Store::new("steps-two");
+    let alpha = from("alpha", steps("2026-01-14", 8000), None);
+    let beta = from("beta", steps("2026-01-14", 9500), None);
+    s.deliver_from("a1", "alpha", "steps_day", &[alpha]);
+    let second = s.deliver_from("b1", "beta", "steps_day", &[beta]);
+    assert_eq!(second["linked"], json!(1), "{second}");
+    assert_eq!(s.value("2026-01-14", "Шаги"), json!(8000));
+    assert_eq!(entries(&s, "2026-01-14").len(), 1);
+}
+
+/// With `primary_source` naming the emitter whose record arrives second, its record updates the
+/// entry in place with one revision.
+#[test]
+fn the_primarys_record_arriving_second_updates_the_entry_with_one_revision() {
+    let s = Store::new("primary-late");
+    s.set_primary("alpha");
+    let (alpha, beta) = two_runs();
+    s.deliver_from("b1", "beta", "workout", &[beta]);
+    assert_eq!(s.value("2026-01-14", "Бег"), json!(7.1));
+    let late = s.deliver_from("a1", "alpha", "workout", &[alpha]);
+    assert_eq!(
+        (late["linked"].clone(), late["updated"].clone()),
+        (json!(1), json!(1)),
+        "{late}"
+    );
+    let day = entries(&s, "2026-01-14");
+    assert_eq!(day.len(), 1, "{day:?}");
+    assert_eq!(day[0]["amount"], json!(7));
+    assert_eq!(day[0]["local_at"], json!("2026-01-14 07:00"));
+    assert_eq!(day[0]["source"], json!("alpha"));
+    assert_eq!(day[0]["title"], json!("Tempo by the river"));
+    assert_eq!(day[0]["revision"], json!(2));
+    assert_eq!(s.count("SELECT COUNT(*) FROM entry_revision"), 1);
+}
+
+/// A change of `primary_source` recomputes the linked entries at the next call: the new
+/// primary's values, one revision where the amount changed.
+#[test]
+fn changing_primary_source_recomputes_a_linked_entry() {
+    let s = Store::new("primary-change");
+    let (alpha, beta) = two_runs();
+    s.deliver_from("a1", "alpha", "workout", &[alpha]);
+    s.deliver_from("b1", "beta", "workout", &[beta]);
+    s.deliver_from(
+        "a2",
+        "alpha",
+        "steps_day",
+        &[from("alpha", steps("2026-01-14", 8000), None)],
+    );
+    s.deliver_from(
+        "b2",
+        "beta",
+        "steps_day",
+        &[from("beta", steps("2026-01-14", 9500), None)],
+    );
+    assert_eq!(s.value("2026-01-14", "Бег"), json!(7));
+    assert_eq!(s.value("2026-01-14", "Шаги"), json!(8000));
+
+    s.set_primary("beta");
+    let day = entries(&s, "2026-01-14");
+    let run = day.iter().find(|e| e["kind"] == "Бег").unwrap();
+    assert_eq!(run["amount"], json!(7.1));
+    assert_eq!(run["local_at"], json!("2026-01-14 07:05"));
+    assert_eq!(run["source"], json!("beta"));
+    assert_eq!(run["revision"], json!(2));
+    assert_eq!(s.value("2026-01-14", "Шаги"), json!(9500));
+    assert_eq!(s.count("SELECT COUNT(*) FROM entry_revision"), 2);
+    // The same setting again changes nothing.
+    assert_eq!(entries(&s, "2026-01-14"), day);
+    assert_eq!(s.count("SELECT COUNT(*) FROM entry_revision"), 2);
+}
+
+/// The migration to two sources files every entry that has a `source_ref` into `entry_source`
+/// with its connector and record, and keeps the entries, kinds and answers as they were; the
+/// first connector is the primary, and another connector's run of the same morning joins the
+/// migrated entry.
+#[test]
+fn the_migration_finds_every_source_entry_by_its_source_ref() {
+    let s = store_of_0_1_0();
+    let before = kept(&s);
+    let records = lines(
+        &s,
+        "SELECT id || ' ' || source_ref || ' ' || IFNULL(source_data, '-') FROM entry
+         WHERE source_ref IS NOT NULL ORDER BY id",
+    );
+    assert_eq!(records.len(), 6);
+    s.upgrade();
+    assert_eq!(kept(&s), before);
+    assert_eq!(
+        lines(
+            &s,
+            "SELECT entry_id || ' ' || source_ref || ' ' || IFNULL(data, '-') FROM entry_source
+             ORDER BY entry_id",
+        ),
+        records
+    );
+    assert_eq!(
+        lines(&s, "SELECT DISTINCT source FROM entry_source"),
+        vec!["garmin".to_owned()]
+    );
+    assert_eq!(
+        lines(&s, "SELECT first || ' ' || applied FROM source_primary"),
+        vec!["garmin garmin".to_owned()]
+    );
+
+    let garmin = run(
+        101,
+        "running",
+        "2026-01-13T07:00:00",
+        Some(5000),
+        1500,
+        "Утро",
+    );
+    s.deliver("r1", "workout", &[garmin]);
+    let strava = from(
+        "strava",
+        run(7, "running", "2026-01-13T07:02:00", Some(5200), 1500, ""),
+        None,
+    );
+    let joined = s.deliver_from("s1", "strava", "workout", &[strava]);
+    assert_eq!(
+        (joined["imported"].clone(), joined["linked"].clone()),
+        (json!(0), json!(1)),
+        "{joined}"
+    );
+    assert_eq!(s.value("2026-01-13", "Бег"), json!(5));
+    assert_eq!(
+        s.count("SELECT entry_id FROM entry_source WHERE source_ref = 'strava:activity:7'"),
+        7
+    );
+    assert_eq!(kept(&s), before);
 }

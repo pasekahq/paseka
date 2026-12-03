@@ -83,6 +83,8 @@ pub struct Ctx {
     pub ru: bool,
     /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
     pub words: Map<String, Value>,
+    /// The setting `primary_source`, a connector's name; none when unset.
+    pub primary_source: Option<String>,
 }
 
 impl Ctx {
