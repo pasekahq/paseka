@@ -12,6 +12,11 @@
 //!   themselves. The question says how many records of the sport wait and since when. The records
 //!   of an unanswered sport, and of a sport never to record, wait in `source_pending`; an answer,
 //!   or a change in Settings → Plugins, files them (and moves the sport's entries already filed);
+//! - files a record of one connector that is the same workout or day's steps as an entry of
+//!   another into that entry (ADR-0160 section 5): the entry keeps every record in `entry_source`
+//!   and shows, field by field, the primary source's value where its record has one, else the
+//!   others'. The primary is the setting `primary_source`, else the first connector a record was
+//!   filed from;
 //! - asks once per kind and day when a manual entry and a connector's may describe the same
 //!   thing: keep both, keep the device's or keep mine. Until the answer the owner's entry counts
 //!   and the device's is held (kept, not counted). «Keep mine» remembers the record's
@@ -547,6 +552,7 @@ fn words_of(r: &Record, ctx: &Ctx) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Counts {
     imported: i64,
+    linked: i64,
     updated: i64,
     held: i64,
     pending: i64,
@@ -695,6 +701,8 @@ fn senders(conn: &Connection, device_type: &str) -> Result<String, Fail> {
         "SELECT source FROM source_pending WHERE device_type = ?1
          UNION SELECT substr(origin, 8) FROM entry
            WHERE device_type = ?1 AND origin LIKE 'source:%'
+         UNION SELECT s.source FROM entry_source s JOIN entry e ON e.id = s.entry_id
+           WHERE e.device_type = ?1
          ORDER BY 1",
     )?;
     let rows = stmt.query_map(params![device_type], |r| r.get::<_, String>(0))?;
@@ -1113,18 +1121,92 @@ fn wait_for_type(
     Ok(())
 }
 
-/// Updates the device entry `id` of `r` in place: a revision only when the amount changed.
-fn update_in_place(
+/// The primary source: the setting `primary_source`, else the first connector a record was filed
+/// from; none before any.
+fn primary(conn: &Connection, ctx: &Ctx) -> Result<Option<String>, Fail> {
+    if let Some(name) = &ctx.primary_source {
+        return Ok(Some(name.clone()));
+    }
+    Ok(conn
+        .query_row("SELECT first FROM source_primary", [], |r| r.get(0))
+        .optional()?)
+}
+
+/// The records filed into entry `id`, in the order they were linked; a record kept without its
+/// data is left out.
+fn linked(conn: &Connection, id: i64) -> Result<Vec<Record>, Fail> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT source, data FROM entry_source WHERE entry_id = ?1 AND data IS NOT NULL
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    rows.into_iter()
+        .map(|(source, data)| {
+            let mut r: Record = serde_json::from_str(&data)
+                .map_err(|e| internal(format!("a linked record: {e}")))?;
+            r.source = source;
+            Ok(r)
+        })
+        .collect()
+}
+
+/// One record of `records`, field by field: the first one's value where it has one, else the
+/// next's. The first one gives the connector, the type, the reference and the day.
+fn merge(records: Vec<Record>) -> Option<Record> {
+    let mut rest = records.into_iter();
+    let mut out = rest.next()?;
+    for r in rest {
+        out.start_local = out.start_local.or(r.start_local);
+        out.duration_s = out.duration_s.or(r.duration_s);
+        out.distance_m = out.distance_m.or(r.distance_m);
+        out.steps = out.steps.or(r.steps);
+        out.title = out.title.or(r.title);
+        out.avg_hr = out.avg_hr.or(r.avg_hr);
+        out.elevation_gain_m = out.elevation_gain_m.or(r.elevation_gain_m);
+    }
+    Some(out)
+}
+
+/// The record entry `id` shows: its records merged, the primary's first.
+fn merged(conn: &Connection, ctx: &Ctx, id: i64) -> Result<Option<Record>, Fail> {
+    let mut records = linked(conn, id)?;
+    if let Some(name) = primary(conn, ctx)?
+        && let Some(at) = records.iter().position(|r| r.source == name)
+    {
+        let first = records.remove(at);
+        records.insert(0, first);
+    }
+    Ok(merge(records))
+}
+
+/// Rewrites the source entry `id` in place from its records: a revision only when the amount
+/// changed.
+fn refile(
     conn: &Connection,
     ctx: &Ctx,
-    r: &Record,
-    (id, old, held): (i64, i64, bool),
-    milli: i64,
-    when: &time::When,
+    id: i64,
+    reason: &str,
     counts: &mut Counts,
 ) -> Result<(), Fail> {
+    let (kind_id, old, held): (i64, i64, bool) = conn.query_row(
+        "SELECT kind_id, amount_milli, held FROM entry WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let k = kind_by_id(conn, kind_id)?
+        .ok_or_else(|| internal(format!("entry {id} has no kind {kind_id}")))?;
+    let Some(r) = merged(conn, ctx, id)? else {
+        return Ok(());
+    };
+    let Some(milli) = amount_for(&k, &r) else {
+        return Ok(());
+    };
+    let when = when_of(ctx, &r);
     if old != milli {
-        revise(conn, ctx, id, "re-synced from the device")?;
+        revise(conn, ctx, id, reason)?;
         conn.execute(
             "UPDATE entry SET amount_milli = ?2, revision = revision + 1 WHERE id = ?1",
             params![id, milli],
@@ -1134,22 +1216,128 @@ fn update_in_place(
             counts.day(&when.day);
         }
     }
-    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
+    let data = serde_json::to_string(&r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
         "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6,
-                          device_type = ?7, source_data = ?8 WHERE id = ?1",
+                          device_type = ?7, source_data = ?8, origin = ?9 WHERE id = ?1",
         params![
             id,
             when.at,
             when.local,
             when.day,
-            words_of(r, ctx),
+            words_of(&r, ctx),
             r.title,
             r.device_type,
-            data
+            data,
+            format!("source:{}", r.source)
         ],
     )?;
     Ok(())
+}
+
+/// How far before a workout's start an entry of another connector may start and still overlap it.
+const OVERLAP_WINDOW_S: i64 = 7 * 86_400;
+
+/// The live entry of another connector that `r`, filed into `k`, is the same as (ADR-0160 section
+/// 5): an entry of `k` with no record of `r`'s connector; for the day's steps, the steps of that
+/// day; for a workout, one whose interval overlaps `r`'s by at least half of the shorter one, the
+/// largest overlap first, then the earliest start. The owner's own entries are never matched.
+fn same_as(conn: &Connection, ctx: &Ctx, r: &Record, k: &Kind) -> Result<Option<i64>, Fail> {
+    const OTHER: &str = "SELECT id, at, source_data FROM entry WHERE deleted = 0
+        AND kind_id = ?1 AND origin LIKE 'source:%'
+        AND NOT EXISTS (SELECT 1 FROM entry_source s WHERE s.entry_id = entry.id AND s.source = ?2)";
+    let when = when_of(ctx, r);
+    if r.device_type == STEPS {
+        return Ok(conn
+            .query_row(
+                &format!("{OTHER} AND device_type = ?3 AND day = ?4 ORDER BY at, id LIMIT 1"),
+                params![k.id, r.source, STEPS, when.day],
+                |row| row.get(0),
+            )
+            .optional()?);
+    }
+    let Some(length) = r.duration_s.filter(|s| *s > 0) else {
+        return Ok(None);
+    };
+    let (start, end) = (when.at, when.at + length);
+    let candidates: Vec<(i64, i64, Option<String>)> = {
+        let mut stmt = conn.prepare(&format!(
+            "{OTHER} AND device_type != ?3 AND at < ?4 AND at > ?5 ORDER BY at, id"
+        ))?;
+        let rows = stmt.query_map(
+            params![k.id, r.source, STEPS, end, start - OVERLAP_WINDOW_S],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut best: Option<(i64, i64)> = None;
+    for (id, at, data) in candidates {
+        let Some(other) = data
+            .as_deref()
+            .and_then(|d| serde_json::from_str::<Record>(d).ok())
+        else {
+            continue;
+        };
+        let Some(their) = other.duration_s.filter(|s| *s > 0) else {
+            continue;
+        };
+        let overlap = end.min(at + their) - start.max(at);
+        if overlap > 0
+            && 2 * overlap >= length.min(their)
+            && best.is_none_or(|(most, _)| overlap > most)
+        {
+            best = Some((overlap, id));
+        }
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
+/// Files `r` into entry `id` as one more of its records.
+fn link(conn: &Connection, r: &Record, id: i64, data: &str) -> Result<(), Fail> {
+    conn.execute(
+        "INSERT INTO entry_source (source_ref, entry_id, source, data) VALUES (?1, ?2, ?3, ?4)",
+        params![r.source_ref, id, r.source, data],
+    )?;
+    Ok(())
+}
+
+/// Re-merges every live entry of more than one record when the primary source is not the one
+/// they were merged under; answers the events of the days whose values changed.
+///
+/// # Errors
+/// A store error.
+pub fn follow_primary(
+    conn: &mut Connection,
+    ctx: &Ctx,
+) -> Result<Vec<paseka_contracts::generated::c12::EventOut>, Fail> {
+    let row: Option<(String, String)> = conn
+        .query_row("SELECT first, applied FROM source_primary", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((first, applied)) = row else {
+        return Ok(Vec::new());
+    };
+    let now = ctx.primary_source.clone().unwrap_or(first);
+    if now == applied {
+        return Ok(Vec::new());
+    }
+    let tx = conn.transaction()?;
+    let shared: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT s.entry_id FROM entry_source s JOIN entry e ON e.id = s.entry_id
+             WHERE e.deleted = 0 GROUP BY s.entry_id HAVING COUNT(*) > 1 ORDER BY s.entry_id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut counts = Counts::default();
+    for id in shared {
+        refile(&tx, ctx, id, "the primary source changed", &mut counts)?;
+    }
+    tx.execute("UPDATE source_primary SET applied = ?1", params![now])?;
+    tx.commit()?;
+    Ok(day_events(&counts))
 }
 
 /// Stores `r` as a new device entry of `k`, held when the owner has an entry of that kind and
@@ -1178,6 +1366,11 @@ fn insert_new(
     };
     let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
+        "INSERT INTO source_primary (id, first, applied) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO NOTHING",
+        params![r.source, ctx.primary_source.as_deref().unwrap_or(&r.source)],
+    )?;
+    conn.execute(
         "INSERT INTO entry (kind_id, amount_milli, at, local_at, day, words, origin, source_ref,
                             created_at, held, title, device_type, source_data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -1197,6 +1390,7 @@ fn insert_new(
             data
         ],
     )?;
+    link(conn, r, conn.last_insert_rowid(), &data)?;
     if held {
         counts.held += 1;
         if matches!(asked_about(conn, &about)?, Asked::Never) {
@@ -1210,20 +1404,22 @@ fn insert_new(
 }
 
 /// Writes `r` (its type confirmed or not) into the open transaction `conn`. The entry is found
-/// by its `source_ref` whatever its origin or state, so a record is never stored twice and an
-/// entry the owner deleted never comes back.
+/// by the record's `source_ref` in `entry_source` whatever its origin or state, so a record is
+/// never stored twice and an entry the owner deleted never comes back; a new record that is
+/// another connector's entry ([`same_as`]) is linked to it instead of making one.
 fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<(), Fail> {
     if skipped(conn, &r.source_ref)? {
         return Ok(());
     }
-    let existing: Option<(i64, i64, bool, bool)> = conn
+    let existing: Option<(i64, bool)> = conn
         .query_row(
-            "SELECT id, amount_milli, deleted, held FROM entry WHERE source_ref = ?1",
+            "SELECT e.id, e.deleted FROM entry_source s JOIN entry e ON e.id = s.entry_id
+             WHERE s.source_ref = ?1",
             params![r.source_ref],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if existing.is_some_and(|(_, _, deleted, _)| deleted) {
+    if existing.is_some_and(|(_, deleted)| deleted) {
         return Ok(());
     }
     let mut mapping = mapped(conn, &r.device_type)?;
@@ -1256,22 +1452,30 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
     if r.device_type != STEPS && k.unit == "steps" && mapped(conn, STEPS)? == Mapping::Kind(k.id) {
         return Ok(());
     }
+    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
+    if let Some((id, _)) = existing {
+        conn.execute(
+            "UPDATE entry_source SET data = ?2 WHERE source_ref = ?1",
+            params![r.source_ref, data],
+        )?;
+        return refile(conn, ctx, id, "re-synced from the device", counts);
+    }
+    if let Some(id) = same_as(conn, ctx, r, &k)? {
+        link(conn, r, id, &data)?;
+        counts.linked += 1;
+        return refile(conn, ctx, id, "re-synced from the device", counts);
+    }
     let Some(milli) = amount_for(&k, r) else {
         return Ok(());
     };
-    let when = when_of(ctx, r);
-    match existing {
-        Some((id, old, _, held)) => {
-            update_in_place(conn, ctx, r, (id, old, held), milli, &when, counts)
-        }
-        None => insert_new(conn, ctx, r, &k, milli, &when, counts),
-    }
+    insert_new(conn, ctx, r, &k, milli, &when_of(ctx, r), counts)
 }
 
 fn counts_json(records: usize, counts: &Counts) -> Value {
     json!({
         "records": records,
         "imported": counts.imported,
+        "linked": counts.linked,
         "updated": counts.updated,
         "held": counts.held,
         "pending": counts.pending,
@@ -1516,27 +1720,33 @@ fn file_type(
     let before = mapped(conn, device_type)?;
     let after = kind_id.map_or(Mapping::Ignored, Mapping::Kind);
     map_type(conn, ctx, device_type, kind_id)?;
+    // The records of another type that shared a moved entry are filed again by their own type.
+    let mut others = Vec::new();
     if before != after && before != Mapping::Unanswered {
-        let filed: Vec<(i64, String, String)> = {
+        let filed: Vec<(i64, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT id, day, source_data FROM entry WHERE deleted = 0
+                "SELECT id, day FROM entry WHERE deleted = 0
                    AND origin LIKE 'source:%' AND device_type = ?1 AND source_data IS NOT NULL",
             )?;
-            let rows = stmt.query_map(params![device_type], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
+            let rows = stmt.query_map(params![device_type], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
-        for (id, day, data) in filed {
-            let r: Record = serde_json::from_str(&data)
-                .map_err(|e| internal(format!("an entry's record: {e}")))?;
+        for (id, day) in filed {
+            let records = linked(conn, id)?;
             revise(conn, ctx, id, "the owner filed the device type elsewhere")?;
             conn.execute(
                 "UPDATE entry SET deleted = 1, held = 0, source_ref = NULL, revision = revision + 1
                  WHERE id = ?1",
                 params![id],
             )?;
-            keep_pending(conn, ctx, &r)?;
+            conn.execute("DELETE FROM entry_source WHERE entry_id = ?1", params![id])?;
+            for r in records {
+                if r.device_type == device_type {
+                    keep_pending(conn, ctx, &r)?;
+                } else {
+                    others.push(r);
+                }
+            }
             counts.day(&day);
         }
     }
@@ -1557,6 +1767,9 @@ fn file_type(
                 params![r.source_ref],
             )?;
         }
+    }
+    for r in &others {
+        import(conn, ctx, r, counts)?;
     }
     close_type_question(
         conn,

@@ -62,6 +62,13 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day: c.day.clone(),
         ru: matches!(c.lang, ContextLang::Ru),
         words: locale(Path::new(&request.package)),
+        primary_source: request
+            .settings
+            .get("primary_source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -104,12 +111,14 @@ fn run(request: &Request) -> Result<(Value, Vec<EventOut>), Fail> {
                 });
             }
             let args = request.args.clone().unwrap_or_default();
+            let mut events = source::follow_primary(&mut conn, &ctx)?;
             let done = if tool == source::DATA_TOOL {
                 source::consume(&mut conn, &ctx, request.event.as_ref())?
             } else {
                 tools::call(&mut conn, &ctx, tool, &args)?
             };
-            Ok((done.result, done.events))
+            events.extend(done.events);
+            Ok((done.result, events))
         }
     }
 }

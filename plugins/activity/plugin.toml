@@ -136,10 +136,22 @@ output = "schema/tools.json#/activity_source_type_set/output"
 name = "activity_data"
 kind = "write"
 faces = []
-description_en = "Takes a connector's steps_day and workout records (the host delivers them): each is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
-description_ru = "Принимает записи шагов и тренировок от коннекторов: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
+description_en = "Takes a connector's steps_day and workout records (the host delivers them): each is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; a record of the same workout or day's steps as another connector's entry joins that entry, which shows the primary source's values first; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
+description_ru = "Принимает записи шагов и тренировок от коннекторов: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; та же тренировка или шаги дня от второго коннектора присоединяются к записи первого, данные основного источника — первыми; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
 input = "schema/tools.json#/activity_data/input"
 output = "schema/tools.json#/activity_data/output"
+
+# The connector whose values an entry shows first when two connectors sent one workout or one
+# day's steps (ADR-0160 section 5); unset, the first connector a record was filed from. An enum of
+# one value is not shown in Settings.
+[[setting]]
+key = "primary_source"
+type = "enum"
+default = ""
+label_en = "Primary source"
+label_ru = "Основной источник"
+dated = false
+options = ["garmin"]
 
 [[input]]
 kind = "text"
