@@ -82,7 +82,7 @@ an entry in place, never adds one). A workout type it does not know yet is one q
 "Waiting for you", whatever the connector: which of your kinds it is, or to ignore it. When a manual entry and
 the watch's describe the same thing, it asks which to keep. After the first sync it asks once
 whether to import the history, with a preview of how many workouts by type since when. Settings →
-Plugins → Garmin shows the key's state, the last sync and its error in plain words. A key lasts
+Connectors → Garmin has its switch and shows the key's state, the last sync and its error in plain words. A key lasts
 from 30 days to a year, and Garmin emails a week before it ends. Garmin's API for individuals is
 new (October 2026) and may change. If it breaks, "Sport and movement" keeps working with manual
 entries.

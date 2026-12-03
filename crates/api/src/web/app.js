@@ -238,8 +238,18 @@
   // Whether the plugin's settings page has a form of its own data (C12 0.1.4 view `settings`, ADR-0147).
   function hasSettingsView(p) { return Array.isArray(p.tabs) && p.tabs.indexOf('settings') >= 0; }
 
-  // Whether the plugin has anything in Settings → Plugins → <plugin>: typed settings or its data's form.
+  // Whether the plugin has anything on its settings page: typed settings or its data's form.
   function hasSettings(p) { return p.settings_count > 0 || hasSettingsView(p); }
+
+  // A plugin of class `connector` is a connector, not a function (ADR-0160 section 6): it lives in Settings → Connectors.
+  function isConnector(p) { return p.class === 'connector'; }
+
+  // The Settings tab of a plugin's page: `connectors` or `plugins`.
+  function settingsSection(p) { return isConnector(p) ? 'connectors' : 'plugins'; }
+
+  function pluginSettingsHref(p) { return '#/settings/' + settingsSection(p) + '/' + encodeURIComponent(p.name); }
+
+  const SECTION_TITLES = { plugins: 'set_plugins_tab', connectors: 'set_connectors_tab' };
 
   function route() {
     const hash = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
@@ -265,7 +275,7 @@
       state.session.board ? navLink('#/board', h('span.tab-label', { text: t('nav_board') }), '.tab-fixed', at === 'board') : null,
       navLink('#/functions', h('span.tab-label', { text: t('nav_functions') }), '.tab-fixed', at === 'functions'));
     const tabs = h('div.nav-group.nav-plugins', { 'aria-label': t('nav_tabs') });
-    (state.plugins || []).filter(function (p) { return p.class !== 'developer' && hasTab(p); }).forEach(function (p) {
+    (state.plugins || []).filter(function (p) { return p.class !== 'developer' && !isConnector(p) && hasTab(p); }).forEach(function (p) {
       const link = navLink('#/tab/' + encodeURIComponent(p.name), h('span.tab-label', { text: p.title }), '.tab-plugin', at === 'tab' && parts[1] === p.name);
       link.setAttribute('data-plugin', p.name);
       if (state.justOn === p.name) link.classList.add('tab-new');
@@ -741,7 +751,7 @@
     const main = page(t('fn_title'), t('fn_lead'));
     hostDown(main);
     if (!state.plugins) return;
-    const product = state.plugins.filter(function (p) { return p.class !== 'developer'; });
+    const product = state.plugins.filter(function (p) { return p.class !== 'developer' && !isConnector(p); });
     const dev = state.plugins.filter(function (p) { return p.class === 'developer'; });
     if (!product.length && !dev.length) { main.appendChild(h('p.empty', { text: t('fn_none') })); return; }
     if (product.length) main.appendChild(h('ul.fns', null, product.map(pluginCard)));
@@ -782,7 +792,7 @@
     if (hasSettings(p)) {
       const head = main.querySelector('.page-head');
       head.classList.add('has-gear');
-      head.appendChild(h('a.gear', { href: '#/settings/plugins/' + encodeURIComponent(p.name), title: t('tab_settings_of', { t: p.title }) },
+      head.appendChild(h('a.gear', { href: pluginSettingsHref(p), title: t('tab_settings_of', { t: p.title }) },
         h('span.gear-icon', { 'aria-hidden': 'true', text: '⚙' }), h('span.gear-text', { text: t('tab_settings') })));
     }
     const dayBar = h('div.daybar');
@@ -836,6 +846,7 @@
     else if (p === 'board') prefetch('/api/board');
     else if (p === 'tab' && parts[1] && !state.views[parts[1] + '/' + I.lang()]) prefetch(viewPath(parts[1]));
     else if (p === 'settings' && parts[1] === 'models') prefetch('/api/models');
+    else if (p === 'settings' && parts[1] === 'connectors' && !parts[2]) prefetch('/api/connectors');
   }
 
   function drawDayBar(bar, today, redraw) {
@@ -1080,8 +1091,9 @@
   // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
 
   // The sub-tabs of Settings, the one place of every setting as in an editor's settings (ADR-0130 section 10):
-  // General, Plugins (each plugin's switch and form), with qb "Models and subscriptions", and the assistant's
-  // settings (its prompts behind the owner's warning, owner 2026-12-01); and the search over all of them.
+  // General, Plugins (each plugin's switch and form), Connectors (each with its live check), with qb "Models and
+  // subscriptions", and the assistant's settings (its prompts behind the owner's warning, owner 2026-12-01); and the
+  // search over all of them.
   function settingsTabs(main, current) {
     const head = main.querySelector('.page-head');
     const tab = function (href, text, id) { return h('a', { href: href, text: text, 'aria-current': current === id ? 'page' : null }); };
@@ -1091,6 +1103,7 @@
       h('nav.subtabs', { 'aria-label': t('set_title') },
         tab('#/settings', t('set_general'), 'general'),
         tab('#/settings/plugins', t('set_plugins_tab'), 'plugins'),
+        tab('#/settings/connectors', t('set_connectors_tab'), 'connectors'),
         state.session && state.session.models ? tab('#/settings/models', t('mod_title'), 'models') : null,
         tab(SECRETARY, t('adv_title'), 'secretary')),
       settingsSearch(main, results)));
@@ -1124,13 +1137,14 @@
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },
       { section: t('set_session'), title: t('logout'), words: t('set_session_text'), href: '#/settings' },
       { section: t('adv_title'), title: t('adv_title'), words: t('adv_words') + ' ' + t('adv_lead') + ' ' + t('adv_core'), href: SECRETARY },
+      { section: t('set_connectors_tab'), title: t('set_connectors_tab'), words: t('conn_words') + ' ' + t('conn_lead'), href: '#/settings/connectors' },
     ];
     if (state.session && state.session.models) {
       list.push({ section: t('mod_title'), title: t('mod_models'), words: t('mod_lead'), href: '#/settings/models' });
       list.push({ section: t('mod_title'), title: t('mod_logins'), words: t('mod_lead'), href: '#/settings/models' });
     }
     (state.plugins || []).forEach(function (p) {
-      list.push({ section: t('set_plugins_tab'), title: p.title, words: p.name, href: '#/settings/plugins/' + encodeURIComponent(p.name) });
+      list.push({ section: t(SECTION_TITLES[settingsSection(p)]), title: p.title, words: p.name, href: pluginSettingsHref(p) });
     });
     return list;
   }
@@ -1187,8 +1201,8 @@
           if (!hits.length) return;
           found += hits.length;
           box.appendChild(h('div.search-plugin', null,
-            h('h3.h3', null, h('span.small.muted', { text: t('set_plugins_tab') + ' › ' }),
-              h('a', { href: '#/settings/plugins/' + encodeURIComponent(one.p.name), text: one.p.title })),
+            h('h3.h3', null, h('span.small.muted', { text: t(SECTION_TITLES[settingsSection(one.p)]) + ' › ' }),
+              h('a', { href: pluginSettingsHref(one.p), text: one.p.title })),
             V.settingsForm(one.p.name, hits, { api: api, today: logicalToday() })));
         });
         if (!found) box.appendChild(h('p.empty', { text: t('set_search_none') }));
@@ -1232,7 +1246,7 @@
     settingsTabs(main, 'plugins');
     hostDown(main);
     if (!state.plugins) return;
-    const product = state.plugins.filter(function (p) { return p.class !== 'developer'; });
+    const product = state.plugins.filter(function (p) { return p.class !== 'developer' && !isConnector(p); });
     const dev = state.plugins.filter(function (p) { return p.class === 'developer'; });
     const b = block(null, '.blk-plugin-list');
     b.appendChild(h('p.muted', { text: t('set_plugins_lead') }));
@@ -1246,12 +1260,20 @@
     }
   }
 
-  // Settings → Plugins → <plugin>: the only place where a plugin's form is drawn. A plugin that is off keeps its
-  // settings; they act when it is on again.
-  function renderPluginSettings(name) {
+  // Settings → Plugins → <plugin>, or Settings → Connectors → <connector> for a plugin of class `connector`
+  // (`section`): the only place where a plugin's form is drawn. A plugin that is off keeps its settings; they act
+  // when it is on again.
+  function renderPluginSettings(name, section) {
+    // A plugin's page lives in its class's tab: a link to the other tab lands there.
+    const found = plugin(name);
+    if (found && settingsSection(found) !== section) {
+      window.history.replaceState(null, '', pluginSettingsHref(found));
+      renderPluginSettings(name, settingsSection(found));
+      return;
+    }
     const main = page(t('set_title'));
     main.setAttribute('data-page', 'plugin-settings');
-    settingsTabs(main, 'plugins');
+    settingsTabs(main, section);
     hostDown(main);
     if (!state.plugins) return;
     const p = plugin(name);
@@ -1273,7 +1295,7 @@
     });
     const body = h('div.plugin-settings-body', null, h('p.muted', { text: t('loading') }));
     V.append(b, [
-      h('p.crumb.small', null, h('a', { href: '#/settings/plugins', text: t('set_plugins_tab') }), ' › ', p.title),
+      h('p.crumb.small', null, h('a', { href: '#/settings/' + section, text: t(SECTION_TITLES[section]) }), ' › ', p.title),
       h('div.ps-head', null, h('h2.h2', { text: p.title }), h('span.fn-switch', null, sw, stateText), tabLink),
       p.summary ? h('p.small.muted', { text: p.summary }) : null,
       off, note, body,
@@ -1320,6 +1342,64 @@
       if (err.status === 401) return;
       box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
     });
+  }
+
+  // ---------- Settings → connectors (ADR-0159 section 6, ADR-0160 section 6) ----------
+
+  // One connector of the registry as the host's live check left it: its title, what it gives and its state in
+  // words; `connected` with the check's line, `not_connected` with the /secret to send, `failing` with the host's
+  // `todo` and the check's line. A connector that is an installed plugin links to its page.
+  function connectorRow(c) {
+    const p = plugin(c.name);
+    const name = p && isConnector(p)
+      ? h('a.conn-name', { href: pluginSettingsHref(p), text: c.title })
+      : h('span.conn-name', { text: c.title });
+    const row = h('li.conn-row', { 'data-connector': c.name, 'data-state': c.state },
+      h('div.conn-head', null, name, h('span.conn-state', { text: tOr('conn_state_' + c.state, c.state) })),
+      h('p.small.muted.conn-caps', { text: (c.capabilities || []).map(function (cap) { return tOr('conn_cap_' + cap, cap); }).join(', ') }));
+    if (c.state === 'not_connected') {
+      row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
+    } else if (c.state === 'failing') {
+      if (c.todo) row.appendChild(h('p.conn-todo', { text: t('conn_todo', { t: c.todo }) }));
+      row.appendChild(h('p.small.muted.conn-observed', { text: t('conn_observed', { o: c.observed }) }));
+    } else {
+      row.appendChild(h('p.small.muted.conn-observed', { text: c.observed }));
+    }
+    return row;
+  }
+
+  // Settings → Connectors: every connector of the registry in the host's order. Each answer of `GET /api/connectors`
+  // runs the live checks again, so "Check again" asks it once more; the page keeps no state of its own.
+  function renderConnectors() {
+    const main = page(t('set_title'));
+    main.setAttribute('data-page', 'connectors');
+    settingsTabs(main, 'connectors');
+    const b = block(null, '.blk-connectors');
+    const status = h('p.muted.conn-status', { role: 'status' });
+    const list = h('div.conn-list');
+    const again = h('button.btn.btn-small.conn-again', { type: 'button', text: t('conn_check_again') });
+    const load = function () {
+      again.disabled = true;
+      status.textContent = t('conn_checking');
+      status.hidden = false;
+      V.clear(list);
+      api('GET', '/api/connectors').then(function (entries) {
+        again.disabled = false;
+        status.hidden = true;
+        if (!Array.isArray(entries)) throw new Error(t('conn_bad_answer'));
+        list.appendChild(entries.length ? h('ul.conn-rows', null, entries.map(connectorRow)) : h('p.empty', { text: t('conn_none') }));
+      }).catch(function (err) {
+        if (err.status === 401) return;
+        again.disabled = false;
+        status.hidden = true;
+        V.clear(list);
+        list.appendChild(h('p.notice.notice-warn.conn-error', { text: t('error', { m: err.message }) }));
+      });
+    };
+    again.addEventListener('click', load);
+    V.append(b, [h('div.conn-bar', null, h('p.muted.conn-lead', { text: t('conn_lead') }), again), status, list]);
+    main.appendChild(b);
+    load();
   }
 
   function routeStateText(state_, resets) {
@@ -1805,8 +1885,10 @@
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings':
         if (parts[1] === 'models' && state.session.models) renderModels();
-        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2]);
+        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2], 'plugins');
+        else if (parts[1] === 'connectors' && parts[2]) renderPluginSettings(parts[2], 'connectors');
         else if (parts[1] === 'plugins') renderSettingsPlugins();
+        else if (parts[1] === 'connectors') renderConnectors();
         else if (parts[1] === 'secretary' && parts[2] === '_core' && parts[3]) renderCorePrompt(parts[3]);
         else if (parts[1] === 'secretary' && parts[2] && parts[3]) renderPrompt(parts[2], parts[3]);
         else if (parts[1] === 'secretary') renderAdvanced();
@@ -1867,7 +1949,7 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     prefetchPage(parts);
-    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && parts[1] === 'plugins')) {
+    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
       refreshShell().then(render, render);
     } else {
       render();

@@ -27,10 +27,17 @@ change (ADR-0138).
 ## Settings
 
 Every setting lives in Settings (ADR-0130 section 10): General (look, time, goal nudges, server,
-session), Plugins (each plugin's switch and, on its own page, its settings), Models and subscriptions, and
-Assistant settings (the prompts of the core and the plugins, behind the warning).
+session), Plugins (each plugin's switch and, on its own page, its settings), Connectors, Models and
+subscriptions, and Assistant settings (the prompts of the core and the plugins, behind the warning).
 A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
 any setting, general or of a plugin, and a plugin setting found there can be saved in place.
+
+Connectors (ADR-0159 section 6, ADR-0160 section 6) lists every connector of the registry in the
+host's order with what it gives and the state its live check found: connected with the check's
+line, not connected with the `/secret <NAME>` to send the bot, or failing with what to do and the
+check's line. The checks run on every visit and on "Check again" and may take up to half a minute.
+A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
+switch and its own settings are on its page, Settings → Connectors → its name.
 
 General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window
 and the evening summary's time. The block "Goal nudges" (ADR-0143 section 4) says how the assistant
