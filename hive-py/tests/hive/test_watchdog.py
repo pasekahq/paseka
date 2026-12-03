@@ -527,6 +527,17 @@ def test_a_unit_still_watching_a_completed_workflow_run_alerts(hive):
     assert hive.calls('gh')[0][:3] == ['run', 'view', '77']
 
 
+def test_a_command_watching_two_workflow_runs_looks_up_both(hive):
+    cid = head_waiting_on(hive, f'{WATCH}; gh run watch 78 --repo org/repo', {
+        'name': 'CI', 'status': 'completed', 'conclusion': 'success', 'url': 'https://example.invalid/runs/77',
+        'headBranch': 'fix', 'createdAt': iso(START - 2000), 'updatedAt': iso(START - 720)})
+    summary = hive.run(START)
+    assert (summary['errors'], summary['skipped']) == ([], [])
+    assert [f['key'] for f in summary['fired']] == [f'wait_on_finished:{cid}:run:77', f'wait_on_finished:{cid}:run:78']
+    assert [argv[:3] + argv[-2:] for argv in hive.calls('gh')] == [['run', 'view', '77', '--repo', 'org/repo'],
+                                                                   ['run', 'view', '78', '--repo', 'org/repo']]
+
+
 def test_a_failed_gh_lookup_is_skipped_and_the_rest_still_fires(hive):
     cid = head_waiting_on(hive, POLL, {}, gh_exit=1)
     nudge(hive.conn, cid, 600, 600, 600)
