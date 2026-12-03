@@ -44,6 +44,10 @@ A connector declares one or more of:
 
 The existing paths become the first connectors without changing their behaviour: `exa` (tools), `groq` (service), and C11 stays the contract of the `source` capability.
 
+(Amended by ADR-0160: a `source` connector sends either C11 items into the archive or the standard
+C12 data types to the plugins that consume them; a data connector is a package of class
+`connector` with `[[provides]]`, and Garmin is the first.)
+
 ### 3. One connector per account, not per product of a vendor
 
 Google is **one** connector with one OAuth client; mail, calendar, drive and sheets are scopes switched on in it. The developer project and the OAuth client are made once, at the first Google capability; each further one is a re-consent with a wider scope, not a new setup. Same for Cloudflare: one API token, R2 and DNS as its rights.

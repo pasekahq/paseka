@@ -9,6 +9,11 @@ ADR-0129 (C12 and the host), ADR-0056 (the connectors' network broker, section 5
 (the stash and /secret), ADR-0015 (rustls with ring and bundled roots), ADR-0133 (a plugin's
 crate, the pattern)
 
+Amended by ADR-0160: `garmin` becomes a package of class `connector` (0.2.0) that sends the
+standard data types `steps_day` and `workout` as `data.<type>` events and replays them on request;
+`garmin.day_synced`, `garmin_day` and `garmin_activities_day` are removed (sections 6 and 7 below
+describe the state before it).
+
 ## Context
 
 ADR-0141 phase 2 asks for the first source of "Sport and movement": the owner's Garmin watch, as a
