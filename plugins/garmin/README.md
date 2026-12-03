@@ -16,7 +16,7 @@ and elevation gain when the watch measured them (`avg_hr`, `elevation_gain_m`; A
 - `plugin.toml`: the manifest (C12 0.1.9): `rights.network` (one host), `rights.secrets`, the
   hourly job, the setting `history_days`, `[[provides]]` `steps_day` and `workout`.
 - `schema/`: the store's migrations and the tools' schemas.
-- `views/settings.json`: Settings → Plugins → Garmin, which shows the connection, the last sync
+- `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync
   and its error, the key's expiry note, and the history's question ("Waiting for you").
 - `evals/`: the scenarios.
 
