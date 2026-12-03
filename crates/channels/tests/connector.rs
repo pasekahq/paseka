@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use paseka_stash::connectors::NOT_CONNECTED_EXIT;
+use paseka_stash::connectors::{NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT};
 use paseka_stash::{Secret, Store};
 use support::process::{stderr, stdout};
 use support::scratch::Scratch;
@@ -154,7 +154,7 @@ fn a_key_garmin_refuses_fails_with_the_status() {
 }
 
 #[test]
-fn an_unreachable_endpoint_fails_with_the_transport_error() {
+fn an_unreachable_endpoint_is_unavailable_with_the_transport_error() {
     let dir = Scratch::new("connector-down");
     let url = {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -163,7 +163,7 @@ fn an_unreachable_endpoint_fails_with_the_transport_error() {
 
     let output = check(&config(&dir, true), &url);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(i32::from(UNAVAILABLE_EXIT)));
     assert_eq!(stdout(&output), "");
     assert!(
         stderr(&output).starts_with(&format!("paseka-tg connector: {CALL} failed: ")),

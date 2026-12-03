@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-02
-Affects: crates/stash, crates/channels, crates/core
+Affects: crates/stash, crates/channels, crates/core, crates/api, contract:C12
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -66,7 +66,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   ADR-0072): a constant table `CONNECTORS` with `find(name)`. The stash's users are exactly the
   processes that hold or read connector credentials, `paseka-core` (the plugin host and
   `paseka doctor`), `paseka-engine` and `paseka-channels` (the writer of /secret), so each reads
-  the one table without a new crate, dependency or contract. No contract version changes.
+  the one table without a new crate or dependency.
 - **An entry** holds: `name` (the doctor's check name, later the settings' key), `title_en` and
   `title_ru`, `capabilities` (section 2: `tools`, `source`, `storage`, `service`), `secrets` (the
   stash names of its credential; the first is the one the check sends), `hosts` (`host:port`, as
@@ -81,12 +81,26 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   already links ureq with rustls and the stash): it reads the stash of the config, prints `not
   connected: no <SECRET> in the stash` and exits `NOT_CONNECTED_EXIT` (4) without the secret,
   prints `connected: <what> at <host> answered HTTP <status>` and exits 0 on a 2xx answer, else
-  writes one stderr line with the status or the transport error and exits 1. The secret goes
-  only into the check's header, never into an output or error. `paseka-core` links no TLS stack;
-  `paseka doctor` runs the subcommand from its own directory, as its bot check runs
-  `paseka-tg getme`, and prints one line per entry after the bot line: `ok <name>` when connected
-  and passing or not connected, else `FAIL <name>` with the todo to send the bot /secret with the
-  secret's name, which makes doctor exit 1.
+  writes one stderr line with the status or the transport error and exits `UNAVAILABLE_EXIT` (5)
+  for HTTP 429, a 5xx or a transport error, `CONFIG_EXIT` (3) for stash settings it cannot use,
+  and 1 for any other status (401 or 403 for a refused key) or an unreadable stash. The secret
+  goes only into the check's header, never into an output or error. `paseka-core` links no TLS
+  stack; it runs the subcommand from its own directory, as the doctor's bot check runs
+  `paseka-tg getme`, within 25 s, below the plugin host's 30 s client deadline.
+- **The verdict.** One function of `paseka-core` turns the exit status into the state
+  `not_connected` (4), `connected` (0) or `failing` with its todo: send the bot /secret with the
+  secret's name (1), check again later (5), fix the stash settings in `paseka.toml` (3), install
+  the release so that `paseka-tg` is beside `paseka` (missing, not runnable, no answer within the
+  bound, any other end).
+- **Its callers.** `paseka doctor` prints one line per entry after the bot line: `ok <name>`
+  when connected or not connected, else `FAIL <name>` with the todo, which makes doctor exit 1.
+  The plugin host answers the C12 client operation `connectors` (C12 0.1.8) with one
+  `ConnectorEntry` per entry in registry order: `name`, `title` in the request's `lang`,
+  `capabilities`, `secret` (the stash name, never its value), `state`, `observed` (the
+  subcommand's line) and, with `failing`, `todo`; it runs the checks of one request at once with
+  the config it was started with, so the answer waits at most the bound of one check.
+  `paseka-api` passes it through as `GET /api/connectors`, with a session like every `/api/`
+  route but `login`, a host refusal keeping its code.
 - **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never
   in a release build, `PASEKA_CONNECTOR_TEST_URL` names an `http://` loopback address that
   replaces `https://<host>` of every check.

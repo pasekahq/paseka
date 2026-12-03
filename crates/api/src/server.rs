@@ -266,6 +266,8 @@ impl Server {
             // evening summary (ADR-0139).
             ("GET", ["core-settings"]) => self.ask("core_settings", &[("lang", json!(lang))]),
             ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
+            // The connectors of the registry with their live checks' state (ADR-0159 section 6).
+            ("GET", ["connectors"]) => self.ask("connectors", &[("lang", json!(lang))]),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()

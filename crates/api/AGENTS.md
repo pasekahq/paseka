@@ -2,7 +2,8 @@
 
 The one HTTP backend of the owner's clients (ADR-0126 section 5, ADR-0130): the embedded web
 dashboard, its one-time login links and sessions, the core settings it shows, and each enabled
-plugin's views and `client` tools passed through the plugin host's client socket
+plugin's views and `client` tools and the connectors' live state (`GET /api/connectors`) passed
+through the plugin host's client socket
 (`plugins.socket`, C12 `ClientRequest` / `ClientResponse`).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:

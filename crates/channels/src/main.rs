@@ -28,7 +28,7 @@ use paseka_channels::tg::{
     load_stash,
 };
 use paseka_stash::Store;
-use paseka_stash::connectors::{self, NOT_CONNECTED_EXIT};
+use paseka_stash::connectors::{self, CONFIG_EXIT, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n       \
@@ -145,8 +145,8 @@ fn getme_main(args: &[OsString]) -> ExitCode {
 
 /// `paseka-tg connector NAME [--config PATH]`: what the check of the connector `NAME` found on
 /// stdout, with exit 0 when it passed and `NOT_CONNECTED_EXIT` when the stash lacks its secret;
-/// else one stderr line and `EXIT_REFUSED` for an unusable config or `EXIT_FAILURE` for a failed
-/// check.
+/// else one stderr line and `CONFIG_EXIT` for an unusable config, `UNAVAILABLE_EXIT` for a
+/// service that did not answer usably or `EXIT_FAILURE` for another failed check.
 fn connector_main(args: &[OsString]) -> ExitCode {
     let Some((name, rest)) = args.split_first() else {
         return usage();
@@ -167,8 +167,9 @@ fn connector_main(args: &[OsString]) -> ExitCode {
         Err(_) => ExitCode::from(EXIT_FAILURE),
     };
     let (code, line) = match outcome {
-        Err(line) => (EXIT_REFUSED, line),
+        Err(line) => (CONFIG_EXIT, line),
         Ok(Outcome::Failed(line)) => (EXIT_FAILURE, line),
+        Ok(Outcome::Unavailable(line)) => (UNAVAILABLE_EXIT, line),
         Ok(Outcome::Passed(line)) => return print(&line, ExitCode::SUCCESS),
         Ok(Outcome::NotConnected(line)) => {
             return print(&line, ExitCode::from(NOT_CONNECTED_EXIT));

@@ -195,6 +195,7 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         }
         ClientOp::Waiting => to_value(&host.waiting(lang)),
         ClientOp::CoreSettings => to_value(&host.core_settings(lang)),
+        ClientOp::Connectors => to_value(&host.connectors(lang)),
         ClientOp::CoreSettingsSet => {
             let key = need(request.key.as_deref(), "key")?;
             let value = need(request.value.as_deref(), "value")?;

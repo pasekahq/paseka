@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
-use paseka_stash::connectors::{CONNECTORS, Connector, NOT_CONNECTED_EXIT};
+use paseka_stash::connectors::{
+    CONFIG_EXIT, CONNECTORS, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT,
+};
 use paseka_toml_subset::{Table, Value};
 
 use crate::c6;
@@ -40,8 +42,9 @@ pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound of `paseka-tg getme`: above its default connect and read limits, so its own reason
 /// comes first.
 pub const BOT_TIMEOUT: Duration = Duration::from_secs(35);
-/// Bound of `paseka-tg connector NAME`: above its own connect and call limits.
-pub const CONNECTOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bound of `paseka-tg connector NAME`: above its own call limit of 20 s and below the 30 s
+/// deadline of the plugin host's client socket, whose `connectors` runs it too.
+pub const CONNECTOR_TIMEOUT: Duration = Duration::from_secs(25);
 /// How often a running command is looked at.
 const POLL: Duration = Duration::from_millis(10);
 
@@ -113,7 +116,11 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
         hive_check(),
         bot(tg_config),
     ];
-    lines.extend(CONNECTORS.iter().map(|c| connector_check(c, tg_config)));
+    lines.extend(
+        CONNECTORS
+            .iter()
+            .map(|c| connector(c, &check(c, tg_config))),
+    );
     lines
 }
 
@@ -1016,53 +1023,104 @@ fn bot(config: Option<&Path>) -> Line {
     }
 }
 
-/// What `paseka-tg connector NAME` found.
+/// What `paseka-tg connector NAME` found, by its exit status, with its line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checked {
-    /// The check passed: what it observed.
+    /// Exit 0: the check passed.
     Passed(String),
-    /// The stash lacks the connector's secret: its line.
+    /// `NOT_CONNECTED_EXIT`: the stash lacks the connector's secret.
     NotConnected(String),
-    /// The check failed or could not run: why.
+    /// `UNAVAILABLE_EXIT`: the service answered HTTP 429 or a 5xx, or could not be reached.
+    Unavailable(String),
+    /// `CONFIG_EXIT`: the subcommand could not use the config's stash settings.
+    Config(String),
+    /// Exit 1: the service refused the key (HTTP 401 or 403), answered another status, or the
+    /// stash could not be read.
     Failed(String),
+    /// The subcommand is missing, could not run, gave no answer in time or ended otherwise.
+    Unrunnable(String),
 }
 
-/// The line of `connector` named by its name: `ok` when it passed or is not connected, else a
-/// failure whose todo is to send its secret with /secret.
-#[must_use]
-pub fn connector(connector: &Connector, checked: &Checked) -> Line {
-    match checked {
-        Checked::Passed(observed) | Checked::NotConnected(observed) => {
-            Line::ok(connector.name, observed)
+impl Checked {
+    /// The check's line, or why it could not run.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        match self {
+            Self::Passed(line)
+            | Self::NotConnected(line)
+            | Self::Unavailable(line)
+            | Self::Config(line)
+            | Self::Failed(line)
+            | Self::Unrunnable(line) => line,
         }
-        Checked::Failed(reason) => Line::fail(
-            connector.name,
-            reason,
-            &format!(
-                "send the bot /secret with the name {} and a key that works",
-                connector.secret()
-            ),
-        ),
     }
 }
 
-/// The check of `found` by `paseka-tg connector NAME`.
-fn connector_check(found: &Connector, config: Option<&Path>) -> Line {
-    let sub = [OsStr::new("connector"), OsStr::new(found.name)];
-    let checked = match tg(&sub, config) {
-        Err(reason) => Checked::Failed(reason),
-        Ok((tg, args)) => match command(&tg, &args, None, CONNECTOR_TIMEOUT) {
-            Err(reason) => Checked::Failed(reason),
-            Ok(done) if done.status.code() == Some(i32::from(NOT_CONNECTED_EXIT)) => {
-                Checked::NotConnected(done.stdout.trim().to_owned())
-            }
-            Ok(done) => match success(done) {
-                Ok(observed) => Checked::Passed(observed.trim().to_owned()),
-                Err(reason) => Checked::Failed(reason),
-            },
-        },
+/// What a connector's check means for the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The stash lacks its secret.
+    NotConnected,
+    /// Its check passed.
+    Connected,
+    /// Its check failed or could not run: what to do.
+    Failing(String),
+}
+
+/// The verdict on `connector` whose check found `checked`; the doctor and the plugin host both
+/// judge a check by it.
+#[must_use]
+pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
+    let todo = match checked {
+        Checked::Passed(_) => return Verdict::Connected,
+        Checked::NotConnected(_) => return Verdict::NotConnected,
+        Checked::Unavailable(_) => {
+            "check again later: the service is limiting calls, failing or unreachable".to_owned()
+        }
+        Checked::Config(_) => "fix the stash settings in paseka.toml".to_owned(),
+        Checked::Failed(_) => format!(
+            "send the bot /secret with the name {} and a key that works",
+            connector.secret()
+        ),
+        Checked::Unrunnable(_) => {
+            "install the release with deploy/install.sh, which puts paseka-tg beside paseka"
+                .to_owned()
+        }
     };
-    connector(found, &checked)
+    Verdict::Failing(todo)
+}
+
+/// The line of `connector` named by its name: `ok` when it passed or is not connected, else a
+/// failure with the todo of [`classify`].
+#[must_use]
+pub fn connector(connector: &Connector, checked: &Checked) -> Line {
+    match classify(connector, checked) {
+        Verdict::NotConnected | Verdict::Connected => Line::ok(connector.name, checked.line()),
+        Verdict::Failing(todo) => Line::fail(connector.name, checked.line(), &todo),
+    }
+}
+
+/// The live check of `found`: `paseka-tg connector NAME` beside this executable with `config`,
+/// bounded by [`CONNECTOR_TIMEOUT`].
+#[must_use]
+pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
+    let sub = [OsStr::new("connector"), OsStr::new(found.name)];
+    let (tg, args) = match tg(&sub, config) {
+        Ok(found) => found,
+        Err(reason) => return Checked::Unrunnable(reason),
+    };
+    let done = match command(&tg, &args, None, CONNECTOR_TIMEOUT) {
+        Ok(done) => done,
+        Err(reason) => return Checked::Unrunnable(reason),
+    };
+    match done.status.code().and_then(|c| u8::try_from(c).ok()) {
+        Some(0) => Checked::Passed(done.stdout.trim().to_owned()),
+        Some(NOT_CONNECTED_EXIT) => Checked::NotConnected(done.stdout.trim().to_owned()),
+        Some(UNAVAILABLE_EXIT) => Checked::Unavailable(failure(&done)),
+        Some(CONFIG_EXIT) => Checked::Config(failure(&done)),
+        Some(1) => Checked::Failed(failure(&done)),
+        _ => Checked::Unrunnable(failure(&done)),
+    }
 }
 
 /// What a finished command left.
@@ -1072,11 +1130,17 @@ struct Done {
     stderr: String,
 }
 
-/// The stdout of a command that exited 0; else its last stderr line, or its exit status.
+/// The stdout of a command that exited 0; else its [`failure`].
 fn success(done: Done) -> Result<String, String> {
     if done.status.success() {
-        return Ok(done.stdout);
+        Ok(done.stdout)
+    } else {
+        Err(failure(&done))
     }
+}
+
+/// The last stderr line of a command, or its exit status.
+fn failure(done: &Done) -> String {
     match done
         .stderr
         .lines()
@@ -1084,8 +1148,8 @@ fn success(done: Done) -> Result<String, String> {
         .map(str::trim)
         .find(|l| !l.is_empty())
     {
-        Some(line) => Err(line.to_owned()),
-        None => Err(format!("exited with {}", done.status)),
+        Some(line) => line.to_owned(),
+        None => format!("exited with {}", done.status),
     }
 }
 

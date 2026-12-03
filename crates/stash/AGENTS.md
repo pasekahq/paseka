@@ -19,6 +19,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A value never appears in an error, a `Debug` output or a file in clear; errors name files and
   secret names only.
 - `connectors` is data only: one constant entry per connector (name, titles, capabilities,
-  secret names, hosts, check call). It runs no check; `paseka-tg connector NAME` does. A new
+  secret names, hosts, check call) and the exit statuses of `paseka-tg connector NAME`. It runs
+  no check; that subcommand does. A new
   connector is a new entry here, decided in its ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

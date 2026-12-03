@@ -2,9 +2,10 @@
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
 //! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
-//! evening message (`lone`, ADR-0143 section 8), and the cached list of the plugins' open questions
-//! (`waiting`).
+//! evening message (`lone`, ADR-0143 section 8), the cached list of the plugins' open questions
+//! (`waiting`), and the connectors' live state (`connectors`, ADR-0159 section 6).
 
+pub mod connectors;
 pub mod core_settings;
 pub mod evening;
 pub mod goals;

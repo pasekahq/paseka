@@ -1,0 +1,10 @@
+{
+  "name": "garmin",
+  "title": "Garmin",
+  "capabilities": [
+    "source"
+  ],
+  "secret": "GARMIN_API_KEY",
+  "state": "not_connected",
+  "observed": "not connected: no GARMIN_API_KEY in the stash"
+}

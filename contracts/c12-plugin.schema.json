@@ -1242,7 +1242,7 @@
     },
     "ClientOp": {
       "type": "string",
-      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5).",
+      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6).",
       "enum": [
         "plugins",
         "toggle",
@@ -1258,7 +1258,8 @@
         "core_settings",
         "core_settings_set",
         "goals_context",
-        "goals_nudged"
+        "goals_nudged",
+        "connectors"
       ]
     },
     "Lang": {
@@ -1346,7 +1347,7 @@
           "description": "Whether the operation succeeded."
         },
         "result": {
-          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`."
+          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list."
         },
         "refusal": {
           "$ref": "#/$defs/Refusal"
@@ -1711,6 +1712,75 @@
           "type": "integer",
           "description": "When it was asked, Unix seconds.",
           "minimum": 0
+        }
+      }
+    },
+    "ConnectorCapability": {
+      "type": "string",
+      "description": "What a connector gives (ADR-0159 section 2): typed `tools` for the agent's turns, a `source` of raw items for the archive (C11), a `storage` target for backups or files, or a model-free `service` the core uses.",
+      "enum": [
+        "tools",
+        "source",
+        "storage",
+        "service"
+      ]
+    },
+    "ConnectorState": {
+      "type": "string",
+      "description": "What a connector's live check found: `not_connected` (the stash lacks its secret), `connected` (the check passed) or `failing` (the check failed or could not run).",
+      "enum": [
+        "not_connected",
+        "connected",
+        "failing"
+      ]
+    },
+    "ConnectorEntry": {
+      "type": "object",
+      "description": "One connector of the registry with the state of its live check, `paseka-tg connector NAME` run by the host (ADR-0159 section 6). It names its secret and never carries the value.",
+      "required": [
+        "name",
+        "title",
+        "capabilities",
+        "secret",
+        "state",
+        "observed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The connector's name, as `paseka doctor` prints it.",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title in the request's language.",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "array",
+          "description": "What it gives.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ConnectorCapability"
+          }
+        },
+        "secret": {
+          "type": "string",
+          "description": "The stash name of the secret its check sends, the name to give /secret.",
+          "minLength": 1
+        },
+        "state": {
+          "$ref": "#/$defs/ConnectorState"
+        },
+        "observed": {
+          "type": "string",
+          "description": "The check's line: what it found, or why it failed or could not run."
+        },
+        "todo": {
+          "type": "string",
+          "description": "With `failing` only: what the owner does next, such as sending the bot /secret with `secret`, checking again later or installing the release.",
+          "minLength": 1
         }
       }
     }

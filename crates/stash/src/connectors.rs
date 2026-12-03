@@ -88,3 +88,11 @@ pub fn find(name: &str) -> Option<&'static Connector> {
 /// The exit status of `paseka-tg connector NAME` when the stash lacks the secret its check sends:
 /// the connector is not connected.
 pub const NOT_CONNECTED_EXIT: u8 = 4;
+
+/// The exit status of `paseka-tg connector NAME` when the service did not answer usably, with
+/// HTTP 429, a 5xx or a transport error: a later check may pass with the same secret.
+pub const UNAVAILABLE_EXIT: u8 = 5;
+
+/// The exit status of `paseka-tg connector NAME` when it cannot use the stash settings of its
+/// config.
+pub const CONFIG_EXIT: u8 = 3;
