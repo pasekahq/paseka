@@ -59,6 +59,11 @@ impl FakeFiles {
             ("doc-pdf", "documents/file_6.pdf", b"%PDF-1.4"),
             ("doc-txt", "documents/file_7.txt", b"hello world"),
             ("not-image", "photos/file_8.jpg", b"<html>oops</html>"),
+            (
+                "vn-1",
+                "video_notes/file_9.mp4",
+                b"\x00\x00\x00\x18ftypmp42",
+            ),
         ] {
             m.insert(id.to_owned(), (path.to_owned(), data.to_vec()));
         }
@@ -93,6 +98,8 @@ impl FileSource for FakeFiles {
 
 enum Stt {
     Says(&'static str),
+    /// One transcript per call, in order.
+    Sequence(&'static [&'static str]),
     Fails,
     Absent,
 }
@@ -103,6 +110,17 @@ impl Transcriber for FakeStt {
     fn transcribe(&self, path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         assert!(path.exists());
         self.0.map(str::to_owned).ok_or_else(|| "stt down".into())
+    }
+}
+
+struct SequenceStt(&'static [&'static str], std::cell::Cell<usize>);
+
+impl Transcriber for SequenceStt {
+    fn transcribe(&self, path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        assert!(path.exists());
+        let n = self.1.get();
+        self.1.set(n + 1);
+        Ok(self.0[n].to_owned())
     }
 }
 
@@ -183,6 +201,9 @@ impl H {
             files: Box::new(FakeFiles::standard()),
             stt: match setup.stt {
                 Stt::Says(t) => Some(Box::new(FakeStt(Some(t))) as Box<dyn Transcriber>),
+                Stt::Sequence(t) => {
+                    Some(Box::new(SequenceStt(t, std::cell::Cell::new(0))) as Box<dyn Transcriber>)
+                }
                 Stt::Fails => Some(Box::new(FakeStt(None)) as Box<dyn Transcriber>),
                 Stt::Absent => None,
             },
@@ -474,12 +495,10 @@ fn a_named_zone_is_read_from_the_first_directory_that_holds_it() {
 
 #[test]
 fn messages_no_handler_reads_are_counted_not_delivered() {
-    for name in ["contact", "video_note"] {
-        let mut h = H::new();
-        empty(&h.send(&fixture(name), ms(0)));
-        assert_eq!(h.ingress.next_deadline(), None, "{name}");
-        assert_eq!(h.ingress.stats().unhandled, 1, "{name}");
-    }
+    let mut h = H::new();
+    empty(&h.send(&fixture("contact"), ms(0)));
+    assert_eq!(h.ingress.next_deadline(), None);
+    assert_eq!(h.ingress.stats().unhandled, 1);
     // A button press is a `Callback`; the ingress makes nothing of it (the guest gate's buttons
     // went to the gate before, ADR-0083) and counts it skipped.
     let mut h = H::new();
@@ -981,9 +1000,130 @@ fn forwarded_voice_keeps_its_label_above_the_transcript_and_text_joins() {
     assert_eq!(turns[0].kind, MessageKind::Voice);
     assert_eq!(
         turns[0].text,
-        "[Переслано от Test Person (@test_person), 21.09.2026 14:13]\n\"привет из голоса\"\n\n\
-         [Сообщение владельца]\nперескажи"
+        "[Переслано от Test Person (@test_person), 21.09.2026 14:13 · голосовое, 0:07]\n\
+         \"привет из голоса\"\n\n[Сообщение владельца]\nперескажи"
     );
+}
+
+/// `base` (a voice, video note or audio fixture) forwarded from Test Person at Unix time `date`,
+/// with the media's `duration` replaced (`None` removes it).
+fn forwarded_media(
+    base: &str,
+    field: &str,
+    update_id: i64,
+    date: i64,
+    duration: Option<u64>,
+) -> Update {
+    let mut raw = fixture_json(base);
+    raw["update_id"] = json!(update_id);
+    let msg = &mut raw["message"];
+    msg["message_id"] = json!(update_id + 100);
+    msg["forward_origin"] = fixture_json("forward_user")["message"]["forward_origin"].clone();
+    msg["forward_origin"]["date"] = json!(date);
+    match duration {
+        Some(d) => msg[field]["duration"] = json!(d),
+        None => {
+            if let Some(media) = msg[field].as_object_mut() {
+                media.remove("duration");
+            }
+        }
+    }
+    Update::from_value(raw).expect("update")
+}
+
+/// Expected text `key` of `fixtures/ingress/forward_media_texts.json`.
+fn forward_media_text(key: &str) -> String {
+    fixture_json("forward_media_texts")[key]
+        .as_str()
+        .expect("text")
+        .to_owned()
+}
+
+#[test]
+fn forward_labels_carry_the_media_type_and_duration() {
+    // 2026-12-02 18:24 UTC.
+    let date = 1_796_235_840;
+    let turn = H::with(Setup {
+        stt: Stt::Says("first transcript"),
+        ..Setup::default()
+    })
+    .only_turn(&forwarded_media("voice", "voice", 1, date, Some(188)));
+    assert_eq!(turn.text, forward_media_text("voice"));
+
+    let turn = H::new().only_turn(&forwarded_media(
+        "video_note",
+        "video_note",
+        1,
+        date,
+        Some(4),
+    ));
+    assert_eq!(turn.kind, MessageKind::Video);
+    assert_eq!(turn.attachments.len(), 1);
+    assert_eq!(turn.attachments[0].duration_secs, Some(4));
+    assert!(
+        turn.text.starts_with("[The user sent a video attachment: "),
+        "{}",
+        turn.text
+    );
+    assert!(
+        turn.text.ends_with(&forward_media_text("video_note_label")),
+        "{}",
+        turn.text
+    );
+
+    let turn = H::new().only_turn(&forwarded_media("audio", "audio", 1, date, None));
+    assert!(
+        turn.text.ends_with(&forward_media_text("audio_label")),
+        "{}",
+        turn.text
+    );
+}
+
+#[test]
+fn each_forwarded_voice_gets_its_transcript_under_its_own_label() {
+    let mut h = H::with(Setup {
+        stt: Stt::Sequence(&["first transcript", "second transcript"]),
+        ..Setup::default()
+    });
+    // 2026-12-02 18:24 and 18:33 UTC.
+    h.send(
+        &forwarded_media("voice", "voice", 1, 1_796_235_840, Some(188)),
+        ms(0),
+    );
+    h.send(
+        &forwarded_media("voice", "voice", 2, 1_796_236_380, Some(82)),
+        ms(300),
+    );
+    let turns = h.drain();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].text, forward_media_text("two_voices"));
+    assert_eq!(
+        turns[0].transcripts,
+        ["first transcript", "second transcript"]
+    );
+}
+
+#[test]
+fn a_mixed_batch_puts_each_transcript_under_its_own_chunk() {
+    let mut h = H::with(Setup {
+        stt: Stt::Sequence(&["their voice", "my voice"]),
+        ..Setup::default()
+    });
+    h.send(&text_update(1, 50, "what is this?"), ms(0));
+    // The text batch goes into the pending turn before the voice notes arrive.
+    empty(&h.poll(ms(180)));
+    h.send(
+        &forwarded_media("voice", "voice", 2, 1_796_235_840, Some(188)),
+        ms(300),
+    );
+    h.send(
+        &with_message("voice", 3, json!({"message_id": 60})),
+        ms(600),
+    );
+    let turns = h.drain();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].text, forward_media_text("mixed"));
+    assert_eq!(turns[0].transcripts, ["their voice", "my voice"]);
 }
 
 // --- Reactions ------------------------------------------------------------------------------

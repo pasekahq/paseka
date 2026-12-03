@@ -1,12 +1,18 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! Labels of forwarded messages: `[Переслано от <author>, dd.mm.yyyy HH:MM]` in the
-//! configured zone, and the rendering of batches that mix forwarded and own chunks.
+//! Labels of forwarded messages (`[<forwarded from> <author>, dd.mm.yyyy HH:MM]` in Russian) in
+//! the configured zone, with ` · <media>, M:SS` for a voice note, video note or audio file, and
+//! the rendering of batches that mix forwarded and own chunks.
+
+use std::path::PathBuf;
 
 use super::localtime::Zone;
+use super::prepare::format_duration;
 use super::update::{Chat, Message, User};
 
 const UNKNOWN_SENDER: &str = "неизвестного отправителя";
 const OWN_CHUNK_MARKER: &str = "[Сообщение владельца]";
+/// The words of a voice note, a video note and an audio file in a label.
+const MEDIA_WORDS: [&str; 3] = ["голосовое", "кружок", "аудио"];
 
 fn person_label(user: &User) -> String {
     let name = user.full_name();
@@ -38,7 +44,26 @@ fn chat_label(chat: &Chat, signature: Option<&str>) -> String {
     }
 }
 
-/// `[Переслано от X, dd.mm.yyyy HH:MM]` for a forwarded message, `None` otherwise.
+/// ` · <media word>, M:SS` for a message carrying a voice note, video note or audio file;
+/// empty otherwise.
+fn media_suffix(message: &Message) -> String {
+    let (word, file) = if let Some(v) = &message.voice {
+        (MEDIA_WORDS[0], v)
+    } else if let Some(v) = &message.video_note {
+        (MEDIA_WORDS[1], v)
+    } else if let Some(a) = &message.audio {
+        (MEDIA_WORDS[2], a)
+    } else {
+        return String::new();
+    };
+    match file.duration {
+        Some(d) => format!(" · {word}, {}", format_duration(d)),
+        None => format!(" · {word}"),
+    }
+}
+
+/// The label of a forwarded message (author, date and the media suffix of [`media_suffix`]),
+/// `None` otherwise.
 ///
 /// Reads `forward_origin` and falls back to the legacy `forward_*` fields.
 pub(crate) fn forward_label(message: &Message, zone: &Zone) -> Option<String> {
@@ -80,18 +105,34 @@ pub(crate) fn forward_label(message: &Message, zone: &Zone) -> Option<String> {
         (author, Some(date))
     };
     let author = author.unwrap_or_else(|| UNKNOWN_SENDER.to_owned());
+    let media = media_suffix(message);
     Some(match date {
-        Some(date) => format!("[Переслано от {author}, {}]", zone.local(date).dmy_hm()),
-        None => format!("[Переслано от {author}]"),
+        Some(date) => {
+            let date = zone.local(date).dmy_hm();
+            format!("[Переслано от {author}, {date}{media}]")
+        }
+        None => format!("[Переслано от {author}{media}]"),
     })
 }
 
+/// One message of a batched turn: whether it was forwarded, its text, and the paths of its
+/// attachments, so that a transcript lands under its own message's label.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Chunk {
+    pub(crate) forwarded: bool,
+    pub(crate) text: String,
+    pub(crate) paths: Vec<PathBuf>,
+}
+
 /// Text of a batch with at least one forwarded chunk: forwarded chunks keep their own label,
-/// each run of own chunks is opened by `[Сообщение владельца]`; chunks are joined by a blank line.
-pub(crate) fn render_forward_batch(chunks: &[(bool, String)]) -> String {
+/// each run of own chunks is opened by [`OWN_CHUNK_MARKER`]; chunks are joined by a blank line.
+pub(crate) fn render_forward_batch(chunks: &[Chunk]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut prev_forwarded: Option<bool> = None;
-    for (forwarded, text) in chunks {
+    for Chunk {
+        forwarded, text, ..
+    } in chunks
+    {
         if text.is_empty() {
             continue;
         }

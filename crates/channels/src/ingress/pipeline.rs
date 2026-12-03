@@ -543,7 +543,7 @@ impl Ingress {
             MessageKind::Sticker
         } else if !msg.photo.is_empty() {
             MessageKind::Photo
-        } else if msg.video.is_some() {
+        } else if msg.video.is_some() || msg.video_note.is_some() {
             MessageKind::Video
         } else if msg.audio.is_some() {
             MessageKind::Audio
@@ -1039,13 +1039,14 @@ const IMAGE_DOC_TYPES: [(&str, &str); 5] = [
 fn has_media(msg: &Message) -> bool {
     !msg.photo.is_empty()
         || msg.video.is_some()
+        || msg.video_note.is_some()
         || msg.audio.is_some()
         || msg.voice.is_some()
         || msg.document.is_some()
         || msg.sticker.is_some()
 }
 
-/// Voice, audio or video: the file, its label in notes, fallback extension, MIME and name prefix.
+/// Voice, audio, video or video note: the file, its label in notes, fallback extension, MIME and name prefix.
 fn av_source(
     msg: &Message,
 ) -> Option<(
@@ -1060,6 +1061,9 @@ fn av_source(
     }
     if let Some(a) = &msg.audio {
         return Some((a, "audio file", ".mp3", "audio/mp3", "audio"));
+    }
+    if let Some(v) = &msg.video_note {
+        return Some((v, "video note", ".mp4", "video/mp4", "video"));
     }
     msg.video
         .as_ref()
