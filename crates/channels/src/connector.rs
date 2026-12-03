@@ -50,15 +50,18 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
         .user_agent(format!("paseka-tg/{}", paseka_contracts::BUILD_VERSION))
         .build()
         .new_agent();
-    let request = ureq::http::Request::builder()
+    let mut request = ureq::http::Request::builder()
         .method(connector.check.method)
         .uri(format!("{}{}", base_url(connector), connector.check.path))
         .header("Accept", "*/*")
         .header(
             connector.check.header,
             format!("{}{value}", connector.check.prefix),
-        )
-        .body(&[] as &[u8]);
+        );
+    if !connector.check.body.is_empty() {
+        request = request.header("Content-Type", "application/json");
+    }
+    let request = request.body(connector.check.body.as_bytes());
     let Ok(request) = request else {
         return Outcome::Failed(format!("{call}: the request could not be built"));
     };

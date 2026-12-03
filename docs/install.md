@@ -180,7 +180,8 @@ installed, no hive.toml` without either; a hive of another release, or a `hive.t
 hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
-beside it, which sends the key only in the check's request): `ok garmin: not connected: no
+beside it, which sends the key only in the check's request), `garmin`, `exa` and `groq` in that
+order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no
 GARMIN_API_KEY in the stash` without the key (a fresh install has none), `ok garmin: connected:
 the key-for-token exchange at personal.connectapi.garmin.com answered HTTP 200` when the check
 passes, else a `FAIL` naming the HTTP status or the transport error with its todo: to send the bot

@@ -16,7 +16,7 @@ pub enum Capability {
 }
 
 /// The cheap call of a connector's check: `method` of `path` on its first host over HTTPS, with
-/// its first secret in the header `header` after `prefix`; a 2xx answer passes.
+/// `body` and its first secret in the header `header` after `prefix`; a 2xx answer passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Check {
     /// What the call is, in the owner's words.
@@ -29,6 +29,8 @@ pub struct Check {
     pub header: &'static str,
     /// The text before the secret in that header.
     pub prefix: &'static str,
+    /// The JSON body, sent as `application/json`; empty for none.
+    pub body: &'static str,
 }
 
 /// One connector.
@@ -64,21 +66,57 @@ impl Connector {
 }
 
 /// Every connector, in the order `paseka doctor` prints them.
-pub const CONNECTORS: &[Connector] = &[Connector {
-    name: "garmin",
-    title_en: "Garmin",
-    title_ru: "Garmin",
-    capabilities: &[Capability::Source],
-    secrets: &["GARMIN_API_KEY"],
-    hosts: &["personal.connectapi.garmin.com:443"],
-    check: Check {
-        what: "the key-for-token exchange",
-        method: "POST",
-        path: "/personalapitoken-service/personal-api/personal-api-key/token",
-        header: "Authorization",
-        prefix: "ApiKey ",
+pub const CONNECTORS: &[Connector] = &[
+    Connector {
+        name: "garmin",
+        title_en: "Garmin",
+        title_ru: "Garmin",
+        capabilities: &[Capability::Source],
+        secrets: &["GARMIN_API_KEY"],
+        hosts: &["personal.connectapi.garmin.com:443"],
+        check: Check {
+            what: "the key-for-token exchange",
+            method: "POST",
+            path: "/personalapitoken-service/personal-api/personal-api-key/token",
+            header: "Authorization",
+            prefix: "ApiKey ",
+            body: "",
+        },
     },
-}];
+    Connector {
+        name: "exa",
+        title_en: "Exa",
+        title_ru: "Exa",
+        capabilities: &[Capability::Tools],
+        secrets: &["EXA_API_KEY"],
+        hosts: &["api.exa.ai:443"],
+        // No text, highlights or summary asked: the cheapest priced call Exa offers.
+        check: Check {
+            what: "the contents call of one page",
+            method: "POST",
+            path: "/contents",
+            header: "x-api-key",
+            prefix: "",
+            body: r#"{"urls":["https://exa.ai"]}"#,
+        },
+    },
+    Connector {
+        name: "groq",
+        title_en: "Groq",
+        title_ru: "Groq",
+        capabilities: &[Capability::Service],
+        secrets: &["GROQ_API_KEY"],
+        hosts: &["api.groq.com:443"],
+        check: Check {
+            what: "the model list",
+            method: "GET",
+            path: "/openai/v1/models",
+            header: "Authorization",
+            prefix: "Bearer ",
+            body: "",
+        },
+    },
+];
 
 /// The connector named `name`.
 pub fn find(name: &str) -> Option<&'static Connector> {

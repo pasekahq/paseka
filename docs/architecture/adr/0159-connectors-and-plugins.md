@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-02
-Affects: crates/stash, crates/channels, crates/core, crates/api, contract:C12
+Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, crates/contracts, contract:C12, contract:C9
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -72,11 +72,34 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   stash names of its credential; the first is the one the check sends), `hosts` (`host:port`, as
   C12 `rights.network` writes them; the check calls the first) and `check`: `what` (the call in
   the owner's words), `method`, `path`, and the header that carries the secret with the text
-  before it. A 2xx answer passes; nothing of the answer is read or shown. A later entry whose
-  check needs more (a request body for Exa, an OAuth refresh for Google) adds that field with it.
+  before it, and `body`, a JSON body sent as `application/json`, empty for none. A 2xx answer
+  passes; nothing of the answer is read or shown. A later entry whose check needs more (an OAuth
+  refresh for Google) adds that field with it.
 - **The first entry** is `garmin`: capability `source`, secret `GARMIN_API_KEY`, host
   `personal.connectapi.garmin.com:443`, check `POST` of Garmin's key-for-token path with
   `Authorization: ApiKey <key>`, the call the garmin plugin makes first (ADR-0151).
+- **`exa`** follows: capability `tools`, secret `EXA_API_KEY`, host `api.exa.ai:443`, check
+  `POST /contents` with `x-api-key: <key>` and the body `{"urls":["https://exa.ai"]}`: the
+  contents of one page with no text, highlights or summary, the cheapest call Exa prices (at most
+  $1 per 1,000 pages, so $0.001 per check); Exa lists no free authenticated call.
+- **`groq`** is last: capability `service`, secret `GROQ_API_KEY`, host `api.groq.com:443`, check
+  `GET /openai/v1/models` with `Authorization: Bearer <key>`, the model list, which costs nothing.
+- **Their keys only from the stash.** `engine.web_env_file` (and `PASEKA_ENGINE_WEB_ENV_FILE`) and
+  `telegram.stt_env_file` leave C9 in the breaking C9 0.31.0; nothing reads an env-file of either
+  key. The engine passes `paseka-web` the stash directory of its config in the request on stdin,
+  never the key, and the helper reads only `EXA_API_KEY` from it at each call; without it a web
+  tool answers `EXA_API_KEY is not in the stash: ask the owner to send the bot /secret EXA_API_KEY
+  with a key from https://exa.ai`, in place of the reference's text naming an environment
+  variable, which paseka never reads; the engine starts as before. `paseka-tg` builds its
+  transcriber whenever the config has a stash directory; each voice note reads only `GROQ_API_KEY`
+  from the stash, and without it the note reaches the agent as its file and a note, as without a
+  transcriber. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` keep their
+  meaning.
+- **A leftover key is refused, never read.** The C9 decoder `paseka_contracts::config`, which
+  every binary reads `paseka.toml` with, refuses a file holding `engine.web_env_file` or
+  `telegram.stt_env_file` with one line naming the key, telling to delete the line, and naming
+  the stash entry to send with /secret (`EXA_API_KEY`, `GROQ_API_KEY`). `paseka-engine` and
+  `paseka-tg` do not start, and `paseka doctor` prints that line in its `FAIL sockets` and exits 1.
 - **Who runs the check.** `paseka-tg connector NAME [--config PATH]` (ADR-0032's binary, which
   already links ureq with rustls and the stash): it reads the stash of the config, prints `not
   connected: no <SECRET> in the stash` and exits `NOT_CONNECTED_EXIT` (4) without the secret,

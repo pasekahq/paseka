@@ -1,28 +1,22 @@
 //! The plugin host's client operation `connectors` (ADR-0159 section 6): `paseka-plugins serve`
-//! runs `paseka-tg connector garmin` beside it, built with the `connector-loopback-http` test
-//! switch, against a loopback fake of Garmin's key-for-token exchange; each state, its todo, and
-//! the key in no answer.
+//! runs `paseka-tg connector NAME` for each connector beside it, built with the
+//! `connector-loopback-http` test switch, against a loopback fake of the checks; each state, its
+//! todo, and no key in any answer.
 
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::Scratch;
+use common::checks::{Checks, KEYS, put_keys, tg_beside};
 use paseka_contracts::generated::c12::{
     ClientOp, ClientRequest, ConnectorCapability, ConnectorEntry, ConnectorState, Lang,
 };
 use paseka_core::plugins::client;
-use paseka_stash::{Secret, Store};
-
-const KEY: &str = "synthetic-garmin-key-7c2a";
-const CALL: &str = "the key-for-token exchange at personal.connectapi.garmin.com";
 
 struct Daemon(Child);
 
@@ -33,48 +27,10 @@ impl Drop for Daemon {
     }
 }
 
-/// A fake that answers one connection per status of `statuses`, in order; the receiver gets
-/// each request line.
-fn fake(statuses: &'static [&'static str]) -> (String, Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("addr"));
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        for status in statuses {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut head = Vec::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("read");
-                let line = line.trim_end().to_owned();
-                if line.is_empty() {
-                    break;
-                }
-                head.push(line);
-            }
-            let mut stream = stream;
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            )
-            .expect("answer");
-            let _ = tx.send(head.swap_remove(0));
-        }
-    });
-    (url, rx)
-}
-
 /// `paseka-plugins serve` on a config whose stash is `stash`, its checks sent to `url`.
 fn serve(dir: &Path, stash: &Path, url: &str) -> (Daemon, std::path::PathBuf) {
     let exe = Path::new(env!("CARGO_BIN_EXE_paseka-plugins"));
-    let tg = exe.with_file_name("paseka-tg");
-    assert!(
-        tg.is_file(),
-        "no paseka-tg beside {}; build the workspace with its features \
-         (cargo test --workspace --all-features)",
-        exe.display()
-    );
+    tg_beside(exe);
     let socket = dir.join("plugins.sock");
     let config = dir.join("paseka.toml");
     let plugins = dir.join("plugins");
@@ -128,77 +84,110 @@ fn connectors(socket: &Path) -> Vec<ConnectorEntry> {
     };
     let answer = client::send(socket, &request).expect("answer");
     let text = serde_json::to_string(&answer).expect("encode");
-    assert!(!text.contains(KEY), "the key is in the answer: {text}");
+    for (_, key) in KEYS {
+        assert!(!text.contains(key), "a key is in the answer: {text}");
+    }
     assert!(answer.ok, "{text}");
     serde_json::from_value(answer.result.expect("result")).expect("ConnectorEntry list")
 }
 
-fn garmin(state: ConnectorState, observed: &str, todo: Option<&str>) -> Vec<ConnectorEntry> {
-    vec![ConnectorEntry {
-        name: "garmin".to_owned(),
-        title: "Garmin".to_owned(),
-        capabilities: vec![ConnectorCapability::Source],
-        secret: "GARMIN_API_KEY".to_owned(),
-        state,
-        observed: observed.to_owned(),
-        todo: todo.map(str::to_owned),
-    }]
+/// What each check calls, in registry order.
+const CALLS: [&str; 3] = [
+    "the key-for-token exchange at personal.connectapi.garmin.com",
+    "the contents call of one page at api.exa.ai",
+    "the model list at api.groq.com",
+];
+
+/// One entry per connector in registry order, each in `state` with the line and todo `line`
+/// gives for its index.
+fn entries(
+    state: ConnectorState,
+    line: impl Fn(usize) -> (String, Option<String>),
+) -> Vec<ConnectorEntry> {
+    [
+        ("garmin", "Garmin", ConnectorCapability::Source),
+        ("exa", "Exa", ConnectorCapability::Tools),
+        ("groq", "Groq", ConnectorCapability::Service),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, title, capability))| {
+        let (observed, todo) = line(i);
+        ConnectorEntry {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            capabilities: vec![capability],
+            secret: KEYS[i].0.to_owned(),
+            state,
+            observed,
+            todo,
+        }
+    })
+    .collect()
 }
 
 #[test]
 fn connectors_gives_each_state_with_its_todo_and_never_the_key() {
     let dir = Scratch::new();
     let stash = dir.0.join("stash");
-    let (url, calls) = fake(&["200 OK", "401 Unauthorized", "503 Service Unavailable"]);
-    let (_daemon, socket) = serve(&dir.0, &stash, &url);
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
 
     assert_eq!(
         connectors(&socket),
-        garmin(
-            ConnectorState::NotConnected,
-            "not connected: no GARMIN_API_KEY in the stash",
+        entries(ConnectorState::NotConnected, |i| (
+            format!("not connected: no {} in the stash", KEYS[i].0),
             None
-        )
+        ))
     );
-    assert!(calls.recv_timeout(Duration::from_millis(200)).is_err());
-
-    let secret = Secret {
-        name: "GARMIN_API_KEY".to_owned(),
-        comment: String::new(),
-        value: KEY.to_owned(),
-    };
-    Store::new(&stash).put(&secret, 1).expect("put");
-
-    assert_eq!(
-        connectors(&socket),
-        garmin(
-            ConnectorState::Connected,
-            &format!("connected: {CALL} answered HTTP 200"),
-            None
-        )
-    );
-    assert_eq!(
-        connectors(&socket),
-        garmin(
-            ConnectorState::Failing,
-            &format!("paseka-tg connector: {CALL} answered HTTP 401"),
-            Some("send the bot /secret with the name GARMIN_API_KEY and a key that works")
-        )
-    );
-    assert_eq!(
-        connectors(&socket),
-        garmin(
-            ConnectorState::Failing,
-            &format!("paseka-tg connector: {CALL} answered HTTP 503"),
-            Some("check again later: the service is limiting calls, failing or unreachable")
-        )
-    );
-    let requests: Vec<String> = calls.try_iter().collect();
-    assert_eq!(requests.len(), 3, "{requests:?}");
     assert!(
-        requests
-            .iter()
-            .all(|r| r.starts_with("POST /personalapitoken-service/")),
-        "{requests:?}"
+        checks
+            .requests
+            .recv_timeout(Duration::from_millis(200))
+            .is_err()
     );
+
+    put_keys(&stash, &KEYS.map(|(name, _)| name));
+
+    assert_eq!(
+        connectors(&socket),
+        entries(ConnectorState::Connected, |i| (
+            format!("connected: {} answered HTTP 200", CALLS[i]),
+            None
+        ))
+    );
+    checks.answer("401 Unauthorized");
+    assert_eq!(
+        connectors(&socket),
+        entries(ConnectorState::Failing, |i| (
+            format!("paseka-tg connector: {} answered HTTP 401", CALLS[i]),
+            Some(format!(
+                "send the bot /secret with the name {} and a key that works",
+                KEYS[i].0
+            ))
+        ))
+    );
+    checks.answer("503 Service Unavailable");
+    assert_eq!(
+        connectors(&socket),
+        entries(ConnectorState::Failing, |i| (
+            format!("paseka-tg connector: {} answered HTTP 503", CALLS[i]),
+            Some(
+                "check again later: the service is limiting calls, failing or unreachable"
+                    .to_owned()
+            )
+        ))
+    );
+    let mut requests: Vec<String> = checks.requests.try_iter().collect();
+    requests.sort();
+    let mut want: Vec<String> = [
+        "GET /openai/v1/models HTTP/1.1",
+        "POST /contents HTTP/1.1",
+        "POST /personalapitoken-service/personal-api/personal-api-key/token HTTP/1.1",
+    ]
+    .iter()
+    .flat_map(|line| [line.to_string(), line.to_string(), line.to_string()])
+    .collect();
+    want.sort();
+    assert_eq!(requests, want);
 }

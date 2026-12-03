@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::Scratch;
+use common::checks::{Checks, KEYS, put_keys, tg_beside};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
 use paseka_core::doctor::{self, Checked, Enabled, Line};
@@ -233,11 +234,11 @@ fn the_sockets_check_passes_only_when_every_named_path_is_a_socket() {
     );
 }
 
-#[test]
-fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
-    let dir = Scratch::new();
-    let bin = dir.0.join("bin");
-    fs::create_dir(&bin).expect("bin");
+/// `paseka-inbox doctor --config config` under `dir` with a fake `systemctl` as the only command
+/// on `PATH` and the connectors' checks sent to `checks`: its exit status and stdout.
+fn doctor_on(dir: &Path, config: &Path, checks: Option<&Checks>) -> (Option<i32>, String) {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
     let systemctl = bin.join("systemctl");
     fs::write(
         &systemctl,
@@ -254,23 +255,36 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     )
     .expect("fake systemctl");
     fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let missing = dir.0.join("missing.toml");
-
-    let output = Command::new(INBOX)
+    let mut command = Command::new(INBOX);
+    if let Some(checks) = checks {
+        command.env("PASEKA_CONNECTOR_TEST_URL", &checks.url);
+    }
+    let output = command
         .args(["doctor", "--config"])
-        .arg(&missing)
+        .arg(config)
         .env("PATH", &bin)
-        .env("XDG_RUNTIME_DIR", &dir.0)
-        .env("HOME", &dir.0)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("HOME", dir)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .output()
         .expect("run doctor");
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).expect("UTF-8"),
+    )
+}
 
-    assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+#[test]
+fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
+    let dir = Scratch::new();
+    let missing = dir.0.join("missing.toml");
+
+    let (code, stdout) = doctor_on(&dir.0, &missing, None);
+
+    assert_eq!(code, Some(1));
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 8, "{stdout}");
+    assert_eq!(lines.len(), 10, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -289,7 +303,103 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
-    assert!(lines[7].starts_with("FAIL garmin: "), "{}", lines[7]);
+    for (line, name) in lines[7..].iter().zip(["garmin", "exa", "groq"]) {
+        assert!(line.starts_with(&format!("FAIL {name}: ")), "{line}");
+    }
+}
+
+#[test]
+fn a_connector_env_file_left_in_the_config_fails_naming_the_line_to_delete_and_the_stash_entry() {
+    for (section, key, secret) in [
+        ("engine", "web_env_file", "EXA_API_KEY"),
+        ("telegram", "stt_env_file", "GROQ_API_KEY"),
+    ] {
+        let dir = Scratch::new();
+        let config = dir.0.join("paseka.toml");
+        fs::write(
+            &config,
+            format!("[{section}]\n{key} = \"/synthetic/old.env\"\n"),
+        )
+        .expect("config");
+
+        let (code, stdout) = doctor_on(&dir.0, &config, None);
+
+        assert_eq!(code, Some(1));
+        let refusal = format!(
+            "config {} line 2: {section}.{key} is not read, its key lives in the stash: delete \
+             the line and send the bot /secret {secret} with the key",
+            config.display()
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line
+                    == format!("FAIL sockets: {refusal}, fix paseka.toml or pass --config")),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
+fn the_binary_gives_exa_and_groq_their_lines_by_their_live_checks_and_never_a_key() {
+    tg_beside(Path::new(INBOX));
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let config = dir.0.join("paseka.toml");
+    fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
+    let checks = Checks::start();
+    let last = |checks: &Checks| {
+        let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
+        for (_, key) in KEYS {
+            assert!(!stdout.contains(key), "a key is in the output: {stdout}");
+        }
+        let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
+        lines[lines.len() - 2..].to_vec()
+    };
+    let exa = "the contents call of one page at api.exa.ai";
+    let groq = "the model list at api.groq.com";
+
+    assert_eq!(
+        last(&checks),
+        [
+            "ok exa: not connected: no EXA_API_KEY in the stash",
+            "ok groq: not connected: no GROQ_API_KEY in the stash"
+        ]
+    );
+    assert!(checks.requests.try_recv().is_err());
+
+    put_keys(&stash, &["EXA_API_KEY", "GROQ_API_KEY"]);
+    assert_eq!(
+        last(&checks),
+        [
+            format!("ok exa: connected: {exa} answered HTTP 200"),
+            format!("ok groq: connected: {groq} answered HTTP 200")
+        ]
+    );
+    checks.answer("401 Unauthorized");
+    assert_eq!(
+        last(&checks),
+        [
+            format!(
+                "FAIL exa: paseka-tg connector: {exa} answered HTTP 401, send the bot /secret \
+                 with the name EXA_API_KEY and a key that works"
+            ),
+            format!(
+                "FAIL groq: paseka-tg connector: {groq} answered HTTP 401, send the bot /secret \
+                 with the name GROQ_API_KEY and a key that works"
+            )
+        ]
+    );
+    let requests: Vec<String> = checks.requests.try_iter().collect();
+    assert_eq!(
+        requests,
+        [
+            "POST /contents HTTP/1.1",
+            "GET /openai/v1/models HTTP/1.1",
+            "POST /contents HTTP/1.1",
+            "GET /openai/v1/models HTTP/1.1"
+        ]
+    );
 }
 
 #[test]

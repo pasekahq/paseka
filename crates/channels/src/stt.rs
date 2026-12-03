@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paseka_contracts::env_file;
+use paseka_stash::Store;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use ureq::{Agent, SendBody};
 
@@ -22,7 +22,7 @@ use crate::render::pytext::{strip, suffix};
 pub const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
 /// Model when `telegram.stt_model` is unset.
 pub const DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
-/// Env-file variable holding the endpoint key.
+/// The stash entry of the endpoint key.
 pub const KEY_NAME: &str = "GROQ_API_KEY";
 /// Largest file the endpoint accepts.
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -54,26 +54,26 @@ const FORMATS: &[(&str, &str)] = &[
     (".webm", "video/webm"),
 ];
 
-/// Settings of [`Stt`]. The key is not among them: each call reads it from `env_file`.
+/// Settings of [`Stt`]. The key is not among them: each call reads it from the stash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SttConfig {
     /// Endpoint base; the call goes to `<base_url>/audio/transcriptions`.
     pub base_url: String,
     /// Model sent with each file.
     pub model: String,
-    /// Env-file holding [`KEY_NAME`].
-    pub env_file: PathBuf,
+    /// The owner's stash, which holds [`KEY_NAME`] once the owner sent it.
+    pub stash_dir: PathBuf,
     /// Bound of each connect, read and write of a call.
     pub timeout: Duration,
 }
 
 impl SttConfig {
-    /// The defaults with the key in `env_file`.
-    pub fn new(env_file: PathBuf) -> Self {
+    /// The defaults with the key in the stash under `stash_dir`.
+    pub fn new(stash_dir: PathBuf) -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_owned(),
             model: DEFAULT_MODEL.to_owned(),
-            env_file,
+            stash_dir,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -113,16 +113,19 @@ impl Stt {
         Self { agent, config }
     }
 
-    /// Transcript of the audio file at `path`, stripped; empty when the endpoint heard no words.
+    /// Transcript of the audio file at `path`, stripped; empty when the endpoint heard no words;
+    /// `None`, with nothing checked or sent, while the stash holds no [`KEY_NAME`].
     ///
     /// # Errors
-    /// The file is a symbolic link, missing, not a regular file, of an unsupported format, over
-    /// [`MAX_FILE_BYTES`] or unreadable; the key is not set; the endpoint is unreachable, timed
-    /// out or answered with an error status.
-    pub fn transcribe_file(&self, path: &Path) -> Result<String, SttError> {
+    /// The stash cannot be read; the file is a symbolic link, missing, not a regular file, of an
+    /// unsupported format, over [`MAX_FILE_BYTES`] or unreadable; the endpoint is unreachable,
+    /// timed out or answered with an error status.
+    pub fn transcribe_file(&self, path: &Path) -> Result<Option<String>, SttError> {
         let shown = path.display();
+        let Some(key) = self.key()? else {
+            return Ok(None);
+        };
         let mime = check_file(path)?;
-        let key = self.key()?;
         let model = if OPENAI_MODELS.contains(&self.config.model.as_str()) {
             DEFAULT_MODEL
         } else {
@@ -168,28 +171,24 @@ impl Stt {
             let message = status_message(status.as_u16(), &body);
             return Err(fail(format!("API error: {}", redact(&message, &key))));
         }
-        Ok(strip(&body).to_owned())
+        Ok(Some(strip(&body).to_owned()))
     }
 
-    /// [`KEY_NAME`] from the env-file; its last assignment wins.
-    fn key(&self) -> Result<String, SttError> {
-        let path = &self.config.env_file;
-        let entries = env_file::read(path)
-            .map_err(|e| fail(format!("cannot read the env-file {}: {e}", path.display())))?;
-        let key = entries
-            .into_iter()
-            .rev()
-            .find(|(name, _)| name == KEY_NAME)
-            .map(|(_, value)| value);
-        match key.as_deref().map(strip) {
-            Some(key) if !key.is_empty() => Ok(key.to_owned()),
-            _ => Err(fail(format!("{KEY_NAME} not set"))),
-        }
+    /// [`KEY_NAME`] from the stash, the one secret read there; `None` when it is absent or blank.
+    fn key(&self) -> Result<Option<String>, SttError> {
+        let key = Store::new(&self.config.stash_dir)
+            .get(KEY_NAME)
+            .map_err(|e| fail(format!("cannot read {KEY_NAME} from the stash: {e}")))?;
+        Ok(key
+            .as_deref()
+            .map(strip)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned))
     }
 }
 
 impl Transcriber for Stt {
-    fn transcribe(&self, path: &Path) -> Result<String, Box<dyn Error + Send + Sync>> {
+    fn transcribe(&self, path: &Path) -> Result<Option<String>, Box<dyn Error + Send + Sync>> {
         self.transcribe_file(path).map_err(Into::into)
     }
 }

@@ -15,11 +15,12 @@ use crate::render::pytext::extension;
 ///
 /// Seam: [`crate::stt::Stt`] implements it.
 pub trait Transcriber {
-    /// Transcript of the audio file at `path`.
+    /// Transcript of the audio file at `path`; `None` while the transcriber has no key, so the
+    /// note reaches the agent as without a transcriber.
     ///
     /// # Errors
     /// The file could not be transcribed.
-    fn transcribe(&self, path: &Path) -> Result<String, Box<dyn Error + Send + Sync>>;
+    fn transcribe(&self, path: &Path) -> Result<Option<String>, Box<dyn Error + Send + Sync>>;
 }
 
 /// One turn for the engine.
@@ -277,28 +278,26 @@ fn with_transcripts(
         }
         seen.push(&a.path);
         let path = a.path.display();
-        let part = match stt {
-            None => match a.duration_secs {
+        let part = match stt.map(|stt| stt.transcribe(&a.path)).transpose().map(Option::flatten) {
+            Ok(None) => match a.duration_secs {
                 Some(d) => format!("[The user sent a voice message: {path} (duration: {})]", format_duration(d)),
                 None => format!("[The user sent a voice message: {path}]"),
             },
-            Some(stt) => match stt.transcribe(&a.path) {
-                Ok(t) if t.trim().is_empty() => "[The user sent a voice message but it came through empty or \
+            Ok(Some(t)) if t.trim().is_empty() => "[The user sent a voice message but it came through empty or \
                      inaudible — speech-to-text returned no words. Do not guess at the content; ask \
                      the user to resend or type it out.]"
                     .to_owned(),
-                Ok(t) => {
-                    let quoted = format!("\"{t}\"");
-                    transcripts.push(t);
-                    quoted
-                }
-                Err(e) => {
-                    eprintln!("paseka-tg: voice transcription failed for {path}: {e}");
-                    format!(
-                        "[voice message could not be transcribed automatically; the audio is available at: {path}]"
-                    )
-                }
-            },
+            Ok(Some(t)) => {
+                let quoted = format!("\"{t}\"");
+                transcripts.push(t);
+                quoted
+            }
+            Err(e) => {
+                eprintln!("paseka-tg: voice transcription failed for {path}: {e}");
+                format!(
+                    "[voice message could not be transcribed automatically; the audio is available at: {path}]"
+                )
+            }
         };
         parts.push(part);
     }

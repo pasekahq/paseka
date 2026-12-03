@@ -1,6 +1,6 @@
-//! `paseka-tg connector garmin` against a loopback fake of Garmin's key-for-token exchange,
-//! reached through the `connector-loopback-http` test switch: the exit status and the one line
-//! of each outcome, and the key in none of them.
+//! `paseka-tg connector NAME` for every connector of the registry against a loopback fake of its
+//! check, reached through the `connector-loopback-http` test switch: the exit status and the one
+//! line of each outcome, the request it sends, and the key in none of the outputs.
 
 #[allow(
     dead_code,
@@ -12,7 +12,7 @@ mod support {
 }
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -25,13 +25,56 @@ use paseka_stash::{Secret, Store};
 use support::process::{stderr, stdout};
 use support::scratch::Scratch;
 
-const KEY: &str = "synthetic-garmin-key-5d1e";
-const TOKEN_PATH: &str = "/personalapitoken-service/personal-api/personal-api-key/token";
-const CALL: &str = "the key-for-token exchange at personal.connectapi.garmin.com";
+/// One connector's check as the fake sees it.
+struct Case {
+    name: &'static str,
+    secret: &'static str,
+    key: &'static str,
+    call: &'static str,
+    request_line: &'static str,
+    /// The start of the lowercased header line that carries the key.
+    carrier: &'static str,
+    body: &'static str,
+}
 
-/// A fake that answers one request with `status` and `body`; the receiver gets the request line
-/// and its headers, lowercased names.
-fn fake(status: &str, body: &'static str) -> (String, Receiver<Vec<String>>) {
+const CASES: [Case; 3] = [
+    Case {
+        name: "garmin",
+        secret: "GARMIN_API_KEY",
+        key: "garmin-garmin-1111",
+        call: "the key-for-token exchange at personal.connectapi.garmin.com",
+        request_line: "POST /personalapitoken-service/personal-api/personal-api-key/token HTTP/1.1",
+        carrier: "authorization: apikey ",
+        body: "",
+    },
+    Case {
+        name: "exa",
+        secret: "EXA_API_KEY",
+        key: "exa-exa-exa-1111",
+        call: "the contents call of one page at api.exa.ai",
+        request_line: "POST /contents HTTP/1.1",
+        carrier: "x-api-key: ",
+        body: r#"{"urls":["https://exa.ai"]}"#,
+    },
+    Case {
+        name: "groq",
+        secret: "GROQ_API_KEY",
+        key: "groq-groq-groq-1111",
+        call: "the model list at api.groq.com",
+        request_line: "GET /openai/v1/models HTTP/1.1",
+        carrier: "authorization: bearer ",
+        body: "",
+    },
+];
+
+/// What the fake received: the request line, its headers with their names as sent, and the body.
+struct Received {
+    head: Vec<String>,
+    body: String,
+}
+
+/// A fake that answers one request with `status` and `body`.
+fn fake(status: &str, body: &'static str) -> (String, Receiver<Received>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().expect("addr"));
     let status = status.to_owned();
@@ -49,6 +92,16 @@ fn fake(status: &str, body: &'static str) -> (String, Receiver<Vec<String>>) {
             }
             head.push(line);
         }
+        let length = head
+            .iter()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().expect("length"))
+            })
+            .unwrap_or(0);
+        let mut sent = vec![0; length];
+        reader.read_exact(&mut sent).expect("body");
         let mut stream = stream;
         write!(
             stream,
@@ -56,19 +109,22 @@ fn fake(status: &str, body: &'static str) -> (String, Receiver<Vec<String>>) {
             body.len()
         )
         .expect("answer");
-        let _ = tx.send(head);
+        let _ = tx.send(Received {
+            head,
+            body: String::from_utf8(sent).expect("UTF-8 body"),
+        });
     });
     (url, rx)
 }
 
-/// `paseka.toml` with the stash under `dir`, holding the Garmin key when `key` is set.
-fn config(dir: &Scratch, key: bool) -> PathBuf {
+/// `paseka.toml` with the stash under `dir`, holding the case's key when `key` is set.
+fn config(dir: &Scratch, case: &Case, key: bool) -> PathBuf {
     let stash = dir.path("stash");
     if key {
         let secret = Secret {
-            name: "GARMIN_API_KEY".to_owned(),
+            name: case.secret.to_owned(),
             comment: String::new(),
-            value: KEY.to_owned(),
+            value: case.key.to_owned(),
         };
         Store::new(&stash).put(&secret, 1).expect("put");
     }
@@ -77,96 +133,110 @@ fn config(dir: &Scratch, key: bool) -> PathBuf {
     path
 }
 
-fn check(config: &PathBuf, url: &str) -> Output {
+fn check(case: &Case, config: &PathBuf, url: &str) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
-        .args(["connector", "garmin", "--config"])
+        .args(["connector", case.name, "--config"])
         .arg(config)
         .env("PASEKA_CONNECTOR_TEST_URL", url)
         .output()
         .expect("run paseka-tg connector");
     for text in [stdout(&output), stderr(&output)] {
-        assert!(!text.contains(KEY), "the key is in the output: {text}");
+        assert!(!text.contains(case.key), "the key is in the output: {text}");
     }
     output
 }
 
 #[test]
-fn without_the_key_in_the_stash_garmin_is_not_connected_and_nothing_is_called() {
-    let dir = Scratch::new("connector-none");
-    let (url, rx) = fake("200 OK", "");
+fn without_its_key_in_the_stash_a_connector_is_not_connected_and_nothing_is_called() {
+    for case in &CASES {
+        let dir = Scratch::new(&format!("connector-none-{}", case.name));
+        let (url, rx) = fake("200 OK", "");
 
-    let output = check(&config(&dir, false), &url);
+        let output = check(case, &config(&dir, case, false), &url);
 
-    assert_eq!(
-        output.status.code(),
-        Some(i32::from(NOT_CONNECTED_EXIT)),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(
-        stdout(&output),
-        "not connected: no GARMIN_API_KEY in the stash\n"
-    );
-    assert_eq!(stderr(&output), "");
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(NOT_CONNECTED_EXIT)),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(
+            stdout(&output),
+            format!("not connected: no {} in the stash\n", case.secret)
+        );
+        assert_eq!(stderr(&output), "");
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
 }
 
 #[test]
-fn a_key_garmin_accepts_passes_and_travels_only_in_the_apikey_header() {
-    let dir = Scratch::new("connector-ok");
-    let (url, rx) = fake("200 OK", "synthetic.token.body");
+fn a_key_the_service_accepts_passes_and_travels_only_in_the_check_header() {
+    for case in &CASES {
+        let dir = Scratch::new(&format!("connector-ok-{}", case.name));
+        let (url, rx) = fake("200 OK", "synthetic.answer.body");
 
-    let output = check(&config(&dir, true), &url);
+        let output = check(case, &config(&dir, case, true), &url);
 
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        stdout(&output),
-        format!("connected: {CALL} answered HTTP 200\n")
-    );
-    assert_eq!(stderr(&output), "");
-    let head = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("one request");
-    assert_eq!(head[0], format!("POST {TOKEN_PATH} HTTP/1.1"));
-    let carrying: Vec<&String> = head.iter().filter(|line| line.contains(KEY)).collect();
-    assert_eq!(carrying.len(), 1, "{head:?}");
-    assert!(
-        carrying[0]
-            .to_ascii_lowercase()
-            .starts_with("authorization: apikey "),
-        "{head:?}"
-    );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("connected: {} answered HTTP 200\n", case.call)
+        );
+        assert_eq!(stderr(&output), "");
+        let received = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("one request");
+        let head = &received.head;
+        assert_eq!(head[0], case.request_line);
+        let carrying: Vec<&String> = head.iter().filter(|line| line.contains(case.key)).collect();
+        assert_eq!(carrying.len(), 1, "{head:?}");
+        assert!(
+            carrying[0].to_ascii_lowercase().starts_with(case.carrier),
+            "{head:?}"
+        );
+        assert_eq!(received.body, case.body, "{}", case.name);
+        if !case.body.is_empty() {
+            assert!(
+                head.iter()
+                    .any(|line| line.eq_ignore_ascii_case("content-type: application/json")),
+                "{head:?}"
+            );
+        }
+    }
 }
 
 #[test]
-fn a_key_garmin_refuses_fails_with_the_status() {
-    let dir = Scratch::new("connector-401");
-    let (url, _rx) = fake("401 Unauthorized", "");
+fn a_key_the_service_refuses_fails_with_the_status() {
+    for case in &CASES {
+        let dir = Scratch::new(&format!("connector-401-{}", case.name));
+        let (url, _rx) = fake("401 Unauthorized", "");
 
-    let output = check(&config(&dir, true), &url);
+        let output = check(case, &config(&dir, case, true), &url);
 
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(stdout(&output), "");
-    assert_eq!(
-        stderr(&output),
-        format!("paseka-tg connector: {CALL} answered HTTP 401\n")
-    );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(stdout(&output), "");
+        assert_eq!(
+            stderr(&output),
+            format!("paseka-tg connector: {} answered HTTP 401\n", case.call)
+        );
+    }
 }
 
 #[test]
 fn an_unreachable_endpoint_is_unavailable_with_the_transport_error() {
+    let case = &CASES[0];
     let dir = Scratch::new("connector-down");
     let url = {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         format!("http://{}", listener.local_addr().expect("addr"))
     };
 
-    let output = check(&config(&dir, true), &url);
+    let output = check(case, &config(&dir, case, true), &url);
 
     assert_eq!(output.status.code(), Some(i32::from(UNAVAILABLE_EXIT)));
     assert_eq!(stdout(&output), "");
     assert!(
-        stderr(&output).starts_with(&format!("paseka-tg connector: {CALL} failed: ")),
+        stderr(&output).starts_with(&format!("paseka-tg connector: {} failed: ", case.call)),
         "{}",
         stderr(&output)
     );

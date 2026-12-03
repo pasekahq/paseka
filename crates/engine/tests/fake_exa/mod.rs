@@ -6,14 +6,30 @@
 
 use std::io::Write as _;
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 
 use crate::fake_gateway::{Request, read_request};
+
+/// The synthetic Exa key the fakes' stashes hold.
+pub(crate) const KEY: &str = "synthetic-exa-key-for-tests";
+
+/// The `[stash]` section of a stash under `dir` holding [`KEY`] as `EXA_API_KEY`.
+pub(crate) fn stash_with_key(dir: &Path) -> String {
+    let secret = Secret {
+        name: "EXA_API_KEY".to_owned(),
+        comment: String::new(),
+        value: KEY.to_owned(),
+    };
+    Store::new(dir).put(&secret, 1).expect("put the key");
+    format!("[stash]\ndir = \"{}\"\n", dir.display())
+}
 
 /// How the fake answers one connection.
 pub(crate) enum Answer {

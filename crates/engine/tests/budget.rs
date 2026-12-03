@@ -397,8 +397,6 @@ fn a_job_running_when_the_engine_stops_ends_lost_after_the_restart() {
 fn the_parallel_segment_of_an_owner_turn_ends_within_the_budget() {
     let exa = FakeExa::start(vec![fake_exa::Answer::Hang, fake_exa::Answer::Hang]);
     let dir = Scratch::new();
-    let env_file = dir.path("exa.env");
-    fs::write(&env_file, "EXA_API_KEY=synthetic-exa-key-for-tests\n").unwrap();
     let fake = FakeGateway::start(vec![
         tool_step(vec![
             call("w1", "web_search", json!({"query": "first"})),
@@ -407,10 +405,10 @@ fn the_parallel_segment_of_an_owner_turn_ends_within_the_budget() {
         text_step("Neither finished."),
     ]);
     let extra = format!(
-        "web_helper = \"{HELPER}\"\nweb_base_url = \"{}\"\nweb_env_file = \"{}\"\nweb_store = \"{}\"",
+        "web_helper = \"{HELPER}\"\nweb_base_url = \"{}\"\nweb_store = \"{}\"\n{}",
         exa.base_url(),
-        env_file.display(),
         dir.path("web-store").display(),
+        fake_exa::stash_with_key(&dir.path("stash")),
     );
     let path = settings(&dir, &fake, &extra);
     let _inbox = FakeInbox::start(&dir.path("inbox.sock"), dir.path("c6.sock"));

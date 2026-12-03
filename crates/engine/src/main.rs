@@ -1459,12 +1459,13 @@ fn tools(
     brain: &Brain,
     redactor: Redactor,
 ) -> Result<(Registry, Vec<Server>), Box<dyn std::error::Error>> {
-    let web = web(config)?;
+    let stash_dir = stash_dir(config)?;
+    let web = web(config, stash_dir.as_deref())?;
     let servers = Server::from_settings(config, &env)?;
     let skills = &brain.skills;
     let mut registry = Registry::builtin(terminal_output, redactor, service, skills, web.as_ref());
     registry.spill_budget(Budget::from_settings(config, &env)?);
-    let stash = Stash::new(stash_dir(config)?);
+    let stash = Stash::new(stash_dir);
     registry.use_stash(stash.clone());
     registry.register(Box::new(Memory::new(brain)))?;
     registry.register(Box::new(StashList::new(stash)))?;
@@ -1788,8 +1789,9 @@ fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) 
     sessions
 }
 
-/// The settings of the web tools, or none when no helper is configured.
-fn web(config: &Config) -> Result<Option<Web>, config::Error> {
+/// The settings of the web tools over the stash under `stash_dir`, or none when no helper is
+/// configured.
+fn web(config: &Config, stash_dir: Option<&Path>) -> Result<Option<Web>, config::Error> {
     let Some(helper) = config.text(config::WEB_HELPER, env(config::WEB_HELPER.env))? else {
         return Ok(None);
     };
@@ -1802,7 +1804,7 @@ fn web(config: &Config) -> Result<Option<Web>, config::Error> {
     Ok(Some(Web {
         helper: PathBuf::from(helper),
         base_url: config.https_url(config::WEB_BASE_URL, env(config::WEB_BASE_URL.env))?,
-        env_file: path(config::WEB_ENV_FILE)?,
+        stash_dir: stash_dir.map(Path::to_path_buf),
         store_dir: path(config::WEB_STORE)?,
         char_limit: clamp_char_limit(Some(&char_limit.into()), DEFAULT_EXTRACT_CHAR_LIMIT),
         timeout: EXA_CALL_TIMEOUT,

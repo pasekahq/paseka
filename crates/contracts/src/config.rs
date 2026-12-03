@@ -64,6 +64,8 @@ pub enum Fault {
     UnknownSection(String),
     /// The dotted key is not in the catalogue.
     UnknownKey(String),
+    /// The dotted key named an env-file whose secret the stash holds, under this name.
+    InStash(&'static str, &'static str),
     /// The dotted key holds a value of another kind than this one.
     WrongKind(String, Kind),
     /// The dotted key holds a value outside these.
@@ -78,6 +80,13 @@ pub enum Language {
     /// `en`, the default.
     En,
 }
+
+/// The keys that named an env-file of a connector's key, each with its stash entry (ADR-0159
+/// section 4); a file holding one is refused with that entry, and the key is never read.
+const IN_STASH: &[(&str, &str)] = &[
+    ("engine.web_env_file", "EXA_API_KEY"),
+    ("telegram.stt_env_file", "GROQ_API_KEY"),
+];
 
 const LANGUAGE_KEY: &str = "engine.language";
 const LANGUAGES: &[&str] = &["ru", "en"];
@@ -114,6 +123,11 @@ impl fmt::Display for Error {
                     Fault::Syntax(reason) => f.write_str(reason),
                     Fault::UnknownSection(name) => write!(f, "unknown section [{name}]"),
                     Fault::UnknownKey(key) => write!(f, "unknown key {key}"),
+                    Fault::InStash(key, secret) => write!(
+                        f,
+                        "{key} is not read, its key lives in the stash: delete the line and send \
+                         the bot /secret {secret} with the key"
+                    ),
                     Fault::WrongKind(key, kind) => write!(f, "{key} must be {}", kind_text(*kind)),
                     Fault::NotOneOf(key, values) => {
                         write!(f, "{key} must be one of {}", values.join(", "))
@@ -266,6 +280,9 @@ fn parse(text: &str) -> Result<(Vec<Entry>, Vec<Section>), (usize, Fault)> {
         };
         if entries.iter().any(|e| e.key == key) {
             return Err(syntax("duplicate key"));
+        }
+        if let Some(&(key, secret)) = IN_STASH.iter().find(|(k, _)| *k == key) {
+            return Err((n, Fault::InStash(key, secret)));
         }
         let Some(kind) = kind_of(&key) else {
             return Err((n, Fault::UnknownKey(key)));
