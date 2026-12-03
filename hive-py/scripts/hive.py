@@ -849,6 +849,8 @@ def main(argv=None):
         print(json.dumps(summary, ensure_ascii=False))
         for error in summary['errors']:
             print(f'hive: watchdog: {error}', file=sys.stderr)
+        for skipped in summary['skipped']:
+            print(f'hive: watchdog: skipped: {skipped}', file=sys.stderr)
         return 1 if summary['errors'] else 0
 
     if a.cmd == 'tick':
