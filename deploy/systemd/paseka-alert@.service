@@ -1,10 +1,11 @@
-# paseka unit-failure alert (user unit, ADR-0097 section 6): a unit's OnFailure= starts it as
-# paseka-alert@<unit>.service, and it sends the owner one notice through `paseka-tg notify`
-# naming the failed unit, the host, the unit's Result and the command that shows its journal.
+# paseka unit-failure alert (user unit, ADR-0097 section 6): a service's
+# OnFailure=paseka-alert@%N.service starts it as paseka-alert@<name>.service, <name> the service's
+# name without its suffix, and it sends the owner one notice through `paseka-tg notify` naming the
+# failed <name>.service, the host, its Result and the command that shows its journal.
 # A failed notice fails this unit with notify's stderr line. It has no [Install], no Restart= and
 # no OnFailure=, so it never retries and never triggers itself.
 [Unit]
-Description=paseka failure alert for %i
+Description=paseka failure alert for %i.service
 
 [Service]
 # Outside the IO-capped background class of the units it watches (ADR-0042 section 11).
@@ -12,7 +13,7 @@ Slice=paseka.slice
 Type=oneshot
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 # The manager sets MONITOR_SERVICE_RESULT for a unit OnFailure= starts; a start by hand has none.
-ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "Its journal: journalctl --user -u $$1 -n 50 --no-pager"; } | "$$3" notify' paseka-alert %i %H %h/.local/bin/paseka-tg
+ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "Its journal: journalctl --user -u $$1 -n 50 --no-pager"; } | "$$3" notify' paseka-alert %i.service %H %h/.local/bin/paseka-tg
 # A notice of two lines per owner chat with its retries.
 TimeoutStartSec=5min
 

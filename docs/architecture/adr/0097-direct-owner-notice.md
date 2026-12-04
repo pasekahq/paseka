@@ -122,17 +122,19 @@ C1 only and never to the engine, and sends its notice in process through `notify
 ### 6. The unit-failure notice
 
 A paseka unit that must not fail unseen names the template user unit `paseka-alert@.service` in
-`OnFailure=paseka-alert@%n.service`; the manager then starts `paseka-alert@<unit>.service`, the
-instance being the unit's full name (`paseka-alert@paseka-backup.service.service`), each time
-that unit enters the failed state, whatever its state before the run.
+`OnFailure=paseka-alert@%N.service`, `%N` being its name without the suffix (systemd.unit(5),
+Specifiers); the manager then starts `paseka-alert@<name>.service`, e.g.
+`paseka-alert@paseka-backup.service`, each time that unit enters the failed state, whatever its
+state before the run. The template serves services: it names the failed unit `<name>.service`.
 
 - The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of
   the units it watches, with the hardening of `paseka-uncertain.service`, no written path and
   `PASEKA_CONFIG=%E/paseka/paseka.toml`. It pipes its text into `paseka-tg notify` (section 1) and
   ends with notify's exit code.
 - The text is two lines, `paseka: <unit> failed on <host>, Result <result>.` and `Its journal:
-  journalctl --user -u <unit> -n 50 --no-pager`: the instance name, the host name (`%H`) and the
-  `$MONITOR_SERVICE_RESULT` the manager passes to a unit `OnFailure=` starts. It names nothing the
+  journalctl --user -u <unit> -n 50 --no-pager`: `<unit>` is the instance name with `.service`,
+  `<host>` the host name (`%H`) and `<result>` the `$MONITOR_SERVICE_RESULT` the manager passes to
+  a unit `OnFailure=` starts. It names nothing the
   failed unit read, so no secret and no path of its config. A start by hand, without that
   variable, fails with one line and sends nothing.
 - A failed notice (exit 1 or 3) fails the template unit with notify's stderr line in its journal.

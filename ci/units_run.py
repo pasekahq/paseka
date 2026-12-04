@@ -32,7 +32,7 @@ end with ``Result=success`` and a run report without a model call (ADR-0078).
 ``paseka-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
 ``paseka-backup.service``, started by hand twice while a ``backup.env`` refuses every command,
-must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service.service``, which
+must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must send one ``sendMessage`` to the owner naming the unit per run;
 after a ``reset-failed``, while the fake Bot API refuses ``sendMessage``, the next failed run must
 leave the alert ``failed`` with the line of ``paseka-tg notify`` in its journal and nothing sent
@@ -116,7 +116,7 @@ UNCERTAIN = "paseka-uncertain.service"
 WATCHDOG = "paseka-hive-watchdog.service"
 BACKUP = "paseka-backup.service"
 # The instance of the failure alert that the backup's OnFailure= starts (ADR-0097 section 6).
-ALERT = f"paseka-alert@{BACKUP}.service"
+ALERT = "paseka-alert@paseka-backup.service"
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", CONNECTORS, MEMORY, HIVE_MCP,
@@ -1403,7 +1403,10 @@ def backup_fails() -> None:
 
 def manager_lines(since: int, *units: str) -> list[str]:
     """The journal lines from the Unix time ``since`` of ``units`` and of the manager on them."""
-    fields = [f for u in units for f in ("+", f"_SYSTEMD_USER_UNIT={u}", "+", f"USER_UNIT={u}")]
+    # A process that exits before journald reads its cgroup is filed under the unit the stdout
+    # stream names, as `_SYSTEMD_UNIT`.
+    names = ("_SYSTEMD_USER_UNIT", "USER_UNIT", "_SYSTEMD_UNIT")
+    fields = [f for u in units for name in names for f in ("+", f"{name}={u}")]
     done = subprocess.run(
         ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
         capture_output=True, text=True, check=False, timeout=30,
@@ -1471,7 +1474,7 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
             raise Failure(f"{ALERT} refused by the Bot API ended {state}")
         line = poll(
             f"a paseka-tg notify line in the journal of {ALERT}", JOURNAL_TIMEOUT,
-            lambda: journal(ALERT, since, "paseka-tg notify: "),
+            lambda: [x for x in manager_lines(since, ALERT) if "paseka-tg notify: " in x],
         )[-1]
         runs = [line for line in manager_lines(since, ALERT) if line.startswith("Starting ")]
         if len(api.sent) != before or not api.refused or len(runs) > 1:
