@@ -143,7 +143,7 @@ is missing prints `paseka-backup: plan: missing ...` and exit 1.
 | `optional` | `optional` | Unchanged. |
 | `exclude` | `exclude` | Unchanged: restic patterns relative to `path`, no leading `/`, no `..`. |
 | `follow` | `follow` | Unchanged: only the symbolic link at `path` itself is resolved; `plan` shows `-> <resolved>`. |
-| `check` | `check` | Unchanged: `auto` (integrity up to 1 GiB, quick above), `integrity`, `quick`. |
+| `check` | `check` | Unchanged: `auto` (by the copy's size, ADR-0118 section 7.1), `integrity`, `quick`. |
 | `name` | `name` | Unchanged; the spool file is `<spool>/<module>/<name>`, so the spool paths in the snapshots change. |
 | `argv` with `{repo}` | `argv` | No placeholder is expanded: write the checkout's absolute path in its place, or name the program. A program is found on the unit's `PATH` with `~/.local/bin` first. |
 | `argv` starting `sudo -n <ROOT_PROGRAM>` | `argv = ["/usr/local/lib/paseka/paseka-priv", "run", "<ID>"]` | `sudo` gains no root in the unit's user namespace; the root command becomes a `paseka-priv` policy command with `stdout = "caller"` (step 6). |
