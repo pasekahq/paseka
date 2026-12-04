@@ -185,14 +185,20 @@ impl Restic {
     /// Runs `command` with its stdout and stderr in one pipe and sorts what it prints.
     ///
     /// # Errors
-    /// The pipe or the child cannot be made, or the child cannot be waited for.
-    pub fn run(&self, command: Command) -> std::io::Result<Output> {
+    /// `restic cannot be run: <reason>` when the pipe or the child cannot be made or the child
+    /// cannot be waited for, `restic output cannot be read: <reason>` when the pipe fails; the
+    /// child is killed and reaped then.
+    pub fn run(&self, command: Command) -> Result<Output, String> {
         let mut lines = Lines::default();
         let mut out = Output::default();
         let ended = child::run(command, &Stderr::Merged, None, |block| {
             lines.feed(block, |line| out.take(&String::from_utf8_lossy(line)));
             true
-        })?;
+        })
+        .map_err(|e| format!("restic cannot be run: {e}"))?;
+        if let Some(e) = ended.unread {
+            return Err(format!("restic output cannot be read: {e}"));
+        }
         lines.finish(|line| out.take(&String::from_utf8_lossy(line)));
         out.status = ended.status;
         Ok(out)

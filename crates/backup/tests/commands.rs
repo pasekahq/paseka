@@ -5,7 +5,7 @@ mod common;
 
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
-use std::process::Output;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use common::{Root, make_db, s, state, stderr, stdout, write};
@@ -133,6 +133,39 @@ fn a_failed_pre_warns_or_fails_by_fatal_and_the_copies_and_the_backup_still_run(
             .last()
             .is_some_and(|l| l.contains(" s, 3 failures, "))
     );
+}
+
+#[test]
+fn a_timed_out_child_ends_at_its_timeout_while_a_setsid_grandchild_holds_its_pipes() {
+    let root = Root::new();
+    root.initialised();
+    let pids = root.srv.join("pids");
+    // The grandchild leaves the child's process group and keeps its stdout and stderr open.
+    let script = format!("setsid sleep 30 & echo $! >> {}; sleep 30", s(&pids));
+    root.without_core(
+        "",
+        &[
+            pre(&["sh", "-c", &script], "timeout_s = 1\nfatal = true\n"),
+            command_state(&["sh", "-c", &script], "max_mb = 1\ntimeout_s = 1\n"),
+        ]
+        .join("\n"),
+    );
+    let (out, took) = timed(&root);
+    for pid in fs::read_to_string(&pids).expect("pids").lines() {
+        Command::new("kill").arg(pid).status().expect("kill");
+    }
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            format!(
+                "paseka-backup: pre: sh -c {script}: timed out after 1 s\n\
+                 paseka-backup: command: example/dump.bin: timed out after 1 s\n"
+            )
+        )
+    );
+    assert_eq!(root.restic_calls_any_day().len(), 4);
 }
 
 #[test]

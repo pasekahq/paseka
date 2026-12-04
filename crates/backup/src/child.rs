@@ -1,19 +1,18 @@
 //! The children of a run: restic, the `[[pre]]` commands and the command states (ADR-0118
 //! sections 6 and 12.1). stdin is `/dev/null`, stdout is read in blocks until the reader stops,
-//! and a child with a timeout is killed with its process group when the timeout passes.
+//! and every child runs in a process group of its own, killed at its timeout or when its output
+//! cannot be read.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, PipeReader, Read};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
 use crate::escape_controls;
 
@@ -38,22 +37,36 @@ pub(crate) struct Ended {
     pub(crate) status: ExitStatus,
     /// Killed when its timeout passed.
     pub(crate) timed_out: bool,
+    /// The error that stopped the reading of its stdout or stderr; it was killed then.
+    pub(crate) unread: Option<std::io::Error>,
     /// The last lines of a [`Stderr::Kept`] stderr, escaped and clipped.
     pub(crate) stderr: VecDeque<String>,
 }
 
 /// Runs `command`, giving each block of its stdout to `sink` until `sink` returns false or the
-/// output ends; then the pipe is closed and the child waited for, killed at `timeout` if given.
+/// output ends, then waits for it. At `timeout` the reading stops and its process group is
+/// killed, also while a process outside the group still holds a pipe.
 ///
 /// # Errors
 /// A pipe or the child cannot be made, or the child cannot be waited for.
 pub(crate) fn run(
+    command: Command,
+    stderr: &Stderr,
+    timeout: Option<Duration>,
+    sink: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<Ended> {
+    run_reading(command, stderr, timeout, sink, Read::read)
+}
+
+/// [`run`] with the pipes read by `read`.
+fn run_reading(
     mut command: Command,
     stderr: &Stderr,
     timeout: Option<Duration>,
     mut sink: impl FnMut(&[u8]) -> bool,
+    mut read: impl FnMut(&mut PipeReader, &mut [u8]) -> std::io::Result<usize>,
 ) -> std::io::Result<Ended> {
-    let (mut reader, writer) = std::io::pipe()?;
+    let (reader, writer) = std::io::pipe()?;
     let err_reader = match stderr {
         Stderr::Merged => {
             command.stderr(writer.try_clone()?);
@@ -65,89 +78,175 @@ pub(crate) fn run(
             Some(reader)
         }
     };
-    command.stdout(writer).stdin(Stdio::null());
-    if timeout.is_some() {
-        // A shell's children hold the pipe too; the timeout has to end them with it.
-        command.process_group(0);
-    }
+    // A shell's children hold the pipes too; a kill has to end them with it.
+    command.stdout(writer).stdin(Stdio::null()).process_group(0);
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
     let mut child = command.spawn()?;
     drop(command);
-    let drain = err_reader.map(|reader| thread::spawn(move || last_lines(reader)));
-
     let pid = Pid::from_child(&child);
-    let reaped = Arc::new(Mutex::new(false));
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let (done, wake) = mpsc::channel::<()>();
-    let watchdog = timeout.map(|timeout| {
-        let reaped = Arc::clone(&reaped);
-        let timed_out = Arc::clone(&timed_out);
-        thread::spawn(move || {
-            if wake.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
-                let reaped = reaped.lock().unwrap_or_else(PoisonError::into_inner);
-                if !*reaped {
-                    timed_out.store(true, Ordering::SeqCst);
-                    let _ = kill_process_group(pid, Signal::KILL);
-                }
-            }
-        })
-    });
-
-    let mut block = vec![0u8; BLOCK];
-    loop {
-        match reader.read(&mut block) {
-            Ok(0) => break,
-            Ok(n) => {
-                if !sink(&block[..n]) {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
+    // Readable once the child exits, so that a child that closed its pipes still meets its
+    // deadline.
+    let exit = match deadline
+        .map(|_| pidfd_open(pid, PidfdFlags::empty()))
+        .transpose()
+    {
+        Ok(exit) => exit,
+        Err(e) => {
+            kill(pid);
+            child.wait()?;
+            return Err(e.into());
         }
+    };
+    let mut watch = Watch {
+        out: Some(reader),
+        err: err_reader,
+        exit,
+        lines: Lines::default(),
+        kept: VecDeque::new(),
+    };
+    let (timed_out, unread) = match watch.pump(deadline, &mut sink, &mut read) {
+        None => (false, None),
+        Some(Stop::TimedOut) => (true, None),
+        Some(Stop::Unread(e)) => (false, Some(e)),
+    };
+    if timed_out || unread.is_some() {
+        kill(pid);
     }
-    drop(reader);
-    // Until it is reaped the child's pid, and so its group, cannot be another process's.
-    while let Err(Errno::INTR) = waitid(
-        WaitId::Pid(pid),
-        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-    ) {}
-    *reaped.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    drop(done);
-    if let Some(watchdog) = watchdog {
-        let _ = watchdog.join();
-    }
+    let Watch {
+        out,
+        err,
+        exit,
+        lines,
+        mut kept,
+    } = watch;
+    // A process outside the group may still hold the pipes; the wait must not depend on it.
+    drop((out, err, exit));
     let status = child.wait()?;
-    let stderr = drain
-        .and_then(|drain| drain.join().ok())
-        .unwrap_or_default();
+    lines.finish(|line| keep(&mut kept, line));
     Ok(Ended {
         status,
-        timed_out: timed_out.load(Ordering::SeqCst),
-        stderr,
+        timed_out,
+        unread,
+        stderr: kept,
     })
 }
 
-/// The last [`KEEP`] lines of `reader`, escaped and clipped.
-fn last_lines(mut reader: PipeReader) -> VecDeque<String> {
-    let mut kept = VecDeque::new();
-    let mut keep = |line: &[u8]| {
-        if kept.len() == KEEP {
-            kept.pop_front();
+/// The open pipes of a child and, while it runs under a deadline, its pidfd.
+struct Watch {
+    out: Option<PipeReader>,
+    err: Option<PipeReader>,
+    exit: Option<OwnedFd>,
+    lines: Lines,
+    kept: VecDeque<String>,
+}
+
+/// Why [`Watch::pump`] stopped before the pipes ended and the child exited.
+enum Stop {
+    TimedOut,
+    Unread(std::io::Error),
+}
+
+/// Which pipe or event a poll entry is.
+#[derive(Clone, Copy)]
+enum Slot {
+    Out,
+    Err,
+    Exit,
+}
+
+impl Watch {
+    /// Reads the pipes until both end and the child exits, or until `deadline` or a failed read.
+    fn pump(
+        &mut self,
+        deadline: Option<Instant>,
+        sink: &mut impl FnMut(&[u8]) -> bool,
+        read: &mut impl FnMut(&mut PipeReader, &mut [u8]) -> std::io::Result<usize>,
+    ) -> Option<Stop> {
+        let mut block = vec![0u8; BLOCK];
+        while self.out.is_some() || self.err.is_some() || self.exit.is_some() {
+            let wait = match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Some(Stop::TimedOut);
+                    }
+                    Timespec::try_from(left).ok()
+                }
+                None => None,
+            };
+            let ready = match self.ready(wait.as_ref()) {
+                Ok(ready) => ready,
+                Err(e) => return Some(Stop::Unread(e.into())),
+            };
+            for slot in ready {
+                let reader = match slot {
+                    Slot::Out => self.out.as_mut(),
+                    Slot::Err => self.err.as_mut(),
+                    Slot::Exit => {
+                        self.exit = None;
+                        continue;
+                    }
+                };
+                let Some(reader) = reader else { continue };
+                let n = match read(reader, &mut block) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Some(Stop::Unread(e)),
+                };
+                match slot {
+                    Slot::Out if n == 0 || !sink(&block[..n]) => self.out = None,
+                    Slot::Err if n == 0 => self.err = None,
+                    Slot::Err => {
+                        let kept = &mut self.kept;
+                        self.lines.feed(&block[..n], |line| keep(kept, line));
+                    }
+                    Slot::Out | Slot::Exit => {}
+                }
+            }
         }
-        kept.push_back(printable(line));
-    };
-    let mut lines = Lines::default();
-    let mut block = vec![0u8; BLOCK];
-    loop {
-        match reader.read(&mut block) {
-            Ok(0) => break,
-            Ok(n) => lines.feed(&block[..n], &mut keep),
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
+        None
     }
-    lines.finish(&mut keep);
-    kept
+
+    /// The open pipes and events that are ready within `wait`, none when a signal came first.
+    fn ready(&self, wait: Option<&Timespec>) -> Result<Vec<Slot>, Errno> {
+        let mut slots = Vec::with_capacity(3);
+        let mut fds = Vec::with_capacity(3);
+        for (slot, fd) in [
+            (Slot::Out, self.out.as_ref().map(AsFd::as_fd)),
+            (Slot::Err, self.err.as_ref().map(AsFd::as_fd)),
+            (Slot::Exit, self.exit.as_ref().map(AsFd::as_fd)),
+        ] {
+            if let Some(fd) = fd {
+                slots.push(slot);
+                fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+            }
+        }
+        match poll(&mut fds, wait) {
+            Ok(_) => {}
+            Err(Errno::INTR) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        }
+        Ok(slots
+            .into_iter()
+            .zip(&fds)
+            .filter(|(_, fd)| !fd.revents().is_empty())
+            .map(|(slot, _)| slot)
+            .collect())
+    }
+}
+
+/// Kills the process group of the unreaped child `pid`; until it is reaped its pid, and so its
+/// group, cannot be another process's. A group already gone is no error.
+fn kill(pid: Pid) {
+    let _ = kill_process_group(pid, Signal::KILL);
+}
+
+/// Keeps `line` escaped and clipped among the last [`KEEP`] lines.
+fn keep(kept: &mut VecDeque<String>, line: &[u8]) {
+    if kept.len() == KEEP {
+        kept.pop_front();
+    }
+    kept.push_back(printable(line));
 }
 
 /// Splits blocks of output into lines without their newline, at most [`LINE_BYTES`] each.
@@ -187,4 +286,30 @@ pub(crate) fn printable(line: &[u8]) -> String {
         .chars()
         .take(LINE_MAX)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_read_kills_and_reaps_the_child_that_still_writes() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "while :; do echo restic output; done"]);
+        let ended = run_reading(
+            command,
+            &Stderr::Merged,
+            None,
+            |_| true,
+            |_, _| Err(std::io::Error::other("synthetic read error")),
+        )
+        .expect("run");
+        assert_eq!(
+            ended.unread.map(|e| e.to_string()).as_deref(),
+            Some("synthetic read error")
+        );
+        assert_eq!(ended.status.signal(), Some(Signal::KILL.as_raw()));
+    }
 }

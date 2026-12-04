@@ -14,7 +14,7 @@ paseka-contracts.workspace = true
 paseka-stash = { path = "../stash" }
 paseka-toml-subset = { path = "../toml-subset" }
 rusqlite = { workspace = true, features = ["backup"] }
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde_json.workspace = true
 sha2.workspace = true
 

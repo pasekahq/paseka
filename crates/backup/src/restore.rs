@@ -193,10 +193,8 @@ pub fn restore(
                 return 1;
             }
         }
-        Err(e) => {
-            report.fail(format_args!(
-                "paseka-backup: restore: {name}: restic cannot be run: {e}"
-            ));
+        Err(problem) => {
+            report.fail(format_args!("paseka-backup: restore: {name}: {problem}"));
             return 1;
         }
     }
@@ -377,12 +375,9 @@ fn test(
         .arg("--include")
         .arg(path)
         .args(&extra);
-    let out = restic.run(command).map_err(|e| {
-        refused(format_args!(
-            "{} from {at}: restic cannot be run: {e}",
-            shown(path)
-        ))
-    })?;
+    let out = restic
+        .run(command)
+        .map_err(|problem| refused(format_args!("{} from {at}: {problem}", shown(path))))?;
     report.restic(&format!("restore-test {name}"), &out);
     if !out.status.success() {
         return Err(refused(format_args!(
