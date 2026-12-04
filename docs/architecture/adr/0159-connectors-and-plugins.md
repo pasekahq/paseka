@@ -140,8 +140,21 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   telling to send `/secret GOOGLE_OAUTH_CLIENT`, with a client and no grant not connected with a
   line telling to tick a service on Settings, Connectors; a 400 or 401 whose `error` is
   `invalid_grant` (a revoked, expired or replaced grant) exits `UNGRANTED_EXIT` (6) with a line
-  ending `invalid_grant`; no other text of a refused answer reaches a line. There is no guide yet;
-  the dashboard's card adds it.
+  ending `invalid_grant`; no other text of a refused answer reaches a line. Its guide (Q2, Q3)
+  says, in order: make a Google Cloud project (`https://console.cloud.google.com/projectcreate`);
+  enable the Gmail, Google Calendar, Google Drive, Google Sheets, Google Docs, People and Google
+  Tasks APIs (`https://console.cloud.google.com/apis/library/browse?filter=category:gsuite`); set
+  up the consent screen on Google Auth Platform, Branding, with audience External
+  (`https://console.developers.google.com/auth/branding`); publish it on Audience so its status is
+  In production, not Testing, whose grants end after 7 days, without verification, which the
+  owner's own app does not need (`.../auth/audience`); add the seven scopes on Data Access
+  (`.../auth/scopes`), as Google's guide asks of an External app; make an OAuth client of type Web
+  application with the redirect URI under Authorized redirect URIs (`.../auth/clients`), where the
+  step's text holds the token `{redirect_uri}`, once and in the same step in both languages; send
+  its JSON, downloaded at once since Google shows the secret in full only then, with `/secret
+  GOOGLE_OAUTH_CLIENT`; and continue to Google, past its unverified-app warning (Advanced, then Go
+  to ... (unsafe)), where the owner may select only this service or all the others wanted at once,
+  which connect automatically.
 - **The consent** (Q2): the plugin host's C12 client operation `connector_authorize` (C12 0.1.12,
   with `connector`, `dashboard`, `api.url`, and `session`, the sha256 of the session's token)
   answers `ConnectorAuthorization`: `url`, the consent page asking every service's scope at once
@@ -220,6 +233,24 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   session like every `/api/` route but `login`, a host refusal keeping its code. Settings, Connectors shows an entry's guide
   as numbered steps with their links on a `not_connected` and on a `failing` row, above the
   `/secret` line and the todo.
+- **The dashboard of an OAuth entry** (Q2, Q3): a row with `services` shows one checkbox per
+  service in their order, checked exactly when `granted`, and no `/secret` line, its state and
+  check line as on any row. A press of any checkbox leaves every box as `granted` says (revoking is
+  not offered) and opens the guide under them once, which sends one `POST
+  /api/connectors/<name>/authorize`; the step with `{redirect_uri}` shows the entry's
+  `redirect_uri` there with a copy button. The guide's last step gets the consent part: with the
+  answer's `url` a "Continue to Google" button that opens it in the same tab, so the callback
+  returns to the dashboard; with its `todo` that todo in the button's place; on a failure a line
+  inside the guide. Beside it is one self-contained element, an HTML and CSS illustration of
+  Google's "Google hasn't verified this app" screen with its words and layout, Advanced and the
+  "Go to ... (unsafe)" link it reveals, no image or logo of Google's, captioned in both languages
+  as an illustration and not a screenshot, so a real screenshot can replace it; after it the note
+  that this is the owner's own app, made in the steps above, so continuing is safe. The hash
+  router takes a query after `?`: `#/settings/connectors?connector=<name>&outcome=...` draws
+  Connectors with one line above the list, `granted` saying the checkboxes show what was granted,
+  each `reason` its own line of what to do next (`state`: the consent took over 10 minutes or came
+  from another tab, press a checkbox again) and an unknown one a general line; "Check again" keeps
+  it.
 - **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never
   in a release build, `PASEKA_CONNECTOR_TEST_URL` names an `http://` loopback address that
   replaces `https://<host>` of every check.

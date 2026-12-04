@@ -1,6 +1,7 @@
-//! The connector registry's guides: the same steps with the same links in both languages.
+//! The connector registry's guides: the same steps with the same links in both languages, and the
+//! redirect URI the dashboard fills in.
 
-use paseka_stash::connectors::CONNECTORS;
+use paseka_stash::connectors::{CONNECTORS, Check};
 
 #[test]
 fn every_guide_gives_each_step_in_both_languages_with_https_links() {
@@ -30,5 +31,34 @@ fn every_guide_gives_each_step_in_both_languages_with_https_links() {
                 assert!(link.starts_with("https://"), "{link}");
             }
         }
+    }
+}
+
+#[test]
+fn only_an_oauth_guide_names_the_redirect_uri_once_in_the_same_step_of_both_languages() {
+    for connector in CONNECTORS {
+        let Some(guide) = connector.guide else {
+            continue;
+        };
+        let at = |lang| -> Vec<usize> {
+            guide
+                .steps(lang)
+                .enumerate()
+                .filter(|(_, step)| step.text.contains("{redirect_uri}"))
+                .map(|(i, step)| {
+                    assert_eq!(
+                        step.text.matches("{redirect_uri}").count(),
+                        1,
+                        "{}",
+                        step.text
+                    );
+                    i
+                })
+                .collect()
+        };
+        let en = at("en");
+        assert_eq!(en, at("ru"), "{}", connector.name);
+        let want = usize::from(matches!(connector.check, Check::OAuth(_)));
+        assert_eq!(en.len(), want, "{}", connector.name);
     }
 }

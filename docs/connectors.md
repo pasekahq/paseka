@@ -136,10 +136,31 @@ Google names as granted; a 400 or 401 `invalid_grant` fails it with "consent aga
 covers a revoked grant. The connectors' answer gives `google` its `services` with `granted` from the
 stored scopes and its `redirect_uri`.
 
+On the dashboard's Settings, Connectors page the `google` row shows one checkbox per service, on
+exactly when its scope is granted, and no `/secret` line. Pressing any checkbox changes no box (a
+box follows `granted`; revoking is not offered there) and opens `google`'s guide under them, which
+sends one `POST /api/connectors/google/authorize`. The guide takes the owner through making a Google
+Cloud project, enabling the Gmail, Google Calendar, Google Drive, Google Sheets, Google Docs, People
+and Google Tasks APIs, the consent screen with audience External published In production (in
+Testing Google's grant ends after 7 days; verification is not needed for the owner's own app), the
+seven scopes on its Data Access page, an OAuth client of type Web application whose authorized
+redirect URI is the entry's `redirect_uri` (shown in that step with a copy button), and sending
+its downloaded JSON with `/secret GOOGLE_OAUTH_CLIENT`. Its last step says that on Google's screen
+the owner may select only this service or every other one wanted at once, and they connect
+automatically; there the authorize answer's `url` gives the button "Continue to Google", which
+opens the consent page in the same tab, its `todo` shows in the button's place, and a failure is a
+line inside the guide. Beside it is an HTML illustration of Google's "Google hasn't verified this
+app" screen, with Advanced and the "Go to ... (unsafe)" link it reveals, captioned as an
+illustration and not a screenshot, and the note that the app is the owner's own, so continuing is
+safe. The callback's redirect draws the page with one line above the list for its outcome:
+`granted`, each `reason` with what to do next, or a general line for an unknown one; "Check again"
+keeps it.
+
 The owner connects a key connector by sending the bot `/secret` with the stash entry's name and
 the key. An
 entry may carry a guide, the steps in English and Russian with the pages they open, which Settings,
-Connectors shows on its row while it is not connected or failing. `github`'s guide explains both
+Connectors shows on its row while it is not connected or failing (an entry with services, on a
+checkbox's press). `github`'s guide explains both
 kinds of personal access token: a fine-grained one, limited to the repositories and permissions
 chosen, made at `https://github.com/settings/personal-access-tokens/new`, and a classic one, whose
 ticked scopes apply to every repository the account reaches, made at

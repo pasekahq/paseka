@@ -331,7 +331,21 @@ pub const CONNECTORS: &[Connector] = &[
             titles_ru: include_str!("guides/google-services.ru.txt"),
             credential: "the JSON of a Web application OAuth client from Google Cloud Console",
         }),
-        guide: None,
+        // The dashboard draws `{redirect_uri}` as the entry's redirect URI with a copy button.
+        guide: Some(Guide {
+            en: include_str!("guides/google.en.txt"),
+            ru: include_str!("guides/google.ru.txt"),
+            links: &[
+                &["https://console.cloud.google.com/projectcreate"],
+                &["https://console.cloud.google.com/apis/library/browse?filter=category:gsuite"],
+                &["https://console.developers.google.com/auth/branding"],
+                &["https://console.developers.google.com/auth/audience"],
+                &["https://console.developers.google.com/auth/scopes"],
+                &["https://console.developers.google.com/auth/clients"],
+                &[],
+                &[],
+            ],
+        }),
     },
 ];
 

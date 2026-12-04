@@ -137,11 +137,16 @@ fn connectors(socket: &Path) -> Vec<ConnectorEntry> {
     entries
 }
 
-/// Each connector with a guide, its secret and the links its guide opens, in order.
-const GUIDES: [(&str, &str, &[&str]); 2] = [
+/// A connector with a guide: its name, its secret, the steps counted from the last that name
+/// `/secret` with it, and the links its guide opens, in order.
+type Guided = (&'static str, &'static str, usize, &'static [&'static str]);
+
+/// Each connector with a guide.
+const GUIDES: [Guided; 3] = [
     (
         "github",
         "GITHUB_TOKEN",
+        0,
         &[
             "https://github.com/settings/personal-access-tokens/new",
             "https://github.com/settings/tokens/new",
@@ -150,22 +155,36 @@ const GUIDES: [(&str, &str, &[&str]); 2] = [
     (
         "cloudflare",
         "CLOUDFLARE_API_TOKEN",
+        0,
         &["https://dash.cloudflare.com/profile/api-tokens"],
+    ),
+    (
+        "google",
+        "GOOGLE_OAUTH_CLIENT",
+        1,
+        &[
+            "https://console.cloud.google.com/projectcreate",
+            "https://console.cloud.google.com/apis/library/browse?filter=category:gsuite",
+            "https://console.developers.google.com/auth/branding",
+            "https://console.developers.google.com/auth/audience",
+            "https://console.developers.google.com/auth/scopes",
+            "https://console.developers.google.com/auth/clients",
+        ],
     ),
 ];
 
-/// Checks that `steps` open the links of `want` in its order and that the last one names
-/// `/secret` with its secret.
-fn checked_guide(steps: &[ConnectorGuideStep], want: &(&str, &str, &[&str])) {
-    let (name, secret, want) = *want;
+/// Checks that `steps` open the links of `want` in its order and that its step that many from the
+/// last names `/secret` with its secret.
+fn checked_guide(steps: &[ConnectorGuideStep], want: &Guided) {
+    let (name, secret, from_last, want) = *want;
     let links: Vec<&str> = steps
         .iter()
         .flat_map(|step| step.links.iter().flatten())
         .map(String::as_str)
         .collect();
     assert_eq!(links, want, "{name}: {steps:?}");
-    let last = &steps.last().expect("a step").text;
-    assert!(last.contains(&format!("/secret {secret}")), "{last}");
+    let step = &steps[steps.len() - 1 - from_last].text;
+    assert!(step.contains(&format!("/secret {secret}")), "{step}");
 }
 
 /// What each check calls, in registry order.
@@ -365,7 +384,7 @@ fn connectors_gives_each_guide_in_the_request_language_with_the_same_links_per_s
             .guide
             .clone()
     };
-    for name in ["garmin", "exa", "groq", "google"] {
+    for name in ["garmin", "exa", "groq"] {
         assert_eq!(guide(&en, name), None, "{name}");
         assert_eq!(guide(&ru, name), None, "{name}");
     }

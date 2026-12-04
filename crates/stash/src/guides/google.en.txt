@@ -1,0 +1,8 @@
+Make a Google Cloud project while signed in to the Google account you want to connect, here:
+In it, enable the APIs of the services you want: Gmail API, Google Calendar API, Google Drive API, Google Sheets API, Google Docs API, People API (contacts) and Google Tasks API. Open each one and press Enable, here:
+Set up the consent screen: on Google Auth Platform -> Branding press Get Started, give the app a name and your email, choose the audience External and finish, here:
+On Audience press Publish app, so that the status reads In production. Not Testing: in Testing the connection stops working after 7 days. Google's verification is not needed: the app is your own and you are its only user. Audience is here:
+On Data Access press Add or Remove Scopes, add these seven, one per service, and save: https://www.googleapis.com/auth/gmail.modify, https://www.googleapis.com/auth/calendar, https://www.googleapis.com/auth/drive, https://www.googleapis.com/auth/spreadsheets, https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/contacts, https://www.googleapis.com/auth/tasks. Data Access is here:
+Make an OAuth client of type Web application with {redirect_uri} under Authorized redirect URIs, on Clients -> Create client here:
+Google shows the new client's secret in full only once: press Download JSON right there and send the file's text to the bot with /secret GOOGLE_OAUTH_CLIENT.
+Press Continue to Google below. Google first warns that it hasn't verified the app, as in the illustration: press Advanced, then Go to (your app's name) (unsafe). Where Google asks what the app may access, select only this one or all the others you want to connect at once, they connect automatically.
