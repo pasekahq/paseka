@@ -148,15 +148,15 @@ pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
 fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
     let owner = account_tokens().map_or(TokenOwner::User, |tokens| tokens.owner(token));
     let (token_id, account) = match owner {
-        TokenOwner::User => (user_verify(token)?, account(token)?),
+        TokenOwner::User => (user_verify(token)?, reached_account(token)?),
         TokenOwner::Account => {
-            let account = account(token)?;
+            let account = reached_account(token)?;
             (account_verify(token, &account)?, account)
         }
         TokenOwner::Either => match user_verify(token) {
-            Ok(token_id) => (token_id, account(token)?),
+            Ok(token_id) => (token_id, reached_account(token)?),
             Err(Reason::Verify(status)) if (400..500).contains(&status) && status != 429 => {
-                let account = account(token)?;
+                let account = reached_account(token)?;
                 (account_verify(token, &account)?, account)
             }
             Err(reason) => return Err(reason),
@@ -202,7 +202,7 @@ fn verified(answer: (u16, Value)) -> Result<String, Reason> {
 }
 
 /// The one account the token reaches.
-fn account(token: &str) -> Result<String, Reason> {
+fn reached_account(token: &str) -> Result<String, Reason> {
     match call(token, "GET", "/client/v4/accounts?per_page=50", None)? {
         (200..=299, answer) => one_account(&answer),
         (status, _) => Err(Reason::Accounts(status)),

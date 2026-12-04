@@ -73,7 +73,7 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
 
 /// The call of `header` at its own path with the secret `value`, said as `call`.
 fn user_check(connector: &Connector, header: &Header, value: &str, call: &str) -> Outcome {
-    let request = request(
+    let request = build_request(
         connector,
         header,
         header.method,
@@ -99,7 +99,7 @@ fn account_check(
     value: &str,
     call: &str,
 ) -> Outcome {
-    let Some(request) = request(connector, header, "GET", tokens.accounts, value, "") else {
+    let Some(request) = build_request(connector, header, "GET", tokens.accounts, value, "") else {
         return Outcome::Failed(format!("{call}: the request could not be built"));
     };
     let ids = match agent().run(request) {
@@ -118,7 +118,7 @@ fn account_check(
     let mut last = Outcome::Failed(format!("{call}: the token reaches no account"));
     for id in ids {
         let path = tokens.path_of(&id);
-        let Some(request) = request(connector, header, "GET", &path, value, "") else {
+        let Some(request) = build_request(connector, header, "GET", &path, value, "") else {
             return Outcome::Failed(format!("{call}: the request could not be built"));
         };
         last = match agent().run(request) {
@@ -144,7 +144,7 @@ fn answered(status: ureq::http::StatusCode, call: &str) -> Outcome {
 
 /// The request `method` of `path` on the connector's host with the secret `value` in the header
 /// of `header` and `body`; `None` when it cannot be built.
-fn request<'a>(
+fn build_request<'a>(
     connector: &Connector,
     header: &Header,
     method: &str,
