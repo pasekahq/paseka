@@ -438,6 +438,14 @@ in UTC.
   one line and exit 0. An unknown REPO, a relative PATH, a non-empty DEST or a failed restore exit
   1 with one line.
 
+Amended 2026-12-04 (hotfix): with restic 0.17.0 or newer, `restore` and `restore-test` pass
+`--exclude-xattr system.posix_acl_access --exclude-xattr system.posix_acl_default`. A POSIX ACL
+names users of the host that took the snapshot; on the owner's host the ACL of the home directory
+names a user the restore cannot set, and restic 0.18.1 restored every file, then failed with
+`xattr.LSet <target>/home/<user> system.posix_acl_access: invalid argument` and exit 1, which
+failed the restore. Ownership and mode are restored as before; ACLs are set by the host. restic
+0.16 has no such option and runs as before.
+
 ### 11. Output and failures
 
 Progress goes to stdout, one line per step: each `pre`, `copied`, `reused`, `skipped`, command
