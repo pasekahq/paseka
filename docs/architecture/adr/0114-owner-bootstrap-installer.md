@@ -60,11 +60,19 @@ function called on the last line, so a truncated download runs nothing.
   through their timers; the template's `#full` lines add `[memory]` and `[garden]`). The script
   enables and starts the units of the profile, restarts the enabled ones when a binary, a unit,
   `paseka.toml` or the token changed, and disables those of the other profile. A run that changes
-  nothing calls no `systemctl` and says so. Profile `full` counts `paseka-backup.timer` among its
-  units only while `restic` and `sqlite3` (ADR-0115 section 2) are on `PATH`; while one is missing
-  every other unit of the profile is enabled, the timer is neither enabled nor recorded (an enabled
-  one is disabled), and one line names the missing commands and `sudo apt-get install` of them.
-  The first run that finds both enables it.
+  nothing calls no `systemctl` and says so. Profile `full` counts a unit among its units only once
+  what it needs at start is there: `paseka-backup.timer` `restic` and `sqlite3` (ADR-0115 section
+  2) on `PATH`; `paseka-connectors.service` the keys `paseka-connectors serve` requires
+  (`connectors.dir`, `enabled`, `log`, `state`, `run_dir` and `memory.socket`) and
+  `paseka-hive-mcp.service` those of `[hive_mcp]` (`listen`, `token_file`, `hive_command`,
+  `hive_config`) in `paseka.toml`; `paseka-night.timer` a `[night]` table there, where the owner
+  sets the night's route, budget and prices; `paseka-hive-watchdog.timer` `HIVE_CLI` in the
+  `hive-watchdog.env` beside `paseka.toml` its unit reads. The template writes none of these
+  but the full profile's `[memory]` and `[garden]`, so a fresh install leaves those four units out.
+  A unit left out is neither enabled nor recorded (an enabled one is disabled), and one line names
+  it and what it lacks: the missing commands and `sudo apt-get install` of them, the keys, the
+  table or the file. Every other unit of the profile is enabled; the first run that finds what a
+  unit needs enables it.
 - `--system-engine`, once root installed the engine's system unit (section 2), leaves
   `paseka-engine.service` out of the profile's units, disabling it when it was enabled, and
   installs the user drop-ins of runbook part 6.3: `user-engine-off.conf` as
@@ -105,7 +113,9 @@ nothing installs into root's home.
   `DEBIAN_FRONTEND=noninteractive` of exactly the packages among `restic` and `sqlite3` whose
   command is not on `PATH`; with both there it calls no package manager. A failed call, no
   `apt-get` or a command still missing after the install is refused with one line naming the step
-  `packages`, before any unit is enabled.
+  `packages`, before any unit is enabled. When apt cannot locate a package or has no installation
+  candidate for it, as on an Ubuntu without the `universe` component that holds `restic`, that line
+  also names `universe` and `add-apt-repository universe`, then a rerun.
 - Profiles `minimal` and `full` are the account's. Profile `system` (runbook part 6.1 case (b), for
   example Ubuntu 24.04) first runs `install.sh --system NAME --params FILE [--owner-full-access]`
   under umask 022, FILE written into the temporary directory from the `--deny PATH` flags
