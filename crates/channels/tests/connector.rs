@@ -282,7 +282,7 @@ fn cloudflare(
             } else {
                 ("404 Not Found", "{}".to_owned())
             };
-            log.lock().unwrap().push(line);
+            log.lock().expect("lock").push(line);
             let mut stream = stream;
             write!(
                 stream,
@@ -322,7 +322,7 @@ fn an_account_token_verifies_at_its_account_and_never_at_the_user_path() {
         "connected: the token verification at api.cloudflare.com answered HTTP 200\n"
     );
     assert_eq!(
-        *seen.lock().unwrap(),
+        *seen.lock().expect("lock"),
         [ACCOUNTS.to_owned(), account_verify()]
     );
 }
@@ -341,7 +341,7 @@ fn an_account_token_its_account_refuses_fails_with_that_status() {
         "paseka-tg connector: the token verification at api.cloudflare.com answered HTTP 401\n"
     );
     assert_eq!(
-        *seen.lock().unwrap(),
+        *seen.lock().expect("lock"),
         [ACCOUNTS.to_owned(), account_verify()]
     );
 }
@@ -355,7 +355,7 @@ fn a_user_token_the_user_path_refuses_is_not_tried_at_an_account() {
     let output = check(&case, &config(&dir, &case, true), &url);
 
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(*seen.lock().unwrap(), [USER_VERIFY.to_owned()]);
+    assert_eq!(*seen.lock().expect("lock"), [USER_VERIFY.to_owned()]);
 }
 
 #[test]
@@ -372,7 +372,7 @@ fn a_token_without_a_prefix_refused_as_a_user_token_passes_as_an_account_token()
         "connected: the token verification at api.cloudflare.com answered HTTP 200\n"
     );
     assert_eq!(
-        *seen.lock().unwrap(),
+        *seen.lock().expect("lock"),
         [
             USER_VERIFY.to_owned(),
             ACCOUNTS.to_owned(),
@@ -390,7 +390,7 @@ fn a_token_without_a_prefix_the_user_path_accepts_stops_there() {
     let output = check(&case, &config(&dir, &case, true), &url);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(*seen.lock().unwrap(), [USER_VERIFY.to_owned()]);
+    assert_eq!(*seen.lock().expect("lock"), [USER_VERIFY.to_owned()]);
 }
 
 #[test]
@@ -410,7 +410,7 @@ fn a_token_without_a_prefix_refused_at_both_paths_fails() {
         "paseka-tg connector: the token verification at api.cloudflare.com answered HTTP 401\n"
     );
     assert_eq!(
-        *seen.lock().unwrap(),
+        *seen.lock().expect("lock"),
         [
             USER_VERIFY.to_owned(),
             ACCOUNTS.to_owned(),
