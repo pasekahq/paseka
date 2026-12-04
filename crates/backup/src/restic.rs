@@ -120,12 +120,13 @@ impl Restic {
         Ok(Self { program, env })
     }
 
-    /// Requires restic [`MIN_VERSION`] or newer by `restic version`, which opens no repository.
+    /// Requires restic [`MIN_VERSION`] or newer by `restic version`, which opens no repository,
+    /// and returns the version.
     ///
     /// # Errors
     /// The one line `paseka-backup: restic: ...` of a failed call, an unreadable or an older
     /// version.
-    pub fn check_version(&self) -> Result<(), String> {
+    pub fn check_version(&self) -> Result<(u64, u64, u64), String> {
         let fail =
             |reason: String| format!("paseka-backup: restic: {} {reason}", shown(&self.program));
         let out = self
@@ -152,7 +153,7 @@ impl Restic {
                 dotted(MIN_VERSION)
             )));
         }
-        Ok(())
+        Ok(version)
     }
 
     /// `program` with the children's environment, found on its `PATH`, and stdin `/dev/null`.

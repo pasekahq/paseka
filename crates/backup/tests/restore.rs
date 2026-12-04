@@ -522,3 +522,53 @@ fn a_wrong_count_of_arguments_is_a_usage_error() {
     }
     assert_eq!(root.restic_calls(), Vec::<Vec<String>>::new());
 }
+
+#[test]
+fn restic_0_17_or_newer_restores_without_the_hosts_posix_acls() {
+    let exclude = args(&[
+        "--exclude-xattr",
+        "system.posix_acl_access",
+        "--exclude-xattr",
+        "system.posix_acl_default",
+    ]);
+    let has_exclude = |call: &[String]| call.windows(4).any(|w| w == exclude.as_slice());
+    let root = account("");
+    let live = root.srv.join("notes.txt");
+    write(&live, "synthetic notes\n");
+    write(&root.stored(&live), "synthetic notes\n");
+    set_mtime(&live, snapshot_time(-1_000_000_000));
+
+    let out = root.run(&[
+        "restore-test",
+        "local",
+        &s(&live),
+        &s(&root.path.join("d0")),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let last = root.restic_calls().pop().expect("call");
+    assert!(
+        !has_exclude(&last),
+        "restic 0.16 has no --exclude-xattr: {last:?}"
+    );
+
+    root.fake_restic(&root.bin, "0.17.0");
+    let out = root.run(&[
+        "restore-test",
+        "local",
+        &s(&live),
+        &s(&root.path.join("d1")),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let last = root.restic_calls().pop().expect("call");
+    assert_eq!(last[2..4], args(&["restore", SNAPSHOT]));
+    assert!(has_exclude(&last), "{last:?}");
+
+    let _ = root.run(&["restore", "local", &s(&root.path.join("t1"))]);
+    let restore = root
+        .restic_calls()
+        .into_iter()
+        .rev()
+        .find(|call| call.get(2).is_some_and(|c| c == "restore"))
+        .expect("restore call");
+    assert!(has_exclude(&restore), "{restore:?}");
+}
