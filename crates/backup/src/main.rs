@@ -67,12 +67,8 @@ fn main() -> ExitCode {
             }
         }),
         ["litestream-config"] => run(|config, _| match replicate::litestream_config(config) {
-            Ok(Some(yaml)) => {
-                let _ = stdout.write_all(yaml.as_bytes());
-                0
-            }
-            Ok(None) => {
-                let _ = writeln!(stdout, "no database is replicated");
+            Ok(text) => {
+                let _ = stdout.write_all(text.as_bytes());
                 0
             }
             Err(line) => {

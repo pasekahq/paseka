@@ -30,7 +30,13 @@ const RETENTION_KEYS: [&str; 5] = [
     "keep_tags",
     "prune_weekday",
 ];
-const REPLICATION_KEYS: [&str; 4] = ["sync_interval", "snapshot_interval", "retention", "dir"];
+const REPLICATION_KEYS: [&str; 5] = [
+    "enabled",
+    "sync_interval",
+    "snapshot_interval",
+    "retention",
+    "dir",
+];
 const PRE_KEYS: [&str; 3] = ["argv", "timeout_s", "fatal"];
 const BACKUP_TABLES: &str =
     "backup.toml holds [backup], [[repository]], [retention] and [replication]";
@@ -103,6 +109,8 @@ pub struct Config {
 /// `[replication]` with the replicated databases (ADR-0118 section 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replication {
+    /// Off, no database is replicated and every one goes into the spool and restic as before.
+    pub enabled: bool,
     /// Litestream's `sync-interval`.
     pub sync_interval: String,
     /// Litestream's `snapshot-interval`.
@@ -111,8 +119,8 @@ pub struct Replication {
     pub retention: String,
     /// The directory of the `file` replicas when the stash holds no R2 target.
     pub dir: PathBuf,
-    /// The core's databases of `paseka.toml` when `core`, then each `sqlite` state with
-    /// `replicate = true`.
+    /// While `enabled`: the core's databases of `paseka.toml` when `core`, then each `sqlite`
+    /// state with `replicate = true`; else none.
     pub databases: Vec<Replicated>,
 }
 
@@ -390,9 +398,14 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
             .push(decode_manifest(&path, &text, dirs, config.core)?);
     }
     check_across(&config, &given)?;
-    let paseka_toml = load_paseka_toml(&dirs.paseka_toml)?;
-    replicated(&mut config, paseka_toml.as_ref())?;
-    config.r2 = match r2_target(dirs, paseka_toml.as_ref()) {
+    let paseka_toml = load_paseka_toml(&dirs.paseka_toml);
+    if config.replication.enabled {
+        match &paseka_toml {
+            Ok(toml) => replicated(&mut config, toml.as_ref())?,
+            Err(e) => return Err(toml_refusal(&dirs.paseka_toml, e)),
+        }
+    }
+    config.r2 = match r2_target(dirs, &paseka_toml) {
         Ok(Some(target)) => {
             config
                 .repositories
@@ -416,7 +429,7 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
 /// `Err(Some(reason))` when the stash or the entry cannot be read.
 fn r2_target(
     dirs: &Dirs,
-    paseka_toml: Option<&PasekaToml>,
+    paseka_toml: &Result<Option<PasekaToml>, TomlError>,
 ) -> Result<Option<r2::Target>, Option<String>> {
     let store = paseka_stash::Store::new(stash_dir(dirs, paseka_toml)?);
     match store.get(r2::ENTRY) {
@@ -432,9 +445,14 @@ fn r2_target(
 
 /// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
 /// while `paseka.toml` does not exist.
-fn stash_dir(dirs: &Dirs, paseka_toml: Option<&PasekaToml>) -> Result<PathBuf, Option<String>> {
+fn stash_dir(
+    dirs: &Dirs,
+    paseka_toml: &Result<Option<PasekaToml>, TomlError>,
+) -> Result<PathBuf, Option<String>> {
     let default = dirs.state.join(paseka_stash::STATE_SUBDIR);
-    match paseka_toml
+    let toml = paseka_toml.as_ref().map_err(|e| Some(e.to_string()))?;
+    match toml
+        .as_ref()
         .and_then(|toml| toml.get("stash.dir"))
         .map(|e| &e.value)
     {
@@ -448,26 +466,29 @@ fn stash_dir(dirs: &Dirs, paseka_toml: Option<&PasekaToml>) -> Result<PathBuf, O
 }
 
 /// `paseka.toml` decoded, none when it does not exist.
-fn load_paseka_toml(path: &Path) -> Result<Option<PasekaToml>, Error> {
+fn load_paseka_toml(path: &Path) -> Result<Option<PasekaToml>, TomlError> {
     match PasekaToml::load(path) {
         Ok(toml) => Ok(Some(toml)),
         Err(TomlError::Read(_, e)) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => {
-            let text = e.to_string();
-            let line = match e {
-                TomlError::Line { line, .. } => Some(line),
-                TomlError::NoPath | TomlError::Read(..) => None,
-            };
-            let prefix = match line {
-                Some(n) => format!("config {} line {n}: ", path.display()),
-                None => format!("config {}: ", path.display()),
-            };
-            Err(Error {
-                file: shown(path),
-                line,
-                reason: text.strip_prefix(&prefix).unwrap_or(&text).to_owned(),
-            })
-        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The config refusal of a `paseka.toml` that cannot be decoded while replication needs it.
+fn toml_refusal(path: &Path, e: &TomlError) -> Error {
+    let text = e.to_string();
+    let line = match e {
+        TomlError::Line { line, .. } => Some(*line),
+        TomlError::NoPath | TomlError::Read(..) => None,
+    };
+    let prefix = match line {
+        Some(n) => format!("config {} line {n}: ", path.display()),
+        None => format!("config {}: ", path.display()),
+    };
+    Error {
+        file: shown(path),
+        line,
+        reason: text.strip_prefix(&prefix).unwrap_or(&text).to_owned(),
     }
 }
 
@@ -515,6 +536,7 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
         manifests: Vec::new(),
         r2: R2::Absent,
         replication: Replication {
+            enabled: false,
             sync_interval: "1m".into(),
             snapshot_interval: "168h".into(),
             retention: "504h".into(),
@@ -1024,6 +1046,9 @@ fn decode_replication(
     given: &mut Given,
 ) -> Result<(), Error> {
     cx.known_keys(table, "in [replication]", &REPLICATION_KEYS)?;
+    if let Some(enabled) = cx.boolean(table, "enabled")? {
+        replication.enabled = enabled;
+    }
     for (key, value) in [
         ("sync_interval", &mut replication.sync_interval),
         ("snapshot_interval", &mut replication.snapshot_interval),

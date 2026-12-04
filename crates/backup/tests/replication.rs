@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Root, make_db, s, state, stderr, stdout, write};
 use paseka_backup::pattern::escape;
+use paseka_backup::replicate::OFF;
 
 const ENDPOINT: &str = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
 const KEY_ID: &str = "synthid0000";
@@ -61,6 +62,11 @@ fn replicated_excludes(db: &Path) -> Vec<String> {
     out
 }
 
+/// `backup.toml` turning replication on.
+fn enable(root: &Root) {
+    root.backup_toml("[replication]\nenabled = true\n");
+}
+
 /// The stash entry of the R2 target as `paseka-tg` writes it.
 fn put_r2_entry(root: &Root) {
     let entry = serde_json::json!({
@@ -76,6 +82,7 @@ fn put_r2_entry(root: &Root) {
 fn plan_lists_the_core_databases_and_a_replicated_state_with_their_file_replicas_and_copies_the_rest()
  {
     let root = Root::new();
+    enable(&root);
     let core = core(&root);
     let app = root.srv.join("app.db");
     make_db(&app, "WAL", 1);
@@ -122,7 +129,7 @@ fn litestream_config_gives_file_replicas_with_the_settings_and_only_age_referenc
     let root = Root::new();
     let core = core(&root);
     root.backup_toml(
-        "[replication]\nsync_interval = \"10s\"\nsnapshot_interval = \"24h\"\nretention = \"72h\"\ndir = \"~/replicas\"\n",
+        "[replication]\nenabled = true\nsync_interval = \"10s\"\nsnapshot_interval = \"24h\"\nretention = \"72h\"\ndir = \"~/replicas\"\n",
     );
 
     let out = root.run(&["litestream-config"]);
@@ -130,7 +137,7 @@ fn litestream_config_gives_file_replicas_with_the_settings_and_only_age_referenc
     assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
     let replicas = root.dirs.home.join("replicas/paseka");
     let mut expected = vec![
-        "# Written by paseka-backup litestream-config; Litestream expands each ${VAR} from its environment.".to_owned(),
+        "# Written by paseka-backup litestream-config; Litestream fills each variable reference from its environment.".to_owned(),
         "dbs:".to_owned(),
     ];
     for (db, name) in [
@@ -158,6 +165,7 @@ fn litestream_config_gives_file_replicas_with_the_settings_and_only_age_referenc
 #[test]
 fn with_the_r2_entry_each_replica_is_in_its_bucket_under_litestream_with_key_references() {
     let root = Root::new();
+    enable(&root);
     let core = core(&root);
     put_r2_entry(&root);
 
@@ -202,6 +210,7 @@ fn with_the_r2_entry_each_replica_is_in_its_bucket_under_litestream_with_key_ref
 #[test]
 fn litestream_config_without_a_replicated_database_says_so_and_exits_0() {
     let root = Root::new();
+    enable(&root);
 
     let out = root.run(&["litestream-config"]);
 
@@ -218,6 +227,7 @@ fn litestream_config_without_a_replicated_database_says_so_and_exits_0() {
 #[test]
 fn litestream_config_fails_on_an_r2_entry_it_cannot_read() {
     let root = Root::new();
+    enable(&root);
     core(&root);
     root.put_secret("CLOUDFLARE_R2_BACKUP", "not json");
 
@@ -247,6 +257,7 @@ fn last_excludes(root: &Root) -> Vec<String> {
 #[test]
 fn a_run_neither_copies_a_replicated_database_nor_gives_restic_its_files_and_drops_its_old_copy() {
     let root = Root::new();
+    enable(&root);
     root.initialised();
     let core = core(&root);
     let toml = fs::read_to_string(&root.dirs.paseka_toml).expect("paseka.toml");
@@ -298,6 +309,7 @@ fn a_replicated_path_in_paseka_toml_that_is_relative_or_holds_a_dollar_is_refuse
         ),
     ] {
         let root = Root::new();
+        enable(&root);
         write(
             &root.dirs.paseka_toml,
             format!("[memory]\narchive = \"{value}\"\n"),
@@ -322,6 +334,7 @@ fn a_replicated_path_in_paseka_toml_that_is_relative_or_holds_a_dollar_is_refuse
 #[test]
 fn a_database_replicated_twice_is_refused_at_its_second_state() {
     let root = Root::new();
+    enable(&root);
     let core = core(&root);
     let file = root.manifest(
         "m.toml",
@@ -352,6 +365,7 @@ fn a_database_replicated_twice_is_refused_at_its_second_state() {
 #[test]
 fn a_paseka_toml_that_cannot_be_decoded_is_one_config_line() {
     let root = Root::new();
+    enable(&root);
     write(&root.dirs.paseka_toml, "[memory]\narchive = 7\n");
 
     let out = root.run(&["litestream-config"]);
@@ -367,4 +381,71 @@ fn a_paseka_toml_that_cannot_be_decoded_is_one_config_line() {
             )
         )
     );
+}
+
+#[test]
+fn with_replication_off_a_run_copies_the_core_databases_for_restic_and_both_commands_say_it_is_off()
+{
+    let root = Root::new();
+    root.initialised();
+    let core = core(&root);
+
+    let out = root.run(&["backup"]);
+    let plan = root.run(&["plan"]);
+    let config = root.run(&["litestream-config"]);
+
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(0), String::new()),
+        "{:?}",
+        stdout(&out)
+    );
+    let copy = |db: &Path| {
+        root.spool()
+            .join("paseka/.found")
+            .join(db.strip_prefix("/").expect("absolute"))
+    };
+    let files = root.last_files_from();
+    for db in [&core.archive, &core.journal] {
+        assert!(copy(db).is_file(), "{db:?}");
+        assert!(files.contains(&s(&copy(db))), "{files:?}");
+    }
+    assert!(
+        stdout(&plan).contains(&OFF.to_owned()),
+        "{:?}",
+        stdout(&plan)
+    );
+    assert_eq!(
+        (config.status.code(), stdout(&config), stderr(&config)),
+        (Some(0), vec![OFF.to_owned()], String::new())
+    );
+}
+
+#[test]
+fn with_replication_on_and_no_r2_entry_restic_reads_the_file_replica_directory() {
+    let root = Root::new();
+    enable(&root);
+    root.initialised();
+    core(&root);
+    let replica = root.dirs.data().join("replica");
+    write(
+        &replica.join("paseka/memory.archive/generations/0a/wal/00000000.wal.lz4"),
+        "encrypted segment",
+    );
+
+    let plan = root.run(&["plan"]);
+    let out = root.run(&["backup"]);
+
+    assert!(
+        stdout(&plan).contains(&format!("replica dir {} -> restic", s(&replica))),
+        "{:?}",
+        stdout(&plan)
+    );
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(0), String::new()),
+        "{:?}",
+        stdout(&out)
+    );
+    assert!(root.last_files_from().contains(&s(&replica)));
 }

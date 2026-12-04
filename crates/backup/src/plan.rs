@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Check, Config, Kind, R2, R2_NAME, State, Url};
 use crate::pattern::{escape, excludes};
-use crate::replicate::{shadow_dir, target};
+use crate::replicate::{OFF, shadow_dir, target};
 use crate::{Dirs, escape_controls, shown};
 use paseka_stash::r2;
 
@@ -186,10 +186,15 @@ impl Planner<'_> {
         all
     }
 
-    /// The replicated databases after the states: each with its replica and its excludes.
+    /// The replicated databases after the states: each with its replica and its excludes, and
+    /// the directory of `file` replicas, which restic reads so that they leave the host with it.
     fn replicated(&mut self, patterns: Vec<Vec<String>>) {
         let config = self.config;
         let r = &config.replication;
+        if !r.enabled {
+            self.plan.lines.push(OFF.to_owned());
+            return;
+        }
         if r.databases.is_empty() {
             return;
         }
@@ -209,6 +214,19 @@ impl Planner<'_> {
                     .lines
                     .push(format!("  exclude {}", escape_controls(&pattern)));
                 self.plan.excludes.push(pattern);
+            }
+        }
+        if !matches!(config.r2, R2::Added { .. }) {
+            if r.dir.is_dir() {
+                self.plan
+                    .lines
+                    .push(format!("replica dir {} -> restic", shown(&r.dir)));
+                self.plan.paths.push(r.dir.clone());
+            } else {
+                self.plan.lines.push(format!(
+                    "replica dir {}: it does not exist yet, restic gets it once Litestream writes it",
+                    shown(&r.dir)
+                ));
             }
         }
     }

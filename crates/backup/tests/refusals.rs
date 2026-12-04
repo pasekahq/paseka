@@ -782,9 +782,14 @@ fn replication_table_and_keys() {
         (
             "[replication]\nsync_every = \"1m\"\n",
             2,
-            "unknown keys in [replication]: sync_every; the keys are sync_interval, \
+            "unknown keys in [replication]: sync_every; the keys are enabled, sync_interval, \
              snapshot_interval, retention, dir"
                 .into(),
+        ),
+        (
+            "[replication]\nenabled = \"yes\"\n",
+            2,
+            "enabled must be true or false".into(),
         ),
         (
             "[replication]\nsync_interval = \"1 minute\"\n",

@@ -68,7 +68,7 @@ that builds ADR-0057 names its commands apart from these in its own ADR.
 | `paseka-backup snapshots [REPO]` | `restic snapshots` of one repository, by default the first. |
 | `paseka-backup restore REPO TARGET [SNAPSHOT]` | Section 10. |
 | `paseka-backup restore-test REPO PATH DEST` | Section 10. |
-| `paseka-backup litestream-config` | Prints the Litestream config of section 16 to stdout; with no replicated database one line `no database is replicated`, exit 0. An R2 entry that cannot be read is its failure line of ADR-0163 and exit 1. |
+| `paseka-backup litestream-config` | Prints the Litestream config of section 16 to stdout; while `[replication] enabled` is false one line saying replication is off and how to turn it on, with no replicated database one line `no database is replicated`, both exit 0. An R2 entry that cannot be read is its failure line of ADR-0163 and exit 1. |
 
 Usage errors exit 2. `--version` prints `paseka-backup <identity>` (ADR-0109).
 
@@ -155,6 +155,7 @@ backup.toml holds [backup], [[repository]], [retention] and [replication]`; `[[s
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
+| `enabled` | bool | `false` | `true` hands the replicated databases of section 16 to Litestream; `false` replicates nothing and the run backs up every database through the spool |
 | `sync_interval` | string | `"1m"` | a whole number above 0 followed by `s`, `m` or `h`, else `<key> must be a whole number above 0 of s, m or h, such as 1m`; Litestream's `sync-interval` |
 | `snapshot_interval` | string | `"168h"` | the same rule; Litestream's `snapshot-interval` |
 | `retention` | string | `"504h"` | the same rule; Litestream's `retention` |
@@ -607,18 +608,27 @@ real daily change; Litestream ships only the WAL frames written since its last s
 - Version: Litestream v0.3.14. Its 0.3 line encrypts each replica on the client with age (`age`:
   `identities` and `recipients` of a replica); the 0.5 line, rebuilt on its LTX format, has no age
   encryption, and a replica in R2 must not be readable by whoever holds the bucket's keys.
-- Which databases: with `core = true`, the core's `memory.archive`, `engine.journal` and
+- Opt-in: `[replication] enabled` is `false` by default, and while it is false no database is
+  replicated, `paseka.toml` is read only for the stash, every database is copied and given to
+  restic, `plan` prints one line saying replication is off and how to turn it on, and
+  `litestream-config` prints that line with exit 0. A host turns it on once Litestream runs there,
+  so that no database is left without a backup in between.
+- Which databases, while `enabled`: with `core = true`, the core's `memory.archive`, `engine.journal` and
   `garden.store` of `paseka.toml` when the key is set, each an absolute path without `$` (else one
   config line naming the `paseka.toml` line), with the replica name of its key in module `paseka`;
   then each manifest `sqlite` state with `replicate = true`, named `<module>/<name>`. One database
   twice is refused at the second with `the database <path> is replicated twice, also as
   <module>/<name> of <file> line <n>`. A `paseka.toml` that exists and cannot be decoded is its
-  config line.
+  config line; with replication off it fails only the repository `r2` (ADR-0163).
 - Replica: when the stash holds `CLOUDFLARE_R2_BACKUP` (ADR-0163), an `s3` replica in its bucket at
   path `litestream/<module>/<name>` with the entry's endpoint, `region: auto` and
   `force-path-style: true`; otherwise a `file` replica at `<dir>/<module>/<name>` of
   `[replication] dir`. `plan` prints `replicated <module> <path> -> s3 <endpoint>/<bucket>/<path>`
   or `-> file <path>` with its excludes, after a line with the three intervals.
+- Without the R2 entry, the replica directory `[replication] dir` is one of restic's paths when it
+  exists (`plan`: `replica dir <dir> -> restic`), so Litestream's age-encrypted segments leave the
+  host with every restic repository, as the databases' copies did; until Litestream writes it,
+  `plan` says it does not exist yet.
 - The bucket's restic repository lies at its root and the replicas beside it under `litestream/`.
   restic's repository layout (restic's documentation, "References", "Repository Format") is the file
   `config` and the directories `data`, `index`, `keys`, `locks` and `snapshots`; its backends list
@@ -715,7 +725,7 @@ over by meaning as listed, with synthetic fixtures.
 | 10. Unit and round trip | `deploy/systemd/paseka-backup.service`, `deploy/systemd/paseka-backup.timer`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`, AGENTS.md, README.md | (1) the installed unit backs up synthetic paseka and qb state and a synthetic module manifest into a local repository and a second local one by `copy_from` while a WAL database is written, and its properties show section 12's values; (2) after the directories are deleted, `restore` gives every file its bytes and every database its rows and `integrity_check`, and `restore-test` passes and fails as section 10 says; (3) a second run reuses the unchanged copies, a database removed during the run is skipped; (4) three runs leave what the retention keeps, a `final-2026` snapshot kept; (5) the run's `VmHWM` within section 13 | job `systemd-units` | `test_wrapper_execs_under_idle_io_and_nice` |
 | 11. Root output through `paseka-priv` | `crates/priv/src/policy.rs`, `crates/priv/src/wire.rs`, `crates/priv/src/serve.rs`, `crates/priv/src/child.rs`, `crates/priv/src/client.rs`, `crates/priv/tests/serve.rs`, `crates/priv/AGENTS.md`, `ci/priv_run.py` | (1) the policy accepts `stdout = "capture"` and `"caller"` and refuses another value with its line; (2) `paseka-priv run` of a `"caller"` command writes a 64 MiB output into the client's stdout pipe byte for byte, with `stdout_bytes` 0 in the reply and `"stdout":"caller"` in the audit line; (3) a `"caller"` call without a descriptor, or with one that is not a writable pipe or file, is refused `bad_stdout` and the command does not run; (4) a reader that closes the pipe early ends the child by `EPIPE` or `SIGPIPE` within the timeout; (5) `paseka-priv serve`'s `VmHWM` after a 64 MiB `"caller"` call stays within its budget | Rust test lane; job `budgets` (`ci/priv_run.py`) | none: the reference ran `sudo`; the state's own behaviour is carried in step 5 |
 | 12. Root output from inside the installed unit on both host states | `deploy/bootstrap.sh` (`paseka-backup` in `client_units`), `ci/bootstrap_run.py`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`; `deploy/systemd/system/client-no-userns.conf` byte for byte as it is | (1) `deploy/bootstrap.sh --profile system` installs `client-no-userns.conf` as `paseka-backup.service.d/90-system-engine.conf` beside the other clients' and `--uninstall` removes it (`ci/bootstrap_run.py root`); (2) with `paseka-priv.service` installed as root on a synthetic policy holding one `"caller"` command of 20 MiB of synthetic output, the installed `paseka-backup.service` under `kernel.apparmor_restrict_unprivileged_userns=1` with that drop-in ends `Result=success` with the command state's spool file holding those bytes; (3) the same without the drop-in fails that state with the connect refusal in its line, the case the drop-in exists for; (4) under `kernel.apparmor_restrict_unprivileged_userns=0` without the drop-in the unit runs in its own mount namespace and ends `Result=success` with the same bytes | job `systemd-units`: the step sets each state with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` and `=0`, as its user namespace step already does for `=0` | none |
-| 13. Litestream config | `crates/backup/` | (1) the core's databases of `paseka.toml` and a `replicate = true` state are listed by `plan` with their `file` replica, or their `s3` replica under `litestream/` with the R2 entry, and not among the spool copies; (2) `litestream-config` prints them with the `[replication]` settings and only `${LITESTREAM_...}` references for keys, one line and exit 0 with none; (3) a run neither copies a replicated database nor gives restic its file, `-wal`, `-shm` or shadow directory, while another database of its directory is copied; (4) one refusal per key of `[replication]` and for `replicate` | Rust test lane | none |
+| 13. Litestream config | `crates/backup/` | (0) with `enabled` absent a run copies the core's databases into the spool and gives them to restic, and `plan` and `litestream-config` say replication is off; with it `true`: (1) the core's databases of `paseka.toml` and a `replicate = true` state are listed by `plan` with their `file` replica, whose directory restic reads, or their `s3` replica under `litestream/` with the R2 entry, and not among the spool copies; (2) `litestream-config` prints them with the `[replication]` settings and only `${LITESTREAM_...}` references for keys, one line and exit 0 with none; (3) a run neither copies a replicated database nor gives restic its file, `-wal`, `-shm` or shadow directory, while another database of its directory is copied; (4) one refusal per key of `[replication]` and for `replicate` | Rust test lane | none |
 
 Not carried: `test_profile_config_loads_with_expected_policy` and
 `test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the

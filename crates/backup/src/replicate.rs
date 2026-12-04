@@ -10,6 +10,9 @@ use crate::shown;
 
 /// The directory of the replicas in the R2 bucket, beside the restic repository at its root.
 pub const BUCKET_DIR: &str = "litestream";
+/// The line of `plan` and `litestream-config` while `[replication] enabled` is false.
+pub const OFF: &str = "replication is off: set enabled = true in [replication] of backup.toml to \
+     hand the core's databases and replicate = true states to Litestream";
 /// Litestream's S3 access key id.
 pub const ENV_ACCESS_KEY_ID: &str = "LITESTREAM_ACCESS_KEY_ID";
 /// Litestream's S3 secret access key.
@@ -71,21 +74,25 @@ pub fn shadow_dir(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}-litestream"))
 }
 
-/// The Litestream YAML of every replicated database, none when there is none.
+/// The stdout of `litestream-config`: the Litestream YAML of every replicated database, or one
+/// line while replication is off or replicates nothing.
 ///
 /// # Errors
 /// The R2 entry's failure line, or a value holding `$`, which Litestream would expand.
-pub fn litestream_config(config: &Config) -> Result<Option<String>, String> {
+pub fn litestream_config(config: &Config) -> Result<String, String> {
+    if !config.replication.enabled {
+        return Ok(format!("{OFF}\n"));
+    }
     if let R2::Failed(line) = &config.r2 {
         return Err(line.clone());
     }
     if config.replication.databases.is_empty() {
-        return Ok(None);
+        return Ok("no database is replicated\n".to_owned());
     }
     let r = &config.replication;
     let mut lines = vec![
-        "# Written by paseka-backup litestream-config; Litestream expands each ${VAR} from its \
-         environment."
+        "# Written by paseka-backup litestream-config; Litestream fills each variable reference \
+         from its environment."
             .to_owned(),
         "dbs:".to_owned(),
     ];
@@ -129,7 +136,7 @@ pub fn litestream_config(config: &Config) -> Result<Option<String>, String> {
         ]);
     }
     lines.push(String::new());
-    Ok(Some(lines.join("\n")))
+    Ok(lines.join("\n"))
 }
 
 /// `"${name}"`, which Litestream replaces with the variable's value.

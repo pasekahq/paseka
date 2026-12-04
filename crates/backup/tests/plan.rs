@@ -136,6 +136,7 @@ fn plan_lists_states_excludes_skips_preparation_repositories_retention_and_dropi
             s(&srv.join("other")),
             s(&srv.join("missing"))
         ),
+        paseka_backup::replicate::OFF.to_owned(),
         format!("pre {} (timeout 600 s, warn)", s(&srv.join("bin/prepare"))),
         format!("repository near {}", s(&srv.join("repo"))),
         "repository far rclone:example-remote:bucket/restic (copy from near)".to_owned(),

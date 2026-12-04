@@ -45,6 +45,7 @@ fn core(root: &Root) -> Manifest {
 /// `[replication]` with its defaults and no replicated database.
 fn default_replication(d: &Dirs) -> Replication {
     Replication {
+        enabled: false,
         sync_interval: "1m".into(),
         snapshot_interval: "168h".into(),
         retention: "504h".into(),
