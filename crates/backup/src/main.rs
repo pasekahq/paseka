@@ -51,10 +51,10 @@ fn main() -> ExitCode {
                 let _ = writeln!(stdout, "{line}");
             }
             let _ = stdout.flush();
-            for line in &plan.missing {
+            for line in &plan.failures {
                 eprintln!("{line}");
             }
-            u8::from(!plan.missing.is_empty())
+            u8::from(!plan.failures.is_empty())
         }),
         ["backup"] => run(|config, dirs| match Day::today() {
             Ok(today) => run::backup(config, dirs, &parent_env(), today, &mut stdout),

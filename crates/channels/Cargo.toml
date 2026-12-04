@@ -16,9 +16,13 @@ path = "src/main.rs"
 name = "connector"
 required-features = ["connector-loopback-http"]
 
+[[test]]
+name = "r2"
+required-features = ["connector-loopback-http"]
+
 [features]
-# Test switch: `paseka-tg connector` takes an `http://` loopback base URL from
-# `PASEKA_CONNECTOR_TEST_URL` in place of the connector's `https://` host.
+# Test switch: `paseka-tg connector` and the R2 setup of /secret take an `http://` loopback base
+# URL from `PASEKA_CONNECTOR_TEST_URL` in place of the connector's `https://` host.
 connector-loopback-http = []
 
 [dependencies]

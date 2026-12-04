@@ -83,6 +83,14 @@ unavailable at /run/paseka-priv/priv.sock: Permission denied (os error 13)`. Und
 unit's file system is not read-only and `20-paths.conf` has no effect. On a host of case (a) the
 unit connects by path without it.
 
+With `CLOUDFLARE_R2_BACKUP` in the stash of `paseka.toml` (`stash.dir`, else
+`<STATE_HOME>/paseka/telegram/stash`), which the bot saves when the owner sends `/secret
+CLOUDFLARE_API_TOKEN`, `plan` lists one more repository, `r2`, an `s3:` url on the R2 bucket that
+copies the first repository; its S3 keys reach restic only in the environment of its own commands.
+A run probes it with `restic cat config`, creates it with `restic init` when the probe fails, then
+copies to it. An entry that cannot be read is one failure line naming it, and the other
+repositories still run. `backup.toml` may not name a repository `r2` (ADR-0163).
+
 With an `sftp:` or `rclone:` repository, create the repositories by hand once; for sftp this also
 records the host's key in `~/.ssh/known_hosts`, which the unit cannot write:
 

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use common::{Root, write};
 use paseka_backup::config::{
-    CORE_MANIFEST, Check, Config, Kind, Manifest, Pre, Repository, Retention, State, Url, load,
+    CORE_MANIFEST, Check, Config, Kind, Manifest, Pre, R2, Repository, Retention, State, Url, load,
 };
 
 fn dir_state(module: &str, path: PathBuf) -> State {
@@ -142,6 +142,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
                 }],
             },
         ],
+        r2: R2::Absent,
     };
     assert_eq!(load(&root.dirs), Ok(expected));
 }

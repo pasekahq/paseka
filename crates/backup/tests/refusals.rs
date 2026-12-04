@@ -212,6 +212,11 @@ fn repositories() {
         ),
         (REPO.into(), 1, "url is required"),
         (
+            "[[repository]]\nname = \"r2\"\nurl = \"/srv/example/r\"\n".into(),
+            2,
+            "repository name r2 is taken by the R2 target of the stash entry CLOUDFLARE_R2_BACKUP",
+        ),
+        (
             "[[repository]]\nname = \"a b\"\n".into(),
             2,
             "name must match [A-Za-z0-9_-]+",

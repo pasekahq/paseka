@@ -1,7 +1,8 @@
 //! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118). This crate holds the
 //! decoder of `backup.toml` and of the module manifests, the core's built-in manifest, `plan`, the
 //! spool, the database copies, the run of `backup` with restic, its retention and check, `init`,
-//! and `snapshots`, `restore` and `restore-test`.
+//! and `snapshots`, `restore` and `restore-test`; the repository `r2` comes from the stash entry
+//! `CLOUDFLARE_R2_BACKUP` (ADR-0163).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub struct Dirs {
     pub state: PathBuf,
     /// `$XDG_CACHE_HOME`, else `$HOME/.cache`.
     pub cache: PathBuf,
+    /// `paseka.toml` as every module finds it, which names the stash of the R2 target.
+    pub paseka_toml: PathBuf,
 }
 
 impl Dirs {
@@ -42,7 +45,10 @@ impl Dirs {
         let var = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
         let home = var("HOME").ok_or("HOME must be set to an absolute path")?;
         let or = |name: &str, default: &str| var(name).unwrap_or_else(|| home.join(default));
+        let paseka_toml =
+            paseka_contracts::config::Config::find(None, &env).map_err(|e| e.to_string())?;
         Ok(Self {
+            paseka_toml,
             config: or("XDG_CONFIG_HOME", ".config"),
             state: or("XDG_STATE_HOME", ".local/state"),
             cache: or("XDG_CACHE_HOME", ".cache"),

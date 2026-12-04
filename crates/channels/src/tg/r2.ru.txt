@@ -1,0 +1,13 @@
+ready = Резервные копии в R2: бакет {bucket} готов
+not_set_up = Резервные копии в R2 не настроены: {reason}
+verify = проверка токена ответила HTTP {value}
+token_id = проверка токена не вернула его id
+accounts = список аккаунтов ответил HTTP {value}
+no_account = токену не доступен ни один аккаунт
+many_accounts = токену доступны несколько аккаунтов ({value}); ограничьте токен одним аккаунтом
+permission = у токена нет права Account -> Workers R2 Storage -> Edit
+bucket = создание бакета ответило HTTP {value}
+unreadable = ответ Cloudflare не удалось прочитать
+unreachable = Cloudflare недоступен: {value}
+hostname = не удалось прочитать имя машины
+store = хранилище секретов не сработало; подробности в журнале paseka-tg

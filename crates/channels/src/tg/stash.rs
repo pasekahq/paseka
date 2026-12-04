@@ -3,14 +3,15 @@
 //! page; the page's `web_app_data` payload is opened here and stored; `/secrets` lists the names
 //! and comments and `/secret_delete NAME` deletes one. Of all this only a system event naming a
 //! saved or deleted secret and its comment reaches the engine, never a payload or a value, and a
-//! log line never names a payload or a value.
+//! log line never names a payload or a value. Saving the Cloudflare token also sets up the R2
+//! backup target (ADR-0163) and deleting it deletes that target's entry.
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
 
 use paseka_contracts::config::Language;
 use paseka_stash::form::FormError;
-use paseka_stash::{Forms, Invalid, Store, placeholder};
+use paseka_stash::{Forms, Invalid, Store, placeholder, r2};
 use serde_json::{Value, json};
 
 use crate::ingress::StashRequest;
@@ -99,6 +100,13 @@ impl Stash {
             StashRequest::Delete(Some(name)) => match store.delete(name) {
                 Ok(true) => {
                     eprintln!("paseka-tg: stash: secret {name} deleted");
+                    if name == r2::TOKEN {
+                        match store.delete(r2::ENTRY) {
+                            Ok(true) => eprintln!("paseka-tg: stash: secret {} deleted", r2::ENTRY),
+                            Ok(false) => {}
+                            Err(e) => eprintln!("paseka-tg: stash: {}: {e}", r2::ENTRY),
+                        }
+                    }
                     Reply {
                         event: Some(self.named(Text::DeletedEvent, name)),
                         ..plain(self.named(Text::Deleted, name))
@@ -164,24 +172,30 @@ impl Stash {
                 } else {
                     (Text::Saved, Text::SavedEvent)
                 };
-                let comment = if filled.comment.is_empty() {
+                let mut comment = if filled.comment.is_empty() {
                     String::new()
                 } else {
                     self.words(Text::EventComment)
                         .replace("{comment}", &filled.comment)
                 };
+                let mut answer = format!(
+                    "{}{}",
+                    self.named(head, &filled.name),
+                    self.words(Text::Use)
+                        .replace("{placeholder}", &placeholder(&filled.name))
+                );
+                if filled.name == r2::TOKEN {
+                    let line = super::r2::set_up(store, &filled.value, updated).line(self.language);
+                    comment = format!("{comment}; {line}");
+                    answer = format!("{answer}\n{line}");
+                }
                 event = Some(format!(
                     "{}{comment}{}",
                     self.named(said, &filled.name),
                     self.words(Text::EventUse)
                         .replace("{placeholder}", &placeholder(&filled.name))
                 ));
-                format!(
-                    "{}{}",
-                    self.named(head, &filled.name),
-                    self.words(Text::Use)
-                        .replace("{placeholder}", &placeholder(&filled.name))
-                )
+                answer
             }
             Err(e) => {
                 eprintln!("paseka-tg: stash: a secret not stored: {e}");

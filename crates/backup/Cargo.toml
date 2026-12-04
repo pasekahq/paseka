@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 paseka-contracts.workspace = true
+# The stash entry of the R2 target (ADR-0163).
+paseka-stash = { path = "../stash" }
 paseka-toml-subset = { path = "../toml-subset" }
 rusqlite = { workspace = true, features = ["backup"] }
 rustix = { workspace = true, features = ["fs", "process"] }

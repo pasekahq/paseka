@@ -41,18 +41,13 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
         Err(e) => return Outcome::Failed(format!("stash: {e}")),
     };
     let call = format!("{} at {}", connector.check.what, connector.host());
-    let agent = ureq::Agent::config_builder()
-        .https_only(!cfg!(feature = "connector-loopback-http"))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(CALL_TIMEOUT))
-        .user_agent(format!("paseka-tg/{}", paseka_contracts::BUILD_VERSION))
-        .build()
-        .new_agent();
     let mut request = ureq::http::Request::builder()
         .method(connector.check.method)
-        .uri(format!("{}{}", base_url(connector), connector.check.path))
+        .uri(format!(
+            "{}{}",
+            base_url(connector.host()),
+            connector.check.path
+        ))
         .header("Accept", connector.check.accept)
         .header(
             connector.check.header,
@@ -65,7 +60,7 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
     let Ok(request) = request else {
         return Outcome::Failed(format!("{call}: the request could not be built"));
     };
-    match agent.run(request) {
+    match agent().run(request) {
         Ok(response) if response.status().is_success() => Outcome::Passed(format!(
             "connected: {call} answered HTTP {}",
             response.status().as_u16()
@@ -85,9 +80,22 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
     }
 }
 
-/// `https://<host>` of the check; under the test switch the loopback URL of
-/// `TEST_BASE_URL_ENV` when it is set.
-fn base_url(connector: &Connector) -> String {
+/// The agent of a connector's calls: HTTPS only, no redirect, every status an answer, bounded.
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(!cfg!(feature = "connector-loopback-http"))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(CALL_TIMEOUT))
+        .user_agent(format!("paseka-tg/{}", paseka_contracts::BUILD_VERSION))
+        .build()
+        .new_agent()
+}
+
+/// `https://<host>`; under the test switch the loopback URL of `TEST_BASE_URL_ENV` when it is
+/// set.
+pub(crate) fn base_url(host: &str) -> String {
     #[cfg(feature = "connector-loopback-http")]
     if let Some(url) = std::env::var(TEST_BASE_URL_ENV)
         .ok()
@@ -95,7 +103,7 @@ fn base_url(connector: &Connector) -> String {
     {
         return url;
     }
-    format!("https://{}", connector.host())
+    format!("https://{host}")
 }
 
 /// Whether `url` is `http://<loopback address literal>:<port>` with no path.

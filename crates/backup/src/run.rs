@@ -1,8 +1,8 @@
 //! `paseka-backup backup` (ADR-0118 sections 6, 8, 9 and 11): the spool, restic and its password,
 //! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
 //! and the stale spool files, the two lists, then per repository its init when it is a new local
-//! one, a `restic copy` of its source's new snapshot or a direct `restic backup`, and after its
-//! snapshot `forget` and `check`.
+//! one or an `s3:` one its probe does not find, a `restic copy` of its source's new snapshot or a
+//! direct `restic backup`, and after its snapshot `forget` and `check`.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -21,7 +21,7 @@ use crate::command::capture;
 use crate::config::{Config, Kind, NIGHTLY_TAG, Pre, Repository, Url};
 use crate::copy::{self, Copies, FINGERPRINTS, MIB};
 use crate::day::Day;
-use crate::init::{create, write_key};
+use crate::init::{create, exists, write_key};
 use crate::plan::{self, CommandState, Plan, shown_argv};
 use crate::restic::{Output, Restic, ended, sftp_options, url_arg};
 use crate::spool::{LOCK, Spool, write_atomic};
@@ -135,7 +135,7 @@ pub fn backup(
     for line in plan.skipped.iter().chain(&plan.unreadable) {
         report.line(line);
     }
-    for line in &plan.missing {
+    for line in &plan.failures {
         report.fail(line);
     }
     let phase = Instant::now();
@@ -275,7 +275,7 @@ fn command_state(
 }
 
 /// Whether this is the first use of section 8: no password file, and every repository local
-/// without a `config`.
+/// without a `config` or the `s3:` one of the R2 target, which its init probes.
 ///
 /// # Errors
 /// The one line of a password file that is missing outside the first use or cannot be opened.
@@ -284,11 +284,11 @@ fn first_use(config: &Config) -> Result<bool, String> {
     match File::open(file) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            if config
-                .repositories
-                .iter()
-                .all(|r| matches!(&r.url, Url::Local(path) if !holds_config(path)))
-            {
+            if config.repositories.iter().all(|r| match &r.url {
+                Url::Local(path) => !holds_config(path),
+                Url::S3 { .. } => true,
+                Url::Sftp { .. } | Url::Rclone(_) => false,
+            }) {
                 Ok(true)
             } else {
                 Err(format!(
@@ -618,8 +618,9 @@ enum Init {
     Failed,
 }
 
-/// `restic init` of a local repository without a `config`, with the chunker parameters of
-/// `source` so that a copy deduplicates, or a plain one with one warning line when that fails.
+/// `restic init` of a local repository without a `config` or an `s3:` one whose `restic cat
+/// config` fails, with the chunker parameters of `source` so that a copy deduplicates, or a plain
+/// one with one warning line when that fails.
 fn init(
     restic: &Restic,
     config: &Config,
@@ -628,10 +629,18 @@ fn init(
     report: &mut Report<impl Write>,
 ) -> Init {
     let name = &repository.name;
-    let Url::Local(path) = &repository.url else {
-        return Init::Ready;
+    let present = match &repository.url {
+        Url::Local(path) => holds_config(path),
+        Url::S3 { .. } => match exists(restic, repository) {
+            Ok(present) => present,
+            Err(problem) => {
+                report.fail(format_args!("paseka-backup: init: {name}: {problem}"));
+                return Init::Failed;
+            }
+        },
+        Url::Sftp { .. } | Url::Rclone(_) => true,
     };
-    if holds_config(path) {
+    if present {
         return Init::Ready;
     }
     let started = Instant::now();
@@ -649,7 +658,7 @@ fn init(
         Ok(()) => {
             report.line(format_args!(
                 "init {name}: {} ({} ms)",
-                shown(path),
+                repository.url,
                 started.elapsed().as_millis()
             ));
             made

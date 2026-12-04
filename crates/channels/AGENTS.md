@@ -45,6 +45,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   language. Such a message is never coalesced,
   recorded as owner text or logged with its data; a log line names at most a secret's name.
   Replies are plain text (`Outbox::plain`) with the reply keyboard of the form button or its
-  removal. Tests: `tests/stash.rs`.
+  removal. Saving `CLOUDFLARE_API_TOKEN` runs the R2 setup of `tg::r2` (ADR-0163) after the
+  write and before the answer: Cloudflare's verify, account list and bucket calls with the agent
+  and test switch of `connector.rs`, the entry `CLOUDFLARE_R2_BACKUP`, one outcome line in the
+  answer and the event from the locale files `tg/r2.en.txt` and `tg/r2.ru.txt`; deleting the token
+  deletes the entry. Tests: `tests/stash.rs`, `tests/r2.rs`.
 - `uds` is the one client of the modules' Unix-socket HTTP wire; the C1 and C6 clients build on it.
 - Check: `python3 -m ci.broad_check` from the repository root.

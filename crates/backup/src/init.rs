@@ -1,6 +1,6 @@
 //! `paseka-backup init` (ADR-0118 sections 2 and 8): the password file when it is absent, then
 //! each repository probed with `restic cat config` and created with `restic init` unless the probe
-//! exits 0.
+//! exits 0, and the failure line of an R2 entry that cannot be read (ADR-0163).
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::Instant;
 
-use crate::config::{Config, Repository};
+use crate::config::{Config, R2, Repository};
 use crate::restic::{Restic, ended, sftp_options, url_arg};
 use crate::run::Report;
 use crate::{Dirs, shown};
@@ -47,6 +47,9 @@ pub fn init(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: imp
     for repository in &config.repositories {
         one(&restic, config, repository, &mut report);
     }
+    if let R2::Failed(line) = &config.r2 {
+        report.fail(line);
+    }
     report.flush();
     u8::from(report.failures() > 0)
 }
@@ -56,18 +59,14 @@ fn one(restic: &Restic, config: &Config, repository: &Repository, report: &mut R
     let name = &repository.name;
     let url = &repository.url;
     let started = Instant::now();
-    let mut probe = restic.command(Some(repository));
-    probe.args(["cat", "config"]);
-    match restic.run(probe) {
-        Ok(out) if out.status.success() => {
+    match exists(restic, repository) {
+        Ok(true) => {
             report.line(format_args!("init {name}: {url} exists"));
             return;
         }
-        Ok(_) => {}
-        Err(e) => {
-            report.fail(format_args!(
-                "paseka-backup: init: {name}: restic cannot be run: {e}"
-            ));
+        Ok(false) => {}
+        Err(problem) => {
+            report.fail(format_args!("paseka-backup: init: {name}: {problem}"));
             return;
         }
     }
@@ -88,6 +87,19 @@ fn one(restic: &Restic, config: &Config, repository: &Repository, report: &mut R
         )),
         Err(problem) => report.fail(format_args!("paseka-backup: init: {name}: {problem}")),
     }
+}
+
+/// Whether `restic cat config` of `repository` exits 0.
+///
+/// # Errors
+/// `restic cannot be run: <reason>`.
+pub(crate) fn exists(restic: &Restic, repository: &Repository) -> Result<bool, String> {
+    let mut probe = restic.command(Some(repository));
+    probe.args(["cat", "config"]);
+    restic
+        .run(probe)
+        .map(|out| out.status.success())
+        .map_err(|e| format!("restic cannot be run: {e}"))
 }
 
 /// `restic init` of `repository`, with the chunker parameters of `source` when given so that its
