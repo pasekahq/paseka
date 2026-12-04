@@ -1,16 +1,17 @@
-//! The standard data types garmin provides (ADR-0160 sections 2 and 3): its stored days and
-//! workouts as C12's `steps_day` and `workout` records, sent as `data.<type>` events of at most
-//! [`BATCH`] records. One mapping serves the sync, the history's import and the replay; its
-//! `source_ref`s `garmin:steps:<day>` and `garmin:activity:<id>` are the keys consumers file by.
+//! The standard data types garmin provides (ADR-0160 sections 2 and 3, ADR-0165): its stored
+//! days, workouts and weigh-ins as C12's `steps_day`, `workout` and `weigh_in` records, sent as
+//! `data.<type>` events of at most [`BATCH`] records. One mapping serves the sync, the history's
+//! import and the replay; its `source_ref`s `garmin:steps:<day>`, `garmin:activity:<id>` and
+//! `garmin:weight:<samplePk>` are the keys consumers file by.
 
 use std::collections::BTreeSet;
 
-use paseka_contracts::generated::c12::{DataType, EventOut, StepsDay, Workout};
+use paseka_contracts::generated::c12::{DataType, EventOut, StepsDay, WeighIn, Workout};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
 use crate::sync::Found;
-use crate::time::parse_date;
+use crate::time::{date, parse_date};
 use crate::tools::{Fail, internal};
 
 /// The most records of one `data.<type>` event.
@@ -25,7 +26,7 @@ const MAX_OFFSET: i64 = 18 * 3_600;
 pub enum Pick<'a> {
     /// Every record of a day on or after the day given, or every record.
     From(Option<&'a str>),
-    /// The records of these keys: days for `steps_day`, Garmin ids for `workout`.
+    /// The records of these keys: days for `steps_day`, Garmin ids for `workout` and `weigh_in`.
     Keys(&'a BTreeSet<String>),
 }
 
@@ -62,6 +63,29 @@ struct WorkoutRow {
     avg_hr: Option<i64>,
     elevation_gain_m: Option<i64>,
     utc_offset: Option<i64>,
+}
+
+/// A stored weigh-in row.
+struct WeighRow {
+    id: String,
+    day: String,
+    at: i64,
+    utc_offset: i64,
+    grams: i64,
+    source_type: Option<String>,
+}
+
+const WEIGH_COLUMNS: &str = "SELECT id, day, at, utc_offset, grams, source_type FROM weigh_in";
+
+fn weigh_row(r: &Row<'_>) -> rusqlite::Result<WeighRow> {
+    Ok(WeighRow {
+        id: r.get(0)?,
+        day: r.get(1)?,
+        at: r.get(2)?,
+        utc_offset: r.get(3)?,
+        grams: r.get(4)?,
+        source_type: r.get(5)?,
+    })
 }
 
 const DAY_COLUMNS: &str = "SELECT day, steps, goal FROM day";
@@ -178,6 +202,41 @@ fn workout_record(row: &WorkoutRow) -> Result<Workout, String> {
     })
 }
 
+/// The `weigh_in` record of a stored weigh-in, or why it forms none.
+fn weigh_record(row: &WeighRow) -> Result<WeighIn, String> {
+    let id = row.id.trim();
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("its id is not 1 to 64 letters and digits".to_owned());
+    }
+    if parse_date(&row.day).is_none() {
+        return Err("its day is not YYYY-MM-DD".to_owned());
+    }
+    let offset = offset_text(row.utc_offset)?;
+    let local = row.at + row.utc_offset;
+    let secs = local.rem_euclid(86_400);
+    let wall = format!(
+        "{}T{:02}:{:02}:{:02}",
+        date(local.div_euclid(86_400)),
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    );
+    Ok(WeighIn {
+        source_ref: format!("garmin:weight:{id}"),
+        at: format!("{wall}{offset}"),
+        at_local: wall[..16].replace('T', " "),
+        day: row.day.clone(),
+        weight_g: measure(Some(row.grams), |g| g > 0)
+            .ok_or_else(|| "its weight is not above 0".to_owned())?,
+        source_type: row.source_type.clone().filter(|t| {
+            t.len() <= 64
+                && t.starts_with(|c: char| c.is_ascii_lowercase())
+                && t.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        }),
+    })
+}
+
 /// `records` as `data.<ty>` events of at most [`BATCH`] each.
 fn batches(ty: DataType, records: &[Value]) -> Vec<EventOut> {
     records
@@ -259,6 +318,20 @@ pub fn send(conn: &Connection, ty: DataType, pick: Pick<'_>) -> Result<Sent, Fai
                 }
             }
         }
+        DataType::WeighIn => {
+            let order = "day, at, id";
+            for row in rows(conn, WEIGH_COLUMNS, "id", order, pick, weigh_row)? {
+                match weigh_record(&row) {
+                    Ok(record) => {
+                        records.push(serde_json::to_value(record).map_err(|e| record_error(&e))?);
+                    }
+                    Err(cause) => defects.push(json!({
+                        "source_ref": format!("garmin:weight:{}", row.id.trim()),
+                        "cause": cause,
+                    })),
+                }
+            }
+        }
     }
     Ok(Sent {
         events: batches(ty, &records),
@@ -267,20 +340,25 @@ pub fn send(conn: &Connection, ty: DataType, pick: Pick<'_>) -> Result<Sent, Fai
     })
 }
 
-/// The records a sync or an import added or changed, both types: the events and the answer's
-/// `sent` (`{steps_day, workout, defects}`).
+/// The records a sync or an import added or changed, every type: the events and the answer's
+/// `sent` (`{steps_day, workout, weigh_in, defects}`).
 ///
 /// # Errors
 /// A store error.
 pub fn send_found(conn: &Connection, found: &Found) -> Result<(Value, Vec<EventOut>), Fail> {
     let steps = send(conn, DataType::StepsDay, Pick::Keys(&found.new_steps))?;
     let workouts = send(conn, DataType::Workout, Pick::Keys(&found.new_workouts))?;
+    let weighs = send(conn, DataType::WeighIn, Pick::Keys(&found.new_weigh_ins))?;
+    let mut defects = workouts.defects;
+    defects.extend(weighs.defects);
     let summary = json!({
         "steps_day": steps.records,
         "workout": workouts.records,
-        "defects": workouts.defects,
+        "weigh_in": weighs.records,
+        "defects": defects,
     });
     let mut events = steps.events;
     events.extend(workouts.events);
+    events.extend(weighs.events);
     Ok((summary, events))
 }

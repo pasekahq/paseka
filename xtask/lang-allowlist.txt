@@ -136,6 +136,7 @@ debt   crates/plugin-activity/src/report.rs 3
 debt   crates/plugin-activity/src/source.rs 66
 debt   crates/plugin-activity/src/tools.rs 11
 input  crates/plugin-activity/tests/sources.rs
+input  crates/plugin-activity/tests/weight.rs
 debt   crates/plugin-finances/src/import.rs 23
 debt   crates/plugin-finances/src/money.rs 19
 debt   crates/plugin-finances/src/payday.rs 51

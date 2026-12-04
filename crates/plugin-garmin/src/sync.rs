@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::garmin::{self, Activity, DaySteps, PAGE, STEPS_SPAN, Trouble};
+use crate::garmin::{self, Activity, DaySteps, PAGE, STEPS_SPAN, Trouble, WeighIn};
 use crate::net::Https;
 use crate::store::sql;
 use crate::time::{date, day_of_start, parse_date};
@@ -67,6 +67,10 @@ pub struct Found {
     pub step_days: usize,
     /// Workouts read.
     pub activities: usize,
+    /// The Garmin ids of the weigh-ins added or changed in any stored field (ADR-0165).
+    pub new_weigh_ins: BTreeSet<String>,
+    /// Weigh-ins read.
+    pub weigh_ins: usize,
 }
 
 /// The token of the key: the stored one while it has an hour left, else a new one.
@@ -233,6 +237,86 @@ pub fn store_activities(
     Ok(())
 }
 
+/// Stores `list`, each by its id, with `offset` for a weigh-in whose own offset is unknown, and
+/// adds to `found` the weigh-ins added or changed.
+///
+/// # Errors
+/// A database error.
+pub fn store_weigh_ins(
+    conn: &Connection,
+    list: &[WeighIn],
+    offset: i64,
+    now: i64,
+    found: &mut Found,
+) -> Result<(), String> {
+    for w in list {
+        let row = (
+            w.day.clone(),
+            w.at,
+            w.utc_offset.unwrap_or(offset),
+            w.grams,
+            w.source_type.clone(),
+        );
+        let before: Option<(String, i64, i64, i64, Option<String>)> = conn
+            .query_row(
+                "SELECT day, at, utc_offset, grams, source_type FROM weigh_in WHERE id = ?1",
+                params![w.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| sql(&e))?;
+        // A weigh-in stored with the owner's offset keeps it while Garmin still gives none.
+        let row = match (&before, w.utc_offset) {
+            (Some(b), None) => (row.0, row.1, b.2, row.3, row.4),
+            _ => row,
+        };
+        conn.execute(
+            "INSERT INTO weigh_in (id, day, at, utc_offset, grams, source_type, synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET day = ?2, at = ?3, utc_offset = ?4, grams = ?5,
+               source_type = ?6, synced_at = ?7",
+            params![w.id, row.0, row.1, row.2, row.3, row.4, now],
+        )
+        .map_err(|e| sql(&e))?;
+        if before.as_ref() != Some(&row) {
+            found.new_weigh_ins.insert(w.id.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Reads the weigh-ins of the calendar days `from` to `to` and stores them.
+///
+/// # Errors
+/// Garmin refused the key, could not be reached, or the store failed.
+pub fn sync_weigh_ins(
+    conn: &Connection,
+    source: &mut Source<'_>,
+    now: i64,
+    offset: i64,
+    from: &str,
+    to: &str,
+    found: &mut Found,
+) -> Result<(), Trouble> {
+    let list = garmin::parse_weigh_ins(&fetch(conn, source, now, &garmin::weight_path(from, to))?);
+    found.weigh_ins += list.len();
+    store_weigh_ins(conn, &list, offset, now, found).map_err(Trouble::Failed)
+}
+
+/// Every weigh-in Garmin keeps, read from [`garmin::WEIGHT_HISTORY_FROM`] to `today`.
+///
+/// # Errors
+/// Garmin refused the key or could not be reached.
+pub fn all_weigh_ins(
+    conn: &Connection,
+    source: &mut Source<'_>,
+    now: i64,
+    today: &str,
+) -> Result<Vec<WeighIn>, Trouble> {
+    let path = garmin::weight_path(garmin::WEIGHT_HISTORY_FROM, today);
+    Ok(garmin::parse_weigh_ins(&fetch(conn, source, now, &path)?))
+}
+
 /// Reads the days `from` to `to` (inclusive, day counts) of steps and workouts and stores them.
 ///
 /// # Errors
@@ -302,9 +386,9 @@ pub fn all_activities(
     Ok(out)
 }
 
-/// The preview of the history's import: workouts by type with the first date, and the days of
-/// steps it would read.
-pub fn preview(list: &[Activity], step_days: i64) -> Value {
+/// The preview of the history's import: workouts by type with the first date, the days of
+/// steps it would read, and, when they were read, the weigh-ins with the day of the first.
+pub fn preview(list: &[Activity], step_days: i64, weigh_ins: Option<&[WeighIn]>) -> Value {
     let mut by_kind: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for a in list {
         *by_kind.entry(a.kind.as_str()).or_default() += 1;
@@ -314,12 +398,30 @@ pub fn preview(list: &[Activity], step_days: i64) -> Value {
         .filter_map(|a| a.start_local.get(..10))
         .min()
         .map(str::to_owned);
-    json!({
+    let mut out = json!({
         "activities": list.len(),
         "by_type": by_kind,
         "first_day": first,
         "step_days": step_days,
-    })
+    });
+    if let Some(weighs) = weigh_ins {
+        out["weigh_ins"] = json!(weighs.len());
+        out["weigh_ins_since"] = json!(weighs.iter().map(|w| w.day.as_str()).min());
+    }
+    out
+}
+
+/// Records the outcome of a weigh-in request: its trouble as one line, or none.
+///
+/// # Errors
+/// A database error.
+pub fn record_weight(conn: &Connection, trouble: Option<&Trouble>) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sync SET weight_trouble = ?1 WHERE id = 1",
+        params![trouble.map(Trouble::detail)],
+    )
+    .map(|_| ())
+    .map_err(|e| sql(&e))
 }
 
 /// Records the outcome of a sync try.

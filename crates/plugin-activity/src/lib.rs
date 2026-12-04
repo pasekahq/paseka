@@ -11,6 +11,7 @@ pub mod source;
 pub mod store;
 pub mod time;
 pub mod tools;
+pub mod weight;
 
 use std::path::Path;
 

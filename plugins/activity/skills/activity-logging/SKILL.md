@@ -1,6 +1,6 @@
 ---
 name: activity-logging
-description: Log the owner's activity (push-ups, steps, runs, any kind he made his own) into the activity plugin «Спорт и движение», set his goals by day or week, and answer how he is doing against them.
+description: Log the owner's activity (push-ups, steps, runs, any kind he made his own) and his weigh-ins into the activity plugin «Спорт и движение», set his goals by day or week, and answer how he is doing against them.
 ---
 
 # Activity logging («Спорт и движение»)
@@ -53,6 +53,16 @@ program computes every number; you only pass the owner's words and show its answ
 11. **Where to edit.** Kinds and goals, and where each watch type goes, can also be edited in
     Settings → Plugins → «Спорт и движение»; the tab shows the goals, the day's entries, the week
     and 30 days.
+
+12. **Weight is not a kind** (ADR-0165). A weigh-in the owner names goes to
+    `activity_weight_log` with `weight_kg` exactly as he said it (decimal text), `words`
+    verbatim and `at` only when he names a time; never `activity_log`, never a kind «weight».
+    A scale connector (such as garmin) brings weigh-ins by itself; when the owner also types the
+    scale's number, the program files it into the same weigh-in (`joined`) and names both
+    sources. The same weight by hand within the hour is `duplicate`; set `force` only when he
+    says he weighed again. «How much do I weigh», «how did my weight change»: `activity_weight`
+    (`last`, its `change_30d_kg`, the day series); a wrong weigh-in is `activity_weight_correct`
+    with its `id` and a `reason`.
 
 Steps and running are built in; the calorie balance (spent against eaten) is out of scope.
 See `references/examples.md`.

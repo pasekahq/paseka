@@ -2050,7 +2050,8 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
 }
 
 /// The client operation `plugins` lists each real package's declared data types (ADR-0160
-/// section 6): garmin provides and activity consumes steps and workouts, nutrition neither.
+/// section 6): garmin provides and activity consumes steps, workouts and weigh-ins (ADR-0165),
+/// nutrition neither.
 #[test]
 fn the_plugins_operation_gives_the_packages_data_types() {
     let (_scratch, settings) = install("data-types");
@@ -2070,7 +2071,11 @@ fn the_plugins_operation_gives_the_packages_data_types() {
         let entry = entries.iter().find(|e| e.name == name).unwrap();
         (entry.provides.clone(), entry.consumes.clone())
     };
-    let both = Some(vec![DataType::StepsDay, DataType::Workout]);
+    let both = Some(vec![
+        DataType::StepsDay,
+        DataType::Workout,
+        DataType::WeighIn,
+    ]);
     assert_eq!(types("garmin"), (both.clone(), Some(vec![])));
     assert_eq!(types("activity"), (Some(vec![]), both));
     assert_eq!(types("nutrition"), (Some(vec![]), Some(vec![])));

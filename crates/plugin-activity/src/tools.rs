@@ -161,6 +161,9 @@ pub fn call(
         "activity_goals" => report::goals(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_types" => crate::source::types(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_type_set" => crate::source::type_set(conn, ctx, &parse(args)?),
+        "activity_weight_log" => crate::weight::log(conn, ctx, &parse(args)?),
+        "activity_weight_correct" => crate::weight::correct(conn, ctx, &parse(args)?),
+        "activity_weight" => crate::weight::report(conn, ctx, &parse(args)?).map(Done::only),
         crate::source::DATA_TOOL => Err(invalid(format!(
             "{} is called by the host with a data event",
             crate::source::DATA_TOOL

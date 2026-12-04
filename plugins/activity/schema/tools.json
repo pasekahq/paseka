@@ -395,7 +395,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}, or {records, imported: 0, repeated: true} for an event already handled"
+   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}; for data.weigh_in {records, imported, linked (joined to a weigh-in by hand or of another connector), updated, skipped: [{source_ref, cause}]}; or {records, imported: 0, repeated: true} for an event already handled"
   }
  },
  "activity_source_types": {
@@ -440,6 +440,120 @@
   "output": {
    "type": "object",
    "description": "{saved: {the type as activity_source_types lists it}, imported, held}"
+  }
+ },
+ "activity_weight_log": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "weight_kg"
+   ],
+   "properties": {
+    "weight_kg": {
+     "type": [
+      "string",
+      "number"
+     ],
+     "description": "The weight in kg as the owner said it (\"78.4\", \"78,4\"); never a guess."
+    },
+    "at": {
+     "type": "string",
+     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+    },
+    "day": {
+     "type": "string",
+     "description": "The web form's logical day YYYY-MM-DD (with time), instead of at; empty is today."
+    },
+    "time": {
+     "type": "string",
+     "description": "The web form's local HH:MM (with day), instead of at; empty is now, or noon of a past day."
+    },
+    "words": {
+     "type": "string",
+     "description": "The owner's words verbatim."
+    },
+    "origin": {
+     "type": "string",
+     "enum": [
+      "chat",
+      "web"
+     ]
+    },
+    "force": {
+     "type": "boolean",
+     "description": "Log even when the same weight was logged by hand within the hour (the owner says it is another weigh-in)."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{logged: {id, day, local_at, weight_kg, text, detail, sources: [{source, label, origin, weight_kg, local_at, words?}], fixed, revision}, joined (it joined a connector's weigh-in), note}"
+  }
+ },
+ "activity_weight_correct": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "reason"
+   ],
+   "properties": {
+    "id": {
+     "type": [
+      "integer",
+      "string"
+     ],
+     "description": "The weigh-in's id from activity_weight."
+    },
+    "reason": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Why, in a few words."
+    },
+    "delete": {
+     "type": "boolean",
+     "description": "Delete the weigh-in."
+    },
+    "weight_kg": {
+     "type": [
+      "string",
+      "number"
+     ],
+     "description": "The right weight in kg."
+    },
+    "at": {
+     "type": "string",
+     "description": "The right local time: HH:MM of the weigh-in's own day, or YYYY-MM-DD HH:MM."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{weigh_in: {id, day, local_at, weight_kg, text, detail, sources, fixed, revision}} or {deleted: id}"
+  }
+ },
+ "activity_weight": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "type": "string",
+     "description": "The last day shown, YYYY-MM-DD; today by default."
+    },
+    "days": {
+     "type": "integer",
+     "minimum": 7,
+     "maximum": 366,
+     "description": "How many days up to to; 90 by default."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{unit: kg, from, to, last: Stat {value, target: null, state: unknown, unit: kg, note}, last_weigh_in: {id, day, local_at, weight_kg, text, detail, sources, fixed, revision, change_30d_kg} | null, metrics: [weight_kg], days: [{day, weight_kg | null}], floor (the whole kg under the period's lowest, where the chart starts), records: [weigh-ins oldest first, at most 60, each {id, day, local_at, weight_kg, text, detail, sources, fixed, revision}], count}"
   }
  }
 }

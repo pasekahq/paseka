@@ -1,16 +1,16 @@
-# The garmin data connector (ADR-0151, ADR-0160): the owner's Garmin steps and workouts through
-# Garmin's official Personal API with the owner's own key, saved with /secret, sent as the C12
-# types `steps_day` and `workout`. Its JSON form is C12 `Manifest`; read with the strict TOML
+# The garmin data connector (ADR-0151, ADR-0160, ADR-0165): the owner's Garmin steps, workouts and
+# weigh-ins through Garmin's official Personal API with the owner's own key, saved with /secret,
+# sent as the C12 types `steps_day`, `workout` and `weigh_in`. Its JSON form is C12 `Manifest`; read with the strict TOML
 # subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.2.0"
-contract = "0.1.9"
+version = "0.3.0"
+contract = "0.1.13"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"
 title_ru = "Garmin"
-summary_en = "Steps and workouts from your Garmin watch appear in «Sport and movement» by themselves, every hour, without doubles. You need your own Garmin Personal API key: create it in Garmin Connect (Settings → Personal API) and send the bot /secret with the name GARMIN_API_KEY. The key lasts up to a year; Garmin's API for individuals is new and may change."
-summary_ru = "Шаги и тренировки с часов Garmin сами появляются в «Спорт и движение» каждый час, без дублей. Нужен ваш ключ Garmin Personal API: создайте его в Garmin Connect (Настройки → Personal API) и отправьте боту /secret с именем GARMIN_API_KEY. Ключ действует до года; API Garmin для частных лиц новый и может меняться."
+summary_en = "Steps and workouts from your Garmin watch, and weigh-ins from an Index scale or typed into Garmin Connect, appear in «Sport and movement» by themselves, every hour, without doubles. You need your own Garmin Personal API key: create it in Garmin Connect (Settings → Personal API) and send the bot /secret with the name GARMIN_API_KEY. The key lasts up to a year; Garmin's API for individuals is new and may change."
+summary_ru = "Шаги и тренировки с часов Garmin и взвешивания (весы Index или вес, введённый в Garmin Connect) сами появляются в «Спорт и движение» каждый час, без дублей. Нужен ваш ключ Garmin Personal API: создайте его в Garmin Connect (Настройки → Personal API) и отправьте боту /secret с именем GARMIN_API_KEY. Ключ действует до года; API Garmin для частных лиц новый и может меняться."
 program = "paseka-plugin-garmin"
 evals = "evals"
 
@@ -47,8 +47,8 @@ output = "schema/tools.json#/garmin_status/output"
 name = "garmin_sync"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Sync now: read the last days (3 by default, at most 14) of steps and workouts from Garmin; «Sport and movement» imports what changed by itself. The host runs it every hour; call it only when the owner asks."
-description_ru = "Синхронизировать сейчас: шаги и тренировки за последние дни (по умолчанию 3, не больше 14); «Спорт и движение» заберёт изменения сам. Хост делает это каждый час."
+description_en = "Sync now: read the last days (3 by default, at most 14) of steps, workouts and weigh-ins from Garmin; «Sport and movement» imports what changed by itself. The host runs it every hour; call it only when the owner asks."
+description_ru = "Синхронизировать сейчас: шаги, тренировки и взвешивания за последние дни (по умолчанию 3, не больше 14); «Спорт и движение» заберёт изменения сам. Хост делает это каждый час."
 input = "schema/tools.json#/garmin_sync/input"
 output = "schema/tools.json#/garmin_sync/output"
 
@@ -56,8 +56,8 @@ output = "schema/tools.json#/garmin_sync/output"
 name = "garmin_history"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "The history from the watch: preview (how many workouts by type since when, and the days of steps; nothing stored) or import (once, only after the owner saw the preview and said yes); import_files reads Garmin's JSON files put into the plugin's import/ directory by the operator. Nothing is doubled."
-description_ru = "История с часов: preview (сколько тренировок по типам и с какого дня, дни шагов; ничего не пишет) или import (один раз, только после предпросмотра и «да» владельца). Дублей не бывает."
+description_en = "The history from the watch: preview (how many workouts by type since when, the days of steps and the weigh-ins; nothing stored) or import (once, only after the owner saw the preview and said yes); import_files reads Garmin's JSON files put into the plugin's import/ directory by the operator. Nothing is doubled."
+description_ru = "История с часов: preview (сколько тренировок по типам и с какого дня, дни шагов, взвешивания; ничего не пишет) или import (один раз, только после предпросмотра и «да» владельца). Дублей не бывает."
 input = "schema/tools.json#/garmin_history/input"
 output = "schema/tools.json#/garmin_history/output"
 
@@ -74,8 +74,8 @@ output = "schema/tools.json#/garmin_waiting/output"
 name = "garmin_replay"
 kind = "write"
 faces = ["client"]
-description_en = "Send the stored records of a type again (steps_day or workout, from a day on when given) as data events; the host calls it when a consumer of the type is turned on. Consumers keep each record once, so nothing is doubled."
-description_ru = "Отправить сохранённые записи типа заново (steps_day или workout, с указанного дня) событиями данных; хост вызывает это, когда включается потребитель типа. Дублей не бывает."
+description_en = "Send the stored records of a type again (steps_day, workout or weigh_in, from a day on when given) as data events; the host calls it when a consumer of the type is turned on. Consumers keep each record once, so nothing is doubled."
+description_ru = "Отправить сохранённые записи типа заново (steps_day, workout или weigh_in, с указанного дня) событиями данных; хост вызывает это, когда включается потребитель типа. Дублей не бывает."
 input = "schema/tools.json#/garmin_replay/input"
 output = "schema/tools.json#/garmin_replay/output"
 
@@ -87,10 +87,23 @@ replay = "garmin_replay"
 type = "workout"
 replay = "garmin_replay"
 
+[[provides]]
+type = "weigh_in"
+replay = "garmin_replay"
+
 [[setting]]
 key = "history_days"
 type = "int"
 default = "60"
 label_en = "Steps from the history, days (1-365)"
 label_ru = "Шаги из истории, дней (1–365)"
+dated = false
+
+# Weigh-ins (ADR-0165): on by default; off, the sync and the history read no weigh-in.
+[[setting]]
+key = "weight"
+type = "bool"
+default = "true"
+label_en = "Weigh-ins (Index scale and weight entered in Garmin Connect)"
+label_ru = "Взвешивания (весы Index и вес, введённый в Garmin Connect)"
 dated = false

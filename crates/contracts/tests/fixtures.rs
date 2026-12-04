@@ -620,6 +620,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.granted.json");
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
+    roundtrip::<c::Event>("c12/valid/Event.data_weigh_in.json");
     roundtrip::<c::Event>("c12/valid/Event.data_workout.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
     roundtrip::<c::GoalState>("c12/valid/GoalState.food.json");
@@ -652,6 +653,9 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::StepsDayPayload>("c12/valid/StepsDayPayload.two.json");
     roundtrip::<c::View>("c12/valid/View.web.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
+    roundtrip::<c::WeighIn>("c12/valid/WeighIn.minimal.json");
+    roundtrip::<c::WeighIn>("c12/valid/WeighIn.scale.json");
+    roundtrip::<c::WeighInPayload>("c12/valid/WeighInPayload.two.json");
     roundtrip::<c::Workout>("c12/valid/Workout.run.json");
     roundtrip::<c::Workout>("c12/valid/Workout.unmeasured.json");
     roundtrip::<c::WorkoutPayload>("c12/valid/WorkoutPayload.two.json");

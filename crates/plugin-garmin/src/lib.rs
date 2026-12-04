@@ -1,6 +1,6 @@
-//! The program of the garmin connector (ADR-0151, ADR-0160): one C12 `Request` in, one `Response`
-//! out; the store, its migrations, the sync through Garmin's Personal API over the host's broker,
-//! and the `steps_day` and `workout` records.
+//! The program of the garmin connector (ADR-0151, ADR-0160, ADR-0165): one C12 `Request` in, one
+//! `Response` out; the store, its migrations, the sync through Garmin's Personal API over the
+//! host's broker, and the `steps_day`, `workout` and `weigh_in` records.
 
 #![forbid(unsafe_code)]
 
@@ -81,12 +81,27 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day: c.day.clone(),
         ru: matches!(c.lang, ContextLang::Ru),
         key,
+        // On unless the owner turned it off (ADR-0165).
+        weight: request
+            .settings
+            .get("weight")
+            .and_then(Value::as_str)
+            .is_none_or(|v| v.trim() != "false"),
         history_days: setting("history_days")
             .unwrap_or(sync::HISTORY_DAYS)
             .clamp(1, sync::MAX_HISTORY_DAYS),
         broker: request.broker.clone(),
         store: request.store.clone(),
+        words: locale(Path::new(&request.package)),
     })
+}
+
+/// The texts of the package's `locale.json` by key; none when it is missing or not an object.
+fn locale(package: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read(package.join("locale.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The response to `request`, reaching Garmin through the run's broker.

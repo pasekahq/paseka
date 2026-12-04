@@ -205,6 +205,7 @@ window.PasekaI18n = (function () {
       matrix_avg: 'Среднее',
       today_mark: 'сегодня',
       series_none: 'За этот период данных нет.',
+      series_from: 'шкала от {v}',
       form_args: 'Что записать (JSON)',
       form_save: 'Записать',
       form_saved: 'Записано.',
@@ -315,6 +316,7 @@ window.PasekaI18n = (function () {
       src_title: 'Источники',
       src_type_steps_day: 'шаги за день',
       src_type_workout: 'тренировки',
+      src_type_weigh_in: 'взвешивания',
       src_connect: 'Подключить',
       src_disconnect: 'Отключить',
       src_disconnect_confirm: 'Отключить {t}? Ключ {k} останется сохранённым: чтобы подключить снова, просто включите {t}.',
@@ -468,6 +470,7 @@ window.PasekaI18n = (function () {
       core_goal_nudges: 'Подсказки по целям: правила',
 
       nutrient_energy: 'Энергия',
+      nutrient_weight: 'Вес',
       nutrient_protein: 'Белок',
       nutrient_fat: 'Жиры',
       nutrient_carbs: 'Углеводы',
@@ -477,6 +480,7 @@ window.PasekaI18n = (function () {
       nutrient_caffeine: 'Кофеин',
       nutrient_salt: 'Соль',
       unit_kcal: 'ккал',
+      unit_kg: 'кг',
       unit_g: 'г',
       unit_mg: 'мг',
 
@@ -681,6 +685,7 @@ window.PasekaI18n = (function () {
       matrix_avg: 'Average',
       today_mark: 'today',
       series_none: 'No data for this period.',
+      series_from: 'scale from {v}',
       form_args: 'What to record (JSON)',
       form_save: 'Record',
       form_saved: 'Recorded.',
@@ -791,6 +796,7 @@ window.PasekaI18n = (function () {
       src_title: 'Sources',
       src_type_steps_day: 'steps by day',
       src_type_workout: 'workouts',
+      src_type_weigh_in: 'weigh-ins',
       src_connect: 'Connect',
       src_disconnect: 'Disconnect',
       src_disconnect_confirm: 'Disconnect {t}? The key {k} stays saved: to connect it again, just turn {t} on.',
@@ -944,6 +950,7 @@ window.PasekaI18n = (function () {
       core_goal_nudges: 'Goal nudges: rules',
 
       nutrient_energy: 'Energy',
+      nutrient_weight: 'Weight',
       nutrient_protein: 'Protein',
       nutrient_fat: 'Fat',
       nutrient_carbs: 'Carbs',
@@ -953,6 +960,7 @@ window.PasekaI18n = (function () {
       nutrient_caffeine: 'Caffeine',
       nutrient_salt: 'Salt',
       unit_kcal: 'kcal',
+      unit_kg: 'kg',
       unit_g: 'g',
       unit_mg: 'mg',
 

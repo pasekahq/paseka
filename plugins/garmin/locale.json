@@ -1,0 +1,14 @@
+{
+  "history.weigh_ins": {
+    "en": "; weigh-ins: {n} since {first}",
+    "ru": "; взвешиваний: {n} с {first}"
+  },
+  "status.weight_off": {
+    "en": "Weigh-ins are not read: the setting «Weigh-ins» is off.",
+    "ru": "Взвешивания не загружаются: настройка «Взвешивания» выключена."
+  },
+  "status.weight_failed": {
+    "en": "Weigh-ins: the last read failed; steps and workouts go on as usual.",
+    "ru": "Взвешивания: последняя загрузка не удалась; шаги и тренировки идут как обычно."
+  }
+}

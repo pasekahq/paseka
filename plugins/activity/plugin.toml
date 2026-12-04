@@ -2,14 +2,14 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.2.0"
-contract = "0.1.9"
+version = "0.3.0"
+contract = "0.1.13"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
 title_ru = "Спорт и движение"
-summary_en = "The bot keeps your activity journal: Steps and Running are built in and fill themselves from a connected watch (Steps can also be turned on by hand); create your own kinds (push-ups, yoga) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0."
-summary_ru = "Бот ведёт журнал активности: «Шаги» и «Бег» встроены и заполняются сами с подключённых часов («Шаги» можно включить и вручную); свои виды (отжимания, йога) и цели на день или неделю заводите сами, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0."
+summary_en = "The bot keeps your activity journal: Steps and Running are built in and fill themselves from a connected watch (Steps can also be turned on by hand); create your own kinds (push-ups, yoga) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0. Weight: tell it «weight 78.4» or log it on the tab, or let a connected scale (Garmin) bring the weigh-ins; the tab shows the last one and the chart."
+summary_ru = "Бот ведёт журнал активности: «Шаги» и «Бег» встроены и заполняются сами с подключённых часов («Шаги» можно включить и вручную); свои виды (отжимания, йога) и цели на день или неделю заводите сами, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0. Вес: напишите «вес 78,4» или запишите на вкладке, а подключённые весы (Garmin) принесут взвешивания сами; на вкладке — последний вес и график."
 program = "paseka-plugin-activity"
 evals = "evals"
 
@@ -133,11 +133,38 @@ input = "schema/tools.json#/activity_source_type_set/input"
 output = "schema/tools.json#/activity_source_type_set/output"
 
 [[tool]]
+name = "activity_weight_log"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store one weigh-in the owner named (ADR-0165): weight_kg exactly as said («78.4»), words verbatim, at the local time when given (now by default, never in the future). Weight is not a kind: never use activity_log for it. A weigh-in a connected scale already sent at about the same time and weight becomes one weigh-in with both sources. The same weight by hand within the hour is refused as a duplicate unless force is set. Report the weight and the note."
+description_ru = "Записать взвешивание со слов владельца: weight_kg ровно как названо, слова дословно, время если названо (по умолчанию сейчас). Вес — не вид активности: не записывать его через activity_log. То же взвешивание с весов в то же время становится одним, с обоими источниками."
+input = "schema/tools.json#/activity_weight_log/input"
+output = "schema/tools.json#/activity_weight_log/output"
+
+[[tool]]
+name = "activity_weight_correct"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Correct a weigh-in (its id from activity_weight): the right weight_kg or local time at, or delete it; always give the reason. Keeps the previous version; a corrected value is the owner's and no later sync overrides it."
+description_ru = "Исправить взвешивание (id из activity_weight): вес или время, или удалить; всегда с причиной. Прежняя версия сохраняется, исправленное значение не перезаписывается синхронизацией."
+input = "schema/tools.json#/activity_weight_correct/input"
+output = "schema/tools.json#/activity_weight_correct/output"
+
+[[tool]]
+name = "activity_weight"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The owner's weight: the last weigh-in with its change over 30 days, each day's weight over a period (90 days up to to by default; null on a day without a weigh-in, never 0), and the period's weigh-ins with their ids and sources (by hand, Garmin, ...). Answers «how much do I weigh», «how did my weight change»."
+description_ru = "Вес владельца: последнее взвешивание и изменение за 30 дней, вес по дням за период (по умолчанию 90 дней) и взвешивания периода с id и источниками."
+input = "schema/tools.json#/activity_weight/input"
+output = "schema/tools.json#/activity_weight/output"
+
+[[tool]]
 name = "activity_data"
 kind = "write"
 faces = []
-description_en = "Takes a connector's steps_day and workout records (the host delivers them): each is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; a record of the same workout or day's steps as another connector's entry joins that entry, which shows the primary source's values first; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
-description_ru = "Принимает записи шагов и тренировок от коннекторов: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; та же тренировка или шаги дня от второго коннектора присоединяются к записи первого, данные основного источника — первыми; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
+description_en = "Takes a connector's steps_day, workout and weigh_in records (the host delivers them); a weigh-in goes to the weight (ADR-0165), joining the same weigh-in by hand or from another connector. A steps or workout record is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; a record of the same workout or day's steps as another connector's entry joins that entry, which shows the primary source's values first; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
+description_ru = "Принимает записи шагов, тренировок и взвешиваний от коннекторов; взвешивание идёт в вес и сливается с тем же взвешиванием вручную или из другого коннектора. Шаги и тренировки: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; та же тренировка или шаги дня от второго коннектора присоединяются к записи первого, данные основного источника — первыми; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
 input = "schema/tools.json#/activity_data/input"
 output = "schema/tools.json#/activity_data/output"
 
@@ -173,12 +200,16 @@ name = "activity.day_changed"
 payload = "schema/events.json#/day_changed"
 description_en = "A connector's entries of a day were added, updated or decided by the owner: the day."
 
-# Steps and workouts from any connector, by type (ADR-0160 section 3): optional, the plugin works
-# with no connector.
+# Steps, workouts and weigh-ins from any connector, by type (ADR-0160 section 3, ADR-0165):
+# optional, the plugin works with no connector.
 [[consumes]]
 type = "steps_day"
 tool = "activity_data"
 
 [[consumes]]
 type = "workout"
+tool = "activity_data"
+
+[[consumes]]
+type = "weigh_in"
 tool = "activity_data"

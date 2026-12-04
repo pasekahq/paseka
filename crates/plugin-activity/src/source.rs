@@ -1,5 +1,5 @@
 //! Sources (ADR-0160 sections 3 and 4): the `steps_day` and `workout` records of any connector
-//! become the owner's entries. The host delivers each `data.<type>` event to `activity_data`,
+//! become the owner's entries (a `weigh_in` record goes to [`crate::weight`], ADR-0165). The host delivers each `data.<type>` event to `activity_data`,
 //! which:
 //!
 //! - writes each record as an entry with `origin = source:<connector>` and its `source_ref`; a
@@ -1123,7 +1123,10 @@ fn wait_for_type(
 
 /// The primary source: the setting `primary_source`, else the first connector a record was filed
 /// from; none before any.
-fn primary(conn: &Connection, ctx: &Ctx) -> Result<Option<String>, Fail> {
+///
+/// # Errors
+/// A store error.
+pub(crate) fn primary(conn: &Connection, ctx: &Ctx) -> Result<Option<String>, Fail> {
     if let Some(name) = &ctx.primary_source {
         return Ok(Some(name.clone()));
     }
@@ -1335,6 +1338,7 @@ pub fn follow_primary(
     for id in shared {
         refile(&tx, ctx, id, "the primary source changed", &mut counts)?;
     }
+    crate::weight::follow_primary(&tx, ctx)?;
     tx.execute("UPDATE source_primary SET applied = ?1", params![now])?;
     tx.commit()?;
     Ok(day_events(&counts))
@@ -1527,6 +1531,9 @@ pub fn consume(conn: &mut Connection, ctx: &Ctx, event_in: Option<&Event>) -> Re
             "{DATA_TOOL} is called by the host with a data event"
         ))
     })?;
+    if e.name == "data.weigh_in" {
+        return crate::weight::consume(conn, ctx, e);
+    }
     let records = records_of(e)?;
     let seen = conn
         .query_row(
