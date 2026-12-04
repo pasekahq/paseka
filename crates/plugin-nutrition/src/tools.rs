@@ -1555,12 +1555,12 @@ const SHARES: [(&str, &str, f64); 2] = [
 ];
 
 /// The values and targets one average is made of: the sum and count of the counted days'
-/// values, and of the values and bounds of the counted days that had a target.
+/// values, how many of them had a target, and the sums and counts of their bounds.
 #[derive(Default)]
 struct Mean {
     sum: f64,
     days: u32,
-    judged: (f64, u32),
+    judged: u32,
     min: (f64, u32),
     max: (f64, u32),
 }
@@ -1572,8 +1572,7 @@ impl Mean {
         if target.is_none() {
             return;
         }
-        self.judged.0 += value;
-        self.judged.1 += 1;
+        self.judged += 1;
         if let Some(min) = target.min {
             self.min.0 += min;
             self.min.1 += 1;
@@ -1589,7 +1588,7 @@ impl Mean {
     }
 
     /// The target the average is judged against: the mean of the bounds of the days that had
-    /// one, as a day of mixed targets is judged against its own.
+    /// one, so a period of changed targets is judged against what was in force on its days.
     fn target(&self) -> Target {
         let mean = |(sum, n): (f64, u32)| (n > 0).then(|| values::round(sum / f64::from(n)));
         Target {
@@ -1598,13 +1597,12 @@ impl Mean {
         }
     }
 
-    /// The state of `value`, else of the mean of the days that had a target, against
-    /// [`Mean::target`]; none when no counted day had one.
-    fn state(&self, value: Option<f64>) -> Option<&'static str> {
-        if self.judged.1 == 0 {
+    /// The state of the shown average `value` against [`Mean::target`], so the number and its
+    /// colour never disagree; none when no counted day had a target.
+    fn state(&self, value: f64) -> Option<&'static str> {
+        if self.judged == 0 {
             return None;
         }
-        let value = value.unwrap_or(self.judged.0 / f64::from(self.judged.1));
         match values::state(Some(value), true, self.target()) {
             s @ ("met" | "under" | "over") => Some(s),
             _ => None,
@@ -1714,7 +1712,7 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
 
 /// The averages of a period with their days, states and goals (`averages`, `averages_days`,
 /// `averages_states`, `averages_goals`): each nutrient's mean, and each share as the share of the
-/// summed grams in the summed energy, which is also what is judged.
+/// summed grams in the summed energy; each judged as shown against the mean target of its days.
 fn averages_lines(
     means: &BTreeMap<String, Mean>,
     shares: &BTreeMap<&'static str, (f64, f64, Mean)>,
@@ -1723,20 +1721,20 @@ fn averages_lines(
     let mut averages_days = Map::new();
     let mut averages_states = Map::new();
     let mut averages_goals = Map::new();
-    let mut put = |key: &str, value: f64, judged: Option<f64>, mean: &Mean| {
+    let mut put = |key: &str, value: f64, mean: &Mean| {
         averages.insert(key.to_owned(), json!(value));
         averages_days.insert(key.to_owned(), json!(mean.days));
-        if let Some(state) = mean.state(judged) {
+        if let Some(state) = mean.state(value) {
             averages_states.insert(key.to_owned(), json!(state));
             let target = mean.target();
             averages_goals.insert(
                 key.to_owned(),
-                json!({"min": target.min, "max": target.max, "days": mean.judged.1}),
+                json!({"min": target.min, "max": target.max, "days": mean.judged}),
             );
         }
     };
     for (k, mean) in means {
-        put(k, mean.value(), None, mean);
+        put(k, mean.value(), mean);
     }
     for (key, (grams_kcal, energy, mean)) in shares {
         let value = if *energy > 0.0 {
@@ -1744,8 +1742,7 @@ fn averages_lines(
         } else {
             0.0
         };
-        // The share of the sums is what is shown and what is judged.
-        put(key, value, Some(value), mean);
+        put(key, value, mean);
     }
     let mut out = Map::new();
     out.insert("averages".to_owned(), Value::Object(averages));

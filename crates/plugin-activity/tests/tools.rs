@@ -549,7 +549,7 @@ fn the_week_table_averages_the_finished_days_against_their_own_goals() {
     // The average of every finished day, Monday without a goal among them.
     assert_eq!(week["averages"][label], json!(16.667));
     assert_eq!(week["averages_days"][label], json!(3));
-    // Judged as a day: the days with a goal, 25 and 15 (20), against their goals' mean, 25.
+    // The shown average judged against the mean goal of the days that had one, 20 and 30.
     assert_eq!(week["averages_states"][label], json!("under"));
     assert_eq!(week["averages_goals"][label], json!({"min": 25, "days": 2}));
     // The week goal on the sums line's value: 50 of 100.
@@ -559,8 +559,12 @@ fn the_week_table_averages_the_finished_days_against_their_own_goals() {
     assert_eq!(whole["totals_without_today"], json!(false));
     assert_eq!(whole["sums"][label], json!(90));
     assert_eq!(whole["averages"][label], json!(22.5));
-    // 25, 15 and 40 against 20, 30 and 30: 26.667 of 26.667, met.
-    assert_eq!(whole["averages_states"][label], json!("met"));
+    // 22.5 against 20, 30 and 30: under 26.667.
+    assert_eq!(whole["averages_states"][label], json!("under"));
+    assert_eq!(
+        whole["averages_goals"][label],
+        json!({"min": 26.667, "days": 3})
+    );
     // A past week has no today to leave out.
     let past = s.ok(
         "activity_period",
