@@ -1,18 +1,21 @@
 //! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118). This crate holds the
 //! decoder of `backup.toml` and of the module manifests, the core's built-in manifest, `plan`, the
 //! spool, the database copies, the run of `backup` with restic, its retention and check, `init`,
-//! `snapshots`, `restore` and `restore-test`, and the Litestream config of the replicated
-//! databases; the repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
+//! `snapshots`, `restore` and `restore-test`, the Litestream config of the replicated databases,
+//! the age key of their replicas, and `replicate` and `replica-restore`, which run Litestream; the
+//! repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+pub mod age;
 mod child;
 mod command;
 pub mod config;
 pub mod copy;
 pub mod day;
 pub mod init;
+pub mod litestream;
 pub mod pattern;
 pub mod plan;
 pub mod replicate;

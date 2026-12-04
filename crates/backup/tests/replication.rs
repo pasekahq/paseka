@@ -6,48 +6,14 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::{Root, make_db, s, state, stderr, stdout, write};
+use common::{
+    ENDPOINT, KEY_ID, Root, S3_SECRET, core, enable, make_db, put_r2_entry, s, state, stderr,
+    stdout, write,
+};
 use paseka_backup::pattern::escape;
 use paseka_backup::replicate::OFF;
-
-const ENDPOINT: &str = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
-const KEY_ID: &str = "synthid0000";
-const S3_SECRET: &str = "r2-secret-0000";
-
-/// The core's archive and journal under the state home, named by `paseka.toml`, and a third
-/// database beside the archive that nothing replicates.
-struct Core {
-    archive: PathBuf,
-    journal: PathBuf,
-    inbox: PathBuf,
-}
-
-fn core(root: &Root) -> Core {
-    let state = root.dirs.state.join("paseka");
-    let core = Core {
-        archive: state.join("memory/memory.archive"),
-        journal: state.join("engine/journal.sqlite3"),
-        inbox: state.join("memory/inbox.sqlite3"),
-    };
-    for db in [&core.archive, &core.journal, &core.inbox] {
-        make_db(db, "WAL", 2);
-    }
-    write(
-        &state.join("memory/.memory.archive-litestream/generations/0a/wal/00000000.wal"),
-        "wal frames",
-    );
-    write(
-        &root.dirs.paseka_toml,
-        format!(
-            "[engine]\njournal = \"{}\"\n\n[memory]\narchive = \"{}\"\n",
-            s(&core.journal),
-            s(&core.archive)
-        ),
-    );
-    core
-}
 
 /// The excludes of a replicated database: its live files, then its shadow directory.
 fn replicated_excludes(db: &Path) -> Vec<String> {
@@ -61,22 +27,6 @@ fn replicated_excludes(db: &Path) -> Vec<String> {
         .collect();
     out.push(escape(&shadow));
     out
-}
-
-/// `backup.toml` turning replication on.
-fn enable(root: &Root) {
-    root.backup_toml("[replication]\nenabled = true\n");
-}
-
-/// The stash entry of the R2 target as `paseka-tg` writes it.
-fn put_r2_entry(root: &Root) {
-    let entry = serde_json::json!({
-        "endpoint": ENDPOINT,
-        "bucket": "paseka-example",
-        "access_key_id": KEY_ID,
-        "secret_access_key": S3_SECRET,
-    });
-    root.put_secret("CLOUDFLARE_R2_BACKUP", &entry.to_string());
 }
 
 #[test]
@@ -244,6 +194,29 @@ fn litestream_config_fails_on_an_r2_entry_it_cannot_read() {
                 .to_owned()
         )
     );
+}
+
+#[test]
+fn litestream_config_names_an_r2_target_not_set_up_in_a_comment_as_plan_does() {
+    let root = Root::new();
+    enable(&root);
+    core(&root);
+    root.put_secret("CLOUDFLARE_API_TOKEN", "cloudflare-cloudflare-0000");
+    let line = "r2: not set up: the stash holds CLOUDFLARE_API_TOKEN without CLOUDFLARE_R2_BACKUP; \
+                the bot's answer to /secret CLOUDFLARE_API_TOKEN said why, and saving the token \
+                again retries";
+
+    let config = root.run(&["litestream-config"]);
+    let plan = root.run(&["plan"]);
+
+    assert_eq!(
+        (config.status.code(), stderr(&config)),
+        (Some(0), String::new())
+    );
+    let lines = stdout(&config);
+    assert_eq!(lines[1..3], [format!("# {line}"), "dbs:".to_owned()]);
+    assert!(lines.contains(&"      - type: file".to_owned()));
+    assert!(stdout(&plan).contains(&line.to_owned()));
 }
 
 /// The excludes restic got in the last backup call.
@@ -462,7 +435,7 @@ fn with_replication_off_a_replicate_state_is_copied_listed_and_kept_like_any_oth
 
     let plan = root.run(&["plan"]);
     let first = root.run(&["backup"]);
-    let inode = fs::metadata(&copy).expect("the copy").ino();
+    let before = fs::metadata(&copy).expect("the copy");
     let second = root.run(&["backup"]);
 
     assert_eq!(
@@ -493,6 +466,10 @@ fn with_replication_off_a_replicate_state_is_copied_listed_and_kept_like_any_oth
             stdout(out)
         );
     }
-    assert_eq!(fs::metadata(&copy).expect("the copy").ino(), inode);
+    let after = fs::metadata(&copy).expect("the copy");
+    assert_eq!(
+        (after.ino(), after.mtime(), after.mtime_nsec()),
+        (before.ino(), before.mtime(), before.mtime_nsec())
+    );
     assert!(root.last_files_from().contains(&s(&copy)));
 }

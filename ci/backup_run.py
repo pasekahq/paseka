@@ -28,8 +28,17 @@ is being copied, ``Result=success``. After each start both repositories hold exa
 ``forget --group-by host,tags`` with the default retention and the keep tag leaves, the tagged
 snapshot and the one only ``--keep-tag`` keeps among them. A run without restic on PATH and a
 restore into a non-empty directory each fail with one stderr line naming their step, and a start with a ``backup.env`` fails with the one
-config line refusing it. The passed checks fold into one notice, a failed check is an error of its
-own; the config files, the drop-in, the repositories and the cache are removed at the end.
+config line refusing it. Last, the replication check (ADR-0118 section 16) downloads the pinned
+Litestream v0.3.14 tarball, fails unless its sha256 is the pinned one, and names three synthetic WAL
+databases as the core's ``memory.archive``, ``engine.journal`` and ``garden.store`` in a synthetic
+``paseka.toml`` beside a ``backup.toml`` with ``[replication] enabled``, a file replica directory
+and a sync interval of one second. ``init`` writes the 0600 age key without printing it, and
+``paseka-backup replicate`` runs while a thread commits rows stamped with their time to each
+database; its config file is 0600 without the key. After the writes stop, each database's
+``replica-restore`` to the latest position holds every row committed one sync interval before the
+stop, and one at a time in the middle of the writes holds rows and none stamped after it, both
+with ``integrity_check`` ok. The passed checks fold into one notice, a failed check is an error of
+its own; the config files, the drop-in, the repositories and the cache are removed at the end.
 
 ``python3 ci/backup_run.py host-states WORKDIR RELEASE_DIR`` (ADR-0118 section 12) needs the same
 and sudo, and no ``paseka-priv`` installed as root. It installs the release's ``paseka-priv`` with
@@ -55,9 +64,11 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import threading
 import time
-from datetime import date
+import urllib.request
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from annotations import Notices, annotate
@@ -119,6 +130,17 @@ HOST_MODULE = "hoststate"
 OUTPUT_STATE = f"{HOST_MODULE}/synthetic.bin"
 NAMESPACES_STATE = f"{HOST_MODULE}/namespaces"
 HOST_FOLD = "backup root output on both host states"
+# ADR-0118 section 16: the pinned Litestream release asset and its published sha256.
+LITESTREAM_URL = ("https://github.com/benbjohnson/litestream/releases/download/v0.3.14/"
+                  "litestream-v0.3.14-linux-amd64.tar.gz")
+LITESTREAM_SHA256 = "880ccafc9514650c4a2a0cc78eb1e61aaad95dd3e86e877c8694f955c9095436"
+LITESTREAM_CONFIG = CACHE / "litestream.yml"
+AGE_KEY = BACKUP_DIR / "age-identity"
+# The core's replicated databases of paseka.toml: key, its table and its name.
+REPLICATED = (("memory.archive", "memory", "archive"), ("engine.journal", "engine", "journal"),
+              ("garden.store", "garden", "store"))
+SYNC_S = 1
+WRITE_S = 6.0
 
 
 def payload(n: int) -> str:
@@ -362,9 +384,11 @@ def one_line(done: subprocess.CompletedProcess, step: str) -> str:
     return lines[0]
 
 
-def binary(*args: str, path: str | None = None) -> subprocess.CompletedProcess:
-    """The installed binary run by hand with the unit's directories and ``path`` as PATH."""
-    env = {**os.environ, **UNIT_ENV, "PATH": path or os.environ["PATH"]}
+def binary(*args: str, path: str | None = None,
+           extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """The installed binary run by hand with the unit's directories, ``path`` as PATH and the
+    variables ``extra``."""
+    env = {**os.environ, **UNIT_ENV, "PATH": path or os.environ["PATH"], **(extra or {})}
     return subprocess.run(
         [str(BINARY), *args], capture_output=True, text=True, check=False, timeout=TIMEOUT,
         env=env,
@@ -789,6 +813,165 @@ def refused_env() -> str:
     return f"Result=exit-code; {want}"
 
 
+class Stamper(threading.Thread):
+    """Commits one row stamped with its time to each database of ``paths`` in turn until halted."""
+
+    def __init__(self, paths: list[Path]) -> None:
+        super().__init__(daemon=True)
+        self.paths = paths
+        self.error = ""
+        self.halted = threading.Event()
+
+    def run(self) -> None:
+        try:
+            conns = [sqlite3.connect(path, isolation_level=None) for path in self.paths]
+            for conn in conns:
+                conn.execute("PRAGMA busy_timeout = 5000")
+            while not self.halted.is_set():
+                for conn in conns:
+                    conn.execute("INSERT INTO stamps (at) VALUES (?)", (time.time(),))
+                time.sleep(0.02)
+            for conn in conns:
+                conn.close()
+        except sqlite3.Error as e:
+            self.error = str(e)
+
+    def halt(self) -> None:
+        self.halted.set()
+        self.join(timeout=30)
+
+
+def litestream_bin(work: Path) -> Path:
+    """The pinned Litestream release, its sha256 checked, unpacked into a directory of its own."""
+    with urllib.request.urlopen(LITESTREAM_URL, timeout=120) as response:
+        data = response.read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != LITESTREAM_SHA256:
+        raise Failure(f"{LITESTREAM_URL} has sha256 {got}, not the pinned {LITESTREAM_SHA256}")
+    tarball = work / "litestream.tar.gz"
+    tarball.write_bytes(data)
+    bindir = work / "litestream-bin"
+    bindir.mkdir()
+    try:
+        with tarfile.open(tarball) as tar:
+            member = tar.extractfile("litestream")
+            if member is None:
+                raise Failure(f"{LITESTREAM_URL} holds no file litestream")
+            (bindir / "litestream").write_bytes(member.read())
+    except (tarfile.TarError, KeyError) as e:
+        raise Failure(f"{LITESTREAM_URL} cannot be unpacked: {e}") from e
+    (bindir / "litestream").chmod(0o755)
+    return bindir
+
+
+def replication_setup(work: Path) -> tuple[dict[str, Path], dict[str, str]]:
+    """The core's three WAL databases under WORKDIR named by a synthetic ``paseka.toml``, and a
+    ``backup.toml`` with replication on, a file replica directory and a sync of ``SYNC_S``."""
+    (MANIFEST_DIR / "round-trip.toml").unlink(missing_ok=True)
+    base = work / "replicated"
+    dbs = {key: base / table / f"{name}.sqlite3" for key, table, name in REPLICATED}
+    for path in dbs.values():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("CREATE TABLE stamps (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+        conn.close()
+    toml = work / "paseka.toml"
+    toml.write_text("# Synthetic paseka.toml of the replication round trip.\n" + "".join(
+        f'[{table}]\n{name} = "{dbs[key]}"\n\n' for key, table, name in REPLICATED),
+        encoding="utf-8")
+    BACKUP_TOML.write_text(
+        "# Synthetic config of the replication round trip.\n"
+        f'[replication]\nenabled = true\nsync_interval = "{SYNC_S}s"\n'
+        f'dir = "{work / "replica"}"\n', encoding="utf-8")
+    return dbs, {"PASEKA_CONFIG": str(toml)}
+
+
+def stamps(path: Path) -> list[tuple[int, float]]:
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            return conn.execute("SELECT id, at FROM stamps ORDER BY id").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        raise Failure(f"{path}: {e}") from e
+
+
+def replica_restore(db: Path, output: Path, extra: dict[str, str], *at: str) -> str:
+    done = binary("replica-restore", str(db), str(output), *at, extra=extra)
+    lines = done.stdout.strip().splitlines()
+    if done.returncode != 0 or not lines or not lines[-1].endswith("integrity_check ok"):
+        raise Failure(f"replica-restore {db} {' '.join(at)}: exit {done.returncode}, "
+                      f"stdout {done.stdout.strip()!r}, stderr {done.stderr.strip()!r}")
+    return lines[-1]
+
+
+def replication(work: Path) -> str:
+    """``paseka-backup replicate`` under the real Litestream while a thread commits stamped rows,
+    then per database a restore of the latest position and one at a time in the middle."""
+    bindir = litestream_bin(work)
+    dbs, extra = replication_setup(work)
+    path = f"{bindir}:{os.environ['PATH']}"
+    init = binary("init", path=path, extra=extra)
+    if init.returncode != 0 or not AGE_KEY.is_file() or AGE_KEY.stat().st_mode & 0o777 != 0o600:
+        raise Failure(f"init exit {init.returncode}, {init.stderr.strip()!r}, no 0600 {AGE_KEY}")
+    identity = AGE_KEY.read_text(encoding="utf-8").strip()
+    if identity in init.stdout + init.stderr:
+        raise Failure("init printed the age identity")
+    log = work / "replicate.log"
+    env = {**os.environ, **UNIT_ENV, "PATH": path, **extra}
+    with log.open("wb") as out:
+        replicate = subprocess.Popen([str(BINARY), "replicate"], stdout=out,
+                                     stderr=subprocess.STDOUT, env=env)
+    stamper = Stamper(list(dbs.values()))
+    try:
+        time.sleep(2 * SYNC_S)
+        if replicate.poll() is not None:
+            raise Failure(f"replicate exited {replicate.returncode}: "
+                          f"{log.read_text(errors='replace')[-2000:]}")
+        mode = LITESTREAM_CONFIG.stat().st_mode & 0o777
+        if mode != 0o600 or identity in LITESTREAM_CONFIG.read_text(encoding="utf-8"):
+            raise Failure(f"{LITESTREAM_CONFIG} has mode {mode:o} or holds the identity")
+        stamper.start()
+        time.sleep(WRITE_S / 2)
+        middle = datetime.now(timezone.utc)
+        time.sleep(WRITE_S / 2)
+        stamper.halt()
+        stopped = time.time()
+        if stamper.error:
+            raise Failure(f"the writer failed: {stamper.error}")
+        time.sleep(3 * SYNC_S)
+        at = middle.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        counts = []
+        for key, db in dbs.items():
+            live = stamps(db)
+            latest_out = work / "restored" / f"{key}.latest"
+            middle_out = work / "restored" / f"{key}.middle"
+            replica_restore(db, latest_out, extra)
+            replica_restore(db, middle_out, extra, at)
+            latest = {row[0] for row in stamps(latest_out)}
+            wanted = {n for n, stamp in live if stamp <= stopped - SYNC_S}
+            if not wanted or not wanted <= latest:
+                raise Failure(f"{key}: the latest restore lacks {len(wanted - latest)} of the "
+                              f"{len(wanted)} rows committed {SYNC_S}s before the stop")
+            early = stamps(middle_out)
+            late = [n for n, stamp in early if stamp > middle.timestamp()]
+            if not early or late:
+                raise Failure(f"{key}: the restore at {at} holds {len(early)} rows, "
+                              f"{len(late)} of them after it")
+            counts.append(f"{key} {len(latest)}/{len(live)} latest, {len(early)} at {at}")
+    finally:
+        stamper.halt()
+        replicate.terminate()
+        try:
+            replicate.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            replicate.kill()
+            replicate.wait(timeout=30)
+    return f"litestream v0.3.14 sha256 ok; {'; '.join(counts)}; integrity_check ok"
+
+
 def cleanup() -> None:
     for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
                  MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
@@ -821,7 +1004,8 @@ def round_trip(notices: Notices, work: Path) -> bool:
     ok = ok and notices.check(FOLD, "third run", lambda: third_run(dbs, seen))
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
-    return notices.check(FOLD, "backup.env refused", refused_env) and ok
+    ok = notices.check(FOLD, "backup.env refused", refused_env) and ok
+    return notices.check(FOLD, "replication", lambda: replication(work)) and ok
 
 
 def root(*command: str) -> str:

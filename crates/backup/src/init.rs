@@ -1,6 +1,7 @@
-//! `paseka-backup init` (ADR-0118 sections 2 and 8): the password file when it is absent, then
-//! each repository probed with `restic cat config` and created with `restic init` unless the probe
-//! exits 0, and the failure line of an R2 entry that cannot be read (ADR-0163).
+//! `paseka-backup init` (ADR-0118 sections 2, 8 and 16): the password file and the replicas' age
+//! key when they are absent, then each repository probed with `restic cat config` and created with
+//! `restic init` unless the probe exits 0, and the failure line of an R2 entry that cannot be read
+//! (ADR-0163).
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -12,7 +13,7 @@ use std::time::Instant;
 use crate::config::{Config, R2, Repository};
 use crate::restic::{RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::run::Report;
-use crate::{Dirs, shown};
+use crate::{Dirs, age, shown};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -38,6 +39,21 @@ pub fn init(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: imp
         Err(e) => Err(format!(
             "paseka-backup: password: {} cannot be read: {e}",
             shown(file)
+        )),
+    };
+    if let Err(line) = written {
+        report.fail(line);
+        return 1;
+    }
+    let age_key = config.age_key();
+    let written = match age_key.symlink_metadata() {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => age::write_key(&age_key).map(|()| {
+            report.line(format_args!("age key {}: written", shown(&age_key)));
+        }),
+        Err(e) => Err(format!(
+            "paseka-backup: age key: {} cannot be read: {e}",
+            shown(&age_key)
         )),
     };
     if let Err(line) = written {

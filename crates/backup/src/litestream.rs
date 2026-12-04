@@ -1,0 +1,453 @@
+//! Litestream as a child process (ADR-0118 section 16): `replicate` and `replica-restore`. It is
+//! found as restic is, v0.3.14 or a later 0.3, reads the config of `litestream-config` from a
+//! private file under the cache directory, and gets the R2 keys and the age identity and recipient
+//! only in its environment.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::child::{self, KEEP, Lines, Stderr, printable};
+use crate::config::{Config, R2, Replicated};
+use crate::replicate::{
+    self, ENV_ACCESS_KEY_ID, ENV_AGE_IDENTITY, ENV_AGE_RECIPIENT, ENV_SECRET_ACCESS_KEY, OFF,
+};
+use crate::restic::{ended, find_program};
+use crate::restore::{Utc, parse_restic_time};
+use crate::run::Report;
+use crate::{Dirs, age, shown, sqlite};
+
+/// The oldest Litestream accepted; a later one must keep its major and minor version.
+pub const MIN_VERSION: (u64, u64, u64) = (0, 3, 14);
+/// Litestream's answer when no generation of the replica holds the requested time.
+pub const NO_MATCH: &str = "no matching backups found";
+/// The SQLite header's write and read versions of a WAL database, at bytes 18 and 19.
+const WAL_VERSIONS: [u8; 2] = [2, 2];
+
+/// Litestream with its environment and the config file it reads.
+struct Litestream {
+    program: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    config: PathBuf,
+}
+
+/// `paseka-backup replicate`: checks that every replicated database is in WAL mode, then replaces
+/// this process with `litestream replicate`. Returns the exit code of a refusal.
+pub fn replicate(
+    config: &Config,
+    dirs: &Dirs,
+    parent: &[(OsString, OsString)],
+    mut out: impl Write,
+) -> u8 {
+    let step = "replicate";
+    let prepared = refuse_off(config, step).and_then(|()| {
+        for db in &config.replication.databases {
+            wal_mode(db)?;
+        }
+        prepare(config, dirs, parent, step)
+    });
+    let litestream = match prepared {
+        Ok(litestream) => litestream,
+        Err(line) => {
+            eprintln!("{line}");
+            return 1;
+        }
+    };
+    let mut report = Report::new(&mut out);
+    report.line(format_args!(
+        "replicate: {} databases by {}, config {}",
+        config.replication.databases.len(),
+        shown(&litestream.program),
+        shown(&litestream.config)
+    ));
+    report.flush();
+    if report.failures() > 0 {
+        return 1;
+    }
+    let e = litestream
+        .command()
+        .arg("replicate")
+        .arg("-config")
+        .arg(&litestream.config)
+        .exec();
+    eprintln!(
+        "paseka-backup: replicate: {} cannot be run: {e}",
+        shown(&litestream.program)
+    );
+    1
+}
+
+/// `paseka-backup replica-restore DB OUTPUT [TIME]`: `litestream restore` of the replicated `db`
+/// into the absent `output`, at `time` or the latest position, then `integrity_check` of it.
+/// A time after the replica's last segment restores the latest position with one line.
+/// Returns the exit code.
+pub fn replica_restore(
+    config: &Config,
+    dirs: &Dirs,
+    parent: &[(OsString, OsString)],
+    db: &Path,
+    output: &Path,
+    time: Option<&str>,
+    out: impl Write,
+) -> u8 {
+    let mut report = Report::new(out);
+    match restore_checked(config, dirs, parent, db, output, time, &mut report) {
+        Ok(()) => {}
+        Err(line) => report.fail(line),
+    }
+    report.flush();
+    u8::from(report.failures() > 0)
+}
+
+fn restore_checked(
+    config: &Config,
+    dirs: &Dirs,
+    parent: &[(OsString, OsString)],
+    db: &Path,
+    output: &Path,
+    time: Option<&str>,
+    report: &mut Report<impl Write>,
+) -> Result<(), String> {
+    let step = "replica-restore";
+    refuse_off(config, step)?;
+    let fail = |reason: String| format!("paseka-backup: {step}: {reason}");
+    let at = time
+        .map(|text| {
+            parse_restic_time(text)
+                .map(|utc| (text, utc))
+                .ok_or_else(|| fail(format!("{text} is not an RFC 3339 time")))
+        })
+        .transpose()?;
+    if !config.replication.databases.iter().any(|d| d.path == db) {
+        return Err(fail(format!(
+            "{} is not a replicated database; plan lists them",
+            shown(db)
+        )));
+    }
+    match output.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Ok(_) => return Err(fail(format!("{} exists", shown(output)))),
+        Err(e) => return Err(fail(format!("{} cannot be read: {e}", shown(output)))),
+    }
+    let litestream = prepare(config, dirs, parent, step)?;
+    let mut position = match at {
+        Some((text, _)) => format!("at {text}"),
+        None => "latest".to_owned(),
+    };
+    let first = litestream.restore(db, output, at.map(|(text, _)| text))?;
+    if !first.success {
+        let (Some((text, utc)), true) = (at, first.no_match()) else {
+            return Err(first.failure(report, step));
+        };
+        match litestream.last_end(db)? {
+            Some(end) if utc >= end => {}
+            _ => return Err(first.failure(report, step)),
+        }
+        report.line(format_args!(
+            "replica-restore: {}: the replica ends before {text}; restoring its latest position",
+            shown(db)
+        ));
+        let latest = litestream.restore(db, output, None)?;
+        if !latest.success {
+            return Err(latest.failure(report, step));
+        }
+        "latest".clone_into(&mut position);
+    }
+    let conn = Connection::open_with_flags(
+        output,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| fail(format!("{} cannot be opened: {e}", shown(output))))?;
+    sqlite::checked(&conn, "integrity_check")
+        .map_err(|reason| fail(format!("{} integrity_check {reason}", shown(output))))?;
+    report.line(format_args!(
+        "replica-restore: {} -> {} ({position}): integrity_check ok",
+        shown(db),
+        shown(output)
+    ));
+    Ok(())
+}
+
+/// The one line of a command refused while `[replication] enabled` is false.
+fn refuse_off(config: &Config, step: &str) -> Result<(), String> {
+    if config.replication.enabled {
+        Ok(())
+    } else {
+        Err(format!("paseka-backup: {step}: {OFF}"))
+    }
+}
+
+/// Litestream ready to run: replication on with a database, the age key read, the program found
+/// and its version checked, and the config written.
+fn prepare(
+    config: &Config,
+    dirs: &Dirs,
+    parent: &[(OsString, OsString)],
+    step: &str,
+) -> Result<Litestream, String> {
+    refuse_off(config, step)?;
+    let yaml = replicate::litestream_config(config)?;
+    if config.replication.databases.is_empty() {
+        return Err(format!("paseka-backup: {step}: no database is replicated"));
+    }
+    let key = age::read_key(&config.age_key())?;
+    let (program, path) = find_program(dirs, parent, "litestream")?;
+    let mut env: Vec<(OsString, OsString)> = parent
+        .iter()
+        .filter(|(k, _)| k != "PATH" && !k.as_encoded_bytes().starts_with(b"LITESTREAM_"))
+        .cloned()
+        .collect();
+    env.push(("PATH".into(), path));
+    env.push((ENV_AGE_IDENTITY.into(), key.identity.into()));
+    env.push((ENV_AGE_RECIPIENT.into(), key.recipient.into()));
+    if let R2::Added { keys, .. } = &config.r2 {
+        env.push((ENV_ACCESS_KEY_ID.into(), keys.access_key_id.clone().into()));
+        env.push((
+            ENV_SECRET_ACCESS_KEY.into(),
+            keys.secret_access_key.clone().into(),
+        ));
+    }
+    let litestream = Litestream {
+        program,
+        env,
+        config: dirs.cache.join("paseka-backup/litestream.yml"),
+    };
+    litestream.check_version()?;
+    write_private(&litestream.config, &yaml)?;
+    Ok(litestream)
+}
+
+/// What one Litestream call printed and how it ended.
+struct Called {
+    success: bool,
+    status: String,
+    last: VecDeque<String>,
+}
+
+impl Called {
+    fn no_match(&self) -> bool {
+        self.last.iter().any(|line| line.contains(NO_MATCH))
+    }
+
+    /// Litestream's last lines to `report` and the failure line.
+    fn failure(&self, report: &mut Report<impl Write>, step: &str) -> String {
+        for line in &self.last {
+            report.line(format_args!("{step} litestream: {line}"));
+        }
+        format!("paseka-backup: {step}: litestream {}", self.status)
+    }
+}
+
+impl Litestream {
+    /// The program with its environment only, and stdin `/dev/null`.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Requires [`MIN_VERSION`] or a later patch of its minor version by `litestream version`.
+    fn check_version(&self) -> Result<(), String> {
+        let fail = |reason: String| {
+            format!(
+                "paseka-backup: litestream: {} {reason}",
+                shown(&self.program)
+            )
+        };
+        let out = self
+            .command()
+            .arg("version")
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| fail(format!("cannot be run: {e}")))?;
+        if !out.status.success() {
+            return Err(fail(format!("version {}", ended(out.status))));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first = text.lines().next().unwrap_or_default().trim();
+        let version = parse_version(first).ok_or_else(|| {
+            fail(format!(
+                "version cannot be read from \"{}\"",
+                printable(first.as_bytes())
+            ))
+        })?;
+        let (major, minor, patch) = version;
+        if (major, minor) != (MIN_VERSION.0, MIN_VERSION.1) || patch < MIN_VERSION.2 {
+            return Err(fail(format!(
+                "is version {major}.{minor}.{patch}, not {}.{}.{} or a later {}.{}",
+                MIN_VERSION.0, MIN_VERSION.1, MIN_VERSION.2, MIN_VERSION.0, MIN_VERSION.1
+            )));
+        }
+        Ok(())
+    }
+
+    /// `litestream restore` of `db` into `output`, at `time` when given.
+    fn restore(&self, db: &Path, output: &Path, time: Option<&str>) -> Result<Called, String> {
+        let mut command = self.command();
+        command
+            .arg("restore")
+            .arg("-config")
+            .arg(&self.config)
+            .arg("-o")
+            .arg(output);
+        if let Some(time) = time {
+            command.arg("-timestamp").arg(time);
+        }
+        command.arg(db);
+        self.call(command, |_| {})
+    }
+
+    /// The latest `end` of `litestream generations` of `db`, none without a generation.
+    fn last_end(&self, db: &Path) -> Result<Option<Utc>, String> {
+        let mut command = self.command();
+        command
+            .arg("generations")
+            .arg("-config")
+            .arg(&self.config)
+            .arg(db);
+        let mut end: Option<Utc> = None;
+        let called = self.call(command, |line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [_, _, _, _, last] = words.as_slice()
+                && let Some(utc) = parse_restic_time(last)
+            {
+                end = end.max(Some(utc));
+            }
+        })?;
+        if called.success {
+            Ok(end)
+        } else {
+            Err(format!(
+                "paseka-backup: replica-restore: litestream generations {}: {}",
+                called.status,
+                called.last.back().map_or("", String::as_str)
+            ))
+        }
+    }
+
+    /// Runs `command` with stdout and stderr in one pipe, each line to `each`, the last ones kept.
+    fn call(&self, command: Command, mut each: impl FnMut(&str)) -> Result<Called, String> {
+        let program = shown(&self.program);
+        let mut lines = Lines::default();
+        let mut last = VecDeque::new();
+        let mut take = |line: &[u8]| {
+            let text = String::from_utf8_lossy(line);
+            let text = text.trim_end_matches(['\n', '\r']);
+            if text.is_empty() {
+                return;
+            }
+            each(text);
+            if last.len() == KEEP {
+                last.pop_front();
+            }
+            last.push_back(printable(text.as_bytes()));
+        };
+        let ended_as = child::run(command, &Stderr::Merged, None, |block| {
+            lines.feed(block, &mut take);
+            true
+        })
+        .map_err(|e| format!("paseka-backup: litestream: {program} cannot be run: {e}"))?;
+        if let Some(e) = ended_as.unread {
+            return Err(format!(
+                "paseka-backup: litestream: {program} output cannot be read: {e}"
+            ));
+        }
+        lines.finish(&mut take);
+        Ok(Called {
+            success: ended_as.status.success(),
+            status: ended(ended_as.status),
+            last,
+        })
+    }
+}
+
+/// Refuses `db` unless its header says WAL mode. An absent or still empty file passes: Litestream
+/// waits until the module creates it.
+fn wal_mode(db: &Replicated) -> Result<(), String> {
+    let fail = |reason: String| {
+        format!(
+            "paseka-backup: replicate: the database {}/{} {} {reason}",
+            db.module,
+            db.name,
+            shown(&db.path)
+        )
+    };
+    let mut header = Vec::with_capacity(20);
+    match File::open(&db.path) {
+        Ok(file) => file
+            .take(20)
+            .read_to_end(&mut header)
+            .map_err(|e| fail(format!("cannot be read: {e}")))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(fail(format!("cannot be read: {e}"))),
+    };
+    if header.is_empty() {
+        return Ok(());
+    }
+    if !header.starts_with(b"SQLite format 3\0") || header.len() < 20 {
+        return Err(fail("is not a SQLite database".to_owned()));
+    }
+    if header[18..20] != WAL_VERSIONS {
+        return Err(fail(
+            "is not in WAL mode; Litestream replicates only WAL databases".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Writes `text` into `file` through a new temporary file of mode 0600, its directory made 0700.
+fn write_private(file: &Path, text: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| {
+        format!(
+            "paseka-backup: litestream: {} cannot be written: {e}",
+            shown(file)
+        )
+    };
+    if let Some(dir) = file.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(fail)?;
+    }
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(fail(e)),
+        _ => {}
+    }
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, file))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            fail(e)
+        })
+}
+
+/// `x.y.z` from `litestream version`'s `v0.3.14`.
+fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = line.strip_prefix('v')?.splitn(3, '.').map(|part| {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u64>().ok()
+    });
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}

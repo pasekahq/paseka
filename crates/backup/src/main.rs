@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use paseka_backup::day::Day;
 use std::path::Path;
 
-use paseka_backup::{Dirs, config, init, plan, replicate, restore, run};
+use paseka_backup::{Dirs, config, init, litestream, plan, replicate, restore, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
@@ -15,11 +15,18 @@ paseka-backup: one backup of paseka's modules over restic.
   paseka-backup backup   the run: the copies of the databases into the spool,
                          then restic backup into each repository, forget and check
   paseka-backup plan     what a backup would do, without running anything
-  paseka-backup init     the password file when it is absent and each missing
-                         repository
+  paseka-backup init     the password file and the replicas' age key when they
+                         are absent, and each missing repository
   paseka-backup litestream-config
                          the Litestream config of the replicated databases, its
                          keys only as ${LITESTREAM_...} references
+  paseka-backup replicate
+                         litestream replicate of the replicated databases, each
+                         in WAL mode, its keys in its environment only
+  paseka-backup replica-restore DB OUTPUT [TIME]
+                         litestream restore of the replicated DB into the absent
+                         OUTPUT at the RFC 3339 TIME, by default the latest
+                         position, then integrity_check of OUTPUT
   paseka-backup snapshots [REPO]
                          restic snapshots of REPO, by default the first repository
   paseka-backup restore REPO TARGET [SNAPSHOT]
@@ -68,6 +75,20 @@ fn main() -> ExitCode {
                 eprintln!("{line}");
                 1
             }
+        }),
+        ["replicate"] => {
+            run(|config, dirs| litestream::replicate(config, dirs, &parent_env(), &mut stdout))
+        }
+        ["replica-restore", db, output, time @ ..] if time.len() <= 1 => run(|config, dirs| {
+            litestream::replica_restore(
+                config,
+                dirs,
+                &parent_env(),
+                Path::new(db),
+                Path::new(output),
+                time.first().copied(),
+                &mut stdout,
+            )
         }),
         ["init"] => run(|config, dirs| init::init(config, dirs, &parent_env(), &mut stdout)),
         ["snapshots", repo @ ..] if repo.len() <= 1 => run(|config, dirs| {

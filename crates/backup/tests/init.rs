@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::{KEY, Root, s, stderr, stdout, write};
+use paseka_backup::age::read_key;
 
 fn repository(name: &str, path: &Path, extra: &str) -> String {
     format!(
@@ -51,10 +52,12 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
     let out = root.run(&["init"]);
     assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
     let password = s(&root.password());
+    let age_key = root.dirs.data().join("age-identity");
     assert_eq!(
         lines(&out),
         [
             format!("password {password}: written"),
+            format!("age key {}: written", s(&age_key)),
             format!("init a: {} created", s(&a)),
             format!("init b: {} created", s(&b)),
             format!("init c: {} exists", s(&c)),
@@ -96,6 +99,22 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
         0o600
     );
     assert!(!String::from_utf8_lossy(&out.stdout).contains(&key));
+    let identity = read_key(&age_key).expect("age key").identity;
+    assert_eq!(
+        fs::metadata(&age_key)
+            .expect("age key")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(&identity));
+    assert!(
+        root.restic_calls()
+            .iter()
+            .flatten()
+            .all(|a| !a.contains(&identity))
+    );
 
     let out = root.run(&["init"]);
     assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
@@ -108,6 +127,7 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
             .collect::<Vec<_>>()
     );
     assert_eq!(fs::read_to_string(root.password()).expect("key"), key);
+    assert_eq!(read_key(&age_key).expect("age key").identity, identity);
     assert_eq!(
         root.restic_calls()[6..],
         [
@@ -139,6 +159,10 @@ fn an_existing_key_is_kept_and_a_repository_that_fails_init_fails_the_command_wh
         lines(&out),
         [
             format!(
+                "age key {}: written",
+                s(&root.dirs.data().join("age-identity"))
+            ),
+            format!(
                 "init a restic: Fatal: unable to open repository at {}",
                 s(&a)
             ),
@@ -157,4 +181,28 @@ fn an_existing_key_is_kept_and_a_repository_that_fails_init_fails_the_command_wh
     );
     assert_eq!(fs::read_to_string(root.password()).expect("key"), KEY);
     assert!(b.join("config").exists());
+}
+
+#[test]
+fn an_age_key_under_a_backed_up_dir_state_is_refused_at_that_state() {
+    let root = Root::new();
+    let age_key = root.dirs.data().join("age-identity");
+    let manifest = root.manifest("m.toml", &common::state(&age_key, "dir", ""));
+
+    let out = root.run(&["init"]);
+
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            format!(
+                "paseka-backup: config: {} line 1: the default age key {} lies under the dir \
+                 state {}\n",
+                s(&manifest),
+                s(&age_key),
+                s(&age_key)
+            )
+        )
+    );
+    assert!(!age_key.exists() && root.restic_calls().is_empty());
 }

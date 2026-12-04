@@ -438,13 +438,7 @@ impl Planner<'_> {
         }
         match &config.r2 {
             R2::Absent | R2::Added { .. } => {}
-            R2::NotSetUp => out.push(format!(
-                "{R2_NAME}: not set up: the stash holds {} without {}; the bot's answer to \
-                 /secret {} said why, and saving the token again retries",
-                r2::TOKEN,
-                r2::ENTRY,
-                r2::TOKEN
-            )),
+            R2::NotSetUp => out.push(r2_not_set_up()),
             R2::Failed(line) => self.plan.failures.push(line.clone()),
         }
         let r = &config.retention;
@@ -563,4 +557,15 @@ fn dropin_line(dir: &Path) -> String {
     } else {
         format!("ReadWritePaths={word}")
     }
+}
+
+/// The line of an R2 target whose stash holds the token without the entry.
+pub fn r2_not_set_up() -> String {
+    format!(
+        "{R2_NAME}: not set up: the stash holds {} without {}; the bot's answer to /secret {} \
+         said why, and saving the token again retries",
+        r2::TOKEN,
+        r2::ENTRY,
+        r2::TOKEN
+    )
 }

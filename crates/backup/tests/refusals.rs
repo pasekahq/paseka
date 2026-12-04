@@ -861,16 +861,35 @@ fn replicate_is_a_bool_of_sqlite_only_without_a_dollar() {
 }
 
 #[test]
-fn the_replication_dir_may_not_lie_under_a_dir_state() {
+fn the_replication_dir_under_a_dir_state_is_refused_only_when_a_database_is_replicated() {
     let root = Root::new();
-    let file = root.backup_toml("[replication]\ndir = \"/srv/example/notes/replica\"\n");
-    let manifest = root.manifest("m.toml", &state(Path::new("/srv/example/notes"), "dir", ""));
+    let notes = root.srv.join("notes");
+    std::fs::create_dir_all(&notes).expect("mkdir");
+    let replica = format!("dir = \"{}\"\n", s(&notes.join("replica")));
+    root.manifest("m.toml", &state(&notes, "dir", ""));
+    root.backup_toml(&format!("[backup]\ncore = false\n[replication]\n{replica}"));
+    assert_eq!(root.run(&["plan"]).status.code(), Some(0));
+    root.backup_toml(&format!(
+        "[backup]\ncore = false\n[replication]\nenabled = true\n{replica}"
+    ));
+    assert_eq!(root.run(&["plan"]).status.code(), Some(0));
+
+    let app = root.srv.join("app.db");
+    let manifest = root.manifest(
+        "m.toml",
+        &format!(
+            "{}{}",
+            state(&notes, "dir", ""),
+            state(&app, "sqlite", "replicate = true\n")
+        ),
+    );
     assert_refused(
         &root,
         &format!(
-            "{} line 2: replication dir /srv/example/notes/replica lies under the dir state \
-             /srv/example/notes of {} line 1",
-            s(&file),
+            "{} line 5: replication dir {} lies under the dir state {} of {} line 1",
+            s(&root.dirs.backup_toml()),
+            s(&notes.join("replica")),
+            s(&notes),
             s(&manifest)
         ),
     );
