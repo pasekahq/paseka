@@ -162,7 +162,7 @@ def synced(e2e: EndToEnd) -> str:
             )
         time.sleep(POLL_SECONDS)
     e2e.engine.check()
-    failed = journal(int(e2e.started), SYNC_FAILURE)
+    failed = journal(CONNECTORS, int(e2e.started), SYNC_FAILURE)
     if failed:
         raise Failure(f"sync failure lines: {failed}")
     offsets = [round(at - e2e.started, 1) for at in seen]
@@ -280,7 +280,7 @@ def stopped(e2e: EndToEnd) -> str:
     ).stdout.split()
     run_dir = e2e.bed.run_dir
     left = sorted(p.name for p in run_dir.iterdir()) if run_dir.exists() else []
-    failed = journal(int(e2e.started), SYNC_FAILURE)
+    failed = journal(CONNECTORS, int(e2e.started), SYNC_FAILURE)
     if units or left or failed:
         raise Failure(f"active run units {units}; left in run_dir {left}; sync failures {failed}")
     records = run_records(e2e.bed.log)
