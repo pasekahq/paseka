@@ -42,7 +42,8 @@ const STATE: &str = "[[state]]\nmodule = \"example\"\npath = \"/srv/example/a\"\
 const DIR_KEYS: &str = "the keys are module, path, kind, optional, exclude, follow, scan_sqlite";
 const COMMAND_KEYS: &str =
     "the keys are module, path, kind, optional, argv, name, max_mb, requires, timeout_s";
-const BACKUP_TABLES: &str = "backup.toml holds [backup], [[repository]] and [retention]";
+const BACKUP_TABLES: &str =
+    "backup.toml holds [backup], [[repository]], [retention] and [replication]";
 const MANIFEST_TABLES: &str = "a manifest holds [[state]] and [[pre]]";
 const REPO: &str = "[[repository]]\nname = \"r\"\n";
 const SFTP: &str = "an sftp url is sftp:user@host:/path or sftp:host:/path";
@@ -496,7 +497,7 @@ fn keys_of_sqlite_and_command() {
         (
             format!("{STATE}kind = \"sqlite\"\nmax_mb = 1\n"),
             5,
-            "unknown keys for kind=sqlite: max_mb; the keys are module, path, kind, optional, check, name",
+            "unknown keys for kind=sqlite: max_mb; the keys are module, path, kind, optional, check, name, replicate",
         ),
         (
             format!("{STATE}kind = \"command\"\ncheck = \"quick\"\n"),
@@ -766,5 +767,99 @@ fn an_unreadable_backup_toml_is_one_line() {
         stderr.starts_with(&format!("paseka-backup: config: {}: ", s(&file)))
             && stderr.lines().count() == 1,
         "{stderr}"
+    );
+}
+
+#[test]
+fn replication_table_and_keys() {
+    let durations = "must be a whole number above 0 of s, m or h, such as 1m";
+    let cases: &[(&str, usize, String)] = &[
+        (
+            "[[replication]]\n",
+            1,
+            "[replication] is a table, not [[replication]]".into(),
+        ),
+        (
+            "[replication]\nsync_every = \"1m\"\n",
+            2,
+            "unknown keys in [replication]: sync_every; the keys are enabled, sync_interval, \
+             snapshot_interval, retention, dir"
+                .into(),
+        ),
+        (
+            "[replication]\nenabled = \"yes\"\n",
+            2,
+            "enabled must be true or false".into(),
+        ),
+        (
+            "[replication]\nsync_interval = \"1 minute\"\n",
+            2,
+            format!("sync_interval {durations}"),
+        ),
+        (
+            "[replication]\nsnapshot_interval = 168\n",
+            2,
+            "snapshot_interval must be a string".into(),
+        ),
+        (
+            "[replication]\nretention = \"0h\"\n",
+            2,
+            format!("retention {durations}"),
+        ),
+        (
+            "[replication]\ndir = \"replicas\"\n",
+            2,
+            "dir must be absolute or start with ~/".into(),
+        ),
+        (
+            "[replication]\ndir = \"/srv/example/$HOME\"\n",
+            2,
+            "dir must not hold $: Litestream expands $ in its config".into(),
+        ),
+    ];
+    for (text, n, reason) in cases {
+        backup_toml_refused(text, *n, reason);
+    }
+}
+
+#[test]
+fn replicate_is_a_bool_of_sqlite_only_without_a_dollar() {
+    let cases: &[(String, usize, String)] = &[
+        (
+            format!("{STATE}kind = \"dir\"\nreplicate = true\n"),
+            5,
+            format!("unknown keys for kind=dir: replicate; {DIR_KEYS}"),
+        ),
+        (
+            format!("{STATE}kind = \"sqlite\"\nreplicate = \"yes\"\n"),
+            5,
+            "replicate must be true or false".into(),
+        ),
+        (
+            format!("{STATE}kind = \"sqlite\"\nname = \"a$b\"\nreplicate = true\n"),
+            6,
+            "a replicated database's path and name must not hold $: Litestream expands $ in its \
+             config"
+                .into(),
+        ),
+    ];
+    for (text, n, reason) in cases {
+        manifest_refused(text, *n, reason);
+    }
+}
+
+#[test]
+fn the_replication_dir_may_not_lie_under_a_dir_state() {
+    let root = Root::new();
+    let file = root.backup_toml("[replication]\ndir = \"/srv/example/notes/replica\"\n");
+    let manifest = root.manifest("m.toml", &state(Path::new("/srv/example/notes"), "dir", ""));
+    assert_refused(
+        &root,
+        &format!(
+            "{} line 2: replication dir /srv/example/notes/replica lies under the dir state \
+             /srv/example/notes of {} line 1",
+            s(&file),
+            s(&manifest)
+        ),
     );
 }
