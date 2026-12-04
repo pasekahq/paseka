@@ -21,6 +21,7 @@ members = [
   "crates/intake",
   "crates/infer",
   "crates/toml-subset",
+  "crates/civil",
   "crates/plugin-nutrition",
   "crates/plugin-finances",
   "crates/plugin-activity",

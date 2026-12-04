@@ -11,7 +11,6 @@ mod command;
 mod event;
 mod forward;
 pub mod guest;
-mod localtime;
 mod media;
 mod pipeline;
 mod prepare;
@@ -25,7 +24,6 @@ pub use command::{
     RouteSwitch, StashRequest, run_command,
 };
 pub use event::{MessageKind, ReplyContext};
-pub use localtime::{LocalTime, ZONEINFO_DIRS, Zone, ZoneError};
 pub use media::{Attachment, AttachmentKind, FileSource, RemoteFile};
 pub use pipeline::{
     DEFAULT_MAX_MEDIA_BYTES, Ingress, IngressConfig, LOCAL_API_MAX_FILE_BYTES, Output,

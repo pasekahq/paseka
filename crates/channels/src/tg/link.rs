@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 
 use super::channel::Dispatch;
@@ -21,7 +22,7 @@ use super::outbound::{Closed, Outbox};
 use super::provider::FailureReply;
 use super::stash::Stash;
 use crate::c6::{self, ChatSession};
-use crate::ingress::{Command, Engine, MessageKind, Output, Turn, Zone, run_command};
+use crate::ingress::{Command, Engine, MessageKind, Output, Turn, run_command};
 
 /// Outputs by kind that reached [`Link`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

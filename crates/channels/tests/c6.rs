@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use paseka_channels::bot_api::{Client as BotClient, Config, Sender};
 use paseka_channels::c6::Client;
-use paseka_channels::ingress::{Command, MessageKind, Output, Turn, Zone};
+use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
     Dispatch, EMPTY_ANSWER, FailureReply, Link, Outbound, SentTexts, TRANSIENT_FAILURE, spawn_vital,
 };
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};

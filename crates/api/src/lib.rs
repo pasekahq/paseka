@@ -14,4 +14,3 @@ pub mod http;
 pub mod models;
 pub mod server;
 pub mod session;
-pub mod zone;

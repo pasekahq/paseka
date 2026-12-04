@@ -21,8 +21,8 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_channels::c6::Client;
-use paseka_channels::ingress::Zone;
 use paseka_channels::render::{TYPING_INTERVAL, to_markdown_v2};
+use paseka_civil::Zone;
 use paseka_contracts::generated::c4g::{Error as GatewayError, ErrorClass};
 use paseka_contracts::generated::c6::{Delivery, SetRouteRequest, StatusRequest};
 use serde_json::{Value, json};

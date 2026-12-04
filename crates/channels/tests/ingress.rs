@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use paseka_channels::ingress::{
     Author, Command, Engine, EngineError, EngineStatus, FeedbackRequest, FileSource, Ingress,
     IngressConfig, Interrupted, MessageKind, MessageTexts, NewSession, Output, Ports,
-    ReactionConfig, RemoteFile, RouteSwitch, Timing, Transcriber, Turn, Update, UpdateKind, Zone,
-    ZoneError, run_command,
+    ReactionConfig, RemoteFile, RouteSwitch, Timing, Transcriber, Turn, Update, UpdateKind,
+    run_command,
 };
+use paseka_civil::Zone;
 use serde_json::{Value, json};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
@@ -466,39 +467,6 @@ fn forward_dates_follow_the_configured_zone() {
         turn.text,
         "[Переслано от Test, 15.01.2027 10:00]\nчужой текст"
     );
-}
-
-#[test]
-fn local_time_is_exact_at_both_ends_of_the_unix_time_range() {
-    let zone = eastern_european_zone();
-    let latest = zone.local(i64::MAX);
-    assert_eq!(
-        (latest.dmy_hm(), latest.second, latest.offset),
-        ("04.12.292277026596 17:30".to_owned(), 7, 7200)
-    );
-    let earliest = zone.local(i64::MIN);
-    assert_eq!(
-        (earliest.dmy_hm(), earliest.second, earliest.offset),
-        ("27.01.-292277022657 10:29".to_owned(), 52, 7200)
-    );
-}
-
-#[test]
-fn a_named_zone_is_read_from_the_first_directory_that_holds_it() {
-    let inbox = Inbox::new();
-    let root = inbox.0.parent().expect("scratch").to_path_buf();
-    let (empty_dir, second) = (root.join("first"), root.join("second"));
-    std::fs::create_dir_all(second.join("Test")).expect("dirs");
-    std::fs::write(second.join("Test/East"), eastern_european_tzif()).expect("zone file");
-    let dirs = [empty_dir.as_path(), second.as_path()];
-    assert_eq!(
-        Zone::named("Test/East", &dirs).expect("zone"),
-        eastern_european_zone()
-    );
-    assert!(matches!(
-        Zone::named("Test/West", &dirs),
-        Err(ZoneError::NotFound)
-    ));
 }
 
 #[test]

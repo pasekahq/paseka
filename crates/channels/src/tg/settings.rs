@@ -7,12 +7,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_civil::{ZONEINFO_DIRS, Zone};
 use paseka_contracts::config::{Config as File, Language, Value};
 
 use super::guest_gate::{GATE_TIMEOUT, GuestGateConfig};
 use super::stash::{DEFAULT_FORM_URL, StashSettings};
 use crate::bot_api::Config;
-use crate::ingress::{ReactionConfig, ZONEINFO_DIRS, Zone};
+use crate::ingress::ReactionConfig;
 use crate::stt::SttConfig;
 
 const LOCALTIME: &str = "/etc/localtime";

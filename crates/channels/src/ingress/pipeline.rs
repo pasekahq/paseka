@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use serde_json::Value;
 
@@ -13,7 +14,6 @@ use super::coalesce::{Coalescer, Timing};
 use super::command::{Command, FeedbackRequest, StashRequest};
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::forward_label;
-use super::localtime::Zone;
 use super::media::{
     self, AUDIO_TYPES, Attachment, AttachmentKind, DOCUMENT_TYPES, FetchError, Fetched, FileSource,
     IMAGE_EXTENSIONS, Inbox, TEXT_INJECT_EXTENSIONS, VIDEO_TYPES,

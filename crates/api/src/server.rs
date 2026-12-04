@@ -26,7 +26,7 @@ use crate::host::{self, Host, Refusal};
 use crate::http::{self, Request, Response};
 use crate::models;
 use crate::session::{self, Refused, Store};
-use crate::zone::{self, Zone};
+use paseka_civil::Zone;
 
 /// The most connections served at once.
 pub const MAX_CONNECTIONS: usize = 8;
@@ -916,7 +916,7 @@ impl Server {
 
 /// The zone of `engine.timezone`, else of `/etc/localtime`, else UTC: the plugin host's choice.
 fn load_zone(name: Option<&str>) -> Zone {
-    let dirs: Vec<&Path> = zone::ZONEINFO_DIRS.iter().map(Path::new).collect();
+    let dirs: Vec<&Path> = paseka_civil::ZONEINFO_DIRS.iter().map(Path::new).collect();
     match name {
         Some(name) => Zone::named(name, &dirs),
         None => Zone::from_file(Path::new("/etc/localtime")),
@@ -940,7 +940,7 @@ fn minutes_of(text: &str) -> i64 {
 
 /// `YYYY-MM-DD` of a day count since 1970-01-01.
 fn date_of_days(days: i64) -> String {
-    let (y, m, d) = zone::civil_from_days(days);
+    let (y, m, d) = paseka_civil::civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
 

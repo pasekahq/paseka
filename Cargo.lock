@@ -726,6 +726,7 @@ name = "paseka-api"
 version = "0.0.1"
 dependencies = [
  "miniz_oxide",
+ "paseka-civil",
  "paseka-contracts",
  "rustix",
  "serde_json",
@@ -749,6 +750,7 @@ dependencies = [
 name = "paseka-channels"
 version = "0.0.1"
 dependencies = [
+ "paseka-civil",
  "paseka-contracts",
  "paseka-stash",
  "rustix",
@@ -757,6 +759,10 @@ dependencies = [
  "signal-hook",
  "ureq",
 ]
+
+[[package]]
+name = "paseka-civil"
+version = "0.0.1"
 
 [[package]]
 name = "paseka-connector-mcp-example"
@@ -791,6 +797,7 @@ version = "0.0.1"
 dependencies = [
  "hmac",
  "landlock",
+ "paseka-civil",
  "paseka-contracts",
  "paseka-stash",
  "paseka-toml-subset",
@@ -806,6 +813,7 @@ dependencies = [
 name = "paseka-engine"
 version = "0.0.1"
 dependencies = [
+ "paseka-civil",
  "paseka-contracts",
  "paseka-stash",
  "regex-lite",

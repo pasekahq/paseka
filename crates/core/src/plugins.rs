@@ -10,7 +10,6 @@ pub mod mcp;
 pub mod registry;
 pub mod run;
 pub mod series;
-pub mod zone;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;

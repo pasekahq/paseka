@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
 use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
@@ -57,12 +58,13 @@ use paseka_engine::tools::{
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::TurnOutcome;
 use paseka_engine::wire::c8::Session;
-use paseka_engine::zone::{self, Zone};
 use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
+/// The zone file of the host's local time.
+const LOCALTIME: &str = "/etc/localtime";
 /// Upper bound of output tokens per model step of a route that sets none, and of side turns.
 const MAX_TOKENS: u64 = 16_384;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1864,11 +1866,17 @@ fn build_prompt(
     Ok(prompt::build(&brain, &host, zone, now)?)
 }
 
-/// The zone named `timezone`, else the host's.
+/// The zone named `timezone`, else the host's from [`LOCALTIME`], else UTC when that file is
+/// missing.
 fn zone(timezone: Option<&str>) -> Result<Zone, Box<dyn std::error::Error>> {
-    Ok(match timezone {
-        Some(name) => Zone::named(name, &zone::ZONEINFO_DIRS.map(Path::new))?,
-        None => Zone::system()?,
+    if let Some(name) = timezone {
+        return Ok(Zone::named(name, &ZONEINFO_DIRS.map(Path::new))?);
+    }
+    let path = Path::new(LOCALTIME);
+    Ok(match path.try_exists() {
+        Ok(true) => Zone::from_file(path)?,
+        Ok(false) => Zone::utc(),
+        Err(e) => return Err(civil::Error::Io(path.to_owned(), e).into()),
     })
 }
 
