@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -118,6 +119,43 @@ pub(crate) fn temporary(dest: &Path) -> Option<PathBuf> {
     tmp.push(dest.file_name()?);
     tmp.push(format!(".tmp-{}", std::process::id()));
     Some(dest.parent()?.join(tmp))
+}
+
+/// The temporary files of `dest` left by any pid, with their sizes: `.<name>.tmp-<pid>` and its
+/// `-journal`, `-wal` and `-shm`.
+///
+/// # Errors
+/// The directory of `dest` exists but cannot be read.
+pub(crate) fn temporaries(dest: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let mut prefix = OsString::from(".");
+    prefix.push(name);
+    prefix.push(".tmp-");
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(rest) = file.as_bytes().strip_prefix(prefix.as_bytes()) else {
+            continue;
+        };
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        let suffix = &rest[digits..];
+        let meta = entry.metadata()?;
+        if digits > 0
+            && [&b""[..], b"-journal", b"-wal", b"-shm"].contains(&suffix)
+            && !meta.is_dir()
+        {
+            found.push((entry.path(), meta.len()));
+        }
+    }
+    Ok(found)
 }
 
 /// Puts the written file `tmp` in place of `dest`: fsync, rename, fsync of the directory.

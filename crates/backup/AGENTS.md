@@ -5,7 +5,8 @@ decodes `$XDG_CONFIG_HOME/paseka/backup.toml` and the module manifests `backup.d
 the core's manifest; `src/plan.rs` is `paseka-backup plan` and the plan of a run, with its
 databases and excludes; `src/pattern.rs` matches restic's exclude patterns; `src/spool.rs` is the
 spool with its lock; `src/copy.rs` decides by fingerprint which databases to copy, checks the
-spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step;
+spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step and
+the check by size with its time budget;
 `src/restic.rs` finds restic, checks its version, runs it with the children's environment and
 gives an `sftp:` repository its ssh options; `src/child.rs` runs every child with stdin
 `/dev/null` in a process group of its own, its stdout and stderr polled and read in blocks, the
@@ -50,6 +51,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A copy never replaces the previous one until it is checked, nor a command output until it is
   whole (exit 0, not empty, within `max_mb`, before `timeout_s`): a failure removes the temporary
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.
+  The one exception: a previous copy above 1 GiB is removed with its fingerprint entry, as are the
+  copy's stale temporary files of any pid, before its database is copied, so the spool never holds
+  two full copies of a large database (ADR-0118 section 7.1).
 - The password file's contents are never read; restic gets its path as `RESTIC_PASSWORD_FILE`
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that

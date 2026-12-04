@@ -9,6 +9,7 @@ use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use common::{Root, add_rows, make_db, s, state, stderr, stdout, write};
 use paseka_backup::config::{self, Check};
@@ -16,7 +17,7 @@ use paseka_backup::copy::{Copies, copy_databases};
 use paseka_backup::pattern::escape;
 use paseka_backup::plan::{self, Plan};
 use paseka_backup::spool::Spool;
-use paseka_backup::sqlite::{self, CopyError, QUICK_ABOVE};
+use paseka_backup::sqlite::{self, CopyError, LIMITS, Limits, Used};
 use rusqlite::Connection;
 
 /// Row count, smallest and largest id of a copy.
@@ -73,10 +74,19 @@ fn spool_and_plan(root: &Root) -> (Spool, Plan) {
     (spool, plan)
 }
 
-fn copies(root: &Root, quick_above: u64) -> Copies {
+fn copies(root: &Root, limits: &Limits) -> Copies {
     let (spool, plan) = spool_and_plan(root);
     assert_eq!(plan.failures, Vec::<String>::new());
-    copy_databases(&spool, &plan.databases, 0, quick_above).expect("copies")
+    copy_databases(&spool, &plan.databases, 0, limits).expect("copies")
+}
+
+/// [`LIMITS`] with the sizes of `check = "auto"` replaced.
+fn sizes(quick_above: u64, light_above: u64) -> Limits {
+    Limits {
+        quick_above,
+        light_above,
+        ..LIMITS
+    }
 }
 
 /// The stdout lines of a run about the database copies.
@@ -120,7 +130,7 @@ fn a_copy_during_wal_commits_holds_every_earlier_row_in_one_file_of_mode_0600() 
 
     let (spool, plan) = spool_and_plan(&root);
     let before = committed.load(Ordering::SeqCst);
-    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, &LIMITS).expect("copies");
     while committed.load(Ordering::SeqCst) < before + 50 {
         thread::yield_now();
     }
@@ -172,15 +182,17 @@ fn check_auto_is_integrity_up_to_the_limit_and_quick_above_it() {
     make_db(&db, "DELETE", 20);
     let size = fs::metadata(&db).expect("db").len();
     let dest = root.srv.join("copy/app.db");
-    let checked = |check, limit| sqlite::copy(&db, &dest, check, limit).expect("copy");
-    assert_eq!(checked(Check::Auto, size), Check::Integrity);
-    assert_eq!(checked(Check::Auto, size - 1), Check::Quick);
-    assert_eq!(checked(Check::Integrity, 0), Check::Integrity);
-    assert_eq!(checked(Check::Quick, QUICK_ABOVE), Check::Quick);
+    let checked = |check, limit| {
+        sqlite::copy(&db, &dest, check, &sizes(limit, LIMITS.light_above)).expect("copy")
+    };
+    assert_eq!(checked(Check::Auto, size), Used::Integrity);
+    assert_eq!(checked(Check::Auto, size - 1), Used::Quick);
+    assert_eq!(checked(Check::Integrity, 0), Used::Integrity);
+    assert_eq!(checked(Check::Quick, LIMITS.quick_above), Used::Quick);
 
     damage_index(&db);
-    assert_eq!(checked(Check::Auto, 0), Check::Quick);
-    match sqlite::copy(&db, &dest, Check::Auto, QUICK_ABOVE) {
+    assert_eq!(checked(Check::Auto, 0), Used::Quick);
+    match sqlite::copy(&db, &dest, Check::Auto, &LIMITS) {
         Err(CopyError::Failed(reason)) => assert!(
             reason.starts_with("integrity_check of the copy failed: "),
             "{reason}"
@@ -189,7 +201,7 @@ fn check_auto_is_integrity_up_to_the_limit_and_quick_above_it() {
     }
 
     root.without_core("", &state(&db, "sqlite", ""));
-    let out = copies(&root, 0);
+    let out = copies(&root, &sizes(0, LIMITS.light_above));
     assert_eq!(out.failures, Vec::<String>::new());
     assert!(has(&out.lines, &format!("copied {} -> ", s(&db))));
     assert!(out.lines[0].contains("(check quick, "), "{:?}", out.lines);
@@ -203,21 +215,191 @@ fn check_none_copies_without_a_check() {
     damage_index(&db);
     let dest = root.srv.join("copy/app.db");
     assert_eq!(
-        sqlite::copy(&db, &dest, Check::None, 0).expect("copy"),
-        Check::None
+        sqlite::copy(&db, &dest, Check::None, &sizes(0, 0)).expect("copy"),
+        Used::None
     );
     assert_eq!(rows(&dest).0, 20);
 
     root.without_core("", &state(&db, "sqlite", "check = \"none\"\n"));
-    let out = copies(&root, 0);
+    let out = copies(&root, &sizes(0, 0));
     assert_eq!(out.failures, Vec::<String>::new());
     assert!(out.lines[0].contains("(check none, "), "{:?}", out.lines);
-    let out = copies(&root, 0);
+    let out = copies(&root, &sizes(0, 0));
     assert!(
         has(&out.lines, &format!("reused {} -> ", s(&db))),
         "{:?}",
         out.lines
     );
+}
+
+#[test]
+fn check_auto_is_quick_up_to_the_light_size_and_light_above_it() {
+    let root = Root::new();
+    let db = root.srv.join("app.db");
+    make_db(&db, "DELETE", 20);
+    let size = fs::metadata(&db).expect("db").len();
+    let dest = root.srv.join("copy/app.db");
+    let checked = |check, limits| sqlite::copy(&db, &dest, check, &limits).expect("copy");
+    assert_eq!(checked(Check::Auto, sizes(0, size)), Used::Quick);
+    assert_eq!(checked(Check::Auto, sizes(0, size - 1)), Used::Light);
+    assert_eq!(checked(Check::Integrity, sizes(0, 0)), Used::Integrity);
+    assert_eq!(checked(Check::Quick, sizes(0, 0)), Used::Quick);
+    assert_eq!(checked(Check::None, sizes(0, 0)), Used::None);
+
+    root.without_core("", &state(&db, "sqlite", ""));
+    let out = copies(&root, &sizes(0, 0));
+    assert_eq!(out.failures, Vec::<String>::new());
+    assert!(out.lines[0].contains("(check light, "), "{:?}", out.lines);
+
+    let bytes = fs::read(&dest).expect("copy");
+    let page = 4096;
+    for (name, damaged) in [
+        ("short.db", bytes[..bytes.len() - 100].to_vec()),
+        ("page-short.db", bytes[..bytes.len() - page].to_vec()),
+        ("long.db", [&bytes[..], &[0; 100]].concat()),
+    ] {
+        let path = root.srv.join(name);
+        write(&path, damaged);
+        match sqlite::verify(&path, Check::Auto, &sizes(0, 0)) {
+            Err(reason) => assert!(
+                reason.starts_with("light check of the copy failed: "),
+                "{name}: {reason}"
+            ),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    assert_eq!(
+        sqlite::verify(&dest, Check::Auto, &sizes(0, 0)),
+        Ok(Used::Light)
+    );
+}
+
+#[test]
+fn a_check_past_its_budget_is_interrupted_and_fails_the_copy() {
+    let root = Root::new();
+    let db = root.srv.join("app.db");
+    make_db(&db, "DELETE", 20);
+    let spent = Limits {
+        budget: Duration::ZERO,
+        ..LIMITS
+    };
+    let dest = root.srv.join("copy/app.db");
+    write(&dest, "previous");
+    for (check, pragma) in [
+        (Check::Integrity, "integrity_check"),
+        (Check::Quick, "quick_check"),
+        (Check::Auto, "integrity_check"),
+    ] {
+        assert_eq!(
+            sqlite::copy(&db, &dest, check, &spent),
+            Err(CopyError::Failed(format!(
+                "{pragma} of the copy stopped at its budget of 0 s"
+            )))
+        );
+    }
+    assert_eq!(fs::read(&dest).expect("dest"), b"previous");
+    let names: Vec<_> = fs::read_dir(dest.parent().expect("dir"))
+        .expect("read_dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["app.db"], "no temporary file left");
+
+    root.without_core("", &state(&db, "sqlite", "check = \"quick\"\n"));
+    let out = copies(&root, &spent);
+    assert_eq!(
+        out.failures,
+        [format!(
+            "paseka-backup: copy: {}: quick_check of the copy stopped at its budget of 0 s",
+            s(&db)
+        )]
+    );
+}
+
+#[test]
+fn stale_temporaries_and_a_large_previous_copy_are_removed_before_the_copy() {
+    let root = Root::new();
+    let db = root.srv.join("app.db");
+    make_db(&db, "DELETE", 20);
+    root.without_core("", &state(&db, "sqlite", "check = \"integrity\"\n"));
+    let large = Limits {
+        drop_previous_above: 0,
+        ..LIMITS
+    };
+    assert_eq!(copies(&root, &large).failures, Vec::<String>::new());
+    let copy = root.spool().join("example/app.db");
+    let dir = copy.parent().expect("dir");
+    let stale = ["", "-journal", "-wal", "-shm"]
+        .map(|suffix| dir.join(format!(".app.db.tmp-4000000{suffix}")));
+    let kept = [dir.join(".other.db.tmp-4000000"), dir.join(".app.db.tmp-x")];
+    for path in stale.iter().chain(&kept) {
+        write(path, "left by another run");
+    }
+
+    damage_index(&db);
+    let out = copies(&root, &large);
+    assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+    assert!(
+        out.failures[0].starts_with(&format!(
+            "paseka-backup: copy: {}: integrity_check of the copy failed: ",
+            s(&db)
+        )),
+        "{:?}",
+        out.failures
+    );
+    for path in &stale {
+        assert!(!path.exists(), "{}", s(path));
+    }
+    for path in &kept {
+        assert!(path.exists(), "{}", s(path));
+    }
+    assert!(!copy.exists(), "the large previous copy is removed");
+    let store: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.spool().join(".fingerprints.json")).expect("store"))
+            .expect("json");
+    assert_eq!(
+        store,
+        serde_json::json!({}),
+        "its fingerprint entry is removed"
+    );
+}
+
+#[test]
+fn the_free_space_counts_a_large_previous_copy_as_free() {
+    let root = Root::new();
+    let big = root.srv.join("big.db");
+    make_db(&big, "DELETE", 2);
+    root.without_core("", &state(&big, "sqlite", ""));
+    let spool = root.spool();
+    let free = Spool::open(&spool)
+        .expect("spool")
+        .free_bytes()
+        .expect("free");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&big)
+        .expect("open big")
+        .set_len(free + (64 << 20))
+        .expect("sparse");
+    let copy = spool.join("example/big.db");
+    write(&copy, "");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .expect("open copy")
+        .set_len(2 << 30)
+        .expect("sparse");
+
+    let out = copies(&root, &LIMITS);
+    assert_eq!(out.failures, Vec::<String>::new());
+    assert!(
+        has(
+            &out.lines,
+            &format!("copied {} -> {} (check integrity, ", s(&big), s(&copy))
+        ),
+        "{:?}",
+        out.lines
+    );
+    assert!(fs::metadata(&copy).expect("copy").len() < (1 << 20));
 }
 
 #[test]
@@ -441,7 +623,7 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     for db in [&found, &optional] {
         fs::remove_file(db).expect("rm");
     }
-    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, &LIMITS).expect("copies");
     assert_eq!(
         out.failures,
         Vec::<String>::new(),
@@ -474,7 +656,7 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     );
     let (spool, plan) = spool_and_plan(&root);
     fs::remove_file(&required).expect("rm");
-    let out = copy_databases(&spool, &plan.databases, 0, QUICK_ABOVE).expect("copies");
+    let out = copy_databases(&spool, &plan.databases, 0, &LIMITS).expect("copies");
     assert_eq!(out.failures.len(), 2, "{:?}", out.failures);
     assert!(out.failures.contains(&format!(
         "paseka-backup: copy: missing sqlite example {}: it no longer exists",
@@ -492,7 +674,7 @@ fn a_database_gone_before_its_copy_is_skipped_and_another_error_fails_the_run() 
     let dest = root.srv.join("dest/app.db");
     write(&dest, "previous");
     assert_eq!(
-        sqlite::copy(&required, &dest, Check::Auto, QUICK_ABOVE),
+        sqlite::copy(&required, &dest, Check::Auto, &LIMITS),
         Err(CopyError::Gone)
     );
     assert_eq!(fs::read(&dest).expect("dest"), b"previous");
