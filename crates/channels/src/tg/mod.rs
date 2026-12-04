@@ -11,6 +11,7 @@ mod link;
 mod media;
 mod outbound;
 mod provider;
+mod r2;
 mod sent;
 mod settings;
 mod stash;

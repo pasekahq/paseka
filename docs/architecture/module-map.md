@@ -9,7 +9,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
 | `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-contracts` | miniz_oxide, rustix, serde_json, sha2 |
-| `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
+| `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-contracts`, `paseka-stash` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
 | `paseka-connector-test` | `crates/connector-test` | 2 | Source connector: the stdio test connector of C11, the conformance subject of the runner's tests. | C11 | `paseka-contracts` | listenfd, rustix, serde_json |
@@ -31,7 +31,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | `paseka-plugin-nutrition` | `crates/plugin-nutrition` | 2 | Product plugin: the nutrition program of C12, its store, checks, totals and targets (ADR-0133). | C12 | `paseka-contracts` | rusqlite, serde, serde_json |
 | `paseka-priv` | `crates/priv` | 2 | Privileged helper: runs the root commands of a fixed policy for the engine over a socket, audited (ADR-0073). | — | `paseka-contracts`, `paseka-toml-subset` | rustix, serde_json |
 | `paseka-runtime-adapters` | `crates/runtime-adapters` | 2 | Runtime adapters (C6); the only place that knows about Hermes. | C1, C2, C6 | `paseka-contracts` | rustix, serde_json |
-| `paseka-stash` | `crates/stash` | lib (users: `paseka-channels`, `paseka-core`, `paseka-engine`) | Stash level 1: the one-time Telegram form protocol and the encrypted store of the owner's secrets (ADR-0128). | — | — | ring, serde_json |
+| `paseka-stash` | `crates/stash` | lib (users: `paseka-backup`, `paseka-channels`, `paseka-core`, `paseka-engine`) | Stash level 1: the one-time Telegram form protocol and the encrypted store of the owner's secrets (ADR-0128). | — | — | ring, serde_json |
 | `paseka-toml-subset` | `crates/toml-subset` | lib (users: `paseka-core`, `paseka-priv`, `paseka-backup`) | Strict TOML subset reader: tables, arrays of tables, strings, integers, booleans and flat arrays, each refusal with its line (ADR-0119). | — | — | — |
 
 ## Dependency graph
@@ -65,6 +65,7 @@ graph LR
   paseka_toml_subset["paseka-toml-subset"]
   paseka_api --> paseka_contracts
   paseka_backup --> paseka_contracts
+  paseka_backup --> paseka_stash
   paseka_backup --> paseka_toml_subset
   paseka_channels --> paseka_contracts
   paseka_channels --> paseka_stash

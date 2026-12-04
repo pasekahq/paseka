@@ -116,6 +116,7 @@ paseka state, config and model directories and qb's directories built in, copies
 database it finds there with SQLite's online backup API into its spool, reusing an unchanged copy,
 and makes one restic snapshot per repository, by default the local repository
 `~/.local/share/paseka-backup/repo`, or copies the snapshot of a repository's `copy_from` source,
+the R2 repository `r2` of the stash entry `CLOUDFLARE_R2_BACKUP` among them (ADR-0163),
 then applies the retention and checks the repository. It needs the Ubuntu package `restic` 0.16 or
 newer and refuses to run while a `backup.env` of ADR-0115 exists. The unit runs at `Nice=19`, idle
 IO and `SCHED_BATCH` within `MemoryHigh=2G`, `MemoryMax=3G`, `TasksMax=128` and 8 h, allows

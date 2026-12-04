@@ -115,6 +115,9 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `/secret CLOUDFLARE_API_TOKEN`. It recommends no other permission set. There are no typed
   Cloudflare tools (Q6): the agent writes `{{secret:CLOUDFLARE_API_TOKEN}}` where a command of its
   general tools needs the token.
+- The R2 backup target (Q6): saving `CLOUDFLARE_API_TOKEN` with /secret sets up the bucket of the
+  host and the stash entry `CLOUDFLARE_R2_BACKUP`, which `paseka-backup` reads as its repository
+  `r2` ([ADR-0163](0163-cloudflare-r2-backup-target.md)).
 - **Their keys only from the stash.** `engine.web_env_file` (and `PASEKA_ENGINE_WEB_ENV_FILE`) and
   `telegram.stt_env_file` leave C9 in the breaking C9 0.31.0; nothing reads an env-file of either
   key. The engine passes `paseka-web` the stash directory of its config in the request on stdin,

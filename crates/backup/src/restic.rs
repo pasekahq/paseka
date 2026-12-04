@@ -1,5 +1,6 @@
 //! restic as a child process (ADR-0118 sections 6 and 8): found with `$HOME/.local/bin` first on
-//! `PATH`, 0.16.0 or newer, its password only as the file `RESTIC_PASSWORD_FILE` names.
+//! `PATH`, 0.16.0 or newer, its password only as the file `RESTIC_PASSWORD_FILE` names, the S3
+//! keys of the R2 target only in the environment of that repository's commands (ADR-0163).
 
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
@@ -164,12 +165,18 @@ impl Restic {
         command
     }
 
-    /// restic as [`Restic::child`], with `--repo` and the sftp options of `repository` when given.
+    /// restic as [`Restic::child`], with `--repo` and the sftp options of `repository` when given,
+    /// and the S3 keys of an `s3:` one in its environment only.
     pub fn command(&self, repository: Option<&Repository>) -> Command {
         let mut command = self.child(&self.program);
         if let Some(repository) = repository {
             command.arg("--repo").arg(url_arg(&repository.url));
             sftp_options(&mut command, repository);
+            if let Url::S3 { keys, .. } = &repository.url {
+                command
+                    .env("AWS_ACCESS_KEY_ID", &keys.access_key_id)
+                    .env("AWS_SECRET_ACCESS_KEY", &keys.secret_access_key);
+            }
         }
         command
     }
@@ -269,7 +276,9 @@ pub fn sftp_options(command: &mut Command, repository: &Repository) {
 pub fn url_arg(url: &Url) -> &OsStr {
     match url {
         Url::Local(path) => path.as_os_str(),
-        Url::Sftp { url: text, .. } | Url::Rclone(text) => OsStr::new(text),
+        Url::Sftp { url: text, .. } | Url::Rclone(text) | Url::S3 { url: text, .. } => {
+            OsStr::new(text)
+        }
     }
 }
 

@@ -7,9 +7,10 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Check, Config, Kind, State, Url};
+use crate::config::{Check, Config, Kind, R2, R2_NAME, State, Url};
 use crate::pattern::{escape, excludes};
 use crate::{Dirs, escape_controls, shown};
+use paseka_stash::r2;
 
 /// The first bytes of every SQLite database.
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -21,8 +22,9 @@ const LIVE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 pub struct Plan {
     /// The stdout lines.
     pub lines: Vec<String>,
-    /// One failure line per required state that is missing; the run would exit 1.
-    pub missing: Vec<String>,
+    /// One failure line per required state that is missing and for an R2 entry that cannot be
+    /// read; the run would exit 1.
+    pub failures: Vec<String>,
     /// One line per optional state that is skipped and per command skipped by its `requires`,
     /// also in `lines`.
     pub skipped: Vec<String>,
@@ -202,7 +204,7 @@ impl Planner<'_> {
             }
             Err(reason) => {
                 self.plan
-                    .missing
+                    .failures
                     .push(format!("paseka-backup: plan: missing {what}: {reason}"));
                 return;
             }
@@ -344,15 +346,31 @@ impl Planner<'_> {
                 .as_ref()
                 .map(|source| format!(" (copy from {source})"))
                 .unwrap_or_default();
+            let from = if matches!(repository.url, Url::S3 { .. }) {
+                format!(" (from the stash entry {})", r2::ENTRY)
+            } else {
+                String::new()
+            };
             out.push(format!(
-                "repository {} {}{key}{copy}",
+                "repository {} {}{key}{copy}{from}",
                 repository.name, repository.url
             ));
             match &repository.url {
                 Url::Local(path) => self.written.push(path.clone()),
                 Url::Rclone(_) => self.written.push(dirs.config.join("rclone")),
-                Url::Sftp { .. } => {}
+                Url::Sftp { .. } | Url::S3 { .. } => {}
             }
+        }
+        match &config.r2 {
+            R2::Absent | R2::Added => {}
+            R2::NotSetUp => out.push(format!(
+                "{R2_NAME}: not set up: the stash holds {} without {}; the bot's answer to \
+                 /secret {} said why, and saving the token again retries",
+                r2::TOKEN,
+                r2::ENTRY,
+                r2::TOKEN
+            )),
+            R2::Failed(line) => self.plan.failures.push(line.clone()),
         }
         let r = &config.retention;
         let tags = if r.keep_tags.is_empty() {

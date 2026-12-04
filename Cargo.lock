@@ -737,6 +737,7 @@ name = "paseka-backup"
 version = "0.0.1"
 dependencies = [
  "paseka-contracts",
+ "paseka-stash",
  "paseka-toml-subset",
  "rusqlite",
  "rustix",

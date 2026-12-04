@@ -108,7 +108,7 @@ the key only in the check's header and never prints it.
 | `exa` | `tools`: `web_search` and `web_extract` through `paseka-web` | `EXA_API_KEY` | `POST /contents` at `api.exa.ai` of one page with no text, highlights or summary, `x-api-key: <key>` |
 | `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
 | `github` | `tools`: the agent's general tools with `{{secret:GITHUB_TOKEN}}` | `GITHUB_TOKEN` | `GET /user` at `api.github.com`, `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` |
-| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}` | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
+| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}`; connecting it sets up R2 backups: the host's bucket and the stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` copies each night's snapshot to ([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)) | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
 
 The owner connects one by sending the bot `/secret` with the stash entry's name and the key. An
 entry may carry a guide, the steps in English and Russian with the pages they open, which Settings,

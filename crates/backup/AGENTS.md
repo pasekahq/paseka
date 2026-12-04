@@ -20,6 +20,9 @@ week; `src/init.rs` is `paseka-backup init`, the key and the missing repositorie
 `src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
 `manifest.json` to their source paths under the target and checks them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
+The repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163): `config.rs`
+finds the stash through `paseka.toml` and adds it last, an `s3:` url copying the first repository,
+and `restic.rs` gives its S3 keys only to its own commands' environment.
 `ci/release.sh` builds the binary static for musl and `deploy/install.sh` installs it with the others.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
@@ -33,9 +36,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   database, runs no child and writes nothing; `tests/plan.rs` proves it on a snapshot of the tree.
 - No path of the owner's host in code, tests or fixtures: tests use their scratch account under
   cargo's target tmp directory and `/srv/example`, `backup.example.org`, `final-2026`.
-- Dependencies are `paseka-contracts` for the build identity (ADR-0109), `paseka-toml-subset`
-  (ADR-0122), `rusqlite` with `backup`, `rustix` and `serde_json` (ADR-0123), and `sha2`
-  (ADR-0124); a new one needs an ADR. Budgets are ADR-0118 section 13.
+- Dependencies are `paseka-contracts` for the build identity and the lookup of `paseka.toml`
+  (ADR-0109), `paseka-toml-subset` (ADR-0122), `rusqlite` with `backup`, `rustix` and `serde_json`
+  (ADR-0123), `sha2` (ADR-0124) and `paseka-stash` for the R2 entry (ADR-0163); a new one needs
+  an ADR. Budgets are ADR-0118 section 13.
 - A copy never replaces the previous one until it is checked, nor a command output until it is
   whole (exit 0, not empty, within `max_mb`, before `timeout_s`): a failure removes the temporary
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.

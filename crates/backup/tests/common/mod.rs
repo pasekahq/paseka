@@ -52,6 +52,7 @@ impl Root {
             config: path.join("xdg-config"),
             state: path.join("xdg-state"),
             cache: path.join("xdg-cache"),
+            paseka_toml: path.join("xdg-config/paseka/paseka.toml"),
         };
         for dir in [&dirs.home, &dirs.config, &dirs.state, &dirs.cache] {
             fs::create_dir_all(dir).expect("mkdir");
@@ -142,6 +143,21 @@ impl Root {
     pub(crate) fn without_core(&self, backup: &str, states: &str) {
         self.backup_toml(&format!("[backup]\ncore = false\n{backup}"));
         self.manifest("m.toml", states);
+    }
+
+    /// The stash of this account, at its default directory under the state home.
+    pub(crate) fn stash(&self) -> paseka_stash::Store {
+        paseka_stash::Store::new(self.dirs.state.join(paseka_stash::STATE_SUBDIR))
+    }
+
+    /// Saves the secret `name` with `value` into [`Root::stash`].
+    pub(crate) fn put_secret(&self, name: &str, value: &str) {
+        let secret = paseka_stash::Secret {
+            name: name.to_owned(),
+            comment: String::new(),
+            value: value.to_owned(),
+        };
+        self.stash().put(&secret, 1).expect("stash put");
     }
 
     pub(crate) fn backup_toml(&self, text: &str) -> PathBuf {
@@ -337,8 +353,9 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
 
 /// A restic that records its argv and environment and answers `version`, `cat config`, `init`,
 /// `backup`, `copy`, `forget` and `check` as restic 0.16 does. Every call but `version` needs a
-/// readable password file. `cat config` exits 0 for a remote url and a local one holding a
-/// `config`; `init` makes a local one's `config` and fails with `--copy-chunker-params` when
+/// readable password file. `cat config` exits 0 for a local url holding a `config` and a remote
+/// one, unless the remote one is in the blank-separated `FAKE_RESTIC_NEW_REPOS` and no `init` of it
+/// ran; `init` makes a local one's `config` and fails with `--copy-chunker-params` when
 /// `FAKE_RESTIC_FAIL_CHUNKER` is set. `backup` keeps copies of its two lists and needs a local
 /// repository's `config`; `FAKE_RESTIC_EXIT` is its exit code. `cat config`, `init` and `backup`
 /// fail for a url in the blank-separated `FAKE_RESTIC_FAIL_REPOS`. `copy` fails when
@@ -376,6 +393,9 @@ version)
   echo "restic @VERSION@ compiled with go1.22.2 on linux/amd64" ;;
 cat)
   case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file: no such file or directory" >&2; exit 1; } ;; esac
+  case " ${FAKE_RESTIC_NEW_REPOS:-} " in *" $repo "*)
+    grep -qxF "$repo" "$calls/initialised" 2>/dev/null || { echo "Fatal: repository does not exist" >&2; exit 10; } ;;
+  esac
   echo '{"version":2,"id":"0123abcd","chunker_polynomial":"3dea92648f6e83"}' ;;
 init)
   case " $* " in *" --copy-chunker-params "*)
@@ -384,7 +404,7 @@ init)
       exit 1
     fi ;;
   esac
-  case $repo in /*) mkdir -p "$repo" && : > "$repo/config" || exit 1 ;; esac
+  case $repo in /*) mkdir -p "$repo" && : > "$repo/config" || exit 1 ;; *) printf '%s\n' "$repo" >> "$calls/initialised" ;; esac
   echo "created restic repository 0123abcd at $repo" ;;
 backup)
   case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; } ;; esac

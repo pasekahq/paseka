@@ -9,6 +9,8 @@
 //! - [`placeholders`]: the `{{secret:NAME}}` references the engine replaces at execution time.
 //! - [`connectors`]: the connector registry, the services whose credentials live here
 //!   (ADR-0159).
+//! - [`r2`]: the R2 backup target that `paseka-tg` derives from the Cloudflare token and
+//!   `paseka-backup` reads (ADR-0163).
 //!
 //! The crate reads no environment or config and opens no socket: the caller hands it the
 //! directory and the values ([`default_dir`] takes the variables as arguments).
@@ -20,6 +22,7 @@ use std::path::{Path, PathBuf};
 mod b64;
 pub mod connectors;
 pub mod form;
+pub mod r2;
 pub mod store;
 
 pub use form::{Forms, NewLink, Secret};

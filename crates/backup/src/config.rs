@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+use paseka_stash::r2;
 use paseka_toml_subset::{Entry, Table, Value};
 
 use crate::day::WEEKDAYS;
@@ -85,7 +86,25 @@ pub struct Config {
     pub retention: Retention,
     /// The core's manifest first when `core`, then `backup.d/*.toml` in byte order of their names.
     pub manifests: Vec<Manifest>,
+    /// What the stash gave for the repository `r2`.
+    pub r2: R2,
 }
+
+/// The R2 target of the stash (ADR-0163).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum R2 {
+    /// The stash holds neither the entry nor the Cloudflare token.
+    Absent,
+    /// The entry gave the last repository, [`R2_NAME`].
+    Added,
+    /// The stash holds the token without the entry: the setup of /secret failed.
+    NotSetUp,
+    /// The failure line of an entry or a stash that cannot be read.
+    Failed(String),
+}
+
+/// The name of the repository of the R2 target, refused in `backup.toml`.
+pub const R2_NAME: &str = "r2";
 
 /// One `[[repository]]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,13 +135,35 @@ pub enum Url {
     },
     /// `rclone:remote:path` as written.
     Rclone(String),
+    /// `s3:<endpoint>/<bucket>` of the R2 target, with the keys restic gets in its environment.
+    S3 {
+        /// The url.
+        url: String,
+        /// Its keys.
+        keys: S3Keys,
+    },
+}
+
+/// The S3 keys of a repository: restic's `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct S3Keys {
+    /// `AWS_ACCESS_KEY_ID`.
+    pub access_key_id: String,
+    /// `AWS_SECRET_ACCESS_KEY`.
+    pub secret_access_key: String,
+}
+
+impl fmt::Debug for S3Keys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Keys").finish_non_exhaustive()
+    }
 }
 
 impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Url::Local(path) => f.write_str(&shown(path)),
-            Url::Sftp { url, .. } | Url::Rclone(url) => f.write_str(url),
+            Url::Sftp { url, .. } | Url::Rclone(url) | Url::S3 { url, .. } => f.write_str(url),
         }
     }
 }
@@ -300,7 +341,72 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
             .push(decode_manifest(&path, &text, dirs, config.core)?);
     }
     check_across(&config, &given)?;
+    config.r2 = match r2_target(dirs) {
+        Ok(Some(target)) => {
+            config
+                .repositories
+                .push(r2_repository(&target, &config.repositories));
+            R2::Added
+        }
+        Ok(None) => R2::Absent,
+        Err(None) => R2::NotSetUp,
+        Err(Some(reason)) => R2::Failed(format!(
+            "paseka-backup: r2: stash entry {}: {reason}; the repository {R2_NAME} is left out",
+            r2::ENTRY
+        )),
+    };
     Ok(config)
+}
+
+/// The target of the stash's entry; `Err(None)` when the stash holds the token without it,
+/// `Err(Some(reason))` when the stash or the entry cannot be read.
+fn r2_target(dirs: &Dirs) -> Result<Option<r2::Target>, Option<String>> {
+    let store = paseka_stash::Store::new(stash_dir(dirs)?);
+    match store.get(r2::ENTRY) {
+        Ok(Some(value)) => r2::Target::parse(&value).map(Some).map_err(Some),
+        Ok(None) => match store.list() {
+            Ok(entries) if entries.iter().any(|e| e.name == r2::TOKEN) => Err(None),
+            Ok(_) => Ok(None),
+            Err(e) => Err(Some(e.to_string())),
+        },
+        Err(e) => Err(Some(e.to_string())),
+    }
+}
+
+/// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
+/// while `paseka.toml` does not exist.
+fn stash_dir(dirs: &Dirs) -> Result<PathBuf, Option<String>> {
+    use paseka_contracts::config::{Config as PasekaToml, Error as TomlError, Value as TomlValue};
+    let default = dirs.state.join(paseka_stash::STATE_SUBDIR);
+    match PasekaToml::load(&dirs.paseka_toml) {
+        Ok(toml) => match toml.get("stash.dir").map(|e| &e.value) {
+            None => Ok(default),
+            Some(TomlValue::String(dir)) => Ok(PathBuf::from(dir)),
+            Some(_) => Err(Some(format!(
+                "{}: stash.dir must be a string",
+                shown(&dirs.paseka_toml)
+            ))),
+        },
+        Err(TomlError::Read(_, e)) if e.kind() == ErrorKind::NotFound => Ok(default),
+        Err(e) => Err(Some(e.to_string())),
+    }
+}
+
+/// The repository `r2` of `target`, a copy of the first of `repositories`.
+fn r2_repository(target: &r2::Target, repositories: &[Repository]) -> Repository {
+    Repository {
+        name: R2_NAME.to_owned(),
+        url: Url::S3 {
+            url: target.url(),
+            keys: S3Keys {
+                access_key_id: target.access_key_id.clone(),
+                secret_access_key: target.secret_access_key.clone(),
+            },
+        },
+        ssh_key: None,
+        copy_from: repositories.first().map(|r| r.name.clone()),
+        line: None,
+    }
 }
 
 /// The lines of `backup.toml` that gave a path its value, for the checks across files.
@@ -327,6 +433,7 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
             prune_weekday: "sun".into(),
         },
         manifests: Vec::new(),
+        r2: R2::Absent,
     }
     .with_default_repository(dirs)
 }
@@ -670,6 +777,15 @@ fn decode_repository(
     let (name, line) = cx.required_string(table, "name")?;
     if !is_word(name, &['_', '-']) {
         return cx.err(line, "name must match [A-Za-z0-9_-]+");
+    }
+    if name == R2_NAME {
+        return cx.err(
+            line,
+            format!(
+                "repository name {R2_NAME} is taken by the R2 target of the stash entry {}",
+                r2::ENTRY
+            ),
+        );
     }
     if earlier.iter().any(|r| r.name == name) {
         return cx.err(line, format!("repository name {name} is given twice"));
