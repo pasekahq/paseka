@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use common::Scratch;
-use common::checks::{Checks, KEYS, put_keys, tg_beside};
+use common::checks::{CALENDAR, Checks, GMAIL, SECRETS, put, put_google, put_keys, tg_beside};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
 use paseka_core::doctor::{self, Checked, Enabled, Line};
@@ -284,7 +284,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
 
     assert_eq!(code, Some(1));
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 12, "{stdout}");
+    assert_eq!(lines.len(), 13, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -303,9 +303,10 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
-    for (line, name) in lines[7..]
-        .iter()
-        .zip(["garmin", "exa", "groq", "github", "cloudflare"])
+    for (line, name) in
+        lines[7..]
+            .iter()
+            .zip(["garmin", "exa", "groq", "github", "cloudflare", "google"])
     {
         assert!(line.starts_with(&format!("FAIL {name}: ")), "{line}");
     }
@@ -351,13 +352,20 @@ fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_
     let config = dir.0.join("paseka.toml");
     fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
     let checks = Checks::start();
+    let google = "ok google: not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot \
+                  /secret GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client \
+                  from Google Cloud Console";
     let last = |checks: &Checks| {
         let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
-        for (_, key) in KEYS {
-            assert!(!stdout.contains(key), "a key is in the output: {stdout}");
+        for secret in SECRETS {
+            assert!(
+                !stdout.contains(secret),
+                "a secret is in the output: {stdout}"
+            );
         }
         let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
-        lines[lines.len() - 4..].to_vec()
+        assert_eq!(lines[lines.len() - 1], google);
+        lines[lines.len() - 5..lines.len() - 1].to_vec()
     };
     let exa = "the contents call of one page at api.exa.ai";
     let groq = "the model list at api.groq.com";
@@ -429,6 +437,65 @@ fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_
             "GET /client/v4/user/tokens/verify HTTP/1.1"
         ]
     );
+}
+
+#[test]
+fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_secret() {
+    tg_beside(Path::new(INBOX));
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let config = dir.0.join("paseka.toml");
+    fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
+    let checks = Checks::start();
+    let google = |checks: &Checks| {
+        let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
+        for secret in SECRETS {
+            assert!(
+                !stdout.contains(secret),
+                "a secret is in the output: {stdout}"
+            );
+        }
+        stdout.lines().last().expect("a line").to_owned()
+    };
+    let refresh = "the token refresh at oauth2.googleapis.com";
+
+    put_google(&stash, None);
+    assert_eq!(
+        google(&checks),
+        "ok google: not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on \
+         Settings -> Connectors and allow it on Google's screen"
+    );
+    put_google(&stash, Some(&[GMAIL, CALENDAR]));
+    checks.answer_with(
+        "200 OK",
+        &format!(r#"{{"access_token": "access-0000", "scope": "{GMAIL}"}}"#),
+    );
+    assert_eq!(
+        google(&checks),
+        format!("ok google: connected: {refresh} answered HTTP 200, granted: gmail")
+    );
+    checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
+    assert_eq!(
+        google(&checks),
+        format!(
+            "FAIL google: paseka-tg connector: {refresh} answered HTTP 400 invalid_grant, \
+             consent again: tick its services on Settings -> Connectors and allow them on \
+             Google's screen"
+        )
+    );
+    put(
+        &stash,
+        "GOOGLE_OAUTH_CLIENT",
+        r#"{"web": {"client_id": "a"}}"#,
+    );
+    assert_eq!(
+        google(&checks),
+        "FAIL google: paseka-tg connector: GOOGLE_OAUTH_CLIENT has no web.client_secret, send \
+         the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web application \
+         OAuth client from Google Cloud Console"
+    );
+    let requests: Vec<String> = checks.requests.try_iter().collect();
+    assert_eq!(requests, ["POST /token HTTP/1.1", "POST /token HTTP/1.1"]);
 }
 
 #[test]

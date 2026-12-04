@@ -87,6 +87,14 @@ fn answers(request: &Value) -> Value {
             "observed": "paseka-tg connector: the key-for-token exchange at \
             personal.connectapi.garmin.com answered HTTP 503",
             "todo": "check again later: the service is limiting calls, failing or unreachable"}]}),
+        "connector_authorize" => json!({"ok": true, "result": {"url":
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=id-0000&state=state-0000"}}),
+        "connector_grant" if request["state"] == "state-good-0000" => {
+            json!({"ok": true, "result": {"granted": true}})
+        }
+        "connector_grant" => {
+            json!({"ok": true, "result": {"granted": false, "reason": "state"}})
+        }
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
             "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
@@ -396,8 +404,182 @@ fn the_connectors_pass_through_unchanged_with_a_session_only() {
     );
     assert_eq!(
         bed.seen.lock().unwrap().clone(),
-        vec![json!({"op": "connectors", "lang": "en"})]
+        vec![json!({"op": "connectors", "lang": "en", "dashboard": format!("http://{HOST}")})]
     );
+}
+
+/// The session id the host gets for the session of `cookie`: not its token.
+fn session_id(bed: &Bed, cookie: &str) -> String {
+    let answer = bed.server.handle(&request(
+        "POST",
+        "/api/connectors/google/authorize",
+        &[("cookie", cookie)],
+        "{}",
+    ));
+    assert_eq!(answer.status, 200);
+    let seen = bed.seen.lock().unwrap().clone();
+    let id = seen.last().unwrap()["session"].as_str().unwrap().to_owned();
+    assert!(!cookie.contains(&id), "the host got the session token");
+    id
+}
+
+#[test]
+fn the_consent_page_passes_through_with_the_dashboard_and_a_session_id_only() {
+    let bed = bed("authorize", true);
+    let refused = bed.server.handle(&request(
+        "POST",
+        "/api/connectors/google/authorize",
+        &[],
+        "{}",
+    ));
+    assert_eq!(refused.status, 401);
+    assert_eq!(bed.seen.lock().unwrap().len(), 0);
+
+    let cookie = sign_in(&bed);
+    let answer = bed.server.handle(&request(
+        "POST",
+        "/api/connectors/google/authorize?lang=en",
+        &[("cookie", cookie.as_str())],
+        "{}",
+    ));
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        body(&answer),
+        answers(&json!({"op": "connector_authorize"}))["result"]
+    );
+    let seen = bed.seen.lock().unwrap().clone();
+    let id = seen[0]["session"].as_str().unwrap();
+    assert_eq!(id.len(), 64);
+    assert!(!cookie.contains(id));
+    assert_eq!(
+        seen,
+        vec![json!({"op": "connector_authorize", "connector": "google",
+            "dashboard": format!("http://{HOST}"), "session": id, "lang": "en"})]
+    );
+    let other = sign_in(&bed);
+    assert_ne!(session_id(&bed, &other), id, "each session has its own id");
+}
+
+/// The `Location` of a consent's redirect, checked to hold no code or state.
+fn outcome(answer: &Response) -> String {
+    assert_eq!(
+        answer.status,
+        303,
+        "{:?}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let location = header(answer, "Location").unwrap().to_owned();
+    for value in ["code-code-0000", "state-good-0000", "state-bad-0000"] {
+        assert!(!location.contains(value), "{location}");
+    }
+    location
+}
+
+#[test]
+fn a_callback_with_a_good_state_redirects_granted_and_hands_the_decoded_code_to_the_host() {
+    let bed = bed("callback", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let id = session_id(&bed, &cookie);
+
+    let granted = bed.server.handle(&request(
+        "GET",
+        "/api/connectors/google/callback?state=state-good-0000&code=4%2Fcode-code-0000&scope=x",
+        &c,
+        "",
+    ));
+    assert_eq!(
+        outcome(&granted),
+        "/#/settings/connectors?connector=google&outcome=granted"
+    );
+    let refused = bed.server.handle(&request(
+        "GET",
+        "/api/connectors/google/callback?state=state-bad-0000&code=4%2Fcode-code-0000",
+        &c,
+        "",
+    ));
+    assert_eq!(
+        outcome(&refused),
+        "/#/settings/connectors?connector=google&outcome=refused&reason=state"
+    );
+    let seen = bed.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen[1..],
+        [
+            json!({"op": "connector_grant", "connector": "google", "session": id,
+                "state": "state-good-0000", "code": "4/code-code-0000"}),
+            json!({"op": "connector_grant", "connector": "google", "session": id,
+                "state": "state-bad-0000", "code": "4/code-code-0000"}),
+        ]
+    );
+}
+
+#[test]
+fn googles_error_or_a_missing_code_redirects_with_a_reason_and_asks_the_host_nothing() {
+    let bed = bed("callback-error", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    for (query, reason) in [
+        ("error=access_denied&state=state-good-0000", "denied"),
+        ("state=state-good-0000", "state"),
+        ("code=code-code-0000", "state"),
+    ] {
+        let answer = bed.server.handle(&request(
+            "GET",
+            &format!("/api/connectors/google/callback?{query}"),
+            &c,
+            "",
+        ));
+        assert_eq!(
+            outcome(&answer),
+            format!("/#/settings/connectors?connector=google&outcome=refused&reason={reason}")
+        );
+    }
+    assert!(bed.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_callback_without_the_session_cookie_reloads_once_from_this_origin_then_refuses() {
+    let bed = bed("callback-bounce", true);
+    let query = "state=state-good-0000&code=4%2Fcode-code-0000";
+    let bounce = bed.server.handle(&request(
+        "GET",
+        &format!("/api/connectors/google/callback?{query}"),
+        &[],
+        "",
+    ));
+    assert_eq!(bounce.status, 200);
+    assert_eq!(header(&bounce, "Cache-Control"), Some("no-store"));
+    let page = String::from_utf8(bounce.body.clone()).unwrap();
+    assert!(
+        page.contains(
+            "content=\"0;url=/api/connectors/google/callback?state=state-good-0000&amp;\
+             code=4%2Fcode-code-0000&amp;paseka_bounced=1\""
+        ),
+        "{page}"
+    );
+
+    let refused = bed.server.handle(&request(
+        "GET",
+        &format!("/api/connectors/google/callback?{query}&paseka_bounced=1"),
+        &[],
+        "",
+    ));
+    assert_eq!(
+        outcome(&refused),
+        "/#/settings/connectors?connector=google&outcome=refused&reason=session"
+    );
+    let odd = bed.server.handle(&request(
+        "GET",
+        "/api/connectors/google/callback?state=%22%3E<script>",
+        &[],
+        "",
+    ));
+    assert_eq!(
+        outcome(&odd),
+        "/#/settings/connectors?connector=google&outcome=refused&reason=session"
+    );
+    assert!(bed.seen.lock().unwrap().is_empty());
 }
 
 #[test]

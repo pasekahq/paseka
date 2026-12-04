@@ -9,6 +9,8 @@
 //! - [`placeholders`]: the `{{secret:NAME}}` references the engine replaces at execution time.
 //! - [`connectors`]: the connector registry, the services whose credentials live here
 //!   (ADR-0159).
+//! - [`oauth`]: an OAuth connector's client, its grant, its consent page and the form encoding of
+//!   its calls (ADR-0159 section 6).
 //! - [`r2`]: the R2 backup target that `paseka-tg` derives from the Cloudflare token and
 //!   `paseka-backup` reads (ADR-0163).
 //!
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 mod b64;
 pub mod connectors;
 pub mod form;
+pub mod oauth;
 pub mod r2;
 pub mod store;
 
@@ -169,6 +172,16 @@ pub fn substitute<E>(
     }
     out.push_str(&text[last..]);
     Ok(out)
+}
+
+/// `bytes` in lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
+        .map(char::from)
+        .collect()
 }
 
 #[cfg(test)]

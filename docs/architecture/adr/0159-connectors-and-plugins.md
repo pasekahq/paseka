@@ -69,14 +69,20 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   the one table without a new crate or dependency.
 - **An entry** holds: `name` (the doctor's check name, later the settings' key), `title_en` and
   `title_ru`, `capabilities` (section 2: `tools`, `source`, `storage`, `service`), `secrets` (the
-  stash names of its credential; the first is the one the check sends), `hosts` (`host:port`, as
-  C12 `rights.network` writes them; the check calls the first) and `check`: `what` (the call in
-  the owner's words), `method`, `path`, and the header that carries the secret with the text
-  before it, `body`, a JSON body sent as `application/json`, empty for none, and `accept`, the
-  `Accept` header (`*/*` unless the service names its own); every check also sends the
-  `User-Agent` `paseka-tg/<identity>`. A 2xx answer passes; nothing of the answer is read or
-  shown. A later entry whose check needs more (an OAuth refresh for Google) adds that field with
-  it. An entry may also hold a `guide`: how the owner gets the credential, a short ordered list of
+  stash names of its credential; the first is the one a header check sends, or an OAuth entry's
+  client), `hosts` (`host:port`, as C12 `rights.network` writes them; the check calls the first),
+  `credential` (what the owner sends with /secret under the first secret, which a refused one's
+  todo names: "a key that works", or for Google the JSON of a Web application OAuth client) and
+  `check`, one of two kinds. A header check: `what` (the call in the owner's words), `method`,
+  `path`, and the header that carries the secret with the text before it, `body`, a JSON body
+  sent as `application/json`, empty for none, and `accept`, the `Accept` header (`*/*` unless the
+  service names its own); a 2xx answer passes and nothing of the answer is read or shown. An
+  OAuth check: `what`, `authorize` (the consent page the owner's browser opens), `token_path` (the
+  token endpoint on the first host), `grant` (the stash name of the grant paseka writes, the
+  refresh token and the granted scopes as the JSON object `{"refresh_token", "scopes"}`) and
+  `services`, each a name, an English title, a Russian title in the locale file
+  `crates/stash/src/guides/<name>-services.ru.txt` and one scope. Every check sends the
+  `User-Agent` `paseka-tg/<identity>`. An entry may also hold a `guide`: how the owner gets the credential, a short ordered list of
   steps in English and in Russian with the `https://` links each step opens. The Russian text lives
   in the locale file `crates/stash/src/guides/<name>.ru.txt` (ADR-0155) and the English one beside
   it, one step per line; the links stay in the table.
@@ -101,7 +107,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   expiry date; and ends with `/secret GITHUB_TOKEN`. It recommends no permission set. There are no
   typed GitHub tools and no GitHub App (Q6): the agent writes `{{secret:GITHUB_TOKEN}}` where a
   command of its general tools needs the token (ADR-0128).
-- **`cloudflare`** is last (Q6, Q8 step 2): capability `tools`, secret `CLOUDFLARE_API_TOKEN`, host
+- **`cloudflare`** follows (Q6, Q8 step 2): capability `tools`, secret `CLOUDFLARE_API_TOKEN`, host
   `api.cloudflare.com:443`, check `GET /client/v4/user/tokens/verify` with `Authorization: Bearer
   <token>` and `Accept: application/json`, which any user API token may call whatever it grants and
   which costs nothing. No other Cloudflare host or call. One user API token covers what the owner
@@ -115,6 +121,49 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `/secret CLOUDFLARE_API_TOKEN`. It recommends no other permission set. There are no typed
   Cloudflare tools (Q6): the agent writes `{{secret:CLOUDFLARE_API_TOKEN}}` where a command of its
   general tools needs the token.
+- **`google`** is last (sections 3 and 5, Q2, Q3, Q8 step 3): capability `tools`, secrets
+  `GOOGLE_OAUTH_CLIENT` (the owner's OAuth client) and `GOOGLE_OAUTH_TOKEN` (the grant), hosts
+  `oauth2.googleapis.com:443` and `accounts.google.com:443`, an OAuth check with the consent page
+  `https://accounts.google.com/o/oauth2/v2/auth`, the token endpoint `/token` and the services in
+  this order: `gmail` (`https://www.googleapis.com/auth/gmail.modify`), `calendar`
+  (`.../auth/calendar`), `drive` (`.../auth/drive`), `sheets` (`.../auth/spreadsheets`), `docs`
+  (`.../auth/documents`), `contacts` (`.../auth/contacts`) and `tasks` (`.../auth/tasks`). The
+  client is the JSON Google Cloud Console downloads for a client of type Web application, `{"web":
+  {"client_id", "client_secret", ...}}`; a Desktop client or any other value fails the check with
+  what is wrong and never its text. The check refreshes the grant: a form POST of `grant_type=
+  refresh_token`, `client_id`, `client_secret` and `refresh_token` to the token endpoint. A 2xx
+  answer is `connected: the token refresh at oauth2.googleapis.com answered HTTP 200, granted:
+  <services>` and its `scope` (with a `refresh_token`, when it names one) replaces the stored
+  grant's scopes; a 2xx without `scope` fails. Without a client it is not connected with a line
+  telling to send `/secret GOOGLE_OAUTH_CLIENT`, with a client and no grant not connected with a
+  line telling to tick a service on Settings, Connectors; a 400 or 401 whose `error` is
+  `invalid_grant` (a revoked, expired or replaced grant) exits `UNGRANTED_EXIT` (6). A line names
+  the answer's `error` only when it is a word of `a-z` and `_`. There is no guide yet; the
+  dashboard's card adds it.
+- **The consent** (Q2): the plugin host's C12 client operation `connector_authorize` (C12 0.1.12,
+  with `connector`, `dashboard`, `api.url`, and `session`, the sha256 of the session's token)
+  answers `ConnectorAuthorization`: `url`, the consent page asking every service's scope at once
+  with `access_type=offline`, `include_granted_scopes=true`, `prompt=consent`, `response_type=code`,
+  the redirect URI `<api.url>/api/connectors/google/callback` and a `state` of 256 random bits from
+  `ring`, or, without a usable client, `todo`. The host keeps each state in memory for 10 minutes,
+  bound to its session, at most 16 at once. `connector_grant` (with `connector`, `session`, `state`
+  and `code`) spends a state once whatever the outcome; an unknown, spent, expired or another
+  session's state stores nothing and answers `ConnectorGrant` with `reason` `state`. Else the host
+  runs `paseka-tg connector-grant google` with `{"code", "redirect_uri"}` on its stdin, which
+  exchanges the code by a form POST of `grant_type=authorization_code`, `code`, the client's id and
+  secret and the state's redirect URI, and on a 2xx answer with a `refresh_token` and a `scope`
+  stores the grant, exit 0; otherwise it stores nothing and exits as the check does (4 without a
+  client, `reason` `client`; any other, `reason` `exchange`). `paseka-api` passes them through as
+  `POST /api/connectors/<name>/authorize` and `GET /api/connectors/<name>/callback`, both with a
+  session. Google's redirect to the callback is a cross-site navigation, which carries no
+  `SameSite=Strict` cookie, so a callback without the cookie answers one page that reloads the
+  same URL from the dashboard's origin with `paseka_bounced=1`; without the cookie then, the
+  outcome is `session`. Google's `error` gives `denied` without asking the host. Every outcome is a
+  303 to `/#/settings/connectors?connector=<name>&outcome=granted`, or `outcome=refused&reason=`
+  with `denied`, `state`, `client`, `exchange`, `session` or `unavailable` (the host did not
+  answer). No code, token or secret is in a URL paseka builds after the exchange, a log line
+  (`paseka-api` logs the path without its query) or an answer; the code and the client secret
+  travel only on a pipe and in the token call's body.
 - The R2 backup target (Q6): saving `CLOUDFLARE_API_TOKEN` with /secret sets up the bucket of the
   host and the stash entry `CLOUDFLARE_R2_BACKUP`, which `paseka-backup` reads as its repository
   `r2` ([ADR-0163](0163-cloudflare-r2-backup-target.md)).
@@ -136,17 +185,20 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `paseka-tg` do not start, and `paseka doctor` prints that line in its `FAIL sockets` and exits 1.
 - **Who runs the check.** `paseka-tg connector NAME [--config PATH]` (ADR-0032's binary, which
   already links ureq with rustls and the stash): it reads the stash of the config, prints `not
-  connected: no <SECRET> in the stash` and exits `NOT_CONNECTED_EXIT` (4) without the secret,
+  connected: no <SECRET> in the stash` (an OAuth entry's line also says what to do) and exits
+  `NOT_CONNECTED_EXIT` (4) without the secret,
   prints `connected: <what> at <host> answered HTTP <status>` and exits 0 on a 2xx answer, else
   writes one stderr line with the status or the transport error and exits `UNAVAILABLE_EXIT` (5)
   for HTTP 429, a 5xx or a transport error, `CONFIG_EXIT` (3) for stash settings it cannot use,
-  and 1 for any other status (401 or 403 for a refused key) or an unreadable stash. The secret
-  goes only into the check's header, never into an output or error. `paseka-core` links no TLS
+  `UNGRANTED_EXIT` (6) for an OAuth grant the service refused, and 1 for any other status (401 or
+  403 for a refused key), an unusable client or an unreadable stash. The secret goes only into the
+  check's request, never into an output or error. `paseka-core` links no TLS
   stack; it runs the subcommand from its own directory, as the doctor's bot check runs
   `paseka-tg getme`, within 25 s, below the plugin host's 30 s client deadline.
 - **The verdict.** One function of `paseka-core` turns the exit status into the state
   `not_connected` (4), `connected` (0) or `failing` with its todo: send the bot /secret with the
-  secret's name (1), check again later (5), fix the stash settings in `paseka.toml` (3), install
+  secret's name and the entry's `credential` (1), consent again on Settings, Connectors (6), check
+  again later (5), fix the stash settings in `paseka.toml` (3), install
   the release so that `paseka-tg` is beside `paseka` (missing, not runnable, no answer within the
   bound, any other end).
 - **Its callers.** `paseka doctor` prints one line per entry after the bot line: `ok <name>`
@@ -154,12 +206,15 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   The plugin host answers the C12 client operation `connectors` (C12 0.1.8) with one
   `ConnectorEntry` per entry in registry order: `name`, `title` in the request's `lang`,
   `capabilities`, `secret` (the stash name, never its value), `state`, `observed` (the
-  subcommand's line), with `failing` `todo`, and, for an entry with a guide, `guide` (C12 0.1.11,
+  subcommand's line), with `failing` `todo`, for an entry with a guide, `guide` (C12 0.1.11,
   additive): its steps in the request's `lang`, each a `ConnectorGuideStep` of `text` and, when it
-  opens pages, `links`; it runs the checks of one request at once with
+  opens pages, `links`, and for an OAuth entry (C12 0.1.12, additive) `services`, each a
+  `ConnectorService` of `name`, `title` in the request's `lang` and `granted` by the stored grant's
+  scopes, and, when the request names `dashboard`, `redirect_uri`, the exact callback URL the owner
+  registers with the OAuth client; it runs the checks of one request at once with
   the config it was started with, so the answer waits at most the bound of one check.
-  `paseka-api` passes it through as `GET /api/connectors`, with a session like every `/api/`
-  route but `login`, a host refusal keeping its code. Settings, Connectors shows an entry's guide
+  `paseka-api` passes it through as `GET /api/connectors` with `dashboard` set to `api.url`, with a
+  session like every `/api/` route but `login`, a host refusal keeping its code. Settings, Connectors shows an entry's guide
   as numbered steps with their links on a `not_connected` and on a `failing` row, above the
   `/secret` line and the todo.
 - **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never

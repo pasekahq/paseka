@@ -100,7 +100,7 @@ A connector is the owner's access to one external service: its key in the stash,
 reaches and one cheap call that tells whether the key works (ADR-0159). The registry
 `paseka_stash::connectors` lists them; `paseka doctor` prints one line per entry, the dashboard's
 Settings, Connectors page shows one row per entry, both from `paseka-tg connector NAME`, which sends
-the key only in the check's header and never prints it.
+the key only in the check's request and never prints it.
 
 | Name | Gives | Stash entry | Check |
 |---|---|---|---|
@@ -109,8 +109,35 @@ the key only in the check's header and never prints it.
 | `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
 | `github` | `tools`: the agent's general tools with `{{secret:GITHUB_TOKEN}}` | `GITHUB_TOKEN` | `GET /user` at `api.github.com`, `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` |
 | `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}`; connecting it sets up R2 backups: the host's bucket and the stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` copies each night's snapshot to ([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)) | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
+| `google` | `tools`: the services the owner's consent granted | `GOOGLE_OAUTH_CLIENT` (the owner's OAuth client), `GOOGLE_OAUTH_TOKEN` (the grant paseka writes) | form `POST /token` at `oauth2.googleapis.com` refreshing the grant: `grant_type=refresh_token`, the client's id and secret and the refresh token |
 
-The owner connects one by sending the bot `/secret` with the stash entry's name and the key. An
+`google` is one connector with one OAuth client of the owner's own Google Cloud project, published
+"In production" and unverified, and seven services, each one scope: `gmail`
+(`https://www.googleapis.com/auth/gmail.modify`), `calendar` (`.../auth/calendar`), `drive`
+(`.../auth/drive`), `sheets` (`.../auth/spreadsheets`), `docs` (`.../auth/documents`), `contacts`
+(`.../auth/contacts`) and `tasks` (`.../auth/tasks`). The owner makes an OAuth client of type Web
+application, registers the redirect URI the connectors' answer names,
+`<api.url>/api/connectors/google/callback` (`http://127.0.0.1:8760/...` through an SSH tunnel is
+allowed, Google exempts loopback addresses from https), and sends the JSON Google Cloud Console
+downloads, `{"web": {"client_id", "client_secret", ...}}`, with `/secret GOOGLE_OAUTH_CLIENT`; any
+other value fails the check with what to send, never echoed. The consent goes through the
+dashboard: `POST /api/connectors/google/authorize` answers the consent page, which asks every
+service's scope at once with offline access, the scopes granted before included and the consent
+screen forced, and a `state` of 256 random bits that the plugin host keeps for ten minutes for that
+session and spends once; without a usable client it answers what to send instead. The owner ticks
+the services on Google's screen; Google sends the browser to the callback, which needs the session
+and its own `state`, and the plugin host has `paseka-tg connector-grant google` exchange the code at
+`oauth2.googleapis.com/token` and store `GOOGLE_OAUTH_TOKEN`, the refresh token and the granted
+scopes. Every outcome redirects to `#/settings/connectors?connector=google&outcome=granted`, or
+`outcome=refused&reason=` `denied` (Google's `error`), `state` (unknown, spent, expired or another
+session's), `client`, `exchange`, `session` or `unavailable`, and stores nothing unless granted; no
+code, token or secret is in a URL, a log line or an answer. Each check's refresh keeps the scopes
+Google names as granted; a 400 or 401 `invalid_grant` fails it with "consent again", which also
+covers a revoked grant. The connectors' answer gives `google` its `services` with `granted` from the
+stored scopes and its `redirect_uri`.
+
+The owner connects a key connector by sending the bot `/secret` with the stash entry's name and
+the key. An
 entry may carry a guide, the steps in English and Russian with the pages they open, which Settings,
 Connectors shows on its row while it is not connected or failing. `github`'s guide explains both
 kinds of personal access token: a fine-grained one, limited to the repositories and permissions

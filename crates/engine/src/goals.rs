@@ -159,6 +159,11 @@ fn request(op: ClientOp) -> ClientRequest {
         text: None,
         offer_id: None,
         used: None,
+        connector: None,
+        dashboard: None,
+        session: None,
+        state: None,
+        code: None,
     }
 }
 

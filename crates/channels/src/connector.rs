@@ -1,11 +1,11 @@
 //! `paseka-tg connector NAME`: the live check of one connector of the registry (ADR-0159
-//! section 6), its secret read from the stash and sent only in the check's header; no outcome
-//! text carries it.
+//! section 6), its secret read from the stash and sent only in the check's header, or an OAuth
+//! connector's refresh (`crate::oauth`); no outcome text carries a secret.
 
 use std::time::Duration;
 
 use paseka_stash::Store;
-use paseka_stash::connectors::Connector;
+use paseka_stash::connectors::{Check, Connector, Header};
 
 /// Bound of the connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,10 +28,20 @@ pub enum Outcome {
     /// The stash could not be read, or the call answered another status, such as 401 or 403 for
     /// a refused key.
     Failed(String),
+    /// The service refused an OAuth connector's stored grant: the owner consents again.
+    Ungranted(String),
 }
 
-/// Runs the check of `connector` with its secret from `store`.
+/// Runs the check of `connector` with its credential from `store`.
 pub fn check(connector: &Connector, store: &Store) -> Outcome {
+    match &connector.check {
+        Check::Header(header) => header_check(connector, header, store),
+        Check::OAuth(oauth) => crate::oauth::refresh(connector, oauth, store),
+    }
+}
+
+/// The header check `header` of `connector`: its first secret sent in the header.
+fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcome {
     let secret = connector.secret();
     let value = match store.get(secret) {
         Ok(Some(value)) => value,
@@ -40,23 +50,16 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
         }
         Err(e) => return Outcome::Failed(format!("stash: {e}")),
     };
-    let call = format!("{} at {}", connector.check.what, connector.host());
+    let call = format!("{} at {}", header.what, connector.host());
     let mut request = ureq::http::Request::builder()
-        .method(connector.check.method)
-        .uri(format!(
-            "{}{}",
-            base_url(connector.host()),
-            connector.check.path
-        ))
-        .header("Accept", connector.check.accept)
-        .header(
-            connector.check.header,
-            format!("{}{value}", connector.check.prefix),
-        );
-    if !connector.check.body.is_empty() {
+        .method(header.method)
+        .uri(format!("{}{}", base_url(connector.host()), header.path))
+        .header("Accept", header.accept)
+        .header(header.header, format!("{}{value}", header.prefix));
+    if !header.body.is_empty() {
         request = request.header("Content-Type", "application/json");
     }
-    let request = request.body(connector.check.body.as_bytes());
+    let request = request.body(header.body.as_bytes());
     let Ok(request) = request else {
         return Outcome::Failed(format!("{call}: the request could not be built"));
     };
@@ -65,19 +68,30 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
             "connected: {call} answered HTTP {}",
             response.status().as_u16()
         )),
-        Ok(response) => {
-            let status = response.status();
-            let line = format!("{call} answered HTTP {}", status.as_u16());
-            if status.is_server_error() || status == ureq::http::StatusCode::TOO_MANY_REQUESTS {
-                Outcome::Unavailable(line)
-            } else {
-                Outcome::Failed(line)
-            }
-        }
-        Err(e) => {
-            Outcome::Unavailable(format!("{call} failed: {}", crate::bot_api::transport(e).1))
-        }
+        Ok(response) => refused(
+            response.status(),
+            format!("{call} answered HTTP {}", response.status().as_u16()),
+        ),
+        Err(e) => unreachable(&call, e),
     }
+}
+
+/// The outcome of a call that answered the non-2xx `status`, said by `line`: unavailable for 429
+/// or a 5xx, else failed.
+pub(crate) fn refused(status: ureq::http::StatusCode, line: String) -> Outcome {
+    if status.is_server_error() || status == ureq::http::StatusCode::TOO_MANY_REQUESTS {
+        Outcome::Unavailable(line)
+    } else {
+        Outcome::Failed(line)
+    }
+}
+
+/// The outcome of `call` that failed before an answer with `error`.
+pub(crate) fn unreachable(call: &str, error: ureq::Error) -> Outcome {
+    Outcome::Unavailable(format!(
+        "{call} failed: {}",
+        crate::bot_api::transport(error).1
+    ))
 }
 
 /// The agent of a connector's calls: HTTPS only, no redirect, every status an answer, bounded.

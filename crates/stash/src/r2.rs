@@ -7,6 +7,8 @@ use std::fmt;
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
+use crate::hex;
+
 /// The stash entry of the target.
 pub const ENTRY: &str = "CLOUDFLARE_R2_BACKUP";
 /// The comment the entry is saved with.
@@ -127,16 +129,6 @@ impl Target {
     pub fn url(&self) -> String {
         format!("s3:{}/{}", self.endpoint, self.bucket)
     }
-}
-
-/// `bytes` in lowercase hex.
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
-        .map(char::from)
-        .collect()
 }
 
 #[cfg(test)]

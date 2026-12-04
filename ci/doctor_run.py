@@ -38,17 +38,20 @@ from annotations import annotate
 from status_run import ANSWERS, Failure, serve
 
 TOKEN = "123456:synthetic-doctor-token"
-# The connector registry `paseka_stash::connectors::CONNECTORS` in its order: name, stash entry.
+# The connector registry `paseka_stash::connectors::CONNECTORS` in its order: name, the line of
+# its check on an empty stash.
 CONNECTORS = {
-    "garmin": "GARMIN_API_KEY",
-    "exa": "EXA_API_KEY",
-    "groq": "GROQ_API_KEY",
-    "github": "GITHUB_TOKEN",
-    "cloudflare": "CLOUDFLARE_API_TOKEN",
+    "garmin": "not connected: no GARMIN_API_KEY in the stash",
+    "exa": "not connected: no EXA_API_KEY in the stash",
+    "groq": "not connected: no GROQ_API_KEY in the stash",
+    "github": "not connected: no GITHUB_TOKEN in the stash",
+    "cloudflare": "not connected: no CLOUDFLARE_API_TOKEN in the stash",
+    "google": "not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot /secret "
+              "GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client from Google "
+              "Cloud Console",
 }
 CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", *CONNECTORS]
-NOT_CONNECTED = [f"ok {name}: not connected: no {secret} in the stash"
-                 for name, secret in CONNECTORS.items()]
+NOT_CONNECTED = [f"ok {name}: {line}" for name, line in CONNECTORS.items()]
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
         "--no-pager paseka-engine.service paseka-priv.service paseka-qb-proxy.socket")
 SYSTEMCTL = """#!/bin/sh

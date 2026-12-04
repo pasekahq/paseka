@@ -32,8 +32,13 @@ bucket `paseka-<host>` in the token's one account and saves the stash entry `CLO
 (comment "R2 backup target, set up from CLOUDFLARE_API_TOKEN"), the JSON of the S3 endpoint, the
 bucket and the S3 keys derived from the token, and its answer says "R2 backups: bucket <bucket>
 ready" or why not; `/secret_delete CLOUDFLARE_API_TOKEN` deletes that entry too
-([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)). `paseka doctor` then shows `ok exa`, `ok groq`, `ok garmin`,
-`ok github` and `ok cloudflare` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
+([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)). Google takes two entries:
+`/secret GOOGLE_OAUTH_CLIENT` with the JSON of the owner's Web application OAuth client from Google
+Cloud Console, and `GOOGLE_OAUTH_TOKEN` (comment "OAuth refresh token and granted scopes, written by
+paseka"), the refresh token and granted scopes that paseka writes after the consent on Settings,
+Connectors and updates at each check ([connectors](connectors.md#the-connector-registry)).
+`paseka doctor` then shows `ok exa`, `ok groq`, `ok garmin`, `ok github`, `ok cloudflare` and `ok
+google` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
 still names an env-file of the Exa or Groq key is refused by every paseka binary, `paseka doctor`
 included, with a line naming the line to delete and the stash entry to send.
 

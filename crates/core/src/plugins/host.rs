@@ -48,7 +48,8 @@ const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
 const MAX_BACKOFF: i64 = 3_600;
 
-/// The host: its settings, the owner's zone, the registry and one lock per plugin.
+/// The host: its settings, the owner's zone, the registry, one lock per plugin and the OAuth
+/// consents waiting for their state.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
@@ -58,6 +59,7 @@ pub struct Host {
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
     waiting: waiting::Cache,
+    consents: connectors::Consents,
 }
 
 /// The current Unix time in seconds.
@@ -180,6 +182,7 @@ impl Host {
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             waiting: waiting::Cache::default(),
+            consents: connectors::Consents::default(),
         })
     }
 

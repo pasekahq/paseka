@@ -814,6 +814,11 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         text: None,
         offer_id: None,
         used: None,
+        connector: None,
+        dashboard: None,
+        session: None,
+        state: None,
+        code: None,
     }
 }
 

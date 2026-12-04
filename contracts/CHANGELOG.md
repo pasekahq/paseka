@@ -5,6 +5,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.12
+- Additive (ADR-0159 section 6): `ClientOp` values `connector_authorize`, answered by
+  `ConnectorAuthorization` (`url`, the consent page of an OAuth connector, or `todo` without a
+  usable OAuth client), and `connector_grant`, answered by `ConnectorGrant` (`granted`, and
+  without it `reason` of `ConnectorGrantReason` `state`/`client`/`exchange`); `ClientRequest`
+  fields `connector`, `dashboard` (`api.url`), `session` (an opaque id of the client's session),
+  `state` and `code`; `ConnectorEntry.services`, each a `ConnectorService` (`name`, `title` in the
+  request's `lang`, `granted`), and `ConnectorEntry.redirect_uri`, both only for an OAuth
+  connector.
+
 ## C12 0.1.11
 - Additive (ADR-0159 section 6): `ConnectorEntry.guide`, the steps by which the owner gets the
   connector's credential in the request's `lang`, each a `ConnectorGuideStep` (`text`, `links`,
