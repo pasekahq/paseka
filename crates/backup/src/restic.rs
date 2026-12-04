@@ -18,6 +18,9 @@ use crate::{Dirs, escape_controls, shown};
 /// The oldest restic with `--retry-lock` and `backup --group-by`.
 pub const MIN_VERSION: (u64, u64, u64) = (0, 16, 0);
 
+/// How long a command waits for a lock it cannot take, such as the weekly prune's exclusive one.
+pub(crate) const RETRY_LOCK: [&str; 2] = ["--retry-lock", "10m"];
+
 /// The fields of restic's backup summary printed per repository (ADR-0118 section 11).
 pub const SUMMARY_FIELDS: [&str; 11] = [
     "files_new",

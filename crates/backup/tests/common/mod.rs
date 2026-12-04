@@ -363,7 +363,8 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
 /// exit codes of `forget` and `check`. `snapshots --json` lists one snapshot of the `--host` at
 /// [`SNAPSHOT_TIME`], none when `FAKE_RESTIC_NO_SNAPSHOT` is set; `FAKE_RESTIC_SNAPSHOTS_EXIT` is
 /// its exit code. `restore` copies the snapshot's tree, `@STORE@`, into `--target`, or only each
-/// `--include` path, and fails when `FAKE_RESTIC_FAIL_RESTORE` is set.
+/// `--include` pattern's path, restic's `\` escapes removed, and fails when
+/// `FAKE_RESTIC_FAIL_RESTORE` is set.
 const FAKE_RESTIC: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -473,8 +474,11 @@ restore)
   else
     prev=
     for arg in "$@"; do
-      if [ "$prev" = --include ] && [ -e "$store$arg" ]; then
-        mkdir -p "$target$(dirname "$arg")" && cp "$store$arg" "$target$arg" || exit 1
+      if [ "$prev" = --include ]; then
+        path=$(printf '%s\n' "$arg" | sed 's/\\\(.\)/\1/g')
+        if [ -e "$store$path" ]; then
+          mkdir -p "$target$(dirname "$path")" && cp "$store$path" "$target$path" || exit 1
+        fi
       fi
       prev=$arg
     done

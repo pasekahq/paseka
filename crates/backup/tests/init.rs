@@ -64,9 +64,9 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
         root.restic_calls(),
         [
             vec!["version".to_owned()],
-            on(&a, &["cat", "config"]),
+            on(&a, &["cat", "config", "--retry-lock", "10m"]),
             on(&a, &["init"]),
-            on(&b, &["cat", "config"]),
+            on(&b, &["cat", "config", "--retry-lock", "10m"]),
             on(
                 &b,
                 &[
@@ -78,7 +78,7 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
                     "--copy-chunker-params",
                 ]
             ),
-            on(&c, &["cat", "config"]),
+            on(&c, &["cat", "config", "--retry-lock", "10m"]),
         ]
     );
     let key = fs::read_to_string(root.password()).expect("key");
@@ -112,9 +112,9 @@ fn init_writes_the_key_only_when_absent_and_creates_only_missing_repositories_wi
         root.restic_calls()[6..],
         [
             vec!["version".to_owned()],
-            on(&a, &["cat", "config"]),
-            on(&b, &["cat", "config"]),
-            on(&c, &["cat", "config"]),
+            on(&a, &["cat", "config", "--retry-lock", "10m"]),
+            on(&b, &["cat", "config", "--retry-lock", "10m"]),
+            on(&c, &["cat", "config", "--retry-lock", "10m"]),
         ]
     );
 }
@@ -149,9 +149,9 @@ fn an_existing_key_is_kept_and_a_repository_that_fails_init_fails_the_command_wh
         root.restic_calls(),
         [
             vec!["version".to_owned()],
-            on(&a, &["cat", "config"]),
+            on(&a, &["cat", "config", "--retry-lock", "10m"]),
             on(&a, &["init"]),
-            on(&b, &["cat", "config"]),
+            on(&b, &["cat", "config", "--retry-lock", "10m"]),
             on(&b, &["init"]),
         ]
     );
