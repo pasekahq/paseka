@@ -898,8 +898,9 @@ def stamps(path: Path) -> list[tuple[int, float]]:
         raise Failure(f"{path}: {e}") from e
 
 
-def replica_restore(db: Path, output: Path, extra: dict[str, str], *at: str) -> str:
-    done = binary("replica-restore", str(db), str(output), *at, extra=extra)
+def replica_restore(db: Path, output: Path, path: str, extra: dict[str, str], *at: str) -> str:
+    """``replica-restore`` of ``db`` into ``output`` with ``path`` as PATH; its success line."""
+    done = binary("replica-restore", str(db), str(output), *at, path=path, extra=extra)
     lines = done.stdout.strip().splitlines()
     if done.returncode != 0 or not lines or not lines[-1].endswith("integrity_check ok"):
         raise Failure(f"replica-restore {db} {' '.join(at)}: exit {done.returncode}, "
@@ -948,8 +949,8 @@ def replication(work: Path) -> str:
             live = stamps(db)
             latest_out = work / "restored" / f"{key}.latest"
             middle_out = work / "restored" / f"{key}.middle"
-            replica_restore(db, latest_out, extra)
-            replica_restore(db, middle_out, extra, at)
+            replica_restore(db, latest_out, path, extra)
+            replica_restore(db, middle_out, path, extra, at)
             latest = {row[0] for row in stamps(latest_out)}
             wanted = {n for n, stamp in live if stamp <= stopped - SYNC_S}
             if not wanted or not wanted <= latest:
