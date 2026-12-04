@@ -213,6 +213,7 @@ cd <CONFIG_HOME>/systemd/user && rm paseka-engine.service paseka-inbox.service p
   paseka-connectors.service paseka-memory.service paseka-hive-mcp.service paseka-garden.service \
   paseka-night.service paseka-night.timer paseka-uncertain.service paseka-uncertain.timer \
   paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service paseka-backup.timer \
+  paseka-alert@.service \
   paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice
 systemctl --user daemon-reload
 ```
