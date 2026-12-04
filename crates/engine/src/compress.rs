@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::time::Duration;
 
+use paseka_civil::{Zone, civil_from_days};
 use paseka_contracts::generated::c4g::{
     Block, BlockType, CacheMode, ErrorClass, Message, Role, TurnRequest, Usage,
 };
@@ -25,7 +26,6 @@ use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
 use crate::tools::redact::Redactor;
 use crate::tools::{Interrupt, py_strip, random_hex};
-use crate::zone::{Zone, civil_from_days};
 use text::{
     DUPLICATE_TOOL_OUTPUT, MERGED_PRIOR_CONTEXT_HEADER, MERGED_SUMMARY_DELIMITER,
     NO_USER_TASK_SENTINEL, PRUNED_TOOL_PLACEHOLDER, PromptInput, SUMMARY_END_MARKER,

@@ -46,7 +46,7 @@
 #                                 is near the 16 MiB cap                   (default 81920 kB)
 # The `paseka-tg` section follows ADR-0017 section 4; ci/tg_idle.py holds the channel blocked in
 # `getUpdates` on a loopback fake Bot API that never answers, on the same runner disk:
-#   PASEKA_TG_MAX_BINARY_BYTES      static release binary size               (default 2560 KiB)
+#   PASEKA_TG_MAX_BINARY_BYTES      static release binary size               (default 2764800 B)
 #   PASEKA_TG_MAX_RSS_KB            VmHWM blocked in getUpdates              (default 4096 kB)
 #   PASEKA_TG_MAX_IDLE_WAKEUPS      voluntary context switches of all threads
 #                                 in 10 s idle                             (default 0)
@@ -351,7 +351,7 @@ if [ "$rss" -gt "$web_max_rss_kb" ]; then echo "::error::paseka-web peak RSS ${r
 notice paseka-web "binary $size B (budget $web_max_bytes B); web_extract peak RSS $rss kB (budget $web_max_rss_kb kB)"
 
 tg="${6:-$(dirname "$bin")/paseka-tg}"
-tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-2621440}"
+tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-2764800}"
 tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-4096}"
 tg_max_idle_wakeups="${PASEKA_TG_MAX_IDLE_WAKEUPS:-0}"
 

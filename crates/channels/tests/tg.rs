@@ -24,11 +24,12 @@ use std::time::{Duration, Instant};
 use paseka_channels::bot_api::{Client, Config, Sender, Stop};
 use paseka_channels::ingress::{
     FileSource, Ingress, IngressConfig, Output as IngressOutput, Ports, ReactionConfig, RemoteFile,
-    Timing, Turn, Update, Zone,
+    Timing, Turn, Update,
 };
 use paseka_channels::render::TYPING_INTERVAL;
 use paseka_channels::stt::{MAX_FILE_BYTES, Stt, SttConfig};
 use paseka_channels::tg::{Channel, Dispatch, Outbound, Outbox, SentTexts, Settings};
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};

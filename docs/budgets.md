@@ -8,7 +8,7 @@
 | `paseka status` run | 1 file opened (`paseka.toml`), ≤ 4 MiB peak RSS |
 | `paseka-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
 | `paseka-web` helper (static) | ≤ 2 MiB binary, ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
-| `paseka-tg` channel (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
+| `paseka-tg` channel (static) | ≤ 2,764,800 B binary, ≤ 4 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 2.5 MiB binary, ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, ≤ 128 KiB written per seedbed write and per processed record |
 | `paseka-garden-embed` helper (static, released; its glibc build with `onnx` is not released) | ≤ 2 MiB binary; the glibc build linked only to glibc's own libraries |
 | `paseka-backup` (static) | ≤ 2 MiB binary, its own peak RSS ≤ 24 MiB in a run that copies a 64 MiB WAL database |

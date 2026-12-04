@@ -13,13 +13,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c1::UncertainEvent;
 use serde::{Deserialize, Serialize};
 
 use crate::bot_api::Sender;
 use crate::c1;
-use crate::ingress::Zone;
 use crate::notify::{self, NotifyError, Receipt};
 
 /// Most events one run asks the inbox for: C1's largest `limit`.

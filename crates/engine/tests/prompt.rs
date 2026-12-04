@@ -12,13 +12,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fake_gateway::{Scratch, copy_tree};
+use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use paseka_engine::compress::estimate_tokens_rough;
 use paseka_engine::config::Config;
 use paseka_engine::prompt::core::{Core, Kind};
 use paseka_engine::prompt::{self, Brain, CONTEXT_FILE_MAX_CHARS, Error, Host};
 use paseka_engine::skills::Skills;
-use paseka_engine::zone::{self, Zone};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prompt");
 const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/skills");
@@ -224,65 +224,6 @@ fn the_start_line_follows_the_zone_rule_and_an_unnamed_zone_shows_no_name() {
     ));
     let utc = prompt::build(&s.brain, &s.host, &Zone::utc(), WINTER).unwrap();
     assert!(utc.ends_with("Conversation started: Thursday, January 01, 2026 (UTC, UTC+00:00)"));
-}
-
-#[test]
-fn a_zone_name_must_be_relative_and_present() {
-    let dir = Scratch::new();
-    central_european_zone(&dir.0, "Fixture/Capital");
-    for bad in [
-        "",
-        "/Fixture/Capital",
-        "Fixture/../Capital",
-        "Fixture//Capital",
-    ] {
-        assert!(
-            matches!(
-                Zone::named(bad, &[dir.0.as_path()]),
-                Err(zone::Error::BadName(_))
-            ),
-            "{bad:?}"
-        );
-    }
-    assert!(matches!(
-        Zone::named("Fixture/Nowhere", &[dir.0.as_path()]),
-        Err(zone::Error::NotFound(_))
-    ));
-    let empty = Scratch::new();
-    let found = Zone::named("Fixture/Capital", &[empty.0.as_path(), dir.0.as_path()]).unwrap();
-    assert_eq!(found.name(), Some("Fixture/Capital"));
-}
-
-#[test]
-fn a_zone_switches_at_its_rule_boundaries() {
-    let dir = Scratch::new();
-    zone_file(
-        &dir.0,
-        "Fixture/East",
-        7200,
-        "EET",
-        "EET-2EEST,M3.5.0/3,M10.5.0/4",
-    );
-    zone_file(&dir.0, "Fixture/South", -10_800, "-03", "<-03>3");
-    let east = Zone::named("Fixture/East", &[dir.0.as_path()]).unwrap();
-    // 2026-03-29 01:00 and 2026-10-25 01:00 UTC.
-    let (start, end) = (1_774_746_000, 1_792_890_000);
-    let at = |t: i64| {
-        let local = east.at(t);
-        (local.offset, local.abbrev)
-    };
-    assert_eq!(at(start - 1), (7200, "EET".to_owned()));
-    assert_eq!(at(start), (10_800, "EEST".to_owned()));
-    assert_eq!(at(end - 1), (10_800, "EEST".to_owned()));
-    assert_eq!(at(end), (7200, "EET".to_owned()));
-    let south = Zone::named("Fixture/South", &[dir.0.as_path()]).unwrap();
-    assert_eq!(south.at(SUMMER).offset, -10_800);
-    assert_eq!(south.at(SUMMER).abbrev, "-03");
-    fs::write(dir.0.join("Fixture/Broken"), "not a zone file").unwrap();
-    assert!(matches!(
-        Zone::named("Fixture/Broken", &[dir.0.as_path()]),
-        Err(zone::Error::Malformed(_))
-    ));
 }
 
 #[test]

@@ -16,10 +16,11 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use paseka_civil::{Zone, civil_from_days, weekday};
+
 use self::core::Core;
 use crate::skills::Skills;
 use crate::tools::{py_splitlines, py_strip};
-use crate::zone::{Zone, civil_from_days, weekday};
 
 pub use context::CONTEXT_FILE_MAX_CHARS;
 use memory::{Target, entries, render_block};
@@ -302,7 +303,7 @@ fn started(zone: &Zone, now: i64) -> String {
         bits.push(name.to_owned());
     }
     if !local.abbrev.is_empty() && zone.name() != Some(local.abbrev.as_str()) {
-        bits.push(local.abbrev);
+        bits.push(local.abbrev.clone());
     }
     let sign = if local.offset < 0 { '-' } else { '+' };
     let offset = local.offset.abs();

@@ -1,0 +1,20 @@
+[package]
+name = "paseka-civil"
+description = "Proleptic Gregorian day counts and local time of an IANA zone read from its TZif file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0072).
+[package.metadata.paseka]
+class = "lib"
+role = "Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule."
+contracts = []
+# Modules that may link this library; a new user needs an ADR (ADR-0072).
+users = ["paseka-api", "paseka-core", "paseka-channels", "paseka-engine"]

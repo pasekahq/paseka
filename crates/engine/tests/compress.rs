@@ -16,6 +16,7 @@ use fake_gateway::{
     line, request, route, stop, text, text_block, text_step, tool_step, turns, untagged,
     untagged_bodies,
 };
+use paseka_civil::Zone;
 use paseka_engine::agent::{
     Agent, COMPRESSION_RETRY_WAIT, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Sleeper, Step,
     Template,
@@ -33,7 +34,6 @@ use paseka_engine::wire::c4g::{
     Block, BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
 };
 use paseka_engine::wire::c8::Session;
-use paseka_engine::zone::Zone;
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);

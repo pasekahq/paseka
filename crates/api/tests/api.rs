@@ -651,7 +651,7 @@ fn home_shows_waiting_and_says_what_is_not_available() {
 
 /// Whether the zone database holds the test's zone; without it the API falls back to UTC.
 fn belgrade() -> bool {
-    paseka_api::zone::ZONEINFO_DIRS
+    paseka_civil::ZONEINFO_DIRS
         .iter()
         .any(|dir| Path::new(dir).join("Europe/Belgrade").is_file())
 }
