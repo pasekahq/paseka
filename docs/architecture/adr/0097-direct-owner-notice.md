@@ -122,8 +122,9 @@ C1 only and never to the engine, and sends its notice in process through `notify
 ### 6. The unit-failure notice
 
 A paseka unit that must not fail unseen names the template user unit `paseka-alert@.service` in
-`OnFailure=paseka-alert@%n.service`; the manager then starts `paseka-alert@<unit>.service` each
-time that unit enters the failed state.
+`OnFailure=paseka-alert@%n.service`; the manager then starts `paseka-alert@<unit>.service`, the
+instance being the unit's full name (`paseka-alert@paseka-backup.service.service`), each time
+that unit enters the failed state, whatever its state before the run.
 
 - The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of
   the units it watches, with the hardening of `paseka-uncertain.service`, no written path and

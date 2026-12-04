@@ -125,13 +125,14 @@ IO and `SCHED_BATCH` within `MemoryHigh=2G`, `MemoryMax=3G`, `TasksMax=128` and 
 repository, the state directory and its cache directory plus the directories of the drop-in
 `paseka-backup.service.d/20-paths.conf` whose lines `paseka-backup plan` prints, and has no
 `[Install]`; `paseka-backup.timer` starts it each night: `systemctl --user enable --now
-paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service` through its
+paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service.service` through its
 `OnFailure=`. Setting it up and restoring:
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
 
 `paseka-alert@.service` is the failure alert a unit names in
 `OnFailure=paseka-alert@%n.service`; its user is `paseka-backup.service`. Each start, as
-`paseka-alert@<unit>.service`, pipes two lines into `paseka-tg notify`: `paseka: <unit> failed on
+`paseka-alert@<unit>.service` with the failed unit's full name as the instance (so
+`paseka-alert@paseka-backup.service.service`), pipes two lines into `paseka-tg notify`: `paseka: <unit> failed on
 <host>, Result <result>.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the
 failure. It runs in `paseka.slice` with the hardening of `paseka-uncertain.service` and writes
 nothing. A failed notice fails it with the line of `paseka-tg notify` in its journal
