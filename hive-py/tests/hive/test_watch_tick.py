@@ -1,5 +1,7 @@
 """Watch tick and child acceptance against a temporary Hive DB, fake collectors and no network."""
+import dataclasses
 import json
+import os
 import time
 from pathlib import Path
 
@@ -405,3 +407,31 @@ def test_quiet_policy_still_wakes_for_new_news(world):
     summary = world.tick(job, step=1800)
     assert summary['action'] == 'wake' and len(world.children(job)) == 1
     assert [i[1] for i in world.handed(world.children(job)[0])] == ['new']
+
+
+SHARED_COLLECTOR = '''import sys
+import hive
+from hive import watch_collect as wc
+print(hive.__file__, file=sys.stderr)
+sys.stdout.write(wc.dump([wc.news('upstream:issue', 'open')]))
+'''
+
+
+def test_outside_collector_imports_the_hive_package_of_the_tick(world, monkeypatch):
+    """A collector kept outside the tree (ADR-0068 section 3) imports the tick's own `hive`, whatever PYTHONPATH the
+    tick inherited."""
+    outside = world.tmp / 'profile-pack'
+    outside.mkdir()
+    (outside / 'collector.py').write_text(SHARED_COLLECTOR)
+    stale = world.tmp / 'stale'
+    (stale / 'hive').mkdir(parents=True)
+    (stale / 'hive' / '__init__.py').write_text('raise ImportError("a second copy of the hive")\n')
+    monkeypatch.setenv('PYTHONPATH', str(stale))
+    job = world.job()
+    job = dataclasses.replace(job, collector=tuple(watch.script.command(outside / 'collector.py')))
+    signals = watch.collect(job, world.cfg, world.tick_card, world.workdir)
+    assert [(s.key, s.cls, s.fingerprint) for s in signals] == [('upstream:issue', 'news', 'open')]
+    log = (world.workdir / 'collector.stderr.log').read_text().strip()
+    assert Path(log).resolve() == (watch.REPO / 'hive' / '__init__.py').resolve()
+    env = watch.collector_environment(world.cfg, world.tick_card)
+    assert env['PYTHONPATH'].split(os.pathsep) == [str(watch.REPO), str(stale)]

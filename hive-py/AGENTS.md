@@ -216,6 +216,14 @@ active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `fail
 card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
 line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
 
+## Watch collectors
+
+A watch tick (`hive/watch.py`) runs its job's collector, a script at the configured path that prints
+`{"signals": [...]}`. A collector of one owner's own sources is profile pack and stays outside this tree
+(ADR-0068 section 3). The tick runs it with this tree's root first on `PYTHONPATH` (`watch.collector_environment`),
+so such a collector imports `hive.watch_collect`, the store and the API of the very release that runs the tick, with
+no `sys.path` entry of its own. A `.py` collector without the executable bit runs on the release's own interpreter.
+
 ## Watchdog
 
 `hive.py watchdog` (`watchdog.Watchdog.run`, ADR-0101) is one run of the stall watchdog, a oneshot outside the

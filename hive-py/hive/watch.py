@@ -133,8 +133,12 @@ def tick(job, cfg, conn, card_id, workdir, now=None):
 
 
 def collect(job, cfg, card_id, workdir):
-    """Run the collector; a nonzero exit, timeout or invalid output becomes one source_error covering every prefix."""
-    env = script.environment(cfg, card_id)
+    """Run the collector; a nonzero exit, timeout or invalid output becomes one source_error covering every prefix.
+
+    The collector gets this tick's own hive-py root first on PYTHONPATH, so a collector kept outside the tree
+    (ADR-0068 section 3) imports `hive.watch_collect` and the store of the release that runs the tick, never a
+    second copy of the hive."""
+    env = collector_environment(cfg, card_id)
     process = subprocess.Popen(list(job.collector), cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     try:
@@ -153,6 +157,14 @@ def collect(job, cfg, card_id, workdir):
         except (ValueError, TypeError, KeyError):
             failure = 'collector output is not a valid signal list'
     return [wg.Signal(COLLECTOR_KEY, 'source_error', failure, covers=job.prefixes)]
+
+
+def collector_environment(cfg, card_id):
+    """`script.environment` with this tick's hive-py root ahead of any inherited PYTHONPATH."""
+    env = script.environment(cfg, card_id)
+    inherited = [p for p in env.get('PYTHONPATH', '').split(os.pathsep) if p and p != str(REPO)]
+    env['PYTHONPATH'] = os.pathsep.join([str(REPO), *inherited])
+    return env
 
 
 def parse(out, prefixes):
