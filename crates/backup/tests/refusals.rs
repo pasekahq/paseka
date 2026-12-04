@@ -142,11 +142,7 @@ fn backup_toml_values() {
             2,
             "host must match [A-Za-z0-9._-]+",
         ),
-        (
-            "[backup]\ncore = \"yes\"\n",
-            2,
-            "core must be true or false",
-        ),
+        ("[backup]\ncore = \"yes\"\n", 2, "core must be a bool"),
         (
             "[backup]\npassword_file = \"key\"\n",
             2,
@@ -463,12 +459,12 @@ fn keys_of_dir_and_file() {
         (
             format!("{STATE}kind = \"dir\"\nfollow = 1\n"),
             5,
-            "follow must be true or false",
+            "follow must be a bool",
         ),
         (
             format!("{STATE}kind = \"dir\"\nscan_sqlite = \"yes\"\n"),
             5,
-            "scan_sqlite must be true or false",
+            "scan_sqlite must be a bool",
         ),
         (
             format!("{STATE}kind = \"file\"\nexclude = [\"x\"]\n"),
@@ -478,7 +474,7 @@ fn keys_of_dir_and_file() {
         (
             format!("{STATE}kind = \"dir\"\noptional = \"yes\"\n"),
             5,
-            "optional must be true or false",
+            "optional must be a bool",
         ),
         (
             format!("{STATE}kind = \"dir\"\ntypo = 1\n"),
@@ -718,6 +714,22 @@ fn the_backups_own_files_may_not_lie_under_a_dir_state() {
 }
 
 #[test]
+fn a_default_own_path_under_a_dir_state_is_refused_at_that_state() {
+    let root = Root::new();
+    let share = root.dirs.home.join(".local/share");
+    let manifest = root.manifest("m.toml", &state(&share, "dir", ""));
+    assert_refused(
+        &root,
+        &format!(
+            "{} line 1: the default password_file {} lies under the dir state {}",
+            s(&manifest),
+            s(&root.password()),
+            s(&share)
+        ),
+    );
+}
+
+#[test]
 fn a_gateway_toml_value_that_is_not_one_absolute_path_in_quotes_is_refused_naming_its_line() {
     let root = Root::new();
     let gateway = root.dirs.home.join(".config/qb/gateway.toml");
@@ -789,7 +801,7 @@ fn replication_table_and_keys() {
         (
             "[replication]\nenabled = \"yes\"\n",
             2,
-            "enabled must be true or false".into(),
+            "enabled must be a bool".into(),
         ),
         (
             "[replication]\nsync_interval = \"1 minute\"\n",
@@ -833,7 +845,7 @@ fn replicate_is_a_bool_of_sqlite_only_without_a_dollar() {
         (
             format!("{STATE}kind = \"sqlite\"\nreplicate = \"yes\"\n"),
             5,
-            "replicate must be true or false".into(),
+            "replicate must be a bool".into(),
         ),
         (
             format!("{STATE}kind = \"sqlite\"\nname = \"a$b\"\nreplicate = true\n"),

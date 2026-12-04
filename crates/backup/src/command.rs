@@ -97,6 +97,8 @@ fn stream(
     };
     let result = if done.timed_out {
         Err(format!("timed out after {timeout_s} s"))
+    } else if let Some(e) = &done.unread {
+        Err(format!("its output cannot be read: {e}"))
     } else if over {
         Err(format!("its output is longer than {max_mb} MiB"))
     } else if let Some(e) = unwritten {

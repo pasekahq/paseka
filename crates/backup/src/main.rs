@@ -40,24 +40,20 @@ fn main() -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut stdout = std::io::stdout().lock();
     match words.as_slice() {
-        ["-h" | "--help" | "help"] => {
-            let _ = stdout.write_all(HELP.as_bytes());
-            ExitCode::SUCCESS
-        }
-        ["-V" | "--version"] => {
-            let _ = writeln!(stdout, "paseka-backup {}", paseka_contracts::BUILD_VERSION);
-            ExitCode::SUCCESS
-        }
+        ["-h" | "--help" | "help"] => ExitCode::from(print(&mut stdout, HELP)),
+        ["-V" | "--version"] => ExitCode::from(print(
+            &mut stdout,
+            &format!("paseka-backup {}\n", paseka_contracts::BUILD_VERSION),
+        )),
         ["plan"] => run(|config, dirs| {
             let plan = plan::plan(config, dirs);
-            for line in &plan.lines {
-                let _ = writeln!(stdout, "{line}");
-            }
-            let _ = stdout.flush();
+            let mut text = plan.lines.join("\n");
+            text.push('\n');
+            let written = print(&mut stdout, &text);
             for line in &plan.failures {
                 eprintln!("{line}");
             }
-            u8::from(!plan.failures.is_empty())
+            written.max(u8::from(!plan.failures.is_empty()))
         }),
         ["backup"] => run(|config, dirs| match Day::today() {
             Ok(today) => run::backup(config, dirs, &parent_env(), today, &mut stdout),
@@ -67,10 +63,7 @@ fn main() -> ExitCode {
             }
         }),
         ["litestream-config"] => run(|config, _| match replicate::litestream_config(config) {
-            Ok(text) => {
-                let _ = stdout.write_all(text.as_bytes());
-                0
-            }
+            Ok(text) => print(&mut stdout, &text),
             Err(line) => {
                 eprintln!("{line}");
                 1
@@ -123,6 +116,20 @@ fn run(command: impl FnOnce(&config::Config, &Dirs) -> u8) -> ExitCode {
         Err(line) => {
             eprintln!("paseka-backup: config: {line}");
             ExitCode::from(1)
+        }
+    }
+}
+
+/// Writes `text` to stdout: 0, or 1 with one stderr line when the write fails.
+fn print(stdout: &mut impl Write, text: &str) -> u8 {
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{}", paseka_backup::unwritten(&e));
+            1
         }
     }
 }

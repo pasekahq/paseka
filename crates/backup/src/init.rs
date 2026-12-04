@@ -92,21 +92,18 @@ fn one(restic: &Restic, config: &Config, repository: &Repository, report: &mut R
 /// Whether `restic cat config` of `repository` exits 0.
 ///
 /// # Errors
-/// `restic cannot be run: <reason>`.
+/// How the call failed, as [`Restic::run`] says it.
 pub(crate) fn exists(restic: &Restic, repository: &Repository) -> Result<bool, String> {
     let mut probe = restic.command(Some(repository));
     probe.args(["cat", "config"]);
-    restic
-        .run(probe)
-        .map(|out| out.status.success())
-        .map_err(|e| format!("restic cannot be run: {e}"))
+    restic.run(probe).map(|out| out.status.success())
 }
 
 /// `restic init` of `repository`, with the chunker parameters of `source` when given so that its
 /// copies deduplicate; a failed call's restic lines go to `report` under `init <name>`.
 ///
 /// # Errors
-/// How it failed, `restic exited <n>` or `restic cannot be run: <reason>`.
+/// How it failed, `restic exited <n>` or as [`Restic::run`] says it.
 pub(crate) fn create(
     restic: &Restic,
     config: &Config,
@@ -125,9 +122,7 @@ pub(crate) fn create(
             .arg(&config.password_file)
             .arg("--copy-chunker-params");
     }
-    let out = restic
-        .run(command)
-        .map_err(|e| format!("restic cannot be run: {e}"))?;
+    let out = restic.run(command)?;
     if out.status.success() {
         return Ok(());
     }

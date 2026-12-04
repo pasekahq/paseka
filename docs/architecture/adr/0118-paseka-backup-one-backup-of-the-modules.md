@@ -120,7 +120,8 @@ Top level: only the tables below. Another table is refused with `unknown table [
 backup.toml holds [backup], [[repository]], [retention] and [replication]`; `[[state]]` or `[[pre]]` there with
 `<name> belongs in a manifest under backup.d`. A key outside a table's list is refused with
 `unknown keys in [<table>]: <keys>; the keys are <the table's keys>`, a value of another type with
-`<key> must be <type>`, a missing required key with `<key> is required`.
+`<key> must be <type>` (`a string`, `an integer`, `a bool`, `an array of strings`; a path is a
+string), a missing required key with `<key> is required`.
 
 `[backup]`, optional:
 
@@ -160,6 +161,12 @@ backup.toml holds [backup], [[repository]], [retention] and [replication]`; `[[s
 | `snapshot_interval` | string | `"168h"` | the same rule; Litestream's `snapshot-interval` |
 | `retention` | string | `"504h"` | the same rule; Litestream's `retention` |
 | `dir` | path | `~/.local/share/paseka-backup/replica` | the `file` replicas' directory without an R2 target; not under a backed-up `dir` state; no `$`, else `dir must not hold $: Litestream expands $ in its config` |
+
+A `password_file`, `spool`, replication `dir` or local repository under a backed-up `dir` state is
+refused at its line of `backup.toml` with `<key> <path> lies under the dir state <dir> of
+<manifest> line <n>`. A default value, which no line of `backup.toml` gives, is refused at the line
+of that `dir` state with `the default <key> <path> lies under the dir state <dir>`, `<key>` being
+`password_file`, `spool`, `replication dir` or `repository <name>`.
 
 #### 4.3 Manifests
 
@@ -311,11 +318,13 @@ follow, scan_sqlite`.
    (`--retry-lock`, `backup --group-by`); the password file must be readable, or section 8's
    first use applies. Each failure is one line before any restic call.
 4. Run every `[[pre]]` with its timeout, stdin `/dev/null`, its output into the run's output; a
-   non-zero exit, a timeout or an exec error is a warning line, or a failure when `fatal`.
+   non-zero exit, a timeout, an exec error or an output that cannot be read is a warning line, or
+   a failure when `fatal`.
 5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional) or
    missing (a failure); each `command` due or skipped by `requires`; the excludes: each state's
    patterns prefixed with its resolved path, and each database's path with `-wal`, `-shm` and
-   `-journal`, escaped for restic. Under `scan_sqlite` the trees are walked for databases here.
+   `-journal`, escaped for restic. Under `scan_sqlite` the trees are walked for databases here;
+   a file or directory the walk cannot read is a failure (7.3) and the walk goes on.
    A replicated database (section 16) is neither copied nor found by a walk; its path with `-wal`,
    `-shm` and `-journal` and its shadow directory `.<name>-litestream` are excluded, so restic
    gets none of them, while other databases of the same directory are copied as before.
@@ -324,9 +333,10 @@ follow, scan_sqlite`.
    file in the spool, mode 0600, killed at `timeout_s`; kept only with exit 0, a non-empty output
    and at most `max_mb` MiB, then fsynced and renamed over the previous output. A failed state
    keeps its previous output, which still goes to restic, and is a failure of the run.
-8. Write `<spool>/manifest.json` (each spool file's source path, kind and module; rewritten only
-   when it changes) and delete spool files and fingerprints that no state of this run names, with
-   one line giving their count.
+8. Delete spool files and fingerprints that no state of this run names, with one line giving their
+   count, except the copies found earlier where step 5 cannot read (7.3); a spool entry that
+   cannot be read is a failure. Then write `<spool>/manifest.json` (each spool file's source path,
+   kind and module, those copies included; rewritten only when it changes).
 9. Write the list of paths (present `dir` and `file` states at their resolved paths, every spool
    copy and output, `manifest.json`) to `<spool>/.files-from` and the excludes to
    `<spool>/.excludes`; neither is in the list.
@@ -393,6 +403,12 @@ found or optional database that no longer exists when its copy opens it is skipp
 `skipped <path>: it no longer exists`, its old copy deleted in step 8, and the run goes on; any
 other error of a copy fails the run. A required `sqlite` state that is gone at copy time is a
 missing state.
+
+A file or directory under a `scan_sqlite` tree that the walk cannot read is the failure
+`paseka-backup: plan: <path> cannot be read: <reason>` of `plan` and of a run, which goes on with
+the rest. The copies of databases found earlier at or under that path stay in the spool with their
+fingerprint entries, are listed in `manifest.json` and go to restic: a subtree that cannot be read
+for a night never removes its copies.
 
 #### 7.4 Free space
 
@@ -472,6 +488,21 @@ JSON; a final line with the run's duration, the count of failures, the run's own
 bytes from `/proc/self/io`, its children's block IO and its own `VmHWM`. Each failure is one
 stderr line `paseka-backup: <step>: <reason>` (ADR-0115 section 9); usage exits 2. Under the unit
 all of it is the journal.
+
+No failure is silent; besides those of sections 4 to 10:
+
+- A write to stdout that fails is `paseka-backup: output: stdout cannot be written: <reason>`;
+  nothing more goes to stdout, and the command exits 1 when it ends (`backup` runs its remaining
+  steps).
+- Every child runs in a process group of its own. At its timeout the group is killed and the
+  reading of its stdout and stderr stops, also while a process that left the group (`setsid`)
+  still holds a pipe; the state or `[[pre]]` fails with its `timed out after <n> s`.
+- A read error on a child's pipe kills its group, reaps it and is a failure: restic's is
+  `paseka-backup: <step>: <repository>: restic output cannot be read: <reason>`, a `[[pre]]`'s or
+  command state's is its `its output cannot be read: <reason>`.
+- An entry of the spool the stale removal cannot read is
+  `paseka-backup: stale: <path> cannot be read: <reason>`; a file or directory a scan cannot read
+  is section 7.3's failure.
 
 ### 12. Unit and sandbox
 
