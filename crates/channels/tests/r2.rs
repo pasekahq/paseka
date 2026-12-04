@@ -46,6 +46,13 @@ const CF_SHA256: &str = concat!(
 );
 /// The id the fake's verification gives the token.
 const CF_ID: &str = "synthid0000";
+/// The synthetic token an account owns.
+const CF_ACCOUNT_TOKEN: &str = "cfat_cloudflare-account-0000";
+/// The SHA-256 hex of [`CF_ACCOUNT_TOKEN`], computed apart from the product.
+const CF_ACCOUNT_SHA256: &str = concat!(
+    "26a3367684297802a5b0ffd812a560b0",
+    "cce8ae2da054fd3d2e1ada4b048b0ea5"
+);
 const ACCOUNT: &str = "0123456789abcdef0123456789abcdef";
 
 /// One request the fake received.
@@ -88,11 +95,25 @@ fn cloudflare(accounts: Value, bucket: &'static str) -> (String, Arc<Mutex<Vec<R
             let mut body = vec![0; length];
             reader.read_exact(&mut body).expect("body");
             let line = head[0].clone();
+            // As recorded: an account's token is invalid at the user path and valid at its
+            // account's.
+            let account_token = header("authorization")
+                .is_some_and(|a| a.starts_with(&format!("Bearer {CF_ACCOUNT_TOKEN}")));
+            let valid = json!({"success": true, "result": {"id": CF_ID, "status": "active"}});
+            let invalid = json!({"success": false, "errors": [{"code": 1000, "message": "Invalid API Token"}], "result": null});
             let (status, answer) = if line.starts_with("GET /client/v4/user/tokens/verify ") {
-                (
-                    "200 OK",
-                    json!({"success": true, "result": {"id": CF_ID, "status": "active"}}),
-                )
+                if account_token {
+                    ("401 Unauthorized", invalid)
+                } else {
+                    ("200 OK", valid)
+                }
+            } else if line.starts_with(&format!("GET /client/v4/accounts/{ACCOUNT}/tokens/verify "))
+            {
+                if account_token {
+                    ("200 OK", valid)
+                } else {
+                    ("401 Unauthorized", invalid)
+                }
             } else if line.starts_with("GET /client/v4/accounts?") {
                 ("200 OK", json!({"success": true, "result": accounts}))
             } else if line.starts_with(&format!("POST /client/v4/accounts/{ACCOUNT}/r2/buckets ")) {
@@ -170,8 +191,9 @@ impl Saved {
         );
         seen.extend(self.engine.calls().iter().map(|(_, body)| body.to_string()));
         for text in &seen {
-            assert!(!text.contains(CF), "{text}");
-            assert!(!text.contains(CF_SHA256), "{text}");
+            for value in [CF, CF_SHA256, CF_ACCOUNT_TOKEN, CF_ACCOUNT_SHA256] {
+                assert!(!text.contains(value), "{text}");
+            }
         }
         log
     }
@@ -180,6 +202,11 @@ impl Saved {
 /// `paseka-tg` with the fake Cloudflare at `url`, the token saved through the form, the answer
 /// and the engine's event read; `replies` answers and `turns` engine turns are scripted.
 fn save(tag: &str, url: &str, replies: i64, turns: u64) -> Saved {
+    save_token(tag, url, replies, turns, CF)
+}
+
+/// [`save`] with the token `token`.
+fn save_token(tag: &str, url: &str, replies: i64, turns: u64, token: &str) -> Saved {
     let fake = bot_api(replies);
     let dir = Scratch::new(tag);
     let config = write_config(&dir, &fake, "en");
@@ -187,7 +214,7 @@ fn save(tag: &str, url: &str, replies: i64, turns: u64) -> Saved {
     fake.queue_updates(&[command(1, "/secret")]);
     let child = spawn_with(&config, &[("PASEKA_CONNECTOR_TEST_URL", url)]);
     let query = form_query(&sent(&fake, 1)[0]);
-    let payload = seal(&query["t"], &query["k"], "CLOUDFLARE_API_TOKEN", "", CF).unwrap();
+    let payload = seal(&query["t"], &query["k"], "CLOUDFLARE_API_TOKEN", "", token).unwrap();
     fake.queue_updates(&[form(2, &payload)]);
     let answer = sent(&fake, 2)[1]["text"].as_str().unwrap().to_owned();
     let event = submitted(&engine, 1)[0]["prompt"]
@@ -208,7 +235,7 @@ fn save(tag: &str, url: &str, replies: i64, turns: u64) -> Saved {
             .get("CLOUDFLARE_API_TOKEN")
             .unwrap()
             .as_deref(),
-        Some(CF)
+        Some(token)
     );
     assert!(
         saved.answer.contains("«CLOUDFLARE_API_TOKEN» saved"),
@@ -335,5 +362,42 @@ fn a_bucket_that_already_exists_counts_as_ready() {
         saved.answer
     );
     assert_eq!(entry(&saved).unwrap()["access_key_id"], json!(CF_ID));
+    saved.finish();
+}
+
+#[test]
+fn an_account_token_verifies_at_its_account_and_gets_the_bucket_and_the_entry() {
+    let (url, seen) = cloudflare(one_account(), "200 OK");
+    let saved = save_token("r2-account", &url, 2, 1, CF_ACCOUNT_TOKEN);
+    let bucket = bucket();
+    let line = format!("R2 backups: bucket {bucket} ready");
+    assert!(
+        saved.answer.ends_with(&format!("\n{line}")),
+        "{}",
+        saved.answer
+    );
+    let lines: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.line.clone())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "GET /client/v4/accounts?per_page=50 HTTP/1.1".to_owned(),
+            format!("GET /client/v4/accounts/{ACCOUNT}/tokens/verify HTTP/1.1"),
+            format!("POST /client/v4/accounts/{ACCOUNT}/r2/buckets HTTP/1.1"),
+        ]
+    );
+    assert_eq!(
+        entry(&saved),
+        Some(json!({
+            "endpoint": format!("https://{ACCOUNT}.r2.cloudflarestorage.com"),
+            "bucket": bucket,
+            "access_key_id": CF_ID,
+            "secret_access_key": CF_ACCOUNT_SHA256,
+        }))
+    );
     saved.finish();
 }

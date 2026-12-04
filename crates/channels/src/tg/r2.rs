@@ -6,6 +6,7 @@
 use std::io::Read as _;
 
 use paseka_contracts::config::Language;
+use paseka_stash::connectors::{self, AccountTokens, Check, TokenOwner};
 use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name};
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
@@ -140,16 +141,26 @@ pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
     }
 }
 
-/// The token's id, its one account and the bucket `bucket` made or found there.
+/// The token's id, its one account and the bucket `bucket` made or found there. A user's token
+/// verifies at the user path, an account's token at its account's path, and one without a known
+/// prefix at the user path, then, refused there, at the account's (the `cloudflare` connector's
+/// `AccountTokens`).
 fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
-    let verified = call(token, "GET", "/client/v4/user/tokens/verify", None)?;
-    let token_id = match verified {
-        (200..=299, answer) => word(&answer["result"]["id"]).ok_or(Reason::TokenId)?,
-        (status, _) => return Err(Reason::Verify(status)),
-    };
-    let account = match call(token, "GET", "/client/v4/accounts?per_page=50", None)? {
-        (200..=299, answer) => one_account(&answer)?,
-        (status, _) => return Err(Reason::Accounts(status)),
+    let owner = account_tokens().map_or(TokenOwner::User, |tokens| tokens.owner(token));
+    let (token_id, account) = match owner {
+        TokenOwner::User => (user_verify(token)?, account(token)?),
+        TokenOwner::Account => {
+            let account = account(token)?;
+            (account_verify(token, &account)?, account)
+        }
+        TokenOwner::Either => match user_verify(token) {
+            Ok(token_id) => (token_id, account(token)?),
+            Err(Reason::Verify(status)) if (400..500).contains(&status) && status != 429 => {
+                let account = account(token)?;
+                (account_verify(token, &account)?, account)
+            }
+            Err(reason) => return Err(reason),
+        },
     };
     let path = format!("/client/v4/accounts/{account}/r2/buckets");
     // 409 is R2's BucketConflict: the name exists in this account.
@@ -157,6 +168,44 @@ fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
         (200..=299 | 409, _) => Ok(Target::derive(&account, &token_id, token, bucket)),
         (403, _) => Err(Reason::Permission),
         (status, _) => Err(Reason::Bucket(status)),
+    }
+}
+
+/// How the `cloudflare` connector tells an account's token from a user's.
+fn account_tokens() -> Option<AccountTokens> {
+    match connectors::find("cloudflare")?.check {
+        Check::Header(header) => header.account,
+        Check::OAuth(_) => None,
+    }
+}
+
+/// The id of a user's token from the user verification.
+fn user_verify(token: &str) -> Result<String, Reason> {
+    verified(call(token, "GET", "/client/v4/user/tokens/verify", None)?)
+}
+
+/// The id of an account's token from the verification at the account `account`.
+fn account_verify(token: &str, account: &str) -> Result<String, Reason> {
+    let path = account_tokens().map_or_else(
+        || format!("/client/v4/accounts/{account}/tokens/verify"),
+        |tokens| tokens.path_of(account),
+    );
+    verified(call(token, "GET", &path, None)?)
+}
+
+/// The token id of a verification's answer.
+fn verified(answer: (u16, Value)) -> Result<String, Reason> {
+    match answer {
+        (200..=299, answer) => word(&answer["result"]["id"]).ok_or(Reason::TokenId),
+        (status, _) => Err(Reason::Verify(status)),
+    }
+}
+
+/// The one account the token reaches.
+fn account(token: &str) -> Result<String, Reason> {
+    match call(token, "GET", "/client/v4/accounts?per_page=50", None)? {
+        (200..=299, answer) => one_account(&answer),
+        (status, _) => Err(Reason::Accounts(status)),
     }
 }
 

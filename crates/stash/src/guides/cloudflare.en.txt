@@ -1,5 +1,5 @@
-Make a user API token on Cloudflare under My Profile -> API Tokens -> Create Token, here:
-Make it on My Profile, not on an account's page: a token an account owns does not pass this check.
+Make an account API token on Cloudflare under Manage Account -> Account API Tokens -> Create Token, here:
+An account token is the better choice: it belongs to the account, not to a person; a user token from My Profile -> API Tokens works as well.
 The assistant can do on Cloudflare exactly what the token allows (DNS, sites and anything else you grant), so grant what you want it to do.
 For backups to R2, include the permission Account -> Workers R2 Storage -> Edit.
 Limit the token to the accounts and zones you mean, and set an expiry date if you want one.

@@ -43,6 +43,58 @@ pub struct Header {
     pub body: &'static str,
     /// The `Accept` header.
     pub accept: &'static str,
+    /// The check of a token an account owns, for a service whose tokens a user or an account may
+    /// own; `None` when only `path` checks a token.
+    pub account: Option<AccountTokens>,
+}
+
+/// How a header check tells a token an account owns from one a user owns, and checks the former:
+/// the account list at `accounts`, then `path` of each listed account until one answers 2xx.
+///
+/// A token starting with `account_prefix` takes only that path, one starting with `user_prefix`
+/// only the header check's own path; a token with neither prefix (made before the service
+/// prefixed its tokens) tries the user path first and, when that refuses it with a 4xx other
+/// than 429, the account path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountTokens {
+    /// The prefix of a token an account owns.
+    pub account_prefix: &'static str,
+    /// The prefix of a token a user owns.
+    pub user_prefix: &'static str,
+    /// The path and query of the account list, `GET` with the token; its JSON answer lists the
+    /// accounts under `result[].id`.
+    pub accounts: &'static str,
+    /// The `GET` path of an account's verification, `{account_id}` standing for the account's id.
+    pub path: &'static str,
+}
+
+/// Which token a check with [`AccountTokens`] holds, by its prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenOwner {
+    /// A user's token: only the user path.
+    User,
+    /// An account's token: only the account path.
+    Account,
+    /// No known prefix: the user path, then the account path.
+    Either,
+}
+
+impl AccountTokens {
+    /// Which token `token` is, by its prefix.
+    pub fn owner(&self, token: &str) -> TokenOwner {
+        if token.starts_with(self.account_prefix) {
+            TokenOwner::Account
+        } else if token.starts_with(self.user_prefix) {
+            TokenOwner::User
+        } else {
+            TokenOwner::Either
+        }
+    }
+
+    /// The verification path of the account `account_id`.
+    pub fn path_of(&self, account_id: &str) -> String {
+        self.path.replace("{account_id}", account_id)
+    }
 }
 
 /// An OAuth 2.0 connector of a Web application client: the owner consents on `authorize` in the
@@ -177,6 +229,7 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "ApiKey ",
             body: "",
             accept: "*/*",
+            account: None,
         }),
         guide: None,
     },
@@ -196,6 +249,7 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "",
             body: r#"{"urls":["https://exa.ai"]}"#,
             accept: "*/*",
+            account: None,
         }),
         guide: None,
     },
@@ -214,6 +268,7 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "Bearer ",
             body: "",
             accept: "*/*",
+            account: None,
         }),
         guide: None,
     },
@@ -234,6 +289,7 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "Bearer ",
             body: "",
             accept: "application/vnd.github+json",
+            account: None,
         }),
         guide: Some(Guide {
             en: include_str!("guides/github.en.txt"),
@@ -255,8 +311,10 @@ pub const CONNECTORS: &[Connector] = &[
         capabilities: &[Capability::Tools],
         secrets: &["CLOUDFLARE_API_TOKEN"],
         hosts: &["api.cloudflare.com:443"],
-        // Any user API token may verify itself, whatever it grants; an account-owned token answers
-        // only at its account's path.
+        // Any API token may verify itself, whatever it grants: a user's token (`cfut_`) at the user
+        // path, an account's token (`cfat_`, Manage Account -> API Tokens) only at its account's
+        // path, which needs the account id from the account list. An older token without a
+        // prefix tries both.
         check: Check::Header(Header {
             what: "the token verification",
             method: "GET",
@@ -265,12 +323,18 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "Bearer ",
             body: "",
             accept: "application/json",
+            account: Some(AccountTokens {
+                account_prefix: "cfat_",
+                user_prefix: "cfut_",
+                accounts: "/client/v4/accounts?per_page=50",
+                path: "/client/v4/accounts/{account_id}/tokens/verify",
+            }),
         }),
         guide: Some(Guide {
             en: include_str!("guides/cloudflare.en.txt"),
             ru: include_str!("guides/cloudflare.ru.txt"),
             links: &[
-                &["https://dash.cloudflare.com/profile/api-tokens"],
+                &["https://dash.cloudflare.com/?to=/:account/api-tokens"],
                 &[],
                 &[],
                 &[],
@@ -373,6 +437,24 @@ pub const UNGRANTED_EXIT: u8 = 6;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cloudflare_token_is_told_by_its_prefix() {
+        let Check::Header(Header {
+            account: Some(tokens),
+            ..
+        }) = find("cloudflare").unwrap().check
+        else {
+            panic!("cloudflare checks account tokens");
+        };
+        assert_eq!(tokens.owner("cfat_synthetic0000"), TokenOwner::Account);
+        assert_eq!(tokens.owner("cfut_synthetic0000"), TokenOwner::User);
+        assert_eq!(tokens.owner("synthetic0000"), TokenOwner::Either);
+        assert_eq!(
+            tokens.path_of("0123abcd"),
+            "/client/v4/accounts/0123abcd/tokens/verify"
+        );
+    }
 
     #[test]
     fn every_service_of_an_oauth_connector_has_its_russian_title() {

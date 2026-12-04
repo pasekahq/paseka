@@ -108,7 +108,7 @@ the key only in the check's request and never prints it.
 | `exa` | `tools`: `web_search` and `web_extract` through `paseka-web` | `EXA_API_KEY` | `POST /contents` at `api.exa.ai` of one page with no text, highlights or summary, `x-api-key: <key>` |
 | `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
 | `github` | `tools`: the agent's general tools with `{{secret:GITHUB_TOKEN}}` | `GITHUB_TOKEN` | `GET /user` at `api.github.com`, `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` |
-| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}`; connecting it sets up R2 backups: the host's bucket and the stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` copies each night's snapshot to ([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)) | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
+| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}`; connecting it sets up R2 backups: the host's bucket and the stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` copies each night's snapshot to ([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)) | `CLOUDFLARE_API_TOKEN` | by the token's prefix: a user's token (`cfut_`) `GET /client/v4/user/tokens/verify`, an account's token (`cfat_`) `GET /client/v4/accounts?per_page=50` then `GET /client/v4/accounts/{account_id}/tokens/verify` of each listed account until one answers 2xx, a token without a prefix the user path and, on a refusal there, the account path; at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
 | `google` | `tools`: the services the owner's consent granted | `GOOGLE_OAUTH_CLIENT` (the owner's OAuth client), `GOOGLE_OAUTH_TOKEN` (the grant paseka writes) | form `POST /token` at `oauth2.googleapis.com` refreshing the grant: `grant_type=refresh_token`, the client's id and secret and the refresh token |
 
 `google` is one connector with one OAuth client of the owner's own Google Cloud project, published
@@ -166,9 +166,9 @@ chosen, made at `https://github.com/settings/personal-access-tokens/new`, and a 
 ticked scopes apply to every repository the account reaches, made at
 `https://github.com/settings/tokens/new`; the assistant can do on GitHub exactly what the token
 allows. The owner grants what they want it to do, sets an expiry date and sends the token with
-`/secret GITHUB_TOKEN`. `cloudflare`'s guide asks for a user API token made under My Profile, API
-Tokens at `https://dash.cloudflare.com/profile/api-tokens`, since a token an account owns does not
-pass the user check; the assistant can do on Cloudflare exactly what the token allows (DNS, sites
+`/secret GITHUB_TOKEN`. `cloudflare`'s guide recommends an account API token made under Manage Account, Account API
+Tokens at `https://dash.cloudflare.com/?to=/:account/api-tokens`, since it belongs to the account,
+not to a person, and says a user API token from My Profile works as well; the assistant can do on Cloudflare exactly what the token allows (DNS, sites
 and anything else granted), so the owner grants what they want it to do, includes Account, Workers
 R2 Storage, Edit for backups to R2, limits the token to the accounts and zones they mean, may set an
 expiry date and sends it with `/secret CLOUDFLARE_API_TOKEN`. No GitHub or Cloudflare tool reads
