@@ -722,12 +722,16 @@
           "minimum": 1,
           "maximum": 92,
           "description": "How many days up to to; default 7."
+        },
+        "exclude_today": {
+          "type": "boolean",
+          "description": "Sums and averages over the finished days only, without today while it runs; default false."
         }
       }
     },
     "output": {
       "type": "object",
-      "description": "{from, to, days: [{day, today, items, complete, totals, states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}}], sums, averages (complete days only)}"
+      "description": "{from, to, days: [{day, today, items, complete, totals (with free_sugar_share and sat_fat_share, % of energy), states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}}], sums, averages (complete days only; a share is the share of the summed grams in the summed energy), averages_days: {nutrient: days averaged}, averages_states: {nutrient: met|under|over of the average against the mean target of its days}, averages_goals: {nutrient: {min, max, days with a target}}, totals_without_today: whether exclude_today left today out}"
     }
   },
   "nutrition_waiting": {

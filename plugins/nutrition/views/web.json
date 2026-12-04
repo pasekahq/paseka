@@ -132,8 +132,9 @@
       },
       "tool": "nutrition_period",
       "args": {
-        "to": "$today",
-        "days": 7
+        "to": "$day",
+        "days": 7,
+        "exclude_today": true
       },
       "metrics": [
         "energy_kcal",
@@ -141,6 +142,8 @@
         "fat_g",
         "carbs_g",
         "fibre_g",
+        "free_sugar_share",
+        "sat_fat_share",
         "caffeine_mg"
       ]
     },

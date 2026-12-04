@@ -28,7 +28,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   is drawn only from its view spec: never a page written for one plugin. `stat` shows unknown
   (`null`) as a dash, never as 0, and no state line for state `unknown`. A `matrix` cell is green or red only by
   the goal state the plugin gives beside it (a row's `states`, the answer's `sums_states`): `met` green,
-  `over` and `under` red, no state plain, and no red for `under` of today or of a period holding today. Three themes are three CSS files over the same DOM; a theme
+  `over` and `under` red, no state plain, and no red for `under` of today or of a period holding today. Its
+  footer lines are the plugin's `sums` and `averages` with their `<line>_states`; when the plugin left a
+  running today out of them (`totals_without_today`, asked by the view's `exclude_today`) they read "Total
+  without today" and "Average without today", and the averages, of finished days, are red when `under`.
+  An average's title names its days (`averages_days`) and the goal it was judged against
+  (`averages_goals`); the client computes no total and judges no goal itself. A day of the table is
+  a button that makes it the page's day. Three themes are three CSS files over the same DOM; a theme
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.

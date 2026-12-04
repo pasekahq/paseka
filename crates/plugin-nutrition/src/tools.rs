@@ -1542,8 +1542,81 @@ fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
 struct PeriodArgs {
     to: Option<String>,
     days: Option<i64>,
+    /// Sums and averages over the finished days only: today, while it runs, is left out of
+    /// them (the tables' "average without today").
+    #[serde(default)]
+    exclude_today: bool,
 }
 
+/// The shares of energy the tables show beside the grams: key, nutrient, kcal per gram.
+const SHARES: [(&str, &str, f64); 2] = [
+    ("free_sugar_share", "free_sugar_g", 4.0),
+    ("sat_fat_share", "sat_fat_g", 9.0),
+];
+
+/// The values and targets one average is made of: the sum and count of the counted days'
+/// values, and of the values and bounds of the counted days that had a target.
+#[derive(Default)]
+struct Mean {
+    sum: f64,
+    days: u32,
+    judged: (f64, u32),
+    min: (f64, u32),
+    max: (f64, u32),
+}
+
+impl Mean {
+    fn add(&mut self, value: f64, target: Target) {
+        self.sum += value;
+        self.days += 1;
+        if target.is_none() {
+            return;
+        }
+        self.judged.0 += value;
+        self.judged.1 += 1;
+        if let Some(min) = target.min {
+            self.min.0 += min;
+            self.min.1 += 1;
+        }
+        if let Some(max) = target.max {
+            self.max.0 += max;
+            self.max.1 += 1;
+        }
+    }
+
+    fn value(&self) -> f64 {
+        values::round(self.sum / f64::from(self.days))
+    }
+
+    /// The target the average is judged against: the mean of the bounds of the days that had
+    /// one, as a day of mixed targets is judged against its own.
+    fn target(&self) -> Target {
+        let mean = |(sum, n): (f64, u32)| (n > 0).then(|| values::round(sum / f64::from(n)));
+        Target {
+            min: mean(self.min),
+            max: mean(self.max),
+        }
+    }
+
+    /// The state of `value`, else of the mean of the days that had a target, against
+    /// [`Mean::target`]; none when no counted day had one.
+    fn state(&self, value: Option<f64>) -> Option<&'static str> {
+        if self.judged.1 == 0 {
+            return None;
+        }
+        let value = value.unwrap_or(self.judged.0 / f64::from(self.judged.1));
+        match values::state(Some(value), true, self.target()) {
+            s @ ("met" | "under" | "over") => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// `nutrition_period`: the days of a period with their totals, shares and target states, and
+/// the sums and averages over the complete days. With `exclude_today` today stays out of the
+/// sums and averages (`totals_without_today` says it was in the period). Each average is judged
+/// against the mean target of its days (`averages_states`, `averages_goals`); a share's average
+/// is the share of the summed grams in the summed energy, not a mean of the percents.
 fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail> {
     let to = args.to.clone().unwrap_or_else(|| ctx.day.clone());
     let end = time::parse_date(&to).ok_or_else(|| invalid("to must be YYYY-MM-DD"))?;
@@ -1552,7 +1625,10 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
         return Err(invalid("days must be from 1 to 92"));
     }
     let mut rows = Vec::new();
-    let mut sums: BTreeMap<String, (f64, u32)> = BTreeMap::new();
+    let mut means: BTreeMap<String, Mean> = BTreeMap::new();
+    // The summed grams and energy of each share over the days that know both.
+    let mut shares: BTreeMap<&'static str, (f64, f64, Mean)> = BTreeMap::new();
+    let mut without_today = false;
     for back in (0..count).rev() {
         let day = time::date(end - back);
         let (totals, items) = day_totals(conn, &day)?;
@@ -1560,22 +1636,47 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
             && SEVEN
                 .iter()
                 .all(|k| totals.get(*k).is_some_and(|t| t.complete));
+        let counted = !(args.exclude_today && day == ctx.day);
+        without_today |= !counted;
+        let day_targets = targets(ctx, &day);
         let mut row = Map::new();
         for (k, t) in &totals {
             row.insert(k.clone(), json!(t.value));
-            if items > 0
+            if counted
+                && items > 0
                 && t.complete
                 && let Some(v) = t.value
             {
-                let slot = sums.entry(k.clone()).or_insert((0.0, 0));
-                slot.0 += v;
-                slot.1 += 1;
+                let target = day_targets.get(k.as_str()).copied().unwrap_or_default();
+                means.entry(k.clone()).or_default().add(v, target);
+            }
+        }
+        let none = Total {
+            value: None,
+            complete: false,
+            estimated: false,
+        };
+        let energy = totals.get("energy_kcal").copied().unwrap_or(none);
+        for (key, nutrient, kcal_per_g) in SHARES {
+            let n = totals.get(nutrient).copied().unwrap_or(none);
+            let share = if items > 0 {
+                values::share(&n, kcal_per_g, &energy)
+            } else {
+                None
+            };
+            row.insert(key.to_owned(), json!(share));
+            if counted && let (Some(v), Some(g), Some(e)) = (share, n.value, energy.value) {
+                let slot = shares.entry(key).or_insert((0.0, 0.0, Mean::default()));
+                slot.0 += g * kcal_per_g;
+                slot.1 += e;
+                let target = day_targets.get(key).copied().unwrap_or_default();
+                slot.2.add(v, target);
             }
         }
         // Each target's state as `nutrition_day` judges it; a day without a meal marks none.
         let mut states = Map::new();
         if items > 0
-            && let Value::Object(judged) = stats(&totals, &targets(ctx, &day))
+            && let Value::Object(judged) = stats(&totals, &day_targets)
         {
             for (key, stat) in judged {
                 if let Some(state @ ("met" | "under" | "over")) = stat["state"].as_str() {
@@ -1592,16 +1693,40 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
             "states": Value::Object(states),
         }));
     }
-    let averages: Map<String, Value> = sums
+    let mut averages = Map::new();
+    let mut averages_days = Map::new();
+    let mut averages_states = Map::new();
+    let mut averages_goals = Map::new();
+    let mut put = |key: &str, value: f64, judged: Option<f64>, mean: &Mean| {
+        averages.insert(key.to_owned(), json!(value));
+        averages_days.insert(key.to_owned(), json!(mean.days));
+        if let Some(state) = mean.state(judged) {
+            averages_states.insert(key.to_owned(), json!(state));
+            let target = mean.target();
+            averages_goals.insert(
+                key.to_owned(),
+                json!({"min": target.min, "max": target.max, "days": mean.judged.1}),
+            );
+        }
+    };
+    for (k, mean) in &means {
+        put(k, mean.value(), None, mean);
+    }
+    for (key, (grams_kcal, energy, mean)) in &shares {
+        let value = if *energy > 0.0 {
+            values::round(grams_kcal / energy * 100.0)
+        } else {
+            0.0
+        };
+        // The share of the sums is what is shown and what is judged.
+        put(key, value, Some(value), mean);
+    }
+    let totals: Map<String, Value> = means
         .iter()
-        .map(|(k, (sum, n))| (k.clone(), json!(values::round(sum / f64::from(*n)))))
-        .collect();
-    let totals: Map<String, Value> = sums
-        .iter()
-        .map(|(k, (sum, n))| {
+        .map(|(k, mean)| {
             (
                 k.clone(),
-                json!({"sum": values::round(*sum), "complete_days": n}),
+                json!({"sum": values::round(mean.sum), "complete_days": mean.days}),
             )
         })
         .collect();
@@ -1612,6 +1737,10 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
         "sums": Value::Object(totals),
         "averages": Value::Object(averages),
         "averages_over": "complete days only",
+        "averages_days": Value::Object(averages_days),
+        "averages_states": Value::Object(averages_states),
+        "averages_goals": Value::Object(averages_goals),
+        "totals_without_today": without_today,
     }))
 }
 

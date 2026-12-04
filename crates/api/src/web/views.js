@@ -61,7 +61,7 @@ window.PasekaViews = (function () {
     return h('span.value', null, shown, unit ? h('span.unit', { text: ' ' + unit }) : null);
   }
 
-  const UNITS = ['kcal', 'kj', 'g', 'mg', 'mcg', 'ml', 'l', 'pct', 'percent', 'min', 'h', 'km', 'm', 'kg', 'count'];
+  const UNITS = ['kcal', 'kj', 'g', 'mg', 'mcg', 'ml', 'l', 'pct', 'percent', 'share', 'min', 'h', 'km', 'm', 'kg', 'count'];
 
   // `energy_kcal` -> {label: 'Energy' ('Энергия'), unit: 'kcal' ('ккал')}: a known nutrient
   // by its `nutrient_*` string, any other key by its own words.
@@ -343,6 +343,52 @@ window.PasekaViews = (function () {
     return null;
   }
 
+  // The words of a goal `{min?, max?}` as the stat says them: a range, a minimum or a maximum.
+  function goalWords(goal) {
+    const min = goal && goal.min !== null && goal.min !== undefined ? num(goal.min) : null;
+    const max = goal && goal.max !== null && goal.max !== undefined ? num(goal.max) : null;
+    if (min !== null && max !== null) return t('target_range', { a: min, b: max });
+    if (min !== null) return t('target_min', { a: min });
+    if (max !== null) return t('target_max', { b: max });
+    return '';
+  }
+
+  // The footer lines of a `matrix` (C12): `sums` and `averages`, each with its goal states
+  // (`<line>_states`), and for the averages the days each covers (`averages_days`) and the goal it
+  // was judged against (`averages_goals`, `{min?, max?, days}`). When the plugin left a running today
+  // out of them (`totals_without_today`) the lines are "Total without today" and "Average without
+  // today"; their days are finished, so the averages' `under` is red, while the sums' `under` of a
+  // period holding today is not (a week goal can still be reached).
+  function matrixFoot(result, metrics, holdsToday) {
+    const past = !!(result && result.totals_without_today);
+    const foot = h('tfoot');
+    [['sums', 'matrix_sum'], ['averages', 'matrix_avg']].forEach(function (pair) {
+      const key = pair[0];
+      const line = result && result[key];
+      if (!line || typeof line !== 'object' || Array.isArray(line)) return;
+      const states = result[key + '_states'];
+      const days = result[key + '_days'] || {};
+      const goals = result[key + '_goals'] || {};
+      const running = key === 'sums' ? holdsToday : holdsToday && !past;
+      const label = past ? pair[1] + '_past' : pair[1];
+      foot.appendChild(h('tr', { class: 'matrix-' + key },
+        h('th', { scope: 'row', title: t(label + '_d') }, t(label)),
+        metrics.map(function (m) {
+          const attrs = goalCell(states, m, running) || {};
+          const notes = [];
+          if (attrs.title) notes.push(attrs.title);
+          if (key === 'averages' && days[m] !== undefined) notes.push(t(past ? 'matrix_avg_days_past' : 'matrix_avg_days', { n: days[m] }));
+          const goal = goals[m];
+          if (key === 'averages' && goal && typeof goal === 'object' && goalWords(goal)) {
+            notes.push(t('matrix_avg_goal', { g: goalWords(goal), n: goal.days === undefined ? '' : goal.days }));
+          }
+          if (notes.length) attrs.title = notes.join(' · ');
+          return h('td', attrs, valueNode(cellValue(line, m)));
+        })));
+    });
+    return foot;
+  }
+
   RENDERERS.matrix = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
       const days = dayRows(result);
@@ -356,19 +402,16 @@ window.PasekaViews = (function () {
       const body = h('tbody');
       days.forEach(function (row) {
         const today = row.day === ctx.today;
-        body.appendChild(h('tr', { class: today ? 'is-today' : '' },
-          h('th', { scope: 'row' }, dayLabel(row.day, true), today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
+        const picked = !!ctx.selectDay && row.day === ctx.day;
+        // A day of the table is a way to the day: the page's other blocks show it (the day bar's day).
+        const label = ctx.selectDay && /^\d{4}-\d{2}-\d{2}$/.test(String(row.day))
+          ? h('button.linkish.matrix-pick', { type: 'button', 'aria-pressed': picked ? 'true' : 'false', title: t('matrix_pick_day', { d: dayLabel(row.day) }), onclick: function () { ctx.selectDay(row.day); } }, dayLabel(row.day, true))
+          : dayLabel(row.day, true);
+        body.appendChild(h('tr', { class: (today ? 'is-today' : '') + (picked ? ' is-picked' : '') },
+          h('th', { scope: 'row' }, label, today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
           metrics.map(function (m) { return h('td', goalCell(row.states, m, today), valueNode(cellValue(row, m))); })));
       });
-      const foot = h('tfoot');
-      [['sums', 'matrix_sum'], ['averages', 'matrix_avg']].forEach(function (pair) {
-        const line = result && result[pair[0]];
-        const states = result && result[pair[0] + '_states'];
-        if (line && typeof line === 'object') {
-          foot.appendChild(h('tr', null, h('th', { scope: 'row', text: t(pair[1]) }),
-            metrics.map(function (m) { return h('td', goalCell(states, m, holdsToday), valueNode(cellValue(line, m))); })));
-        }
-      });
+      const foot = matrixFoot(result, metrics, holdsToday);
       box.appendChild(h('div.table-wrap', null, h('table.matrix', null, h('thead', null, head), body, foot)));
     });
   };
