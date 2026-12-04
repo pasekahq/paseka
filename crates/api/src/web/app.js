@@ -251,10 +251,26 @@
 
   const SECTION_TITLES = { plugins: 'set_plugins_tab', connectors: 'set_connectors_tab' };
 
+  // The hash without its leading `#`, split at its first `?` into the path and the query.
+  function hashSplit() {
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    const at = hash.indexOf('?');
+    return at < 0 ? [hash, ''] : [hash.slice(0, at), hash.slice(at + 1)];
+  }
+
   function route() {
-    const hash = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
-    const parts = hash.split('/').filter(Boolean);
-    return parts;
+    return decodeURIComponent(hashSplit()[0]).split('/').filter(Boolean);
+  }
+
+  // The parameters of the hash's query, such as `#/settings/connectors?connector=google&outcome=granted`.
+  function routeQuery() {
+    const query = {};
+    hashSplit()[1].split('&').filter(Boolean).forEach(function (pair) {
+      const at = pair.indexOf('=');
+      const key = at < 0 ? pair : pair.slice(0, at);
+      query[decodeURIComponent(key)] = at < 0 ? '' : decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' '));
+    });
+    return query;
   }
 
   function navLink(href, label, extra, current) {
@@ -1358,19 +1374,112 @@
   // A connector's state in words: a C12 `ConnectorState`, or `off` for a connector package whose switch is off.
   function connectorStateText(st) { return tOr('conn_state_' + st, st); }
 
-  // The steps of a connector's guide in order, each with the pages it opens.
-  function connectorGuide(guide) {
-    return h('ol.conn-guide', null, guide.map(function (step) {
-      return h('li', null, step.text, (step.links || []).map(function (url) {
+  // The steps of a connector's guide in order, each with the pages it opens; `{redirect_uri}` in a step is the
+  // entry's redirect URI with a copy button, and the last step gets `last`, when given.
+  function connectorGuide(c, last) {
+    const steps = c.guide.map(function (step, i) {
+      const at = step.text.indexOf(REDIRECT_TOKEN);
+      const text = at >= 0 && c.redirect_uri
+        ? [step.text.slice(0, at), redirectUri(c.redirect_uri), step.text.slice(at + REDIRECT_TOKEN.length)]
+        : step.text;
+      return h('li', null, text, (step.links || []).map(function (url) {
         return [' ', h('a.conn-link', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url })];
-      }));
-    }));
+      }), i === c.guide.length - 1 ? last : null);
+    });
+    return h('ol.conn-guide', null, steps);
+  }
+
+  const REDIRECT_TOKEN = '{redirect_uri}';
+
+  // The redirect URI the owner registers with their OAuth client, and a button that copies it.
+  function redirectUri(uri) {
+    const note = h('span.small.conn-copied', { role: 'status' });
+    const copy = h('button.btn.btn-small.conn-copy', {
+      type: 'button',
+      text: t('conn_copy'),
+      onclick: function () {
+        const clip = window.navigator && window.navigator.clipboard;
+        const done = clip ? clip.writeText(uri) : Promise.reject(new Error(t('conn_copy_none')));
+        done.then(function () { note.textContent = t('conn_copied'); }, function (err) { note.textContent = t('conn_copy_failed', { m: err.message }); });
+      },
+    });
+    return h('span.conn-redirect', null, h('code.conn-uri', { text: uri }), ' ', copy, ' ', note);
+  }
+
+  // Google's warning before the consent screen of an unverified app, drawn as an illustration with its caption: one
+  // element, so that a real screenshot can take its place.
+  function unverifiedIllustration() {
+    const btn = function (cls, text) { return h('span.gx-btn.' + cls, { text: text }); };
+    return h('figure.conn-unverified', null,
+      h('div.gx-screen', { 'aria-hidden': 'true' },
+        h('div.gx-mark', { text: '!' }),
+        h('p.gx-title', { text: 'Google hasn\u2019t verified this app' }),
+        h('p.gx-text', { text: 'The app is requesting access to sensitive info in your Google Account. Until the developer (' + UNVERIFIED_DEVELOPER + ') verifies this app with Google, you shouldn\u2019t use it.' }),
+        h('p.gx-text', { text: 'If you\u2019re the developer, submit a verification request to remove this screen.' }),
+        h('div.gx-actions', null, btn('gx-advanced', 'Advanced'), btn('gx-back', 'Back to safety')),
+        h('div.gx-more', null,
+          h('p.gx-text', { text: 'Continue only if you understand the risks and trust the developer (' + UNVERIFIED_DEVELOPER + ').' }),
+          h('span.gx-go', { text: 'Go to ' + UNVERIFIED_APP + ' (unsafe)' }))),
+      h('figcaption.small.muted.conn-unverified-caption', { text: t('conn_g_illustration') }));
+  }
+
+  const UNVERIFIED_DEVELOPER = 'you@example.com';
+  const UNVERIFIED_APP = 'My assistant';
+
+  // The consent part of an OAuth connector's guide: one `POST .../authorize` as it opens, then "Continue to Google"
+  // with the consent page (in this tab, so that the callback comes back here), or the host's todo, or the error;
+  // and the unverified-app illustration with the note that the app is the owner's own.
+  function consentPart(c) {
+    const slot = h('div.conn-consent-go', null, h('p.small.muted.conn-consent-wait', { text: t('conn_g_preparing') }));
+    api('POST', '/api/connectors/' + encodeURIComponent(c.name) + '/authorize', {}).then(function (answer) {
+      V.clear(slot);
+      if (answer && answer.url) {
+        slot.appendChild(h('button.btn.btn-primary.conn-continue', {
+          type: 'button',
+          text: t('conn_g_continue'),
+          onclick: function () { window.location.assign(answer.url); },
+        }));
+      } else if (answer && answer.todo) {
+        slot.appendChild(h('p.conn-todo', { text: t('conn_todo', { t: answer.todo }) }));
+      } else {
+        throw new Error(t('conn_g_bad_answer'));
+      }
+    }).catch(function (err) {
+      if (err.status === 401) return;
+      V.clear(slot);
+      slot.appendChild(h('p.notice.notice-warn.conn-consent-error', { text: t('error', { m: err.message }) }));
+    });
+    return h('div.conn-consent', null, slot, unverifiedIllustration(), h('p.small.conn-unverified-note', { text: t('conn_g_unverified_note') }));
+  }
+
+  // The services of an OAuth connector, one checkbox each, on exactly when granted. A press of any opens the guide
+  // under them once and never changes a box: a box follows `granted` only, and revoking is not offered here.
+  function connectorServices(c) {
+    const guide = h('div.conn-guide-box');
+    guide.hidden = true;
+    const open = function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (!guide.hidden) return;
+      guide.hidden = false;
+      guide.appendChild(c.guide ? connectorGuide(c, consentPart(c)) : consentPart(c));
+    };
+    const boxes = c.services.map(function (svc) {
+      const box = h('input.conn-service-box', { type: 'checkbox', name: c.name + '-' + svc.name });
+      box.checked = svc.granted;
+      box.addEventListener('click', function (ev) {
+        open(ev);
+        box.checked = svc.granted;
+      });
+      return h('li', null, h('label.conn-service', { 'data-service': svc.name }, box, ' ', svc.title));
+    });
+    return [h('ul.conn-services', { 'aria-label': t('conn_services') }, boxes), guide];
   }
 
   // One connector of the registry as the host's live check left it: its title, what it gives and its state in
   // words; `connected` with the check's line, `not_connected` with its guide and the /secret to send, `failing`
-  // with its guide, the host's `todo` and the check's line. A connector that is an installed plugin links to its
-  // page.
+  // with its guide, the host's `todo` and the check's line. An entry with services has their checkboxes instead of
+  // the guide and the /secret line, its guide opening on a press. A connector that is an installed plugin links to
+  // its page.
   function connectorRow(c) {
     const p = plugin(c.name);
     const name = p && isConnector(p)
@@ -1379,9 +1488,10 @@
     const row = h('li.conn-row', { 'data-connector': c.name, 'data-state': c.state },
       h('div.conn-head', null, name, h('span.conn-state', { text: connectorStateText(c.state) })),
       h('p.small.muted.conn-caps', { text: (c.capabilities || []).map(function (cap) { return tOr('conn_cap_' + cap, cap); }).join(', ') }));
-    if (c.guide && (c.state === 'not_connected' || c.state === 'failing')) row.appendChild(connectorGuide(c.guide));
+    if (c.services) V.append(row, connectorServices(c));
+    else if (c.guide && (c.state === 'not_connected' || c.state === 'failing')) row.appendChild(connectorGuide(c, null));
     if (c.state === 'not_connected') {
-      row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
+      if (!c.services) row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
     } else if (c.state === 'failing') {
       if (c.todo) row.appendChild(h('p.conn-todo', { text: t('conn_todo', { t: c.todo }) }));
       row.appendChild(h('p.small.muted.conn-observed', { text: t('conn_observed', { o: c.observed }) }));
@@ -1389,6 +1499,15 @@
       row.appendChild(h('p.small.muted.conn-observed', { text: c.observed }));
     }
     return row;
+  }
+
+  // The line of an OAuth consent's outcome that the callback's redirect names in the hash's query, or null.
+  const CONSENT_REASONS = ['denied', 'state', 'client', 'exchange', 'session', 'unavailable'];
+  function consentOutcome(query) {
+    if (!query.connector || !query.outcome) return null;
+    if (query.outcome === 'granted') return h('p.notice.conn-outcome', { role: 'status', 'data-outcome': 'granted', text: t('conn_out_granted') });
+    const reason = CONSENT_REASONS.indexOf(query.reason) >= 0 ? query.reason : 'other';
+    return h('p.notice.notice-warn.conn-outcome', { role: 'status', 'data-outcome': 'refused', 'data-reason': reason, text: t('conn_out_' + reason) });
   }
 
   // Settings → Connectors: every connector of the registry in the host's order. Each answer of `GET /api/connectors`
@@ -1420,7 +1539,7 @@
       });
     };
     again.addEventListener('click', load);
-    V.append(b, [h('div.conn-bar', null, h('p.muted.conn-lead', { text: t('conn_lead') }), again), status, list]);
+    V.append(b, [h('div.conn-bar', null, h('p.muted.conn-lead', { text: t('conn_lead') }), again), consentOutcome(routeQuery()), status, list]);
     main.appendChild(b);
     load();
   }

@@ -56,3 +56,12 @@ fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_func
 fn a_consumer_plugin_shows_its_sources_with_their_live_state() {
     node("sources_node.mjs");
 }
+
+/// An OAuth connector's services are checkboxes that follow `granted`; a press opens its guide once with one authorize
+/// call and changes no box; the guide gives the redirect URI with a copy button, "Continue to Google" for a consent page
+/// or the todo or an error in its place, and the captioned unverified-app illustration; the callback's outcome in the
+/// hash's query is one line above the list.
+#[test]
+fn an_oauth_connector_shows_its_services_guide_consent_and_outcome() {
+    node("oauth_node.mjs");
+}
