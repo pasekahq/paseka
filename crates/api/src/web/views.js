@@ -331,11 +331,24 @@ window.PasekaViews = (function () {
     return v;
   }
 
+  // A cell's mark by the goal state the plugin put beside the numbers (C12 `matrix`): a row's
+  // `states` and the answer's `sums_states`, `{<metric>: met|under|over}`. `met` is green, `under` and
+  // `over` red; a cell without a state (no goal) stays plain, and `under` of a line still running
+  // (today, or a period that holds today) is not marked, since the day can still reach its goal.
+  function goalCell(states, metric, running) {
+    const state = states && typeof states === 'object' ? states[metric] : null;
+    if (state === 'met') return { class: 'goal-met', title: t('state_met') };
+    if (state === 'over') return { class: 'goal-missed', title: t('state_over') };
+    if (state === 'under' && !running) return { class: 'goal-missed', title: t('state_under') };
+    return null;
+  }
+
   RENDERERS.matrix = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
       const days = dayRows(result);
       if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
       const metrics = metricsOf(comp, days, result);
+      const holdsToday = days.some(function (row) { return row.day === ctx.today; });
       const head = h('tr', null, h('th', { scope: 'col', text: t('matrix_day') }), metrics.map(function (m) {
         const l = metricLabel(m);
         return h('th', { scope: 'col' }, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null);
@@ -345,14 +358,15 @@ window.PasekaViews = (function () {
         const today = row.day === ctx.today;
         body.appendChild(h('tr', { class: today ? 'is-today' : '' },
           h('th', { scope: 'row' }, dayLabel(row.day, true), today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
-          metrics.map(function (m) { return h('td', null, valueNode(cellValue(row, m))); })));
+          metrics.map(function (m) { return h('td', goalCell(row.states, m, today), valueNode(cellValue(row, m))); })));
       });
       const foot = h('tfoot');
       [['sums', 'matrix_sum'], ['averages', 'matrix_avg']].forEach(function (pair) {
         const line = result && result[pair[0]];
+        const states = result && result[pair[0] + '_states'];
         if (line && typeof line === 'object') {
           foot.appendChild(h('tr', null, h('th', { scope: 'row', text: t(pair[1]) }),
-            metrics.map(function (m) { return h('td', null, valueNode(cellValue(line, m))); })));
+            metrics.map(function (m) { return h('td', goalCell(states, m, holdsToday), valueNode(cellValue(line, m))); })));
         }
       });
       box.appendChild(h('div.table-wrap', null, h('table.matrix', null, h('thead', null, head), body, foot)));

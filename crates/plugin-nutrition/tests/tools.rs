@@ -386,6 +386,45 @@ fn a_past_day_is_judged_by_the_targets_it_had() {
 }
 
 #[test]
+fn the_week_carries_each_days_target_states_as_the_day_judges_them() {
+    let mut store = Store::new("period-states");
+    store
+        .settings
+        .insert("carbs_g_range".to_owned(), json!("50-60"));
+    let free = |at: &str, carbs: f64| {
+        json!({"words": "a pie", "at": at, "force": true, "items": [{"description": "pie", "values": {
+            "energy_kcal": 300, "protein_g": 5, "fat_g": 10, "carbs_g": carbs, "sat_fat_g": 1,
+            "free_sugar_g": 2, "fibre_g": 3}}]})
+    };
+    store.ok("nutrition_log", free("2026-01-13 12:00", 55.0));
+    store.ok("nutrition_log", free("2026-01-15 08:00", 80.0));
+    let week = store.ok("nutrition_period", json!({"days": 3}));
+    for (i, day) in ["2026-01-13", "2026-01-14", "2026-01-15"]
+        .iter()
+        .enumerate()
+    {
+        let judged = store.ok("nutrition_day", json!({"day": day}));
+        let states = value(&week, &format!("/days/{i}/states"));
+        if i == 1 {
+            // A day without a meal marks nothing.
+            assert_eq!(states, json!({}), "{day}");
+            continue;
+        }
+        // Every state the day judges (met, under, over) and nothing else; carbs met, then over.
+        for (key, stat) in judged["stats"].as_object().unwrap() {
+            let state = stat["state"].as_str().unwrap();
+            if matches!(state, "met" | "under" | "over") {
+                assert_eq!(states[key], json!(state), "{day} {key}");
+            } else {
+                assert!(states.get(key).is_none(), "{day} {key}");
+            }
+        }
+    }
+    assert_eq!(value(&week, "/days/0/states/carbs_g"), json!("met"));
+    assert_eq!(value(&week, "/days/2/states/carbs_g"), json!("over"));
+}
+
+#[test]
 fn the_day_has_fat_and_carbs_stats_with_their_targets() {
     let mut store = Store::new("kbzhu");
     store

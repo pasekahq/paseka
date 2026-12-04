@@ -298,7 +298,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{from, to, week, metrics: [<Kind, unit> of each kind active or with an entry in the period], days: [{day, totals: {<Kind, unit>: value}}], sums: {<Kind, unit>: total}}"
+   "description": "{from, to, week, metrics: [<Kind, unit> of each kind active or with an entry in the period], days: [{day, totals: {<Kind, unit>: value}, states: {<Kind, unit>: met|under|over of its day goal}}], sums: {<Kind, unit>: total}, sums_states (week only): {<Kind, unit>: met|under|over of its week goal}}"
   }
  },
  "activity_goals": {
