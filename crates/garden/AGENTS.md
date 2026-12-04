@@ -234,7 +234,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   helper's indexing priority (`pipe::lower_this_thread`, a refusal is one stderr line), and the
   supervisor starts the helper on its own thread `garden-start`, made at the daemon's priority,
   so a restart from the worker does not pass the lowered priority on to the helper or the
-  daemon's pipe threads (ADR-0087 section 10.1). A passage that failed `store::PASSAGE_TRIES` times under the
+  daemon's pipe threads (`docs/architecture/encoder/assurance.md` section 10.1). A passage that failed `store::PASSAGE_TRIES` times under the
   helper's model is skipped, one stderr line without its text, and a failed one goes behind
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).

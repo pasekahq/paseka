@@ -10,6 +10,10 @@ const OLD: &str = "ulei";
 /// Files kept byte for byte: the ADRs written under the old name and the rename's own ADR.
 const LAST_HISTORY_ADR: u32 = 112;
 const RENAME_ADR: &str = "docs/architecture/adr/0113-rename-ulei-to-paseka.md";
+/// The ADR index, which lists those ADRs' titles and file names.
+const ADR_INDEX: &str = "docs/architecture/adr/INDEX.md";
+/// The logs of ADR-0087, a history ADR, kept byte for byte beside it.
+const ENCODER_LOGS: &str = "docs/architecture/encoder/";
 /// This file, which holds the allowlist and its test cases.
 const GUARD: &str = "xtask/src/names.rs";
 /// The migration runbook names the old install.
@@ -89,7 +93,7 @@ pub fn run(root: &Path) -> Res {
 }
 
 fn allowed_file(rel: &str) -> bool {
-    if rel == RENAME_ADR || rel == GUARD || rel == RUNBOOK {
+    if [RENAME_ADR, GUARD, RUNBOOK, ADR_INDEX].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
         return true;
     }
     rel.strip_prefix("docs/architecture/adr/")
@@ -189,6 +193,14 @@ mod tests {
                     "# ADR-0032: ulei-tg\n",
                 ),
                 (RENAME_ADR, "| `ulei` | `paseka` |\n"),
+                (
+                    ADR_INDEX,
+                    "| [0032](0032-ulei-tg.md) | ulei-tg | accepted |\n",
+                ),
+                (
+                    "docs/architecture/encoder/milestones.md",
+                    "- the helper `ulei-garden-embed`\n",
+                ),
                 (
                     "Cargo.toml",
                     "repository = \"https://github.com/pasekahq/ulei\"\n",

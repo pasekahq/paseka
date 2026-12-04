@@ -18,6 +18,7 @@ pub fn run(root: &Path, check: bool) -> Res {
         &root.join("docs/architecture/module-map.md"),
         &text,
         check,
+        "module-map",
         &mut errors,
     );
     if errors.is_empty() {

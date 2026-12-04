@@ -208,13 +208,13 @@ python3 <PASEKA_CHECKOUT>/ci/encoder_model.py weights bge <OUT> <RELEASE_DIR>/pa
 
 Expected: `BAAI/bge-m3 at 5617a9f61b02 converted, OK <OUT>/model/model.paseka-infer: content
 sha256 <digest>, 602605584 bytes, ulei-infer/bert-int8/4`. The written safetensors file need not
-be byte-identical to the one of ADR-0087 section 4.1 (on 2026-12-02, torch 2.15.0+cpu and
+be byte-identical to the one of section 4.1 of the [encoder milestone log](../architecture/encoder/milestones.md) (on 2026-12-02, torch 2.15.0+cpu and
 safetensors 0.8.0 gave `bf065381…` instead of `993b2248…`); then two warnings say so and that the
 content digest differs from the pinned one (`6362c964…` instead of `60691050…`). The tensors are the
 same model's; the digest is the identity the garden keys its vectors by, so a garden that
 changes files embeds every fact again.
 
-Before switching a garden to it, read ADR-0087 section 4.2: on the pilot host's class a
+Before switching a garden to it, read section 4.2 of the [encoder milestone log](../architecture/encoder/milestones.md): on the pilot host's class a
 600-character query takes seconds, over `garden.pointers_deadline_ms`, and re-embedding the
 stored facts takes hours. Roll back as in 5.2; the worker then embeds every fact again with
 e5-small.

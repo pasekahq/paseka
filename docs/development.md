@@ -30,6 +30,7 @@ lines of [AGENTS.md, Commands](../AGENTS.md#commands-all-must-pass-before-you-pu
 - `contracts [--base REV]` — validate schemas and fixtures, compatibility against `REV`;
 - `module-map [--check]` — regenerate the module map;
 - `adr [--base REV]` — ADR format and "architecture changes need an ADR";
+- `adr-index` — regenerate `docs/architecture/adr/INDEX.md`, which `adr` checks;
 - `check` — all of the above in check mode.
 
 ## Python hive (`hive-py/`)
