@@ -54,7 +54,9 @@ emitter, `at` carries its offset, `day` is a date) and drops a bad one with its 
   later record overrides it.
 - **From connectors**: activity declares `[[consumes]] type = "weigh_in"`; `activity_data` files
   each record by its `source_ref`, so a redelivery or a replay updates its path in place and
-  never doubles.
+  never doubles. A record it cannot take (a weight outside 1 to 500 kg) is skipped and named in
+  the answer; the rest of the event is filed.
+- A correction's bare `HH:MM` is a time of the weigh-in's own date, never of today.
 - **The same weigh-in by two paths is one weigh-in.** A record (or a hand entry) joins a live
   weigh-in that has no path of its own source when their times are at most 3 hours apart and
   their weights at most 0.5 kg apart, the nearest in time first. Two weigh-ins of one connector

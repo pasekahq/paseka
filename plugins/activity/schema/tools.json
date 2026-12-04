@@ -395,7 +395,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}; for data.weigh_in {records, imported, linked (joined to a weigh-in by hand or of another connector), updated}; or {records, imported: 0, repeated: true} for an event already handled"
+   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}; for data.weigh_in {records, imported, linked (joined to a weigh-in by hand or of another connector), updated, skipped: [{source_ref, cause}]}; or {records, imported: 0, repeated: true} for an event already handled"
   }
  },
  "activity_source_types": {
@@ -525,7 +525,7 @@
     },
     "at": {
      "type": "string",
-     "description": "The right local time, HH:MM or YYYY-MM-DD HH:MM."
+     "description": "The right local time: HH:MM of the weigh-in's own day, or YYYY-MM-DD HH:MM."
     }
    }
   },

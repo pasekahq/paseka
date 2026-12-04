@@ -368,8 +368,15 @@ pub fn consume(conn: &mut Connection, ctx: &Ctx, e: &Event) -> Result<Done, Fail
     }
     let tx = conn.transaction()?;
     let mut counts = Counts::default();
+    // A record this program cannot take (a time without its offset, a weight outside 1 to 500
+    // kg) is skipped and named; the rest of the event is filed.
+    let mut skipped = Vec::new();
     for r in payload.records {
-        file(&tx, ctx, record_path(&e.emitter, r)?, &mut counts)?;
+        let source_ref = r.source_ref.clone();
+        match record_path(&e.emitter, r) {
+            Ok(p) => file(&tx, ctx, p, &mut counts)?,
+            Err(why) => skipped.push(json!({"source_ref": source_ref, "cause": why.message})),
+        }
     }
     tx.execute(
         "INSERT OR IGNORE INTO source_event (id, at) VALUES (?1, ?2)",
@@ -381,6 +388,7 @@ pub fn consume(conn: &mut Connection, ctx: &Ctx, e: &Event) -> Result<Done, Fail
         "imported": counts.imported,
         "linked": counts.linked,
         "updated": counts.updated,
+        "skipped": skipped,
     })))
 }
 
@@ -609,8 +617,16 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         return Ok(Done::only(json!({"deleted": id})));
     }
     let grams = args.weight_kg.as_ref().map(grams_of).transpose()?;
+    // A bare `HH:MM` is a time of the weigh-in's own date, not of today.
     let when = given(args.at.as_ref())
-        .map(|at| time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid))
+        .map(|at| {
+            let full = if at.contains([' ', 'T']) {
+                at.to_owned()
+            } else {
+                format!("{} {at}", w.local_at.get(..10).unwrap_or_default())
+            };
+            time::when(Some(&full), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)
+        })
         .transpose()?;
     if grams.is_none() && when.is_none() {
         return Err(invalid("a correction names weight_kg, at or delete"));

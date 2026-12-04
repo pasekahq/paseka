@@ -317,12 +317,24 @@ fn a_connectors_weigh_in_and_the_same_by_hand_are_one_naming_both() {
     let view = s.weight();
     assert_eq!(view["records"][0]["weight_kg"], json!(78.5));
     assert_eq!(view["records"][0]["local_at"], json!("2026-01-15 07:55"));
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in"), 2);
-    // A record the host would drop never reaches a store; one with a bad time is refused here.
+    // A record this program cannot take is skipped and named; the rest of its event is filed.
     let mut bad = weigh("garmin", 7_003, "2026-01-15T06:00:00", 78_000, None);
     bad["at"] = json!("2026-01-15T06:00:00");
-    assert!(!s.deliver("e5", "garmin", &[bad]).ok);
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in"), 2);
+    let light = weigh("garmin", 7_004, "2026-01-14T06:00:00", 800, None);
+    let good = weigh("garmin", 7_005, "2026-01-13T06:00:00", 79_000, None);
+    let got = s.delivered("e5", "garmin", &[bad, light, good]);
+    assert_eq!(got["imported"], json!(1));
+    let skipped: Vec<Value> = got["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k["source_ref"].clone())
+        .collect();
+    assert_eq!(
+        skipped,
+        [json!("garmin:weight:7003"), json!("garmin:weight:7004")]
+    );
+    assert_eq!(s.count("SELECT count(*) FROM weigh_in"), 3);
 }
 
 #[test]
@@ -347,6 +359,16 @@ fn a_correction_holds_against_a_later_sync_and_a_deletion_stays() {
     );
     assert_eq!(fixed["weigh_in"]["weight_kg"], json!(78));
     assert_eq!(fixed["weigh_in"]["fixed"], json!(true));
+    // A bare time is a time of the weigh-in's own day, not of today.
+    let moved = s.ok(
+        "activity_weight_correct",
+        json!({"id": id, "at": "07:30", "reason": "взвешивался раньше"}),
+    );
+    assert_eq!(
+        (&moved["weigh_in"]["local_at"], &moved["weigh_in"]["day"]),
+        (&json!("2026-01-14 07:30"), &json!("2026-01-14"))
+    );
+    assert_eq!(moved["weigh_in"]["weight_kg"], json!(78));
     // Garmin sends the weigh-in again, changed: its source follows, the owner's value stays.
     let mut changed = morning.clone();
     changed["weight_g"] = json!(78_460);
@@ -354,7 +376,7 @@ fn a_correction_holds_against_a_later_sync_and_a_deletion_stays() {
     let view = s.weight();
     assert_eq!(view["last"]["value"], json!(78));
     assert_eq!(view["records"][0]["sources"][0]["weight_kg"], json!(78.46));
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in_revision"), 1);
+    assert_eq!(s.count("SELECT count(*) FROM weigh_in_revision"), 2);
     // Deleted, it stays deleted when the record comes again.
     let deleted = s.ok(
         "activity_weight_correct",
