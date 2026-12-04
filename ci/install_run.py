@@ -78,7 +78,8 @@ UNITS = (
     "paseka-connectors.service",
     "paseka-memory.service", "paseka-hive-mcp.service", "paseka-garden.service", "paseka-night.service",
     "paseka-night.timer", "paseka-uncertain.service", "paseka-uncertain.timer", "paseka-hive-watchdog.service",
-    "paseka-hive-watchdog.timer", "paseka-backup.service", "paseka-backup.timer", "paseka-api.service",
+    "paseka-hive-watchdog.timer", "paseka-backup.service", "paseka-backup.timer", "paseka-alert@.service",
+    "paseka-api.service",
     "paseka-hive.service", "paseka-hive-steward.service", "paseka-hive-steward.timer", "paseka-hive-rotation.service",
     "paseka-hive-rotation.timer", "paseka.slice", "hive.slice",
 )

@@ -119,6 +119,32 @@ C1 only and never to the engine, and sends its notice in process through `notify
     the owner ids or `inbox.socket` are missing or invalid, or the state file is unreadable or
     malformed or its directory is missing.
 
+### 6. The unit-failure notice
+
+A paseka unit that must not fail unseen names the template user unit `paseka-alert@.service` in
+`OnFailure=paseka-alert@%N.service`, `%N` being its name without the suffix (systemd.unit(5),
+Specifiers); the manager then starts `paseka-alert@<name>.service`, e.g.
+`paseka-alert@paseka-backup.service`, each time that unit enters the failed state, whatever its
+state before the run. The template serves services: it names the failed unit `<name>.service`.
+
+- The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of
+  the units it watches, with the hardening of `paseka-uncertain.service`, no written path and
+  `PASEKA_CONFIG=%E/paseka/paseka.toml`. It pipes its text into `paseka-tg notify` (section 1) and
+  ends with notify's exit code.
+- The text is two lines, `paseka: <unit> failed on <host>, Result <result>.` and `Its journal:
+  journalctl --user -u <unit> -n 50 --no-pager`: `<unit>` is the instance name with `.service`,
+  `<host>` the host name (`%H`) and `<result>` the `$MONITOR_SERVICE_RESULT` the manager passes to
+  a unit `OnFailure=` starts. It names nothing the
+  failed unit read, so no secret and no path of its config. A start by hand, without that
+  variable, fails with one line and sends nothing.
+- A failed notice (exit 1 or 3) fails the template unit with notify's stderr line in its journal.
+  The template has no `Restart=` and no `OnFailure=`, so it never retries and never triggers
+  itself; the next failure of the watched unit is the next attempt.
+- One failed run of the watched unit is one notice; a successful run sends none. Nothing
+  deduplicates across runs: a unit that fails every night sends one notice every night.
+- The template has no `[Install]`; `deploy/install.sh` installs it with the other units and the
+  bootstrap enables nothing for it. Its users: `paseka-backup.service` (ADR-0118).
+
 ## Consequences
 
 - One reusable path to the owner that needs only the Bot API and the config file: the uncertain

@@ -31,6 +31,12 @@ runs without the embedder, its model or ONNX Runtime and must answer C7 `health`
 end with ``Result=success`` and a run report without a model call (ADR-0078).
 ``paseka-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
+``paseka-backup.service``, started by hand twice while a ``backup.env`` refuses every command,
+must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
+its ``OnFailure=`` starts, must send one ``sendMessage`` to the owner naming the unit per run;
+after a ``reset-failed``, while the fake Bot API refuses ``sendMessage``, the next failed run must
+leave the alert ``failed`` with ``Result=exit-code`` and ``ExecMainStatus=1``, the exit of
+``paseka-tg notify`` for a failed send, once, and nothing sent (ADR-0097 section 6).
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -108,6 +114,9 @@ GARDEN = "paseka-garden.service"
 NIGHT = "paseka-night.service"
 UNCERTAIN = "paseka-uncertain.service"
 WATCHDOG = "paseka-hive-watchdog.service"
+BACKUP = "paseka-backup.service"
+# The instance of the failure alert that the backup's OnFailure= starts (ADR-0097 section 6).
+ALERT = "paseka-alert@paseka-backup.service"
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", CONNECTORS, MEMORY, HIVE_MCP,
@@ -166,6 +175,9 @@ EVERY = 3600
 ITEMS = 100
 RUN_TIMEOUT = 60.0
 JOURNAL_TIMEOUT = 10.0
+ALERT_TIMEOUT = 30.0
+# How long a failed alert must stay as it ended: no second run within it.
+ALERT_HOLD_SECONDS = 2.0
 
 
 class FakeQb:
@@ -1035,12 +1047,11 @@ def poll(what: str, timeout: float, probe: Callable[[], list]) -> list:
         time.sleep(POLL_SECONDS)
 
 
-def journal(since: int, needle: str) -> list[str]:
-    """The lines of ``CONNECTORS`` in the journal from the Unix time ``since`` that hold
-    ``needle``."""
+def journal(unit: str, since: int, needle: str) -> list[str]:
+    """The lines of ``unit`` in the journal from the Unix time ``since`` that hold ``needle``."""
     done = subprocess.run(
         ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}",
-         f"_SYSTEMD_USER_UNIT={CONNECTORS}"],
+         f"_SYSTEMD_USER_UNIT={unit}"],
         capture_output=True, text=True, check=False, timeout=30,
     )
     return [line for line in done.stdout.splitlines() if needle in line]
@@ -1196,12 +1207,12 @@ def connector_stop(values: dict[str, str | int | bool]) -> str:
         raise Failure(f"no run record of {unit} in {values['connectors.log']}")
     line = poll(
         "journal line of the stopped run", JOURNAL_TIMEOUT,
-        lambda: journal(since, "stopped at the runner's shutdown"),
+        lambda: journal(CONNECTORS, since, "stopped at the runner's shutdown"),
     )[-1]
     # serve writes this line only on the way to exit 0 after its handler stopped the runs.
     stopped = poll(
         "journal line of serve's exit", JOURNAL_TIMEOUT,
-        lambda: journal(since, "paseka-connectors: stopped"),
+        lambda: journal(CONNECTORS, since, "paseka-connectors: stopped"),
     )[-1]
     return (
         f"{unit} ran; {CONNECTORS} pid {pid} after the stop: inactive with result success, "
@@ -1363,7 +1374,7 @@ def night_once(values: dict[str, str | int | bool]) -> str:
 def uncertain_once(api: FakeBotApi) -> str:
     """`paseka-uncertain.service` started once by hand on the running inbox, which holds no
     uncertain event: the oneshot ends with `Result=success` and exit 0 and the fake Bot API gets
-    no `sendMessage`, which it would answer 404 and record."""
+    no `sendMessage`."""
     done = systemctl("start", UNCERTAIN)
     state = show(UNCERTAIN, "Result", "ExecMainStatus", "ActiveState")
     if done.returncode != 0 or state["Result"] != "success" or state["ExecMainStatus"] != "0":
@@ -1371,10 +1382,105 @@ def uncertain_once(api: FakeBotApi) -> str:
             f"systemctl --user start {UNCERTAIN}: exit {done.returncode} "
             f"{done.stderr.strip()}; {state}; journal: {journal_cause(UNCERTAIN)}"
         )
-    sends = [e for e in api.errors if "sendMessage" in e]
-    if sends:
-        raise Failure(f"{UNCERTAIN} called the Bot API: {sends}")
+    if api.sent:
+        raise Failure(f"{UNCERTAIN} called the Bot API: {api.sent}")
     return f"oneshot Result=success, exit 0, {state['ActiveState']} after the run; no notice"
+
+
+def backup_fails() -> None:
+    """Starts `paseka-backup.service`, whose `OnFailure=` must name `ALERT` before the start, and
+    which must run anew and end `Result=exit-code`."""
+    deps = show(BACKUP, "OnFailure", "LoadState")
+    if ALERT not in deps["OnFailure"].split():
+        raise Failure(f"{BACKUP} before its start: {deps}, without {ALERT}")
+    before = show(BACKUP, "InvocationID")["InvocationID"]
+    done = systemctl("start", BACKUP)
+    state = show(BACKUP, "Result", "InvocationID")
+    if done.returncode == 0 or state["Result"] != "exit-code" or state["InvocationID"] == before:
+        raise Failure(
+            f"systemctl --user start {BACKUP}: exit {done.returncode} {done.stderr.strip()}; "
+            f"{state}, invocation before {before!r}"
+        )
+
+
+def manager_lines(since: int, *units: str) -> list[str]:
+    """The journal lines from the Unix time ``since`` of ``units`` and of the manager on them."""
+    fields = [f for u in units for f in ("+", f"_SYSTEMD_USER_UNIT={u}", "+", f"USER_UNIT={u}")]
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    # Each `systemctl show` of an unloaded unit parses its file again and logs these.
+    noise = ("System call riscv_hwprobe", "Collecting.")
+    return [line for line in done.stdout.splitlines() if not line.endswith(noise[1])
+            and noise[0] not in line]
+
+
+def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[str, str]:
+    """The state of `ALERT` once its run ended in one of ``states``; else a failure naming its
+    state, the pending jobs, the messages the fake Bot API got and the journal from the Unix time
+    ``since`` of the backup, the alert and the manager on them."""
+    def ended() -> list[dict[str, str]]:
+        state = show(ALERT, "ActiveState", "Result")
+        return [state] if state["ActiveState"] in states else []
+
+    try:
+        return poll(f"{ALERT} in {states}", ALERT_TIMEOUT, ended)[0]
+    except Failure as e:
+        state = show(
+            ALERT, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus",
+            "InvocationID",
+        )
+        jobs = systemctl("list-jobs", "--no-legend").stdout.strip()
+        raise Failure(
+            f"{e}: {state}; jobs: {jobs!r}; Bot API sent {api.sent}; "
+            f"journal: {manager_lines(since, BACKUP, ALERT)[-15:]}"
+        ) from None
+
+
+def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
+    """`paseka-backup.service` started twice while a `backup.env` refuses every command, with no
+    `reset-failed` between, fails twice, and the alert its `OnFailure=` starts sends one notice to
+    the owner per run, naming the unit, its `Result` and its journal command."""
+    want = (f"paseka: {BACKUP} failed on ", "Result exit-code", f"journalctl --user -u {BACKUP}")
+    owner = values["telegram.owner_ids"]
+    texts = []
+    for run in (1, 2):
+        since = int(time.time())
+        backup_fails()
+        poll(f"notice {run} of {ALERT}", ALERT_TIMEOUT, lambda: api.sent[run - 1:])
+        alert_ended(("inactive",), api, since)
+        if len(api.sent) != run:
+            raise Failure(f"{ALERT} sent {len(api.sent)} messages after run {run}: {api.sent}")
+        text, chat = api.sent[-1]["text"], api.sent[-1]["chat_id"]
+        if chat != owner or not all(w in text for w in want):
+            raise Failure(f"{ALERT} sent {api.sent[-1]}, want chat {owner} and {want}")
+        texts.append(text)
+    return f"{BACKUP} failed twice in a row; {ALERT} sent one notice per run: {texts[-1]!r}"
+
+
+def backup_alert_unsent(api: FakeBotApi) -> str:
+    """While the fake Bot API refuses `sendMessage`, the next failed backup makes the alert end
+    `failed` with `Result=exit-code` and `paseka-tg notify`'s exit 1 for a failed send, with the
+    refused request recorded, none accepted, and no second run."""
+    systemctl("reset-failed", BACKUP, ALERT)
+    api.refuse.set()
+    try:
+        before = len(api.sent)
+        since = int(time.time())
+        backup_fails()
+        alert_ended(("failed",), api, since)
+        names = ("ActiveState", "Result", "ExecMainStatus", "InvocationID")
+        state = show(ALERT, *names)
+        time.sleep(ALERT_HOLD_SECONDS)
+        again = show(ALERT, *names)
+        if (state["Result"], state["ExecMainStatus"]) != ("exit-code", "1") or again != state:
+            raise Failure(f"{ALERT} refused by the Bot API ended {state}, then {again}")
+        if len(api.sent) != before or not api.refused:
+            raise Failure(f"{ALERT} refused: sent {api.sent[before:]}, refused {api.refused}")
+        return f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run"
+    finally:
+        api.refuse.clear()
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
@@ -1548,6 +1654,29 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                 starts, f"{mode} {UNCERTAIN} once", lambda: uncertain_once(api),
             )
         passed &= notices.check(starts, f"{mode} {WATCHDOG} twice", lambda: watchdog_twice(dirs))
+        backup_env = dirs["config"] / "backup.env"
+        backup_env.write_text("SYNTHETIC_REFUSED=1\n", encoding="utf-8")
+        # The empty repository and cache directories the unit makes before its refused command;
+        # the backup's own start test needs an account without them.
+        made = [d for d in (dirs["home"] / ".local/share/paseka-backup",
+                            dirs["home"] / ".cache/paseka-backup") if not d.exists()]
+        try:
+            alerted = notices.check(
+                starts, f"{mode} {BACKUP} failed twice: two notices",
+                lambda: backup_alert(api, values),
+            )
+            passed &= alerted
+            if alerted:
+                passed &= notices.check(
+                    starts, f"{mode} {ALERT} without telegram",
+                    lambda: backup_alert_unsent(api),
+                )
+        finally:
+            backup_env.unlink()
+            systemctl("reset-failed", BACKUP, ALERT)
+            for d in made:
+                if d.exists():
+                    d.rmdir()
         if CONNECTORS in started:
             passed &= notices.check(
                 runs, f"{mode} {CONNECTORS} runs test", lambda: connector_ok(values),
@@ -1580,7 +1709,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         passed &= notices.check(ends, f"{mode} stop", lambda: stop_clean(api))
         return passed
     finally:
-        systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG)
+        systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG, BACKUP, ALERT)
         systemctl("stop", "paseka-connector-*.service")
         api.release.set()
         api.shutdown()

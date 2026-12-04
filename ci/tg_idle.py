@@ -36,7 +36,9 @@ BOT = {"id": 123456, "is_bot": True, "first_name": "Budget", "username": "budget
 
 class FakeBotApi(ThreadingHTTPServer):
     """Answers `getMe` and `deleteWebhook`; holds each `getUpdates` until ``release`` is set or
-    ``poll_hold`` seconds pass, then answers no updates, or 401 once after ``revoke`` is set."""
+    ``poll_hold`` seconds pass, then answers no updates, or 401 once after ``revoke`` is set;
+    answers each `sendMessage` and keeps its parameters in ``sent``, or while ``refuse`` is set
+    answers it 400 and keeps them in ``refused``."""
 
     daemon_threads = True
 
@@ -47,6 +49,9 @@ class FakeBotApi(ThreadingHTTPServer):
         self.release = threading.Event()
         self.revoke = threading.Event()
         self.errors: list[str] = []
+        self.refuse = threading.Event()
+        self.sent: list[dict] = []
+        self.refused: list[dict] = []
 
 
 class BotApiHandler(BaseHTTPRequestHandler):
@@ -55,7 +60,7 @@ class BotApiHandler(BaseHTTPRequestHandler):
     server: FakeBotApi
 
     def do_POST(self) -> None:
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
         prefix = f"/bot{TOKEN}/"
         method = self.path.removeprefix(prefix) if self.path.startswith(prefix) else None
         if method == "getMe":
@@ -70,6 +75,12 @@ class BotApiHandler(BaseHTTPRequestHandler):
                 self.reply(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
             else:
                 self.answer([])
+        elif method == "sendMessage" and self.server.refuse.is_set():
+            self.server.refused.append(json.loads(body))
+            self.reply(400, {"ok": False, "error_code": 400, "description": "Bad Request: refused"})
+        elif method == "sendMessage":
+            self.server.sent.append(json.loads(body))
+            self.answer({"message_id": len(self.server.sent)})
         else:
             self.server.errors.append(f"unexpected request {self.path.replace(TOKEN, '***')}")
             self.reply(404, {"ok": False, "error_code": 404, "description": "Not Found"})
