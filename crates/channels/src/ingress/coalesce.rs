@@ -113,7 +113,7 @@ impl Coalescer {
             self.text[i].deadline = now + self.text_delay(&self.text[i].event);
         } else {
             event.last_chunk_len = event.text.chars().count();
-            event.chunks = Some(vec![(event.forwarded, event.text.clone())]);
+            event.chunks = Some(vec![event.as_chunk()]);
             let deadline = now + self.text_delay(&event);
             self.text.push(Pending {
                 key: chat,

@@ -238,13 +238,39 @@
   // Whether the plugin's settings page has a form of its own data (C12 0.1.4 view `settings`, ADR-0147).
   function hasSettingsView(p) { return Array.isArray(p.tabs) && p.tabs.indexOf('settings') >= 0; }
 
-  // Whether the plugin has anything in Settings → Plugins → <plugin>: typed settings or its data's form.
+  // Whether the plugin has anything on its settings page: typed settings or its data's form.
   function hasSettings(p) { return p.settings_count > 0 || hasSettingsView(p); }
 
+  // A plugin of class `connector` is a connector, not a function (ADR-0160 section 6): it lives in Settings → Connectors.
+  function isConnector(p) { return p.class === 'connector'; }
+
+  // The Settings tab of a plugin's page: `connectors` or `plugins`.
+  function settingsSection(p) { return isConnector(p) ? 'connectors' : 'plugins'; }
+
+  function pluginSettingsHref(p) { return '#/settings/' + settingsSection(p) + '/' + encodeURIComponent(p.name); }
+
+  const SECTION_TITLES = { plugins: 'set_plugins_tab', connectors: 'set_connectors_tab' };
+
+  // The hash without its leading `#`, split at its first `?` into the path and the query.
+  function hashSplit() {
+    const hash = (window.location.hash || '').replace(/^#/, '');
+    const at = hash.indexOf('?');
+    return at < 0 ? [hash, ''] : [hash.slice(0, at), hash.slice(at + 1)];
+  }
+
   function route() {
-    const hash = decodeURIComponent((window.location.hash || '').replace(/^#/, ''));
-    const parts = hash.split('/').filter(Boolean);
-    return parts;
+    return decodeURIComponent(hashSplit()[0]).split('/').filter(Boolean);
+  }
+
+  // The parameters of the hash's query, such as `#/settings/connectors?connector=google&outcome=granted`.
+  function routeQuery() {
+    const query = {};
+    hashSplit()[1].split('&').filter(Boolean).forEach(function (pair) {
+      const at = pair.indexOf('=');
+      const key = at < 0 ? pair : pair.slice(0, at);
+      query[decodeURIComponent(key)] = at < 0 ? '' : decodeURIComponent(pair.slice(at + 1).replace(/\+/g, ' '));
+    });
+    return query;
   }
 
   function navLink(href, label, extra, current) {
@@ -265,7 +291,7 @@
       state.session.board ? navLink('#/board', h('span.tab-label', { text: t('nav_board') }), '.tab-fixed', at === 'board') : null,
       navLink('#/functions', h('span.tab-label', { text: t('nav_functions') }), '.tab-fixed', at === 'functions'));
     const tabs = h('div.nav-group.nav-plugins', { 'aria-label': t('nav_tabs') });
-    (state.plugins || []).filter(function (p) { return p.class !== 'developer' && hasTab(p); }).forEach(function (p) {
+    (state.plugins || []).filter(function (p) { return p.class !== 'developer' && !isConnector(p) && hasTab(p); }).forEach(function (p) {
       const link = navLink('#/tab/' + encodeURIComponent(p.name), h('span.tab-label', { text: p.title }), '.tab-plugin', at === 'tab' && parts[1] === p.name);
       link.setAttribute('data-plugin', p.name);
       if (state.justOn === p.name) link.classList.add('tab-new');
@@ -688,20 +714,27 @@
     return callTool(entry.plugin, entry.plugin + '_waiting', { answer: { id: entry.id, option: option } });
   }
 
+  // Turns plugin `p` on or off through the host and puts its fresh entry into the list and the nav; resolves with it.
+  function setEnabled(p, want) {
+    return api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
+      state.views = {};
+      const fresh = entry && typeof entry === 'object' ? Object.assign({}, p, entry) : Object.assign({}, p, { enabled: want });
+      const list = state.plugins || [];
+      const at = list.findIndex(function (x) { return x.name === p.name; });
+      if (at >= 0) list[at] = fresh;
+      if (fresh.enabled) state.justOn = p.name;
+      renderNav();
+      return fresh;
+    });
+  }
+
   function toggleSwitch(p, onDone) {
     const id = 'sw-' + p.name;
     const input = h('input.switch', { type: 'checkbox', role: 'switch', id: id, checked: p.enabled });
     input.addEventListener('change', function () {
       const want = input.checked;
       input.disabled = true;
-      api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: want }).then(function (entry) {
-        state.views = {};
-        const fresh = entry && typeof entry === 'object' ? Object.assign({}, p, entry) : Object.assign({}, p, { enabled: want });
-        const list = state.plugins || [];
-        const at = list.findIndex(function (x) { return x.name === p.name; });
-        if (at >= 0) list[at] = fresh;
-        if (fresh.enabled) state.justOn = p.name;
-        renderNav();
+      setEnabled(p, want).then(function (fresh) {
         input.disabled = false;
         onDone(fresh, null);
       }, function (err) {
@@ -741,7 +774,7 @@
     const main = page(t('fn_title'), t('fn_lead'));
     hostDown(main);
     if (!state.plugins) return;
-    const product = state.plugins.filter(function (p) { return p.class !== 'developer'; });
+    const product = state.plugins.filter(function (p) { return p.class !== 'developer' && !isConnector(p); });
     const dev = state.plugins.filter(function (p) { return p.class === 'developer'; });
     if (!product.length && !dev.length) { main.appendChild(h('p.empty', { text: t('fn_none') })); return; }
     if (product.length) main.appendChild(h('ul.fns', null, product.map(pluginCard)));
@@ -782,12 +815,12 @@
     if (hasSettings(p)) {
       const head = main.querySelector('.page-head');
       head.classList.add('has-gear');
-      head.appendChild(h('a.gear', { href: '#/settings/plugins/' + encodeURIComponent(p.name), title: t('tab_settings_of', { t: p.title }) },
+      head.appendChild(h('a.gear', { href: pluginSettingsHref(p), title: t('tab_settings_of', { t: p.title }) },
         h('span.gear-icon', { 'aria-hidden': 'true', text: '⚙' }), h('span.gear-text', { text: t('tab_settings') })));
     }
     const dayBar = h('div.daybar');
     const body = h('div.view');
-    V.append(main, [dayBar, body]);
+    V.append(main, [sourcesBlock(p), dayBar, body]);
     // A view spec changes only with the plugin's version: kept for this page's life, dropped
     // when a plugin is turned on or off.
     const viewKey = name + '/' + I.lang();
@@ -836,6 +869,7 @@
     else if (p === 'board') prefetch('/api/board');
     else if (p === 'tab' && parts[1] && !state.views[parts[1] + '/' + I.lang()]) prefetch(viewPath(parts[1]));
     else if (p === 'settings' && parts[1] === 'models') prefetch('/api/models');
+    else if (p === 'settings' && parts[1] === 'connectors' && !parts[2]) prefetch('/api/connectors');
   }
 
   function drawDayBar(bar, today, redraw) {
@@ -1080,8 +1114,9 @@
   // ---------- Settings → models and subscriptions (ADR-0130 section 9) ----------
 
   // The sub-tabs of Settings, the one place of every setting as in an editor's settings (ADR-0130 section 10):
-  // General, Plugins (each plugin's switch and form), with qb "Models and subscriptions", and the assistant's
-  // settings (its prompts behind the owner's warning, owner 2026-12-01); and the search over all of them.
+  // General, Plugins (each plugin's switch and form), Connectors (each with its live check), with qb "Models and
+  // subscriptions", and the assistant's settings (its prompts behind the owner's warning, owner 2026-12-01); and the
+  // search over all of them.
   function settingsTabs(main, current) {
     const head = main.querySelector('.page-head');
     const tab = function (href, text, id) { return h('a', { href: href, text: text, 'aria-current': current === id ? 'page' : null }); };
@@ -1091,6 +1126,7 @@
       h('nav.subtabs', { 'aria-label': t('set_title') },
         tab('#/settings', t('set_general'), 'general'),
         tab('#/settings/plugins', t('set_plugins_tab'), 'plugins'),
+        tab('#/settings/connectors', t('set_connectors_tab'), 'connectors'),
         state.session && state.session.models ? tab('#/settings/models', t('mod_title'), 'models') : null,
         tab(SECRETARY, t('adv_title'), 'secretary')),
       settingsSearch(main, results)));
@@ -1124,13 +1160,14 @@
       { section: t('set_server'), title: t('set_server_version'), words: s.version || '', href: '#/settings' },
       { section: t('set_session'), title: t('logout'), words: t('set_session_text'), href: '#/settings' },
       { section: t('adv_title'), title: t('adv_title'), words: t('adv_words') + ' ' + t('adv_lead') + ' ' + t('adv_core'), href: SECRETARY },
+      { section: t('set_connectors_tab'), title: t('set_connectors_tab'), words: t('conn_words') + ' ' + t('conn_lead'), href: '#/settings/connectors' },
     ];
     if (state.session && state.session.models) {
       list.push({ section: t('mod_title'), title: t('mod_models'), words: t('mod_lead'), href: '#/settings/models' });
       list.push({ section: t('mod_title'), title: t('mod_logins'), words: t('mod_lead'), href: '#/settings/models' });
     }
     (state.plugins || []).forEach(function (p) {
-      list.push({ section: t('set_plugins_tab'), title: p.title, words: p.name, href: '#/settings/plugins/' + encodeURIComponent(p.name) });
+      list.push({ section: t(SECTION_TITLES[settingsSection(p)]), title: p.title, words: p.name, href: pluginSettingsHref(p) });
     });
     return list;
   }
@@ -1187,8 +1224,8 @@
           if (!hits.length) return;
           found += hits.length;
           box.appendChild(h('div.search-plugin', null,
-            h('h3.h3', null, h('span.small.muted', { text: t('set_plugins_tab') + ' › ' }),
-              h('a', { href: '#/settings/plugins/' + encodeURIComponent(one.p.name), text: one.p.title })),
+            h('h3.h3', null, h('span.small.muted', { text: t(SECTION_TITLES[settingsSection(one.p)]) + ' › ' }),
+              h('a', { href: pluginSettingsHref(one.p), text: one.p.title })),
             V.settingsForm(one.p.name, hits, { api: api, today: logicalToday() })));
         });
         if (!found) box.appendChild(h('p.empty', { text: t('set_search_none') }));
@@ -1232,7 +1269,7 @@
     settingsTabs(main, 'plugins');
     hostDown(main);
     if (!state.plugins) return;
-    const product = state.plugins.filter(function (p) { return p.class !== 'developer'; });
+    const product = state.plugins.filter(function (p) { return p.class !== 'developer' && !isConnector(p); });
     const dev = state.plugins.filter(function (p) { return p.class === 'developer'; });
     const b = block(null, '.blk-plugin-list');
     b.appendChild(h('p.muted', { text: t('set_plugins_lead') }));
@@ -1246,12 +1283,20 @@
     }
   }
 
-  // Settings → Plugins → <plugin>: the only place where a plugin's form is drawn. A plugin that is off keeps its
-  // settings; they act when it is on again.
-  function renderPluginSettings(name) {
+  // Settings → Plugins → <plugin>, or Settings → Connectors → <connector> for a plugin of class `connector`
+  // (`section`): the only place where a plugin's form is drawn. A plugin that is off keeps its settings; they act
+  // when it is on again.
+  function renderPluginSettings(name, section) {
+    // A plugin's page lives in its class's tab: a link to the other tab lands there.
+    const found = plugin(name);
+    if (found && settingsSection(found) !== section) {
+      window.history.replaceState(null, '', pluginSettingsHref(found));
+      renderPluginSettings(name, settingsSection(found));
+      return;
+    }
     const main = page(t('set_title'));
     main.setAttribute('data-page', 'plugin-settings');
-    settingsTabs(main, 'plugins');
+    settingsTabs(main, section);
     hostDown(main);
     if (!state.plugins) return;
     const p = plugin(name);
@@ -1263,20 +1308,22 @@
     off.hidden = p.enabled;
     const tabLink = h('a.small', { href: '#/tab/' + encodeURIComponent(p.name), text: t('set_plugin_open_tab') });
     tabLink.hidden = !hasTab(p);
+    const sources = sourcesBlock(p);
     const sw = toggleSwitch(p, function (fresh, err) {
       if (err) { note.textContent = t('fn_failed', { m: err.message }); return; }
       stateText.textContent = fresh.enabled ? t('fn_on') : t('fn_off');
       stateText.classList.toggle('is-on', fresh.enabled);
       off.hidden = fresh.enabled;
+      if (sources) sources.hidden = !fresh.enabled;
       tabLink.hidden = !hasTab(fresh);
       note.textContent = fresh.enabled ? t('fn_on_note', { t: fresh.title }) : t('fn_off_note');
     });
     const body = h('div.plugin-settings-body', null, h('p.muted', { text: t('loading') }));
     V.append(b, [
-      h('p.crumb.small', null, h('a', { href: '#/settings/plugins', text: t('set_plugins_tab') }), ' › ', p.title),
+      h('p.crumb.small', null, h('a', { href: '#/settings/' + section, text: t(SECTION_TITLES[section]) }), ' › ', p.title),
       h('div.ps-head', null, h('h2.h2', { text: p.title }), h('span.fn-switch', null, sw, stateText), tabLink),
       p.summary ? h('p.small.muted', { text: p.summary }) : null,
-      off, note, body,
+      sources, off, note, body,
     ]);
     main.appendChild(b);
     api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/settings').then(function (entries) {
@@ -1320,6 +1367,249 @@
       if (err.status === 401) return;
       box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
     });
+  }
+
+  // ---------- Settings → connectors (ADR-0159 section 6, ADR-0160 section 6) ----------
+
+  // A connector's state in words: a C12 `ConnectorState`, or `off` for a connector package whose switch is off.
+  function connectorStateText(st) { return tOr('conn_state_' + st, st); }
+
+  // The steps of a connector's guide in order, each with the pages it opens; `{redirect_uri}` in a step is the
+  // entry's redirect URI with a copy button, and the last step gets `last`, when given.
+  function connectorGuide(c, last) {
+    const steps = c.guide.map(function (step, i) {
+      const at = step.text.indexOf(REDIRECT_TOKEN);
+      const text = at >= 0 && c.redirect_uri
+        ? [step.text.slice(0, at), redirectUri(c.redirect_uri), step.text.slice(at + REDIRECT_TOKEN.length)]
+        : step.text;
+      return h('li', null, text, (step.links || []).map(function (url) {
+        return [' ', h('a.conn-link', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url })];
+      }), i === c.guide.length - 1 ? last : null);
+    });
+    return h('ol.conn-guide', null, steps);
+  }
+
+  const REDIRECT_TOKEN = '{redirect_uri}';
+
+  // The redirect URI the owner registers with their OAuth client, and a button that copies it.
+  function redirectUri(uri) {
+    const note = h('span.small.conn-copied', { role: 'status' });
+    const copy = h('button.btn.btn-small.conn-copy', {
+      type: 'button',
+      text: t('conn_copy'),
+      onclick: function () {
+        const clip = window.navigator && window.navigator.clipboard;
+        const done = clip ? clip.writeText(uri) : Promise.reject(new Error(t('conn_copy_none')));
+        done.then(function () { note.textContent = t('conn_copied'); }, function (err) { note.textContent = t('conn_copy_failed', { m: err.message }); });
+      },
+    });
+    return h('span.conn-redirect', null, h('code.conn-uri', { text: uri }), ' ', copy, ' ', note);
+  }
+
+  // Google's warning before the consent screen of an unverified app, drawn as an illustration with its caption: one
+  // element, so that a real screenshot can take its place.
+  function unverifiedIllustration() {
+    const btn = function (cls, text) { return h('span.gx-btn.' + cls, { text: text }); };
+    return h('figure.conn-unverified', null,
+      h('div.gx-screen', { 'aria-hidden': 'true' },
+        h('div.gx-mark', { text: '!' }),
+        h('p.gx-title', { text: 'Google hasn\u2019t verified this app' }),
+        h('p.gx-text', { text: 'The app is requesting access to sensitive info in your Google Account. Until the developer (' + UNVERIFIED_DEVELOPER + ') verifies this app with Google, you shouldn\u2019t use it.' }),
+        h('p.gx-text', { text: 'If you\u2019re the developer, submit a verification request to remove this screen.' }),
+        h('div.gx-actions', null, btn('gx-advanced', 'Advanced'), btn('gx-back', 'Back to safety')),
+        h('div.gx-more', null,
+          h('p.gx-text', { text: 'Continue only if you understand the risks and trust the developer (' + UNVERIFIED_DEVELOPER + ').' }),
+          h('span.gx-go', { text: 'Go to ' + UNVERIFIED_APP + ' (unsafe)' }))),
+      h('figcaption.small.muted.conn-unverified-caption', { text: t('conn_g_illustration') }));
+  }
+
+  const UNVERIFIED_DEVELOPER = 'you@example.com';
+  const UNVERIFIED_APP = 'My assistant';
+
+  // The consent part of an OAuth connector's guide: one `POST .../authorize` as it opens, then "Continue to Google"
+  // with the consent page (in this tab, so that the callback comes back here), or the host's todo, or the error;
+  // and the unverified-app illustration with the note that the app is the owner's own.
+  function consentPart(c) {
+    const slot = h('div.conn-consent-go', null, h('p.small.muted.conn-consent-wait', { text: t('conn_g_preparing') }));
+    api('POST', '/api/connectors/' + encodeURIComponent(c.name) + '/authorize', {}).then(function (answer) {
+      V.clear(slot);
+      if (answer && answer.url) {
+        slot.appendChild(h('button.btn.btn-primary.conn-continue', {
+          type: 'button',
+          text: t('conn_g_continue'),
+          onclick: function () { window.location.assign(answer.url); },
+        }));
+      } else if (answer && answer.todo) {
+        slot.appendChild(h('p.conn-todo', { text: t('conn_todo', { t: answer.todo }) }));
+      } else {
+        throw new Error(t('conn_g_bad_answer'));
+      }
+    }).catch(function (err) {
+      if (err.status === 401) return;
+      V.clear(slot);
+      slot.appendChild(h('p.notice.notice-warn.conn-consent-error', { text: t('error', { m: err.message }) }));
+    });
+    return h('div.conn-consent', null, slot, unverifiedIllustration(), h('p.small.conn-unverified-note', { text: t('conn_g_unverified_note') }));
+  }
+
+  // The services of an OAuth connector, one checkbox each, on exactly when granted. A press of any opens the guide
+  // under them once and never changes a box: a box follows `granted` only, and revoking is not offered here.
+  function connectorServices(c) {
+    const guide = h('div.conn-guide-box');
+    guide.hidden = true;
+    const open = function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      if (!guide.hidden) return;
+      guide.hidden = false;
+      guide.appendChild(c.guide ? connectorGuide(c, consentPart(c)) : consentPart(c));
+    };
+    const boxes = c.services.map(function (svc) {
+      const box = h('input.conn-service-box', { type: 'checkbox', name: c.name + '-' + svc.name });
+      box.checked = svc.granted;
+      box.addEventListener('click', function (ev) {
+        open(ev);
+        box.checked = svc.granted;
+      });
+      return h('li', null, h('label.conn-service', { 'data-service': svc.name }, box, ' ', svc.title));
+    });
+    return [h('ul.conn-services', { 'aria-label': t('conn_services') }, boxes), guide];
+  }
+
+  // One connector of the registry as the host's live check left it: its title, what it gives and its state in
+  // words; `connected` with the check's line, `not_connected` with its guide and the /secret to send, `failing`
+  // with its guide, the host's `todo` and the check's line. An entry with services has their checkboxes instead of
+  // the guide and the /secret line, its guide opening on a press. A connector that is an installed plugin links to
+  // its page.
+  function connectorRow(c) {
+    const p = plugin(c.name);
+    const name = p && isConnector(p)
+      ? h('a.conn-name', { href: pluginSettingsHref(p), text: c.title })
+      : h('span.conn-name', { text: c.title });
+    const row = h('li.conn-row', { 'data-connector': c.name, 'data-state': c.state },
+      h('div.conn-head', null, name, h('span.conn-state', { text: connectorStateText(c.state) })),
+      h('p.small.muted.conn-caps', { text: (c.capabilities || []).map(function (cap) { return tOr('conn_cap_' + cap, cap); }).join(', ') }));
+    if (c.services) V.append(row, connectorServices(c));
+    else if (c.guide && (c.state === 'not_connected' || c.state === 'failing')) row.appendChild(connectorGuide(c, null));
+    if (c.state === 'not_connected') {
+      if (!c.services) row.appendChild(h('p.conn-how', null, t('conn_how'), ' ', h('code.conn-secret', { text: '/secret ' + c.secret })));
+    } else if (c.state === 'failing') {
+      if (c.todo) row.appendChild(h('p.conn-todo', { text: t('conn_todo', { t: c.todo }) }));
+      row.appendChild(h('p.small.muted.conn-observed', { text: t('conn_observed', { o: c.observed }) }));
+    } else {
+      row.appendChild(h('p.small.muted.conn-observed', { text: c.observed }));
+    }
+    return row;
+  }
+
+  // The line of an OAuth consent's outcome that the callback's redirect names in the hash's query, or null.
+  const CONSENT_REASONS = ['denied', 'state', 'client', 'exchange', 'session', 'unavailable'];
+  function consentOutcome(query) {
+    if (!query.connector || !query.outcome) return null;
+    if (query.outcome === 'granted') return h('p.notice.conn-outcome', { role: 'status', 'data-outcome': 'granted', text: t('conn_out_granted') });
+    const reason = CONSENT_REASONS.indexOf(query.reason) >= 0 ? query.reason : 'other';
+    return h('p.notice.notice-warn.conn-outcome', { role: 'status', 'data-outcome': 'refused', 'data-reason': reason, text: t('conn_out_' + reason) });
+  }
+
+  // Settings → Connectors: every connector of the registry in the host's order. Each answer of `GET /api/connectors`
+  // runs the live checks again, so "Check again" asks it once more; the page keeps no state of its own.
+  function renderConnectors() {
+    const main = page(t('set_title'));
+    main.setAttribute('data-page', 'connectors');
+    settingsTabs(main, 'connectors');
+    const b = block(null, '.blk-connectors');
+    const status = h('p.muted.conn-status', { role: 'status' });
+    const list = h('div.conn-list');
+    const again = h('button.btn.btn-small.conn-again', { type: 'button', text: t('conn_check_again') });
+    const load = function () {
+      again.disabled = true;
+      status.textContent = t('conn_checking');
+      status.hidden = false;
+      V.clear(list);
+      api('GET', '/api/connectors').then(function (entries) {
+        again.disabled = false;
+        status.hidden = true;
+        if (!Array.isArray(entries)) throw new Error(t('conn_bad_answer'));
+        list.appendChild(entries.length ? h('ul.conn-rows', null, entries.map(connectorRow)) : h('p.empty', { text: t('conn_none') }));
+      }).catch(function (err) {
+        if (err.status === 401) return;
+        again.disabled = false;
+        status.hidden = true;
+        V.clear(list);
+        list.appendChild(h('p.notice.notice-warn.conn-error', { text: t('error', { m: err.message }) }));
+      });
+    };
+    again.addEventListener('click', load);
+    V.append(b, [h('div.conn-bar', null, h('p.muted.conn-lead', { text: t('conn_lead') }), again), consentOutcome(routeQuery()), status, list]);
+    main.appendChild(b);
+    load();
+  }
+
+  // ---------- "Sources" of a plugin that consumes data types (ADR-0160 section 6) ----------
+
+  // The data types connector package `c` provides and plugin `p` consumes.
+  function sharedTypes(c, p) {
+    return (c.provides || []).filter(function (ty) { return (p.consumes || []).indexOf(ty) >= 0; });
+  }
+
+  // One source of plugin `p`: connector package `c` with its registry entry `entry` (null when the registry has
+  // none). An off package reads "Off"; "Connect" opens its page unless it is on and connected, when "Disconnect"
+  // turns it off after a confirmation and keeps its stash key.
+  function sourceRow(c, entry, p) {
+    const row = h('li.src-row', { 'data-connector': c.name });
+    const draw = function (pkg) {
+      V.clear(row);
+      const st = !pkg.enabled ? 'off' : entry ? entry.state : null;
+      row.setAttribute('data-state', st || 'unchecked');
+      const note = h('p.fn-note.src-note', { role: 'status' });
+      const action = st === 'connected'
+        ? h('button.btn.btn-small.src-disconnect', {
+          type: 'button',
+          text: t('src_disconnect'),
+          onclick: function () {
+            if (!window.confirm(t('src_disconnect_confirm', { t: pkg.title, k: entry.secret }))) return;
+            action.disabled = true;
+            setEnabled(pkg, false).then(draw, function (err) { action.disabled = false; note.textContent = t('fn_failed', { m: err.message }); });
+          },
+        })
+        : h('a.btn.btn-small.src-connect', { href: pluginSettingsHref(pkg), text: t('src_connect') });
+      V.append(row, [
+        h('div.src-head', null,
+          h('span.src-name', { text: pkg.title }),
+          h('span.src-state', { text: st ? connectorStateText(st) : t('src_unchecked') }),
+          action),
+        h('p.small.muted.src-types', { text: sharedTypes(pkg, p).map(function (ty) { return tOr('src_type_' + ty, ty); }).join(', ') }),
+        st === 'failing' && entry.todo ? h('p.small.src-todo', { text: t('conn_todo', { t: entry.todo }) }) : null,
+        note,
+      ]);
+    };
+    draw(c);
+    return row;
+  }
+
+  // The block "Sources" of an enabled plugin with a non-empty `consumes`, null for any other: one line per installed
+  // connector package that provides one of its types. A failure of `GET /api/connectors` shows inside the block.
+  function sourcesBlock(p) {
+    if (!p.enabled || !(p.consumes || []).length) return null;
+    const b = block(t('src_title'), '.blk-sources');
+    const sources = (state.plugins || []).filter(function (c) { return isConnector(c) && sharedTypes(c, p).length; });
+    if (!sources.length) {
+      b.appendChild(h('p.muted.src-none', null, t('src_none'), ' ', h('a', { href: '#/settings/connectors', text: t('src_none_link') })));
+      return b;
+    }
+    const list = h('div.src-list', null, h('p.muted.src-status', { role: 'status', text: t('conn_checking') }));
+    b.appendChild(list);
+    api('GET', '/api/connectors').then(function (entries) {
+      if (!Array.isArray(entries)) throw new Error(t('conn_bad_answer'));
+      const byName = {};
+      entries.forEach(function (e) { byName[e.name] = e; });
+      V.clear(list);
+      list.appendChild(h('ul.src-rows', null, sources.map(function (c) { return sourceRow(c, byName[c.name] || null, p); })));
+    }).catch(function (err) {
+      if (err.status === 401) return;
+      V.clear(list);
+      list.appendChild(h('p.notice.notice-warn.src-error', { text: t('error', { m: err.message }) }));
+    });
+    return b;
   }
 
   function routeStateText(state_, resets) {
@@ -1805,8 +2095,10 @@
       case 'tab': renderTab(parts[1] || ''); break;
       case 'settings':
         if (parts[1] === 'models' && state.session.models) renderModels();
-        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2]);
+        else if (parts[1] === 'plugins' && parts[2]) renderPluginSettings(parts[2], 'plugins');
+        else if (parts[1] === 'connectors' && parts[2]) renderPluginSettings(parts[2], 'connectors');
         else if (parts[1] === 'plugins') renderSettingsPlugins();
+        else if (parts[1] === 'connectors') renderConnectors();
         else if (parts[1] === 'secretary' && parts[2] === '_core' && parts[3]) renderCorePrompt(parts[3]);
         else if (parts[1] === 'secretary' && parts[2] && parts[3]) renderPrompt(parts[2], parts[3]);
         else if (parts[1] === 'secretary') renderAdvanced();
@@ -1867,7 +2159,7 @@
     if (parts[0] === 'login') { render(); return; }
     if (parts[0] !== 'tab') state.day = null;
     prefetchPage(parts);
-    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && parts[1] === 'plugins')) {
+    if (parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
       refreshShell().then(render, render);
     } else {
       render();

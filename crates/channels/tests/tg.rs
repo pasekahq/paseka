@@ -30,6 +30,7 @@ use paseka_channels::render::TYPING_INTERVAL;
 use paseka_channels::stt::{MAX_FILE_BYTES, Stt, SttConfig};
 use paseka_channels::tg::{Channel, Dispatch, Outbound, Outbox, SentTexts, Settings};
 use paseka_contracts::config::Language;
+use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 use support::fake_bot_api::{FakeBotApi, Recorded, Reply, fail, ok, texts, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate};
@@ -198,6 +199,20 @@ fn an_unknown_telegram_key_stops_it_with_the_decoders_line() {
         err,
         format!(
             "paseka-tg: config {} line 12: unknown key telegram.colour\n",
+            config.display()
+        )
+    );
+}
+
+#[test]
+fn an_stt_env_file_left_in_the_config_stops_it_naming_the_stash_entry() {
+    let (code, err, config) = refused("stt-env-file", "stt_env_file = \"/synthetic/stt.env\"\n");
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        err,
+        format!(
+            "paseka-tg: config {} line 12: telegram.stt_env_file is not read, its key lives in the \
+             stash: delete the line and send the bot /secret GROQ_API_KEY with the key\n",
             config.display()
         )
     );
@@ -1086,16 +1101,23 @@ fn voice_file(fake: &FakeBotApi) {
     fake.script("file_1.oga", Reply::Bytes(OGG.to_vec()));
 }
 
-/// An env-file holding `lines`.
-fn env_file(dir: &Scratch, lines: &str) -> PathBuf {
-    let path = dir.path("stt.env");
-    fs::write(&path, lines).expect("env-file");
+/// The stash of `dir`, holding the test key as `GROQ_API_KEY` when `key` is set.
+fn stt_stash(dir: &Scratch, key: bool) -> PathBuf {
+    let path = dir.path("stash");
+    if key {
+        let secret = Secret {
+            name: "GROQ_API_KEY".to_owned(),
+            comment: String::new(),
+            value: STT_KEY.to_owned(),
+        };
+        Store::new(&path).put(&secret, 1).expect("the STT key");
+    }
     path
 }
 
-/// A transcriber posting to `fake` with the test key and `timeout`.
+/// A transcriber posting to `fake` with the test key in the stash and `timeout`.
 fn stt_on(fake: &FakeBotApi, dir: &Scratch, timeout: Duration) -> Stt {
-    let mut config = SttConfig::new(env_file(dir, &format!("GROQ_API_KEY={STT_KEY}\n")));
+    let mut config = SttConfig::new(stt_stash(dir, true));
     config.base_url = fake.base_url();
     config.timeout = timeout;
     Stt::new(config)
@@ -1151,11 +1173,11 @@ fn untranscribed(turn: &Turn) -> String {
 fn a_voice_note_reaches_the_turn_as_its_quoted_transcript() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("stt-ok");
-    let env = env_file(&dir, &format!("export GROQ_API_KEY=\"{STT_KEY}\"\n"));
     let extra = format!(
-        "coalesce_quiet = 0\nstt_env_file = \"{}\"\nstt_base_url = \"{}\"\nstt_model = \"whisper-large-v3\"\n",
-        env.display(),
-        fake.base_url()
+        "coalesce_quiet = 0\nstt_base_url = \"{}\"\nstt_model = \"whisper-large-v3\"\n\
+         [stash]\ndir = \"{}\"\n",
+        fake.base_url(),
+        stt_stash(&dir, true).display(),
     );
     let config = write_config(&dir, &fake, 0o600, true, &extra);
     voice_file(&fake);
@@ -1184,22 +1206,14 @@ fn a_voice_note_reaches_the_turn_as_its_quoted_transcript() {
 }
 
 #[test]
-fn stt_settings_default_to_the_reference_endpoint_and_need_the_env_file() {
+fn stt_settings_default_to_the_reference_endpoint_over_the_stash() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("stt-settings");
-    let config = write_config(
-        &dir,
-        &fake,
-        0o600,
-        true,
-        "stt_model = \"whisper-large-v3\"\n",
-    );
-    assert_eq!(Settings::load(Some(&config)).expect("settings").stt, None);
-    let env = env_file(&dir, "");
-    let extra = format!("stt_env_file = \"{}\"\n", env.display());
+    let stash = stt_stash(&dir, false);
+    let extra = format!("[stash]\ndir = \"{}\"\n", stash.display());
     let config = write_config(&dir, &fake, 0o600, true, &extra);
     let settings = Settings::load(Some(&config)).expect("settings");
-    assert_eq!(settings.stt, Some(SttConfig::new(env)));
+    assert_eq!(settings.stt, Some(SttConfig::new(stash)));
     let config = write_config(&dir, &fake, 0o600, true, "stt_base_url = \"ftp://x\"\n");
     let err = Settings::load(Some(&config)).expect_err("invalid base");
     assert!(err.to_string().contains("telegram.stt_base_url"), "{err}");
@@ -1317,9 +1331,23 @@ fn file_checks_and_a_missing_key_fail_with_the_reference_texts() {
         let err = stt.transcribe_file(path).expect_err("refused");
         assert_eq!(err.to_string(), expected);
     }
-    env_file(&dir, "OTHER=1\nGROQ_API_KEY=  \n");
-    let err = stt.transcribe_file(&audio).expect_err("no key");
-    assert_eq!(err.to_string(), "GROQ_API_KEY not set");
+    assert!(fake.calls("transcriptions").is_empty());
+}
+
+#[test]
+fn without_the_key_in_the_stash_a_voice_note_reaches_the_turn_as_file_and_note() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("stt-no-key");
+    let mut config = SttConfig::new(stt_stash(&dir, false));
+    config.base_url = fake.base_url();
+    let turn = voice_turn(&fake, &dir, Stt::new(config));
+    assert_eq!(
+        turn.text,
+        format!(
+            "[The user sent a voice message: {} (duration: 0:07)]",
+            turn.attachments[0].path.display()
+        )
+    );
     assert!(fake.calls("transcriptions").is_empty());
 }
 
@@ -1362,11 +1390,10 @@ struct VoiceRun {
 fn voice_run(tag: &str, transcriptions: Vec<Reply>, extra: &str) -> VoiceRun {
     let fake = FakeBotApi::start();
     let dir = Scratch::new(tag);
-    let env = env_file(&dir, &format!("GROQ_API_KEY={STT_KEY}\n"));
     let extra = format!(
-        "coalesce_quiet = \"0.3\"\nstt_env_file = \"{}\"\nstt_base_url = \"{}\"\n{extra}",
-        env.display(),
-        fake.base_url()
+        "coalesce_quiet = \"0.3\"\nstt_base_url = \"{}\"\n{extra}[stash]\ndir = \"{}\"\n",
+        fake.base_url(),
+        stt_stash(&dir, true).display(),
     );
     let config = write_config(&dir, &fake, 0o600, true, &extra);
     bot_user(&fake);

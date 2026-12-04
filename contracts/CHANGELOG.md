@@ -5,6 +5,49 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.12
+- Additive (ADR-0159 section 6): `ClientOp` values `connector_authorize`, answered by
+  `ConnectorAuthorization` (`url`, the consent page of an OAuth connector, or `todo` without a
+  usable OAuth client), and `connector_grant`, answered by `ConnectorGrant` (`granted`, and
+  without it `reason` of `ConnectorGrantReason` `state`/`client`/`exchange`); `ClientRequest`
+  fields `connector`, `dashboard` (`api.url`), `session` (an opaque id of the client's session),
+  `state` and `code`; `ConnectorEntry.services`, each a `ConnectorService` (`name`, `title` in the
+  request's `lang`, `granted`), and `ConnectorEntry.redirect_uri`, both only for an OAuth
+  connector.
+
+## C12 0.1.11
+- Additive (ADR-0159 section 6): `ConnectorEntry.guide`, the steps by which the owner gets the
+  connector's credential in the request's `lang`, each a `ConnectorGuideStep` (`text`, `links`,
+  the `https://` pages it opens), present only for an entry whose registry entry has a guide.
+
+## C9 0.31.0
+- Breaking (ADR-0159 sections 4 and 6): `engine.web_env_file` and `telegram.stt_env_file` are
+  removed; the Exa and Groq keys are read only from the stash, as the connectors `exa` and
+  `groq`. A file that still holds either key is refused with a line naming the key and the stash
+  entry it needs. Operator steps: send the bot `/secret EXA_API_KEY` and `/secret GROQ_API_KEY`
+  with the keys, delete `engine.web_env_file` and `telegram.stt_env_file` from `paseka.toml`, then
+  run `paseka doctor`, which shows `ok exa` and `ok groq`.
+
+## C12 0.1.10
+- Additive (ADR-0160 section 6): `PluginEntry.provides` and `PluginEntry.consumes`, the
+  `DataType`s of the package's `[[provides]]` and `[[consumes]]` in manifest order, each empty
+  when it declares none, so a client draws a consumer's "Sources" from the `plugins` answer.
+
+## C12 0.1.9
+- Additive (ADR-0160 sections 1 to 4): `PluginClass` value `connector`; `Manifest.provides`
+  (`Provides`: `type`, `replay`) and `Manifest.consumes` (`Consumes`: `type`, `tool`); `DataType`
+  `steps_day`/`workout`, their records `StepsDay` and `Workout` with `SourceRef` and `Sport`, and
+  the payloads `StepsDayPayload` and `WorkoutPayload` of the host's event namespace `data`
+  (`data.<type>`, 1 to 100 records).
+
+## C12 0.1.8
+- Additive (ADR-0159 section 6): `ClientOp` value `connectors`, answered by a list of
+  `ConnectorEntry` (`name`, `title` in the request's `lang`, `capabilities` of
+  `ConnectorCapability`, `secret`, the stash name and never its value, `state` of `ConnectorState`
+  `not_connected`/`connected`/`failing`, `observed`, the check's line, and with `failing` its
+  `todo`), one per connector of the registry in its order, each state from the live check
+  `paseka-tg connector NAME` the host runs.
+
 ## C6 0.22.0
 - Method `answer_detached` with `AnswerDetachedRequest` (`turn`, `text`) answered by `DetachedTurn`
   (additive, ADR-0140 section 11): runs one more turn of an ended detached turn, under the same id,

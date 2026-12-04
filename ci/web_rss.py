@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from inbox_load import Failure
+from stash_seal import write_stash
 
 REPLY_CAP = 16 * 1024 * 1024
 # The reply size of the ADR-0015 measurement: five ASCII pages under the cap.
@@ -73,12 +74,12 @@ def serve(body: bytes) -> HTTPServer:
 def main(helper: str, work: Path) -> None:
     body = reply_body()
     server = serve(body)
-    env_file = work / "exa.env"
-    env_file.write_text("EXA_API_KEY=synthetic-budget-key\n", encoding="utf-8")
+    stash = work / "stash"
+    write_stash(stash, {"EXA_API_KEY": "synthetic-budget-key"})
     request = {
         "op": "extract",
         "base_url": f"http://127.0.0.1:{server.server_port}",
-        "env_file": str(env_file),
+        "stash_dir": str(stash),
         "store_dir": str(work / "web-store"),
         "timeout_ms": CALL_TIMEOUT_MS,
         "urls": [f"https://{PUBLIC_IP}/page-{n}" for n in range(PAGES)],

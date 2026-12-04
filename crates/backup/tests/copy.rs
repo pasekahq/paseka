@@ -75,7 +75,7 @@ fn spool_and_plan(root: &Root) -> (Spool, Plan) {
 
 fn copies(root: &Root, quick_above: u64) -> Copies {
     let (spool, plan) = spool_and_plan(root);
-    assert_eq!(plan.missing, Vec::<String>::new());
+    assert_eq!(plan.failures, Vec::<String>::new());
     copy_databases(&spool, &plan.databases, 0, quick_above).expect("copies")
 }
 

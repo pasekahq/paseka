@@ -16,7 +16,7 @@ version = "0.3.0"
 # artifact after `sha256sum -c`, and never below the version it already runs
 # (docs/runbooks/engine-live-smoke.md step 2); CI's qb-contract job tests the same binary.
 # C4 is transcribed from qb's crates/qb-proto; C4G is qb's docs/openapi-gateway.json byte for byte.
-commit = "9147270801526a2ffe412b2e61913b778b2a9e9d"
+commit = "b6c63342efa5265dbd214d45cca221a2ba3e8152"
 artifact = "https://github.com/pasekahq/quota-balancer/releases/download/v0.3.0/qb-x86_64-unknown-linux-musl"
 sha256 = "539f615d58c2c7d6eb8b84f1ca13f2418ccfc37d16cd5ec1957ec2b1e02e6407"
 contracts = ["C4", "C4G"]

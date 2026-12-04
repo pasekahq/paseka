@@ -9,15 +9,21 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
+use paseka_stash::Store;
 use serde_json::{Value, json};
 
 use crate::tools::redact::{has_prefixed_token, unquote};
 use crate::tools::web::{MAX_EXTRACT_CHAR_LIMIT, MIN_EXTRACT_CHAR_LIMIT, Op, Request};
 use crate::tools::{json_ascii, py_str, repr, tool_error, truthy, type_name};
 
-/// The reference's error when no Exa key is set.
-const MISSING_KEY: &str =
-    "EXA_API_KEY environment variable not set. Get your API key at https://exa.ai";
+/// The stash entry of the Exa key.
+const KEY_NAME: &str = "EXA_API_KEY";
+/// The error when the stash holds no Exa key.
+const MISSING_KEY: &str = "EXA_API_KEY is not in the stash: ask the owner to send the bot \
+/secret EXA_API_KEY with a key from https://exa.ai";
+/// The error when no stash directory is configured.
+const NO_STASH: &str = "No secret store is configured (stash.dir), so EXA_API_KEY cannot be read: \
+ask the owner to set one and send the bot /secret EXA_API_KEY";
 
 const SECRET_IN_URL: &str = "Blocked: URL contains what appears to be an API key or token. \
 Secrets must not be sent in URLs.";
@@ -101,15 +107,12 @@ pub fn serve(input: &[u8], post: &mut dyn FnMut(&Call<'_>) -> Result<Value, ExaE
     }
 }
 
-/// `EXA_API_KEY` from the env-file; its last assignment wins.
-fn load_key(env_file: &Path) -> Result<String, String> {
-    let entries = paseka_contracts::env_file::read(env_file)
-        .map_err(|e| format!("cannot read the env-file {}: {e}", env_file.display()))?;
-    let key = entries
-        .into_iter()
-        .rev()
-        .find(|(name, _)| name == "EXA_API_KEY")
-        .map(|(_, value)| value);
+/// `EXA_API_KEY` from the stash under `stash_dir`, the one secret it reads there.
+fn load_key(stash_dir: Option<&Path>) -> Result<String, String> {
+    let store = Store::new(stash_dir.ok_or(NO_STASH)?);
+    let key = store
+        .get(KEY_NAME)
+        .map_err(|e| format!("cannot read {KEY_NAME} from the stash: {e}"))?;
     match key.as_deref().map(crate::tools::py_strip) {
         Some(key) if !key.is_empty() => Ok(key.to_owned()),
         _ => Err(MISSING_KEY.into()),
@@ -123,7 +126,7 @@ fn exa(
     body: Value,
     post: &mut dyn FnMut(&Call<'_>) -> Result<Value, ExaError>,
 ) -> Result<Value, ExaError> {
-    let key = load_key(&request.env_file).map_err(ExaError::Value)?;
+    let key = load_key(request.stash_dir.as_deref()).map_err(ExaError::Value)?;
     check_base_url(&request.base_url).map_err(ExaError::Other)?;
     post(&Call {
         url: format!("{}{path}", request.base_url),

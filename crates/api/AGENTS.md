@@ -2,7 +2,9 @@
 
 The one HTTP backend of the owner's clients (ADR-0126 section 5, ADR-0130): the embedded web
 dashboard, its one-time login links and sessions, the core settings it shows, and each enabled
-plugin's views and `client` tools passed through the plugin host's client socket
+plugin's views and `client` tools, the connectors' live state (`GET /api/connectors`) and an
+OAuth connector's consent (`POST /api/connectors/<name>/authorize`, `GET
+/api/connectors/<name>/callback`) passed through the plugin host's client socket
 (`plugins.socket`, C12 `ClientRequest` / `ClientResponse`).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
@@ -15,6 +17,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   removal of its file decides); only sha256 names of tokens are stored, under the state
   directory, mode 0700/0600. Every `/api/` request but `login` needs a live session, every
   request a known `Host`, every change `application/json` and, with an `Origin`, a known one.
+  A consent callback without the session cookie, which a `SameSite=Strict` cookie never brings
+  on the consent page's cross-site redirect, gets one page that reloads it from this origin
+  (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
   Never log a token, a cookie, a request body or a host answer.
 - **The web client** lives in `src/web/` and is embedded with `include_bytes!`: vanilla JS and
   CSS, no build step, no npm, no CDN, no web font, no inline script or style (the CSP is

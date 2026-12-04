@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fake_exa::{Answer, FakeExa, pages};
+use fake_exa::{Answer, FakeExa, KEY, pages};
 use fake_gateway::{FakeGateway, Recorder, Request, Scratch, call, text_step, tool_step, unframed};
 use paseka_engine::agent::{Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Template};
 use paseka_engine::gateway::Client;
@@ -25,27 +25,38 @@ use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
 use paseka_engine::wire::c4g::{Message, Role};
+use paseka_stash::{Secret, Store};
 use serde_json::{Map, Value, json};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_paseka-web");
-const KEY: &str = "synthetic-exa-key-for-tests";
 const AT: i64 = 1_700_000_000;
 const PRIVATE_TARGET: &str = "Blocked: URL targets a private or internal network address";
-const MISSING_KEY: &str =
-    "EXA_API_KEY environment variable not set. Get your API key at https://exa.ai";
+const MISSING_KEY: &str = "EXA_API_KEY is not in the stash: ask the owner to send the bot \
+/secret EXA_API_KEY with a key from https://exa.ai";
 
-/// Web settings for `fake`, the key in an env-file of `dir`, full texts in `dir/store`.
-fn web(dir: &Scratch, base_url: &str) -> Web {
-    let env_file = dir.path("exa.env");
-    fs::write(&env_file, format!("# exa\nexport EXA_API_KEY=\"{KEY}\"\n")).unwrap();
+/// Web settings for `fake` without the key, its stash in `dir/stash`, full texts in `dir/store`.
+fn keyless(dir: &Scratch, base_url: &str) -> Web {
     Web {
         helper: PathBuf::from(HELPER),
         base_url: base_url.to_owned(),
-        env_file,
+        stash_dir: Some(dir.path("stash")),
         store_dir: dir.path("store"),
         char_limit: 15_000,
         timeout: Duration::from_secs(20),
     }
+}
+
+/// Web settings for `fake` with the key in the stash of `dir`.
+fn web(dir: &Scratch, base_url: &str) -> Web {
+    let web = keyless(dir, base_url);
+    let stash = Store::new(web.stash_dir.clone().unwrap());
+    let secret = Secret {
+        name: "EXA_API_KEY".to_owned(),
+        comment: String::new(),
+        value: KEY.to_owned(),
+    };
+    stash.put(&secret, 1).unwrap();
+    web
 }
 
 fn input(value: Value) -> Map<String, Value> {
@@ -557,11 +568,16 @@ fn an_interrupt_kills_every_helper_of_concurrent_calls() {
 }
 
 #[test]
-fn a_missing_key_answers_the_reference_error_without_a_backend_call() {
+fn a_key_missing_from_the_stash_names_its_secret_command_without_a_backend_call() {
     let dir = Scratch::new();
     let fake = FakeExa::start(Vec::new());
-    let web = web(&dir, &fake.base_url());
-    fs::write(&web.env_file, "OTHER=1\nEXA_API_KEY=  \n").unwrap();
+    let web = keyless(&dir, &fake.base_url());
+    let other = Secret {
+        name: "OTHER".to_owned(),
+        comment: String::new(),
+        value: "synthetic-other-value".to_owned(),
+    };
+    Store::new(dir.path("stash")).put(&other, 1).unwrap();
     let out = run(&web, WEB_SEARCH, json!({"query": "q"}));
     assert_eq!(
         json_of(WEB_SEARCH, &out),
@@ -575,6 +591,23 @@ fn a_missing_key_answers_the_reference_error_without_a_backend_call() {
     assert_eq!(
         json_of(WEB_EXTRACT, &out),
         json!({"results": [{"url": "https://93.184.215.14/", "title": "", "content": "", "error": MISSING_KEY}]})
+    );
+    assert_eq!(fake.requests(), Vec::new());
+}
+
+#[test]
+fn without_a_stash_directory_a_web_call_names_stash_dir_and_its_secret_command() {
+    let dir = Scratch::new();
+    let fake = FakeExa::start(Vec::new());
+    let web = Web {
+        stash_dir: None,
+        ..keyless(&dir, &fake.base_url())
+    };
+    let out = run(&web, WEB_SEARCH, json!({"query": "q"}));
+    assert_eq!(
+        json_of(WEB_SEARCH, &out),
+        json!({"success": false, "error": "No secret store is configured (stash.dir), so \
+EXA_API_KEY cannot be read: ask the owner to set one and send the bot /secret EXA_API_KEY"})
     );
     assert_eq!(fake.requests(), Vec::new());
 }
@@ -731,7 +764,7 @@ fn the_helper_writes_nothing_but_its_reply_even_when_exa_is_down() {
     let settings = web(&dir, &base_url);
     let request = HelperRequest {
         base_url: settings.base_url.clone(),
-        env_file: settings.env_file.clone(),
+        stash_dir: settings.stash_dir.clone(),
         store_dir: settings.store_dir.clone(),
         timeout: Duration::from_secs(5),
         op: Op::Search {

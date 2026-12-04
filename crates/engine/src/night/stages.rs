@@ -1384,21 +1384,28 @@ fn fact_text(fact: &str) -> String {
 }
 
 /// The proposal of `candidate` from seedbed record `record`: the record's evidence, source kind,
-/// observation time and privacy, the model's typing.
+/// observation time and privacy, the model's typing. A record from a dated section
+/// ([`extract::section_date`]) was observed on that date at the latest, and a fact the model
+/// gave no start starts on it, not on the date the file was saved.
 #[must_use]
 pub fn seed_proposal(record: &SeedRecord, candidate: &Candidate) -> ProposeRequest {
     let own = &record.candidate;
+    let section = extract::section_date(&own.source_ref);
+    let observed_at = match (own.observed_at, section) {
+        (Some(at), Some(section)) => Some(at.min(section)),
+        (at, section) => at.or(section),
+    };
     ProposeRequest {
         fact: fact_text(&candidate.fact),
         entity: Some(candidate.entity.clone()),
         source_ref: own.source_ref.clone(),
-        valid_from: candidate.valid_from,
+        valid_from: candidate.valid_from.or(section),
         kind: Some(candidate.kind),
         domain: None,
         attribute: candidate.attribute.clone(),
         valid_to: candidate.valid_to,
         source_kind: own.source_kind,
-        observed_at: own.observed_at,
+        observed_at,
         confidence: candidate.confidence,
         ttl_kind: candidate.ttl_kind,
         secret_ref: None,

@@ -14,6 +14,7 @@ use paseka_contracts::generated::c6::{
     CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
     CorePromptSetRequest, CorePrompts, Empty, PromptStatus,
 };
+use paseka_contracts::generated::c12::ConnectorGrant;
 use serde_json::{Value, json};
 
 use crate::assets;
@@ -228,7 +229,14 @@ impl Server {
             };
         }
         let token = session::cookie_token(request.header("cookie"));
-        let Some(token) = token.filter(|t| self.store.valid(t, (self.clock)())) else {
+        let token = token.filter(|t| self.store.valid(t, (self.clock)()));
+        if let ("GET", ["connectors", name, "callback"]) =
+            (request.method.as_str(), parts.as_slice())
+            && plugin_name(name)
+        {
+            return self.consent_callback(request, name, token);
+        }
+        let Some(token) = token else {
             return refusal(
                 401,
                 "session",
@@ -266,6 +274,7 @@ impl Server {
             // evening summary (ADR-0139).
             ("GET", ["core-settings"]) => self.ask("core_settings", &[("lang", json!(lang))]),
             ("POST", ["core-settings"]) => self.core_setting_set(body().as_ref(), lang),
+            (_, ["connectors", ..]) => self.connectors(request, parts, token, lang),
             ("GET", ["plugins"]) => self.ask("plugins", &[("lang", json!(lang))]),
             ("POST", ["plugins", name, "toggle"]) if plugin_name(name) => {
                 match body()
@@ -330,6 +339,25 @@ impl Server {
             }
             (_, ["prompts", ..]) => self.prompts(request, parts, lang),
             (_, ["core-prompts", ..]) => self.core_prompts(request, parts),
+            _ => refusal(404, "not_found", "no such endpoint"),
+        }
+    }
+
+    /// The connectors of the registry with their live checks' state, and an OAuth connector's
+    /// consent page with a state for this session (ADR-0159 section 6).
+    fn connectors(&self, request: &Request, parts: &[&str], token: &str, lang: &str) -> Response {
+        let dashboard = ("dashboard", json!(self.settings.url));
+        match (request.method.as_str(), parts) {
+            ("GET", ["connectors"]) => self.ask("connectors", &[("lang", json!(lang)), dashboard]),
+            ("POST", ["connectors", name, "authorize"]) if plugin_name(name) => self.ask(
+                "connector_authorize",
+                &[
+                    ("connector", json!(name)),
+                    dashboard,
+                    ("session", json!(session::id(token))),
+                    ("lang", json!(lang)),
+                ],
+            ),
             _ => refusal(404, "not_found", "no such endpoint"),
         }
     }
@@ -505,6 +533,57 @@ impl Server {
                 "login_refused",
                 "this login link is unknown or already used; run `paseka-api login` again",
             ),
+        }
+    }
+
+    /// Where an OAuth connector's consent page sends the browser back: with this session's
+    /// `state` and a `code`, the host has the code exchanged; every outcome redirects to the
+    /// connectors' settings with no code, token or secret in the URL.
+    fn consent_callback(&self, request: &Request, name: &str, token: Option<&str>) -> Response {
+        let Some(token) = token else {
+            // The consent page's redirect is a cross-site navigation, which carries no
+            // SameSite=Strict cookie; one hop from this origin to the same URL brings it.
+            return if request.param(BOUNCED).is_none() {
+                bounce(request, name)
+            } else {
+                consent_outcome(name, Some("session"))
+            };
+        };
+        if request.param("error").is_some() {
+            return consent_outcome(name, Some("denied"));
+        }
+        let (Some(state), Some(code)) = (
+            request.param_decoded("state").filter(|s| !s.is_empty()),
+            request.param_decoded("code").filter(|c| !c.is_empty()),
+        ) else {
+            return consent_outcome(name, Some("state"));
+        };
+        let asked = host::request(
+            "connector_grant",
+            &[
+                ("connector", json!(name)),
+                ("session", json!(session::id(token))),
+                ("state", json!(state)),
+                ("code", json!(code)),
+            ],
+        )
+        .and_then(|request| self.host.ask(&request));
+        let grant = asked.and_then(|answer| {
+            serde_json::from_value::<ConnectorGrant>(answer)
+                .map_err(|_| Refusal::new("internal", "the host's answer is not C12"))
+        });
+        match grant {
+            Ok(grant) if grant.granted => consent_outcome(name, None),
+            Ok(grant) => {
+                consent_outcome(name, Some(grant.reason.map_or("exchange", |r| r.as_str())))
+            }
+            Err(refused) => {
+                eprintln!(
+                    "paseka-api: {name} consent: the host refused: {}",
+                    refused.code
+                );
+                consent_outcome(name, Some("unavailable"))
+            }
         }
     }
 
@@ -867,6 +946,57 @@ fn date_of_days(days: i64) -> String {
 
 fn refusal(status: u16, code: &str, message: &str) -> Response {
     Response::json(status, &Refusal::new(code, message).body())
+}
+
+/// The query parameter of a callback that came through [`bounce`] once.
+const BOUNCED: &str = "paseka_bounced";
+
+/// A page that loads the callback of the connector `name` again from this origin with the
+/// request's query and [`BOUNCED`]; a query outside the characters a consent page sends gets the
+/// `session` outcome instead.
+fn bounce(request: &Request, name: &str) -> Response {
+    let safe = request.query.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'%' | b'&' | b'=' | b'+' | b'.' | b'_' | b'~' | b'-' | b'/'
+            )
+    });
+    if !safe {
+        return consent_outcome(name, Some("session"));
+    }
+    let separator = if request.query.is_empty() {
+        ""
+    } else {
+        "&amp;"
+    };
+    let page = format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" \
+         content=\"0;url={}?{}{separator}{BOUNCED}=1\"><title>paseka</title>",
+        request.path,
+        request.query.replace('&', "&amp;"),
+    );
+    Response {
+        status: 200,
+        headers: vec![("Cache-Control", "no-store".to_owned())],
+        content_type: Some("text/html; charset=utf-8"),
+        body: page.into_bytes(),
+    }
+}
+
+/// The redirect of a consent of the connector `name` to the connectors' settings: granted without
+/// `reason`, else refused with it.
+fn consent_outcome(name: &str, reason: Option<&str>) -> Response {
+    let outcome = match reason {
+        None => "granted".to_owned(),
+        Some(reason) => format!("refused&reason={reason}"),
+    };
+    Response::empty(303)
+        .with(
+            "Location",
+            format!("/#/settings/connectors?connector={name}&outcome={outcome}"),
+        )
+        .with("Cache-Control", "no-store")
 }
 
 fn json_body(request: &Request) -> bool {

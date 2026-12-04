@@ -89,6 +89,13 @@ strip = true
 opt-level = "z"
 strip = true
 
+# rustls at "z" as well (ADR-0164): it is optimised at its own opt-level before fat LTO; the
+# packages that link it through ureq are at "z", and `paseka-plugin-garmin`, which links it
+# itself, has a size budget only.
+[profile.release.package.rustls]
+opt-level = "z"
+strip = true
+
 # The feedback package at "z" as well (ADR-0137): `paseka-feedback` and its uploader
 # `paseka-feedback-upload` (ureq, rustls) run once per owner command and have size budgets only.
 [profile.release.package.paseka-feedback]

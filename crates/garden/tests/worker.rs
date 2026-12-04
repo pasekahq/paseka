@@ -1747,10 +1747,12 @@ fn a_helper_that_falls_on_one_passage_backs_off_and_the_passage_is_skipped_after
         "the skipped passage has no vector"
     );
     let found = search(&mut server, "ivy");
-    assert_eq!(
-        texts(&found)[0],
-        "Cafe Lumen sells poison ivy.",
-        "found by its words"
+    // Without a vector it ranks by its words alone (1/6), below the embedded facts' dense
+    // ranks at weight 2 (2/6, 2/7); it is still found.
+    assert!(
+        texts(&found).contains(&"Cafe Lumen sells poison ivy."),
+        "found by its words: {:?}",
+        texts(&found)
     );
     assert_eq!(found.lexical_only, None);
 

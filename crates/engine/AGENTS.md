@@ -62,7 +62,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   edge; a malformed answer is asked once more, then left for the next night; a left history
   session does not stop the walk and is retried from the cursor's `retry` on later runs, and the
   run then stops `done_with_failures`. A seedbed batch
-  whose answer hits `max_tokens` is split in halves instead, down to one record. A model call
+  whose answer hits `max_tokens` is split in halves instead, down to one record. A seed line
+  carries the record's `source_ref` and, from a `#YYYY-MM-DD...` fragment of it, its
+  `section_date`; an undated candidate starts on that date and the file's later date never
+  reaches the model, and both extraction prompts keep the subject of a clause (ADR-0161). A model call
   starts only under `night.max_usd`. Stage d, the judge (ADR-0096, `night/judge.rs`, its prompt
   `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the garden hinted with
   `reconcile_take`, sends whole entities per call up to `night.judge_batch` new facts, reads
@@ -78,7 +81,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
-  `src/prompt/background_work.ru.md`); the texts in force live in `prompts.sqlite3` beside the journal, its
+  `src/prompt/background_work.ru.md`), and `memory_guidance`, also in the install language (the
+  Russian one in `src/prompt/memory_guidance.ru.md`), which sends facts the owner asks to remember
+  to the garden through `garden_propose` and keeps MEMORY.md and USER.md for short working
+  agreements (ADR-0161); the texts in force live in `prompts.sqlite3` beside the journal, its
   own file so that an older engine runs on the same journal. A new session's prompt takes the
   text in force of each id; a store that cannot be read is one stderr line and the seeds. A new
   seed is followed only while a seed version is in force. The owner edits, restores and decides

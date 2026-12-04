@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-02
-Affects: none yet (cards follow after the grilling)
+Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, crates/contracts, contract:C12, contract:C9
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -44,6 +44,10 @@ A connector declares one or more of:
 
 The existing paths become the first connectors without changing their behaviour: `exa` (tools), `groq` (service), and C11 stays the contract of the `source` capability.
 
+(Amended by ADR-0160: a `source` connector sends either C11 items into the archive or the standard
+C12 data types to the plugins that consume them; a data connector is a package of class
+`connector` with `[[provides]]`, and Garmin is the first.)
+
 ### 3. One connector per account, not per product of a vendor
 
 Google is **one** connector with one OAuth client; mail, calendar, drive and sheets are scopes switched on in it. The developer project and the OAuth client are made once, at the first Google capability; each further one is a re-consent with a wider scope, not a new setup. Same for Cloudflare: one API token, R2 and DNS as its rights.
@@ -55,6 +59,201 @@ Every connector credential is entered with /secret and read through the stash. T
 ### 5. Health and expiry
 
 Each connector has a check (one cheap call) and, when known, the credential's end date. The dashboard shows it; the agent warns a week before the end and when a check fails, the same way for Garmin's key, Google's refresh token and a GitHub token.
+
+### 6. The registry and the doctor's live check
+
+- **Where.** The registry is the module `connectors` of the library `paseka-stash` (ADR-0128,
+  ADR-0072): a constant table `CONNECTORS` with `find(name)`. The stash's users are exactly the
+  processes that hold or read connector credentials, `paseka-core` (the plugin host and
+  `paseka doctor`), `paseka-engine` and `paseka-channels` (the writer of /secret), so each reads
+  the one table without a new crate or dependency.
+- **An entry** holds: `name` (the doctor's check name, later the settings' key), `title_en` and
+  `title_ru`, `capabilities` (section 2: `tools`, `source`, `storage`, `service`), `secrets` (the
+  stash names of its credential; the first is the one a header check sends, or an OAuth entry's
+  client), `hosts` (`host:port`, as C12 `rights.network` writes them; the check calls the first)
+  and `check`, one of two kinds. A header check: `what` (the call in the owner's words), `method`,
+  `path`, and the header that carries the secret with the text before it, `body`, a JSON body
+  sent as `application/json`, empty for none, and `accept`, the `Accept` header (`*/*` unless the
+  service names its own); a 2xx answer passes and nothing of the answer is read or shown. An
+  OAuth check: `what`, `authorize` (the consent page the owner's browser opens), `token_path` (the
+  token endpoint on the first host), `grant` (the stash name of the grant paseka writes, the
+  refresh token and the granted scopes as the JSON object `{"refresh_token", "scope"}`, `scope`
+  space-separated as the token endpoint names it), `services`, each a name, an English title, a
+  Russian title in the locale file `crates/stash/src/guides/<name>-services.ru.txt` and one scope,
+  and `credential` (what the owner sends with /secret under the client's name, which a refused
+  client's todo names: for Google the JSON of a Web application OAuth client; a header check's
+  todo names a key that works). Every check sends the
+  `User-Agent` `paseka-tg/<identity>`. An entry may also hold a `guide`: how the owner gets the credential, a short ordered list of
+  steps in English and in Russian with the `https://` links each step opens. The Russian text lives
+  in the locale file `crates/stash/src/guides/<name>.ru.txt` (ADR-0155) and the English one beside
+  it, one step per line; the links stay in the table.
+- **The first entry** is `garmin`: capability `source`, secret `GARMIN_API_KEY`, host
+  `personal.connectapi.garmin.com:443`, check `POST` of Garmin's key-for-token path with
+  `Authorization: ApiKey <key>`, the call the garmin plugin makes first (ADR-0151).
+- **`exa`** follows: capability `tools`, secret `EXA_API_KEY`, host `api.exa.ai:443`, check
+  `POST /contents` with `x-api-key: <key>` and the body `{"urls":["https://exa.ai"]}`: the
+  contents of one page with no text, highlights or summary, the cheapest call Exa prices (at most
+  $1 per 1,000 pages, so $0.001 per check); Exa lists no free authenticated call.
+- **`groq`** follows: capability `service`, secret `GROQ_API_KEY`, host `api.groq.com:443`, check
+  `GET /openai/v1/models` with `Authorization: Bearer <key>`, the model list, which costs nothing.
+- **`github`** follows (Q5, Q8 step 2): capability `tools`, secret `GITHUB_TOKEN`, host
+  `api.github.com:443`, check `GET /user` with `Authorization: Bearer <token>`, which a
+  fine-grained and a classic personal access token both accept, and `Accept:
+  application/vnd.github+json`; GitHub refuses a request without a `User-Agent`. No other GitHub
+  host or call. Its guide names the two kinds and where each is made, a
+  fine-grained token at `https://github.com/settings/personal-access-tokens/new`, limited to the
+  repositories and permissions chosen, and a classic one at `https://github.com/settings/tokens/new`,
+  whose ticked scopes apply to every repository the account reaches; says the assistant can do on
+  GitHub exactly what the token allows, so the owner grants what they want it to do; asks for an
+  expiry date; and ends with `/secret GITHUB_TOKEN`. It recommends no permission set. There are no
+  typed GitHub tools and no GitHub App (Q6): the agent writes `{{secret:GITHUB_TOKEN}}` where a
+  command of its general tools needs the token (ADR-0128).
+- **`cloudflare`** follows (Q6, Q8 step 2): capability `tools`, secret `CLOUDFLARE_API_TOKEN`, host
+  `api.cloudflare.com:443`, check `GET /client/v4/user/tokens/verify` with `Authorization: Bearer
+  <token>` and `Accept: application/json`, which any user API token may call whatever it grants and
+  which costs nothing. No other Cloudflare host or call. One user API token covers what the owner
+  wants done; an account-owned token verifies only at its account's path, so it does not pass this
+  check and is not supported. Its guide says to make a user API token at
+  `https://dash.cloudflare.com/profile/api-tokens` (My Profile, API Tokens) and why not an
+  account-owned one; that the assistant can do on Cloudflare exactly what the token allows (DNS,
+  sites and anything else granted), so the owner grants what they want it to do; to include Account,
+  Workers R2 Storage, Edit for backups to R2, the permission the R2 backup target needs; to limit
+  the token to the accounts and zones meant and set an expiry date if wanted; and ends with
+  `/secret CLOUDFLARE_API_TOKEN`. It recommends no other permission set. There are no typed
+  Cloudflare tools (Q6): the agent writes `{{secret:CLOUDFLARE_API_TOKEN}}` where a command of its
+  general tools needs the token.
+- **`google`** is last (sections 3 and 5, Q2, Q3, Q8 step 3): capability `tools`, secrets
+  `GOOGLE_OAUTH_CLIENT` (the owner's OAuth client) and `GOOGLE_OAUTH_TOKEN` (the grant), hosts
+  `oauth2.googleapis.com:443` and `accounts.google.com:443`, an OAuth check with the consent page
+  `https://accounts.google.com/o/oauth2/v2/auth`, the token endpoint `/token` and the services in
+  this order: `gmail` (`https://www.googleapis.com/auth/gmail.modify`), `calendar`
+  (`.../auth/calendar`), `drive` (`.../auth/drive`), `sheets` (`.../auth/spreadsheets`), `docs`
+  (`.../auth/documents`), `contacts` (`.../auth/contacts`) and `tasks` (`.../auth/tasks`). The
+  client is the JSON Google Cloud Console downloads for a client of type Web application, `{"web":
+  {"client_id", "client_secret", ...}}`; a Desktop client or any other value fails the check with
+  the line `GOOGLE_OAUTH_CLIENT is not the JSON of a Web application OAuth client from Google
+  Cloud Console`, never its text. The check refreshes the grant: a form POST of `grant_type=
+  refresh_token`, `client_id`, `client_secret` and `refresh_token` to the token endpoint. A 2xx
+  answer is `connected: the token refresh at oauth2.googleapis.com answered HTTP 200` and its
+  `scope` (with a `refresh_token`, when it names one) replaces the stored grant's; a 2xx without
+  `scope` fails. Without a client it is not connected with a line
+  telling to send `/secret GOOGLE_OAUTH_CLIENT`, with a client and no grant not connected with a
+  line telling to tick a service on Settings, Connectors; a 400 or 401 whose `error` is
+  `invalid_grant` (a revoked, expired or replaced grant) exits `UNGRANTED_EXIT` (6) with a line
+  ending `invalid_grant`; no other text of a refused answer reaches a line. Its guide (Q2, Q3)
+  says, in order: make a Google Cloud project (`https://console.cloud.google.com/projectcreate`);
+  enable the Gmail, Google Calendar, Google Drive, Google Sheets, Google Docs, People and Google
+  Tasks APIs (`https://console.cloud.google.com/apis/library/browse?filter=category:gsuite`); set
+  up the consent screen on Google Auth Platform, Branding, with audience External
+  (`https://console.developers.google.com/auth/branding`); publish it on Audience so its status is
+  In production, not Testing, whose grants end after 7 days, without verification, which the
+  owner's own app does not need (`.../auth/audience`); add the seven scopes on Data Access
+  (`.../auth/scopes`), as Google's guide asks of an External app; make an OAuth client of type Web
+  application with the redirect URI under Authorized redirect URIs (`.../auth/clients`), where the
+  step's text holds the token `{redirect_uri}`, once and in the same step in both languages; send
+  its JSON, downloaded at once since Google shows the secret in full only then, with `/secret
+  GOOGLE_OAUTH_CLIENT`; and continue to Google, past its unverified-app warning (Advanced, then Go
+  to ... (unsafe)), where the owner may select only this service or all the others wanted at once,
+  which connect automatically.
+- **The consent** (Q2): the plugin host's C12 client operation `connector_authorize` (C12 0.1.12,
+  with `connector`, `dashboard`, `api.url`, and `session`, the sha256 of the session's token)
+  answers `ConnectorAuthorization`: `url`, the consent page asking every service's scope at once
+  with `access_type=offline`, `include_granted_scopes=true`, `prompt=consent`, `response_type=code`,
+  the redirect URI `<api.url>/api/connectors/google/callback` and a `state` of 256 random bits from
+  `ring`, or, without a usable client, `todo`. The host keeps each state in memory for 10 minutes,
+  bound to its session, at most 16 at once. `connector_grant` (with `connector`, `session`, `state`
+  and `code`) spends a state once whatever the outcome; an unknown, spent, expired or another
+  session's state stores nothing and answers `ConnectorGrant` with `reason` `state`. Else the host
+  runs `paseka-tg connector-grant google` with the state's redirect URI, a line feed and the code
+  on its stdin, which exchanges the code by a form POST of `grant_type=authorization_code`, `code`,
+  the client's id and secret and the redirect URI, and on a 2xx answer with a `refresh_token` and a
+  `scope` stores the grant and prints `connected: the code exchange at oauth2.googleapis.com
+  answered HTTP 200`, exit 0; otherwise it stores nothing and exits as the check does (4 without a
+  client, `reason` `client`; any other, `reason` `exchange`). `paseka-api` passes them through as
+  `POST /api/connectors/<name>/authorize` and `GET /api/connectors/<name>/callback`, both with a
+  session. Google's redirect to the callback is a cross-site navigation, which carries no
+  `SameSite=Strict` cookie, so a callback without the cookie answers one page that reloads the
+  same URL from the dashboard's origin with `paseka_bounced=1`; without the cookie then, the
+  outcome is `session`. Google's `error` gives `denied` without asking the host. Every outcome is a
+  303 to `/#/settings/connectors?connector=<name>&outcome=granted`, or `outcome=refused&reason=`
+  with `denied`, `state`, `client`, `exchange`, `session` or `unavailable` (the host did not
+  answer). No code, token or secret is in a URL paseka builds after the exchange, a log line
+  (`paseka-api` logs the path without its query) or an answer; the code and the client secret
+  travel only on a pipe and in the token call's body.
+- The R2 backup target (Q6): saving `CLOUDFLARE_API_TOKEN` with /secret sets up the bucket of the
+  host and the stash entry `CLOUDFLARE_R2_BACKUP`, which `paseka-backup` reads as its repository
+  `r2` ([ADR-0163](0163-cloudflare-r2-backup-target.md)).
+- **Their keys only from the stash.** `engine.web_env_file` (and `PASEKA_ENGINE_WEB_ENV_FILE`) and
+  `telegram.stt_env_file` leave C9 in the breaking C9 0.31.0; nothing reads an env-file of either
+  key. The engine passes `paseka-web` the stash directory of its config in the request on stdin,
+  never the key, and the helper reads only `EXA_API_KEY` from it at each call; without it a web
+  tool answers `EXA_API_KEY is not in the stash: ask the owner to send the bot /secret EXA_API_KEY
+  with a key from https://exa.ai`, in place of the reference's text naming an environment
+  variable, which paseka never reads; the engine starts as before. `paseka-tg` builds its
+  transcriber whenever the config has a stash directory; each voice note reads only `GROQ_API_KEY`
+  from the stash, and without it the note reaches the agent as its file and a note, as without a
+  transcriber. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` keep their
+  meaning.
+- **A leftover key is refused, never read.** The C9 decoder `paseka_contracts::config`, which
+  every binary reads `paseka.toml` with, refuses a file holding `engine.web_env_file` or
+  `telegram.stt_env_file` with one line naming the key, telling to delete the line, and naming
+  the stash entry to send with /secret (`EXA_API_KEY`, `GROQ_API_KEY`). `paseka-engine` and
+  `paseka-tg` do not start, and `paseka doctor` prints that line in its `FAIL sockets` and exits 1.
+- **Who runs the check.** `paseka-tg connector NAME [--config PATH]` (ADR-0032's binary, which
+  already links ureq with rustls and the stash): it reads the stash of the config, prints `not
+  connected: no <SECRET> in the stash` (an OAuth entry's line also says what to do) and exits
+  `NOT_CONNECTED_EXIT` (4) without the secret,
+  prints `connected: <what> at <host> answered HTTP <status>` and exits 0 on a 2xx answer, else
+  writes one stderr line with the status or the transport error and exits `UNAVAILABLE_EXIT` (5)
+  for HTTP 429, a 5xx or a transport error, `CONFIG_EXIT` (3) for stash settings it cannot use,
+  `UNGRANTED_EXIT` (6) for an OAuth grant the service refused, and 1 for any other status (401 or
+  403 for a refused key), an unusable client or an unreadable stash. The secret goes only into the
+  check's request, never into an output or error. `paseka-core` links no TLS
+  stack; it runs the subcommand from its own directory, as the doctor's bot check runs
+  `paseka-tg getme`, within 25 s, below the plugin host's 30 s client deadline.
+- **The verdict.** One function of `paseka-core` turns the exit status into the state
+  `not_connected` (4), `connected` (0) or `failing` with its todo: send the bot /secret with the
+  secret's name and the credential to send (1), consent again on Settings, Connectors (6), check
+  again later (5), fix the stash settings in `paseka.toml` (3), install
+  the release so that `paseka-tg` is beside `paseka` (missing, not runnable, no answer within the
+  bound, any other end).
+- **Its callers.** `paseka doctor` prints one line per entry after the bot line: `ok <name>`
+  when connected or not connected, else `FAIL <name>` with the todo, which makes doctor exit 1.
+  The plugin host answers the C12 client operation `connectors` (C12 0.1.8) with one
+  `ConnectorEntry` per entry in registry order: `name`, `title` in the request's `lang`,
+  `capabilities`, `secret` (the stash name, never its value), `state`, `observed` (the
+  subcommand's line), with `failing` `todo`, for an entry with a guide, `guide` (C12 0.1.11,
+  additive): its steps in the request's `lang`, each a `ConnectorGuideStep` of `text` and, when it
+  opens pages, `links`, and for an OAuth entry (C12 0.1.12, additive) `services`, each a
+  `ConnectorService` of `name`, `title` in the request's `lang` and `granted` by the stored grant's
+  scopes, and, when the request names `dashboard`, `redirect_uri`, the exact callback URL the owner
+  registers with the OAuth client; it runs the checks of one request at once with
+  the config it was started with, so the answer waits at most the bound of one check.
+  `paseka-api` passes it through as `GET /api/connectors` with `dashboard` set to `api.url`, with a
+  session like every `/api/` route but `login`, a host refusal keeping its code. Settings, Connectors shows an entry's guide
+  as numbered steps with their links on a `not_connected` and on a `failing` row, above the
+  `/secret` line and the todo.
+- **The dashboard of an OAuth entry** (Q2, Q3): a row with `services` shows one checkbox per
+  service in their order, checked exactly when `granted`, and no `/secret` line, its state and
+  check line as on any row. A press of any checkbox leaves every box as `granted` says (revoking is
+  not offered) and opens the guide under them once, which sends one `POST
+  /api/connectors/<name>/authorize`; the step with `{redirect_uri}` shows the entry's
+  `redirect_uri` there with a copy button. The guide's last step gets the consent part: with the
+  answer's `url` a "Continue to Google" button that opens it in the same tab, so the callback
+  returns to the dashboard; with its `todo` that todo in the button's place; on a failure a line
+  inside the guide. Beside it is one self-contained element, an HTML and CSS illustration of
+  Google's "Google hasn't verified this app" screen with its words and layout, Advanced and the
+  "Go to ... (unsafe)" link it reveals, no image or logo of Google's, captioned in both languages
+  as an illustration and not a screenshot, so a real screenshot can replace it; after it the note
+  that this is the owner's own app, made in the steps above, so continuing is safe. The hash
+  router takes a query after `?`: `#/settings/connectors?connector=<name>&outcome=...` draws
+  Connectors with one line above the list, `granted` saying the checkboxes show what was granted,
+  each `reason` its own line of what to do next (`state`: the consent took over 10 minutes or came
+  from another tab, press a checkbox again) and an unknown one a general line; "Check again" keeps
+  it.
+- **Test switch.** Under the cargo feature `connector-loopback-http` of `paseka-channels`, never
+  in a release build, `PASEKA_CONNECTOR_TEST_URL` names an `http://` loopback address that
+  replaces `https://<host>` of every check.
 
 ## Open questions for the owner
 

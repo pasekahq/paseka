@@ -75,13 +75,18 @@ pub fn day_of_local(local: i64, day_start: i64) -> String {
     date((local - day_start).div_euclid(86_400))
 }
 
+/// Seconds since the epoch of a wall time `YYYY-MM-DD?HH:MM:SS` read as if it were UTC.
+pub fn seconds_of(wall: &str) -> Option<i64> {
+    let days = parse_date(wall.get(..10)?)?;
+    let hms = wall.get(11..19)?;
+    let secs = parse_hhmm(hms.get(..5)?)? + hms.get(6..8)?.parse::<i64>().ok()?;
+    Some(days * 86_400 + secs)
+}
+
 /// The logical day of a device's local start `YYYY-MM-DDTHH:MM:SS` under `day_start` (seconds
 /// after midnight): a workout at 01:30 with the day starting at 02:00 belongs to the day before.
 pub fn day_of_start(start_local: &str, day_start: i64) -> Option<String> {
-    let days = parse_date(start_local.get(..10)?)?;
-    let hms = start_local.get(11..19)?;
-    let secs = parse_hhmm(hms.get(..5)?)? + hms.get(6..8)?.parse::<i64>().ok()?;
-    Some(day_of_local(days * 86_400 + secs, day_start))
+    Some(day_of_local(seconds_of(start_local)?, day_start))
 }
 
 #[cfg(test)]

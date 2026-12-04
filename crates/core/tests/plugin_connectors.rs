@@ -1,0 +1,796 @@
+//! The plugin host's client operations `connectors`, `connector_authorize` and `connector_grant`
+//! (ADR-0159 section 6): `paseka-plugins serve` runs `paseka-tg connector NAME` for each connector
+//! and `paseka-tg connector-grant google` beside it, built with the `connector-loopback-http` test
+//! switch, against a loopback fake of the services; each state, its todo, the guide and Google's
+//! services in the request's language, the consent page and its single-use state, and no secret
+//! in any answer.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::Scratch;
+use common::checks::{
+    CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
+};
+use paseka_contracts::generated::c12::{
+    ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
+    ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
+    ConnectorState, Lang,
+};
+use paseka_core::plugins::client;
+use paseka_core::plugins::{Host, Settings};
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `paseka-plugins serve` on a config whose stash is `stash`, its checks sent to `url`.
+fn serve(dir: &Path, stash: &Path, url: &str) -> (Daemon, std::path::PathBuf) {
+    let exe = Path::new(env!("CARGO_BIN_EXE_paseka-plugins"));
+    tg_beside(exe);
+    let socket = dir.join("plugins.sock");
+    let config = dir.join("paseka.toml");
+    let plugins = dir.join("plugins");
+    fs::create_dir_all(&plugins).expect("plugins dir");
+    fs::write(
+        &config,
+        format!(
+            "[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:0\"\n\n\
+             [stash]\ndir = \"{}\"\n",
+            plugins.display(),
+            dir.join("state").display(),
+            socket.display(),
+            stash.display(),
+        ),
+    )
+    .expect("config");
+    let child = Command::new(exe)
+        .args(["serve", "--config"])
+        .arg(&config)
+        .env("PASEKA_CONNECTOR_TEST_URL", url)
+        .env_remove("PASEKA_CONFIG")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("spawn paseka-plugins");
+    let daemon = Daemon(child);
+    let until = Instant::now() + Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(Instant::now() < until, "the host did not start");
+        thread::sleep(Duration::from_millis(50));
+    }
+    (daemon, socket)
+}
+
+/// The dashboard address the requests name.
+const DASHBOARD: &str = "http://127.0.0.1:8760";
+/// Google's redirect URI under [`DASHBOARD`].
+const REDIRECT: &str = "http://127.0.0.1:8760/api/connectors/google/callback";
+/// The session the consents are asked for.
+const SESSION: &str = "session-session-0000";
+
+/// A client request of `op` without any field.
+fn request(op: ClientOp) -> ClientRequest {
+    ClientRequest {
+        op,
+        lang: None,
+        plugin: None,
+        enabled: None,
+        view: None,
+        tool: None,
+        args: None,
+        key: None,
+        value: None,
+        valid_from: None,
+        id: None,
+        text: None,
+        offer_id: None,
+        used: None,
+        connector: None,
+        dashboard: None,
+        session: None,
+        state: None,
+        code: None,
+    }
+}
+
+/// The host's answer to `request`, checked to hold no secret and no code.
+fn ask(socket: &Path, request: &ClientRequest) -> ClientResponse {
+    let answer = client::send(socket, request).expect("answer");
+    let text = serde_json::to_string(&answer).expect("encode");
+    for secret in SECRETS.iter().chain([&"code-code-0000"]) {
+        assert!(!text.contains(secret), "a secret is in the answer: {text}");
+    }
+    answer
+}
+
+/// The host's `connectors` answer in `lang` under [`DASHBOARD`].
+fn connectors_in(socket: &Path, lang: Lang) -> Vec<ConnectorEntry> {
+    let mut asked = request(ClientOp::Connectors);
+    asked.lang = Some(lang);
+    asked.dashboard = Some(DASHBOARD.to_owned());
+    let answer = ask(socket, &asked);
+    assert!(answer.ok, "{answer:?}");
+    serde_json::from_value(answer.result.expect("result")).expect("ConnectorEntry list")
+}
+
+/// The host's `connectors` answer in English with each guide checked and taken out, so that the
+/// rest compares whole.
+fn connectors(socket: &Path) -> Vec<ConnectorEntry> {
+    let mut entries = connectors_in(socket, Lang::En);
+    for entry in &mut entries {
+        let guide = entry.guide.take();
+        match GUIDES.iter().find(|(name, ..)| *name == entry.name) {
+            Some(want) => checked_guide(&guide.expect("a guide"), want),
+            None => assert_eq!(guide, None, "{}", entry.name),
+        }
+    }
+    entries
+}
+
+/// A connector with a guide: its name, its secret, the steps counted from the last that name
+/// `/secret` with it, and the links its guide opens, in order.
+type Guided = (&'static str, &'static str, usize, &'static [&'static str]);
+
+/// Each connector with a guide.
+const GUIDES: [Guided; 3] = [
+    (
+        "github",
+        "GITHUB_TOKEN",
+        0,
+        &[
+            "https://github.com/settings/personal-access-tokens/new",
+            "https://github.com/settings/tokens/new",
+        ],
+    ),
+    (
+        "cloudflare",
+        "CLOUDFLARE_API_TOKEN",
+        0,
+        &["https://dash.cloudflare.com/profile/api-tokens"],
+    ),
+    (
+        "google",
+        "GOOGLE_OAUTH_CLIENT",
+        1,
+        &[
+            "https://console.cloud.google.com/projectcreate",
+            "https://console.cloud.google.com/apis/library/browse?filter=category:gsuite",
+            "https://console.developers.google.com/auth/branding",
+            "https://console.developers.google.com/auth/audience",
+            "https://console.developers.google.com/auth/scopes",
+            "https://console.developers.google.com/auth/clients",
+        ],
+    ),
+];
+
+/// Checks that `steps` open the links of `want` in its order and that its step that many from the
+/// last names `/secret` with its secret.
+fn checked_guide(steps: &[ConnectorGuideStep], want: &Guided) {
+    let (name, secret, from_last, want) = *want;
+    let links: Vec<&str> = steps
+        .iter()
+        .flat_map(|step| step.links.iter().flatten())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(links, want, "{name}: {steps:?}");
+    let step = &steps[steps.len() - 1 - from_last].text;
+    assert!(step.contains(&format!("/secret {secret}")), "{step}");
+}
+
+/// What each check calls, in registry order.
+const CALLS: [&str; 5] = [
+    "the key-for-token exchange at personal.connectapi.garmin.com",
+    "the contents call of one page at api.exa.ai",
+    "the model list at api.groq.com",
+    "the signed-in user at api.github.com",
+    "the token verification at api.cloudflare.com",
+];
+
+/// One entry per header connector in registry order, each in `state` with the line and todo
+/// `line` gives for its index, then Google's `google`.
+fn entries(
+    state: ConnectorState,
+    line: impl Fn(usize) -> (String, Option<String>),
+    google: ConnectorEntry,
+) -> Vec<ConnectorEntry> {
+    let mut all: Vec<ConnectorEntry> = [
+        ("garmin", "Garmin", ConnectorCapability::Source),
+        ("exa", "Exa", ConnectorCapability::Tools),
+        ("groq", "Groq", ConnectorCapability::Service),
+        ("github", "GitHub", ConnectorCapability::Tools),
+        ("cloudflare", "Cloudflare", ConnectorCapability::Tools),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, title, capability))| {
+        let (observed, todo) = line(i);
+        ConnectorEntry {
+            name: name.to_owned(),
+            title: title.to_owned(),
+            capabilities: vec![capability],
+            secret: KEYS[i].0.to_owned(),
+            state,
+            observed,
+            todo,
+            guide: None,
+            services: None,
+            redirect_uri: None,
+        }
+    })
+    .collect();
+    all.push(google);
+    all
+}
+
+/// The English services of Google, those of `granted` on.
+fn google_services(granted: &[&str]) -> Vec<ConnectorService> {
+    [
+        ("gmail", "Gmail"),
+        ("calendar", "Calendar"),
+        ("drive", "Drive"),
+        ("sheets", "Sheets"),
+        ("docs", "Docs"),
+        ("contacts", "Contacts"),
+        ("tasks", "Tasks"),
+    ]
+    .into_iter()
+    .map(|(name, title)| ConnectorService {
+        name: name.to_owned(),
+        title: title.to_owned(),
+        granted: granted.contains(&name),
+    })
+    .collect()
+}
+
+/// Google's English entry in `state` with `observed`, `todo` and the services `granted`.
+fn google(
+    state: ConnectorState,
+    observed: &str,
+    todo: Option<&str>,
+    granted: &[&str],
+) -> ConnectorEntry {
+    ConnectorEntry {
+        name: "google".to_owned(),
+        title: "Google".to_owned(),
+        capabilities: vec![ConnectorCapability::Tools],
+        secret: "GOOGLE_OAUTH_CLIENT".to_owned(),
+        state,
+        observed: observed.to_owned(),
+        todo: todo.map(str::to_owned),
+        guide: None,
+        services: Some(google_services(granted)),
+        redirect_uri: Some(REDIRECT.to_owned()),
+    }
+}
+
+/// Google without a client in the stash.
+fn google_without_client() -> ConnectorEntry {
+    google(
+        ConnectorState::NotConnected,
+        "not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot /secret \
+         GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client from Google Cloud \
+         Console",
+        None,
+        &[],
+    )
+}
+
+#[test]
+fn connectors_gives_each_state_with_its_todo_and_never_the_key() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+
+    assert_eq!(
+        connectors(&socket),
+        entries(
+            ConnectorState::NotConnected,
+            |i| (
+                format!("not connected: no {} in the stash", KEYS[i].0),
+                None
+            ),
+            google_without_client()
+        )
+    );
+    assert!(
+        checks
+            .requests
+            .recv_timeout(Duration::from_millis(200))
+            .is_err()
+    );
+
+    put_keys(&stash, &KEYS.map(|(name, _)| name));
+
+    assert_eq!(
+        connectors(&socket),
+        entries(
+            ConnectorState::Connected,
+            |i| (format!("connected: {} answered HTTP 200", CALLS[i]), None),
+            google_without_client()
+        )
+    );
+    checks.answer("401 Unauthorized");
+    assert_eq!(
+        connectors(&socket),
+        entries(
+            ConnectorState::Failing,
+            |i| (
+                format!("paseka-tg connector: {} answered HTTP 401", CALLS[i]),
+                Some(format!(
+                    "send the bot /secret with the name {} and a key that works",
+                    KEYS[i].0
+                ))
+            ),
+            google_without_client()
+        )
+    );
+    checks.answer("503 Service Unavailable");
+    assert_eq!(
+        connectors(&socket),
+        entries(
+            ConnectorState::Failing,
+            |i| (
+                format!("paseka-tg connector: {} answered HTTP 503", CALLS[i]),
+                Some(
+                    "check again later: the service is limiting calls, failing or unreachable"
+                        .to_owned()
+                )
+            ),
+            google_without_client()
+        )
+    );
+    let mut requests: Vec<String> = checks.requests.try_iter().collect();
+    requests.sort();
+    let mut want: Vec<String> = [
+        "GET /client/v4/user/tokens/verify HTTP/1.1",
+        "GET /openai/v1/models HTTP/1.1",
+        "GET /user HTTP/1.1",
+        "POST /contents HTTP/1.1",
+        "POST /personalapitoken-service/personal-api/personal-api-key/token HTTP/1.1",
+    ]
+    .iter()
+    .flat_map(|line| [line.to_string(), line.to_string(), line.to_string()])
+    .collect();
+    want.sort();
+    assert_eq!(requests, want);
+}
+
+#[test]
+fn connectors_gives_each_guide_in_the_request_language_with_the_same_links_per_step() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+
+    let en = connectors_in(&socket, Lang::En);
+    let ru = connectors_in(&socket, Lang::Ru);
+
+    let guide = |entries: &[ConnectorEntry], name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .expect("in the answer")
+            .guide
+            .clone()
+    };
+    for name in ["garmin", "exa", "groq"] {
+        assert_eq!(guide(&en, name), None, "{name}");
+        assert_eq!(guide(&ru, name), None, "{name}");
+    }
+    for want in &GUIDES {
+        let name = want.0;
+        let en = guide(&en, name).expect("an English guide");
+        let ru = guide(&ru, name).expect("a Russian guide");
+        checked_guide(&en, want);
+        checked_guide(&ru, want);
+        assert_eq!(en.len(), ru.len(), "{name}");
+        for (en, ru) in en.iter().zip(&ru) {
+            assert_eq!(en.links, ru.links, "{name}");
+            assert!(en.text.is_ascii(), "{}", en.text);
+            assert!(
+                ru.text
+                    .chars()
+                    .any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)),
+                "{}",
+                ru.text
+            );
+        }
+    }
+}
+
+/// Google's entry of the host's English `connectors` answer, checked to be the only entry with
+/// services or a redirect URI.
+fn google_now(socket: &Path) -> ConnectorEntry {
+    let mut entries = connectors(socket);
+    let google = entries.pop().expect("google is last");
+    assert_eq!(google.name, "google");
+    for entry in &entries {
+        assert_eq!(entry.services, None, "{}", entry.name);
+        assert_eq!(entry.redirect_uri, None, "{}", entry.name);
+    }
+    google
+}
+
+#[test]
+fn google_gives_its_services_from_the_granted_scopes_and_its_redirect_uri_in_each_state() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+
+    put_google(&stash, None);
+    assert_eq!(
+        google_now(&socket),
+        google(
+            ConnectorState::NotConnected,
+            "not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on Settings -> \
+             Connectors and allow it on Google's screen",
+            None,
+            &[]
+        )
+    );
+    assert!(
+        checks
+            .requests
+            .recv_timeout(Duration::from_millis(200))
+            .is_err()
+    );
+
+    put_google(&stash, Some(GMAIL));
+    checks.answer_with(
+        "200 OK",
+        &format!(r#"{{"access_token": "access-0000", "scope": "{GMAIL} {CALENDAR}"}}"#),
+    );
+    assert_eq!(
+        google_now(&socket),
+        google(
+            ConnectorState::Connected,
+            "connected: the token refresh at oauth2.googleapis.com answered HTTP 200",
+            None,
+            &["gmail", "calendar"]
+        )
+    );
+    assert_eq!(google_scope(&stash), Some(format!("{GMAIL} {CALENDAR}")));
+
+    checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
+    assert_eq!(
+        google_now(&socket),
+        google(
+            ConnectorState::Failing,
+            "paseka-tg connector: the token refresh at oauth2.googleapis.com answered HTTP 400 \
+             invalid_grant",
+            Some(
+                "consent again: tick its services on Settings -> Connectors and allow them on \
+                 Google's screen"
+            ),
+            &["gmail", "calendar"]
+        )
+    );
+
+    put(
+        &stash,
+        "GOOGLE_OAUTH_CLIENT",
+        r#"{"installed": {"client_id": "a"}}"#,
+    );
+    assert_eq!(
+        google_now(&socket),
+        google(
+            ConnectorState::Failing,
+            "paseka-tg connector: GOOGLE_OAUTH_CLIENT is not the JSON of a Web application \
+             OAuth client from Google Cloud Console",
+            Some(
+                "send the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web \
+                 application OAuth client from Google Cloud Console"
+            ),
+            &["gmail", "calendar"]
+        )
+    );
+    let requests: Vec<String> = checks.requests.try_iter().collect();
+    assert_eq!(requests, ["POST /token HTTP/1.1", "POST /token HTTP/1.1"]);
+}
+
+#[test]
+fn google_services_take_the_request_language() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+
+    let services = |lang| {
+        connectors_in(&socket, lang)
+            .pop()
+            .and_then(|google| google.services)
+            .expect("google's services")
+    };
+    let (en, ru) = (services(Lang::En), services(Lang::Ru));
+    assert_eq!(en, google_services(&[]));
+    assert_eq!(en.len(), ru.len());
+    for (en, ru) in en.iter().zip(&ru) {
+        assert_eq!(en.name, ru.name);
+        if en.name != "gmail" {
+            assert!(
+                ru.title
+                    .chars()
+                    .any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)),
+                "{}",
+                ru.title
+            );
+        }
+    }
+}
+
+/// The host's `connector_authorize` answer for google and `session`.
+fn authorize(socket: &Path, session: &str) -> ConnectorAuthorization {
+    let mut asked = request(ClientOp::ConnectorAuthorize);
+    asked.connector = Some("google".to_owned());
+    asked.dashboard = Some(DASHBOARD.to_owned());
+    asked.session = Some(session.to_owned());
+    let answer = ask(socket, &asked);
+    assert!(answer.ok, "{answer:?}");
+    serde_json::from_value(answer.result.expect("result")).expect("ConnectorAuthorization")
+}
+
+/// The host's `connector_grant` answer for google, `session`, `state` and the synthetic code.
+fn grant(socket: &Path, session: &str, state: &str) -> ConnectorGrant {
+    let mut asked = request(ClientOp::ConnectorGrant);
+    asked.connector = Some("google".to_owned());
+    asked.session = Some(session.to_owned());
+    asked.state = Some(state.to_owned());
+    asked.code = Some("code-code-0000".to_owned());
+    let answer = ask(socket, &asked);
+    assert!(answer.ok, "{answer:?}");
+    serde_json::from_value(answer.result.expect("result")).expect("ConnectorGrant")
+}
+
+/// The query parameters of `url`, as sent.
+fn query(url: &str) -> Vec<(String, String)> {
+    url.split_once('?')
+        .expect("a query")
+        .1
+        .split('&')
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').expect("name=value");
+            (name.to_owned(), value.to_owned())
+        })
+        .collect()
+}
+
+/// The state of the consent page `url`.
+fn state_of(url: &str) -> String {
+    query(url)
+        .into_iter()
+        .find_map(|(name, value)| (name == "state").then_some(value))
+        .expect("a state")
+}
+
+const REFUSED_STATE: ConnectorGrant = ConnectorGrant {
+    granted: false,
+    reason: Some(ConnectorGrantReason::State),
+};
+
+#[test]
+fn the_consent_page_asks_every_scope_offline_with_the_redirect_and_a_fresh_state() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+
+    assert_eq!(
+        authorize(&socket, SESSION),
+        ConnectorAuthorization {
+            url: None,
+            todo: Some(
+                "send the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web \
+                 application OAuth client from Google Cloud Console"
+                    .to_owned()
+            ),
+        }
+    );
+    put(&stash, "GOOGLE_OAUTH_CLIENT", "not-json-0000");
+    assert!(authorize(&socket, SESSION).todo.is_some());
+
+    put_google(&stash, None);
+    let first = authorize(&socket, SESSION).url.expect("a consent page");
+    let second = authorize(&socket, SESSION).url.expect("a consent page");
+    assert!(
+        first.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"),
+        "{first}"
+    );
+    let scopes = [
+        GMAIL,
+        CALENDAR,
+        "https://www.googleapis.com/auth/drive",
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/documents",
+        "https://www.googleapis.com/auth/contacts",
+        "https://www.googleapis.com/auth/tasks",
+    ];
+    let encode = |text: &str| text.replace(':', "%3A").replace('/', "%2F");
+    let want: Vec<(String, String)> = [
+        (
+            "client_id",
+            "google-id-0000.apps.googleusercontent.com".to_owned(),
+        ),
+        ("redirect_uri", encode(REDIRECT)),
+        ("response_type", "code".to_owned()),
+        (
+            "scope",
+            scopes
+                .iter()
+                .map(|s| encode(s))
+                .collect::<Vec<_>>()
+                .join("%20"),
+        ),
+        ("access_type", "offline".to_owned()),
+        ("include_granted_scopes", "true".to_owned()),
+        ("prompt", "consent".to_owned()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    let without_state = |url: &str| {
+        let mut params = query(url);
+        params.retain(|(name, _)| name != "state");
+        params
+    };
+    assert_eq!(without_state(&first), want);
+    assert_eq!(without_state(&second), want);
+    let (a, b) = (state_of(&first), state_of(&second));
+    assert_ne!(a, b);
+    for state in [&a, &b] {
+        assert!(
+            state.len() >= 32 && state.bytes().all(|c| c.is_ascii_hexdigit()),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn a_good_state_stores_the_grant_once_and_every_other_state_stores_nothing() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+    put_google(&stash, None);
+    checks.answer_with(
+        "200 OK",
+        &format!(
+            r#"{{"access_token": "access-0000", "refresh_token": "google-refresh-0000", "scope": "{CALENDAR}"}}"#
+        ),
+    );
+
+    let state = state_of(&authorize(&socket, SESSION).url.expect("a page"));
+    assert_eq!(
+        grant(&socket, SESSION, "0123456789abcdef0123456789abcdef"),
+        REFUSED_STATE
+    );
+    assert_eq!(grant(&socket, "session-other-0000", &state), REFUSED_STATE);
+    assert_eq!(google_scope(&stash), None);
+    assert!(
+        checks.requests.try_recv().is_err(),
+        "no exchange without a good state"
+    );
+
+    let state = state_of(&authorize(&socket, SESSION).url.expect("a page"));
+    assert_eq!(
+        grant(&socket, SESSION, &state),
+        ConnectorGrant {
+            granted: true,
+            reason: None
+        }
+    );
+    assert_eq!(google_scope(&stash), Some(CALENDAR.to_owned()));
+    assert_eq!(
+        checks.requests.try_iter().collect::<Vec<_>>(),
+        ["POST /token HTTP/1.1"]
+    );
+
+    assert_eq!(grant(&socket, SESSION, &state), REFUSED_STATE);
+    assert!(
+        checks.requests.try_recv().is_err(),
+        "a spent state is not exchanged again"
+    );
+}
+
+#[test]
+fn a_failed_exchange_stores_nothing() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+    put_google(&stash, None);
+
+    checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
+    let state = state_of(&authorize(&socket, SESSION).url.expect("a page"));
+    assert_eq!(
+        grant(&socket, SESSION, &state),
+        ConnectorGrant {
+            granted: false,
+            reason: Some(ConnectorGrantReason::Exchange)
+        }
+    );
+    checks.answer_with("200 OK", r#"{"access_token": "access-0000"}"#);
+    let state = state_of(&authorize(&socket, SESSION).url.expect("a page"));
+    assert_eq!(
+        grant(&socket, SESSION, &state).reason,
+        Some(ConnectorGrantReason::Exchange)
+    );
+    assert_eq!(google_scope(&stash), None);
+}
+
+/// An in-process host whose stash under `scratch` holds the Google client.
+fn host(scratch: &Scratch) -> Host {
+    let root = &scratch.0;
+    let stash = root.join("stash");
+    put_google(&stash, None);
+    let launcher = Path::new(env!("CARGO_BIN_EXE_paseka-plugins")).to_path_buf();
+    let settings = Settings {
+        dir: root.join("plugins"),
+        state: root.join("state"),
+        socket: root.join("plugins.sock"),
+        listen: "127.0.0.1:0".parse().expect("address"),
+        env_file: root.join("state/mcp.env"),
+        skills_dir: None,
+        timezone: None,
+        day_start: 0,
+        lang: "en",
+        bin_dir: launcher.parent().expect("bin dir").to_path_buf(),
+        launcher,
+        config: root.join("paseka.toml"),
+        hive: None,
+        inbox: None,
+        stash: Some(stash),
+    };
+    Host::open(settings).expect("host")
+}
+
+#[test]
+fn a_state_expires_ten_minutes_after_the_consent_page() {
+    let scratch = Scratch::new();
+    let host = host(&scratch);
+    let now = 1_800_000_000;
+    let url = host
+        .connector_authorize("google", DASHBOARD, SESSION, now)
+        .expect("authorize")
+        .url
+        .expect("a page");
+    assert_eq!(
+        host.connector_grant(
+            "google",
+            SESSION,
+            &state_of(&url),
+            "code-code-0000",
+            now + 600
+        ),
+        Ok(REFUSED_STATE)
+    );
+    assert_eq!(google_scope(&scratch.0.join("stash")), None);
+}
+
+#[test]
+fn only_an_oauth_connector_has_a_consent() {
+    let scratch = Scratch::new();
+    let host = host(&scratch);
+    for name in ["garmin", "github", "nothing"] {
+        assert!(
+            host.connector_authorize(name, DASHBOARD, SESSION, 1)
+                .is_err(),
+            "{name}"
+        );
+        assert!(
+            host.connector_grant(name, SESSION, "a", "b", 1).is_err(),
+            "{name}"
+        );
+    }
+}

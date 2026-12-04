@@ -291,6 +291,54 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .gear { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; }
 .gear-icon { font-size: 18px; line-height: 1; }
 
+/* ---------- settings: connectors and their live checks (ADR-0159 section 6) ---------- */
+.main[data-page="connectors"] { display: grid; gap: 24px; align-content: start; }
+.main[data-page="connectors"] > .page-head { margin-bottom: 0; }
+.main[data-page="connectors"] > .blk { margin-top: 0; min-width: 0; }
+.conn-bar { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; }
+.conn-lead { margin: 0; max-width: 80ch; }
+.conn-rows { list-style: none; margin: 8px 0 0; padding: 0; }
+.conn-row { padding: 10px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.conn-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.conn-name { font: 600 17px/1.3 var(--font-head); }
+.conn-state { font-size: 14px; color: var(--muted); }
+.conn-row[data-state="connected"] .conn-state { color: var(--on); font-weight: 600; }
+.conn-row[data-state="failing"] .conn-state { color: var(--attn); font-weight: 600; }
+.conn-caps, .conn-how, .conn-todo, .conn-observed { margin: 2px 0 0; max-width: 80ch; overflow-wrap: anywhere; }
+.conn-secret { overflow-wrap: anywhere; }
+.conn-guide { margin: 6px 0 4px; padding-left: 1.5em; list-style: decimal; max-width: 80ch; overflow-wrap: anywhere; }
+.conn-guide li { margin: 2px 0; }
+.conn-services { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 6px 0 2px; }
+.conn-service { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; cursor: pointer; }
+.conn-service-box { width: 18px; height: 18px; margin: 0; accent-color: var(--on); }
+.conn-redirect { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; max-width: 100%; }
+.conn-uri { padding: 1px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.conn-consent { margin: 8px 0 4px; display: grid; gap: 10px; max-width: 520px; }
+.conn-outcome { max-width: 80ch; }
+.conn-unverified-note { max-width: 80ch; }
+/* The illustration of Google's screen keeps its own light colours in every theme: it pictures that page. */
+.conn-unverified { margin: 0; display: grid; gap: 6px; }
+.gx-screen { padding: 20px 18px 16px; border: 1px solid #DADCE0; border-radius: 8px; background: #FFFFFF; color: #202124; font: 400 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; overflow-wrap: anywhere; }
+.gx-mark { width: 36px; height: 36px; border-radius: 50%; background: #FCE8E6; color: #C5221F; font: 700 22px/36px system-ui, sans-serif; text-align: center; margin-bottom: 10px; }
+.gx-title { font-size: 22px; line-height: 1.3; margin-bottom: 12px; }
+.gx-text { margin: 0 0 10px; color: #3C4043; }
+.gx-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.gx-btn { display: inline-block; padding: 7px 14px; border-radius: 4px; font-weight: 600; letter-spacing: .2px; }
+.gx-advanced { color: #1A73E8; padding-left: 0; }
+.gx-back { background: #1A73E8; color: #FFFFFF; }
+.gx-more { margin-top: 14px; padding-top: 12px; border-top: 1px solid #DADCE0; }
+.gx-go { color: #1A73E8; text-decoration: underline; text-underline-offset: 3px; }
+.blk-sources { margin-bottom: 16px; }
+.blk-sources .src-rows { list-style: none; margin: 4px 0 0; padding: 0; }
+.blk-sources .src-row { padding: 8px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.blk-sources .src-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.blk-sources .src-name { font-weight: 600; }
+.blk-sources .src-state { font-size: 14px; color: var(--muted); }
+.blk-sources .src-row[data-state="connected"] .src-state { color: var(--on); font-weight: 600; }
+.blk-sources .src-row[data-state="failing"] .src-state { color: var(--attn); font-weight: 600; }
+.blk-sources .src-head .btn { margin-left: auto; text-decoration: none; }
+.blk-sources .src-types, .blk-sources .src-todo, .blk-sources .src-note, .blk-sources .src-none { margin: 2px 0 0; overflow-wrap: anywhere; }
+
 /* ---------- the agents' board ---------- */
 .board-status { margin: -12px 0 12px; }
 .board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; }

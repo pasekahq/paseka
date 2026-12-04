@@ -110,17 +110,15 @@ fn steps(session: u64, turn: u64, n: usize, route: &str) -> Vec<(String, String)
 
 /// The settings of the web helper, the MCP server `notes` and the window of route `main`.
 fn extra_settings(dir: &Scratch, exa: &FakeExa, mcp: &FakeMcp) -> String {
-    let env_file = dir.path("exa.env");
-    fs::write(&env_file, "EXA_API_KEY=synthetic-exa-key-for-tests\n").unwrap();
     format!(
-        "web_helper = \"{HELPER}\"\nweb_base_url = \"{}\"\nweb_env_file = \"{}\"\nweb_store = \"{}\"\nmcp_servers = \"notes\"\n\
+        "web_helper = \"{HELPER}\"\nweb_base_url = \"{}\"\nweb_store = \"{}\"\nmcp_servers = \"notes\"\n\
          [engine.compression]\nthreshold_tokens = 100000\n\
          [engine.routes.main]\ncontext_length = 200000\n\
-         [engine.mcp.notes]\nurl = \"{}\"\n",
+         [engine.mcp.notes]\nurl = \"{}\"\n{}",
         exa.base_url(),
-        env_file.display(),
         dir.path("web-store").display(),
         mcp.url(),
+        fake_exa::stash_with_key(&dir.path("stash")),
     )
 }
 

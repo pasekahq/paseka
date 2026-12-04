@@ -22,7 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, Event, Face, GoalsNone, GoalsNudgedOutcome, RefusalCode, ViewKind,
+    ClientOp, ClientRequest, DataType, Event, Face, GoalsNone, GoalsNudgedOutcome, PluginEntry,
+    RefusalCode, ViewKind,
 };
 use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
@@ -150,6 +151,7 @@ fn install(tag: &str) -> (Scratch, Settings) {
         day_start: 120,
         lang: "en",
         launcher,
+        config: root.join("paseka.toml"),
         bin_dir: bin_dir(),
         hive: None,
         inbox: None,
@@ -812,6 +814,11 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         text: None,
         offer_id: None,
         used: None,
+        connector: None,
+        dashboard: None,
+        session: None,
+        state: None,
+        code: None,
     }
 }
 
@@ -1362,9 +1369,21 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
     assert_eq!(n.exclude, ["nutrition"]);
 }
 
+/// An `engine.day_start` that puts the logical day's start `minutes` before the real now (UTC,
+/// the tests' zone): a negative value puts the next boundary `-minutes` after it.
+fn day_start_before_now(minutes: i64) -> u32 {
+    let minute = now().rem_euclid(86_400) / 60;
+    u32::try_from((minute - minutes).rem_euclid(1_440)).unwrap()
+}
+
 #[test]
 fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
-    let (_scratch, settings) = install("goals-gate");
+    let (_scratch, mut settings) = install("goals-gate");
+    // The scenario runs about 2.7 h of host time from the real now. The logical day starts 6 h
+    // before now, so its next boundary is 18 h away and the day never turns inside it; with
+    // the fixed 02:00 the test failed from 23:17 to 02:00 UTC (a boundary 60 minutes after now
+    // reproduces it: no offer "after M").
+    settings.day_start = day_start_before_now(360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
@@ -1978,8 +1997,8 @@ fn activity_goals_feed_the_goal_nudges() {
 /// The garmin package of this repository with its real program (ADR-0151, evals
 /// `plugin.garmin.toggle` and `.rights`): off by default, its only view is the settings page,
 /// the hourly job runs at once on enable and, without the owner's key in the stash, fetches
-/// nothing and says in the status to send /secret; its read tools answer a day without data as
-/// null; off, no job runs. No network is reached: a run without the key never asks the broker.
+/// nothing and says in the status to send /secret; off, no job runs. No network is reached: a
+/// run without the key never asks the broker.
 #[test]
 fn the_garmin_package_is_a_source_plugin_of_the_host() {
     let (scratch, mut settings) = install("garmin");
@@ -2022,16 +2041,39 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
         first.contains("/secret") && first.contains("GARMIN_API_KEY"),
         "{first}"
     );
-    let day = host
-        .call("garmin", "garmin_day", Map::new(), Face::Agent, "ru")
-        .unwrap();
-    assert_eq!(day["steps"], Value::Null);
     let synced = host
         .call("garmin", "garmin_sync", Map::new(), Face::Agent, "ru")
         .unwrap();
     assert_eq!(synced["synced"], json!(false));
     host.disable("garmin", "ru").unwrap();
     assert_eq!(host.run_jobs(start + 3_600), None);
+}
+
+/// The client operation `plugins` lists each real package's declared data types (ADR-0160
+/// section 6): garmin provides and activity consumes steps and workouts, nutrition neither.
+#[test]
+fn the_plugins_operation_gives_the_packages_data_types() {
+    let (_scratch, settings) = install("data-types");
+    for name in ["activity", "garmin"] {
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins")
+                .join(name),
+            &settings.dir.join(name),
+        );
+    }
+    let host = Host::open(settings).unwrap();
+    let answer = client::handle(&host, &request(ClientOp::Plugins, None));
+    assert!(answer.ok, "{answer:?}");
+    let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
+    let types = |name: &str| {
+        let entry = entries.iter().find(|e| e.name == name).unwrap();
+        (entry.provides.clone(), entry.consumes.clone())
+    };
+    let both = Some(vec![DataType::StepsDay, DataType::Workout]);
+    assert_eq!(types("garmin"), (both.clone(), Some(vec![])));
+    assert_eq!(types("activity"), (Some(vec![]), both));
+    assert_eq!(types("nutrition"), (Some(vec![]), Some(vec![])));
 }
 
 /// A package declaring C12 before 0.1.6 (nutrition declares 0.1.3 with a network host) gets

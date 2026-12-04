@@ -40,7 +40,7 @@ pub struct Settings {
     pub engine_connect_timeout: Duration,
     /// Bound of a whole C6 call, connect included.
     pub engine_call_timeout: Duration,
-    /// Speech to text of voice notes; none without `telegram.stt_env_file`.
+    /// Speech to text of voice notes with the key from the stash; none without a stash directory.
     pub stt: Option<SttConfig>,
     /// Echo each voice transcript to the owner before its turn (`telegram.stt_echo_transcripts`).
     pub stt_echo_transcripts: bool,
@@ -132,6 +132,16 @@ pub fn load_bot(flag: Option<&Path>) -> Result<Config, SettingsError> {
     Reader(&file).bot()
 }
 
+/// Decodes the config file as [`Settings::load`] does and reads only the `stash` keys; it creates
+/// nothing.
+///
+/// # Errors
+/// No file is found, it is unreadable or refused by the decoder, or a `stash` key is invalid.
+pub fn load_stash(flag: Option<&Path>) -> Result<StashSettings, SettingsError> {
+    let file = File::read(flag).map_err(|e| fail(e.to_string()))?;
+    Reader(&file).stash()
+}
+
 impl AlertSettings {
     /// Decodes the config file as [`Transport::load`] does and reads `inbox.socket` and
     /// `engine.language` besides.
@@ -214,14 +224,14 @@ impl Reader<'_> {
             self.seconds("telegram.engine_connect_timeout", ENGINE_CONNECT_TIMEOUT)?;
         let engine_call_timeout =
             self.seconds("telegram.engine_call_timeout", ENGINE_CALL_TIMEOUT)?;
-        let stt = self.stt()?;
+        let stash = self.stash()?;
+        let stt = self.stt(stash.dir.as_deref())?;
         let stt_echo_transcripts = self.flag("telegram.stt_echo_transcripts", true);
         let zone = self.zone()?;
         let reactions = self.reactions()?;
         let guest_gate = self.guest_gate()?;
         let language = self.0.language().map_err(|e| fail(e.to_string()))?;
         let install_language = self.0.get("engine.language").is_some().then_some(language);
-        let stash = self.stash()?;
         // Last, so a config that fails a check leaves nothing behind.
         let attachments_dir = self.attachments_dir()?;
         Ok(Settings {
@@ -327,12 +337,12 @@ impl Reader<'_> {
         }))
     }
 
-    /// The endpoint keys are checked even without the env-file that turns the client on.
-    fn stt(&self) -> Result<Option<SttConfig>, SettingsError> {
+    /// The endpoint keys are checked even without the stash directory the key is read from.
+    fn stt(&self, stash_dir: Option<&Path>) -> Result<Option<SttConfig>, SettingsError> {
         let base_url = self.url("telegram.stt_base_url")?;
         let model = self.text("telegram.stt_model")?;
-        Ok(self.text("telegram.stt_env_file")?.map(|env_file| {
-            let mut config = SttConfig::new(PathBuf::from(env_file));
+        Ok(stash_dir.map(|dir| {
+            let mut config = SttConfig::new(dir.to_path_buf());
             if let Some(base_url) = base_url {
                 config.base_url = base_url;
             }

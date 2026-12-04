@@ -100,7 +100,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C9",
-        version: "0.30.0",
+        version: "0.31.0",
         file: "c9-paseka-toml.schema.json",
         title: "paseka.toml",
         status: "draft",
@@ -121,7 +121,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C12",
-        version: "0.1.7",
+        version: "0.1.12",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",

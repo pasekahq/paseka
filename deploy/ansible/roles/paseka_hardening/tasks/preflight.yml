@@ -1,0 +1,154 @@
+---
+# Everything that can be checked before a change. A failure here changes nothing on the host.
+- name: The distribution is supported
+  ansible.builtin.assert:
+    that: >-
+      (ansible_facts['distribution'] == 'Ubuntu'
+       and ansible_facts['distribution_version'] in ['24.04', '26.04'])
+      or (ansible_facts['distribution'] == 'Debian'
+          and ansible_facts['distribution_release'] in ['trixie', 'forky'])
+    fail_msg: >-
+      {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+      ({{ ansible_facts['distribution_release'] }}) is not supported. Supported: Ubuntu 24.04 and
+      26.04 LTS, Debian 13 (trixie) and Debian testing (forky).
+    quiet: true
+
+- name: The variables are valid
+  ansible.builtin.assert:
+    that:
+      - paseka_hardening_probe in ['controller', 'manual']
+      - paseka_hardening_probe_via in ['jump', 'direct']
+      - paseka_hardening_openssh_source in ['auto', 'distro', 'backport']
+      - paseka_hardening_ssh_port | int > 0
+      - paseka_hardening_probe_port | int > 0
+      - paseka_hardening_probe_port | int != paseka_hardening_ssh_port | int
+      - paseka_hardening_admin_pubkeys | select('match', '^ssh-mldsa44-ed25519 ') | list | length
+        == paseka_hardening_admin_pubkeys | length
+    fail_msg: >-
+      Check the role's variables (README.md): probe is controller or manual, probe_via jump or
+      direct, openssh_source auto, distro or backport, the probe port differs from the ssh port,
+      and every key of paseka_hardening_admin_pubkeys is an ssh-mldsa44-ed25519 key.
+    quiet: true
+
+- name: Read the connection's account and ssh endpoint
+  ansible.builtin.shell: |
+    id -un
+    printf '%s\n' "${SSH_CONNECTION:-}"
+  become: false
+  changed_when: false
+  register: _ph_conn
+
+- name: Resolve the admin account and the connection
+  ansible.builtin.set_fact:
+    _ph_admin: "{{ paseka_hardening_admin_user | default('', true) or _ph_conn.stdout_lines[0] }}"
+    _ph_connection_user: "{{ _ph_conn.stdout_lines[0] }}"
+    _ph_connection_host: "{{ ansible_host | default(inventory_hostname) }}"
+    # The server-side port of this ssh connection; the ssh port when it is not ssh (a local run).
+    _ph_connection_port: >-
+      {{ ((_ph_conn.stdout_lines[1] | default('')).split() + ['', '', '', ''])[3]
+         | default(paseka_hardening_ssh_port, true) | int }}
+    _ph_connection_args: >-
+      {{ ansible_ssh_common_args | default('') }} {{ ansible_ssh_extra_args | default('') }}
+    _ph_connection_key: "{{ ansible_ssh_private_key_file | default(ansible_private_key_file | default('')) }}"
+
+- name: The admin account is not root
+  ansible.builtin.assert:
+    that: _ph_admin != 'root'
+    fail_msg: >-
+      root will not be allowed to log in over ssh. Set paseka_hardening_admin_user to an account
+      that may use sudo (create one first: adduser NAME && usermod -aG sudo NAME).
+    quiet: true
+
+- name: Look the admin account up
+  ansible.builtin.command: getent passwd {{ _ph_admin | quote }}
+  changed_when: false
+  failed_when: false
+  register: _ph_passwd
+
+- name: The admin account exists
+  ansible.builtin.assert:
+    that: _ph_passwd.rc == 0
+    fail_msg: "The account {{ _ph_admin }} does not exist on the host; create it first."
+    quiet: true
+
+- name: Ask sudo what the admin account may run
+  ansible.builtin.command: sudo -n -l -U {{ _ph_admin | quote }}
+  changed_when: false
+  failed_when: false
+  register: _ph_sudo
+
+- name: The admin account may use sudo
+  ansible.builtin.assert:
+    that:
+      - _ph_sudo.rc == 0
+      - "'may run the following commands' in _ph_sudo.stdout"
+    fail_msg: >-
+      {{ _ph_admin }} may not use sudo ({{ (_ph_sudo.stdout ~ ' ' ~ _ph_sudo.stderr) | trim }}).
+      With root logins off it would be the only way to administer the host: add it to group sudo
+      first (usermod -aG sudo {{ _ph_admin }}).
+    quiet: true
+
+- name: AllowUsers holds the admin account
+  ansible.builtin.assert:
+    that: paseka_hardening_ssh_allow_users | length == 0 or _ph_admin in paseka_hardening_ssh_allow_users
+    fail_msg: "paseka_hardening_ssh_allow_users must hold {{ _ph_admin }}."
+    quiet: true
+
+- name: Controller checks
+  when: paseka_hardening_probe == 'controller'
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Read the controller's ssh version
+      ansible.builtin.command: "{{ paseka_hardening_controller_ssh }} -V"
+      changed_when: false
+      failed_when: false
+      register: _ph_client
+
+    - name: The controller's ssh is OpenSSH 10.6 or newer
+      ansible.builtin.assert:
+        that:
+          - _ph_client.rc == 0
+          - (_ph_client.stderr | default('')).split(',')[0].split('_')[-1].split('p')[0] | default('0', true)
+            is version('10.6', '>=')
+        fail_msg: >-
+          The ssh client on this machine ({{ paseka_hardening_controller_ssh }}:
+          {{ (_ph_client.stderr | default('') or _ph_client.msg | default('')) | trim }}) cannot use
+          ssh-mldsa44-ed25519 keys; that needs OpenSSH 10.6 or newer. Install a newer OpenSSH
+          (README.md, "Your computer") and point paseka_hardening_controller_ssh at it, or run with
+          paseka_hardening_probe=manual and log in from a computer that has it.
+        quiet: true
+
+    - name: Look the probe key up
+      ansible.builtin.stat:
+        path: "{{ paseka_hardening_probe_private_key | expanduser }}.pub"
+      register: _ph_probe_pub_stat
+
+    - name: The probe key's public half exists
+      ansible.builtin.assert:
+        that: _ph_probe_pub_stat.stat.exists
+        fail_msg: >-
+          {{ paseka_hardening_probe_private_key }}.pub not found. Make the key with
+          ssh-keygen -t mldsa44-ed25519 (README.md) or set paseka_hardening_probe_private_key.
+        quiet: true
+
+    - name: Read the probe key's public half
+      ansible.builtin.set_fact:
+        _ph_probe_pub: "{{ lookup('ansible.builtin.file', (paseka_hardening_probe_private_key | expanduser) ~ '.pub') | trim }}"
+
+    - name: The probe key is an ssh-mldsa44-ed25519 key
+      ansible.builtin.assert:
+        that: _ph_probe_pub is match('ssh-mldsa44-ed25519 ')
+        fail_msg: >-
+          {{ paseka_hardening_probe_private_key }} is a {{ _ph_probe_pub.split()[0] }} key; the
+          host will accept only ssh-mldsa44-ed25519 keys. Make one with
+          ssh-keygen -t mldsa44-ed25519 (README.md).
+        quiet: true
+
+- name: Manual probe needs a key to authorize
+  ansible.builtin.assert:
+    that: paseka_hardening_probe == 'controller' or paseka_hardening_admin_pubkeys | length > 0
+    fail_msg: >-
+      With paseka_hardening_probe=manual give the public half of your ssh-mldsa44-ed25519 key in
+      paseka_hardening_admin_pubkeys.
+    quiet: true

@@ -10,7 +10,8 @@ use paseka_garden::model::{
 };
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::{
-    HISTORY_WEIGHT, PointerGate, SearchError, SearchParams, Searcher, index_missing, pointers,
+    DENSE_WEIGHT, HISTORY_WEIGHT, PointerGate, RRF_K, SearchError, SearchParams, Searcher,
+    index_missing, pointers,
 };
 use paseka_garden::store::{Indexed, Store};
 
@@ -337,6 +338,22 @@ fn order(s: &Searcher<'_>, q: &str, p: &SearchParams) -> Vec<Indexed> {
 }
 
 #[test]
+fn the_default_profile_is_rrf_k_5_with_dense_weight_2() {
+    // The profile the owner's gold set promoted on 2026-12-03 (ADR-0045 amendment).
+    let p = SearchParams::at(NOW);
+    assert!((p.rrf_k - 5.0).abs() < f32::EPSILON, "{}", p.rrf_k);
+    assert!(
+        (p.dense_weight - 2.0).abs() < f32::EPSILON,
+        "{}",
+        p.dense_weight
+    );
+    assert!((p.lexical_weight - 1.0).abs() < f32::EPSILON);
+    assert!((p.rrf_k - RRF_K).abs() < f32::EPSILON);
+    assert!((p.dense_weight - DENSE_WEIGHT).abs() < f32::EPSILON);
+    assert!(p.validate().is_ok());
+}
+
+#[test]
 fn history_evidence_ranks_below_a_document_fact() {
     let store = provenance_garden();
     let s = Searcher::new(&store, None, &NoReranker);
@@ -354,10 +371,10 @@ fn history_evidence_ranks_below_a_document_fact() {
     let hits = s.search("shoe size 45", &p).unwrap();
     let ids: Vec<Indexed> = hits.iter().map(|h| h.id.clone()).collect();
     assert_eq!(ids, [hit("f-doc"), hit("f-chat")], "still in the top k");
-    // Ranks 2 and 1 of the lexical side: 1/2 and 1/1 times the weight.
-    assert!((hits[0].score - 0.5).abs() < 1e-6);
+    // Ranks 2 and 1 of the lexical side: 1/(5+2) and 1/(5+1) times the weight.
+    assert!((hits[0].score - 1.0 / 7.0).abs() < 1e-6);
     assert!(
-        (hits[1].score - 0.1).abs() < 1e-6,
+        (hits[1].score - 0.1 / 6.0).abs() < 1e-6,
         "the score is the weighted one: {}",
         hits[1].score
     );

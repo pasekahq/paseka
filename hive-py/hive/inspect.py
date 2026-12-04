@@ -322,10 +322,29 @@ def unit_view(probe, unit, runner_pid=None):
             'commands': commands(procs, runner_pid)}, procs
 
 
-def head_waits(probe, r, executor, looked=0):
+def default_repo(cwd, workdir):
+    """owner/name of the GitHub `origin` of the process's cwd, else of the card workspace's only GitHub repository (the
+    workspace itself or a top-level directory); None when neither names one. A command without --repo gets it as
+    gh's explicit --repo: gh started outside a git repository fails, and the watchdog's sandbox may not read the
+    head's cwd at all."""
+    def origin(d):
+        m = GITHUB_REMOTE.search(git(d, 'remote', 'get-url', 'origin') or '')
+        return m.group(1) if m else None
+    if cwd and os.path.isdir(cwd) and (repo := origin(cwd)):
+        return repo
+    if not workdir or not os.path.isdir(workdir):
+        return None
+    root = Path(workdir)
+    subdirs = sorted(d for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / '.git').exists())
+    found = {origin(d) for d in (([root] if (root / '.git').exists() else []) + subdirs)[:MAX_REPOS]} - {None}
+    return found.pop() if len(found) == 1 else None
+
+
+def head_waits(probe, r, executor, looked=0, workdir=None):
     """One active run's head seen from outside: its unit's processes and commands (none for an external `executor`),
     the other units their command lines name, and the pull requests and workflow runs the processes of both wait on,
     each with its state through `gh` and the unit whose process names it, at most MAX_PULLS lookups counting `looked`.
+    A command without --repo is looked up in `default_repo` of its cwd and the card's `workdir`.
     Returns (entry fields, looked); `pulse` and the watchdog both read heads through it."""
     entry, procs = {}, []
     if r['vendor'] == executor:
@@ -345,19 +364,21 @@ def head_waits(probe, r, executor, looked=0):
         if looked >= MAX_PULLS:
             break
         looked += 1
+        repo = repo or default_repo(cwd, workdir)
         waits.append(dict(checks_summary(probe.pull(number, repo, cwd)), pr=number, repo=repo,
                           waiting_s=age, command=line, unit=unit))
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        repo = REPO_FLAG.search(p['scan'])
+        flag = REPO_FLAG.search(p['scan'])
         for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), repo.group(1) if repo else None)
+            key = (int(m.group(1)), flag.group(1) if flag else None)
             if key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
             looked += 1
-            wf.append(dict(probe.workflow_run(key[0], key[1], p['cwd']), run=key[0], repo=key[1],
+            repo = key[1] or default_repo(p['cwd'], workdir)
+            wf.append(dict(probe.workflow_run(key[0], repo, p['cwd']), run=key[0], repo=repo,
                            waiting_s=p['age_s'], command=p['cmdline'], unit=p['unit']))
     entry['workflow_runs'] = wf
     return entry, looked
@@ -375,7 +396,7 @@ def pulse(conn, card, probe, now, workspace_state=True):
                  'effort': r['effort'], 'status': r['status'], 'unit': r['unit'], 'pid': r['pid'],
                  'started_at': r['started_at'], 'running_s': round(now - r['started_at'], 1),
                  'heartbeat_age_s': round(now - r['heartbeat_at'], 1) if r['heartbeat_at'] else None}
-        found, looked = head_waits(probe, r, card['executor'], looked)
+        found, looked = head_waits(probe, r, card['executor'], looked, card['workdir'])
         entry.update(found)
         entry['waiting_on'] = waiting_on(entry)
         entry.update(recent_actions(r['run_dir'], r['vendor']))

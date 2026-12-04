@@ -1,0 +1,40 @@
+---
+# unattended-upgrades with the distribution's own origins (Debian-Security, Ubuntu
+# <codename>-security); a daily list update and upgrade by apt's timers.
+- name: Install unattended-upgrades
+  ansible.builtin.apt:
+    name: [unattended-upgrades, apt-listchanges]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Turn the daily update and upgrade on
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      // Managed by Ansible: paseka deploy/ansible, role paseka_hardening (ADR-0162).
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Set the reboot policy
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52paseka-unattended-upgrades
+    content: |
+      // Managed by Ansible: paseka deploy/ansible, role paseka_hardening (ADR-0162).
+      Unattended-Upgrade::Automatic-Reboot "{{ 'true' if paseka_hardening_auto_reboot | bool else 'false' }}";
+      Unattended-Upgrade::Automatic-Reboot-Time "{{ paseka_hardening_auto_reboot_time }}";
+      Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Start apt's timers at boot and now
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [apt-daily.timer, apt-daily-upgrade.timer]

@@ -87,7 +87,8 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order; the background-work text is set by [`Core::defaults`]. The
+/// The guidance texts in prompt order; the background-work and memory texts are set by
+/// [`Core::defaults`] in the install language. The
 /// last one never reaches the system prompt: it frames the `<goals-today>` block of an owner turn
 /// with an offer (ADR-0143 section 6).
 const GUIDANCE: [(&str, &str); 5] = [
@@ -159,6 +160,17 @@ is done before its result has arrived.";
 /// The seed of `background_work` in Russian, a locale file.
 const BACKGROUND_WORK_RU: &str = include_str!("background_work.ru.md");
 
+/// The seed of `memory_guidance` in Russian, a locale file (ADR-0161).
+const MEMORY_GUIDANCE_RU: &str = include_str!("memory_guidance.ru.md");
+
+/// The seed of `memory_guidance` in `language`.
+fn memory_guidance(language: Language) -> &'static str {
+    match language {
+        Language::En => super::MEMORY_GUIDANCE,
+        Language::Ru => py_strip(MEMORY_GUIDANCE_RU),
+    }
+}
+
 /// The seed of `background_work` in `language`.
 fn background_work(language: Language) -> &'static str {
     match language {
@@ -183,7 +195,8 @@ pub struct Core {
 
 impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
-    /// or says that no task board is configured, and the background-work text is in `language`.
+    /// or says that no task board is configured, and the background-work and memory texts are in
+    /// `language`.
     pub fn defaults(task_board: Option<&Path>, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
@@ -202,10 +215,10 @@ impl Core {
                 Item {
                     id,
                     kind: Kind::Guidance,
-                    text: if id == BACKGROUND_WORK {
-                        background_work(language)
-                    } else {
-                        text
+                    text: match id {
+                        BACKGROUND_WORK => background_work(language),
+                        MEMORY_GUIDANCE => memory_guidance(language),
+                        _ => text,
                     }
                     .to_owned(),
                 }

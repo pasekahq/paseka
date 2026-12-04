@@ -68,9 +68,10 @@ they answer lexical with `lexical_only: true`.
 A fact or a record whose evidence is a history archive item (`source_ref` starting with
 `archive:`, what the night lifts from past conversations) has its fused score multiplied by
 `SearchParams::history_weight`, 0.1 by default, before the reranker and the cut to `k`; the hit's
-`score` is the weighted one (ADR-0081). With `rrf_k = 0` a history hit needs a ten times better
-rank than a hit of other evidence to pass it, and it still ranks first when nothing else
-matches. The weight is a constant of the build, not a key of `paseka.toml`.
+`score` is the weighted one (ADR-0081). The fusion is RRF with `rrf_k = 5`, dense weight 2 and
+lexical weight 1 (ADR-0045, amended 2026-12-03), so a history hit at rank `h` of a source passes
+a hit of other evidence at rank `d` only when `d > 45 + 10h`, and it still ranks first when
+nothing else matches. These knobs are constants of the build, not keys of `paseka.toml`.
 
 The seedbed records the night has not processed answer beside the facts (ADR-0055 section 3). A
 record has no vector, so it ranks by the lexical side alone, and it answers a request from its

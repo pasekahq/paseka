@@ -60,8 +60,9 @@ pub struct Web {
     pub helper: PathBuf,
     /// Base URL of the Exa API; `/search` and `/contents` are appended.
     pub base_url: String,
-    /// Env-file holding `EXA_API_KEY`; the helper reads it, the engine passes only the path.
-    pub env_file: PathBuf,
+    /// The owner's stash, `None` without a directory; the helper reads `EXA_API_KEY` from it,
+    /// the engine passes only the directory.
+    pub stash_dir: Option<PathBuf>,
     /// Directory of the full texts of truncated pages.
     pub store_dir: PathBuf,
     /// Per-page character budget of a call that names none, within the clamp range.
@@ -75,8 +76,8 @@ pub struct Web {
 pub struct Request {
     /// The Exa base URL.
     pub base_url: String,
-    /// The env-file holding `EXA_API_KEY`.
-    pub env_file: PathBuf,
+    /// The owner's stash holding `EXA_API_KEY`, `None` without a directory.
+    pub stash_dir: Option<PathBuf>,
     /// Directory of the stored full texts.
     pub store_dir: PathBuf,
     /// Overall limit of the Exa call.
@@ -111,7 +112,7 @@ impl Request {
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let mut out = json!({
             "base_url": self.base_url,
-            "env_file": self.env_file.to_string_lossy(),
+            "stash_dir": self.stash_dir.as_ref().map(|dir| dir.to_string_lossy()),
             "store_dir": self.store_dir.to_string_lossy(),
             "timeout_ms": timeout_ms,
         });
@@ -166,7 +167,10 @@ impl Request {
         };
         Ok(Self {
             base_url: text("base_url")?.to_owned(),
-            env_file: PathBuf::from(text("env_file")?),
+            stash_dir: match object.get("stash_dir") {
+                Some(Value::Null) => None,
+                _ => Some(PathBuf::from(text("stash_dir")?)),
+            },
             store_dir: PathBuf::from(text("store_dir")?),
             timeout: Duration::from_millis(number("timeout_ms")?),
             op,
@@ -295,7 +299,7 @@ enum Failure {
 fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
     let request = Request {
         base_url: web.base_url.clone(),
-        env_file: web.env_file.clone(),
+        stash_dir: web.stash_dir.clone(),
         store_dir: web.store_dir.clone(),
         timeout: web.timeout,
         op,

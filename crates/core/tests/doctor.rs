@@ -1,6 +1,6 @@
-//! `paseka-inbox doctor`: the version checks, the units and sockets checks through their public
-//! functions, the user runtime directory of `systemctl --user`, and the binary on a fake
-//! `systemctl` with an unusable config.
+//! `paseka-inbox doctor`: the version checks, the units and sockets checks and the connector
+//! lines through their public functions, the user runtime directory of `systemctl --user`, and
+//! the binary on a fake `systemctl` with an unusable config.
 
 mod common;
 
@@ -11,9 +11,11 @@ use std::path::Path;
 use std::process::Command;
 
 use common::Scratch;
+use common::checks::{CALENDAR, Checks, GMAIL, SECRETS, put, put_google, put_keys, tg_beside};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
-use paseka_core::doctor::{self, Enabled, Line};
+use paseka_core::doctor::{self, Checked, Enabled, Line};
+use paseka_stash::connectors;
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 
@@ -232,11 +234,11 @@ fn the_sockets_check_passes_only_when_every_named_path_is_a_socket() {
     );
 }
 
-#[test]
-fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
-    let dir = Scratch::new();
-    let bin = dir.0.join("bin");
-    fs::create_dir(&bin).expect("bin");
+/// `paseka-inbox doctor --config config` under `dir` with a fake `systemctl` as the only command
+/// on `PATH` and the connectors' checks sent to `checks`: its exit status and stdout.
+fn doctor_on(dir: &Path, config: &Path, checks: Option<&Checks>) -> (Option<i32>, String) {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
     let systemctl = bin.join("systemctl");
     fs::write(
         &systemctl,
@@ -253,23 +255,36 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     )
     .expect("fake systemctl");
     fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).expect("chmod");
-    let missing = dir.0.join("missing.toml");
-
-    let output = Command::new(INBOX)
+    let mut command = Command::new(INBOX);
+    if let Some(checks) = checks {
+        command.env("PASEKA_CONNECTOR_TEST_URL", &checks.url);
+    }
+    let output = command
         .args(["doctor", "--config"])
-        .arg(&missing)
+        .arg(config)
         .env("PATH", &bin)
-        .env("XDG_RUNTIME_DIR", &dir.0)
-        .env("HOME", &dir.0)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("HOME", dir)
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .output()
         .expect("run doctor");
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).expect("UTF-8"),
+    )
+}
 
-    assert_eq!(output.status.code(), Some(1));
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+#[test]
+fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
+    let dir = Scratch::new();
+    let missing = dir.0.join("missing.toml");
+
+    let (code, stdout) = doctor_on(&dir.0, &missing, None);
+
+    assert_eq!(code, Some(1));
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 7, "{stdout}");
+    assert_eq!(lines.len(), 13, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -288,6 +303,260 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
+    for (line, name) in
+        lines[7..]
+            .iter()
+            .zip(["garmin", "exa", "groq", "github", "cloudflare", "google"])
+    {
+        assert!(line.starts_with(&format!("FAIL {name}: ")), "{line}");
+    }
+}
+
+#[test]
+fn a_connector_env_file_left_in_the_config_fails_naming_the_line_to_delete_and_the_stash_entry() {
+    for (section, key, secret) in [
+        ("engine", "web_env_file", "EXA_API_KEY"),
+        ("telegram", "stt_env_file", "GROQ_API_KEY"),
+    ] {
+        let dir = Scratch::new();
+        let config = dir.0.join("paseka.toml");
+        fs::write(
+            &config,
+            format!("[{section}]\n{key} = \"/synthetic/old.env\"\n"),
+        )
+        .expect("config");
+
+        let (code, stdout) = doctor_on(&dir.0, &config, None);
+
+        assert_eq!(code, Some(1));
+        let refusal = format!(
+            "config {} line 2: {section}.{key} is not read, its key lives in the stash: delete \
+             the line and send the bot /secret {secret} with the key",
+            config.display()
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line
+                    == format!("FAIL sockets: {refusal}, fix paseka.toml or pass --config")),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
+fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_key() {
+    tg_beside(Path::new(INBOX));
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let config = dir.0.join("paseka.toml");
+    fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
+    let checks = Checks::start();
+    let google = "ok google: not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot \
+                  /secret GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client \
+                  from Google Cloud Console";
+    let last = |checks: &Checks| {
+        let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
+        for secret in SECRETS {
+            assert!(
+                !stdout.contains(secret),
+                "a secret is in the output: {stdout}"
+            );
+        }
+        let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
+        assert_eq!(lines[lines.len() - 1], google);
+        lines[lines.len() - 5..lines.len() - 1].to_vec()
+    };
+    let exa = "the contents call of one page at api.exa.ai";
+    let groq = "the model list at api.groq.com";
+    let github = "the signed-in user at api.github.com";
+    let cloudflare = "the token verification at api.cloudflare.com";
+
+    assert_eq!(
+        last(&checks),
+        [
+            "ok exa: not connected: no EXA_API_KEY in the stash",
+            "ok groq: not connected: no GROQ_API_KEY in the stash",
+            "ok github: not connected: no GITHUB_TOKEN in the stash",
+            "ok cloudflare: not connected: no CLOUDFLARE_API_TOKEN in the stash"
+        ]
+    );
+    assert!(checks.requests.try_recv().is_err());
+
+    put_keys(
+        &stash,
+        &[
+            "EXA_API_KEY",
+            "GROQ_API_KEY",
+            "GITHUB_TOKEN",
+            "CLOUDFLARE_API_TOKEN",
+        ],
+    );
+    assert_eq!(
+        last(&checks),
+        [
+            format!("ok exa: connected: {exa} answered HTTP 200"),
+            format!("ok groq: connected: {groq} answered HTTP 200"),
+            format!("ok github: connected: {github} answered HTTP 200"),
+            format!("ok cloudflare: connected: {cloudflare} answered HTTP 200")
+        ]
+    );
+    checks.answer("401 Unauthorized");
+    assert_eq!(
+        last(&checks),
+        [
+            format!(
+                "FAIL exa: paseka-tg connector: {exa} answered HTTP 401, send the bot /secret \
+                 with the name EXA_API_KEY and a key that works"
+            ),
+            format!(
+                "FAIL groq: paseka-tg connector: {groq} answered HTTP 401, send the bot /secret \
+                 with the name GROQ_API_KEY and a key that works"
+            ),
+            format!(
+                "FAIL github: paseka-tg connector: {github} answered HTTP 401, send the bot \
+                 /secret with the name GITHUB_TOKEN and a key that works"
+            ),
+            format!(
+                "FAIL cloudflare: paseka-tg connector: {cloudflare} answered HTTP 401, send the \
+                 bot /secret with the name CLOUDFLARE_API_TOKEN and a key that works"
+            )
+        ]
+    );
+    let requests: Vec<String> = checks.requests.try_iter().collect();
+    assert_eq!(
+        requests,
+        [
+            "POST /contents HTTP/1.1",
+            "GET /openai/v1/models HTTP/1.1",
+            "GET /user HTTP/1.1",
+            "GET /client/v4/user/tokens/verify HTTP/1.1",
+            "POST /contents HTTP/1.1",
+            "GET /openai/v1/models HTTP/1.1",
+            "GET /user HTTP/1.1",
+            "GET /client/v4/user/tokens/verify HTTP/1.1"
+        ]
+    );
+}
+
+#[test]
+fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_secret() {
+    tg_beside(Path::new(INBOX));
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let config = dir.0.join("paseka.toml");
+    fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
+    let checks = Checks::start();
+    let google = |checks: &Checks| {
+        let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
+        for secret in SECRETS {
+            assert!(
+                !stdout.contains(secret),
+                "a secret is in the output: {stdout}"
+            );
+        }
+        stdout.lines().last().expect("a line").to_owned()
+    };
+    let refresh = "the token refresh at oauth2.googleapis.com";
+
+    put_google(&stash, None);
+    assert_eq!(
+        google(&checks),
+        "ok google: not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on \
+         Settings -> Connectors and allow it on Google's screen"
+    );
+    put_google(&stash, Some(&format!("{GMAIL} {CALENDAR}")));
+    checks.answer_with(
+        "200 OK",
+        &format!(r#"{{"access_token": "access-0000", "scope": "{GMAIL}"}}"#),
+    );
+    assert_eq!(
+        google(&checks),
+        format!("ok google: connected: {refresh} answered HTTP 200")
+    );
+    checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
+    assert_eq!(
+        google(&checks),
+        format!(
+            "FAIL google: paseka-tg connector: {refresh} answered HTTP 400 invalid_grant, \
+             consent again: tick its services on Settings -> Connectors and allow them on \
+             Google's screen"
+        )
+    );
+    put(
+        &stash,
+        "GOOGLE_OAUTH_CLIENT",
+        r#"{"web": {"client_id": "a"}}"#,
+    );
+    assert_eq!(
+        google(&checks),
+        "FAIL google: paseka-tg connector: GOOGLE_OAUTH_CLIENT is not the JSON of a Web \
+         application OAuth client from Google Cloud Console, send the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web application \
+         OAuth client from Google Cloud Console"
+    );
+    let requests: Vec<String> = checks.requests.try_iter().collect();
+    assert_eq!(requests, ["POST /token HTTP/1.1", "POST /token HTTP/1.1"]);
+}
+
+#[test]
+fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_todo() {
+    let garmin = connectors::find("garmin").expect("garmin is in the registry");
+    let none = "not connected: no GARMIN_API_KEY in the stash";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::NotConnected(none.to_owned())),
+        ok(&format!("ok garmin: {none}"))
+    );
+    let passed = "connected: the key-for-token exchange at personal.connectapi.garmin.com \
+                  answered HTTP 200";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Passed(passed.to_owned())),
+        ok(&format!("ok garmin: {passed}"))
+    );
+    let refused = "paseka-tg connector: the key-for-token exchange at \
+                   personal.connectapi.garmin.com answered HTTP 401";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Failed(refused.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {refused}, send the bot /secret with the name GARMIN_API_KEY and a key \
+             that works"
+        ))
+    );
+}
+
+#[test]
+fn a_connector_that_is_unavailable_or_cannot_run_fails_with_its_own_todo() {
+    let garmin = connectors::find("garmin").expect("garmin is in the registry");
+    for (status, checked) in [
+        ("503", Checked::Unavailable as fn(String) -> Checked),
+        ("429", Checked::Unavailable),
+    ] {
+        let line = format!(
+            "paseka-tg connector: the key-for-token exchange at \
+             personal.connectapi.garmin.com answered HTTP {status}"
+        );
+        assert_eq!(
+            doctor::connector(garmin, &checked(line.clone())),
+            fail(&format!(
+                "FAIL garmin: {line}, check again later: the service is limiting calls, failing \
+                 or unreachable"
+            ))
+        );
+    }
+    let missing = "/srv/example/bin/paseka-tg: No such file or directory";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Unrunnable(missing.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {missing}, install the release with deploy/install.sh, which puts \
+             paseka-tg beside paseka"
+        ))
+    );
+    let config = "paseka-tg connector: stash.dir must be an absolute path";
+    assert_eq!(
+        doctor::connector(garmin, &Checked::Config(config.to_owned())),
+        fail(&format!(
+            "FAIL garmin: {config}, fix the stash settings in paseka.toml"
+        ))
+    );
 }
 
 #[test]

@@ -1,0 +1,15 @@
+{
+  "source_ref": "watch:activity:90311",
+  "sport": "trail_running",
+  "source_type": "trail_running",
+  "title": "Morning loop",
+  "start": "2026-01-14T07:05:00",
+  "start_local": "2026-01-14 07:05",
+  "day": "2026-01-14",
+  "duration_s": 3120,
+  "distance_m": 8240,
+  "avg_hr": 148,
+  "elevation_gain_m": 212,
+  "kcal": 610,
+  "steps": 7900
+}

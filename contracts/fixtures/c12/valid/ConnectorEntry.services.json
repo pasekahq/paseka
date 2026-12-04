@@ -1,0 +1,23 @@
+{
+  "name": "google",
+  "title": "Google",
+  "capabilities": [
+    "tools"
+  ],
+  "secret": "GOOGLE_OAUTH_CLIENT",
+  "state": "connected",
+  "observed": "connected: the token refresh at oauth2.googleapis.com answered HTTP 200, granted: gmail",
+  "services": [
+    {
+      "name": "gmail",
+      "title": "Gmail",
+      "granted": true
+    },
+    {
+      "name": "calendar",
+      "title": "Calendar",
+      "granted": false
+    }
+  ],
+  "redirect_uri": "http://127.0.0.1:8760/api/connectors/google/callback"
+}

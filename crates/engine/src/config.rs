@@ -329,12 +329,6 @@ pub const WEB_BASE_URL: Setting = Setting {
     env: "PASEKA_ENGINE_WEB_BASE_URL",
 };
 
-/// The env-file holding `EXA_API_KEY`; required with [`WEB_HELPER`].
-pub const WEB_ENV_FILE: Setting = Setting {
-    key: "engine.web_env_file",
-    env: "PASEKA_ENGINE_WEB_ENV_FILE",
-};
-
 /// Directory of the full texts of pages `web_extract` truncated; required with [`WEB_HELPER`].
 pub const WEB_STORE: Setting = Setting {
     key: "engine.web_store",

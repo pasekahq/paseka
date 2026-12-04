@@ -1,5 +1,5 @@
 id = "plugin.garmin.zeros"
-title = "A re-sync adds nothing; a day without data is null, never 0; one event per changed day"
+title = "A re-sync adds nothing; a day without data sends no record; only changed records are sent"
 tags = ["plugin", "plugin:garmin", "zero", "quick"]
 needs = "installed"
 target = ["container", "vm"]

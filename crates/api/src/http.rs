@@ -37,6 +37,32 @@ impl Request {
             .map(|(_, v)| v)
     }
 
+    /// The value of the query parameter `name` percent-decoded, `+` as a space; none when it is
+    /// absent or does not decode to UTF-8.
+    pub fn param_decoded(&self, name: &str) -> Option<String> {
+        let raw = self.param(name)?.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut at = 0;
+        while at < raw.len() {
+            match raw[at] {
+                b'%' => {
+                    let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
+                    bytes.push(u8::from_str_radix(hex, 16).ok()?);
+                    at += 3;
+                }
+                b'+' => {
+                    bytes.push(b' ');
+                    at += 1;
+                }
+                byte => {
+                    bytes.push(byte);
+                    at += 1;
+                }
+            }
+        }
+        String::from_utf8(bytes).ok()
+    }
+
     /// The value of the first header `name` (lowercase).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers

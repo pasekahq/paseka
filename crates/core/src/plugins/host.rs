@@ -2,10 +2,13 @@
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
 //! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
-//! evening message (`lone`, ADR-0143 section 8), and the cached list of the plugins' open questions
-//! (`waiting`).
+//! evening message (`lone`, ADR-0143 section 8), the cached list of the plugins' open questions
+//! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), and the standard
+//! data types from connectors to their consumers (`data`, ADR-0160).
 
+pub mod connectors;
 pub mod core_settings;
+pub mod data;
 pub mod evening;
 pub mod goals;
 pub mod jobs;
@@ -45,7 +48,8 @@ const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
 const MAX_BACKOFF: i64 = 3_600;
 
-/// The host: its settings, the owner's zone, the registry and one lock per plugin.
+/// The host: its settings, the owner's zone, the registry, one lock per plugin and the OAuth
+/// consents waiting for their state.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
@@ -55,6 +59,7 @@ pub struct Host {
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
     waiting: waiting::Cache,
+    consents: connectors::Consents,
 }
 
 /// The current Unix time in seconds.
@@ -100,6 +105,23 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
                 && !(lo.is_empty() && hi.is_empty())
         }),
     }
+}
+
+/// Whether `text` has the shape `shape`: `9` a digit, any other byte itself.
+fn shaped(text: &str, shape: &str) -> bool {
+    text.len() == shape.len()
+        && text.bytes().zip(shape.bytes()).all(|(c, s)| {
+            if s == b'9' {
+                c.is_ascii_digit()
+            } else {
+                c == s
+            }
+        })
+}
+
+/// Whether `text` is `YYYY-MM-DD`.
+fn is_day(text: &str) -> bool {
+    shaped(text, "9999-99-99")
 }
 
 /// Minutes after midnight of `HH:MM`.
@@ -160,6 +182,7 @@ impl Host {
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             waiting: waiting::Cache::default(),
+            consents: connectors::Consents::default(),
         })
     }
 
@@ -281,6 +304,8 @@ impl Host {
             has_program: m.program.is_some(),
             tabs,
             settings_count: u64::try_from(m.setting.as_ref().map_or(0, Vec::len)).unwrap_or(0),
+            provides: Some(package.provides().iter().map(|p| p.r#type).collect()),
+            consumes: Some(package.consumes().iter().map(|c| c.r#type).collect()),
         }
     }
 
@@ -370,8 +395,8 @@ impl Host {
         answer(response)
     }
 
-    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` row) and answers its result;
-    /// the listener's tool is idempotent on the event's id.
+    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` or `[[consumes]]` row) and
+    /// answers its result; the listener's tool is idempotent on the event's id.
     ///
     /// # Errors
     /// The listener is off or missing, or its run refused.
@@ -619,7 +644,7 @@ impl Host {
 
     /// The `(listener, tool)` pairs that take event `name` of `emitter` now.
     fn listeners(&self, emitter: &str, name: &str) -> Vec<(String, String)> {
-        listeners_among(&self.enabled_packages(), emitter, name)
+        routes(&self.enabled_packages(), emitter, name)
     }
 
     /// The installed packages that are enabled now: one discovery of the manifests and one
@@ -631,13 +656,22 @@ impl Host {
             .collect()
     }
 
-    /// Writes the declared events of a successful response to the outbox in one transaction:
-    /// an answer that files a hundred days is one commit, not a hundred (each a few fsyncs).
+    /// Writes the declared events of a successful response, and its `data.<type>` events with
+    /// their valid records, to the outbox in one transaction: an answer that files a hundred days
+    /// is one commit, not a hundred (each a few fsyncs).
     fn take_events(&self, package: &Package, response: &Response, now: i64) {
         let declared = package.manifest.event.as_deref().unwrap_or_default();
         let mut kept = Vec::new();
+        let mut payloads = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
-            if !declared.iter().any(|d| d.name == event.name) {
+            if data::in_namespace(&event.name) {
+                let Some(payload) = self.data_payload(package, event) else {
+                    continue;
+                };
+                payloads.push(payload);
+            } else if declared.iter().any(|d| d.name == event.name) {
+                payloads.push(Value::Object(event.payload.clone()).to_string());
+            } else {
                 eprintln!(
                     "paseka-plugins: {}: dropped undeclared event {}",
                     package.name(),
@@ -650,10 +684,6 @@ impl Host {
         if kept.is_empty() {
             return;
         }
-        let payloads: Vec<String> = kept
-            .iter()
-            .map(|e| Value::Object(e.payload.clone()).to_string())
-            .collect();
         // The listeners of each event name once per response: an answer that files a hundred
         // days read every manifest a hundred times before (seconds under a slow disk).
         let enabled = self.enabled_packages();
@@ -661,7 +691,7 @@ impl Host {
         for e in &kept {
             listeners
                 .entry(e.name.as_str())
-                .or_insert_with(|| listeners_among(&enabled, package.name(), &e.name));
+                .or_insert_with(|| routes(&enabled, package.name(), &e.name));
         }
         let events: Vec<Emitted<'_>> = kept
             .iter()
@@ -894,6 +924,7 @@ impl Host {
             let payload = json!({ "plugin": name }).to_string();
             self.emit("core", "core.plugin_enabled", None, &payload, now())
                 .map_err(internal)?;
+            self.replay_for(&package, lang);
         }
         self.refresh_goals(&package);
         Ok(self.entry(&package, lang))
@@ -1337,7 +1368,19 @@ impl Host {
     }
 }
 
-/// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`.
+/// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`:
+/// a `data.<type>` event goes to the consumers of the type only, any other to its `[[on]]` rows.
+fn routes(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
+    if data::in_namespace(name) {
+        return data::data_type(name)
+            .map(|ty| data::consumers_among(packages, ty))
+            .unwrap_or_default();
+    }
+    listeners_among(packages, emitter, name)
+}
+
+/// The `(listener, tool)` pairs among the enabled `packages` whose `[[on]]` take event `name` of
+/// `emitter`.
 fn listeners_among(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for package in packages {
@@ -1446,6 +1489,13 @@ mod tests {
         assert!(in_range("1.4.0", "^1.2"));
         assert!(!in_range("1.1.0", "^1.2"));
         assert!(in_range("0.1.0", "0.1.0") && in_range("9.9.9", "*"));
+    }
+
+    #[test]
+    fn shapes_of_days_and_times() {
+        assert!(is_day("2026-12-01") && !is_day("2026-1-01") && !is_day("today"));
+        assert!(shaped("2026-01-14 07:05", "9999-99-99 99:99"));
+        assert!(!shaped("2026-01-14T07:05", "9999-99-99 99:99"));
     }
 
     #[test]

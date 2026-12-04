@@ -1,0 +1,15 @@
+{
+  "name": "moves",
+  "version": "0.2.0",
+  "class": "product",
+  "enabled": true,
+  "title": "Example moves",
+  "summary": "Keeps fictional workouts.",
+  "has_program": true,
+  "tabs": [],
+  "settings_count": 0,
+  "provides": [],
+  "consumes": [
+    "sleep_night"
+  ]
+}

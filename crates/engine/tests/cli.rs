@@ -2395,6 +2395,41 @@ fn the_prompt_cache_mode_reaches_the_turn_compaction_and_classifier_requests() {
 }
 
 #[test]
+fn a_web_env_file_left_in_the_config_refuses_serve_naming_the_stash_entry() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(Vec::new());
+    let db = dir.0.join("journal.sqlite3");
+    let config = write_config(
+        &dir.0,
+        &format!(
+            "{}web_env_file = \"/synthetic/web.env\"\n",
+            config_text(fake.socket(), &db, &dir.0)
+        ),
+    );
+    let out = engine(&dir.0)
+        .arg("serve")
+        .env("PASEKA_CONFIG", &config)
+        .env("PASEKA_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(
+        err.starts_with(&format!("paseka-engine: config {} line ", config.display())),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(
+            ": engine.web_env_file is not read, its key lives in the stash: delete the line and \
+             send the bot /secret EXA_API_KEY with the key\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(turns(&fake).len(), 0);
+    assert!(!dir.0.join("c6.sock").exists());
+}
+
+#[test]
 fn an_unknown_prompt_cache_mode_refuses_run_and_serve_naming_the_key() {
     let dir = Scratch::new();
     let fake = FakeGateway::start(Vec::new());

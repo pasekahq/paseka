@@ -1,7 +1,8 @@
 //! The sync (ADR-0151): the hourly job and the owner's «sync now» read the last days from
-//! Garmin, store what changed and name the changed days, each of which becomes one
-//! `garmin.day_synced`; the history's import reads every workout and the last days of steps once,
-//! after the owner saw its preview.
+//! Garmin, store what changed and name the changed records, which become `data.<type>` events
+//! (ADR-0160);
+//! the history's import reads every workout and the last days of steps once, after the owner saw
+//! its preview.
 
 use std::collections::BTreeSet;
 
@@ -31,8 +32,8 @@ pub const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024;
 /// The most pages of workouts the history reads (100 each).
 pub const MAX_PAGES: u32 = 30;
 
-/// An activity's stored fields that tell a change: day, type, name, duration, distance, steps,
-/// start, average heart rate, elevation gain.
+/// An activity's stored fields: day, type, name, duration, distance, steps, start, average heart
+/// rate, elevation gain, kcal and UTC offset.
 type Stored = (
     String,
     String,
@@ -41,6 +42,8 @@ type Stored = (
     Option<i64>,
     Option<i64>,
     String,
+    Option<i64>,
+    Option<i64>,
     Option<i64>,
     Option<i64>,
 );
@@ -56,8 +59,10 @@ pub struct Source<'a> {
 /// What a sync found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
-    /// The days whose steps or workouts were added or changed.
-    pub changed: BTreeSet<String>,
+    /// The days whose stored steps row was added or changed in any field.
+    pub new_steps: BTreeSet<String>,
+    /// The Garmin ids of the workouts added or changed in any stored field.
+    pub new_workouts: BTreeSet<String>,
     /// Days of steps read.
     pub step_days: usize,
     /// Workouts read.
@@ -111,37 +116,40 @@ fn fetch(
     }
 }
 
-/// Stores `days`; answers the days that were added or changed.
+/// Stores `days` and adds to `found` the days whose row was added or changed.
 ///
 /// # Errors
 /// A database error.
-pub fn store_steps(conn: &Connection, days: &[DaySteps], now: i64) -> Result<Vec<String>, String> {
-    let mut changed = Vec::new();
+pub fn store_steps(
+    conn: &Connection,
+    days: &[DaySteps],
+    now: i64,
+    found: &mut Found,
+) -> Result<(), String> {
     for d in days {
-        let before: Option<(i64, Option<i64>)> = conn
+        let before: Option<(i64, Option<i64>, Option<i64>)> = conn
             .query_row(
-                "SELECT steps, distance_m FROM day WHERE day = ?1",
+                "SELECT steps, distance_m, goal FROM day WHERE day = ?1",
                 params![d.day],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(|e| sql(&e))?;
-        let same = before == Some((d.steps, d.distance_m));
         conn.execute(
             "INSERT INTO day (day, steps, distance_m, goal, synced_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(day) DO UPDATE SET steps = ?2, distance_m = ?3, goal = ?4, synced_at = ?5",
             params![d.day, d.steps, d.distance_m, d.goal, now],
         )
         .map_err(|e| sql(&e))?;
-        if !same {
-            changed.push(d.day.clone());
+        if before != Some((d.steps, d.distance_m, d.goal)) {
+            found.new_steps.insert(d.day.clone());
         }
     }
-    Ok(changed)
+    Ok(())
 }
 
-/// Stores `list` under the logical day of each start; answers the days that gained or changed a
-/// workout (both days when a workout moved).
+/// Stores `list` under the logical day of each start and adds to `found` the workouts added or
+/// changed in any stored field.
 ///
 /// # Errors
 /// A database error.
@@ -150,8 +158,8 @@ pub fn store_activities(
     list: &[Activity],
     day_start: i64,
     now: i64,
-) -> Result<Vec<String>, String> {
-    let mut changed = Vec::new();
+    found: &mut Found,
+) -> Result<(), String> {
     for a in list {
         let Some(day) = day_of_start(&a.start_local, day_start) else {
             continue;
@@ -159,7 +167,7 @@ pub fn store_activities(
         let before: Option<Stored> = conn
             .query_row(
                 "SELECT day, kind, name, duration_s, distance_m, steps, start_local, avg_hr,
-                        elevation_gain_m
+                        elevation_gain_m, kcal, utc_offset
                  FROM activity WHERE id = ?1",
                 params![a.id],
                 |r| {
@@ -173,6 +181,8 @@ pub fn store_activities(
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
                     ))
                 },
             )
@@ -188,15 +198,17 @@ pub fn store_activities(
             a.start_local.clone(),
             a.avg_hr,
             a.elevation_gain_m,
+            a.kcal,
+            a.utc_offset,
         );
         conn.execute(
             "INSERT INTO activity
                (id, day, kind, name, start_local, duration_s, distance_m, steps, kcal, synced_at,
-                avg_hr, elevation_gain_m)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                avg_hr, elevation_gain_m, utc_offset)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET day = ?2, kind = ?3, name = ?4, start_local = ?5,
                duration_s = ?6, distance_m = ?7, steps = ?8, kcal = ?9, synced_at = ?10,
-               avg_hr = ?11, elevation_gain_m = ?12",
+               avg_hr = ?11, elevation_gain_m = ?12, utc_offset = ?13",
             params![
                 a.id,
                 day,
@@ -209,20 +221,16 @@ pub fn store_activities(
                 a.kcal,
                 now,
                 a.avg_hr,
-                a.elevation_gain_m
+                a.elevation_gain_m,
+                a.utc_offset
             ],
         )
         .map_err(|e| sql(&e))?;
-        match before {
-            Some(old) if old == now_row => {}
-            Some(old) => {
-                changed.push(old.0);
-                changed.push(day);
-            }
-            None => changed.push(day),
+        if before.as_ref() != Some(&now_row) {
+            found.new_workouts.insert(a.id.clone());
         }
     }
-    Ok(changed)
+    Ok(())
 }
 
 /// Reads the days `from` to `to` (inclusive, day counts) of steps and workouts and stores them.
@@ -249,9 +257,7 @@ pub fn sync_span(
         )?;
         let days = garmin::parse_steps(&answer);
         found.step_days += days.len();
-        found
-            .changed
-            .extend(store_steps(conn, &days, now).map_err(Trouble::Failed)?);
+        store_steps(conn, &days, now, &mut found).map_err(Trouble::Failed)?;
         start = end + 1;
     }
     // A workout just after midnight belongs to the day before under `day_start`.
@@ -266,9 +272,7 @@ pub fn sync_span(
                 .is_some_and(|d| (from..=to).contains(&d))
         })
         .collect();
-    found
-        .changed
-        .extend(store_activities(conn, &in_span, day_start, now).map_err(Trouble::Failed)?);
+    store_activities(conn, &in_span, day_start, now, &mut found).map_err(Trouble::Failed)?;
     Ok(found)
 }
 

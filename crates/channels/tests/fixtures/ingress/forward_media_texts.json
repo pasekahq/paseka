@@ -1,0 +1,7 @@
+{
+ "voice": "[Переслано от Test Person (@test_person), 02.12.2026 18:24 · голосовое, 3:08]\n\"first transcript\"",
+ "video_note_label": "\n\n[Переслано от Test Person (@test_person), 02.12.2026 18:24 · кружок, 0:04]",
+ "audio_label": "\n\n[Переслано от Test Person (@test_person), 02.12.2026 18:24 · аудио]",
+ "two_voices": "[Переслано от Test Person (@test_person), 02.12.2026 18:24 · голосовое, 3:08]\n\"first transcript\"\n\n[Переслано от Test Person (@test_person), 02.12.2026 18:33 · голосовое, 1:22]\n\"second transcript\"",
+ "mixed": "[Сообщение владельца]\nwhat is this?\n\n[Переслано от Test Person (@test_person), 02.12.2026 18:24 · голосовое, 3:08]\n\"their voice\"\n\n[Сообщение владельца]\n\"my voice\""
+}

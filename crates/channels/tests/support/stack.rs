@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use paseka_stash::{Secret, Store};
 use serde_json::json;
 
 use super::fake_bot_api::{FakeBotApi, ok};
@@ -108,8 +109,13 @@ fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
     let token = dir.path("token");
     fs::write(&token, format!("{TOKEN}\n")).expect("token");
     fs::set_permissions(&token, Permissions::from_mode(0o600)).expect("chmod");
-    let stt_env = dir.path("stt.env");
-    fs::write(&stt_env, format!("GROQ_API_KEY={STT_KEY}\n")).expect("stt env-file");
+    let stash = dir.path("stash");
+    let key = Secret {
+        name: "GROQ_API_KEY".to_owned(),
+        comment: String::new(),
+        value: STT_KEY.to_owned(),
+    };
+    Store::new(&stash).put(&key, 1).expect("the STT key");
     let text = format!(
         "[qb]\nsocket = \"{gateway}\"\n\n\
          [engine]\njournal = \"{journal}\"\nterminal_output = \"{terminal}\"\n\
@@ -120,7 +126,7 @@ fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
          [telegram]\ntoken_file = \"{token}\"\nowner_ids = \"{OWNER}\"\n\
          attachments_dir = \"{inbox}\"\nbase_url = \"{base}\"\nfile_base_url = \"{files}\"\n\
          poll_timeout = 1\nread_timeout = 2\ncoalesce_quiet = \"0.3\"\n\
-         stt_env_file = \"{stt_env}\"\nstt_base_url = \"{base}\"\n",
+         stt_base_url = \"{base}\"\n\n[stash]\ndir = \"{stash}\"\n",
         gateway = dir.path("gw.sock").display(),
         journal = dir.path("journal.sqlite3").display(),
         terminal = dir.path("terminal-output").display(),
@@ -130,7 +136,7 @@ fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
         inbox = dir.path("inbox").display(),
         base = bot.base_url(),
         files = bot.file_base_url(),
-        stt_env = stt_env.display(),
+        stash = stash.display(),
     );
     let path = dir.path("paseka.toml");
     fs::write(&path, text).expect("config");

@@ -463,9 +463,12 @@ def index_query_1s(ctx: Ctx) -> C.Result:
 
 def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None:
     """For every query: the reference dense ranking over the stored facts (independent helper,
-    exact dot products); the daemon's `search` (k) must contain the dense first, which RRF with
-    rrf_k = 0 ranks with a score of at least 1 (search.rs SearchParams::at). Also recall@k of
-    the dense top-k inside the answer, as a figure."""
+    exact dot products); the daemon's `search` (k + 2) must contain the dense first. With the
+    defaults of search.rs SearchParams::at (rrf_k 5, dense weight 2, lexical weight 1) the dense
+    first scores at least 2/6; another hit reaches that only with dense rank d and lexical rank
+    l where 1/(5+l) + 2/(5+d) >= 1/3, which needs d <= 7 (d = 7 only as a tie at l = 1), so at
+    most six hits come before it and it is in the top 7. Also recall@k of the dense top-k
+    inside the first k of the answer, as a figure."""
     db = C.store_copy(d.root, d.root / "recall.sqlite3")
     facts = C.store_facts(db)
     ids = dict(C.q(db, "SELECT seq, id FROM facts"))
@@ -478,11 +481,11 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
             qv = C.floats(ref.embed("query", qy["text"]))
             ranked = sorted(pv, key=lambda s: (-C.dot(qv, pv[s]), ids[s]))
             want = [ids[s] for s in ranked[:k]]
-            ans, sec, err = C.timed_search(d.sock, "search", qy["text"], k=k)
+            ans, sec, err = C.timed_search(d.sock, "search", qy["text"], k=k + 2)
             got = [f["fact_id"] for f in (ans or {}).get("facts", [])]
             lat.append(sec * 1000)
             top1_in += want[0] in got
-            overlap.append(len(set(want) & set(got)) / k)
+            overlap.append(len(set(want) & set(got[:k])) / k)
             rows.append({"q": qy["i"], "want": want, "got": got, "err": err})
     finally:
         ref.close()

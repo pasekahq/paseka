@@ -1,25 +1,29 @@
-//! Sources (ADR-0141 section 4, ADR-0147 phase 2): a device plugin's records become the owner's
-//! entries. On `garmin.day_synced` the host calls `activity_source_sync`; the program reads the
-//! day through garmin's read tools (`garmin_day`, `garmin_activities_day`) and:
+//! Sources (ADR-0160 sections 3 and 4): the `steps_day` and `workout` records of any connector
+//! become the owner's entries. The host delivers each `data.<type>` event to `activity_data`,
+//! which:
 //!
-//! - writes each record as an entry with `origin = source:garmin` and the device's id as
-//!   `source_ref`; a re-sync updates that entry in place (a revision only when the amount
-//!   changed) and never adds a second one;
+//! - writes each record as an entry with `origin = source:<connector>` and its `source_ref`; a
+//!   redelivery or a replay updates that entry in place (a revision only when the amount changed)
+//!   and never adds a second one; a record missing from a delivery leaves its entry as it is;
 //! - files the day's steps and every run into the built-in kinds "Steps" and "Running" (ADR-0152),
-//!   created the first time a source supplies them, with no question; the run model is the
-//!   source's distance, duration and start, whatever the source (Garmin now, Strava later);
-//! - asks once per other device type which kind of the owner's it is, or never to record it, and
-//!   keeps the answer in `source_map`: later records of the type go in by themselves. The question
-//!   says how many records of the type wait and since when. The records of an unanswered type,
-//!   and of a type never to record, wait in `source_pending`; an answer, or a change in Settings
-//!   → Plugins, files them (and moves the type's entries already filed);
-//! - asks once per kind and day when a manual entry and a device's may describe the same thing:
-//!   keep both, keep the device's or keep mine. Until the answer the owner's entry counts and the
-//!   device's is held (kept, not counted). «Keep mine» remembers the device's ids, so a re-sync
-//!   does not bring them back.
+//!   created the first time a connector supplies them, with no question;
+//! - asks once per other sport which kind of the owner's it is, or never to record it, whatever
+//!   the connector, and keeps the answer in `source_map`: later records of the sport go in by
+//!   themselves. The question says how many records of the sport wait and since when. The records
+//!   of an unanswered sport, and of a sport never to record, wait in `source_pending`; an answer,
+//!   or a change in Settings → Plugins, files them (and moves the sport's entries already filed);
+//! - files a record of one connector that is the same workout or day's steps as an entry of
+//!   another into that entry (ADR-0160 section 5): the entry keeps every record in `entry_source`
+//!   and shows, field by field, the primary source's value where its record has one, else the
+//!   others'. The primary is the setting `primary_source`, else the first connector a record was
+//!   filed from;
+//! - asks once per kind and day when a manual entry and a connector's may describe the same
+//!   thing: keep both, keep the device's or keep mine. Until the answer the owner's entry counts
+//!   and the device's is held (kept, not counted). «Keep mine» remembers the record's
+//!   `source_ref`, so a redelivery does not bring it back.
 //!
-//! The device's title of an activity is data: it is stored in `title` and shown, never read as
-//! words or as an instruction.
+//! The connector's name is only a label. A workout's title is data: it is stored in `title` and
+//! shown, never read as words or as an instruction.
 
 use std::fmt::Write as _;
 
@@ -27,19 +31,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use paseka_contracts::generated::c12::{Event, Refusal, RefusalCode};
+use paseka_contracts::generated::c12::{Event, StepsDay, StepsDayPayload, Workout, WorkoutPayload};
 
 use crate::tools::{
     Ctx, Done, Fail, Kind, all_kinds, capital, event, find_kind, internal, invalid, kind_by_id,
-    not_found, parse,
+    not_found,
 };
-use crate::{Relay, amount, kind, time};
+use crate::{amount, kind, time};
 
-/// The listener of the sources' `day_synced` events.
-pub const SYNC_TOOL: &str = "activity_source_sync";
-/// The first source (ADR-0141 section 4).
-pub const GARMIN: &str = "garmin";
-/// The device type of a day's step count, and the key of the built-in kind "Steps".
+/// The consumer of `data.steps_day` and `data.workout`.
+pub const DATA_TOOL: &str = "activity_data";
+/// The type of a day's step count, and the key of the built-in kind "Steps".
 pub const STEPS: &str = "steps";
 /// The key of the built-in kind "Running".
 pub const RUNNING: &str = "running";
@@ -56,8 +58,7 @@ pub struct Builtin {
     pub unit: &'static str,
     /// The owner's words for it (keys): a kind he names so is this one.
     names: &'static [&'static str],
-    /// The sources' types it takes, whatever the source: Garmin's and Strava's (lower case,
-    /// `[a-z0-9_]`).
+    /// The types it takes, whatever the connector: `steps` or C12 sports.
     device_types: &'static [&'static str],
     /// Whether the owner may turn it on by hand from Settings (steps); a run comes with its
     /// source or from the owner's words.
@@ -82,7 +83,6 @@ pub const BUILTINS: [Builtin; 2] = [
         unit: "km",
         names: &["бег", "running", "пробежка", "пробежки", "run", "runs"],
         device_types: &[
-            // Garmin.
             "running",
             "street_running",
             "trail_running",
@@ -92,10 +92,6 @@ pub const BUILTINS: [Builtin; 2] = [
             "virtual_run",
             "ultra_run",
             "obstacle_run",
-            // Strava (`Run`, `TrailRun`, `VirtualRun`), for when it is built.
-            "run",
-            "trailrun",
-            "virtualrun",
         ],
         manual: false,
     },
@@ -227,36 +223,22 @@ pub fn run_detail(run: &Value, ru: bool) -> Option<String> {
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
-/// The longest device title kept, characters.
-const TITLE_MAX: usize = 200;
 
-/// A source's name as the owner reads it.
+/// A connector's name as the owner reads it.
 pub fn source_label(source: &str) -> String {
-    match source {
-        GARMIN => "Garmin".to_owned(),
-        "strava" => "Strava".to_owned(),
-        other => other.to_owned(),
-    }
+    capital(source)
 }
 
-/// The arguments of `activity_source_sync`: the day when no event names one.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SyncArgs {
-    #[serde(default)]
-    day: Option<String>,
-}
-
-/// One record of a source: the day's steps or one activity.
+/// One record of a connector as the store keeps it: the day's steps or one workout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// The source plugin.
+    /// The connector that sent it.
     pub source: String,
-    /// `steps`, or the device's activity type (`running`).
+    /// `steps`, or the workout's C12 sport (`running`).
     pub device_type: String,
-    /// The device's id: `garmin:steps:<day>`, `garmin:activity:<id>`.
+    /// The record's C12 `source_ref`, unique within the connector.
     pub source_ref: String,
-    /// The source's day.
+    /// The record's local calendar day.
     pub day: String,
     /// Local `YYYY-MM-DD HH:MM` of the start; none for the day's steps.
     pub start_local: Option<String>,
@@ -475,115 +457,45 @@ pub fn type_note(device_type: &str, ctx: &Ctx) -> Option<String> {
         .map(|(_, key, en)| ctx.word(&format!("type_note.{key}"), en).to_owned())
 }
 
-/// A device type kept as `[a-z0-9_]`, at most 64 characters; none when nothing is left.
-fn clean_type(text: &str) -> Option<String> {
-    let kept: String = text
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c == '-' || c == ' ' { '_' } else { c })
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
-        .take(64)
-        .collect();
-    (!kept.is_empty()).then_some(kept)
+/// A C12 count as the store keeps it.
+fn int(value: u64, field: &str) -> Result<i64, Fail> {
+    i64::try_from(value).map_err(|_| invalid(format!("{field} is out of range")))
 }
 
-/// A whole number of a JSON value: an integer, or a decimal's integer part rounded half up by
-/// its first decimal, read from its text and never through a float.
-fn whole(value: Option<&Value>) -> Option<i64> {
-    let value = value?;
-    if let Some(n) = value.as_i64() {
-        return Some(n);
-    }
-    let text = match value {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => s.trim().to_owned(),
-        _ => return None,
-    };
-    if text.contains(['e', 'E']) {
-        return None;
-    }
-    let (int, frac) = text.split_once('.').unwrap_or((text.as_str(), ""));
-    let base: i64 = int.parse().ok()?;
-    let up = frac.bytes().next().is_some_and(|d| d >= b'5');
-    Some(if up {
-        if base < 0 { base - 1 } else { base + 1 }
-    } else {
-        base
+/// The record of a `steps_day` from `source`; none for a day of 0 steps.
+fn steps_record(source: &str, r: StepsDay) -> Result<Option<Record>, Fail> {
+    let steps = int(r.steps, "steps")?;
+    Ok((steps > 0).then(|| Record {
+        source: source.to_owned(),
+        device_type: STEPS.to_owned(),
+        source_ref: r.source_ref,
+        day: r.day,
+        start_local: None,
+        duration_s: None,
+        distance_m: None,
+        steps: Some(steps),
+        title: None,
+        avg_hr: None,
+        elevation_gain_m: None,
+    }))
+}
+
+/// The record of a `workout` from `source`, filed by its sport.
+fn workout_record(source: &str, w: Workout) -> Result<Record, Fail> {
+    let opt = |value: Option<u64>, field: &str| value.map(|v| int(v, field)).transpose();
+    Ok(Record {
+        source: source.to_owned(),
+        device_type: w.sport,
+        source_ref: w.source_ref,
+        day: w.day,
+        start_local: Some(w.start_local),
+        duration_s: Some(int(w.duration_s, "duration_s")?),
+        distance_m: opt(w.distance_m, "distance_m")?,
+        steps: opt(w.steps, "steps")?,
+        title: w.title,
+        avg_hr: opt(w.avg_hr, "avg_hr")?,
+        elevation_gain_m: opt(w.elevation_gain_m, "elevation_gain_m")?,
     })
-}
-
-/// The records of garmin's answers for `day`.
-fn garmin_records(day: &str, steps: Option<&Value>, activities: Option<&Value>) -> Vec<Record> {
-    let mut out = Vec::new();
-    if let Some(answer) = steps
-        && let Some(n) = whole(answer.get("steps")).filter(|n| *n > 0)
-    {
-        out.push(Record {
-            source: GARMIN.to_owned(),
-            device_type: STEPS.to_owned(),
-            source_ref: format!("{GARMIN}:steps:{day}"),
-            day: day.to_owned(),
-            start_local: None,
-            duration_s: None,
-            distance_m: whole(answer.get("distance_m")),
-            steps: Some(n),
-            title: None,
-            avg_hr: None,
-            elevation_gain_m: None,
-        });
-    }
-    let items = activities
-        .and_then(|a| a.get("activities"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for item in items {
-        let id = match item.get("id") {
-            Some(Value::String(s)) => s.trim().to_owned(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => continue,
-        };
-        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            continue;
-        }
-        let Some(device_type) = item
-            .get("type")
-            .and_then(Value::as_str)
-            .and_then(clean_type)
-        else {
-            continue;
-        };
-        let start_local = item
-            .get("start_local")
-            .and_then(Value::as_str)
-            .and_then(|s| s.get(..16))
-            .map(|s| s.replace('T', " "));
-        let title = item
-            .get("name")
-            .and_then(Value::as_str)
-            .map(|t| t.trim().chars().take(TITLE_MAX).collect::<String>())
-            .filter(|t| !t.is_empty());
-        out.push(Record {
-            source: GARMIN.to_owned(),
-            device_type,
-            source_ref: format!("{GARMIN}:activity:{id}"),
-            day: item
-                .get("day")
-                .and_then(Value::as_str)
-                .filter(|d| time::parse_date(d).is_some())
-                .unwrap_or(day)
-                .to_owned(),
-            start_local,
-            duration_s: whole(item.get("duration_s")),
-            distance_m: whole(item.get("distance_m")),
-            steps: whole(item.get("steps")),
-            title,
-            avg_hr: whole(item.get("avg_hr")).filter(|hr| *hr > 0),
-            elevation_gain_m: whole(item.get("elevation_gain_m")).filter(|m| *m >= 0),
-        });
-    }
-    out
 }
 
 /// The amount of `r` in thousandths of `k`'s unit (ADR-0147 section 3, exact): steps from the
@@ -640,6 +552,7 @@ fn words_of(r: &Record, ctx: &Ctx) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Counts {
     imported: i64,
+    linked: i64,
     updated: i64,
     held: i64,
     pending: i64,
@@ -666,11 +579,11 @@ enum Mapping {
     Kind(i64),
 }
 
-fn mapped(conn: &Connection, source: &str, device_type: &str) -> Result<Mapping, Fail> {
+fn mapped(conn: &Connection, device_type: &str) -> Result<Mapping, Fail> {
     let row: Option<(Option<i64>, bool)> = conn
         .query_row(
-            "SELECT kind_id, ignored FROM source_map WHERE source = ?1 AND device_type = ?2",
-            params![source, device_type],
+            "SELECT kind_id, ignored FROM source_map WHERE device_type = ?1",
+            params![device_type],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -698,7 +611,6 @@ struct Choice {
 /// What a question about a device type holds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TypeDraft {
-    source: String,
     device_type: String,
     choices: Vec<Choice>,
 }
@@ -775,16 +687,34 @@ fn plural_ru<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
 }
 
 /// How many records of a type wait, and the day of the first.
-fn waiting_of(
-    conn: &Connection,
-    source: &str,
-    device_type: &str,
-) -> Result<(i64, Option<String>), Fail> {
+fn waiting_of(conn: &Connection, device_type: &str) -> Result<(i64, Option<String>), Fail> {
     Ok(conn.query_row(
-        "SELECT COUNT(*), MIN(day) FROM source_pending WHERE source = ?1 AND device_type = ?2",
-        params![source, device_type],
+        "SELECT COUNT(*), MIN(day) FROM source_pending WHERE device_type = ?1",
+        params![device_type],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
+}
+
+/// The connectors that sent records of a type, as the owner reads them: `Garmin, Strava`.
+fn senders(conn: &Connection, device_type: &str) -> Result<String, Fail> {
+    let mut stmt = conn.prepare(
+        "SELECT source FROM source_pending WHERE device_type = ?1
+         UNION SELECT substr(origin, 8) FROM entry
+           WHERE device_type = ?1 AND origin LIKE 'source:%'
+         UNION SELECT s.source FROM entry_source s JOIN entry e ON e.id = s.entry_id
+           WHERE e.device_type = ?1
+         ORDER BY 1",
+    )?;
+    let rows = stmt.query_map(params![device_type], |r| r.get::<_, String>(0))?;
+    let names = rows
+        .map(|name| name.map(|n| source_label(&n)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names.join(", "))
+}
+
+/// What a question about a type is about.
+fn type_ref(device_type: &str) -> String {
+    format!("type:{device_type}")
 }
 
 /// Whether a kind may take records of `device_type`: a built-in kind only its own types; the
@@ -800,13 +730,12 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
     }
 }
 
-/// The question about `device_type` of `source` as it reads now: the type in the owner's words,
-/// how many of its records wait and since when, and options that say the choice is kept for good
+/// The question about `device_type` as it reads now: the type in the owner's words, the
+/// connectors that sent it, how many of its records wait and since when, and options that say the choice is kept for good
 /// ("Record in 'Pilates', now and always", "Never record").
 fn type_question(
     conn: &Connection,
     ctx: &Ctx,
-    source: &str,
     device_type: &str,
 ) -> Result<(String, Vec<String>, String), Fail> {
     let (label, unit) = type_label(device_type, ctx.ru);
@@ -852,8 +781,8 @@ fn type_question(
         new_unit: None,
         ignore: true,
     });
-    let name = source_label(source);
-    let (n, first) = waiting_of(conn, source, device_type)?;
+    let name = senders(conn, device_type)?;
+    let (n, first) = waiting_of(conn, device_type)?;
     let first = first.map_or_else(String::new, |d| day_shown(&d, ctx.ru));
     let question = if ctx.ru {
         let what = if device_type == STEPS {
@@ -900,7 +829,6 @@ fn type_question(
     };
     let options: Vec<String> = choices.iter().map(|c| c.label.clone()).collect();
     let draft = serde_json::to_string(&TypeDraft {
-        source: source.to_owned(),
         device_type: device_type.to_owned(),
         choices,
     })
@@ -908,18 +836,13 @@ fn type_question(
     Ok((question, options, draft))
 }
 
-/// Opens the one question about `device_type` of `source` unless it is open already.
-fn ask_type(
-    conn: &Connection,
-    ctx: &Ctx,
-    source: &str,
-    device_type: &str,
-) -> Result<Option<String>, Fail> {
-    let about = format!("{source}:{device_type}");
+/// Opens the one question about `device_type` unless it is open already.
+fn ask_type(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<Option<String>, Fail> {
+    let about = type_ref(device_type);
     if open_about(conn, &about)?.is_some() {
         return Ok(None);
     }
-    let (question, options, draft) = type_question(conn, ctx, source, device_type)?;
+    let (question, options, draft) = type_question(conn, ctx, device_type)?;
     insert_question(
         conn,
         ctx,
@@ -932,18 +855,17 @@ fn ask_type(
     .map(Some)
 }
 
-/// Closes the open question about `device_type` of `source` with `answer` (the type was filed
-/// another way: by a built-in kind or in Settings).
+/// Closes the open question about `device_type` with `answer` (the type was filed another way:
+/// by a built-in kind or in Settings).
 fn close_type_question(
     conn: &Connection,
     ctx: &Ctx,
-    source: &str,
     device_type: &str,
     answer: &str,
 ) -> Result<(), Fail> {
     conn.execute(
         "UPDATE waiting SET answer = ?2, answered_at = ?3 WHERE about_ref = ?1 AND answer IS NULL",
-        params![format!("{source}:{device_type}"), answer, ctx.now],
+        params![type_ref(device_type), answer, ctx.now],
     )?;
     Ok(())
 }
@@ -965,18 +887,17 @@ pub fn refresh_type_questions(conn: &Connection, ctx: &Ctx) -> Result<(), Fail> 
         let Ok(draft) = serde_json::from_str::<TypeDraft>(&draft) else {
             continue;
         };
-        let (source, device_type) = (draft.source.as_str(), draft.device_type.as_str());
-        if mapped(conn, source, device_type)? != Mapping::Unanswered {
+        let device_type = draft.device_type.as_str();
+        if mapped(conn, device_type)? != Mapping::Unanswered {
             close_type_question(
                 conn,
                 ctx,
-                source,
                 device_type,
-                &filed_words(conn, ctx, source, device_type)?,
+                &filed_words(conn, ctx, device_type)?,
             )?;
             continue;
         }
-        let (question, options, draft) = type_question(conn, ctx, source, device_type)?;
+        let (question, options, draft) = type_question(conn, ctx, device_type)?;
         let options =
             serde_json::to_string(&options).map_err(|e| internal(format!("encode: {e}")))?;
         conn.execute(
@@ -988,13 +909,8 @@ pub fn refresh_type_questions(conn: &Connection, ctx: &Ctx) -> Result<(), Fail> 
 }
 
 /// Where a type is filed, in the owner's words: the answer recorded on its closed question.
-fn filed_words(
-    conn: &Connection,
-    ctx: &Ctx,
-    source: &str,
-    device_type: &str,
-) -> Result<String, Fail> {
-    Ok(match mapped(conn, source, device_type)? {
+fn filed_words(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<String, Fail> {
+    Ok(match mapped(conn, device_type)? {
         Mapping::Kind(id) => match kind_by_id(conn, id)? {
             Some(k) => always(ctx, &k.name),
             None => never(ctx),
@@ -1040,7 +956,7 @@ fn keep_of(reply: &str, options: &[String]) -> Option<Keep> {
         .any(|w| text.contains(w))
     {
         Some(Keep::Mine)
-    } else if ["час", "watch", "device", "garmin", "устрой"]
+    } else if ["час", "watch", "device", "устрой"]
         .iter()
         .any(|w| text.contains(w))
     {
@@ -1199,24 +1115,98 @@ fn wait_for_type(
 ) -> Result<(), Fail> {
     keep_pending(conn, ctx, r)?;
     counts.pending += 1;
-    if let Some(id) = ask_type(conn, ctx, &r.source, &r.device_type)? {
+    if let Some(id) = ask_type(conn, ctx, &r.device_type)? {
         counts.asked.push(id);
     }
     Ok(())
 }
 
-/// Updates the device entry `id` of `r` in place: a revision only when the amount changed.
-fn update_in_place(
+/// The primary source: the setting `primary_source`, else the first connector a record was filed
+/// from; none before any.
+fn primary(conn: &Connection, ctx: &Ctx) -> Result<Option<String>, Fail> {
+    if let Some(name) = &ctx.primary_source {
+        return Ok(Some(name.clone()));
+    }
+    Ok(conn
+        .query_row("SELECT first FROM source_primary", [], |r| r.get(0))
+        .optional()?)
+}
+
+/// The records filed into entry `id`, in the order they were linked; a record kept without its
+/// data is left out.
+fn linked(conn: &Connection, id: i64) -> Result<Vec<Record>, Fail> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT source, data FROM entry_source WHERE entry_id = ?1 AND data IS NOT NULL
+             ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    rows.into_iter()
+        .map(|(source, data)| {
+            let mut r: Record = serde_json::from_str(&data)
+                .map_err(|e| internal(format!("a linked record: {e}")))?;
+            r.source = source;
+            Ok(r)
+        })
+        .collect()
+}
+
+/// One record of `records`, field by field: the first one's value where it has one, else the
+/// next's. The first one gives the connector, the type, the reference and the day.
+fn merge(records: Vec<Record>) -> Option<Record> {
+    let mut rest = records.into_iter();
+    let mut out = rest.next()?;
+    for r in rest {
+        out.start_local = out.start_local.or(r.start_local);
+        out.duration_s = out.duration_s.or(r.duration_s);
+        out.distance_m = out.distance_m.or(r.distance_m);
+        out.steps = out.steps.or(r.steps);
+        out.title = out.title.or(r.title);
+        out.avg_hr = out.avg_hr.or(r.avg_hr);
+        out.elevation_gain_m = out.elevation_gain_m.or(r.elevation_gain_m);
+    }
+    Some(out)
+}
+
+/// The record entry `id` shows: its records merged, the primary's first.
+fn merged(conn: &Connection, ctx: &Ctx, id: i64) -> Result<Option<Record>, Fail> {
+    let mut records = linked(conn, id)?;
+    if let Some(name) = primary(conn, ctx)?
+        && let Some(at) = records.iter().position(|r| r.source == name)
+    {
+        let first = records.remove(at);
+        records.insert(0, first);
+    }
+    Ok(merge(records))
+}
+
+/// Rewrites the source entry `id` in place from its records: a revision only when the amount
+/// changed.
+fn refile(
     conn: &Connection,
     ctx: &Ctx,
-    r: &Record,
-    (id, old, held): (i64, i64, bool),
-    milli: i64,
-    when: &time::When,
+    id: i64,
+    reason: &str,
     counts: &mut Counts,
 ) -> Result<(), Fail> {
+    let (kind_id, old, held): (i64, i64, bool) = conn.query_row(
+        "SELECT kind_id, amount_milli, held FROM entry WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let k = kind_by_id(conn, kind_id)?
+        .ok_or_else(|| internal(format!("entry {id} has no kind {kind_id}")))?;
+    let Some(r) = merged(conn, ctx, id)? else {
+        return Ok(());
+    };
+    let Some(milli) = amount_for(&k, &r) else {
+        return Ok(());
+    };
+    let when = when_of(ctx, &r);
     if old != milli {
-        revise(conn, ctx, id, "re-synced from the device")?;
+        revise(conn, ctx, id, reason)?;
         conn.execute(
             "UPDATE entry SET amount_milli = ?2, revision = revision + 1 WHERE id = ?1",
             params![id, milli],
@@ -1226,22 +1216,128 @@ fn update_in_place(
             counts.day(&when.day);
         }
     }
-    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
+    let data = serde_json::to_string(&r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
         "UPDATE entry SET at = ?2, local_at = ?3, day = ?4, words = ?5, title = ?6,
-                          device_type = ?7, source_data = ?8 WHERE id = ?1",
+                          device_type = ?7, source_data = ?8, origin = ?9 WHERE id = ?1",
         params![
             id,
             when.at,
             when.local,
             when.day,
-            words_of(r, ctx),
+            words_of(&r, ctx),
             r.title,
             r.device_type,
-            data
+            data,
+            format!("source:{}", r.source)
         ],
     )?;
     Ok(())
+}
+
+/// How far before a workout's start an entry of another connector may start and still overlap it.
+const OVERLAP_WINDOW_S: i64 = 7 * 86_400;
+
+/// The live entry of another connector that `r`, filed into `k`, is the same as (ADR-0160 section
+/// 5): an entry of `k` with no record of `r`'s connector; for the day's steps, the steps of that
+/// day; for a workout, one whose interval overlaps `r`'s by at least half of the shorter one, the
+/// largest overlap first, then the earliest start. The owner's own entries are never matched.
+fn same_as(conn: &Connection, ctx: &Ctx, r: &Record, k: &Kind) -> Result<Option<i64>, Fail> {
+    const OTHER: &str = "SELECT id, at, source_data FROM entry WHERE deleted = 0
+        AND kind_id = ?1 AND origin LIKE 'source:%'
+        AND NOT EXISTS (SELECT 1 FROM entry_source s WHERE s.entry_id = entry.id AND s.source = ?2)";
+    let when = when_of(ctx, r);
+    if r.device_type == STEPS {
+        return Ok(conn
+            .query_row(
+                &format!("{OTHER} AND device_type = ?3 AND day = ?4 ORDER BY at, id LIMIT 1"),
+                params![k.id, r.source, STEPS, when.day],
+                |row| row.get(0),
+            )
+            .optional()?);
+    }
+    let Some(length) = r.duration_s.filter(|s| *s > 0) else {
+        return Ok(None);
+    };
+    let (start, end) = (when.at, when.at + length);
+    let candidates: Vec<(i64, i64, Option<String>)> = {
+        let mut stmt = conn.prepare(&format!(
+            "{OTHER} AND device_type != ?3 AND at < ?4 AND at > ?5 ORDER BY at, id"
+        ))?;
+        let rows = stmt.query_map(
+            params![k.id, r.source, STEPS, end, start - OVERLAP_WINDOW_S],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut best: Option<(i64, i64)> = None;
+    for (id, at, data) in candidates {
+        let Some(other) = data
+            .as_deref()
+            .and_then(|d| serde_json::from_str::<Record>(d).ok())
+        else {
+            continue;
+        };
+        let Some(their) = other.duration_s.filter(|s| *s > 0) else {
+            continue;
+        };
+        let overlap = end.min(at + their) - start.max(at);
+        if overlap > 0
+            && 2 * overlap >= length.min(their)
+            && best.is_none_or(|(most, _)| overlap > most)
+        {
+            best = Some((overlap, id));
+        }
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
+/// Files `r` into entry `id` as one more of its records.
+fn link(conn: &Connection, r: &Record, id: i64, data: &str) -> Result<(), Fail> {
+    conn.execute(
+        "INSERT INTO entry_source (source_ref, entry_id, source, data) VALUES (?1, ?2, ?3, ?4)",
+        params![r.source_ref, id, r.source, data],
+    )?;
+    Ok(())
+}
+
+/// Re-merges every live entry of more than one record when the primary source is not the one
+/// they were merged under; answers the events of the days whose values changed.
+///
+/// # Errors
+/// A store error.
+pub fn follow_primary(
+    conn: &mut Connection,
+    ctx: &Ctx,
+) -> Result<Vec<paseka_contracts::generated::c12::EventOut>, Fail> {
+    let row: Option<(String, String)> = conn
+        .query_row("SELECT first, applied FROM source_primary", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((first, applied)) = row else {
+        return Ok(Vec::new());
+    };
+    let now = ctx.primary_source.clone().unwrap_or(first);
+    if now == applied {
+        return Ok(Vec::new());
+    }
+    let tx = conn.transaction()?;
+    let shared: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT s.entry_id FROM entry_source s JOIN entry e ON e.id = s.entry_id
+             WHERE e.deleted = 0 GROUP BY s.entry_id HAVING COUNT(*) > 1 ORDER BY s.entry_id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut counts = Counts::default();
+    for id in shared {
+        refile(&tx, ctx, id, "the primary source changed", &mut counts)?;
+    }
+    tx.execute("UPDATE source_primary SET applied = ?1", params![now])?;
+    tx.commit()?;
+    Ok(day_events(&counts))
 }
 
 /// Stores `r` as a new device entry of `k`, held when the owner has an entry of that kind and
@@ -1270,6 +1366,11 @@ fn insert_new(
     };
     let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
+        "INSERT INTO source_primary (id, first, applied) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO NOTHING",
+        params![r.source, ctx.primary_source.as_deref().unwrap_or(&r.source)],
+    )?;
+    conn.execute(
         "INSERT INTO entry (kind_id, amount_milli, at, local_at, day, words, origin, source_ref,
                             created_at, held, title, device_type, source_data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
@@ -1289,6 +1390,7 @@ fn insert_new(
             data
         ],
     )?;
+    link(conn, r, conn.last_insert_rowid(), &data)?;
     if held {
         counts.held += 1;
         if matches!(asked_about(conn, &about)?, Asked::Never) {
@@ -1302,30 +1404,32 @@ fn insert_new(
 }
 
 /// Writes `r` (its type confirmed or not) into the open transaction `conn`. The entry is found
-/// by its `source_ref` whatever its origin or state, so a record is never stored twice and an
-/// entry the owner deleted never comes back.
+/// by the record's `source_ref` in `entry_source` whatever its origin or state, so a record is
+/// never stored twice and an entry the owner deleted never comes back; a new record that is
+/// another connector's entry ([`same_as`]) is linked to it instead of making one.
 fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<(), Fail> {
     if skipped(conn, &r.source_ref)? {
         return Ok(());
     }
-    let existing: Option<(i64, i64, bool, bool)> = conn
+    let existing: Option<(i64, bool)> = conn
         .query_row(
-            "SELECT id, amount_milli, deleted, held FROM entry WHERE source_ref = ?1",
+            "SELECT e.id, e.deleted FROM entry_source s JOIN entry e ON e.id = s.entry_id
+             WHERE s.source_ref = ?1",
             params![r.source_ref],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    if existing.is_some_and(|(_, _, deleted, _)| deleted) {
+    if existing.is_some_and(|(_, deleted)| deleted) {
         return Ok(());
     }
-    let mut mapping = mapped(conn, &r.source, &r.device_type)?;
+    let mut mapping = mapped(conn, &r.device_type)?;
     // Steps and runs go to the built-in kinds, with no question (ADR-0152).
     if mapping == Mapping::Unanswered
         && let Some(b) = builtin_of_type(&r.device_type)
         && let Some(k) = ensure_builtin(conn, ctx, b)?
     {
-        map_type(conn, ctx, &r.source, &r.device_type, Some(k.id))?;
-        close_type_question(conn, ctx, &r.source, &r.device_type, &always(ctx, &k.name))?;
+        map_type(conn, ctx, &r.device_type, Some(k.id))?;
+        close_type_question(conn, ctx, &r.device_type, &always(ctx, &k.name))?;
         mapping = Mapping::Kind(k.id);
     }
     let kind_id = match mapping {
@@ -1345,28 +1449,33 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
         return Ok(());
     };
     // A kind that takes the day's steps already counts the steps of each activity.
-    if r.device_type != STEPS
-        && k.unit == "steps"
-        && mapped(conn, &r.source, STEPS)? == Mapping::Kind(k.id)
-    {
+    if r.device_type != STEPS && k.unit == "steps" && mapped(conn, STEPS)? == Mapping::Kind(k.id) {
         return Ok(());
+    }
+    let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
+    if let Some((id, _)) = existing {
+        conn.execute(
+            "UPDATE entry_source SET data = ?2 WHERE source_ref = ?1",
+            params![r.source_ref, data],
+        )?;
+        return refile(conn, ctx, id, "re-synced from the device", counts);
+    }
+    if let Some(id) = same_as(conn, ctx, r, &k)? {
+        link(conn, r, id, &data)?;
+        counts.linked += 1;
+        return refile(conn, ctx, id, "re-synced from the device", counts);
     }
     let Some(milli) = amount_for(&k, r) else {
         return Ok(());
     };
-    let when = when_of(ctx, r);
-    match existing {
-        Some((id, old, _, held)) => {
-            update_in_place(conn, ctx, r, (id, old, held), milli, &when, counts)
-        }
-        None => insert_new(conn, ctx, r, &k, milli, &when, counts),
-    }
+    insert_new(conn, ctx, r, &k, milli, &when_of(ctx, r), counts)
 }
 
-fn counts_json(day: &str, counts: &Counts) -> Value {
+fn counts_json(records: usize, counts: &Counts) -> Value {
     json!({
-        "day": day,
+        "records": records,
         "imported": counts.imported,
+        "linked": counts.linked,
         "updated": counts.updated,
         "held": counts.held,
         "pending": counts.pending,
@@ -1382,93 +1491,56 @@ fn day_events(counts: &Counts) -> Vec<paseka_contracts::generated::c12::EventOut
         .collect()
 }
 
-/// `activity_source_sync`: on a source's `day_synced`, reads the day through the source's read
-/// tools and writes its records (idempotent on the event's id). A source that is off answers
-/// `unavailable`: nothing is imported and the plugin works as without it.
+/// The records of a `data.steps_day` or `data.workout` event, labelled with its connector.
+fn records_of(e: &Event) -> Result<Vec<Record>, Fail> {
+    let source = e.emitter.as_str();
+    let payload = Value::Object(e.payload.clone());
+    let bad = |err: serde_json::Error| invalid(format!("{}: {err}", e.name));
+    match e.name.as_str() {
+        "data.steps_day" => {
+            let p: StepsDayPayload = serde_json::from_value(payload).map_err(bad)?;
+            let mut out = Vec::new();
+            for r in p.records {
+                out.extend(steps_record(source, r)?);
+            }
+            Ok(out)
+        }
+        "data.workout" => {
+            let p: WorkoutPayload = serde_json::from_value(payload).map_err(bad)?;
+            p.records
+                .into_iter()
+                .map(|w| workout_record(source, w))
+                .collect()
+        }
+        other => Err(invalid(format!("{DATA_TOOL} takes no event {other}"))),
+    }
+}
+
+/// `activity_data`: files the records of a connector's `data.<type>` event, each by its
+/// `source_ref`; idempotent on the event's id and on each record.
 ///
 /// # Errors
-/// A day that is not `YYYY-MM-DD`; a source that failed otherwise than `unavailable` (the host
-/// delivers the event again later); a store error.
-pub fn sync(
-    conn: &mut Connection,
-    ctx: &Ctx,
-    event_in: Option<&Event>,
-    args: &Map<String, Value>,
-    relay: &mut dyn Relay,
-) -> Result<Done, Fail> {
-    let parsed: SyncArgs = parse(args)?;
-    let day = event_in
-        .and_then(|e| {
-            e.day.clone().or_else(|| {
-                e.payload
-                    .get("day")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-        })
-        .or(parsed.day)
-        .unwrap_or_else(|| ctx.day.clone());
-    if time::parse_date(&day).is_none() {
-        return Err(invalid(format!("day {day:?} is not YYYY-MM-DD")));
+/// No event, an event of another type or a payload that is not its C12 type; a store error.
+pub fn consume(conn: &mut Connection, ctx: &Ctx, event_in: Option<&Event>) -> Result<Done, Fail> {
+    let e = event_in.ok_or_else(|| {
+        invalid(format!(
+            "{DATA_TOOL} is called by the host with a data event"
+        ))
+    })?;
+    let records = records_of(e)?;
+    let seen = conn
+        .query_row(
+            "SELECT 1 FROM source_event WHERE id = ?1",
+            params![e.id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if seen {
+        return Ok(Done::only(
+            json!({"records": records.len(), "imported": 0, "repeated": true}),
+        ));
     }
-    let source = event_in
-        .map(|e| e.emitter.as_str())
-        .filter(|e| *e != "core")
-        .unwrap_or(GARMIN);
-    if source != GARMIN {
-        return Err(invalid(format!(
-            "no source {source:?}; garmin is the first"
-        )));
-    }
-    if let Some(e) = event_in {
-        let seen = conn
-            .query_row(
-                "SELECT 1 FROM source_event WHERE id = ?1",
-                params![e.id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if seen {
-            return Ok(Done::only(
-                json!({"day": day, "imported": 0, "repeated": true}),
-            ));
-        }
-    }
-    let mut ask = |tool: &str| -> Result<Option<Value>, Refusal> {
-        let mut a = Map::new();
-        a.insert("day".to_owned(), json!(day));
-        match relay.call(tool, a) {
-            Ok(v) => Ok(Some(v)),
-            // Off, not installed or of another version: unknown, never zero (ADR-0126 §10).
-            Err(r)
-                if matches!(
-                    r.code,
-                    RefusalCode::Unavailable
-                        | RefusalCode::Off
-                        | RefusalCode::NotInstalled
-                        | RefusalCode::Version
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(r) => Err(r),
-        }
-    };
-    let failed = |r: Refusal| Fail {
-        code: RefusalCode::Unavailable,
-        message: format!("garmin failed, the event will come again: {}", r.message),
-    };
-    let steps = ask("garmin_day").map_err(failed)?;
-    let activities = ask("garmin_activities_day").map_err(failed)?;
-    if steps.is_none() && activities.is_none() {
-        return Ok(Done::only(json!({
-            "day": day,
-            "imported": 0,
-            "reason": "unavailable",
-        })));
-    }
-    let records = garmin_records(&day, steps.as_ref(), activities.as_ref());
     let tx = conn.transaction()?;
     let mut counts = Counts::default();
     adopt(&tx, ctx, &mut counts)?;
@@ -1476,15 +1548,13 @@ pub fn sync(
         import(&tx, ctx, r, &mut counts)?;
     }
     refresh_type_questions(&tx, ctx)?;
-    if let Some(e) = event_in {
-        tx.execute(
-            "INSERT OR IGNORE INTO source_event (id, at) VALUES (?1, ?2)",
-            params![e.id, ctx.now],
-        )?;
-    }
+    tx.execute(
+        "INSERT OR IGNORE INTO source_event (id, at) VALUES (?1, ?2)",
+        params![e.id, ctx.now],
+    )?;
     tx.commit()?;
     Ok(Done {
-        result: counts_json(&day, &counts),
+        result: counts_json(records.len(), &counts),
         events: day_events(&counts),
     })
 }
@@ -1599,14 +1669,7 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
         None
     };
     let mut counts = Counts::default();
-    file_type(
-        conn,
-        ctx,
-        &draft.source,
-        &draft.device_type,
-        kind_id,
-        &mut counts,
-    )?;
+    file_type(conn, ctx, &draft.device_type, kind_id, &mut counts)?;
     let kind_name = match kind_id {
         Some(id) => kind_by_id(conn, id)?.map(|k| k.name),
         None => None,
@@ -1614,7 +1677,6 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
     Ok(Done {
         result: json!({
             "source_map": {
-                "source": draft.source,
                 "device_type": draft.device_type,
                 "kind": kind_name,
                 "ignored": kind_id.is_none(),
@@ -1627,69 +1689,72 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
     })
 }
 
-/// Keeps the owner's choice for `device_type` of `source`: `kind_id`, or none for never.
+/// Keeps the owner's choice for `device_type`, whatever the connector: `kind_id`, or none for
+/// never.
 fn map_type(
     conn: &Connection,
     ctx: &Ctx,
-    source: &str,
     device_type: &str,
     kind_id: Option<i64>,
 ) -> Result<(), Fail> {
     conn.execute(
-        "INSERT INTO source_map (source, device_type, kind_id, ignored, confirmed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (source, device_type) DO UPDATE SET kind_id = ?3, ignored = ?4,
-           confirmed_at = ?5",
-        params![source, device_type, kind_id, kind_id.is_none(), ctx.now],
+        "INSERT INTO source_map (device_type, kind_id, ignored, confirmed_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (device_type) DO UPDATE SET kind_id = ?2, ignored = ?3, confirmed_at = ?4",
+        params![device_type, kind_id, kind_id.is_none(), ctx.now],
     )?;
     Ok(())
 }
 
-/// Files `device_type` of `source` into `kind_id` (none: never), now and for good: keeps the
+/// Files `device_type` into `kind_id` (none: never), now and for good, whatever the connector: keeps the
 /// choice, moves the type's entries already filed elsewhere (each retired with a revision and its
 /// record filed again; one the owner deleted stays deleted), files the records that wait, and
 /// closes the type's question.
 fn file_type(
     conn: &Connection,
     ctx: &Ctx,
-    source: &str,
     device_type: &str,
     kind_id: Option<i64>,
     counts: &mut Counts,
 ) -> Result<(), Fail> {
-    let before = mapped(conn, source, device_type)?;
+    let before = mapped(conn, device_type)?;
     let after = kind_id.map_or(Mapping::Ignored, Mapping::Kind);
-    map_type(conn, ctx, source, device_type, kind_id)?;
+    map_type(conn, ctx, device_type, kind_id)?;
+    // The records of another type that shared a moved entry are filed again by their own type.
+    let mut others = Vec::new();
     if before != after && before != Mapping::Unanswered {
-        let filed: Vec<(i64, String, String)> = {
+        let filed: Vec<(i64, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT id, day, source_data FROM entry WHERE deleted = 0 AND origin = ?1
-                   AND device_type = ?2 AND source_data IS NOT NULL",
+                "SELECT id, day FROM entry WHERE deleted = 0
+                   AND origin LIKE 'source:%' AND device_type = ?1 AND source_data IS NOT NULL",
             )?;
-            let rows = stmt.query_map(params![format!("source:{source}"), device_type], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?;
+            let rows = stmt.query_map(params![device_type], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<Result<_, _>>()?
         };
-        for (id, day, data) in filed {
-            let r: Record = serde_json::from_str(&data)
-                .map_err(|e| internal(format!("an entry's record: {e}")))?;
+        for (id, day) in filed {
+            let records = linked(conn, id)?;
             revise(conn, ctx, id, "the owner filed the device type elsewhere")?;
             conn.execute(
                 "UPDATE entry SET deleted = 1, held = 0, source_ref = NULL, revision = revision + 1
                  WHERE id = ?1",
                 params![id],
             )?;
-            keep_pending(conn, ctx, &r)?;
+            conn.execute("DELETE FROM entry_source WHERE entry_id = ?1", params![id])?;
+            for r in records {
+                if r.device_type == device_type {
+                    keep_pending(conn, ctx, &r)?;
+                } else {
+                    others.push(r);
+                }
+            }
             counts.day(&day);
         }
     }
     let pending: Vec<String> = {
         let mut stmt = conn.prepare(
-            "SELECT data FROM source_pending WHERE source = ?1 AND device_type = ?2
-             ORDER BY day, source_ref",
+            "SELECT data FROM source_pending WHERE device_type = ?1 ORDER BY day, source_ref",
         )?;
-        let rows = stmt.query_map(params![source, device_type], |r| r.get(0))?;
+        let rows = stmt.query_map(params![device_type], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
     if kind_id.is_some() {
@@ -1703,35 +1768,37 @@ fn file_type(
             )?;
         }
     }
+    for r in &others {
+        import(conn, ctx, r, counts)?;
+    }
     close_type_question(
         conn,
         ctx,
-        source,
         device_type,
-        &filed_words(conn, ctx, source, device_type)?,
+        &filed_words(conn, ctx, device_type)?,
     )
 }
 
 /// Files the waiting records of every type a built-in kind takes (ADR-0152): the steps and runs
-/// a source sent before the kinds were built in, and their questions closed.
+/// a connector sent before the kinds were built in, and their questions closed.
 ///
 /// # Errors
 /// A store error.
 pub fn adopt(conn: &Connection, ctx: &Ctx, counts: &mut Counts) -> Result<(), Fail> {
-    let types: Vec<(String, String)> = {
+    let types: Vec<String> = {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT p.source, p.device_type FROM source_pending p
-               LEFT JOIN source_map m ON m.source = p.source AND m.device_type = p.device_type
-             WHERE m.source IS NULL ORDER BY p.source, p.device_type",
+            "SELECT DISTINCT p.device_type FROM source_pending p
+               LEFT JOIN source_map m ON m.device_type = p.device_type
+             WHERE m.device_type IS NULL ORDER BY p.device_type",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
-    for (source, device_type) in types {
+    for device_type in types {
         if let Some(b) = builtin_of_type(&device_type)
             && let Some(k) = ensure_builtin(conn, ctx, b)?
         {
-            file_type(conn, ctx, &source, &device_type, Some(k.id), counts)?;
+            file_type(conn, ctx, &device_type, Some(k.id), counts)?;
         }
     }
     Ok(())
@@ -1763,8 +1830,7 @@ pub struct TypesArgs {
     query: Option<String>,
 }
 
-/// The arguments of `activity_source_type_set`: the type `<source>:<device type>` and where it
-/// goes (`kind:<id>`, `new`, `ignore`); the form sends back its title, which is not stored.
+/// The arguments of `activity_source_type_set`: the type and where it goes (`kind:<id>`, `new`, `ignore`); the form sends back its title, which is not stored.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeSetArgs {
@@ -1774,28 +1840,29 @@ pub struct TypeSetArgs {
     _title: Option<String>,
 }
 
-/// Every device type a source has sent, by source and type.
-fn known_types(conn: &Connection) -> Result<Vec<(String, String)>, Fail> {
+/// Every type a connector has sent.
+fn known_types(conn: &Connection) -> Result<Vec<String>, Fail> {
     let mut stmt = conn.prepare(
-        "SELECT source, device_type FROM source_map
-         UNION SELECT DISTINCT source, device_type FROM source_pending
-         ORDER BY 1, 2",
+        "SELECT device_type FROM source_map UNION SELECT device_type FROM source_pending
+         ORDER BY 1",
     )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// A device type as the Settings list shows it: its title, where it goes, and the choices.
-fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> Result<Value, Fail> {
+/// A type as the Settings list shows it: its title, where it goes, and the choices.
+fn type_item(conn: &Connection, ctx: &Ctx, device_type: &str) -> Result<Value, Fail> {
     let (label, _) = type_label(device_type, ctx.ru);
     let title = capital(&label);
-    let mapping = mapped(conn, source, device_type)?;
-    let (n, _) = waiting_of(conn, source, device_type)?;
-    // The type in the owner's words with one line on what it is, then the source.
-    let mut shown = type_note(device_type, ctx).map_or_else(
-        || format!("{title} · {}", source_label(source)),
-        |line| format!("{title} — {line} · {}", source_label(source)),
-    );
+    let mapping = mapped(conn, device_type)?;
+    let (n, _) = waiting_of(conn, device_type)?;
+    // The type in the owner's words with one line on what it is, then its connectors.
+    let mut shown = type_note(device_type, ctx)
+        .map_or_else(|| title.clone(), |line| format!("{title} — {line}"));
+    let from = senders(conn, device_type)?;
+    if !from.is_empty() {
+        let _ = write!(shown, " · {from}");
+    }
     if n > 0 {
         let what = match mapping {
             Mapping::Unanswered => ctx.say("ждут ответа", "waiting for your answer"),
@@ -1839,7 +1906,7 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
         }
     };
     Ok(json!({
-        "id": format!("{source}:{device_type}"),
+        "id": device_type,
         "title": shown,
         "kind": value,
         "labels": {"kind": ctx.say("Куда записывать", "Record in")},
@@ -1848,7 +1915,7 @@ fn type_item(conn: &Connection, ctx: &Ctx, source: &str, device_type: &str) -> R
     }))
 }
 
-/// `activity_source_types`: every device type a source has sent and where it goes, for Settings
+/// `activity_source_types`: every type a connector has sent and where it goes, for Settings
 /// → Plugins; with `query`, those whose name holds it.
 ///
 /// # Errors
@@ -1859,10 +1926,10 @@ pub fn types(conn: &Connection, ctx: &Ctx, args: &TypesArgs) -> Result<Value, Fa
         .as_deref()
         .map_or_else(String::new, crate::store::key_of);
     let mut items = Vec::new();
-    for (source, device_type) in known_types(conn)? {
+    for device_type in known_types(conn)? {
         let (label, _) = type_label(&device_type, ctx.ru);
         if query.is_empty() || label.contains(&query) || device_type.contains(&query) {
-            items.push(type_item(conn, ctx, &source, &device_type)?);
+            items.push(type_item(conn, ctx, &device_type)?);
         }
     }
     let hint = if items.is_empty() {
@@ -1885,24 +1952,18 @@ pub fn types(conn: &Connection, ctx: &Ctx, args: &TypesArgs) -> Result<Value, Fa
 /// # Errors
 /// An unknown type or choice, an archived kind, a store error.
 pub fn type_set(conn: &mut Connection, ctx: &Ctx, args: &TypeSetArgs) -> Result<Done, Fail> {
-    let (source, device_type) = args
-        .id
-        .split_once(':')
-        .ok_or_else(|| invalid("id is <source>:<device type>"))?;
+    let device_type = args.id.as_str();
     let tx = conn.transaction()?;
-    if !known_types(&tx)?
-        .iter()
-        .any(|(s, t)| s == source && t == device_type)
-    {
-        return Err(not_found(format!("no device type {}", args.id)));
+    if !known_types(&tx)?.iter().any(|t| t == device_type) {
+        return Err(not_found(format!("no device type {device_type}")));
     }
     let kind_id = match args.kind.as_str() {
         "ignore" => None,
         "ask" => {
-            if mapped(&tx, source, device_type)? != Mapping::Unanswered {
+            if mapped(&tx, device_type)? != Mapping::Unanswered {
                 return Err(invalid("the type is filed already: choose a kind or never"));
             }
-            let saved = type_item(&tx, ctx, source, device_type)?;
+            let saved = type_item(&tx, ctx, device_type)?;
             tx.commit()?;
             return Ok(Done::only(json!({"saved": saved})));
         }
@@ -1927,8 +1988,8 @@ pub fn type_set(conn: &mut Connection, ctx: &Ctx, args: &TypeSetArgs) -> Result<
         }
     };
     let mut counts = Counts::default();
-    file_type(&tx, ctx, source, device_type, kind_id, &mut counts)?;
-    let saved = type_item(&tx, ctx, source, device_type)?;
+    file_type(&tx, ctx, device_type, kind_id, &mut counts)?;
+    let saved = type_item(&tx, ctx, device_type)?;
     tx.commit()?;
     Ok(Done {
         result: json!({"saved": saved, "imported": counts.imported, "held": counts.held}),

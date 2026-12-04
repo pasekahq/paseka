@@ -22,6 +22,26 @@ encrypted under the key file beside it, both 0600, and backed up with the rest o
 key lies on the same host: this keeps values out of plain-text files, backups read as text, the
 chat and the model, but it does not stop root or the assistant itself, which level 1 trusts.
 
+The keys of the connectors are stash entries too ([connectors](connectors.md#the-connector-registry)):
+send `/secret EXA_API_KEY` for web search, `/secret GROQ_API_KEY` for speech to text,
+`/secret GARMIN_API_KEY` for Garmin, `/secret GITHUB_TOKEN` with a GitHub personal access token
+for GitHub, which the assistant then uses as `{{secret:GITHUB_TOKEN}}`, and
+`/secret CLOUDFLARE_API_TOKEN` with a Cloudflare user API token for Cloudflare, which it uses as
+`{{secret:CLOUDFLARE_API_TOKEN}}`. Saving that token also sets up R2 backups: the bot makes the
+bucket `paseka-<host>` in the token's one account and saves the stash entry `CLOUDFLARE_R2_BACKUP`
+(comment "R2 backup target, set up from CLOUDFLARE_API_TOKEN"), the JSON of the S3 endpoint, the
+bucket and the S3 keys derived from the token, and its answer says "R2 backups: bucket <bucket>
+ready" or why not; `/secret_delete CLOUDFLARE_API_TOKEN` deletes that entry too
+([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)). Google takes two entries:
+`/secret GOOGLE_OAUTH_CLIENT` with the JSON of the owner's Web application OAuth client from Google
+Cloud Console, and `GOOGLE_OAUTH_TOKEN` (comment "OAuth refresh token and granted scopes, written by
+paseka"), the refresh token and granted scopes that paseka writes after the consent on Settings,
+Connectors and updates at each check ([connectors](connectors.md#the-connector-registry)).
+`paseka doctor` then shows `ok exa`, `ok groq`, `ok garmin`, `ok github`, `ok cloudflare` and `ok
+google` with a passing check. `paseka.toml` holds no key or env-file of a key: a file that
+still names an env-file of the Exa or Groq key is refused by every paseka binary, `paseka doctor`
+included, with a line naming the line to delete and the stash entry to send.
+
 ## Limits of level 1
 
 - **Converted values are not masked.** A value coming back in a tool's output is replaced by its

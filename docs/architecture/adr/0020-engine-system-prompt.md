@@ -33,7 +33,7 @@ the same way:
 
 | Tier | Parts in order |
 |---|---|
-| stable | SOUL.md; the safeguards and meta-skills of the core (ADR-0054); the index pointer of section 3; `TASK_COMPLETION_GUIDANCE`; `PARALLEL_TOOL_CALL_GUIDANCE`; `MEMORY_GUIDANCE`, which comes with the `memory` tool; the local host block of `build_environment_hints` (`Host:`, `User home directory:`, `Current working directory:`) |
+| stable | SOUL.md; the safeguards and meta-skills of the core (ADR-0054); the index pointer of section 3; `TASK_COMPLETION_GUIDANCE`; `PARALLEL_TOOL_CALL_GUIDANCE`; `MEMORY_GUIDANCE`, which comes with the `memory` tool and, since ADR-0161, sends facts the owner asks to remember to the garden; the local host block of `build_environment_hints` (`Host:`, `User home directory:`, `Current working directory:`) |
 | context | the project context of the working directory: the AGENTS.md chain from the git root down, else CLAUDE.md, else the cursor rules, under `# Project Context`, each source cut at 20,000 chars to its 70 % head and 20 % tail around the reference marker |
 | volatile | the skills index of section 4 when it is switched on, the MEMORY block, the USER PROFILE block, the `Conversation started:` line with the date in the zone of section 3, the IANA name, the abbreviation and the UTC offset |
 

@@ -1,0 +1,10 @@
+---
+# Base hardening of a host before a paseka install (ADR-0162): ssh with post-quantum hybrid
+# algorithms only, key-only and without root, an nftables firewall, fail2ban and automatic
+# security updates. Usage and variables: README.md beside this file.
+- name: Harden the host for paseka
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - paseka_hardening

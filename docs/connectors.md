@@ -93,3 +93,88 @@ on stderr, clears the environment, sets `HOME` and `TMPDIR` to `DATA_DIR`, `PATH
 125, which the run records as outcome `refused` with that code. A program that is missing, or a link
 in `DIR` to one outside the execute paths, fails `execve` after the Landlock line; that refusal has
 code `exec_failed`, and the run takes it only as the line right after the Landlock line.
+
+## The connector registry
+
+A connector is the owner's access to one external service: its key in the stash, the hosts it
+reaches and one cheap call that tells whether the key works (ADR-0159). The registry
+`paseka_stash::connectors` lists them; `paseka doctor` prints one line per entry, the dashboard's
+Settings, Connectors page shows one row per entry, both from `paseka-tg connector NAME`, which sends
+the key only in the check's request and never prints it.
+
+| Name | Gives | Stash entry | Check |
+|---|---|---|---|
+| `garmin` | `source`: the garmin plugin's pulls | `GARMIN_API_KEY` | `POST` of the key-for-token exchange at `personal.connectapi.garmin.com`, `Authorization: ApiKey <key>` |
+| `exa` | `tools`: `web_search` and `web_extract` through `paseka-web` | `EXA_API_KEY` | `POST /contents` at `api.exa.ai` of one page with no text, highlights or summary, `x-api-key: <key>` |
+| `groq` | `service`: speech to text of voice notes in `paseka-tg` | `GROQ_API_KEY` | `GET /openai/v1/models` at `api.groq.com`, `Authorization: Bearer <key>` |
+| `github` | `tools`: the agent's general tools with `{{secret:GITHUB_TOKEN}}` | `GITHUB_TOKEN` | `GET /user` at `api.github.com`, `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` |
+| `cloudflare` | `tools`: the agent's general tools with `{{secret:CLOUDFLARE_API_TOKEN}}`; connecting it sets up R2 backups: the host's bucket and the stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` copies each night's snapshot to ([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)) | `CLOUDFLARE_API_TOKEN` | `GET /client/v4/user/tokens/verify` at `api.cloudflare.com`, `Authorization: Bearer <token>`, `Accept: application/json` |
+| `google` | `tools`: the services the owner's consent granted | `GOOGLE_OAUTH_CLIENT` (the owner's OAuth client), `GOOGLE_OAUTH_TOKEN` (the grant paseka writes) | form `POST /token` at `oauth2.googleapis.com` refreshing the grant: `grant_type=refresh_token`, the client's id and secret and the refresh token |
+
+`google` is one connector with one OAuth client of the owner's own Google Cloud project, published
+"In production" and unverified, and seven services, each one scope: `gmail`
+(`https://www.googleapis.com/auth/gmail.modify`), `calendar` (`.../auth/calendar`), `drive`
+(`.../auth/drive`), `sheets` (`.../auth/spreadsheets`), `docs` (`.../auth/documents`), `contacts`
+(`.../auth/contacts`) and `tasks` (`.../auth/tasks`). The owner makes an OAuth client of type Web
+application, registers the redirect URI the connectors' answer names,
+`<api.url>/api/connectors/google/callback` (`http://127.0.0.1:8760/...` through an SSH tunnel is
+allowed, Google exempts loopback addresses from https), and sends the JSON Google Cloud Console
+downloads, `{"web": {"client_id", "client_secret", ...}}`, with `/secret GOOGLE_OAUTH_CLIENT`; any
+other value fails the check with what to send, never echoed. The consent goes through the
+dashboard: `POST /api/connectors/google/authorize` answers the consent page, which asks every
+service's scope at once with offline access, the scopes granted before included and the consent
+screen forced, and a `state` of 256 random bits that the plugin host keeps for ten minutes for that
+session and spends once; without a usable client it answers what to send instead. The owner ticks
+the services on Google's screen; Google sends the browser to the callback, which needs the session
+and its own `state`, and the plugin host has `paseka-tg connector-grant google` exchange the code at
+`oauth2.googleapis.com/token` and store `GOOGLE_OAUTH_TOKEN`, the refresh token and the granted
+scopes. Every outcome redirects to `#/settings/connectors?connector=google&outcome=granted`, or
+`outcome=refused&reason=` `denied` (Google's `error`), `state` (unknown, spent, expired or another
+session's), `client`, `exchange`, `session` or `unavailable`, and stores nothing unless granted; no
+code, token or secret is in a URL, a log line or an answer. Each check's refresh keeps the scopes
+Google names as granted; a 400 or 401 `invalid_grant` fails it with "consent again", which also
+covers a revoked grant. The connectors' answer gives `google` its `services` with `granted` from the
+stored scopes and its `redirect_uri`.
+
+On the dashboard's Settings, Connectors page the `google` row shows one checkbox per service, on
+exactly when its scope is granted, and no `/secret` line. Pressing any checkbox changes no box (a
+box follows `granted`; revoking is not offered there) and opens `google`'s guide under them, which
+sends one `POST /api/connectors/google/authorize`. The guide takes the owner through making a Google
+Cloud project, enabling the Gmail, Google Calendar, Google Drive, Google Sheets, Google Docs, People
+and Google Tasks APIs, the consent screen with audience External published In production (in
+Testing Google's grant ends after 7 days; verification is not needed for the owner's own app), the
+seven scopes on its Data Access page, an OAuth client of type Web application whose authorized
+redirect URI is the entry's `redirect_uri` (shown in that step with a copy button), and sending
+its downloaded JSON with `/secret GOOGLE_OAUTH_CLIENT`. Its last step says that on Google's screen
+the owner may select only this service or every other one wanted at once, and they connect
+automatically; there the authorize answer's `url` gives the button "Continue to Google", which
+opens the consent page in the same tab, its `todo` shows in the button's place, and a failure is a
+line inside the guide. Beside it is an HTML illustration of Google's "Google hasn't verified this
+app" screen, with Advanced and the "Go to ... (unsafe)" link it reveals, captioned as an
+illustration and not a screenshot, and the note that the app is the owner's own, so continuing is
+safe. The callback's redirect draws the page with one line above the list for its outcome:
+`granted`, each `reason` with what to do next, or a general line for an unknown one; "Check again"
+keeps it.
+
+The owner connects a key connector by sending the bot `/secret` with the stash entry's name and
+the key. An
+entry may carry a guide, the steps in English and Russian with the pages they open, which Settings,
+Connectors shows on its row while it is not connected or failing (an entry with services, on a
+checkbox's press). `github`'s guide explains both
+kinds of personal access token: a fine-grained one, limited to the repositories and permissions
+chosen, made at `https://github.com/settings/personal-access-tokens/new`, and a classic one, whose
+ticked scopes apply to every repository the account reaches, made at
+`https://github.com/settings/tokens/new`; the assistant can do on GitHub exactly what the token
+allows. The owner grants what they want it to do, sets an expiry date and sends the token with
+`/secret GITHUB_TOKEN`. `cloudflare`'s guide asks for a user API token made under My Profile, API
+Tokens at `https://dash.cloudflare.com/profile/api-tokens`, since a token an account owns does not
+pass the user check; the assistant can do on Cloudflare exactly what the token allows (DNS, sites
+and anything else granted), so the owner grants what they want it to do, includes Account, Workers
+R2 Storage, Edit for backups to R2, limits the token to the accounts and zones they mean, may set an
+expiry date and sends it with `/secret CLOUDFLARE_API_TOKEN`. No GitHub or Cloudflare tool reads
+these tokens: the agent writes `{{secret:GITHUB_TOKEN}}` or `{{secret:CLOUDFLARE_API_TOKEN}}` where
+a command needs one ([secrets](secrets.md)). The processes read the key from the stash of their config at each call: `paseka-web` reads only
+`EXA_API_KEY`, and without it a web tool answers that the owner should send `/secret EXA_API_KEY`;
+`paseka-tg` reads only `GROQ_API_KEY`, and without it a voice note reaches the agent as its file
+and a note. `engine.web_base_url`, `telegram.stt_base_url` and `telegram.stt_model` still choose
+the endpoints.

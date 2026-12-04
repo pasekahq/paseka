@@ -515,31 +515,36 @@ impl Client {
 
     /// A transport failure; ureq's own text is not used because it may contain the URL.
     fn transport_error(&self, err: ureq::Error) -> Error {
-        use ureq::Timeout;
-        let (kind, text) = match err {
-            ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
-                (ErrorKind::ConnectTimeout, "connect timed out".to_owned())
-            }
-            ureq::Error::Timeout(which) => (ErrorKind::Timeout, format!("timed out: {which}")),
-            ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => {
-                (ErrorKind::Timeout, "timed out".to_owned())
-            }
-            ureq::Error::Io(e) => (ErrorKind::Network, format!("network: {}", e.kind())),
-            ureq::Error::HostNotFound => (ErrorKind::Network, "host not found".to_owned()),
-            ureq::Error::ConnectionFailed => (ErrorKind::Network, "connection failed".to_owned()),
-            ureq::Error::BodyExceedsLimit(_) => {
-                (ErrorKind::InvalidResponse, "response too large".to_owned())
-            }
-            _ => (
-                ErrorKind::Network,
-                "network: malformed HTTP exchange".to_owned(),
-            ),
-        };
+        let (kind, text) = transport(err);
         self.error(kind, &text)
     }
 
     fn error(&self, kind: ErrorKind, text: &str) -> Error {
         Error::new(kind, text, &self.config.token)
+    }
+}
+
+/// The kind and text of a transport failure, never ureq's own text, which may hold the URL.
+pub(crate) fn transport(err: ureq::Error) -> (ErrorKind, String) {
+    use ureq::Timeout;
+    match err {
+        ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
+            (ErrorKind::ConnectTimeout, "connect timed out".to_owned())
+        }
+        ureq::Error::Timeout(which) => (ErrorKind::Timeout, format!("timed out: {which}")),
+        ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => {
+            (ErrorKind::Timeout, "timed out".to_owned())
+        }
+        ureq::Error::Io(e) => (ErrorKind::Network, format!("network: {}", e.kind())),
+        ureq::Error::HostNotFound => (ErrorKind::Network, "host not found".to_owned()),
+        ureq::Error::ConnectionFailed => (ErrorKind::Network, "connection failed".to_owned()),
+        ureq::Error::BodyExceedsLimit(_) => {
+            (ErrorKind::InvalidResponse, "response too large".to_owned())
+        }
+        _ => (
+            ErrorKind::Network,
+            "network: malformed HTTP exchange".to_owned(),
+        ),
     }
 }
 

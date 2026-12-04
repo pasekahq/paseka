@@ -1,0 +1,106 @@
+---
+# sshd reads its own config, /etc/ssh/paseka/sshd_config, through a drop-in of ssh.service; the
+# distribution's /etc/ssh/sshd_config stays untouched, so its package upgrades and their config
+# test with the distribution's sshd keep working. Both files are first written as candidates; a
+# switch happens only when they differ from the live ones, and only after the probe.
+- name: Paths
+  ansible.builtin.set_fact:
+    _ph_cfg_dir: /etc/ssh/paseka
+    _ph_cfg: /etc/ssh/paseka/sshd_config
+    _ph_dropin: /etc/systemd/system/ssh.service.d/50-paseka-pq.conf
+    _ph_hostkey: /etc/ssh/ssh_host_mldsa44_ed25519_key
+    _ph_home: "{{ _ph_passwd.stdout.split(':')[5] }}"
+
+- name: Make the post-quantum host key
+  ansible.builtin.command:
+    argv: ["{{ _ph_keygen }}", -q, -t, mldsa44-ed25519, -N, "", -C, "", -f, "{{ _ph_hostkey }}"]
+    creates: "{{ _ph_hostkey }}"
+
+- name: Make the config directory
+  ansible.builtin.file:
+    path: "{{ _ph_cfg_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Make the admin account's ~/.ssh
+  ansible.builtin.file:
+    path: "{{ _ph_home }}/.ssh"
+    state: directory
+    owner: "{{ _ph_admin }}"
+    mode: "0700"
+
+- name: Authorize the post-quantum keys
+  ansible.builtin.lineinfile:
+    path: "{{ _ph_home }}/.ssh/authorized_keys"
+    line: "{{ item }}"
+    create: true
+    owner: "{{ _ph_admin }}"
+    mode: "0600"
+  loop: "{{ (paseka_hardening_admin_pubkeys + ([_ph_probe_pub] if _ph_probe_pub is defined else [])) | unique }}"
+  loop_control:
+    label: "{{ item.split()[:1] | join }} {{ item.split()[2:] | join(' ') }}"
+
+# sshd -t (and the probe) need it; ssh.service makes it only while it runs.
+- name: Make sure sshd's privilege separation directory exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the candidate sshd config
+  ansible.builtin.template:
+    src: sshd_config.j2
+    dest: "{{ _ph_cfg }}.candidate"
+    owner: root
+    group: root
+    mode: "0600"
+    validate: "{{ _ph_sshd }} -t -f %s"
+
+- name: Write the candidate drop-in of ssh.service
+  ansible.builtin.template:
+    src: ssh.service.conf.j2
+    dest: "{{ _ph_cfg_dir }}/ssh.service.conf.candidate"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Compare the candidates with the live files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    get_checksum: true
+  loop:
+    - "{{ _ph_cfg }}.candidate"
+    - "{{ _ph_cfg }}"
+    - "{{ _ph_cfg_dir }}/ssh.service.conf.candidate"
+    - "{{ _ph_dropin }}"
+  register: _ph_files
+
+- name: Read the state of ssh.socket and ssh.service
+  ansible.builtin.shell: |
+    if systemctl cat ssh.socket >/dev/null 2>&1; then systemctl is-enabled ssh.socket; else echo absent; fi
+    systemctl is-active ssh.service
+  changed_when: false
+  failed_when: false
+  register: _ph_units
+
+- name: Decide whether sshd switches
+  ansible.builtin.set_fact:
+    _ph_socket_state: "{{ _ph_units.stdout_lines[0] | default('absent') }}"
+    _ph_switch: >-
+      {{ _ph_files.results[0].stat.checksum != (_ph_files.results[1].stat.checksum | default(''))
+         or _ph_files.results[2].stat.checksum != (_ph_files.results[3].stat.checksum | default(''))
+         or (_ph_units.stdout_lines[0] | default('absent')) not in ['absent', 'masked']
+         or (_ph_units.stdout_lines[1] | default('')) != 'active' }}
+
+- name: Probe, then switch
+  when: _ph_switch | bool
+  block:
+    - name: Probe a post-quantum login against the new settings
+      ansible.builtin.include_tasks: probe.yml
+
+    - name: Switch sshd
+      ansible.builtin.include_tasks: switch.yml

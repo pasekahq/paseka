@@ -2,8 +2,9 @@
 //! `migrate` and `seed` with `{}`, `fake_context` with the request's context, face,
 //! `on_behalf_of`, broker and secrets, `fake_call` (`{"tool": ..., "args": {...}}`) by writing one
 //! `Call` line and answering the host's `CallResult` as its result, `fake_connect`
-//! (`{"connect": "host:port"}`) with the run's broker's reply line, and `fake_touch` by adding a
-//! line to `touched` in its store.
+//! (`{"connect": "host:port"}`) with the run's broker's reply line, `fake_touch` by adding a
+//! line to `touched` in its store, `fake_keep` by adding the line `{face, args, event}` to `kept`
+//! in its store, `fake_data` with the events of `args.events`, and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +27,22 @@ fn main() -> ExitCode {
     };
     let mut out = io::stdout().lock();
     let tool = request["tool"].as_str().unwrap_or_default();
+    let answered = match (request["op"].as_str(), tool) {
+        (Some("call"), "fake_data") => Some(json!({
+            "type": "response", "ok": true, "result": {}, "events": request["args"]["events"],
+        })),
+        (Some("call"), "fake_refuse") => Some(json!({
+            "type": "response", "ok": false,
+            "refusal": {"code": "unavailable", "message": "the fake refuses"},
+        })),
+        _ => None,
+    };
+    if let Some(response) = answered {
+        return match writeln!(out, "{response}").and_then(|()| out.flush()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        };
+    }
     if (request["op"].as_str(), tool) == (Some("call"), "fake_emit") {
         let days = request["args"]["days"].as_u64().unwrap_or(0).min(366);
         let events: Vec<Value> = (0..days)
@@ -58,6 +75,23 @@ fn main() -> ExitCode {
                 .open(path)
                 .and_then(|mut f| writeln!(f, "{}", request["face"]));
             if touched.is_err() {
+                return ExitCode::from(1);
+            }
+            json!({})
+        }
+        (Some("call"), "fake_keep") => {
+            let path = Path::new(request["store"].as_str().unwrap_or_default()).join("kept");
+            let line = json!({
+                "face": request["face"],
+                "args": request["args"],
+                "event": request["event"],
+            });
+            let kept = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| writeln!(f, "{line}"));
+            if kept.is_err() {
                 return ExitCode::from(1);
             }
             json!({})

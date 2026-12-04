@@ -18,8 +18,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `su - <account>` leaves it, through `/run/user/<uid>` when the account owns it) and the
   system manager (the system units whose engine names this config, and root units), connects to
   each socket and sends nothing, and checks the
-  bot through `paseka-tg getme` from its own directory, never from `PATH`; its version minimums are
-  the two constants there.
+  bot through `paseka-tg getme` and each connector of the registry `paseka_stash::connectors`
+  through `paseka-tg connector NAME` from its own directory, never from `PATH`, so the core links
+  no TLS stack (ADR-0159 section 6): `doctor::check` runs it within `CONNECTOR_TIMEOUT` and
+  `doctor::classify` turns its exit status into the state and todo that both the doctor and the
+  plugin host's `connectors` use, and `doctor::grant` runs `paseka-tg connector-grant NAME`
+  with an OAuth consent's code on its stdin for the plugin host's `connector_grant`, which keeps
+  each consent's `state` in memory, bound to the asking session, for ten minutes and spends it
+  once; its version minimums are the two constants there.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
@@ -85,7 +91,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reader). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
   every value checked before any is stored); the client socket serves C12 `ClientRequest`, the
-  core's own settings (`core_settings`) among them. With `hive_mcp.hive_command` and
+  core's own settings (`core_settings`) among them, and `connectors` (`plugins/host/connectors.rs`):
+  every connector of the registry with the verdict of `doctor::check` with the host's config, the
+  checks of one request on threads at once. With `hive_mcp.hive_command` and
   `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled plugin whose time is set as one
   hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
   only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of
@@ -96,7 +104,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reader only; `stash.dir` or the stash's default) in `Request.secrets`, and its jobs: a
   `[[schedule]]` with `every` and `tool` only is called by the daemon's loop with face `host` once
   per interval (`core_state` `job:<plugin>:<id>`), never as a hive series and never a message to
-  the owner. Once a logical day at the core setting `summary_time` it publishes one C1
+  the owner. A data connector (class `connector`, ADR-0160, `plugins/host/data.rs`) sends records
+  of a C12 data type as the event `data.<type>`: the host drops one from a package without that
+  `[[provides]]` and each record that does not validate against its type (an audit line of the
+  emitter with the type and the record's `source_ref`), writes the rest to the outbox with one
+  delivery per enabled package whose `[[consumes]]` takes the type, never to an `[[on]]`, and on
+  turning on a consumer, or a connector while a consumer is on, calls the providers' `replay` tools
+  with face `host` and `{type}`; `manifest::check_data` refuses a package that breaks the class's
+  rules. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal

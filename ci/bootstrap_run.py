@@ -88,6 +88,7 @@ from pathlib import Path
 from typing import Callable
 
 from annotations import Notices, annotate
+from doctor_run import CHECKS as DOCTOR_CHECKS
 from inbox_load import Failure
 from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
 from tg_idle import TOKEN as BOT_TOKEN
@@ -1160,7 +1161,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         before = signed_in()
         su = su_shell(run_doctor)
         unset = su.stdout.splitlines()
-        if su.returncode != 0 or [x.split(" ", 1)[0] for x in unset] != ["ok"] * 7:
+        if su.returncode != 0 or \
+                [x.split(" ", 1)[0] for x in unset] != ["ok"] * len(DOCTOR_CHECKS):
             raise Failure(f"paseka doctor in a login shell of {ACCOUNT} without XDG_RUNTIME_DIR "
                           f"exited {su.returncode} with {unset} {su.stderr.strip()} "
                           f"{journal(su.stdout)}")
