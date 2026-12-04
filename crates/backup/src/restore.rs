@@ -109,7 +109,7 @@ pub fn snapshots(
             .ok_or_else(|| "no repository".to_owned()),
     }
     .map_err(|reason| format!("paseka-backup: snapshots: {reason}"))
-    .and_then(|repository| Ok((repository, restic(config, dirs, env)?)));
+    .and_then(|repository| Ok((repository, restic(config, dirs, env)?.0)));
     let (repository, restic) = match ready {
         Ok(ready) => ready,
         Err(line) => {
@@ -162,7 +162,7 @@ pub fn restore(
             })?;
             Ok((repository, restic(config, dirs, env)?))
         });
-    let (repository, restic) = match ready {
+    let (repository, (restic, extra)) = match ready {
         Ok(ready) => ready,
         Err(line) => {
             report.fail(line);
@@ -175,7 +175,8 @@ pub fn restore(
     command
         .args(["restore", snapshot, "--target"])
         .arg(target)
-        .args(["--host", &config.host, "--tag", NIGHTLY_TAG, "--verify"]);
+        .args(["--host", &config.host, "--tag", NIGHTLY_TAG, "--verify"])
+        .args(&extra);
     let label = format!("restore {name}");
     match restic.run(command) {
         Ok(out) => {
@@ -366,7 +367,7 @@ fn test(
         )));
     };
     empty_or_absent(dest).map_err(|reason| refused(format_args!("{} {reason}", shown(dest))))?;
-    let restic = restic(config, dirs, env)?;
+    let (restic, extra) = restic(config, dirs, env)?;
     let (id, time, taken) = latest(&restic, config, repository).map_err(refused)?;
     let at = format!("snapshot {id} of {name}");
     let mut command = restic.command(Some(repository));
@@ -374,7 +375,8 @@ fn test(
         .args(["restore", &id, "--target"])
         .arg(dest)
         .arg("--include")
-        .arg(path);
+        .arg(path)
+        .args(&extra);
     let out = restic.run(command).map_err(|e| {
         refused(format_args!(
             "{} from {at}: restic cannot be run: {e}",
@@ -527,11 +529,32 @@ fn repository<'a>(config: &'a Config, name: &str) -> Result<&'a Repository, Stri
         })
 }
 
-/// restic found and 0.16.0 or newer.
-fn restic(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)]) -> Result<Restic, String> {
+/// The restic version that has `restore --exclude-xattr`.
+const EXCLUDE_XATTR_SINCE: (u64, u64, u64) = (0, 17, 0);
+
+/// Extended attributes a restore leaves out: POSIX ACLs name the users of the host that took the
+/// snapshot, and an ACL entry of a user the restoring host cannot set fails restic's restore
+/// with `xattr.LSet ... system.posix_acl_access: invalid argument` and exit 1 (amended
+/// 2026-12-04, ADR-0118 section 10).
+pub const HOST_XATTRS: [&str; 2] = ["system.posix_acl_access", "system.posix_acl_default"];
+
+/// restic found and 0.16.0 or newer, with the arguments every `restic restore` adds.
+fn restic(
+    config: &Config,
+    dirs: &Dirs,
+    env: &[(OsString, OsString)],
+) -> Result<(Restic, Vec<&'static str>), String> {
     let restic = Restic::find(dirs, env, &config.password_file)?;
-    restic.check_version()?;
-    Ok(restic)
+    let version = restic.check_version()?;
+    let extra = if version >= EXCLUDE_XATTR_SINCE {
+        HOST_XATTRS
+            .iter()
+            .flat_map(|name| ["--exclude-xattr", name])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((restic, extra))
 }
 
 /// Nothing at `path`, or an empty directory.
