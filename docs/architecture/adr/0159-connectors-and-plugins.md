@@ -114,7 +114,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   which costs nothing. No other Cloudflare host or call. Amended 2026-12-04 (hotfix): an
   account-owned token (prefix `cfat_`) verifies only at its account's path, so the check of such a
   token is `GET /client/v4/accounts?per_page=50` and then `GET
-  /client/v4/accounts/{account_id}/tokens/verify` of each listed account until one answers 2xx; a
+  /client/v4/accounts/{account_id}/tokens/verify` of the one account the list holds (an account token reaches only its own; the R2 setup already requires one account); a
   user token (`cfut_`) keeps the user path, and a token without a prefix, made before Cloudflare
   prefixed its tokens, tries the user path and, refused there with a 4xx, the account path. Its
   guide recommends an account API token at `https://dash.cloudflare.com/?to=/:account/api-tokens`

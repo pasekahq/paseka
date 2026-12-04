@@ -49,7 +49,7 @@ pub struct Header {
 }
 
 /// How a header check tells a token an account owns from one a user owns, and checks the former:
-/// the account list at `accounts`, then `path` of each listed account until one answers 2xx.
+/// the account list at `accounts`, then the verification at `path` + the id + `suffix` of the one account it lists.
 ///
 /// A token starting with `account_prefix` takes only that path, one starting with `user_prefix`
 /// only the header check's own path; a token with neither prefix (made before the service

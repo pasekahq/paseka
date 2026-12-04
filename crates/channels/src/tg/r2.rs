@@ -189,26 +189,13 @@ fn user_verify(token: &str) -> Result<String, Reason> {
     verified(call(token, "GET", "/client/v4/user/tokens/verify", None)?)
 }
 
-/// The id of an account's token and its account: the account list, then the verification at
-/// each listed account until one answers 2xx; the last refusal when none does. The connector
-/// check of such a token runs this too.
+/// The id of an account's token and its account: the token's one account from the account
+/// list, then the verification at that account.
 fn account_token(token: &str) -> Result<(String, String), Reason> {
     let tokens = account_tokens().ok_or(Reason::Unreadable)?;
-    let accounts = match call(token, "GET", tokens.accounts, None)? {
-        (200..=299, answer) => answer,
-        (status, _) => return Err(Reason::Accounts(status)),
-    };
-    let mut last = Reason::NoAccount;
-    for account in accounts["result"].as_array().into_iter().flatten() {
-        let Some(account) = word(&account["id"]) else {
-            continue;
-        };
-        match verified(call(token, "GET", &tokens.path_of(&account), None)?) {
-            Ok(token_id) => return Ok((token_id, account)),
-            Err(reason) => last = reason,
-        }
-    }
-    Err(last)
+    let account = reached_account(token)?;
+    let token_id = verified(call(token, "GET", &tokens.path_of(&account), None)?)?;
+    Ok((token_id, account))
 }
 
 /// The token id of a verification's answer.
