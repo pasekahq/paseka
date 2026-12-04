@@ -24,6 +24,11 @@ BAAI/bge-m3 publishes no safetensors, so ``PYTHON`` (torch) first turns ``pytorc
 into ``model.safetensors`` (``weights_only`` load, no pickled code). Layout as above with
 ``golden/bge``, ``parity/bge-cases.jsonl``, ``inputs/bge-probe.json`` and ``ref/bge-76.f32``.
 
+``python3 ci/encoder_model.py weights e5|bge OUT HELPER [PYTHON]`` stops after the weight file
+(download, the safetensors step for bge-m3, convert, verify): no golden dumps, no reference files.
+It is how a host gets a garden model directory ``OUT/model`` (docs/runbooks/garden-service.md
+step 5.1); ``PYTHON`` (a venv with torch) is needed only for bge-m3's safetensors step.
+
 ``python3 ci/encoder_model.py checkpoint e5 DIR`` only downloads the pinned checkpoint (the fp32
 reference test, tests/golden.rs, needs it).
 
@@ -125,13 +130,16 @@ def fetch(url: str, dest: Path, want: str) -> None:
     tmp.replace(dest)
 
 
-def model(m: dict, out: Path, helper: str, python: str) -> str:
+def weights(m: dict, out: Path, helper: str, python: str | None) -> str:
+    """Download, convert and verify; returns the ``verify`` line. Writes ``OUT/model/model.paseka-infer``."""
     ck = out / "checkpoint"
     for name, want in m["files"].items():
         fetch(f"{HF}/{m['repo']}/resolve/{m['revision']}/{name}", ck / name, want)
     if "safetensors" in m:
         st = ck / "model.safetensors"
         if not st.exists():
+            if python is None:
+                raise Failure(f"{m['repo']} publishes no safetensors: give the PYTHON of a venv with torch")
             subprocess.run([python, "-I", "-c", TO_SAFETENSORS, str(ck / "pytorch_model.bin"), str(st)], check=True)
             (ck / "pytorch_model.bin").unlink()
         if sha256(st) != m["safetensors"]:
@@ -156,6 +164,12 @@ def model(m: dict, out: Path, helper: str, python: str) -> str:
         if "safetensors" not in m:
             raise Failure(msg)
         print(f"::warning title=encoder model::{msg}")
+    return ver.stdout.strip()
+
+
+def model(m: dict, out: Path, helper: str, python: str) -> str:
+    line = weights(m, out, helper, python)
+    ck = out / "checkpoint"
     ref = out / "ref"
     for sub, files in (("inputs", [m["probe"][0]]), ("ref", [m["probe"][1]]),
                        ("texts", ["synthetic-664.jsonl", "synthetic-664.f32"])):
@@ -164,7 +178,7 @@ def model(m: dict, out: Path, helper: str, python: str) -> str:
             shutil.copyfile(REF / f, ref / sub / f)
     subprocess.run([python, "-I", str(HERE / "encoder_golden.py"), str(ck), str(REF / m["cases"]),
                     str(REF / "synthetic-664.jsonl"), str(ref), m["name"], m["pooling"]], check=True)
-    return f"{m['repo']} at {m['revision'][:12]} converted, {ver.stdout.strip()}"
+    return f"{m['repo']} at {m['revision'][:12]} converted, {line}"
 
 
 def main(argv: list[str]) -> int:
@@ -174,6 +188,11 @@ def main(argv: list[str]) -> int:
             for name, want in m["files"].items():
                 fetch(f"{HF}/{m['repo']}/resolve/{m['revision']}/{name}", Path(argv[2]) / name, want)
             return 0
+        if len(argv) in (4, 5) and argv[0] == "weights" and argv[1] in ("e5", "bge"):
+            m = E5 if argv[1] == "e5" else BGE
+            line = weights(m, Path(argv[2]), argv[3], argv[4] if len(argv) == 5 else None)
+            print(f"{m['repo']} at {m['revision'][:12]} converted, {line}")
+            return 0
         if len(argv) == 4 and argv[0] in ("e5", "bge"):
             line = model(E5 if argv[0] == "e5" else BGE, Path(argv[1]), argv[2], argv[3])
             print(f"::notice title=encoder model::{line}")
@@ -181,7 +200,8 @@ def main(argv: list[str]) -> int:
     except (Failure, OSError, subprocess.CalledProcessError) as e:
         print(f"::error title=encoder model::{e}")
         return 1
-    print("usage: encoder_model.py e5|bge OUT HELPER PYTHON | checkpoint e5|bge DIR", file=sys.stderr)
+    print("usage: encoder_model.py e5|bge OUT HELPER PYTHON | weights e5|bge OUT HELPER [PYTHON]"
+          " | checkpoint e5|bge DIR", file=sys.stderr)
     return 2
 
 
