@@ -1029,24 +1029,18 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     for _ in &turns {
         fake.release();
     }
-    let snapshot = || -> Vec<TurnState> {
-        turns
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let states = loop {
+        let states: Vec<TurnState> = turns
             .iter()
             .map(|(session, turn)| report(s, session, turn).state)
-            .collect()
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let states = snapshot();
+            .collect();
         if states.iter().all(|state| *state != TurnState::Running) {
-            break;
+            break states;
         }
         assert!(Instant::now() < deadline, "{states:?}");
         std::thread::sleep(Duration::from_millis(10));
-    }
-    // One pass can read a turn ended before the last one ends and evicts it; once all ended,
-    // the eviction is done.
-    let states = snapshot();
+    };
     let evicted: Vec<&String> = turns
         .iter()
         .zip(&states)
