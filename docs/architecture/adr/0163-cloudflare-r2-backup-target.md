@@ -18,7 +18,12 @@ up the R2 backup target automatically". The token reaches `paseka-tg` through /s
 Cloudflare's documentation states the facts this decision rests on:
 
 - `GET /client/v4/user/tokens/verify` answers the token's `id` and `status`
-  (developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/).
+  (developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/). A token an
+  account owns (prefix `cfat_`, Manage Account, Account API Tokens) answers HTTP 401 there and
+  verifies at `GET /client/v4/accounts/{account_id}/tokens/verify` with the same `id` and `status`
+  (amended 2026-12-04, hotfix: the setup takes the account path for such a token, a user's token
+  (`cfut_`) the user path, and a token without a prefix the user path, then on a 4xx the account
+  path of its one account).
 - `GET /client/v4/accounts` lists the accounts the token reaches, each with `id` and `name`,
   `per_page` at most 50 (developers.cloudflare.com/api/resources/accounts/methods/list/).
 - `POST /client/v4/accounts/{account_id}/r2/buckets` with `{"name": ...}` creates a bucket; the

@@ -111,11 +111,15 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - **`cloudflare`** follows (Q6, Q8 step 2): capability `tools`, secret `CLOUDFLARE_API_TOKEN`, host
   `api.cloudflare.com:443`, check `GET /client/v4/user/tokens/verify` with `Authorization: Bearer
   <token>` and `Accept: application/json`, which any user API token may call whatever it grants and
-  which costs nothing. No other Cloudflare host or call. One user API token covers what the owner
-  wants done; an account-owned token verifies only at its account's path, so it does not pass this
-  check and is not supported. Its guide says to make a user API token at
-  `https://dash.cloudflare.com/profile/api-tokens` (My Profile, API Tokens) and why not an
-  account-owned one; that the assistant can do on Cloudflare exactly what the token allows (DNS,
+  which costs nothing. No other Cloudflare host or call. Amended 2026-12-04 (hotfix): an
+  account-owned token (prefix `cfat_`) verifies only at its account's path, so the check of such a
+  token is `GET /client/v4/accounts?per_page=50` and then `GET
+  /client/v4/accounts/{account_id}/tokens/verify` of the one account the list holds (an account token reaches only its own; the R2 setup already requires one account); a
+  user token (`cfut_`) keeps the user path, and a token without a prefix, made before Cloudflare
+  prefixed its tokens, tries the user path and, refused there with a 4xx, the account path. Its
+  guide recommends an account API token at `https://dash.cloudflare.com/?to=/:account/api-tokens`
+  (Manage Account, Account API Tokens), as it belongs to the account and not to a person, and says
+  a user API token from My Profile works as well; that the assistant can do on Cloudflare exactly what the token allows (DNS,
   sites and anything else granted), so the owner grants what they want it to do; to include Account,
   Workers R2 Storage, Edit for backups to R2, the permission the R2 backup target needs; to limit
   the token to the accounts and zones meant and set an expiry date if wanted; and ends with

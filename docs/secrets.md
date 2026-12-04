@@ -26,7 +26,7 @@ The keys of the connectors are stash entries too ([connectors](connectors.md#the
 send `/secret EXA_API_KEY` for web search, `/secret GROQ_API_KEY` for speech to text,
 `/secret GARMIN_API_KEY` for Garmin, `/secret GITHUB_TOKEN` with a GitHub personal access token
 for GitHub, which the assistant then uses as `{{secret:GITHUB_TOKEN}}`, and
-`/secret CLOUDFLARE_API_TOKEN` with a Cloudflare user API token for Cloudflare, which it uses as
+`/secret CLOUDFLARE_API_TOKEN` with a Cloudflare API token, an account's or a user's, for Cloudflare, which it uses as
 `{{secret:CLOUDFLARE_API_TOKEN}}`. Saving that token also sets up R2 backups: the bot makes the
 bucket `paseka-<host>` in the token's one account and saves the stash entry `CLOUDFLARE_R2_BACKUP`
 (comment "R2 backup target, set up from CLOUDFLARE_API_TOKEN"), the JSON of the S3 endpoint, the

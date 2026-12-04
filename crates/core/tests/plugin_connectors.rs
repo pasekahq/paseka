@@ -156,7 +156,7 @@ const GUIDES: [Guided; 3] = [
         "cloudflare",
         "CLOUDFLARE_API_TOKEN",
         0,
-        &["https://dash.cloudflare.com/profile/api-tokens"],
+        &["https://dash.cloudflare.com/?to=/:account/api-tokens"],
     ),
     (
         "google",

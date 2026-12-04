@@ -7,6 +7,8 @@ use std::time::Duration;
 use paseka_stash::connectors::{Check, Connector, Header};
 use paseka_stash::{Store, StoreError};
 
+use crate::tg::r2::Reason;
+
 /// Bound of the connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound of the whole call.
@@ -40,7 +42,9 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
     }
 }
 
-/// The header check `header` of `connector`: its first secret sent in the header.
+/// The header check `header` of `connector`: its first secret sent in the header; a service
+/// whose tokens an account may own (`AccountTokens`) is checked by the R2 setup's verification,
+/// which picks the user's or the account's path by the token's prefix.
 fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcome {
     let secret = connector.secret();
     let value = match store.get(secret) {
@@ -51,6 +55,26 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
         Err(e) => return unreadable(&e),
     };
     let call = format!("{} at {}", header.what, connector.host());
+    if header.account.is_some() {
+        return match crate::tg::r2::verify(&value) {
+            // A 2xx verification without a usable token id still verified the token.
+            Ok(_) | Err(Reason::TokenId) => {
+                Outcome::Passed(format!("connected: {call} answered HTTP 200"))
+            }
+            Err(Reason::Verify(status) | Reason::Accounts(status)) => {
+                let line = format!("{call} answered HTTP {status}");
+                if status == 429 || status >= 500 {
+                    Outcome::Unavailable(line)
+                } else {
+                    Outcome::Failed(line)
+                }
+            }
+            Err(Reason::Unreachable(error)) => {
+                Outcome::Unavailable(format!("{call} failed: {error}"))
+            }
+            Err(_) => Outcome::Failed(format!("{call}: no account verified the token")),
+        };
+    }
     let mut request = ureq::http::Request::builder()
         .method(header.method)
         .uri(format!("{}{}", base_url(connector.host()), header.path))

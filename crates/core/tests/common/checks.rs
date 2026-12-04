@@ -16,7 +16,7 @@ pub(crate) const KEYS: [(&str, &str); 5] = [
     ("EXA_API_KEY", "exa-exa-exa-0000"),
     ("GROQ_API_KEY", "groq-groq-groq-0000"),
     ("GITHUB_TOKEN", "github-github-0000"),
-    ("CLOUDFLARE_API_TOKEN", "cloudflare-cloudflare-0000"),
+    ("CLOUDFLARE_API_TOKEN", "cfut_cloudflare-cloudflare-0000"),
 ];
 
 /// The synthetic Web application client of the `google` connector.

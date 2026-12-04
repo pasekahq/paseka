@@ -6,6 +6,7 @@
 use std::io::Read as _;
 
 use paseka_contracts::config::Language;
+use paseka_stash::connectors::{self, AccountTokens, Check, TokenOwner};
 use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name};
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ pub(super) enum Outcome {
 
 /// Why a setup failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Reason {
+pub(crate) enum Reason {
     /// The token verification answered this status.
     Verify(u16),
     /// The verification gave no usable token id.
@@ -140,16 +141,14 @@ pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
     }
 }
 
-/// The token's id, its one account and the bucket `bucket` made or found there.
+/// The token's id, its one account and the bucket `bucket` made or found there. A user's token
+/// verifies at the user path, an account's token at its account's path, and one without a known
+/// prefix at the user path, then, refused there, at the account's (the `cloudflare` connector's
+/// `AccountTokens`).
 fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
-    let verified = call(token, "GET", "/client/v4/user/tokens/verify", None)?;
-    let token_id = match verified {
-        (200..=299, answer) => word(&answer["result"]["id"]).ok_or(Reason::TokenId)?,
-        (status, _) => return Err(Reason::Verify(status)),
-    };
-    let account = match call(token, "GET", "/client/v4/accounts?per_page=50", None)? {
-        (200..=299, answer) => one_account(&answer)?,
-        (status, _) => return Err(Reason::Accounts(status)),
+    let (token_id, account) = match verify(token)? {
+        (token_id, Some(account)) => (token_id, account),
+        (token_id, None) => (token_id, reached_account(token)?),
     };
     let path = format!("/client/v4/accounts/{account}/r2/buckets");
     // 409 is R2's BucketConflict: the name exists in this account.
@@ -157,6 +156,61 @@ fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
         (200..=299 | 409, _) => Ok(Target::derive(&account, &token_id, token, bucket)),
         (403, _) => Err(Reason::Permission),
         (status, _) => Err(Reason::Bucket(status)),
+    }
+}
+
+/// The token's id and, for an account's token, its account: a user's token verifies at the user
+/// path, an account's token at its account's path, and one without a known prefix at the user
+/// path, then, refused there with a 4xx, at the account's. The `cloudflare` connector's check
+/// (`crate::connector`) is this verification.
+pub(crate) fn verify(token: &str) -> Result<(String, Option<String>), Reason> {
+    let owner = account_tokens().map(|tokens| tokens.owner(token));
+    if owner != Some(TokenOwner::Account) {
+        match user_verify(token) {
+            Ok(token_id) => return Ok((token_id, None)),
+            Err(Reason::Verify(status))
+                if owner == Some(TokenOwner::Either) && status != 429 && status / 100 == 4 => {}
+            Err(reason) => return Err(reason),
+        }
+    }
+    account_token(token).map(|(token_id, account)| (token_id, Some(account)))
+}
+
+/// How the `cloudflare` connector tells an account's token from a user's.
+fn account_tokens() -> Option<&'static AccountTokens> {
+    match connectors::find("cloudflare")?.check {
+        Check::Header(header) => header.account,
+        Check::OAuth(_) => None,
+    }
+}
+
+/// The id of a user's token from the user verification.
+fn user_verify(token: &str) -> Result<String, Reason> {
+    verified(call(token, "GET", "/client/v4/user/tokens/verify", None)?)
+}
+
+/// The id of an account's token and its account: the token's one account from the account
+/// list, then the verification at that account.
+fn account_token(token: &str) -> Result<(String, String), Reason> {
+    let tokens = account_tokens().ok_or(Reason::Unreadable)?;
+    let account = reached_account(token)?;
+    let token_id = verified(call(token, "GET", &tokens.path_of(&account), None)?)?;
+    Ok((token_id, account))
+}
+
+/// The token id of a verification's answer.
+fn verified(answer: (u16, Value)) -> Result<String, Reason> {
+    match answer {
+        (200..=299, answer) => word(&answer["result"]["id"]).ok_or(Reason::TokenId),
+        (status, _) => Err(Reason::Verify(status)),
+    }
+}
+
+/// The one account the token reaches.
+fn reached_account(token: &str) -> Result<String, Reason> {
+    match call(token, "GET", "/client/v4/accounts?per_page=50", None)? {
+        (200..=299, answer) => one_account(&answer),
+        (status, _) => Err(Reason::Accounts(status)),
     }
 }
 
