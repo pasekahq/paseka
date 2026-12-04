@@ -17,6 +17,7 @@ use paseka_civil::{Zone, civil_from_days};
 use paseka_contracts::generated::c4g::{
     Block, BlockType, CacheMode, ErrorClass, Message, Role, TurnRequest, Usage,
 };
+use paseka_contracts::routes;
 use serde_json::{Map, Value};
 
 use crate::agent::{self, Ended, block, text_message};
@@ -32,7 +33,7 @@ use text::{
 };
 
 /// Route alias of the summary turn when none is configured.
-pub const DEFAULT_ROUTE: &str = "compact";
+pub const DEFAULT_ROUTE: &str = routes::COMPACT;
 /// Deadline of the summary turn when none is configured.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(450);
 /// Messages kept verbatim at the start of a first compaction.

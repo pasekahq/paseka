@@ -7,7 +7,8 @@
 //! `cargo xtask arch`): thin wire helpers plus the two decoders of C9, [`config`] (finds
 //! `paseka.toml`, reads it and checks it against `c9::KEYS`) and [`env_file`] (reads an env-file
 //! the config names). These two are the only code in the crate that reads a file or the
-//! environment at run time; nothing else in it holds logic. [`BUILD_VERSION`] is the build
+//! environment at run time; nothing else in it holds logic. [`routes`] lists the qb route aliases
+//! paseka's own code names. [`BUILD_VERSION`] is the build
 //! identity (ADR-0109) every binary prints with `--version`, the inbox, memory and garden name
 //! in their `health` answers, the engine in its `is_idle` answers, `paseka-hive-mcp` in its
 //! `Server` header and `paseka-web` in its `User-Agent`.
@@ -21,6 +22,7 @@
 pub mod config;
 pub mod env_file;
 pub mod generated;
+pub mod routes;
 
 pub use generated::{CONTRACTS, Contract};
 

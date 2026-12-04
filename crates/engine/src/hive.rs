@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use paseka_contracts::generated::c2::{HiveCancelInput, HiveCreateOutput, HiveRegisterTurnInput};
 use paseka_contracts::generated::c4g::{self, Role, ToolCall, TurnRequest};
+use paseka_contracts::routes;
 use serde_json::{Map, Value, json};
 
 use crate::agent::{side_turn, text_message};
@@ -24,7 +25,7 @@ pub const ASK: &str = "hive_ask";
 /// The argument of [`ASK`] that names the card.
 const CARD_ID: &str = "card_id";
 /// The gateway's route alias of the cheap tier that titles a card.
-pub const TITLE_ROUTE: &str = "small";
+pub const TITLE_ROUTE: &str = routes::SMALL;
 /// Most characters of a title the hive takes.
 const MAX_TITLE: usize = 200;
 /// Most characters of a description the hive takes.

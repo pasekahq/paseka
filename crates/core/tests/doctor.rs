@@ -819,8 +819,8 @@ fn the_turn_routes_are_the_default_route_and_the_ones_the_config_sets() {
     assert_eq!(missing, Err("missing engine.default_route".to_owned()));
 }
 
-/// A gateway config in `dir` as `deploy/qb/gateway.toml.in` fills it: login `anthropic-1` with
-/// its credential under `dir/credentials`, route `main` open to every login.
+/// A gateway config in `dir` of the form `deploy/qb/gateway.toml.in` fills: login `anthropic-1`
+/// with its credential under `dir/credentials` and the route `main` open to every login.
 fn gateway(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let path = dir.join("gateway.toml");
     let credential = dir.join("credentials/anthropic-1.json");
