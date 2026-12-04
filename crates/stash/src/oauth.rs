@@ -35,25 +35,15 @@ impl Client {
     /// The client of the stash value `value`.
     ///
     /// # Errors
-    /// Why `value` is not the JSON of a Web application client, without any of its text.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        let json: Value = serde_json::from_str(value)
-            .map_err(|_| "is not JSON: send the file Google Cloud Console downloads".to_owned())?;
-        if json.get("installed").is_some() {
-            return Err(
-                "is a Desktop app client: make a client of type Web application".to_owned(),
-            );
-        }
-        let web = json
-            .get("web")
-            .filter(|web| web.is_object())
-            .ok_or("has no `web` object: send the JSON of a Web application client")?;
+    /// [`NOT_A_WEB_CLIENT`] when `value` is not the JSON of a Web application client.
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        let json: Value = serde_json::from_str(value).map_err(|_| NOT_A_WEB_CLIENT)?;
         let text = |key: &str| {
-            web.get(key)
-                .and_then(Value::as_str)
+            json["web"][key]
+                .as_str()
                 .filter(|v| !v.is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| format!("has no web.{key}"))
+                .ok_or(NOT_A_WEB_CLIENT)
         };
         Ok(Self {
             id: text("client_id")?,
@@ -62,20 +52,24 @@ impl Client {
     }
 }
 
-/// What a consent granted: the refresh token and the granted scopes, the value paseka writes
-/// under the connector's grant.
+/// Why a stash value is not a client, after its name; none of the value.
+pub const NOT_A_WEB_CLIENT: &str =
+    "is not the JSON of a Web application OAuth client from Google Cloud Console";
+
+/// What a consent granted, the value paseka writes under the connector's grant: the refresh token
+/// and the granted scopes as the token endpoint's `scope` last named them, space-separated.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Grant {
     /// The refresh token.
     pub refresh_token: String,
-    /// The granted scopes, as the token endpoint last named them.
-    pub scopes: Vec<String>,
+    /// The granted scopes, space-separated.
+    pub scope: String,
 }
 
 impl fmt::Debug for Grant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Grant")
-            .field("scopes", &self.scopes)
+            .field("scope", &self.scope)
             .finish_non_exhaustive()
     }
 }
@@ -85,40 +79,27 @@ impl Grant {
     ///
     /// # Errors
     /// `value` is not the JSON object of [`Grant::to_json`].
-    pub fn parse(value: &str) -> Result<Self, String> {
-        let bad = || "is not the grant paseka writes".to_owned();
-        let json: Value = serde_json::from_str(value).map_err(|_| bad())?;
-        let refresh_token = json["refresh_token"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(bad)?
-            .to_owned();
-        let scopes = json["scopes"]
-            .as_array()
-            .ok_or_else(bad)?
-            .iter()
-            .map(|s| s.as_str().map(str::to_owned).ok_or_else(bad))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            refresh_token,
-            scopes,
-        })
+    pub fn parse(value: &str) -> Result<Self, &'static str> {
+        const BAD: &str = "is not the grant paseka writes";
+        let json: Value = serde_json::from_str(value).map_err(|_| BAD)?;
+        match (json["refresh_token"].as_str(), json["scope"].as_str()) {
+            (Some(refresh_token), Some(scope)) if !refresh_token.is_empty() => Ok(Self {
+                refresh_token: refresh_token.to_owned(),
+                scope: scope.to_owned(),
+            }),
+            _ => Err(BAD),
+        }
     }
 
-    /// The stash value.
+    /// The stash value: `{"refresh_token", "scope"}`.
     pub fn to_json(&self) -> String {
-        json!({"refresh_token": self.refresh_token, "scopes": self.scopes}).to_string()
+        json!({"refresh_token": self.refresh_token, "scope": self.scope}).to_string()
     }
 
     /// Whether this grant holds the scope of `service`.
     pub fn holds(&self, service: &Service) -> bool {
-        self.scopes.iter().any(|s| s == service.scope)
+        self.scope.split(' ').any(|s| s == service.scope)
     }
-}
-
-/// The scopes of the space-separated `scope` of a token answer.
-pub fn scopes(scope: &str) -> Vec<String> {
-    scope.split_whitespace().map(str::to_owned).collect()
 }
 
 /// A fresh consent `state`: 256 random bits in hex.
@@ -148,32 +129,37 @@ pub fn authorize_url(oauth: &OAuth, client_id: &str, redirect_uri: &str, state: 
         ("prompt", "consent"),
         ("state", state),
     ]);
-    format!("{}?{query}", oauth.authorize)
+    format!("{}?{}", oauth.authorize, String::from_utf8_lossy(&query))
 }
 
-/// `pairs` as `application/x-www-form-urlencoded`, every byte but the unreserved ones
-/// percent-encoded, so the same text serves a query and a form body.
-pub fn form(pairs: &[(&str, &str)]) -> String {
-    pairs
-        .iter()
-        .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-/// `text` with every byte outside `A-Z a-z 0-9 - . _ ~` as `%XX`.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push('%');
-            out.push_str(&hex(&[byte]).to_ascii_uppercase());
+/// `pairs` as `application/x-www-form-urlencoded`: each name as it is, a literal of `a-z` and `_`,
+/// each value with every byte outside `A-Z a-z 0-9 - . _ ~` as `%XX`, so the same text serves a
+/// query and a form body.
+pub fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, value) in pairs {
+        if !out.is_empty() {
+            out.push(b'&');
+        }
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'=');
+        for &byte in value.as_bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                out.push(byte);
+            } else {
+                out.extend_from_slice(&[
+                    b'%',
+                    DIGITS[usize::from(byte >> 4)],
+                    DIGITS[usize::from(byte & 0xf)],
+                ]);
+            }
         }
     }
     out
 }
+
+/// The upper-case hex digits of `%XX`.
+const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 #[cfg(test)]
 mod tests {
@@ -203,32 +189,23 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_a_web_client_says_what_to_send_without_echoing_it() {
-        for (value, want) in [
-            ("client-secret-0000", "is not JSON"),
-            (
-                r#"{"installed": {"client_id": "a", "client_secret": "client-secret-0000"}}"#,
-                "is a Desktop app client",
-            ),
-            (r#"{"client_secret": "client-secret-0000"}"#, "has no `web`"),
-            (
-                r#"{"web": {"client_secret": "client-secret-0000"}}"#,
-                "has no web.client_id",
-            ),
-            (r#"{"web": {"client_id": "a"}}"#, "has no web.client_secret"),
+        for value in [
+            "client-secret-0000",
+            r#"{"installed": {"client_id": "a", "client_secret": "client-secret-0000"}}"#,
+            r#"{"client_secret": "client-secret-0000"}"#,
+            r#"{"web": {"client_secret": "client-secret-0000"}}"#,
+            r#"{"web": {"client_id": "a", "client_secret": ""}}"#,
         ] {
-            let error = Client::parse(value).unwrap_err();
-            assert!(error.starts_with(want), "{error}");
-            assert!(!error.contains("client-secret-0000"), "{error}");
+            assert_eq!(Client::parse(value), Err(NOT_A_WEB_CLIENT), "{value}");
         }
     }
 
     #[test]
-    fn a_grant_round_trips_and_names_the_services_its_scopes_grant() {
+    fn a_grant_round_trips_and_names_the_services_its_scope_grants() {
         let grant = Grant {
             refresh_token: "refresh-0000".to_owned(),
-            scopes: scopes(
-                "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.modify",
-            ),
+            scope: "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.modify"
+                .to_owned(),
         };
         let back = Grant::parse(&grant.to_json()).unwrap();
         assert_eq!(back, grant);
@@ -241,7 +218,7 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(granted, ["gmail", "calendar"]);
-        assert!(Grant::parse(r#"{"scopes": []}"#).is_err());
+        assert!(Grant::parse(r#"{"scope": ""}"#).is_err());
     }
 
     #[test]
@@ -256,7 +233,7 @@ mod tests {
         let scope = oauth
             .services
             .iter()
-            .map(|s| encode(s.scope))
+            .map(|s| s.scope.replace(':', "%3A").replace('/', "%2F"))
             .collect::<Vec<_>>()
             .join("%20");
         assert_eq!(

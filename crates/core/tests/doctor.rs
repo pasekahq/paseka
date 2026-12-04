@@ -465,14 +465,14 @@ fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_sec
         "ok google: not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on \
          Settings -> Connectors and allow it on Google's screen"
     );
-    put_google(&stash, Some(&[GMAIL, CALENDAR]));
+    put_google(&stash, Some(&format!("{GMAIL} {CALENDAR}")));
     checks.answer_with(
         "200 OK",
         &format!(r#"{{"access_token": "access-0000", "scope": "{GMAIL}"}}"#),
     );
     assert_eq!(
         google(&checks),
-        format!("ok google: connected: {refresh} answered HTTP 200, granted: gmail")
+        format!("ok google: connected: {refresh} answered HTTP 200")
     );
     checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
     assert_eq!(
@@ -490,8 +490,8 @@ fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_sec
     );
     assert_eq!(
         google(&checks),
-        "FAIL google: paseka-tg connector: GOOGLE_OAUTH_CLIENT has no web.client_secret, send \
-         the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web application \
+        "FAIL google: paseka-tg connector: GOOGLE_OAUTH_CLIENT is not the JSON of a Web \
+         application OAuth client from Google Cloud Console, send the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web application \
          OAuth client from Google Cloud Console"
     );
     let requests: Vec<String> = checks.requests.try_iter().collect();

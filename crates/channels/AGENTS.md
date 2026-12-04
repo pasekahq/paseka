@@ -35,9 +35,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   any other status (401 or 403 for a refused key) or an unreadable stash. The secret goes only
   into the check's header. An OAuth entry (`oauth.rs`) is checked by a form POST refreshing its
   stored grant with its client, keeping the scopes the answer names in the grant, and exits
-  `UNGRANTED_EXIT` on a 400 or 401 `invalid_grant`; `paseka-tg connector-grant NAME` reads
-  `{"code", "redirect_uri"}` on stdin, exchanges the code by a form POST and stores the grant,
-  with the same exits. The client secret, refresh token and code go only into a request body.
+  `UNGRANTED_EXIT` on a 400 or 401 `invalid_grant`; `paseka-tg connector-grant NAME` reads the
+  redirect URI, a line feed and the code on stdin, exchanges the code by a form POST and stores
+  the grant, with the same exits. The client secret, refresh token and code go only into a request body.
   `paseka doctor` and the plugin host's `connectors` run the check for each connector, the
   plugin host's `connector_grant` the exchange. The feature `connector-loopback-http` is a test
   switch only: an `http://` loopback base URL from `PASEKA_CONNECTOR_TEST_URL`.

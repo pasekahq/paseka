@@ -62,6 +62,8 @@ pub struct OAuth {
     pub services: &'static [Service],
     /// The Russian titles of its services, one `name = title` line each (ADR-0155).
     pub titles_ru: &'static str,
+    /// What the owner sends with /secret under its client's name, as a refused one's todo says.
+    pub credential: &'static str,
 }
 
 /// One service of an OAuth connector.
@@ -141,8 +143,6 @@ pub struct Connector {
     pub hosts: &'static [&'static str],
     /// Its check.
     pub check: Check,
-    /// What the owner sends with /secret under its first secret, as a refused one's todo says.
-    pub credential: &'static str,
     /// How the owner gets its credential, when the settings explain it.
     pub guide: Option<Guide>,
 }
@@ -178,7 +178,6 @@ pub const CONNECTORS: &[Connector] = &[
             body: "",
             accept: "*/*",
         }),
-        credential: "a key that works",
         guide: None,
     },
     Connector {
@@ -198,7 +197,6 @@ pub const CONNECTORS: &[Connector] = &[
             body: r#"{"urls":["https://exa.ai"]}"#,
             accept: "*/*",
         }),
-        credential: "a key that works",
         guide: None,
     },
     Connector {
@@ -217,7 +215,6 @@ pub const CONNECTORS: &[Connector] = &[
             body: "",
             accept: "*/*",
         }),
-        credential: "a key that works",
         guide: None,
     },
     Connector {
@@ -238,7 +235,6 @@ pub const CONNECTORS: &[Connector] = &[
             body: "",
             accept: "application/vnd.github+json",
         }),
-        credential: "a key that works",
         guide: Some(Guide {
             en: include_str!("guides/github.en.txt"),
             ru: include_str!("guides/github.ru.txt"),
@@ -270,7 +266,6 @@ pub const CONNECTORS: &[Connector] = &[
             body: "",
             accept: "application/json",
         }),
-        credential: "a key that works",
         guide: Some(Guide {
             en: include_str!("guides/cloudflare.en.txt"),
             ru: include_str!("guides/cloudflare.ru.txt"),
@@ -334,8 +329,8 @@ pub const CONNECTORS: &[Connector] = &[
                 },
             ],
             titles_ru: include_str!("guides/google-services.ru.txt"),
+            credential: "the JSON of a Web application OAuth client from Google Cloud Console",
         }),
-        credential: "the JSON of a Web application OAuth client from Google Cloud Console",
         guide: None,
     },
 ];

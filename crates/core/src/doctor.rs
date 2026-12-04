@@ -24,7 +24,7 @@ use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
 use paseka_stash::connectors::{
-    CONFIG_EXIT, CONNECTORS, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
+    CONFIG_EXIT, CONNECTORS, Check, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
 };
 use paseka_toml_subset::{Table, Value};
 
@@ -1105,10 +1105,13 @@ pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
 /// What the owner sends to connect `connector` anew: its first secret with /secret.
 #[must_use]
 pub fn send_todo(connector: &Connector) -> String {
+    let credential = match &connector.check {
+        Check::OAuth(oauth) => oauth.credential,
+        Check::Header(_) => "a key that works",
+    };
     format!(
-        "send the bot /secret with the name {} and {}",
-        connector.secret(),
-        connector.credential
+        "send the bot /secret with the name {} and {credential}",
+        connector.secret()
     )
 }
 
@@ -1130,8 +1133,8 @@ pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
 }
 
 /// The exchange of an OAuth connector's consent: `paseka-tg connector-grant NAME` beside this
-/// executable with `config` and `input`, the JSON object `{"code", "redirect_uri"}`, on its
-/// stdin, bounded by [`CONNECTOR_TIMEOUT`].
+/// executable with `config` and `input`, the redirect URI, a line feed and the code, on its stdin,
+/// bounded by [`CONNECTOR_TIMEOUT`].
 #[must_use]
 pub fn grant(found: &Connector, config: Option<&Path>, input: &[u8]) -> Checked {
     connector_run("connector-grant", found, config, Some(input))

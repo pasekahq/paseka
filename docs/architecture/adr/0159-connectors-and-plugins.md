@@ -70,18 +70,19 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - **An entry** holds: `name` (the doctor's check name, later the settings' key), `title_en` and
   `title_ru`, `capabilities` (section 2: `tools`, `source`, `storage`, `service`), `secrets` (the
   stash names of its credential; the first is the one a header check sends, or an OAuth entry's
-  client), `hosts` (`host:port`, as C12 `rights.network` writes them; the check calls the first),
-  `credential` (what the owner sends with /secret under the first secret, which a refused one's
-  todo names: "a key that works", or for Google the JSON of a Web application OAuth client) and
-  `check`, one of two kinds. A header check: `what` (the call in the owner's words), `method`,
+  client), `hosts` (`host:port`, as C12 `rights.network` writes them; the check calls the first)
+  and `check`, one of two kinds. A header check: `what` (the call in the owner's words), `method`,
   `path`, and the header that carries the secret with the text before it, `body`, a JSON body
   sent as `application/json`, empty for none, and `accept`, the `Accept` header (`*/*` unless the
   service names its own); a 2xx answer passes and nothing of the answer is read or shown. An
   OAuth check: `what`, `authorize` (the consent page the owner's browser opens), `token_path` (the
   token endpoint on the first host), `grant` (the stash name of the grant paseka writes, the
-  refresh token and the granted scopes as the JSON object `{"refresh_token", "scopes"}`) and
-  `services`, each a name, an English title, a Russian title in the locale file
-  `crates/stash/src/guides/<name>-services.ru.txt` and one scope. Every check sends the
+  refresh token and the granted scopes as the JSON object `{"refresh_token", "scope"}`, `scope`
+  space-separated as the token endpoint names it), `services`, each a name, an English title, a
+  Russian title in the locale file `crates/stash/src/guides/<name>-services.ru.txt` and one scope,
+  and `credential` (what the owner sends with /secret under the client's name, which a refused
+  client's todo names: for Google the JSON of a Web application OAuth client; a header check's
+  todo names a key that works). Every check sends the
   `User-Agent` `paseka-tg/<identity>`. An entry may also hold a `guide`: how the owner gets the credential, a short ordered list of
   steps in English and in Russian with the `https://` links each step opens. The Russian text lives
   in the locale file `crates/stash/src/guides/<name>.ru.txt` (ADR-0155) and the English one beside
@@ -130,16 +131,17 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   (`.../auth/documents`), `contacts` (`.../auth/contacts`) and `tasks` (`.../auth/tasks`). The
   client is the JSON Google Cloud Console downloads for a client of type Web application, `{"web":
   {"client_id", "client_secret", ...}}`; a Desktop client or any other value fails the check with
-  what is wrong and never its text. The check refreshes the grant: a form POST of `grant_type=
+  the line `GOOGLE_OAUTH_CLIENT is not the JSON of a Web application OAuth client from Google
+  Cloud Console`, never its text. The check refreshes the grant: a form POST of `grant_type=
   refresh_token`, `client_id`, `client_secret` and `refresh_token` to the token endpoint. A 2xx
-  answer is `connected: the token refresh at oauth2.googleapis.com answered HTTP 200, granted:
-  <services>` and its `scope` (with a `refresh_token`, when it names one) replaces the stored
-  grant's scopes; a 2xx without `scope` fails. Without a client it is not connected with a line
+  answer is `connected: the token refresh at oauth2.googleapis.com answered HTTP 200` and its
+  `scope` (with a `refresh_token`, when it names one) replaces the stored grant's; a 2xx without
+  `scope` fails. Without a client it is not connected with a line
   telling to send `/secret GOOGLE_OAUTH_CLIENT`, with a client and no grant not connected with a
   line telling to tick a service on Settings, Connectors; a 400 or 401 whose `error` is
-  `invalid_grant` (a revoked, expired or replaced grant) exits `UNGRANTED_EXIT` (6). A line names
-  the answer's `error` only when it is a word of `a-z` and `_`. There is no guide yet; the
-  dashboard's card adds it.
+  `invalid_grant` (a revoked, expired or replaced grant) exits `UNGRANTED_EXIT` (6) with a line
+  ending `invalid_grant`; no other text of a refused answer reaches a line. There is no guide yet;
+  the dashboard's card adds it.
 - **The consent** (Q2): the plugin host's C12 client operation `connector_authorize` (C12 0.1.12,
   with `connector`, `dashboard`, `api.url`, and `session`, the sha256 of the session's token)
   answers `ConnectorAuthorization`: `url`, the consent page asking every service's scope at once
@@ -149,10 +151,11 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   bound to its session, at most 16 at once. `connector_grant` (with `connector`, `session`, `state`
   and `code`) spends a state once whatever the outcome; an unknown, spent, expired or another
   session's state stores nothing and answers `ConnectorGrant` with `reason` `state`. Else the host
-  runs `paseka-tg connector-grant google` with `{"code", "redirect_uri"}` on its stdin, which
-  exchanges the code by a form POST of `grant_type=authorization_code`, `code`, the client's id and
-  secret and the state's redirect URI, and on a 2xx answer with a `refresh_token` and a `scope`
-  stores the grant, exit 0; otherwise it stores nothing and exits as the check does (4 without a
+  runs `paseka-tg connector-grant google` with the state's redirect URI, a line feed and the code
+  on its stdin, which exchanges the code by a form POST of `grant_type=authorization_code`, `code`,
+  the client's id and secret and the redirect URI, and on a 2xx answer with a `refresh_token` and a
+  `scope` stores the grant and prints `connected: the code exchange at oauth2.googleapis.com
+  answered HTTP 200`, exit 0; otherwise it stores nothing and exits as the check does (4 without a
   client, `reason` `client`; any other, `reason` `exchange`). `paseka-api` passes them through as
   `POST /api/connectors/<name>/authorize` and `GET /api/connectors/<name>/callback`, both with a
   session. Google's redirect to the callback is a cross-site navigation, which carries no
@@ -197,7 +200,7 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `paseka-tg getme`, within 25 s, below the plugin host's 30 s client deadline.
 - **The verdict.** One function of `paseka-core` turns the exit status into the state
   `not_connected` (4), `connected` (0) or `failing` with its todo: send the bot /secret with the
-  secret's name and the entry's `credential` (1), consent again on Settings, Connectors (6), check
+  secret's name and the credential to send (1), consent again on Settings, Connectors (6), check
   again later (5), fix the stash settings in `paseka.toml` (3), install
   the release so that `paseka-tg` is beside `paseka` (missing, not runnable, no answer within the
   bound, any other end).

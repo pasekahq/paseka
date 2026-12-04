@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use paseka_stash::Store;
 use paseka_stash::connectors::{Check, Connector, Header};
+use paseka_stash::{Store, StoreError};
 
 /// Bound of the connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,7 +36,7 @@ pub enum Outcome {
 pub fn check(connector: &Connector, store: &Store) -> Outcome {
     match &connector.check {
         Check::Header(header) => header_check(connector, header, store),
-        Check::OAuth(oauth) => crate::oauth::refresh(connector, oauth, store),
+        Check::OAuth(oauth) => crate::oauth::token(connector, oauth, store, None),
     }
 }
 
@@ -48,7 +48,7 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
         Ok(None) => {
             return Outcome::NotConnected(format!("not connected: no {secret} in the stash"));
         }
-        Err(e) => return Outcome::Failed(format!("stash: {e}")),
+        Err(e) => return unreadable(&e),
     };
     let call = format!("{} at {}", header.what, connector.host());
     let mut request = ureq::http::Request::builder()
@@ -84,6 +84,11 @@ pub(crate) fn refused(status: ureq::http::StatusCode, line: String) -> Outcome {
     } else {
         Outcome::Failed(line)
     }
+}
+
+/// The outcome of a stash that could not be read with `error`.
+pub(crate) fn unreadable(error: &StoreError) -> Outcome {
+    Outcome::Failed(format!("stash: {error}"))
 }
 
 /// The outcome of `call` that failed before an answer with `error`.

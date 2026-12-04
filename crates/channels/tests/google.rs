@@ -36,14 +36,14 @@ const CALENDAR: &str = "https://www.googleapis.com/auth/calendar";
 const REFRESH_CALL: &str = "the token refresh at oauth2.googleapis.com";
 const EXCHANGE_CALL: &str = "the code exchange at oauth2.googleapis.com";
 
-/// A stash under `dir` with `client` and the grant of `scopes`, and its config.
+/// A stash under `dir` with `client` and the grant of `scope`, and its config.
 struct Bed {
     dir: Scratch,
     config: PathBuf,
 }
 
 impl Bed {
-    fn new(tag: &str, client: Option<&str>, scopes: Option<&[&str]>) -> Self {
+    fn new(tag: &str, client: Option<&str>, scope: Option<&str>) -> Self {
         let dir = Scratch::new(&format!("google-{tag}"));
         let config = dir.path("paseka.toml");
         let stash = dir.path("stash");
@@ -53,10 +53,10 @@ impl Bed {
         if let Some(client) = client {
             bed.put("GOOGLE_OAUTH_CLIENT", client);
         }
-        if let Some(scopes) = scopes {
+        if let Some(scope) = scope {
             bed.put(
                 "GOOGLE_OAUTH_TOKEN",
-                &json!({"refresh_token": REFRESH, "scopes": scopes}).to_string(),
+                &json!({"refresh_token": REFRESH, "scope": scope}).to_string(),
             );
         }
         bed
@@ -164,8 +164,8 @@ fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_refresh_that_passes_is_connected_and_keeps_the_scopes_it_names() {
-    let bed = Bed::new("refresh-ok", Some(CLIENT), Some(&[GMAIL]));
+fn a_refresh_that_passes_is_connected_and_keeps_the_scope_it_names() {
+    let bed = Bed::new("refresh-ok", Some(CLIENT), Some(GMAIL));
     let answer = json!({"access_token": "access-0000", "expires_in": 3599,
         "scope": format!("{CALENDAR} {GMAIL}"), "token_type": "Bearer"});
     let (url, rx) = fake("200 OK", &answer.to_string());
@@ -175,7 +175,7 @@ fn a_refresh_that_passes_is_connected_and_keeps_the_scopes_it_names() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stdout(&output),
-        format!("connected: {REFRESH_CALL} answered HTTP 200, granted: gmail, calendar\n")
+        format!("connected: {REFRESH_CALL} answered HTTP 200\n")
     );
     assert_eq!(
         token_request(&rx),
@@ -188,7 +188,7 @@ fn a_refresh_that_passes_is_connected_and_keeps_the_scopes_it_names() {
     );
     assert_eq!(
         bed.grant(),
-        Some(json!({"refresh_token": REFRESH, "scopes": [CALENDAR, GMAIL]}))
+        Some(json!({"refresh_token": REFRESH, "scope": format!("{CALENDAR} {GMAIL}")}))
     );
 }
 
@@ -244,7 +244,7 @@ fn a_refused_grant_asks_to_consent_again_and_a_refused_client_fails() {
             "401 Unauthorized",
             r#"{"error": "invalid_client", "error_description": "The OAuth client was not found."}"#,
             1,
-            format!("{REFRESH_CALL} answered HTTP 401 invalid_client"),
+            format!("{REFRESH_CALL} answered HTTP 401"),
         ),
         (
             "503 Service Unavailable",
@@ -253,7 +253,7 @@ fn a_refused_grant_asks_to_consent_again_and_a_refused_client_fails() {
             format!("{REFRESH_CALL} answered HTTP 503"),
         ),
     ] {
-        let bed = Bed::new("refused", Some(CLIENT), Some(&[GMAIL]));
+        let bed = Bed::new("refused", Some(CLIENT), Some(GMAIL));
         let (url, _rx) = fake(status, body);
 
         let output = bed.run("connector", &url, None);
@@ -263,24 +263,18 @@ fn a_refused_grant_asks_to_consent_again_and_a_refused_client_fails() {
         assert_eq!(stderr(&output), format!("paseka-tg connector: {line}\n"));
         assert_eq!(
             bed.grant(),
-            Some(json!({"refresh_token": REFRESH, "scopes": [GMAIL]}))
+            Some(json!({"refresh_token": REFRESH, "scope": GMAIL}))
         );
     }
 }
 
 #[test]
-fn a_malformed_client_fails_with_what_is_wrong_and_calls_nothing() {
-    for (client, fault) in [
-        (
-            "google-secret-0000",
-            "is not JSON: send the file Google Cloud Console downloads",
-        ),
-        (
-            r#"{"web": {"client_secret": "google-secret-0000"}}"#,
-            "has no web.client_id",
-        ),
+fn a_malformed_client_fails_with_what_to_send_and_calls_nothing() {
+    for client in [
+        "google-secret-0000",
+        r#"{"web": {"client_secret": "google-secret-0000"}}"#,
     ] {
-        let bed = Bed::new("malformed", Some(client), Some(&[GMAIL]));
+        let bed = Bed::new("malformed", Some(client), Some(GMAIL));
         let (url, rx) = fake("200 OK", "{}");
 
         let output = bed.run("connector", &url, None);
@@ -288,18 +282,19 @@ fn a_malformed_client_fails_with_what_is_wrong_and_calls_nothing() {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             stderr(&output),
-            format!("paseka-tg connector: GOOGLE_OAUTH_CLIENT {fault}\n")
+            "paseka-tg connector: GOOGLE_OAUTH_CLIENT is not the JSON of a Web application OAuth \
+             client from Google Cloud Console\n"
         );
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 }
 
 fn grant_input() -> String {
-    json!({"code": CODE, "redirect_uri": REDIRECT}).to_string()
+    format!("{REDIRECT}\n{CODE}\n")
 }
 
 #[test]
-fn an_exchanged_code_stores_the_refresh_token_and_the_granted_scopes() {
+fn an_exchanged_code_stores_the_refresh_token_and_the_granted_scope() {
     let bed = Bed::new("exchange-ok", Some(CLIENT), None);
     let answer = json!({"access_token": "access-0000", "expires_in": 3599,
         "refresh_token": REFRESH, "scope": GMAIL, "token_type": "Bearer"});
@@ -308,7 +303,10 @@ fn an_exchanged_code_stores_the_refresh_token_and_the_granted_scopes() {
     let output = bed.run("connector-grant", &url, Some(&grant_input()));
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "granted: gmail\n");
+    assert_eq!(
+        stdout(&output),
+        format!("connected: {EXCHANGE_CALL} answered HTTP 200\n")
+    );
     assert_eq!(
         token_request(&rx),
         pairs(&[
@@ -321,7 +319,7 @@ fn an_exchanged_code_stores_the_refresh_token_and_the_granted_scopes() {
     );
     assert_eq!(
         bed.grant(),
-        Some(json!({"refresh_token": REFRESH, "scopes": [GMAIL]}))
+        Some(json!({"refresh_token": REFRESH, "scope": GMAIL}))
     );
 }
 
@@ -331,7 +329,7 @@ fn a_failed_exchange_stores_nothing() {
         (
             "400 Bad Request",
             r#"{"error": "invalid_grant", "error_description": "Bad Request"}"#,
-            1,
+            i32::from(UNGRANTED_EXIT),
             format!("{EXCHANGE_CALL} answered HTTP 400 invalid_grant"),
         ),
         (
@@ -339,7 +337,7 @@ fn a_failed_exchange_stores_nothing() {
             r#"{"access_token": "access-0000", "scope": "x"}"#,
             1,
             format!(
-                "{EXCHANGE_CALL} answered HTTP 200 without a refresh token and the granted scopes"
+                "{EXCHANGE_CALL} answered HTTP 200 without a refresh token and the granted scope"
             ),
         ),
         (
@@ -368,12 +366,15 @@ fn an_exchange_without_input_or_for_a_header_connector_is_a_usage_error() {
     let bed = Bed::new("exchange-usage", Some(CLIENT), None);
     let (url, rx) = fake("200 OK", "{}");
 
-    let output = bed.run("connector-grant", &url, Some(r#"{"redirect_uri": "x"}"#));
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stderr(&output),
-        "paseka-tg connector-grant: stdin lacks a code or a redirect_uri\n"
-    );
+    for input in [REDIRECT, "\n4/code-code-0000\n"] {
+        let output = bed.run("connector-grant", &url, Some(input));
+        assert_eq!(output.status.code(), Some(2), "{input}");
+        assert!(
+            stderr(&output).starts_with("usage: "),
+            "{}",
+            stderr(&output)
+        );
+    }
 
     let garmin = Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
         .args(["connector-grant", "garmin", "--config"])

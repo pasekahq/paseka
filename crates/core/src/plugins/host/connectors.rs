@@ -15,7 +15,6 @@ use paseka_contracts::generated::c12::{
 use paseka_stash::Store;
 use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, find};
 use paseka_stash::oauth::{self, Client, Grant};
-use serde_json::json;
 
 use super::{Host, lock};
 use crate::doctor::{self, Checked, Verdict};
@@ -156,7 +155,7 @@ impl Host {
             );
             return refused(ConnectorGrantReason::State);
         };
-        let input = json!({"code": code, "redirect_uri": consent.redirect_uri}).to_string();
+        let input = format!("{}\n{code}", consent.redirect_uri);
         let checked = doctor::grant(found, Some(&self.settings().config), input.as_bytes());
         eprintln!("paseka-plugins: {name} consent: {}", checked.line());
         match checked {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use common::Scratch;
 use common::checks::{
-    CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scopes, put, put_google, put_keys, tg_beside,
+    CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
 use paseka_contracts::generated::c12::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
@@ -428,7 +428,7 @@ fn google_gives_its_services_from_the_granted_scopes_and_its_redirect_uri_in_eac
             .is_err()
     );
 
-    put_google(&stash, Some(&[GMAIL]));
+    put_google(&stash, Some(GMAIL));
     checks.answer_with(
         "200 OK",
         &format!(r#"{{"access_token": "access-0000", "scope": "{GMAIL} {CALENDAR}"}}"#),
@@ -437,16 +437,12 @@ fn google_gives_its_services_from_the_granted_scopes_and_its_redirect_uri_in_eac
         google_now(&socket),
         google(
             ConnectorState::Connected,
-            "connected: the token refresh at oauth2.googleapis.com answered HTTP 200, granted: \
-             gmail, calendar",
+            "connected: the token refresh at oauth2.googleapis.com answered HTTP 200",
             None,
             &["gmail", "calendar"]
         )
     );
-    assert_eq!(
-        google_scopes(&stash),
-        Some(vec![GMAIL.to_owned(), CALENDAR.to_owned()])
-    );
+    assert_eq!(google_scope(&stash), Some(format!("{GMAIL} {CALENDAR}")));
 
     checks.answer_with("400 Bad Request", r#"{"error": "invalid_grant"}"#);
     assert_eq!(
@@ -472,8 +468,8 @@ fn google_gives_its_services_from_the_granted_scopes_and_its_redirect_uri_in_eac
         google_now(&socket),
         google(
             ConnectorState::Failing,
-            "paseka-tg connector: GOOGLE_OAUTH_CLIENT is a Desktop app client: make a client of \
-             type Web application",
+            "paseka-tg connector: GOOGLE_OAUTH_CLIENT is not the JSON of a Web application \
+             OAuth client from Google Cloud Console",
             Some(
                 "send the bot /secret with the name GOOGLE_OAUTH_CLIENT and the JSON of a Web \
                  application OAuth client from Google Cloud Console"
@@ -661,7 +657,7 @@ fn a_good_state_stores_the_grant_once_and_every_other_state_stores_nothing() {
         REFUSED_STATE
     );
     assert_eq!(grant(&socket, "session-other-0000", &state), REFUSED_STATE);
-    assert_eq!(google_scopes(&stash), None);
+    assert_eq!(google_scope(&stash), None);
     assert!(
         checks.requests.try_recv().is_err(),
         "no exchange without a good state"
@@ -675,7 +671,7 @@ fn a_good_state_stores_the_grant_once_and_every_other_state_stores_nothing() {
             reason: None
         }
     );
-    assert_eq!(google_scopes(&stash), Some(vec![CALENDAR.to_owned()]));
+    assert_eq!(google_scope(&stash), Some(CALENDAR.to_owned()));
     assert_eq!(
         checks.requests.try_iter().collect::<Vec<_>>(),
         ["POST /token HTTP/1.1"]
@@ -711,7 +707,7 @@ fn a_failed_exchange_stores_nothing() {
         grant(&socket, SESSION, &state).reason,
         Some(ConnectorGrantReason::Exchange)
     );
-    assert_eq!(google_scopes(&stash), None);
+    assert_eq!(google_scope(&stash), None);
 }
 
 /// An in-process host whose stash under `scratch` holds the Google client.
@@ -760,7 +756,7 @@ fn a_state_expires_ten_minutes_after_the_consent_page() {
         ),
         Ok(REFUSED_STATE)
     );
-    assert_eq!(google_scopes(&scratch.0.join("stash")), None);
+    assert_eq!(google_scope(&scratch.0.join("stash")), None);
 }
 
 #[test]

@@ -47,31 +47,24 @@ pub(crate) fn put(stash: &Path, name: &str, value: &str) {
     Store::new(stash).put(&secret, 1).expect("put");
 }
 
-/// Puts the synthetic Google client into the stash under `stash`, and its grant of `scopes` when
+/// Puts the synthetic Google client into the stash under `stash`, and its grant of `scope` when
 /// given.
-pub(crate) fn put_google(stash: &Path, scopes: Option<&[&str]>) {
+pub(crate) fn put_google(stash: &Path, scope: Option<&str>) {
     put(stash, "GOOGLE_OAUTH_CLIENT", GOOGLE_CLIENT);
-    if let Some(scopes) = scopes {
-        let grant = serde_json::json!({"refresh_token": GOOGLE_REFRESH, "scopes": scopes});
+    if let Some(scope) = scope {
+        let grant = serde_json::json!({"refresh_token": GOOGLE_REFRESH, "scope": scope});
         put(stash, "GOOGLE_OAUTH_TOKEN", &grant.to_string());
     }
 }
 
-/// The scopes of the Google grant in the stash under `stash`, none without one.
-pub(crate) fn google_scopes(stash: &Path) -> Option<Vec<String>> {
+/// The granted scope of the Google grant in the stash under `stash`, none without one.
+pub(crate) fn google_scope(stash: &Path) -> Option<String> {
     let value = Store::new(stash)
         .get("GOOGLE_OAUTH_TOKEN")
         .expect("stash")?;
     let grant: serde_json::Value = serde_json::from_str(&value).expect("grant JSON");
     assert_eq!(grant["refresh_token"], GOOGLE_REFRESH);
-    Some(
-        grant["scopes"]
-            .as_array()
-            .expect("scopes")
-            .iter()
-            .map(|s| s.as_str().expect("scope").to_owned())
-            .collect(),
-    )
+    Some(grant["scope"].as_str().expect("scope").to_owned())
 }
 
 /// Puts the synthetic key of each of `names` into the stash under `stash`.
