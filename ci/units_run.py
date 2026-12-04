@@ -33,9 +33,9 @@ end with ``Result=success`` and a run report without a model call (ADR-0078).
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
 ``paseka-backup.service``, started by hand while a ``backup.env`` refuses every command, must end
 ``Result=exit-code``, and the ``paseka-alert@paseka-backup.service`` its ``OnFailure=`` starts must
-send exactly one ``sendMessage`` to the owner naming the unit; with a drop-in pointing that alert
-at a config without ``[telegram]``, the next failed run must leave the alert ``failed`` with the
-line of ``paseka-tg notify`` in its journal and no send (ADR-0097 section 6).
+send exactly one ``sendMessage`` to the owner naming the unit; with ``paseka.toml`` written without
+``[telegram]`` for a moment, the next failed run must leave the alert ``failed`` with the line of
+``paseka-tg notify`` in its journal and no send (ADR-0097 section 6).
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -1394,22 +1394,30 @@ def backup_fails() -> None:
         raise Failure(f"systemctl --user start {BACKUP}: exit {done.returncode}; {state}")
 
 
-def alert_ended(states: tuple[str, ...]) -> dict[str, str]:
-    """The state of `ALERT` once its run ended in one of ``states``."""
+def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[str, str]:
+    """The state of `ALERT` once its run ended in one of ``states``; else a failure naming its
+    state, the messages the fake Bot API got and its journal from the Unix time ``since``."""
     def ended() -> list[dict[str, str]]:
         state = show(ALERT, "ActiveState", "Result")
         return [state] if state["ActiveState"] in states else []
 
-    return poll(f"{ALERT} in {states}", ALERT_TIMEOUT, ended)[0]
+    try:
+        return poll(f"{ALERT} in {states}", ALERT_TIMEOUT, ended)[0]
+    except Failure as e:
+        state = show(ALERT, "ActiveState", "SubState", "Result", "ExecMainStatus", "InvocationID")
+        raise Failure(
+            f"{e}: {state}; Bot API sent {api.sent}; journal: {journal(ALERT, since, '')[-5:]}"
+        ) from None
 
 
 def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     """`paseka-backup.service` started while a `backup.env` refuses every command fails, and the
     alert its `OnFailure=` starts sends exactly one notice to the owner naming the unit, its
     `Result` and its journal command."""
+    since = int(time.time())
     backup_fails()
     sent = poll(f"a notice of {ALERT}", ALERT_TIMEOUT, lambda: api.sent)
-    state = alert_ended(("inactive",))
+    state = alert_ended(("inactive",), api, since)
     if len(api.sent) != 1:
         raise Failure(f"{ALERT} sent {len(api.sent)} messages: {api.sent}")
     text, chat = sent[0]["text"], sent[0]["chat_id"]
@@ -1423,24 +1431,19 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
 def backup_alert_unsent(
     api: FakeBotApi, dirs: dict[str, Path], values: dict[str, str | int | bool],
 ) -> str:
-    """With a drop-in pointing `ALERT` at a config without `[telegram]`, the next failed backup
-    makes the alert end `failed` with `paseka-tg notify`'s line in its journal and no send."""
-    config = dirs["config"] / "alert-no-telegram.toml"
+    """With `paseka.toml` written without `[telegram]`, the next failed backup makes the alert end
+    `failed` with `paseka-tg notify`'s line in its journal and no send; the config is written
+    back after. No running unit reads `paseka.toml` again meanwhile."""
+    config = dirs["config"] / "paseka.toml"
     config.write_text(
         toml_text({k: v for k, v in values.items() if not k.startswith("telegram.")}),
         encoding="utf-8",
     )
-    dropin = dirs["config"].parent / "systemd" / "user" / f"{ALERT}.d" / "50-no-telegram.conf"
-    dropin.parent.mkdir(parents=True, exist_ok=True)
-    dropin.write_text(f"[Service]\nEnvironment=PASEKA_CONFIG={config}\n", encoding="utf-8")
     try:
-        reload = systemctl("daemon-reload")
-        if reload.returncode != 0:
-            raise Failure(f"systemctl --user daemon-reload: {reload.stderr.strip()}")
         before = len(api.sent)
         since = int(time.time())
         backup_fails()
-        state = alert_ended(("failed",))
+        state = alert_ended(("failed",), api, since)
         if state["Result"] != "exit-code":
             raise Failure(f"{ALERT} with no telegram config ended {state}")
         line = poll(
@@ -1451,9 +1454,7 @@ def backup_alert_unsent(
             raise Failure(f"{ALERT} with no telegram config sent {api.sent[before:]}")
         return f"{ALERT} {state}, no send, journal: {line!r}"
     finally:
-        dropin.unlink()
-        dropin.parent.rmdir()
-        systemctl("daemon-reload")
+        config.write_text(toml_text(values), encoding="utf-8")
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
