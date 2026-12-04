@@ -36,7 +36,7 @@ pub(super) enum Outcome {
 
 /// Why a setup failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Reason {
+pub(crate) enum Reason {
     /// The token verification answered this status.
     Verify(u16),
     /// The verification gave no usable token id.
@@ -149,15 +149,11 @@ fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
     let owner = account_tokens().map_or(TokenOwner::User, |tokens| tokens.owner(token));
     let (token_id, account) = match owner {
         TokenOwner::User => (user_verify(token)?, reached_account(token)?),
-        TokenOwner::Account => {
-            let account = reached_account(token)?;
-            (account_verify(token, &account)?, account)
-        }
+        TokenOwner::Account => account_token(token)?,
         TokenOwner::Either => match user_verify(token) {
             Ok(token_id) => (token_id, reached_account(token)?),
             Err(Reason::Verify(status)) if (400..500).contains(&status) && status != 429 => {
-                let account = reached_account(token)?;
-                (account_verify(token, &account)?, account)
+                account_token(token)?
             }
             Err(reason) => return Err(reason),
         },
@@ -184,13 +180,26 @@ fn user_verify(token: &str) -> Result<String, Reason> {
     verified(call(token, "GET", "/client/v4/user/tokens/verify", None)?)
 }
 
-/// The id of an account's token from the verification at the account `account`.
-fn account_verify(token: &str, account: &str) -> Result<String, Reason> {
-    let path = account_tokens().map_or_else(
-        || format!("/client/v4/accounts/{account}/tokens/verify"),
-        |tokens| tokens.path_of(account),
-    );
-    verified(call(token, "GET", &path, None)?)
+/// The id of an account's token and its account: the account list, then the verification at
+/// each listed account until one answers 2xx; the last refusal when none does. The connector
+/// check of such a token (`crate::connector`) runs this too.
+pub(crate) fn account_token(token: &str) -> Result<(String, String), Reason> {
+    let tokens = account_tokens().ok_or(Reason::Unreadable)?;
+    let accounts = match call(token, "GET", tokens.accounts, None)? {
+        (200..=299, answer) => answer,
+        (status, _) => return Err(Reason::Accounts(status)),
+    };
+    let mut last = Reason::NoAccount;
+    for account in accounts["result"].as_array().into_iter().flatten() {
+        let Some(account) = word(&account["id"]) else {
+            continue;
+        };
+        match verified(call(token, "GET", &tokens.path_of(&account), None)?) {
+            Ok(token_id) => return Ok((token_id, account)),
+            Err(reason) => last = reason,
+        }
+    }
+    Err(last)
 }
 
 /// The token id of a verification's answer.
