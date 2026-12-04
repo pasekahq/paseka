@@ -30,9 +30,12 @@
 # before it is replaced. It then enables and starts the units of the profile with systemctl
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
 # disables those of another profile, and keeps the profile, what it enabled and the unit files and
-# drop-ins it installed new in bootstrap.record beside paseka.toml. Profile full
-# leaves paseka-backup.timer out while restic or sqlite3 is not on PATH, in one line naming them and
-# the apt-get command, and enables it on the first run that finds both. In any profile, while
+# drop-ins it installed new in bootstrap.record beside paseka.toml. Profile full leaves out each
+# unit whose needs are not met, in one line naming the unit and what it lacks, and enables it on the
+# first run that finds them: paseka-backup.timer needs restic and sqlite3 on PATH (the line names
+# the apt-get command), paseka-connectors.service and paseka-hive-mcp.service the keys their
+# daemons require in paseka.toml, paseka-night.timer a [night] table there and
+# paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it. In any profile, while
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store before that.
@@ -68,7 +71,8 @@
 # system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
 # the account uninstall. With profile full, after the checks of NAME's files and before the
 # questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
-# sqlite3 whose command is not on PATH.
+# sqlite3 whose command is not on PATH; when apt finds no candidate for one, its line names the
+# universe component and add-apt-repository universe.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files and
 # drop-ins, the binaries the install record names and that record, the hive's releases under
 # ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and keeps hive.toml,
@@ -139,13 +143,72 @@ packages_step() {
     fail packages "$missing missing for paseka-backup.timer and no apt-get to install them; install them first"
   for args in update "install -y --no-install-recommends $missing"; do
     # shellcheck disable=SC2086 # package names hold no space
-    reason=$(DEBIAN_FRONTEND=noninteractive apt-get $args 2>&1 < /dev/null) ||
-      fail packages "apt-get $args: $(printf '%s\n' "$reason" | tail -n 2)"
+    if ! reason=$(DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get $args 2>&1 < /dev/null); then
+      said=$(printf '%s\n' "$reason" | tail -n 2)
+      case "$reason" in
+        *"has no installation candidate"* | *"Unable to locate package"*)
+          fail packages "apt-get $args: $said; the apt sources lack Ubuntu's universe component, which holds restic: enable it with add-apt-repository universe, then rerun bootstrap.sh" ;;
+      esac
+      fail packages "apt-get $args: $said"
+    fi
   done
   for cmd in $missing; do
     command -v "$cmd" > /dev/null 2>&1 || fail packages "$cmd is not on PATH after apt-get install $cmd"
   done
   echo "installed the Ubuntu packages $missing for paseka-backup.timer"
+}
+
+# The tables and keys of paseka.toml, one [table] or table.key per line.
+toml_keys() {
+  [ -f "$toml" ] || return 0
+  awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    /^[ \t]*(#|$)/ { next }
+    /^[ \t]*\[/ {
+      t = $0
+      sub(/^[ \t]*\[+/, "", t)
+      sub(/\].*$/, "", t)
+      cur = trim(t)
+      print "[" cur "]"
+      next
+    }
+    index($0, "=") {
+      k = trim(substr($0, 1, index($0, "=") - 1))
+      print (cur == "" ? k : cur "." k)
+    }
+  ' "$toml"
+}
+
+# Sets $lacks to what the unit $1 needs at start and this install lacks, empty when nothing: the
+# commands of paseka-backup.timer, the keys its daemon's config loader requires, the [night]
+# table the night gardener's budget and prices go in, or the watchdog's environment file.
+unit_lacks() {
+  lacks=""
+  case "$1" in
+    paseka-backup.timer)
+      backup_missing
+      if [ -n "$missing" ]; then lacks="$missing not on PATH; install with sudo apt-get install $missing"; fi
+      return 0 ;;
+    paseka-connectors.service)
+      set -- connectors.dir connectors.enabled connectors.log connectors.state connectors.run_dir memory.socket ;;
+    paseka-hive-mcp.service)
+      set -- hive_mcp.listen hive_mcp.token_file hive_mcp.hive_command hive_mcp.hive_config ;;
+    paseka-night.timer)
+      toml_keys | grep -q -e '^\[night\]$' -e '^night\.' ||
+        lacks="$toml has no [night]; add it (docs/runbooks/night-gardener.md)"
+      return 0 ;;
+    paseka-hive-watchdog.timer)
+      grep -q '^[[:space:]]*HIVE_CLI=.' "$confdir/hive-watchdog.env" 2> /dev/null ||
+        lacks="no HIVE_CLI in $confdir/hive-watchdog.env; write it (docs/systemd.md)"
+      return 0 ;;
+    *) return 0 ;;
+  esac
+  toml_keys > "$work/keys"
+  absent=""
+  for key in "$@"; do
+    grep -qxF "$key" "$work/keys" || absent="$absent${absent:+, }$key"
+  done
+  if [ -n "$absent" ]; then lacks="$toml lacks $absent; add them (docs/paseka.example.toml)"; fi
 }
 
 # Downloads $1 into the file $2, failing the step $3.
@@ -839,13 +902,16 @@ account_main() {
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
-  if has paseka-backup.timer "$units"; then
-    backup_missing
-    if [ -n "$missing" ]; then
-      units=$(printf '%s' " $units " | sed 's/ paseka-backup\.timer / /')
-      echo "skipped paseka-backup.timer: $missing not on PATH; install with sudo apt-get install $missing, then rerun bootstrap.sh"
+  ready=""
+  for unit in $units; do
+    unit_lacks "$unit"
+    if [ -n "$lacks" ]; then
+      echo "skipped $unit: $lacks, then rerun bootstrap.sh"
+    else
+      ready="$ready${ready:+ }$unit"
     fi
-  fi
+  done
+  units=$ready
   extra="" fresh="" again=""
   for unit in $recorded; do
     has "$unit" "$units" || extra="$extra${extra:+ }$unit"
@@ -895,9 +961,6 @@ account_main() {
   echo "installed paseka $identity, profile $shown, bot $name for the owner id $owner"
   echo "systemctl --user: ${calls:-no call}"
   echo "config $toml and bot token $tokenfile (mode 0600); rename the bot with engine.bot_name there"
-  if [ "$profile" = full ]; then
-    echo "the connector runner, the night gardener, the hive tools and the hive watchdog need their own sections and files before they run (docs/paseka.example.toml, docs/runbooks)"
-  fi
   if [ -L "$bindir/paseka-hive" ] && [ ! -f "$confdir/hive.toml" ]; then
     echo "the hive $("$bindir/paseka-hive" --version | sed 's/^paseka-hive //') is installed and off: write $confdir/hive.toml from $hivedir/current/config.example.toml and run bootstrap.sh again to start it (docs/install.md)"
   fi

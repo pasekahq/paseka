@@ -55,7 +55,14 @@ name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy
 language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
 profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
 `paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
-and `[garden]`, and the backup timer needs the packages `restic` and `sqlite3`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
+and `[garden]`). Profile `full` enables a unit only once what it needs is there and otherwise
+prints one line naming the unit and what it lacks; a rerun after adding it enables the unit. The
+backup timer needs the packages `restic` and `sqlite3` (root mode installs them; `restic` is in
+Ubuntu's `universe` component, which `add-apt-repository universe` enables); the connector runner
+needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
+`docs/paseka.example.toml` in `paseka.toml`, the night gardener a `[night]` table there
+(`docs/runbooks/night-gardener.md`), and the hive watchdog `HIVE_CLI` in
+`~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
 --profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
