@@ -1387,16 +1387,31 @@ def uncertain_once(api: FakeBotApi) -> str:
 
 
 def backup_fails() -> None:
-    """Starts `paseka-backup.service`, which must end `Result=exit-code`."""
+    """Starts `paseka-backup.service`, which must run anew and end `Result=exit-code`."""
+    before = show(BACKUP, "InvocationID")["InvocationID"]
     done = systemctl("start", BACKUP)
-    state = show(BACKUP, "Result")
-    if done.returncode == 0 or state["Result"] != "exit-code":
-        raise Failure(f"systemctl --user start {BACKUP}: exit {done.returncode}; {state}")
+    state = show(BACKUP, "Result", "InvocationID")
+    if done.returncode == 0 or state["Result"] != "exit-code" or state["InvocationID"] == before:
+        raise Failure(
+            f"systemctl --user start {BACKUP}: exit {done.returncode} {done.stderr.strip()}; "
+            f"{state}, invocation before {before!r}"
+        )
+
+
+def manager_lines(since: int, *units: str) -> list[str]:
+    """The journal lines from the Unix time ``since`` of ``units`` and of the manager on them."""
+    fields = [f for u in units for f in ("+", f"_SYSTEMD_USER_UNIT={u}", "+", f"USER_UNIT={u}")]
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    return done.stdout.splitlines()
 
 
 def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[str, str]:
     """The state of `ALERT` once its run ended in one of ``states``; else a failure naming its
-    state, the messages the fake Bot API got and its journal from the Unix time ``since``."""
+    state, the pending jobs, the messages the fake Bot API got and the journal from the Unix time
+    ``since`` of the backup, the alert and the manager on them."""
     def ended() -> list[dict[str, str]]:
         state = show(ALERT, "ActiveState", "Result")
         return [state] if state["ActiveState"] in states else []
@@ -1404,9 +1419,14 @@ def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[st
     try:
         return poll(f"{ALERT} in {states}", ALERT_TIMEOUT, ended)[0]
     except Failure as e:
-        state = show(ALERT, "ActiveState", "SubState", "Result", "ExecMainStatus", "InvocationID")
+        state = show(
+            ALERT, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus",
+            "InvocationID",
+        )
+        jobs = systemctl("list-jobs", "--no-legend").stdout.strip()
         raise Failure(
-            f"{e}: {state}; Bot API sent {api.sent}; journal: {journal(ALERT, since, '')[-5:]}"
+            f"{e}: {state}; jobs: {jobs!r}; Bot API sent {api.sent}; "
+            f"journal: {manager_lines(since, BACKUP, ALERT)[-15:]}"
         ) from None
 
 
