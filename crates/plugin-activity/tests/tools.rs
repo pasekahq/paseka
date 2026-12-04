@@ -512,6 +512,65 @@ fn the_week_table_carries_each_goals_state_by_day_and_for_the_week() {
 }
 
 #[test]
+fn the_week_table_averages_the_finished_days_against_their_own_goals() {
+    let s = Store::new("period-averages");
+    s.kind("отжимания", "count", "sum");
+    // No day goal on Monday the 12th; 20 from Tuesday, 30 from Wednesday; 100 a week.
+    for (min, from) in [(20, "2026-01-13"), (30, "2026-01-14")] {
+        s.ok(
+            "activity_goal_set",
+            json!({"kind": "отжимания", "period": "day", "min": min, "from": from}),
+        );
+    }
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "week", "min": 100, "from": "2026-01-05"}),
+    );
+    for (amount, at) in [
+        (10, "2026-01-12 08:00"),
+        (25, "2026-01-13 08:00"),
+        (15, "2026-01-14 08:00"),
+        (40, "2026-01-15 08:00"),
+    ] {
+        s.ok(
+            "activity_log",
+            json!({"words": "отжимания", "kind": "отжимания", "amount": amount, "at": at}),
+        );
+    }
+    let label = "Отжимания, раз";
+    // Without today (Thursday the 15th, still running): Monday to Wednesday.
+    let week = s.ok(
+        "activity_period",
+        json!({"to": "2026-01-15", "week": true, "exclude_today": true}),
+    );
+    assert_eq!(week["totals_without_today"], json!(true));
+    assert_eq!(week["days"].as_array().unwrap().len(), 4);
+    assert_eq!(week["sums"][label], json!(50));
+    // The average of every finished day, Monday without a goal among them.
+    assert_eq!(week["averages"][label], json!(16.667));
+    assert_eq!(week["averages_days"][label], json!(3));
+    // Judged as a day: the days with a goal, 25 and 15 (20), against their goals' mean, 25.
+    assert_eq!(week["averages_states"][label], json!("under"));
+    assert_eq!(week["averages_goals"][label], json!({"min": 25, "days": 2}));
+    // The week goal on the sums line's value: 50 of 100.
+    assert_eq!(week["sums_states"][label], json!("under"));
+    // Without `exclude_today` the period is whole, as before.
+    let whole = s.ok("activity_period", json!({"to": "2026-01-15", "week": true}));
+    assert_eq!(whole["totals_without_today"], json!(false));
+    assert_eq!(whole["sums"][label], json!(90));
+    assert_eq!(whole["averages"][label], json!(22.5));
+    // 25, 15 and 40 against 20, 30 and 30: 26.667 of 26.667, met.
+    assert_eq!(whole["averages_states"][label], json!("met"));
+    // A past week has no today to leave out.
+    let past = s.ok(
+        "activity_period",
+        json!({"to": "2026-01-08", "week": true, "exclude_today": true}),
+    );
+    assert_eq!(past["totals_without_today"], json!(false));
+    assert_eq!(past["days"].as_array().unwrap().len(), 7);
+}
+
+#[test]
 fn corrections_keep_the_previous_version() {
     let s = Store::new("correct");
     s.kind("отжимания", "count", "sum");

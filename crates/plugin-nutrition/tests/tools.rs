@@ -425,6 +425,61 @@ fn the_week_carries_each_days_target_states_as_the_day_judges_them() {
 }
 
 #[test]
+fn the_week_averages_the_finished_days_against_their_targets() {
+    let mut store = Store::new("period-averages");
+    store
+        .settings
+        .insert("carbs_g_range".to_owned(), json!("50-60"));
+    let meal = |at: &str, kcal: f64, carbs: f64, sugar: f64| {
+        json!({"words": "a pie", "at": at, "force": true, "items": [{"description": "pie", "values": {
+            "energy_kcal": kcal, "protein_g": 5, "fat_g": 10, "carbs_g": carbs, "sat_fat_g": 1,
+            "free_sugar_g": sugar, "fibre_g": 3}}]})
+    };
+    store.ok("nutrition_log", meal("2026-01-13 12:00", 300.0, 55.0, 2.0));
+    store.ok("nutrition_log", meal("2026-01-14 12:00", 900.0, 80.0, 20.0));
+    // Today, the 15th, still running.
+    store.ok("nutrition_log", meal("2026-01-15 08:00", 300.0, 10.0, 2.0));
+    let week = store.ok(
+        "nutrition_period",
+        json!({"days": 3, "exclude_today": true}),
+    );
+    assert_eq!(value(&week, "/totals_without_today"), json!(true));
+    assert_eq!(value(&week, "/days/2/totals/carbs_g"), json!(10.0));
+    assert_eq!(
+        value(&week, "/sums/carbs_g"),
+        json!({"sum": 135.0, "complete_days": 2})
+    );
+    assert_eq!(value(&week, "/averages/carbs_g"), json!(67.5));
+    assert_eq!(value(&week, "/averages_days/carbs_g"), json!(2));
+    // 67.5 over the range 50-60 of both days.
+    assert_eq!(value(&week, "/averages_states/carbs_g"), json!("over"));
+    assert_eq!(
+        value(&week, "/averages_goals/carbs_g"),
+        json!({"min": 50.0, "max": 60.0, "days": 2})
+    );
+    // A share by day, and the share of the sums (88 of 1200 kcal), not the mean of 2.67 and 8.89.
+    assert_eq!(value(&week, "/days/0/totals/free_sugar_share"), json!(2.67));
+    assert_eq!(value(&week, "/days/1/totals/free_sugar_share"), json!(8.89));
+    assert_eq!(value(&week, "/averages/free_sugar_share"), json!(7.33));
+    // Under the default maximum of 10 %.
+    assert_eq!(
+        value(&week, "/averages_states/free_sugar_share"),
+        json!("met")
+    );
+    // Without `exclude_today` today is averaged as before.
+    let whole = store.ok("nutrition_period", json!({"days": 3}));
+    assert_eq!(value(&whole, "/totals_without_today"), json!(false));
+    assert_eq!(value(&whole, "/averages/carbs_g"), json!(48.33));
+    // A past period has no today to leave out.
+    let past = store.ok(
+        "nutrition_period",
+        json!({"to": "2026-01-14", "days": 2, "exclude_today": true}),
+    );
+    assert_eq!(value(&past, "/totals_without_today"), json!(false));
+    assert_eq!(value(&past, "/averages/carbs_g"), json!(67.5));
+}
+
+#[test]
 fn the_day_has_fat_and_carbs_stats_with_their_targets() {
     let mut store = Store::new("kbzhu");
     store

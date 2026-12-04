@@ -62,7 +62,8 @@
       "tool": "activity_period",
       "args": {
         "to": "$day",
-        "week": true
+        "week": true,
+        "exclude_today": true
       }
     },
     {

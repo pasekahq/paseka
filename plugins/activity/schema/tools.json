@@ -293,12 +293,16 @@
     "week": {
      "type": "boolean",
      "description": "The ISO week (Monday to Sunday) of `to`, up to today."
+    },
+    "exclude_today": {
+     "type": "boolean",
+     "description": "Sums and averages over the finished days only, without today while it runs; default false."
     }
    }
   },
   "output": {
    "type": "object",
-   "description": "{from, to, week, metrics: [<Kind, unit> of each kind active or with an entry in the period], days: [{day, totals: {<Kind, unit>: value}, states: {<Kind, unit>: met|under|over of its day goal}}], sums: {<Kind, unit>: total}, sums_states (week only): {<Kind, unit>: met|under|over of its week goal}}"
+   "description": "{from, to, week, metrics: [<Kind, unit> of each kind active or with an entry in the period], days: [{day, totals: {<Kind, unit>: value}, states: {<Kind, unit>: met|under|over of its day goal}}], sums: {<Kind, unit>: total}, averages: {<Kind, unit>: mean per day}, averages_days: {<Kind, unit>: days averaged}, averages_states: {<Kind, unit>: met|under|over of the mean of the days with a day goal against the mean of their goals}, averages_goals: {<Kind, unit>: {min, max, days with a goal}}, totals_without_today: whether exclude_today left today out, sums_states (week only): {<Kind, unit>: met|under|over of its week goal on the sums line's value}}"
   }
  },
  "activity_goals": {
