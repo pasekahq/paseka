@@ -326,7 +326,7 @@ fn named(config: &Config, plan: &Plan, copies: &Copies) -> BTreeMap<PathBuf, Nam
     }
     for state in config.manifests.iter().flat_map(|m| &m.states) {
         let keeps = match state.kind {
-            Kind::Sqlite { .. } => !state.optional,
+            Kind::Sqlite { replicate, .. } => !state.optional && !replicate,
             Kind::Command { .. } => true,
             Kind::Dir { .. } | Kind::File => false,
         };

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use paseka_backup::day::Day;
 use std::path::Path;
 
-use paseka_backup::{Dirs, config, init, plan, restore, run};
+use paseka_backup::{Dirs, config, init, plan, replicate, restore, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
@@ -17,6 +17,9 @@ paseka-backup: one backup of paseka's modules over restic.
   paseka-backup plan     what a backup would do, without running anything
   paseka-backup init     the password file when it is absent and each missing
                          repository
+  paseka-backup litestream-config
+                         the Litestream config of the replicated databases, its
+                         keys only as ${LITESTREAM_...} references
   paseka-backup snapshots [REPO]
                          restic snapshots of REPO, by default the first repository
   paseka-backup restore REPO TARGET [SNAPSHOT]
@@ -58,6 +61,16 @@ fn main() -> ExitCode {
         }),
         ["backup"] => run(|config, dirs| match Day::today() {
             Ok(today) => run::backup(config, dirs, &parent_env(), today, &mut stdout),
+            Err(line) => {
+                eprintln!("{line}");
+                1
+            }
+        }),
+        ["litestream-config"] => run(|config, _| match replicate::litestream_config(config) {
+            Ok(text) => {
+                let _ = stdout.write_all(text.as_bytes());
+                0
+            }
             Err(line) => {
                 eprintln!("{line}");
                 1
