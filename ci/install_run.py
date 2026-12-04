@@ -788,6 +788,26 @@ def run(release: Path, work: Path) -> bool:
         if not db.is_file():
             raise Failure(f"the rollback lost {db}")
         steps.append(f"a rollback to {ident} keeping the store, releases {kept}")
+        # A release neither link names stays while a live process runs from it (04.12.2026: the
+        # dispatcher of a removed release failed every tick until it was restarted).
+        busy = root / "releases" / f"{ident}.third"
+        holder = subprocess.Popen(["sh", "-c", "sleep 600", str(busy / "venv/bin/python")])
+        try:
+            done = upgrade(f"{ident}.fourth")
+            if f"kept the hive release {busy}, neither current nor previous: process {holder.pid}" \
+                    not in done.stdout or not busy.is_dir():
+                raise Failure(f"a release in use by {holder.pid} was not kept: {done.stdout!r}")
+        finally:
+            holder.kill()
+            holder.wait()
+        done = upgrade(f"{ident}.fifth")
+        if f"removed the hive release {busy}, neither current nor previous" not in done.stdout:
+            raise Failure(f"a release no longer in use was not removed: {done.stdout!r}")
+        steps.append("a release a live process runs from kept, removed once it ended")
+        done = installer.run(release, other)
+        if done.returncode != 0:
+            raise Failure(f"back to {ident}: exit {done.returncode}: {done.stderr.strip()}")
+        expect_hive(release, other)
         record = (other / ".local/bin" / RECORD).read_bytes()
         config.write_text(config.read_text(encoding="utf-8").replace("owner_tz = ", "unknown_owner_tz = ", 1),
                           encoding="utf-8")
