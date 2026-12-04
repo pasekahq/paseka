@@ -209,7 +209,7 @@ class Dispatcher:
         for r in self.conn.execute("""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor""").fetchall():
             card = self.conn.execute('SELECT script, script_timeout FROM cards WHERE id=?', (r['card_id'],)).fetchone()
-            timeout = card['script_timeout'] if card['script'] else self.cfg['timeouts'].get(r['step'], 3600)
+            timeout = card['script_timeout'] if card['script'] else store.step_timeout(self.cfg, r['step'])
             reason = None
             if r['status'] == 'running' and now - r['started_at'] > timeout + margin:
                 self.kill(r)
@@ -2226,7 +2226,7 @@ class Dispatcher:
                 self.conn.execute('DELETE FROM meta WHERE key=?', (f"panel_wait:{c['id']}:{member['label']}",))
         job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag'], c['via']),
                'env_files': heads.via_env_files(self.cfg, c['via']), 'prompt': prompt,
-               'timeout': self.cfg['timeouts'].get(c['step'], 3600), 'vendor': vendor, 'role': role,
+               'timeout': store.step_timeout(self.cfg, c['step']), 'vendor': vendor, 'role': role,
                'report_file': report_file, 'live_input': live_input,
                'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools'])}
         (run_dir / 'job.json').write_text(json.dumps(job))
@@ -2703,7 +2703,7 @@ def observe(conn, cfg, now=None):
     for c in conn.execute("""SELECT c.*, (SELECT vendor FROM runs WHERE card_id=c.id AND role='worker' ORDER BY id DESC LIMIT 1)
                              AS worker_vendor FROM cards c WHERE state IN ('running','check','review')""").fetchall():
         external = c['executor'] is not None and c['worker_vendor'] == c['executor']
-        limit = (c['script_timeout'] if c['script'] else cfg['executors'][c['executor']]['timeout_s'] if external else cfg['timeouts'].get(c['step'], 3600)) * 1.5
+        limit = (c['script_timeout'] if c['script'] else cfg['executors'][c['executor']]['timeout_s'] if external else store.step_timeout(cfg, c['step'])) * 1.5
         # A judge retry waits for the gateway's time; the age starts when it falls due.
         since = max(c['updated_at'], c['retry_at']) if c['state'] == 'check' and c['retry_at'] is not None else c['updated_at']
         if now - since > limit:

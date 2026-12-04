@@ -224,6 +224,6 @@ engine can name any source the pattern allows, as the secretary can today.
 
 - The engine registers `mcp__hive__hive_create`, `mcp__hive__hive_list`, `mcp__hive__hive_show`,
   `mcp__hive__hive_steer` and `mcp__hive__hive_cancel` when `engine.mcp_servers` lists `hive`.
-- The hive CLI's argv and its JSON fields are now a dependency of ulei; a change to them in a
-  carry from the secretary repository must keep `crates/hive-mcp/tests/real_hive.rs` green.
+- The hive CLI's argv and its JSON fields are now a dependency of ulei; a change to them in
+  `hive-py/` must keep `crates/hive-mcp/tests/real_hive.rs` green.
 - `Cargo.lock` gains only the new package.

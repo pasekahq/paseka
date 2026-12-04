@@ -195,6 +195,11 @@ def load_config(path=None):
     return cfg
 
 
+def step_timeout(cfg, step):
+    """Seconds one head run of `step` may take: `[timeouts]` of the loaded config, 3600 for a step it does not name."""
+    return cfg['timeouts'].get(step, 3600)
+
+
 def drop_obsolete(cfg, path):
     """Remove each key of OBSOLETE_KEYS from cfg, naming it on stderr once per process and config file."""
     for (table, key), instead in OBSOLETE_KEYS.items():

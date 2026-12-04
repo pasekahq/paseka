@@ -95,7 +95,7 @@ To add or change a contract fixture:
 | `crates/garden/tests/fixtures/garden-corpus/`, `gold-synthetic.jsonl` | `eval_synthetic.rs`, `garden_eval.rs`, job `garden-eval` | Fictional corpus and gold set. |
 | `crates/garden/tests/fixtures/places-*.md` | `places_search.rs`, `places_recheck.rs` (`include_str!`), `places_cli.rs` | Synthetic place notes. |
 | `crates/garden/tests/fixtures/reconcile-eval/` | `reconcile_eval.rs`; `ci/judge_eval.py` | Written by `python3 -I ci/reconcile_eval/gen.py`; job `architecture` runs it with `--check`. |
-| `hive-py/tests/hive/golden_c1_packets.json`, `source_schema.json`, `source_config_keys.json` | the hive's tests | Recorded at the revision in `hive-py/SOURCE`. |
+| `hive-py/tests/hive/golden_c1_packets.json`, `base_schema.json`, `base_config_keys.json` | the hive's tests | The packets recorded with the real owner-inbox library; an older store schema and config key set the hive stays compatible with (ADR-0068 section 5). |
 
 Models are never committed: the ONNX model, the tiny BERT checkpoint and their tokenizers are
 written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,

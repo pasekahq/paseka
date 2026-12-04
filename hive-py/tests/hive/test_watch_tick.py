@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from test_hive import env  # noqa: F401
-from hive import api, heads, store, watch
+from hive import api, dispatcher, heads, store, watch
 from hive import watch_gate as wg
 
 JOB = 'job1'
@@ -380,11 +380,32 @@ def test_failed_tick_switches_its_own_card_to_owner_inbox(world, monkeypatch):
     assert api.card_row(world.conn, world.tick_card)['deliver'] == 'owner-inbox'
 
 
-def test_lease_must_outlast_child_run_and_acceptance(world):
-    job = world.job(lease=1500)
-    world.start(job, ('upstream:issue', 'open'))
-    with pytest.raises(watch.ConfigError, match='lease'):
-        world.tick(job)
+def test_live_step_timeout_is_the_lease_floor_and_the_head_run_timeout(world, monkeypatch, capsys):
+    """The live config's `[timeouts]` for the child's step, plus `gate_timeout_s`, is the floor a tick's lease must
+    exceed, and the dispatcher gives a head run of that step the same timeout."""
+    config = Path(os.environ['HIVE_CONFIG'])
+    config.write_text(config.read_text().replace('[timeouts]\n1 = 1200\n', '[timeouts]\n1 = 10800\n', 1))
+    live = store.load_config()
+    assert store.step_timeout(live, 1) == 10800
+    floor = 10800 + live['gate_timeout_s']
+    monkeypatch.setenv('HIVE_CARD', world.tick_card)
+    monkeypatch.chdir(world.workdir)
+    world.start(world.job(), ('upstream:issue', 'open'))
+    for lease in (10800, floor):
+        with pytest.raises(watch.ConfigError, match=rf'^lease {lease}s must exceed .* \({floor}s\)$'):
+            watch.main(['tick', str(world.job(lease=lease).path)])
+    capsys.readouterr()
+    assert watch.main(['tick', str(world.job(lease=floor + 1).path)]) == 0
+    assert json.loads(capsys.readouterr().out)['action'] == 'silent'
+
+    live['budget']['limits_command'] = None
+    d = dispatcher.Dispatcher(live, world.conn, limits_fetcher=lambda c: {})
+    monkeypatch.setattr(d, 'spawn', lambda *args: None)
+    cid = api.create(world.conn, title='step one head', goal='g', acceptance='true', step=1, source='system:test',
+                     created_by='secretary')[0]
+    d.tick()
+    run = api.get(world.conn, cid)['runs'][0]
+    assert json.loads((Path(run['run_dir']) / 'job.json').read_text())['timeout'] == 10800
 
 
 def test_quiet_policy_cleared_only_and_flapping_error_ticks_start_no_child(world):
@@ -418,7 +439,7 @@ sys.stdout.write(wc.dump([wc.news('upstream:issue', 'open')]))
 
 
 def test_outside_collector_imports_the_hive_package_of_the_tick(world, monkeypatch):
-    """A collector kept outside the tree (ADR-0068 section 3) imports the tick's own `hive`, whatever PYTHONPATH the
+    """A collector kept outside the tree (ADR-0068 section 2.3) imports the tick's own `hive`, whatever PYTHONPATH the
     tick inherited."""
     outside = world.tmp / 'profile-pack'
     outside.mkdir()

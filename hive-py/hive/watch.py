@@ -110,7 +110,7 @@ def tick(job, cfg, conn, card_id, workdir, now=None):
     """One tick under the checkpoint lock: settle the pending handoff, collect, decide, then hand off or record.
     Returns a summary for the tick report."""
     now = time.time() if now is None else now
-    floor = cfg['timeouts'].get(job.step, 3600) + cfg.get('gate_timeout_s', 300)
+    floor = store.step_timeout(cfg, job.step) + cfg.get('gate_timeout_s', 300)
     if job.policy.lease <= floor:
         raise ConfigError(f'lease {job.policy.lease}s must exceed the child run and acceptance timeouts ({floor}s)')
     workdir = Path(workdir)
@@ -136,7 +136,7 @@ def collect(job, cfg, card_id, workdir):
     """Run the collector; a nonzero exit, timeout or invalid output becomes one source_error covering every prefix.
 
     The collector gets this tick's own hive-py root first on PYTHONPATH, so a collector kept outside the tree
-    (ADR-0068 section 3) imports `hive.watch_collect` and the store of the release that runs the tick, never a
+    (ADR-0068 section 2.3) imports `hive.watch_collect` and the store of the release that runs the tick, never a
     second copy of the hive."""
     env = collector_environment(cfg, card_id)
     process = subprocess.Popen(list(job.collector), cwd=workdir, env=env, stdin=subprocess.DEVNULL,

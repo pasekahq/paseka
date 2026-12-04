@@ -1,4 +1,4 @@
-"""The fake inbox against the golden packets the real inbox library made at `SOURCE`, and C1."""
+"""The fake inbox against the golden packets the real inbox library made, and C1."""
 import copy
 import json
 from pathlib import Path
