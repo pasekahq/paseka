@@ -487,8 +487,20 @@ WHEELS
   fi
 }
 
+# The pid of a live process whose command line names release directory $1, or nothing. A dispatcher
+# or a head started before the last switches runs from its own release, not current: removing that
+# release under it fails each of its ticks with FileNotFoundError until it is restarted (04.12.2026).
+hive_release_user() {
+  for proc in /proc/[0-9]*; do
+    { tr '\0' '\n' < "$proc/cmdline"; } 2>/dev/null | grep -qF -e "$1/" || continue
+    echo "${proc#/proc/}"
+    return 0
+  done
+  return 0
+}
+
 # Points hive/current at $hive_target and hive/previous at the release before it, removes the
-# other releases and links $bindir/paseka-hive (ADR-0158).
+# other releases no live process runs from and links $bindir/paseka-hive (ADR-0158).
 hive_switch() {
   [ -n "$hive_target" ] || return 0
   now_at=releases/$hive_identity
@@ -512,6 +524,11 @@ hive_switch() {
     case "releases/${old##*/}" in
       "$now_at" | "$kept") continue ;;
     esac
+    user=$(hive_release_user "$old")
+    if [ -n "$user" ]; then
+      echo "kept the hive release $old, neither current nor previous: process $user still runs from it"
+      continue
+    fi
     reason=$(rm -rf "$old" 2>&1) || fail hive "cannot remove $old: $reason"
     echo "removed the hive release $old, neither current nor previous"
   done

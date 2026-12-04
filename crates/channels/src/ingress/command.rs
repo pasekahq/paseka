@@ -4,7 +4,8 @@
 
 use std::fmt;
 
-use super::localtime::Zone;
+use paseka_civil::Zone;
+
 use super::prepare::Turn;
 use super::text::command_name;
 

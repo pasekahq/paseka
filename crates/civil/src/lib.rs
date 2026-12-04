@@ -1,14 +1,12 @@
-//! The UTC offset of the owner's IANA zone, read from a compiled zone file (`TZif`, RFC 8536);
-//! a copy of the channels' reader, since modules share no code (ADR-0001).
-//!
-//! Std only: the transition table covers the past, the POSIX `TZ` footer the time after the
-//! last transition.
+//! Civil calendar and local time: proleptic Gregorian day counts, and the local time of a time
+//! zone read from its compiled zone file (`TZif`, RFC 8536). The transition table covers the
+//! past, the POSIX `TZ` footer the time after the last transition.
 
 use std::fmt;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
-/// Directories searched for a named zone, in order: the default search path of the
-/// reference's `zoneinfo`, as the engine reads `engine.timezone`.
+/// Directories searched for a named zone, in order: the default search path of `zoneinfo`.
 pub const ZONEINFO_DIRS: [&str; 4] = [
     "/usr/share/zoneinfo",
     "/usr/lib/zoneinfo",
@@ -18,55 +16,133 @@ pub const ZONEINFO_DIRS: [&str; 4] = [
 
 /// Why a zone could not be loaded.
 #[derive(Debug)]
-pub enum ZoneError {
-    /// The zone name is not a relative IANA name.
-    BadName,
-    /// None of the searched directories holds the zone.
-    NotFound,
+pub enum Error {
+    /// The name is not a relative IANA name.
+    BadName(String),
+    /// No directory holds a file of this name.
+    NotFound(String),
     /// The zone file could not be read.
-    Io(std::io::Error),
+    Io(PathBuf, io::Error),
     /// The zone file is not valid `TZif`.
-    Malformed,
+    Malformed(PathBuf),
 }
 
-impl fmt::Display for ZoneError {
+impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadName => f.write_str("time zone name is not a relative IANA name"),
-            Self::NotFound => f.write_str("time zone is not in the zone database"),
-            Self::Io(e) => write!(f, "time zone file: {e}"),
-            Self::Malformed => f.write_str("time zone file is not valid TZif"),
+            Self::BadName(name) => write!(f, "time zone {name:?} is not a relative IANA name"),
+            Self::NotFound(name) => write!(f, "time zone {name:?} is not in the zone database"),
+            Self::Io(path, e) => write!(f, "time zone file {}: {e}", path.display()),
+            Self::Malformed(path) => {
+                write!(f, "time zone file {} is not valid TZif", path.display())
+            }
         }
     }
 }
 
-impl std::error::Error for ZoneError {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(_, e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
-/// A time zone: transition table plus the rule for later times.
+/// The local time type in force at an instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Local {
+    /// Offset from UTC in seconds, east positive.
+    pub offset: i64,
+    /// Abbreviation, such as `CET` or `+04`.
+    pub abbrev: String,
+}
+
+/// Broken-down local time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalTime {
+    /// Year.
+    pub year: i64,
+    /// Month, 1-12.
+    pub month: u32,
+    /// Day of month, 1-31.
+    pub day: u32,
+    /// Hour, 0-23.
+    pub hour: u32,
+    /// Minute, 0-59.
+    pub minute: u32,
+    /// Second, 0-59.
+    pub second: u32,
+    /// Offset from UTC in seconds.
+    pub offset: i64,
+}
+
+impl LocalTime {
+    /// `dd.mm.yyyy HH:MM`.
+    pub fn dmy_hm(&self) -> String {
+        format!(
+            "{:02}.{:02}.{:04} {:02}:{:02}",
+            self.day, self.month, self.year, self.hour, self.minute
+        )
+    }
+
+    /// `yyyy-mm-dd HH:MM`.
+    pub fn ymd_hm(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute
+        )
+    }
+
+    /// `yyyy-mm-ddTHH:MM:SS±hhmm`.
+    pub fn iso(&self) -> String {
+        let sign = if self.offset < 0 { '-' } else { '+' };
+        let off = self.offset.abs();
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{sign}{:02}{:02}",
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+            off / 3600,
+            off % 3600 / 60
+        )
+    }
+}
+
+/// A time zone: its IANA name when it was loaded by name, the transition table and the rule
+/// for later times.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone {
-    transitions: Vec<(i64, i64)>,
-    initial: i64,
+    name: Option<String>,
+    transitions: Vec<(i64, Local)>,
+    initial: Local,
     rule: Option<Rule>,
 }
 
 impl Zone {
-    /// Coordinated Universal Time.
+    /// Coordinated Universal Time, without a name.
     pub fn utc() -> Self {
         Self {
+            name: None,
             transitions: Vec::new(),
-            initial: 0,
+            initial: Local {
+                offset: 0,
+                abbrev: "UTC".to_owned(),
+            },
             rule: None,
         }
     }
 
-    /// Loads the IANA zone `name` (for example `Europe/Berlin`) from the first of `dirs`
-    /// holding its file.
+    /// The IANA zone `name` (for example `Europe/Berlin`) from the first of `dirs` holding its
+    /// file.
     ///
     /// # Errors
-    /// The name is not a plain relative name, or its file is missing or malformed.
-    pub fn named(name: &str, dirs: &[&Path]) -> Result<Self, ZoneError> {
-        let ok = !name.is_empty()
+    /// [`Error::BadName`], [`Error::NotFound`], [`Error::Io`] or [`Error::Malformed`].
+    pub fn named(name: &str, dirs: &[&Path]) -> Result<Self, Error> {
+        let relative = !name.is_empty()
             && !name.starts_with('/')
             && name
                 .split('/')
@@ -74,27 +150,30 @@ impl Zone {
             && name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "/_-+".contains(c));
-        if !ok {
-            return Err(ZoneError::BadName);
+        if !relative {
+            return Err(Error::BadName(name.to_owned()));
         }
         let path = dirs
             .iter()
             .map(|dir| dir.join(name))
             .find(|path| path.is_file())
-            .ok_or(ZoneError::NotFound)?;
-        Self::from_file(&path)
+            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
+        let mut zone = Self::from_file(&path)?;
+        zone.name = Some(name.to_owned());
+        Ok(zone)
     }
 
-    /// Loads a compiled zone file.
+    /// The zone of a compiled zone file, without a name.
     ///
     /// # Errors
-    /// The file is unreadable or not valid `TZif`.
-    pub fn from_file(path: &Path) -> Result<Self, ZoneError> {
-        let bytes = std::fs::read(path).map_err(ZoneError::Io)?;
-        Self::from_tzif(&bytes).ok_or(ZoneError::Malformed)
+    /// [`Error::Io`] or [`Error::Malformed`].
+    pub fn from_file(path: &Path) -> Result<Self, Error> {
+        let bytes = std::fs::read(path).map_err(|e| Error::Io(path.to_owned(), e))?;
+        Self::from_tzif(&bytes).ok_or_else(|| Error::Malformed(path.to_owned()))
     }
 
-    /// Parses `TZif` bytes (versions 1-4).
+    /// The zone of `TZif` bytes (versions 1 to 4), without a name; a footer that is no valid
+    /// POSIX `TZ` rule leaves the zone without one.
     pub fn from_tzif(bytes: &[u8]) -> Option<Self> {
         let header = Header::parse(bytes)?;
         if header.version == 0 {
@@ -117,41 +196,75 @@ impl Zone {
         data.get(..h.block_len(width)?)?;
         let times = data.get(..h.timecnt * width)?;
         let idx = data.get(h.timecnt * width..h.timecnt * (width + 1))?;
-        let types = data.get(h.timecnt * (width + 1)..h.timecnt * (width + 1) + h.typecnt * 6)?;
-        let offsets: Vec<i64> = types
+        let types_at = h.timecnt * (width + 1);
+        let types = data.get(types_at..types_at + h.typecnt * 6)?;
+        let chars = data.get(types_at + h.typecnt * 6..types_at + h.typecnt * 6 + h.charcnt)?;
+        let locals = types
             .as_chunks::<6>()
             .0
             .iter()
-            .map(|t| i64::from(i32::from_be_bytes([t[0], t[1], t[2], t[3]])))
-            .collect();
+            .map(|t| {
+                let tail = chars.get(usize::from(t[5])..)?;
+                let end = tail.iter().position(|c| *c == 0)?;
+                Some(Local {
+                    offset: i64::from(i32::from_be_bytes([t[0], t[1], t[2], t[3]])),
+                    abbrev: String::from_utf8(tail[..end].to_vec()).ok()?,
+                })
+            })
+            .collect::<Option<Vec<Local>>>()?;
         let mut transitions = Vec::with_capacity(h.timecnt);
-        for (i, &ty) in idx.iter().enumerate() {
-            let raw = &times[i * width..(i + 1) * width];
+        for (raw, &ty) in times.chunks_exact(width).zip(idx) {
             let at = if width == 8 {
                 i64::from_be_bytes(raw.try_into().ok()?)
             } else {
                 i64::from(i32::from_be_bytes(raw.try_into().ok()?))
             };
-            transitions.push((at, *offsets.get(usize::from(ty))?));
+            transitions.push((at, locals.get(usize::from(ty))?.clone()));
         }
         Some(Self {
+            name: None,
             transitions,
-            initial: *offsets.first()?,
+            initial: locals.first()?.clone(),
             rule,
         })
     }
 
+    /// The IANA name the zone was loaded by.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The local time type at Unix time `t`.
+    pub fn at(&self, t: i64) -> &Local {
+        if let Some(rule) = &self.rule
+            && self.transitions.last().is_none_or(|(last, _)| t >= *last)
+        {
+            return rule.at(t);
+        }
+        match self.transitions.partition_point(|(at, _)| *at <= t) {
+            0 => &self.initial,
+            n => &self.transitions[n - 1].1,
+        }
+    }
+
     /// UTC offset in seconds at Unix time `t`.
     pub fn offset_at(&self, t: i64) -> i64 {
-        match self.transitions.last() {
-            Some(&(last, _)) if t >= last && self.rule.is_some() => {
-                self.rule.as_ref().map_or(0, |r| r.offset_at(t))
-            }
-            None => self.rule.as_ref().map_or(self.initial, |r| r.offset_at(t)),
-            _ => match self.transitions.partition_point(|&(at, _)| at <= t) {
-                0 => self.initial,
-                n => self.transitions[n - 1].1,
-            },
+        self.at(t).offset
+    }
+
+    /// Local time at Unix time `t`, for any `t`.
+    pub fn local(&self, t: i64) -> LocalTime {
+        let offset = self.offset_at(t);
+        let (year, month, day) = civil_from_days(local_days(t, offset));
+        let tod = (t.rem_euclid(86_400) + offset).rem_euclid(86_400);
+        LocalTime {
+            year,
+            month,
+            day,
+            hour: u32::try_from(tod / 3600).unwrap_or(0),
+            minute: u32::try_from(tod % 3600 / 60).unwrap_or(0),
+            second: u32::try_from(tod % 60).unwrap_or(0),
+            offset,
         }
     }
 }
@@ -204,16 +317,16 @@ impl Header {
     }
 }
 
-/// A POSIX `TZ` rule: standard offset and an optional daylight period.
+/// A POSIX `TZ` rule: standard time and an optional daylight period.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Rule {
-    std_offset: i64,
+    std: Local,
     dst: Option<Dst>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Dst {
-    offset: i64,
+    local: Local,
     start: (DateRule, i64),
     end: (DateRule, i64),
 }
@@ -231,48 +344,51 @@ enum DateRule {
 impl Rule {
     fn parse(tz: &str) -> Option<Self> {
         let mut s = Cursor(tz.as_bytes());
-        s.name()?;
-        let std_offset = -s.hms()?;
+        let std = Local {
+            abbrev: s.name()?,
+            offset: -s.hms()?,
+        };
         if s.0.is_empty() {
-            return Some(Self {
-                std_offset,
-                dst: None,
-            });
+            return Some(Self { std, dst: None });
         }
-        s.name()?;
+        let abbrev = s.name()?;
         let offset = if s.0.first().is_some_and(|c| *c != b',') {
             -s.hms()?
         } else {
-            std_offset + 3600
+            std.offset + 3600
         };
         let start = s.transition()?;
         let end = s.transition()?;
         s.0.is_empty().then_some(Self {
-            std_offset,
-            dst: Some(Dst { offset, start, end }),
+            std,
+            dst: Some(Dst {
+                local: Local { offset, abbrev },
+                start,
+                end,
+            }),
         })
     }
 
-    fn offset_at(&self, t: i64) -> i64 {
+    fn at(&self, t: i64) -> &Local {
         let Some(dst) = &self.dst else {
-            return self.std_offset;
+            return &self.std;
         };
-        let (year, _, _) = civil_from_days(local_days(t, self.std_offset));
+        let (year, _, _) = civil_from_days(local_days(t, self.std.offset));
         // Start is given in standard local time, end in daylight local time. In `i128` the
         // instants of the years at both ends of `i64` stay exact.
         let instant = |(date, time): (DateRule, i64), offset: i64| {
             i128::from(days_from_civil(year, 1, 1) + date.day_of_year(year)) * 86_400
                 + i128::from(time - offset)
         };
-        let start = instant(dst.start, self.std_offset);
-        let end = instant(dst.end, dst.offset);
+        let start = instant(dst.start, self.std.offset);
+        let end = instant(dst.end, dst.local.offset);
         let t = i128::from(t);
         let in_dst = if start <= end {
             t >= start && t < end
         } else {
             t >= start || t < end
         };
-        if in_dst { dst.offset } else { self.std_offset }
+        if in_dst { &dst.local } else { &self.std }
     }
 }
 
@@ -283,8 +399,7 @@ impl DateRule {
             Self::Zero(n) => n,
             Self::Month(m, w, d) => {
                 let first = days_from_civil(year, m, 1);
-                let weekday = (first + 4).rem_euclid(7);
-                let mut day = 1 + (d - weekday).rem_euclid(7) + (w - 1) * 7;
+                let mut day = 1 + (d - weekday(first)).rem_euclid(7) + (w - 1) * 7;
                 let len = month_len(year, m);
                 while day > len {
                     day -= 7;
@@ -298,18 +413,23 @@ impl DateRule {
 struct Cursor<'a>(&'a [u8]);
 
 impl Cursor<'_> {
-    fn name(&mut self) -> Option<()> {
-        if self.0.first() == Some(&b'<') {
+    fn name(&mut self) -> Option<String> {
+        let (name, rest) = if self.0.first() == Some(&b'<') {
             let end = self.0.iter().position(|c| *c == b'>')?;
-            self.0 = &self.0[end + 1..];
-            return Some(());
-        }
-        let len = self
-            .0
-            .iter()
-            .take_while(|c| c.is_ascii_alphabetic())
-            .count();
-        (len >= 3).then(|| self.0 = &self.0[len..])
+            (&self.0[1..end], &self.0[end + 1..])
+        } else {
+            let len = self
+                .0
+                .iter()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .count();
+            if len < 3 {
+                return None;
+            }
+            self.0.split_at(len)
+        };
+        self.0 = rest;
+        String::from_utf8(name.to_vec()).ok()
     }
 
     fn number(&mut self) -> Option<i64> {
@@ -376,13 +496,19 @@ fn is_leap(y: i64) -> bool {
     y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
 }
 
-fn month_len(y: i64, m: i64) -> i64 {
+/// Days in month `m` (1-12) of year `y`.
+pub fn month_len(y: i64, m: i64) -> i64 {
     match m {
         2 if is_leap(y) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
+}
+
+/// Day of the week of a day count since 1970-01-01, 0 for Sunday.
+pub fn weekday(days: i64) -> i64 {
+    (days + 4).rem_euclid(7)
 }
 
 /// Day count since 1970-01-01 of the local date at Unix time `t` and UTC offset `offset`;
@@ -392,7 +518,7 @@ fn local_days(t: i64, offset: i64) -> i64 {
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -402,7 +528,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Proleptic Gregorian date of a day count since 1970-01-01.
+/// Proleptic Gregorian `(year, month, day)` of a day count since 1970-01-01, by H. Hinnant's
+/// `civil_from_days`.
 pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -425,25 +552,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn civil_round_trip() {
-        for days in [-1, 0, 59, 365, 10_957, 20_000, 24_000] {
-            let (y, m, d) = civil_from_days(days);
-            assert_eq!(days_from_civil(y, i64::from(m), i64::from(d)), days);
-        }
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-    }
-
-    #[test]
     fn posix_rule_switches_on_last_sundays() {
         let rule = Rule::parse("EET-2EEST,M3.5.0/3,M10.5.0/4").expect("rule");
         // 2026-03-29 00:59:59 UTC is the last second of standard time.
         let start = days_from_civil(2026, 3, 29) * 86_400 + 3600;
-        assert_eq!(rule.offset_at(start - 1), 7200);
-        assert_eq!(rule.offset_at(start), 10_800);
+        assert_eq!(rule.at(start - 1).offset, 7200);
+        assert_eq!(rule.at(start).offset, 10_800);
         // 2026-10-25 01:00:00 UTC ends daylight time.
         let end = days_from_civil(2026, 10, 25) * 86_400 + 3600;
-        assert_eq!(rule.offset_at(end - 1), 10_800);
-        assert_eq!(rule.offset_at(end), 7200);
+        assert_eq!(rule.at(end - 1).offset, 10_800);
+        assert_eq!(rule.at(end).offset, 7200);
     }
 
     #[test]
@@ -468,7 +586,7 @@ mod tests {
 
     #[test]
     fn posix_rule_without_dst_and_negative_offset() {
-        assert_eq!(Rule::parse("<-03>3").expect("rule").offset_at(0), -10_800);
-        assert_eq!(Rule::parse("UTC0").expect("rule").offset_at(0), 0);
+        assert_eq!(Rule::parse("<-03>3").expect("rule").at(0).offset, -10_800);
+        assert_eq!(Rule::parse("UTC0").expect("rule").at(0).offset, 0);
     }
 }

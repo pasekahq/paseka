@@ -1415,7 +1415,7 @@ fn quota_line(route: &str, resets_at: Option<u64>) -> String {
 /// `YYYY-MM-DD HH:MM:SS UTC` of a unix time.
 pub(crate) fn utc(unix: u64) -> String {
     let (days, seconds) = (unix / 86_400, unix % 86_400);
-    let (year, month, day) = crate::zone::civil_from_days(days.cast_signed());
+    let (year, month, day) = paseka_civil::civil_from_days(days.cast_signed());
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
         seconds / 3_600,

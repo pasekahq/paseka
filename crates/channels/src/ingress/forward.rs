@@ -5,7 +5,8 @@
 
 use std::path::PathBuf;
 
-use super::localtime::Zone;
+use paseka_civil::Zone;
+
 use super::prepare::format_duration;
 use super::update::{Chat, Message, User};
 

@@ -87,8 +87,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`connectors::confine`): the store directory writable, the program file executable, the package
   readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on
   `PATH`; one run per call, the plugin's lock held, killed at 30 s. The day of every request comes
-  from `engine.timezone` and `engine.day_start` (`plugins/zone.rs`, a copy of the channels' TZif
-  reader). Its MCP face lists only the `agent` tools of enabled plugins and its own
+  from `engine.timezone` and `engine.day_start` (the TZif reader of `paseka-civil`,
+  ADR-0166). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
   every value checked before any is stored); the client socket serves C12 `ClientRequest`, the
   core's own settings (`core_settings`) among them, and `connectors` (`plugins/host/connectors.rs`):

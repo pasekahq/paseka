@@ -86,9 +86,13 @@ binary adds the row to `ci/budgets.sh` for the musl release build:
 
 | Measure | Limit | Environment variable |
 |---|---|---|
-| Static size | ≤ 2,621,440 B (2.5 MiB), statically linked | `ULEI_TG_MAX_BINARY_BYTES` |
+| Static size | ≤ 2,764,800 B (675 pages of 4 KiB), statically linked | `ULEI_TG_MAX_BINARY_BYTES` |
 | Idle RSS | ≤ 4,096 kB (4 MiB) | `ULEI_TG_MAX_RSS_KB` |
 | Idle wake-ups | 0 voluntary context switches over 10 s idle | `ULEI_TG_MAX_IDLE_WAKEUPS` |
+
+The static size limit is the owner's: the shared TZif reader of `paseka-civil` (ADR-0166) took
+the musl `paseka-tg` built in CI from 2,618,320 B on main 5924f715 to 2,626,512 B on ac4da0c6
+(+8,192 B), past the 2.5 MiB of the daemon row, and the owner raised the limit to 2,764,800 B.
 
 Idle is the binary blocked in `getUpdates` with no turn in flight; the driver's fake Bot API
 reads the long poll and never answers, as the fake gateway of ADR-0010 section 4 does. The

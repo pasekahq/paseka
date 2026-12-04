@@ -36,7 +36,7 @@ use super::manifest::{self, Package, hex, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Wanted};
-use super::zone::{Zone, civil_from_days};
+use paseka_civil::{Zone, civil_from_days};
 
 /// The `core_state` key of the last day `core.day_closed` was emitted for.
 const LAST_CLOSED: &str = "last_closed_day";
@@ -165,7 +165,7 @@ impl Host {
             .create(&settings.state)
             .map_err(|e| format!("{}: {e}", settings.state.display()))?;
         let registry = Registry::open(&settings.state.join("host.sqlite"))?;
-        let dirs: Vec<&Path> = super::zone::ZONEINFO_DIRS.iter().map(Path::new).collect();
+        let dirs: Vec<&Path> = paseka_civil::ZONEINFO_DIRS.iter().map(Path::new).collect();
         let zone = match settings.timezone.as_deref() {
             Some(name) => Zone::named(name, &dirs),
             None => Zone::from_file(Path::new("/etc/localtime")),

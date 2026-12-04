@@ -13,6 +13,7 @@ use std::time::Duration;
 use fake_gateway::{
     FakeGateway, Recorder, Scratch, request, search_step, text_block, text_step, turns,
 };
+use paseka_civil::Zone;
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
 };
@@ -23,7 +24,6 @@ use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{Block, Message, Role, StopReason, TurnRequest, Usage};
-use paseka_engine::zone::Zone;
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
