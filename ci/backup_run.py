@@ -17,8 +17,9 @@ its own ``VmHWM`` in its final journal line at most 24 MiB. That snapshot is tag
 ``final-2026`` by hand. The directories are deleted and ``paseka-backup restore local TARGET``
 brings them back: every plain file with its bytes and mode, every database at its source path with
 its rows and ``integrity_check``, the WAL database with every row committed before the start and
-none past the end. ``restore-test`` gives ``ok`` for an unchanged file and exit 1 for one changed
-under its old modification time. Two snapshots made by hand with the tagged snapshot's host and
+none past the end. ``restore-test`` gives ``ok`` for an unchanged file, ``ok`` for ``a[1].txt``
+beside ``a1.txt`` with that file alone restored, and exit 1 for one changed under its old
+modification time. Two snapshots made by hand with the tagged snapshot's host and
 tags, earlier on its day, make a group of three whose middle one the retention keeps only by
 ``--keep-tag``. The second start runs with the optional database removed and skips it with its
 line; the third, with one database changed, reuses the copies of the unchanged
@@ -218,6 +219,8 @@ def synthetic(work: Path) -> tuple[dict[str, Path], dict[Path, tuple[bytes, int]
         dirs["state"] / "night/runs/run.jsonl": (b'{"type": "total"}\n', 0o644),
         dirs["config"] / "paseka.toml": (b"# Synthetic config of the backup round trip.\n", 0o600),
         dirs["config"] / "secrets/telegram.token": (b"synthetic-token-0123456789\n", 0o600),
+        dirs["config"] / "glob/a[1].txt": (b"bracketed name\n", 0o600),
+        dirs["config"] / "glob/a1.txt": (b"plain name\n", 0o600),
         dirs["models"] / "models/e5-small/weights.bin": (os.urandom(4 << 20), 0o644),
         dirs["qb"] / "gateway.toml": (gateway.encode(), 0o600),
         data / "credentials/login-1.json": (b'{"access_token": "synthetic"}\n', 0o600),
@@ -631,8 +634,10 @@ def restored(
 
 
 def restore_test(work: Path, dirs: dict[str, Path]) -> str:
-    """``restore-test`` of an unchanged file is ``ok``; of a file changed under its old
-    modification time, exit 1 with one line."""
+    """``restore-test`` of an unchanged file is ``ok``; of ``a[1].txt`` beside ``a1.txt``, ``ok``
+    with that file alone restored; of a file changed under its old modification time, exit 1
+    with one line."""
+    glob = restore_test_glob(work, dirs["config"] / "glob")
     path = dirs["config"] / "paseka.toml"
     done = binary("restore-test", "local", str(path), str(work / "restore-test-same"))
     ok = f"restore-test: ok, {path} has the same sha256"
@@ -652,7 +657,22 @@ def restore_test(work: Path, dirs: dict[str, Path]) -> str:
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     if f" and {path} differ (snapshot " not in line:
         raise Failure(f"the line of a changed file names no difference: {line!r}")
-    return f"unchanged: {ok}; changed: exit 1, {line}"
+    return f"unchanged: {ok}; {glob}; changed: exit 1, {line}"
+
+
+def restore_test_glob(work: Path, glob: Path) -> str:
+    """``restore-test`` of ``a[1].txt``, which restic's unescaped pattern reads as ``a1.txt``."""
+    path = glob / "a[1].txt"
+    dest = work / "restore-test-glob"
+    done = binary("restore-test", "local", str(path), str(dest))
+    ok = f"restore-test: ok, {path} has the same sha256"
+    if done.returncode != 0 or ok not in done.stdout.splitlines():
+        raise Failure(f"restore-test of {path}: exit {done.returncode}, no line {ok!r}: "
+                      f"{done.stdout!r} {done.stderr!r}")
+    names = sorted(p.name for p in (dest / glob.relative_to("/")).iterdir())
+    if names != ["a[1].txt"]:
+        raise Failure(f"restore-test of {path} restored {names}, not a[1].txt alone")
+    return f"{path.name} beside a1.txt: {ok}, that file alone restored"
 
 
 def same_tags(work: Path, seen: dict) -> str:

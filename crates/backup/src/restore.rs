@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{Config, NIGHTLY_TAG, Repository};
 use crate::day::Day;
 use crate::init::hex;
-use crate::restic::{Restic, ended};
+use crate::restic::{RETRY_LOCK, Restic, ended};
 use crate::run::{MANIFEST, Report};
 use crate::{Dirs, escape_controls, shown, sqlite};
 
@@ -176,6 +176,7 @@ pub fn restore(
         .args(["restore", snapshot, "--target"])
         .arg(target)
         .args(["--host", &config.host, "--tag", NIGHTLY_TAG, "--verify"])
+        .args(RETRY_LOCK)
         .args(&extra);
     let label = format!("restore {name}");
     match restic.run(command) {
@@ -373,7 +374,8 @@ fn test(
         .args(["restore", &id, "--target"])
         .arg(dest)
         .arg("--include")
-        .arg(path)
+        .arg(literal_pattern(path))
+        .args(RETRY_LOCK)
         .args(&extra);
     let out = restic
         .run(command)
@@ -441,6 +443,19 @@ fn test(
     Ok(())
 }
 
+/// `path` as a restic filter pattern that matches that path alone: `*`, `?`, `[` and `\` each
+/// escaped with `\`, which Go's `filepath.Match` behind restic's `--include` reads as a literal.
+fn literal_pattern(path: &Path) -> OsString {
+    let mut pattern = Vec::with_capacity(path.as_os_str().len());
+    for &byte in path.as_os_str().as_bytes() {
+        if matches!(byte, b'*' | b'?' | b'[' | b'\\') {
+            pattern.push(b'\\');
+        }
+        pattern.push(byte);
+    }
+    OsString::from_vec(pattern)
+}
+
 /// The id, time as restic wrote it and time in UTC of the latest snapshot of the host and tag.
 ///
 /// # Errors
@@ -462,6 +477,7 @@ fn latest(
             NIGHTLY_TAG,
             "--json",
         ])
+        .args(RETRY_LOCK)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let out = command

@@ -23,7 +23,7 @@ use crate::copy::{self, Copies, FINGERPRINTS, MIB};
 use crate::day::Day;
 use crate::init::{create, exists, write_key};
 use crate::plan::{self, CommandState, Plan, shown_argv};
-use crate::restic::{Output, Restic, ended, sftp_options, url_arg};
+use crate::restic::{Output, RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::spool::{LOCK, Spool, write_atomic};
 use crate::{Dirs, shown, sqlite, unwritten};
 
@@ -764,12 +764,12 @@ fn retain(
     if prune {
         forget.arg("--prune");
     }
-    forget.args(["--retry-lock", "10m"]);
+    forget.args(RETRY_LOCK);
     if !step(restic, "forget", name, forget, report) {
         return;
     }
     let mut check = restic.command(Some(repository));
-    check.args(["check", "--retry-lock", "10m"]);
+    check.arg("check").args(RETRY_LOCK);
     if !step(restic, "check", name, check, report) || !prune {
         return;
     }
@@ -778,7 +778,7 @@ fn retain(
     sampled
         .arg("check")
         .arg(format!("--read-data-subset={part}/{READ_DATA_PARTS}"))
-        .args(["--retry-lock", "10m"]);
+        .args(RETRY_LOCK);
     step(
         restic,
         "check",
@@ -843,7 +843,7 @@ fn copy(
         .arg("--from-password-file")
         .arg(&config.password_file)
         .arg(id)
-        .args(["--retry-lock", "10m"]);
+        .args(RETRY_LOCK);
     let out = restic.run(command)?;
     let label = format!("copy {name}");
     report.restic(&label, &out);
@@ -882,7 +882,7 @@ fn back_up(
         .arg(excludes)
         .args(["--tag", NIGHTLY_TAG, "--host", &config.host])
         .args(["--group-by", "host,tags", "--compression", "auto"])
-        .args(["--retry-lock", "10m"]);
+        .args(RETRY_LOCK);
     let out = match restic.run(command) {
         Ok(out) => out,
         Err(problem) => {
