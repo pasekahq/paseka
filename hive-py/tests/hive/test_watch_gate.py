@@ -256,7 +256,7 @@ def test_missing_checkpoint_needs_explicit_baseline_recorded_silently(tmp_path):
             pass
     assert not path.exists()
     signals = [news('comment:1', 'old'), news('comment:2', 'old'), news('comment:3', 'fresh')]
-    with wg.locked(path, baseline=wg.baseline(signals, T0, seen=['comment:1', 'comment:2', 'gone'])):
+    with wg.locked(path, baseline=wg.baseline(signals[:2], T0)):
         pass
     decision = wg.evaluate(wg.read(path), signals, T0, INBOX)
     assert changes(decision) == [('comment:3', 'new', 'owner-inbox', False, False)]
