@@ -146,17 +146,19 @@ pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
 /// prefix at the user path, then, refused there, at the account's (the `cloudflare` connector's
 /// `AccountTokens`).
 fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
-    let owner = account_tokens().map_or(TokenOwner::User, |tokens| tokens.owner(token));
-    let (token_id, account) = match owner {
-        TokenOwner::User => (user_verify(token)?, reached_account(token)?),
-        TokenOwner::Account => account_token(token)?,
-        TokenOwner::Either => match user_verify(token) {
+    let owner = account_tokens().map(|tokens| tokens.owner(token));
+    let (token_id, account) = if owner == Some(TokenOwner::Account) {
+        account_token(token)?
+    } else {
+        match user_verify(token) {
             Ok(token_id) => (token_id, reached_account(token)?),
-            Err(Reason::Verify(status)) if (400..500).contains(&status) && status != 429 => {
+            Err(Reason::Verify(status))
+                if owner == Some(TokenOwner::Either) && status != 429 && status / 100 == 4 =>
+            {
                 account_token(token)?
             }
             Err(reason) => return Err(reason),
-        },
+        }
     };
     let path = format!("/client/v4/accounts/{account}/r2/buckets");
     // 409 is R2's BucketConflict: the name exists in this account.

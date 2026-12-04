@@ -64,8 +64,10 @@ pub struct AccountTokens {
     /// The path and query of the account list, `GET` with the token; its JSON answer lists the
     /// accounts under `result[].id`.
     pub accounts: &'static str,
-    /// The `GET` path of an account's verification, `{account_id}` standing for the account's id.
+    /// The `GET` path of an account's verification: this prefix, the account's id and `suffix`.
     pub path: &'static str,
+    /// What follows the account's id in that path.
+    pub suffix: &'static str,
 }
 
 /// Which token a check with [`AccountTokens`] holds, by its prefix.
@@ -93,7 +95,7 @@ impl AccountTokens {
 
     /// The verification path of the account `account_id`.
     pub fn path_of(&self, account_id: &str) -> String {
-        self.path.replace("{account_id}", account_id)
+        format!("{}{account_id}{}", self.path, self.suffix)
     }
 }
 
@@ -327,7 +329,8 @@ pub const CONNECTORS: &[Connector] = &[
                 account_prefix: "cfat_",
                 user_prefix: "cfut_",
                 accounts: "/client/v4/accounts?per_page=50",
-                path: "/client/v4/accounts/{account_id}/tokens/verify",
+                path: "/client/v4/accounts/",
+                suffix: "/tokens/verify",
             }),
         }),
         guide: Some(Guide {

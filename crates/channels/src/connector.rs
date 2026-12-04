@@ -43,8 +43,8 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
 }
 
 /// The header check `header` of `connector`: its first secret sent in the header; for a service
-/// whose tokens an account may own, the account's verification too, picked by the token's prefix
-/// (`AccountTokens`).
+/// whose tokens an account may own, the account's verification instead, or after a refusal, by
+/// the token's prefix (`AccountTokens`).
 fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcome {
     let secret = connector.secret();
     let value = match store.get(secret) {
@@ -55,17 +55,29 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
         Err(e) => return unreadable(&e),
     };
     let call = format!("{} at {}", header.what, connector.host());
-    let Some(tokens) = &header.account else {
-        return user_check(connector, header, &value, &call);
-    };
-    match tokens.owner(&value) {
-        TokenOwner::User => user_check(connector, header, &value, &call),
-        TokenOwner::Account => account_check(&value, &call),
-        // A token made before the prefixes: a refusal at the user path may be an account's token.
-        TokenOwner::Either => match user_check(connector, header, &value, &call) {
-            Outcome::Failed(_) => account_check(&value, &call),
-            other => other,
-        },
+    let owner = header.account.map(|tokens| tokens.owner(&value));
+    if owner != Some(TokenOwner::Account) {
+        let outcome = user_check(connector, header, &value, &call);
+        // A token made before the prefixes: a refusal at the user path may be an account's.
+        if owner != Some(TokenOwner::Either) || !matches!(outcome, Outcome::Failed(_)) {
+            return outcome;
+        }
+    }
+    // The R2 setup's calls: the account list, then each account's verification.
+    match crate::tg::r2::account_token(&value) {
+        Ok(_) | Err(Reason::TokenId) => {
+            Outcome::Passed(format!("connected: {call} answered HTTP 200"))
+        }
+        Err(Reason::Verify(status) | Reason::Accounts(status)) => {
+            let line = format!("{call} answered HTTP {status}");
+            if status == 429 || status >= 500 {
+                Outcome::Unavailable(line)
+            } else {
+                Outcome::Failed(line)
+            }
+        }
+        Err(Reason::Unreachable(error)) => Outcome::Unavailable(format!("{call} failed: {error}")),
+        Err(_) => Outcome::Failed(format!("{call}: no account verified the token")),
     }
 }
 
@@ -93,28 +105,6 @@ fn user_check(connector: &Connector, header: &Header, value: &str, call: &str) -
             format!("{call} answered HTTP {}", response.status().as_u16()),
         ),
         Err(e) => unreachable(call, e),
-    }
-}
-
-/// The verification of the token `value` an account owns, through the R2 setup's calls
-/// (`crate::tg::r2::account_token`): the account list, then each account's verification.
-fn account_check(value: &str, call: &str) -> Outcome {
-    let line = |what: &str, status: u16| {
-        let line = format!("{call}{what} answered HTTP {status}");
-        ureq::http::StatusCode::from_u16(status).map_or_else(
-            |_| Outcome::Failed(line.clone()),
-            |s| refused(s, line.clone()),
-        )
-    };
-    match crate::tg::r2::account_token(value) {
-        // A 2xx verification without a usable token id still verified the token.
-        Ok(_) | Err(Reason::TokenId) => {
-            Outcome::Passed(format!("connected: {call} answered HTTP 200"))
-        }
-        Err(Reason::Verify(status)) => line("", status),
-        Err(Reason::Accounts(status)) => line(": the account list", status),
-        Err(Reason::Unreachable(error)) => Outcome::Unavailable(format!("{call} failed: {error}")),
-        Err(_) => Outcome::Failed(format!("{call}: the token reaches no account")),
     }
 }
 
