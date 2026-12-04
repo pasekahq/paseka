@@ -16,6 +16,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use paseka_contracts::routes;
+
 use crate::config::{self, Config, Fault, Setting};
 
 pub use stages::{GIVE_UP_AFTER, Options, Stage, Stop, Totals, run};
@@ -107,7 +109,7 @@ pub const MESSAGE_CHARS: Setting = Setting {
 };
 
 /// Defaults of ADR-0078.
-pub const DEFAULT_ROUTE: &str = "small";
+pub const DEFAULT_ROUTE: &str = routes::SMALL;
 /// Default [`MAX_USD`].
 pub const DEFAULT_MAX_USD: f64 = 1.0;
 /// Default [`MAX_PROMPT_TOKENS`].

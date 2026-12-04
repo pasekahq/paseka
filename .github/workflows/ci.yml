@@ -224,6 +224,8 @@ jobs:
         run: cargo xtask personal
       - name: No old name of the core outside its allowlist
         run: cargo xtask names
+      - name: Route aliases of the code and the templates are routes of the gateway template
+        run: cargo xtask routes
       # ADR-0155: no Cyrillic outside the locales and the allowlist; on a pull request also none
       # in its commit messages and its title.
       - name: English outside the locales

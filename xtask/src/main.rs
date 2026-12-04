@@ -14,6 +14,8 @@
 //! - `names`                    no old name of the core outside its allowlist (ADR-0113)
 //! - `lang [--base REV]`        no Cyrillic outside the locales and the allowlist, nor in the
 //!   commit messages after REV or the title in `PR_TITLE` (ADR-0155)
+//! - `routes`                   every route alias of the code's list, the install template and
+//!   the example config is a route of the gateway template; no alias literal outside the list
 //! - `check [--base REV]`       all of the above in check mode
 
 mod adr;
@@ -25,6 +27,7 @@ mod map;
 mod names;
 mod personal;
 mod pytree;
+mod routes;
 mod units;
 mod util;
 
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         "personal" => personal::run(&root),
         "names" => names::run(&root),
         "lang" => lang::run(&root, base),
+        "routes" => routes::run(&root),
         "check" => arch::run(&root)
             .and_then(|()| map::run(&root, true))
             .and_then(|()| contracts::run(&root, base))
@@ -58,10 +62,11 @@ fn main() -> ExitCode {
             .and_then(|()| units::run(&root))
             .and_then(|()| personal::run(&root))
             .and_then(|()| names::run(&root))
-            .and_then(|()| lang::run(&root, base)),
+            .and_then(|()| lang::run(&root, base))
+            .and_then(|()| routes::run(&root)),
         _ => {
             eprintln!(
-                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | personal | names | lang [--base REV] | check [--base REV]>"
+                "usage: cargo xtask <arch | module-map [--check] | gen-contracts [--check] | contracts [--base REV] | adr [--base REV] | units | personal | names | lang [--base REV] | routes | check [--base REV]>"
             );
             return ExitCode::from(2);
         }
