@@ -335,7 +335,7 @@ fn a_correction_holds_against_a_later_sync_and_a_deletion_stays() {
         78_450,
         Some("index_scale"),
     );
-    s.delivered("e1", "garmin", &[morning.clone()]);
+    s.delivered("e1", "garmin", std::slice::from_ref(&morning));
     let id = s.weight()["last_weigh_in"]["id"].clone();
     assert_eq!(
         s.refused("activity_weight_correct", json!({"id": id, "reason": " "})),

@@ -136,7 +136,7 @@ fn store(tag: &str) -> Store {
 }
 
 fn request(store: &Store, op: &str, tool: Option<&str>, args: Value, key: bool) -> Request {
-    request_with(store, op, tool, args, key, json!({"history_days": "30"}))
+    request_with(store, op, tool, args, key, &json!({"history_days": "30"}))
 }
 
 fn request_with(
@@ -145,7 +145,7 @@ fn request_with(
     tool: Option<&str>,
     args: Value,
     key: bool,
-    settings: Value,
+    settings: &Value,
 ) -> Request {
     let mut r = json!({
         "type": "request",
@@ -785,18 +785,11 @@ fn the_weight_setting_off_reads_no_weigh_in() {
     let off = json!({"history_days": "30", "weight": "false"});
     ok(&run(
         &g,
-        &request_with(&s, "migrate", None, json!({}), true, off.clone()),
+        &request_with(&s, "migrate", None, json!({}), true, &off),
     ));
     let sync = run(
         &g,
-        &request_with(
-            &s,
-            "call",
-            Some("garmin_sync"),
-            json!({}),
-            true,
-            off.clone(),
-        ),
+        &request_with(&s, "call", Some("garmin_sync"), json!({}), true, &off),
     );
     assert_eq!(ok(&sync)["synced"], json!(true));
     assert_eq!(records(&sync, "weigh_in"), Vec::<Value>::new());
@@ -808,7 +801,7 @@ fn the_weight_setting_off_reads_no_weigh_in() {
     );
     let status = run(
         &g,
-        &request_with(&s, "call", Some("garmin_status"), json!({}), true, off),
+        &request_with(&s, "call", Some("garmin_status"), json!({}), true, &off),
     );
     let status = ok(&status);
     assert_eq!(status["weight"], json!(false));

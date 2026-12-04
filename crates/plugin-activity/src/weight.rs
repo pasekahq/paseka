@@ -261,16 +261,15 @@ fn instant(text: &str) -> Option<i64> {
         let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
         rest = &fraction[digits..];
     }
-    let offset = match rest {
-        "Z" => 0,
-        _ => {
-            let sign = match rest.as_bytes().first()? {
-                b'+' => 1,
-                b'-' => -1,
-                _ => return None,
-            };
-            sign * time::parse_hhmm(rest.get(1..)?)?
-        }
+    let offset = if rest == "Z" {
+        0
+    } else {
+        let sign = match rest.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        sign * time::parse_hhmm(rest.get(1..)?)?
     };
     Some(day * 86_400 + secs - offset)
 }
@@ -735,15 +734,15 @@ pub fn report(conn: &Connection, ctx: &Ctx, args: &ReportArgs) -> Result<Value, 
     }
     let from = to - days + 1;
     let (from_text, to_text) = (time::date(from), time::date(to));
-    let list = between(conn, &from_text, &to_text)?;
+    let in_period = between(conn, &from_text, &to_text)?;
     let series: Vec<Value> = time::days_between(from, to)
         .into_iter()
         .map(|day| {
-            let last = list.iter().rev().find(|w| w.day == day);
-            json!({"day": day, "weight_kg": last.map(|w| amount::number(w.grams))})
+            let day_last = in_period.iter().rev().find(|w| w.day == day);
+            json!({"day": day, "weight_kg": day_last.map(|w| amount::number(w.grams))})
         })
         .collect();
-    let floor = list
+    let floor = in_period
         .iter()
         .map(|w| w.grams)
         .min()
@@ -760,12 +759,10 @@ pub fn report(conn: &Connection, ctx: &Ctx, args: &ReportArgs) -> Result<Value, 
             let back = time::date(time::parse_date(&w.day).unwrap_or(to) - CHANGE_DAYS);
             let change = last_by(conn, &back)?.map(|old| w.grams - old.grams);
             if let Some(delta) = change {
-                let sign = if delta > 0 {
-                    "+"
-                } else if delta < 0 {
-                    "−"
-                } else {
-                    "±"
+                let sign = match delta.cmp(&0) {
+                    std::cmp::Ordering::Greater => "+",
+                    std::cmp::Ordering::Less => "−",
+                    std::cmp::Ordering::Equal => "±",
                 };
                 let _ = write!(
                     note,
@@ -793,8 +790,8 @@ pub fn report(conn: &Connection, ctx: &Ctx, args: &ReportArgs) -> Result<Value, 
             Value::Null,
         ),
     };
-    let skip = list.len().saturating_sub(MAX_LISTED);
-    let records = list[skip..]
+    let skip = in_period.len().saturating_sub(MAX_LISTED);
+    let records = in_period[skip..]
         .iter()
         .map(|w| weigh_json(conn, ctx, w))
         .collect::<Result<Vec<_>, _>>()?;
@@ -808,7 +805,7 @@ pub fn report(conn: &Connection, ctx: &Ctx, args: &ReportArgs) -> Result<Value, 
         "days": series,
         "floor": floor,
         "records": records,
-        "count": list.len(),
+        "count": in_period.len(),
     }))
 }
 
