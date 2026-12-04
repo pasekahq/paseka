@@ -7,8 +7,10 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use common::{Root, write};
+use paseka_backup::Dirs;
 use paseka_backup::config::{
-    CORE_MANIFEST, Check, Config, Kind, Manifest, Pre, R2, Repository, Retention, State, Url, load,
+    CORE_MANIFEST, Check, Config, Kind, Manifest, Pre, R2, Replication, Repository, Retention,
+    State, Url, load,
 };
 
 fn dir_state(module: &str, path: PathBuf) -> State {
@@ -40,6 +42,40 @@ fn core(root: &Root) -> Manifest {
     }
 }
 
+/// `[replication]` with its defaults and no replicated database.
+fn default_replication(d: &Dirs) -> Replication {
+    Replication {
+        sync_interval: "1m".into(),
+        snapshot_interval: "168h".into(),
+        retention: "504h".into(),
+        dir: d.data().join("replica"),
+        databases: Vec::new(),
+    }
+}
+
+/// The repositories of the example of section 5.
+fn example_repositories(d: &Dirs) -> Vec<Repository> {
+    vec![
+        Repository {
+            name: "offsite".into(),
+            url: Url::Sftp {
+                url: "sftp:backup@backup.example.org:/srv/example/restic".into(),
+                target: "backup@backup.example.org".into(),
+            },
+            ssh_key: Some(d.home.join(".ssh/backup_example")),
+            copy_from: None,
+            line: Some(6),
+        },
+        Repository {
+            name: "bucket".into(),
+            url: Url::Rclone("rclone:example-remote:example-bucket/restic".into()),
+            ssh_key: None,
+            copy_from: Some("offsite".into()),
+            line: Some(11),
+        },
+    ]
+}
+
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
@@ -58,25 +94,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
         password_file: d.home.join(".local/share/paseka-backup/password"),
         spool: d.cache.join("paseka-backup/spool"),
         core: true,
-        repositories: vec![
-            Repository {
-                name: "offsite".into(),
-                url: Url::Sftp {
-                    url: "sftp:backup@backup.example.org:/srv/example/restic".into(),
-                    target: "backup@backup.example.org".into(),
-                },
-                ssh_key: Some(d.home.join(".ssh/backup_example")),
-                copy_from: None,
-                line: Some(6),
-            },
-            Repository {
-                name: "bucket".into(),
-                url: Url::Rclone("rclone:example-remote:example-bucket/restic".into()),
-                ssh_key: None,
-                copy_from: Some("offsite".into()),
-                line: Some(11),
-            },
-        ],
+        repositories: example_repositories(d),
         retention: Retention {
             keep_daily: 7,
             keep_weekly: 4,
@@ -107,6 +125,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
                         kind: Kind::Sqlite {
                             check: Check::Quick,
                             name: "app.db".into(),
+                            replicate: false,
                         },
                         line: Some(17),
                     },
@@ -143,6 +162,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
             },
         ],
         r2: R2::Absent,
+        replication: default_replication(d),
     };
     assert_eq!(load(&root.dirs), Ok(expected));
 }
@@ -220,6 +240,7 @@ fn tilde_expands_paths_normalise_and_kind_defaults_apply() {
         Kind::Sqlite {
             check: Check::Auto,
             name: "x.db".into(),
+            replicate: false,
         }
     );
     assert_eq!(db.spool_name().as_deref(), Some("secretary/x.db"));

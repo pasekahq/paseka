@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+use paseka_contracts::config::{Config as PasekaToml, Error as TomlError, Value as TomlValue};
 use paseka_stash::r2;
 use paseka_toml_subset::{Entry, Table, Value};
 
@@ -29,8 +30,10 @@ const RETENTION_KEYS: [&str; 5] = [
     "keep_tags",
     "prune_weekday",
 ];
+const REPLICATION_KEYS: [&str; 4] = ["sync_interval", "snapshot_interval", "retention", "dir"];
 const PRE_KEYS: [&str; 3] = ["argv", "timeout_s", "fatal"];
-const BACKUP_TABLES: &str = "backup.toml holds [backup], [[repository]] and [retention]";
+const BACKUP_TABLES: &str =
+    "backup.toml holds [backup], [[repository]], [retention] and [replication]";
 const MANIFEST_TABLES: &str = "a manifest holds [[state]] and [[pre]]";
 /// The modules of the core's manifest, refused under `backup.d` while `core = true`.
 const CORE_MODULES: [&str; 2] = ["paseka", "qb"];
@@ -44,6 +47,11 @@ const GATEWAY_KEYS: [&str; 7] = [
     "token_file",
     "grace_file",
 ];
+/// The keys of `paseka.toml` naming the core's WAL databases Litestream replicates, each the
+/// replica's name in module `paseka`.
+const CORE_REPLICATED: [&str; 3] = ["memory.archive", "engine.journal", "garden.store"];
+/// Litestream expands `$` in its config from its environment, so a replicated path cannot hold it.
+const NO_DOLLAR: &str = "Litestream expands $ in its config";
 
 /// A refusal: `<file> line <n>: <reason>`, or `<file>: <reason>` when no line applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +96,35 @@ pub struct Config {
     pub manifests: Vec<Manifest>,
     /// What the stash gave for the repository `r2`.
     pub r2: R2,
+    /// `[replication]` and the databases Litestream replicates instead of the spool.
+    pub replication: Replication,
+}
+
+/// `[replication]` with the replicated databases (ADR-0118 section 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replication {
+    /// Litestream's `sync-interval`.
+    pub sync_interval: String,
+    /// Litestream's `snapshot-interval`.
+    pub snapshot_interval: String,
+    /// Litestream's `retention`.
+    pub retention: String,
+    /// The directory of the `file` replicas when the stash holds no R2 target.
+    pub dir: PathBuf,
+    /// The core's databases of `paseka.toml` when `core`, then each `sqlite` state with
+    /// `replicate = true`.
+    pub databases: Vec<Replicated>,
+}
+
+/// A database Litestream replicates; the nightly run neither copies it nor gives restic its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replicated {
+    /// The module of its state, `paseka` for the core's.
+    pub module: String,
+    /// Its replica's name under the module.
+    pub name: String,
+    /// The live database, absolute and normalised.
+    pub path: PathBuf,
 }
 
 /// The R2 target of the stash (ADR-0163).
@@ -95,8 +132,13 @@ pub struct Config {
 pub enum R2 {
     /// The stash holds neither the entry nor the Cloudflare token.
     Absent,
-    /// The entry gave the last repository, [`R2_NAME`].
-    Added,
+    /// The entry gave the last repository, [`R2_NAME`], and the bucket of the replicas.
+    Added {
+        /// `https://<account_id>.r2.cloudflarestorage.com`.
+        endpoint: String,
+        /// The bucket.
+        bucket: String,
+    },
     /// The stash holds the token without the entry: the setup of /secret failed.
     NotSetUp,
     /// The failure line of an entry or a stash that cannot be read.
@@ -227,8 +269,10 @@ pub enum Kind {
     Sqlite {
         /// The check of the copy.
         check: Check,
-        /// The copy's file name in the module's spool directory.
+        /// The copy's file name in the module's spool directory, and the replica's name.
         name: String,
+        /// Litestream replicates it instead of the spool.
+        replicate: bool,
     },
     /// A command whose stdout is the state.
     Command {
@@ -346,12 +390,17 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
             .push(decode_manifest(&path, &text, dirs, config.core)?);
     }
     check_across(&config, &given)?;
-    config.r2 = match r2_target(dirs) {
+    let paseka_toml = load_paseka_toml(&dirs.paseka_toml)?;
+    replicated(&mut config, paseka_toml.as_ref())?;
+    config.r2 = match r2_target(dirs, paseka_toml.as_ref()) {
         Ok(Some(target)) => {
             config
                 .repositories
                 .push(r2_repository(&target, &config.repositories));
-            R2::Added
+            R2::Added {
+                endpoint: target.endpoint,
+                bucket: target.bucket,
+            }
         }
         Ok(None) => R2::Absent,
         Err(None) => R2::NotSetUp,
@@ -365,8 +414,11 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
 
 /// The target of the stash's entry; `Err(None)` when the stash holds the token without it,
 /// `Err(Some(reason))` when the stash or the entry cannot be read.
-fn r2_target(dirs: &Dirs) -> Result<Option<r2::Target>, Option<String>> {
-    let store = paseka_stash::Store::new(stash_dir(dirs)?);
+fn r2_target(
+    dirs: &Dirs,
+    paseka_toml: Option<&PasekaToml>,
+) -> Result<Option<r2::Target>, Option<String>> {
+    let store = paseka_stash::Store::new(stash_dir(dirs, paseka_toml)?);
     match store.get(r2::ENTRY) {
         Ok(Some(value)) => r2::Target::parse(&value).map(Some).map_err(Some),
         Ok(None) => match store.list() {
@@ -380,20 +432,42 @@ fn r2_target(dirs: &Dirs) -> Result<Option<r2::Target>, Option<String>> {
 
 /// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
 /// while `paseka.toml` does not exist.
-fn stash_dir(dirs: &Dirs) -> Result<PathBuf, Option<String>> {
-    use paseka_contracts::config::{Config as PasekaToml, Error as TomlError, Value as TomlValue};
+fn stash_dir(dirs: &Dirs, paseka_toml: Option<&PasekaToml>) -> Result<PathBuf, Option<String>> {
     let default = dirs.state.join(paseka_stash::STATE_SUBDIR);
-    match PasekaToml::load(&dirs.paseka_toml) {
-        Ok(toml) => match toml.get("stash.dir").map(|e| &e.value) {
-            None => Ok(default),
-            Some(TomlValue::String(dir)) => Ok(PathBuf::from(dir)),
-            Some(_) => Err(Some(format!(
-                "{}: stash.dir must be a string",
-                shown(&dirs.paseka_toml)
-            ))),
-        },
-        Err(TomlError::Read(_, e)) if e.kind() == ErrorKind::NotFound => Ok(default),
-        Err(e) => Err(Some(e.to_string())),
+    match paseka_toml
+        .and_then(|toml| toml.get("stash.dir"))
+        .map(|e| &e.value)
+    {
+        None => Ok(default),
+        Some(TomlValue::String(dir)) => Ok(PathBuf::from(dir)),
+        Some(_) => Err(Some(format!(
+            "{}: stash.dir must be a string",
+            shown(&dirs.paseka_toml)
+        ))),
+    }
+}
+
+/// `paseka.toml` decoded, none when it does not exist.
+fn load_paseka_toml(path: &Path) -> Result<Option<PasekaToml>, Error> {
+    match PasekaToml::load(path) {
+        Ok(toml) => Ok(Some(toml)),
+        Err(TomlError::Read(_, e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            let text = e.to_string();
+            let line = match e {
+                TomlError::Line { line, .. } => Some(line),
+                TomlError::NoPath | TomlError::Read(..) => None,
+            };
+            let prefix = match line {
+                Some(n) => format!("config {} line {n}: ", path.display()),
+                None => format!("config {}: ", path.display()),
+            };
+            Err(Error {
+                file: shown(path),
+                line,
+                reason: text.strip_prefix(&prefix).unwrap_or(&text).to_owned(),
+            })
+        }
     }
 }
 
@@ -419,6 +493,7 @@ fn r2_repository(target: &r2::Target, repositories: &[Repository]) -> Repository
 struct Given {
     password_file: Option<usize>,
     spool: Option<usize>,
+    replica_dir: Option<usize>,
 }
 
 fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
@@ -439,6 +514,13 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
         },
         manifests: Vec::new(),
         r2: R2::Absent,
+        replication: Replication {
+            sync_interval: "1m".into(),
+            snapshot_interval: "168h".into(),
+            retention: "504h".into(),
+            dir: dirs.data().join("replica"),
+            databases: Vec::new(),
+        },
     }
     .with_default_repository(dirs)
 }
@@ -706,7 +788,10 @@ fn decode_backup(file: &Path, text: &str, dirs: &Dirs) -> Result<(Config, Given)
                 config.repositories.push(repository);
             }
             ("retention", false) => config.retention = decode_retention(&cx, table)?,
-            ("backup" | "retention", true) => {
+            ("replication", false) => {
+                decode_replication(&cx, table, &mut config.replication, &mut given)?;
+            }
+            ("backup" | "retention" | "replication", true) => {
                 return cx.err(
                     table.line,
                     format!("[{0}] is a table, not [[{0}]]", table.name),
@@ -932,6 +1017,49 @@ fn decode_retention(cx: &Ctx<'_>, table: &Table) -> Result<Retention, Error> {
     Ok(retention)
 }
 
+fn decode_replication(
+    cx: &Ctx<'_>,
+    table: &Table,
+    replication: &mut Replication,
+    given: &mut Given,
+) -> Result<(), Error> {
+    cx.known_keys(table, "in [replication]", &REPLICATION_KEYS)?;
+    for (key, value) in [
+        ("sync_interval", &mut replication.sync_interval),
+        ("snapshot_interval", &mut replication.snapshot_interval),
+        ("retention", &mut replication.retention),
+    ] {
+        if let Some((text, line)) = cx.string(table, key)? {
+            if !is_duration(text) {
+                return cx.err(
+                    line,
+                    format!("{key} must be a whole number above 0 of s, m or h, such as 1m"),
+                );
+            }
+            text.clone_into(value);
+        }
+    }
+    if let Some((path, line)) = cx.optional_path(table, "dir")? {
+        if path.as_os_str().as_bytes().contains(&b'$') {
+            return cx.err(line, format!("dir must not hold $: {NO_DOLLAR}"));
+        }
+        replication.dir = path;
+        given.replica_dir = Some(line);
+    }
+    Ok(())
+}
+
+/// `<n>s`, `<n>m` or `<n>h` with `n` above 0: one unit of Go's durations, which Litestream reads.
+fn is_duration(text: &str) -> bool {
+    let Some(number) = text.strip_suffix(['s', 'm', 'h']) else {
+        return false;
+    };
+    !number.is_empty()
+        && !number.starts_with('0')
+        && number.len() <= 9
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn decode_manifest(file: &Path, text: &str, dirs: &Dirs, core: bool) -> Result<Manifest, Error> {
     let cx = Ctx {
         file: shown(file),
@@ -977,7 +1105,7 @@ fn decode_pre(cx: &Ctx<'_>, table: &Table) -> Result<Pre, Error> {
 fn kind_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "dir" => &["exclude", "follow", "scan_sqlite"],
-        "sqlite" => &["check", "name"],
+        "sqlite" => &["check", "name", "replicate"],
         "command" => &["argv", "name", "max_mb", "requires", "timeout_s"],
         _ => &[],
     }
@@ -1108,7 +1236,19 @@ fn decode_sqlite(cx: &Ctx<'_>, table: &Table, path: &Path) -> Result<Kind, Error
         let line = get(table, "path").map_or(table.line, |e| e.line);
         plain_name(cx, &base, line)?
     };
-    Ok(Kind::Sqlite { check, name })
+    let replicate = cx.boolean(table, "replicate")?.unwrap_or(false);
+    if replicate && (path.as_os_str().as_bytes().contains(&b'$') || name.contains('$')) {
+        let line = get(table, "replicate").map_or(table.line, |e| e.line);
+        return cx.err(
+            line,
+            format!("a replicated database's path and name must not hold $: {NO_DOLLAR}"),
+        );
+    }
+    Ok(Kind::Sqlite {
+        check,
+        name,
+        replicate,
+    })
 }
 
 fn decode_command(cx: &Ctx<'_>, table: &Table) -> Result<Kind, Error> {
@@ -1263,6 +1403,11 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
         });
     }
     own("spool", &config.spool, given.spool)?;
+    own(
+        "replication dir",
+        &config.replication.dir,
+        given.replica_dir,
+    )?;
     for repository in &config.repositories {
         if let Url::Local(path) = &repository.url {
             own(
@@ -1272,6 +1417,84 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
             )?;
         }
     }
+    Ok(())
+}
+
+/// Fills `config.replication.databases`: the core's of `paseka.toml` when `core`, then each
+/// `sqlite` state with `replicate = true`; one database twice is refused.
+fn replicated(config: &mut Config, paseka_toml: Option<&PasekaToml>) -> Result<(), Error> {
+    let mut databases: Vec<(Replicated, Error)> = Vec::new();
+    if let (true, Some(toml)) = (config.core, paseka_toml) {
+        let file = shown(&toml.path);
+        for key in CORE_REPLICATED {
+            let Some(entry) = toml.get(key) else {
+                continue;
+            };
+            let at = |reason: String| Error {
+                file: file.clone(),
+                line: Some(entry.line),
+                reason,
+            };
+            let TomlValue::String(value) = &entry.value else {
+                return Err(at(format!("{key} must be a string")));
+            };
+            if !value.starts_with('/') {
+                return Err(at(format!(
+                    "{key} must be an absolute path to be replicated"
+                )));
+            }
+            if value.contains('$') {
+                return Err(at(format!(
+                    "{key} must not hold $ to be replicated: {NO_DOLLAR}"
+                )));
+            }
+            let db = Replicated {
+                module: CORE_MODULES[0].to_owned(),
+                name: key.to_owned(),
+                path: normalise(Path::new(value)),
+            };
+            databases.push((db, at(String::new())));
+        }
+    }
+    for manifest in &config.manifests {
+        for state in &manifest.states {
+            if let Kind::Sqlite {
+                name,
+                replicate: true,
+                ..
+            } = &state.kind
+            {
+                let db = Replicated {
+                    module: state.module.clone(),
+                    name: name.clone(),
+                    path: state.path.clone(),
+                };
+                let at = Error {
+                    file: manifest.file.clone(),
+                    line: state.line,
+                    reason: String::new(),
+                };
+                databases.push((db, at));
+            }
+        }
+    }
+    for (n, (db, at)) in databases.iter().enumerate() {
+        if let Some((first, first_at)) = databases[..n].iter().find(|(d, _)| d.path == db.path) {
+            let mut refusal = at.clone();
+            refusal.reason = format!(
+                "the database {} is replicated twice, also as {}/{} of {}",
+                shown(&db.path),
+                first.module,
+                first.name,
+                match first_at.line {
+                    Some(line) => format!("{} line {line}", first_at.file),
+                    None => first_at.file.clone(),
+                }
+            );
+            return Err(refusal);
+        }
+    }
+    config.replication.databases = databases.into_iter().map(|(db, _)| db).collect();
     Ok(())
 }
 

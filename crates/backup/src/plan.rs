@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{Check, Config, Kind, R2, R2_NAME, State, Url};
 use crate::pattern::{escape, excludes};
+use crate::replicate::{shadow_dir, target};
 use crate::{Dirs, escape_controls, shown};
 use paseka_stash::r2;
 
@@ -36,8 +37,8 @@ pub struct Plan {
     pub databases: Vec<Database>,
     /// The command states due this run, in the order of the plan.
     pub commands: Vec<CommandState>,
-    /// restic's exclude patterns: each present `dir` state's under its tree and each database's
-    /// live files.
+    /// restic's exclude patterns: each present `dir` state's under its tree, each copied
+    /// database's live files and each replicated database's with its shadow directory.
     pub excludes: Vec<String>,
 }
 
@@ -143,9 +144,11 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
             planner.declared.push(resolved);
         }
     }
+    let replicated = planner.replicated_excludes();
     for (state, root) in states.into_iter().zip(roots) {
         planner.state(state, root);
     }
+    planner.replicated(replicated);
     planner.rest(dirs);
     planner.plan
 }
@@ -164,6 +167,52 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    /// The exclude patterns of each replicated database, which also keep the walks of the trees
+    /// away from it and its shadow directory.
+    fn replicated_excludes(&mut self) -> Vec<Vec<String>> {
+        let mut all = Vec::new();
+        for db in &self.config.replication.databases {
+            let resolved = fs::canonicalize(&db.path).ok().filter(|r| *r != db.path);
+            let mut patterns = Vec::new();
+            for path in std::iter::once(&db.path).chain(&resolved) {
+                patterns.extend(LIVE_SUFFIXES.iter().map(|s| format!("{}{s}", escape(path))));
+                patterns.push(escape(&shadow_dir(path)));
+            }
+            self.declared
+                .push(resolved.unwrap_or_else(|| db.path.clone()));
+            self.patterns.extend(patterns.iter().cloned());
+            all.push(patterns);
+        }
+        all
+    }
+
+    /// The replicated databases after the states: each with its replica and its excludes.
+    fn replicated(&mut self, patterns: Vec<Vec<String>>) {
+        let config = self.config;
+        let r = &config.replication;
+        if r.databases.is_empty() {
+            return;
+        }
+        self.plan.lines.push(format!(
+            "replication by Litestream: sync every {}, snapshot every {}, kept {}",
+            r.sync_interval, r.snapshot_interval, r.retention
+        ));
+        for (db, patterns) in r.databases.iter().zip(patterns) {
+            self.plan.lines.push(format!(
+                "replicated {} {} -> {}",
+                db.module,
+                shown(&db.path),
+                target(config, db)
+            ));
+            for pattern in patterns {
+                self.plan
+                    .lines
+                    .push(format!("  exclude {}", escape_controls(&pattern)));
+                self.plan.excludes.push(pattern);
+            }
+        }
+    }
+
     /// A database to copy, after its plan line: the excludes of its live files at its path and
     /// at its resolved path, indented by `indent`, and the directory the unit writes it in.
     fn database(&mut self, db: Database, indent: &str) {
@@ -224,7 +273,10 @@ impl Planner<'_> {
                 self.plan.lines.push(what);
                 self.plan.paths.push(state.path.clone());
             }
-            Kind::Sqlite { check, name } => {
+            Kind::Sqlite {
+                replicate: true, ..
+            } => {}
+            Kind::Sqlite { check, name, .. } => {
                 let spool_name = Path::new(&state.module).join(name);
                 self.plan.lines.push(format!(
                     "{what} -> {} (check {})",
@@ -362,7 +414,7 @@ impl Planner<'_> {
             }
         }
         match &config.r2 {
-            R2::Absent | R2::Added => {}
+            R2::Absent | R2::Added { .. } => {}
             R2::NotSetUp => out.push(format!(
                 "{R2_NAME}: not set up: the stash holds {} without {}; the bot's answer to \
                  /secret {} said why, and saving the token again retries",
