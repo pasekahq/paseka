@@ -75,8 +75,9 @@ BGE = {
         "tokenizer.json":
             "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
     },
-    # The safetensors file of ADR-0087 section 4.1 (torch 2.15.0, safetensors 0.8.0); its SHA-256
-    # enters the weight file's meta, so the digest below holds only if the writer is the same.
+    # The safetensors file of section 4.1 of `docs/architecture/encoder/milestones.md` (torch
+    # 2.15.0, safetensors 0.8.0); its SHA-256 enters the weight file's meta, so the digest below
+    # holds only if the writer is the same.
     "safetensors": "993b2248881724788dcab8c644a91dfd63584b6e5604ff2037cb5541e1e38e7e",
     "order": ("miracl-ru-en-docs3-bge-m3.u32.gz", "ee3384390349fcbe7650f9418a641e67602819d30a1fb69ecb086ada2d886961"),
     "digest": "606910506167edbea1c03fec1767d97fa909e41d6158f9eca49ca89d37349270",

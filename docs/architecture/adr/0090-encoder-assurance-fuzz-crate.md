@@ -6,7 +6,7 @@ Affects: dep:libfuzzer-sys, dep:libc, dep:serde_json, dep:sha2, dep:ulei-infer, 
 
 ## Context
 
-ADR-0087 section 10 (E12a) puts the encoder engine's assurance into CI. Its coverage-guided
+ADR-0087 E12a ([assurance log](../encoder/assurance.md)) puts the encoder engine's assurance into CI. Its coverage-guided
 fuzzing needs a crate that links `libfuzzer-sys` and the two crates under test: `fuzz/` at the
 repository root, built only by nightly `cargo fuzz` in the `assurance` workflow.
 

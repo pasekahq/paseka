@@ -34,3 +34,36 @@ over the wire. Standalone products (for example [qb](https://github.com/pasekahq
 live in their own repositories and are pinned in [`ecosystem.lock`](../ecosystem.lock).
 The current module graph: [docs/architecture/module-map.md](architecture/module-map.md).
 Decisions: [docs/architecture/adr/](architecture/adr/).
+
+## Crate classes
+
+The [module map](architecture/module-map.md) gives each crate's class, and every crate and
+`hive-py/` has its own `AGENTS.md`. Hard rule 1 of the root `AGENTS.md` holds the dependency rules
+of the classes; `cargo xtask arch` enforces them.
+
+- Library crates (class `"lib"`, ADR-0072): pure computation with no binary, config, environment,
+  process or socket of their own beyond what their `AGENTS.md` grants;
+  `[package.metadata.paseka] users` names the modules that may link them. They have no budget row
+  of their own.
+- Binary packages (class `"bin"`, ADR-0104): binaries of the one module crate named in
+  `[package.metadata.paseka] module`, built at another opt-level than that module's package; no
+  library, no build script, no contract of their own; they depend on their module,
+  `paseka-contracts` and library crates that list them in `users`.
+
+## Other trees
+
+- `hive-py/`: the Python task hive (ADR-0068); its rules are in its `AGENTS.md`.
+- `plugins/<name>/`: a first-party plugin package (ADR-0126, ADR-0129): `plugin.toml`, `schema/`,
+  `skills/`, `prompts/`, `views/`, `seed/` and `evals/`. Data only: the program is the crate
+  `crates/plugin-<name>`. Fictional data only.
+- `contracts/`: the language-neutral contracts, their fixtures and `CHANGELOG.md` (hard rule 3).
+- `ecosystem.lock`: the pins of class-1 products (hard rule 4).
+- `xtask/`: the repository checks, `cargo xtask <command>`; the commands are listed in
+  `xtask/src/main.rs`.
+- `ci/`: the stdlib drivers of the CI jobs and budgets; each states what it checks in its own
+  docstring.
+- `deploy/`: the install, bootstrap and rollback scripts, the systemd units and the hardening
+  playbook. Every service of `deploy/systemd/` sets one class slice as `Slice=` (ADR-0103,
+  `cargo xtask units`); a unit change keeps the `systemd-units` CI job green: its exposure
+  threshold, `systemd-analyze verify` and the start test.
+- `fuzz/`: the cargo-fuzz targets, a crate outside the workspace (ADR-0090).

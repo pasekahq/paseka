@@ -87,21 +87,23 @@ pub fn rel(root: &Path, p: &Path) -> String {
     p.strip_prefix(root).unwrap_or(p).display().to_string()
 }
 
-/// Compares or writes a generated file.
-pub fn write_or_check(root: &Path, path: &Path, content: &str, check: bool, errors: &mut Errors) {
+/// Compares or writes a generated file; `cmd` is the `cargo xtask` command that writes it.
+pub fn write_or_check(
+    root: &Path,
+    path: &Path,
+    content: &str,
+    check: bool,
+    cmd: &str,
+    errors: &mut Errors,
+) {
     let current = std::fs::read_to_string(path).unwrap_or_default();
     if current == content {
         return;
     }
     if check {
         errors.push(format!(
-            "{} is out of date; run `cargo xtask {}` and commit the result",
+            "{} is out of date; run `cargo xtask {cmd}` and commit the result",
             rel(root, path),
-            if rel(root, path).contains("module-map") {
-                "module-map"
-            } else {
-                "gen-contracts"
-            }
         ));
     } else {
         if let Some(parent) = path.parent() {

@@ -43,7 +43,9 @@ pub fn run(root: &Path, check: bool) -> Res {
     }
     for (path, code) in files {
         match rustfmt(&code) {
-            Ok(formatted) => util::write_or_check(root, &path, &formatted, check, &mut errors),
+            Ok(formatted) => {
+                util::write_or_check(root, &path, &formatted, check, "gen-contracts", &mut errors)
+            }
             Err(e) => errors.push(format!("{}: {e}", util::rel(root, &path))),
         }
     }

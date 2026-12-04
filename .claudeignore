@@ -1,0 +1,11 @@
+# Generated code and large fixtures: regenerate them with their command instead of reading them.
+crates/contracts/src/generated/
+crates/contracts/tests/fixtures.rs
+Cargo.lock
+contracts/fixtures/
+ci/encoder-ref/*.f32
+ci/encoder-ref/*.json
+ci/encoder-ref/*.jsonl
+ci/encoder-ref/*.u32.gz
+ci/reconcile_eval/*.jsonl
+crates/garden/tests/fixtures/reconcile-eval/
