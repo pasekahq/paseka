@@ -45,7 +45,7 @@ pub struct Header {
     pub accept: &'static str,
     /// The check of a token an account owns, for a service whose tokens a user or an account may
     /// own; `None` when only `path` checks a token.
-    pub account: Option<AccountTokens>,
+    pub account: Option<&'static AccountTokens>,
 }
 
 /// How a header check tells a token an account owns from one a user owns, and checks the former:
@@ -325,7 +325,7 @@ pub const CONNECTORS: &[Connector] = &[
             prefix: "Bearer ",
             body: "",
             accept: "application/json",
-            account: Some(AccountTokens {
+            account: Some(&AccountTokens {
                 account_prefix: "cfat_",
                 user_prefix: "cfut_",
                 accounts: "/client/v4/accounts?per_page=50",

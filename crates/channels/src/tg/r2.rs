@@ -146,19 +146,9 @@ pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
 /// prefix at the user path, then, refused there, at the account's (the `cloudflare` connector's
 /// `AccountTokens`).
 fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
-    let owner = account_tokens().map(|tokens| tokens.owner(token));
-    let (token_id, account) = if owner == Some(TokenOwner::Account) {
-        account_token(token)?
-    } else {
-        match user_verify(token) {
-            Ok(token_id) => (token_id, reached_account(token)?),
-            Err(Reason::Verify(status))
-                if owner == Some(TokenOwner::Either) && status != 429 && status / 100 == 4 =>
-            {
-                account_token(token)?
-            }
-            Err(reason) => return Err(reason),
-        }
+    let (token_id, account) = match verify(token)? {
+        (token_id, Some(account)) => (token_id, account),
+        (token_id, None) => (token_id, reached_account(token)?),
     };
     let path = format!("/client/v4/accounts/{account}/r2/buckets");
     // 409 is R2's BucketConflict: the name exists in this account.
@@ -169,8 +159,25 @@ fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
     }
 }
 
+/// The token's id and, for an account's token, its account: a user's token verifies at the user
+/// path, an account's token at its account's path, and one without a known prefix at the user
+/// path, then, refused there with a 4xx, at the account's. The `cloudflare` connector's check
+/// (`crate::connector`) is this verification.
+pub(crate) fn verify(token: &str) -> Result<(String, Option<String>), Reason> {
+    let owner = account_tokens().map(|tokens| tokens.owner(token));
+    if owner != Some(TokenOwner::Account) {
+        match user_verify(token) {
+            Ok(token_id) => return Ok((token_id, None)),
+            Err(Reason::Verify(status))
+                if owner == Some(TokenOwner::Either) && status != 429 && status / 100 == 4 => {}
+            Err(reason) => return Err(reason),
+        }
+    }
+    account_token(token).map(|(token_id, account)| (token_id, Some(account)))
+}
+
 /// How the `cloudflare` connector tells an account's token from a user's.
-fn account_tokens() -> Option<AccountTokens> {
+fn account_tokens() -> Option<&'static AccountTokens> {
     match connectors::find("cloudflare")?.check {
         Check::Header(header) => header.account,
         Check::OAuth(_) => None,
@@ -184,8 +191,8 @@ fn user_verify(token: &str) -> Result<String, Reason> {
 
 /// The id of an account's token and its account: the account list, then the verification at
 /// each listed account until one answers 2xx; the last refusal when none does. The connector
-/// check of such a token (`crate::connector`) runs this too.
-pub(crate) fn account_token(token: &str) -> Result<(String, String), Reason> {
+/// check of such a token runs this too.
+fn account_token(token: &str) -> Result<(String, String), Reason> {
     let tokens = account_tokens().ok_or(Reason::Unreadable)?;
     let accounts = match call(token, "GET", tokens.accounts, None)? {
         (200..=299, answer) => answer,

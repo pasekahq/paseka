@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use paseka_stash::connectors::{Check, Connector, Header, TokenOwner};
+use paseka_stash::connectors::{Check, Connector, Header};
 use paseka_stash::{Store, StoreError};
 
 use crate::tg::r2::Reason;
@@ -42,9 +42,9 @@ pub fn check(connector: &Connector, store: &Store) -> Outcome {
     }
 }
 
-/// The header check `header` of `connector`: its first secret sent in the header; for a service
-/// whose tokens an account may own, the account's verification instead, or after a refusal, by
-/// the token's prefix (`AccountTokens`).
+/// The header check `header` of `connector`: its first secret sent in the header; a service
+/// whose tokens an account may own (`AccountTokens`) is checked by the R2 setup's verification,
+/// which picks the user's or the account's path by the token's prefix.
 fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcome {
     let secret = connector.secret();
     let value = match store.get(secret) {
@@ -55,34 +55,26 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
         Err(e) => return unreadable(&e),
     };
     let call = format!("{} at {}", header.what, connector.host());
-    let owner = header.account.map(|tokens| tokens.owner(&value));
-    if owner != Some(TokenOwner::Account) {
-        let outcome = user_check(connector, header, &value, &call);
-        // A token made before the prefixes: a refusal at the user path may be an account's.
-        if owner != Some(TokenOwner::Either) || !matches!(outcome, Outcome::Failed(_)) {
-            return outcome;
-        }
-    }
-    // The R2 setup's calls: the account list, then each account's verification.
-    match crate::tg::r2::account_token(&value) {
-        Ok(_) | Err(Reason::TokenId) => {
-            Outcome::Passed(format!("connected: {call} answered HTTP 200"))
-        }
-        Err(Reason::Verify(status) | Reason::Accounts(status)) => {
-            let line = format!("{call} answered HTTP {status}");
-            if status == 429 || status >= 500 {
-                Outcome::Unavailable(line)
-            } else {
-                Outcome::Failed(line)
+    if header.account.is_some() {
+        return match crate::tg::r2::verify(&value) {
+            // A 2xx verification without a usable token id still verified the token.
+            Ok(_) | Err(Reason::TokenId) => {
+                Outcome::Passed(format!("connected: {call} answered HTTP 200"))
             }
-        }
-        Err(Reason::Unreachable(error)) => Outcome::Unavailable(format!("{call} failed: {error}")),
-        Err(_) => Outcome::Failed(format!("{call}: no account verified the token")),
+            Err(Reason::Verify(status) | Reason::Accounts(status)) => {
+                let line = format!("{call} answered HTTP {status}");
+                if status == 429 || status >= 500 {
+                    Outcome::Unavailable(line)
+                } else {
+                    Outcome::Failed(line)
+                }
+            }
+            Err(Reason::Unreachable(error)) => {
+                Outcome::Unavailable(format!("{call} failed: {error}"))
+            }
+            Err(_) => Outcome::Failed(format!("{call}: no account verified the token")),
+        };
     }
-}
-
-/// The call of `header` at its own path with the secret `value`, said as `call`.
-fn user_check(connector: &Connector, header: &Header, value: &str, call: &str) -> Outcome {
     let mut request = ureq::http::Request::builder()
         .method(header.method)
         .uri(format!("{}{}", base_url(connector.host()), header.path))
@@ -104,7 +96,7 @@ fn user_check(connector: &Connector, header: &Header, value: &str, call: &str) -
             response.status(),
             format!("{call} answered HTTP {}", response.status().as_u16()),
         ),
-        Err(e) => unreachable(call, e),
+        Err(e) => unreachable(&call, e),
     }
 }
 
