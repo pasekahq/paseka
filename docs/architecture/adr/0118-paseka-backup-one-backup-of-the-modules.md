@@ -173,7 +173,7 @@ kind=<kind>: <keys>; the keys are <the keys of that kind>`:
 | `dir` | `exclude` | array of strings | `[]` | restic patterns relative to `path` (`*` and `?` within a name, `**` across names, a match of a directory excludes its tree); no leading `/`, no `..` component |
 | `dir` | `follow` | bool | `false` | a symbolic link at `path` itself is resolved, as `cp -L` does for the root only; without it a link there is "not a directory" |
 | `dir` | `scan_sqlite` | bool | `false` | every regular file under the tree that starts with `SQLite format 3\0` and is not excluded is copied as a `sqlite` state with `check = "auto"` (section 7); off by default because reading a header of every file costs more than the walk on a tree of thousands of files |
-| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity` or `quick`; `auto` is `integrity_check` up to 1 GiB of copy and `quick_check` above |
+| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity`, `quick` or `none`; `auto` is `integrity_check` up to 1 GiB of copy and `quick_check` above; `none` checks nothing (section 7.1) |
 | `sqlite` | `name` | string | basename of `path` | a plain file name: no `/`, not starting with `.` |
 | `command` | `argv` | array of strings | required | non-empty; run without a shell, its stdout is the state |
 | `command` | `name` | string | required | a plain file name |
@@ -342,6 +342,13 @@ The copy is then set to `journal_mode = DELETE` so that it is one file, checked 
 `integrity_check(20)` or `quick_check(20)` by `check`, set to mode 0600, fsynced and renamed over
 the previous copy, and its directory fsynced. Any failure removes the temporary file and leaves the
 previous copy, which still goes to restic, and is a failure of the run.
+
+Amended 2026-12-04 (hotfix): `check = "none"` copies with the same backup API and runs no check.
+It is for a database whose check cannot finish in a night under the background class: the owner's
+5 GB archive took more than 4 hours of `quick_check` at the slice's 75 read IOPS, because the check
+reads b-tree pages in random order. Such a copy is checked by `restore`, which runs
+`integrity_check` on every database it moves (section 10). Only a manifest's own `sqlite` state can
+ask for it; a database found by `scan_sqlite` keeps `auto`.
 
 The backup API is chosen over `VACUUM INTO`: it copies pages as they are, an IO-bound pass without
 rebuilding every b-tree, index and FTS5 shadow table of a store of several GiB; it keeps the page

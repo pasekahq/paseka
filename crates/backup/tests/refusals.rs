@@ -506,7 +506,7 @@ fn keys_of_sqlite_and_command() {
         (
             format!("{STATE}kind = \"sqlite\"\ncheck = \"fast\"\n"),
             5,
-            "check must be one of auto, integrity, quick",
+            "check must be one of auto, integrity, quick, none",
         ),
         (
             format!("{STATE}kind = \"sqlite\"\nname = \".hidden\"\n"),
