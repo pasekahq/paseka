@@ -133,10 +133,10 @@ impl Zone {
         if header.version == 0 {
             return Self::from_block(&header, bytes.get(44..)?, 4, None);
         }
-        let v2 = bytes.get(44 + header.block_len(4)..)?;
+        let v2 = bytes.get(44usize.checked_add(header.block_len(4)?)?..)?;
         let header2 = Header::parse(v2)?;
         let data = v2.get(44..)?;
-        let footer = data.get(header2.block_len(8)..)?;
+        let footer = data.get(header2.block_len(8)?..)?;
         let rule = match std::str::from_utf8(footer)
             .ok()?
             .strip_prefix('\n')
@@ -149,6 +149,9 @@ impl Zone {
     }
 
     fn from_block(h: &Header, data: &[u8], width: usize, rule: Option<Rule>) -> Option<Self> {
+        // Every offset below is a partial sum of the block length, so none of them overflows
+        // once the whole block is known to fit.
+        data.get(..h.block_len(width)?)?;
         let times = data.get(..h.timecnt * width)?;
         let idx = data.get(h.timecnt * width..h.timecnt * (width + 1))?;
         let types_at = h.timecnt * (width + 1);
@@ -238,13 +241,16 @@ impl Header {
         })
     }
 
-    fn block_len(&self, width: usize) -> usize {
-        self.timecnt * (width + 1)
-            + self.typecnt * 6
-            + self.charcnt
-            + self.leapcnt * (width + 4)
-            + self.isstdcnt
-            + self.isutcnt
+    /// Bytes of the data block for `width`-byte times; `None` (zone file refused) when the
+    /// header's counts overflow `usize`.
+    fn block_len(&self, width: usize) -> Option<usize> {
+        self.timecnt
+            .checked_mul(width.checked_add(1)?)?
+            .checked_add(self.typecnt.checked_mul(6)?)?
+            .checked_add(self.charcnt)?
+            .checked_add(self.leapcnt.checked_mul(width.checked_add(4)?)?)?
+            .checked_add(self.isstdcnt)?
+            .checked_add(self.isutcnt)
     }
 }
 
@@ -304,12 +310,16 @@ impl Rule {
         let Some(dst) = &self.dst else {
             return self.std.clone();
         };
-        let (year, _, _) = civil_from_days((t + self.std.offset).div_euclid(86_400));
-        // Start is given in standard local time, end in daylight local time.
-        let start = year_start(year) + dst.start.0.day_of_year(year) * 86_400 + dst.start.1
-            - self.std.offset;
-        let end =
-            year_start(year) + dst.end.0.day_of_year(year) * 86_400 + dst.end.1 - dst.local.offset;
+        let (year, _, _) = civil_from_days(local_days(t, self.std.offset));
+        // Start is given in standard local time, end in daylight local time. In `i128` the
+        // instants of the years at both ends of `i64` stay exact.
+        let instant = |(date, time): (DateRule, i64), offset: i64| {
+            i128::from(days_from_civil(year, 1, 1) + date.day_of_year(year)) * 86_400
+                + i128::from(time - offset)
+        };
+        let start = instant(dst.start, self.std.offset);
+        let end = instant(dst.end, dst.local.offset);
+        let t = i128::from(t);
         let in_dst = if start <= end {
             t >= start && t < end
         } else {
@@ -432,8 +442,10 @@ fn month_len(y: i64, m: i64) -> i64 {
     }
 }
 
-fn year_start(y: i64) -> i64 {
-    days_from_civil(y, 1, 1) * 86_400
+/// Day count since 1970-01-01 of the local date at Unix time `t` and UTC offset `offset`;
+/// it cannot overflow for any `t` and a zone file's offsets.
+fn local_days(t: i64, offset: i64) -> i64 {
+    t.div_euclid(86_400) + (t.rem_euclid(86_400) + offset).div_euclid(86_400)
 }
 
 /// Day of the week of a day count since 1970-01-01, 0 for Sunday.
