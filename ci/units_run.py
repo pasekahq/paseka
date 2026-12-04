@@ -33,9 +33,9 @@ end with ``Result=success`` and a run report without a model call (ADR-0078).
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
 ``paseka-backup.service``, started by hand while a ``backup.env`` refuses every command, must end
 ``Result=exit-code``, and the ``paseka-alert@paseka-backup.service`` its ``OnFailure=`` starts must
-send exactly one ``sendMessage`` to the owner naming the unit; with ``paseka.toml`` written without
-``[telegram]`` for a moment, the next failed run must leave the alert ``failed`` with the line of
-``paseka-tg notify`` in its journal and no send (ADR-0097 section 6).
+send exactly one ``sendMessage`` to the owner naming the unit; while the fake Bot API refuses
+``sendMessage``, the next failed run must leave the alert ``failed`` with the line of
+``paseka-tg notify`` in its journal and nothing sent (ADR-0097 section 6).
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -370,16 +370,6 @@ def write_config(dirs: dict[str, Path], values: dict[str, str | int | bool]) -> 
     hive_token = Path(str(values["hive_mcp.token_file"]))
     hive_token.touch(mode=0o600)
     hive_token.write_text(HIVE_TOKEN + "\n", encoding="ascii")
-    path = dirs["config"] / "paseka.toml"
-    path.write_text(toml_text(values), encoding="utf-8")
-    root = Path(str(values["inbox.root"]))
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (root / "ENABLED").touch()
-    return path
-
-
-def toml_text(values: dict[str, str | int | bool]) -> str:
-    """The TOML of ``values`` by dotted key, one table per section."""
     sections: dict[str, list[str]] = {}
     for key, value in values.items():
         section, _, name = key.rpartition(".")
@@ -390,7 +380,15 @@ def toml_text(values: dict[str, str | int | bool]) -> str:
         else:
             text = f'"{value}"'
         sections.setdefault(section, []).append(f"{name} = {text}\n")
-    return "".join(f"[{section}]\n" + "".join(lines) + "\n" for section, lines in sections.items())
+    path = dirs["config"] / "paseka.toml"
+    path.write_text(
+        "".join(f"[{section}]\n" + "".join(lines) + "\n" for section, lines in sections.items()),
+        encoding="utf-8",
+    )
+    root = Path(str(values["inbox.root"]))
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / "ENABLED").touch()
+    return path
 
 
 def systemctl(*args: str) -> subprocess.CompletedProcess:
@@ -1387,7 +1385,11 @@ def uncertain_once(api: FakeBotApi) -> str:
 
 
 def backup_fails() -> None:
-    """Starts `paseka-backup.service`, which must run anew and end `Result=exit-code`."""
+    """Starts `paseka-backup.service`, whose `OnFailure=` must name `ALERT` before the start, and
+    which must run anew and end `Result=exit-code`."""
+    deps = show(BACKUP, "OnFailure", "LoadState")
+    if ALERT not in deps["OnFailure"].split():
+        raise Failure(f"{BACKUP} before its start: {deps}, without {ALERT}")
     before = show(BACKUP, "InvocationID")["InvocationID"]
     done = systemctl("start", BACKUP)
     state = show(BACKUP, "Result", "InvocationID")
@@ -1405,7 +1407,10 @@ def manager_lines(since: int, *units: str) -> list[str]:
         ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
         capture_output=True, text=True, check=False, timeout=30,
     )
-    return done.stdout.splitlines()
+    # Each `systemctl show` of an unloaded unit parses its file again and logs these.
+    noise = ("System call riscv_hwprobe", "Collecting.")
+    return [line for line in done.stdout.splitlines() if not line.endswith(noise[1])
+            and noise[0] not in line]
 
 
 def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[str, str]:
@@ -1448,33 +1453,30 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     return f"{BACKUP} Result=exit-code; {ALERT} {state} sent one notice: {text!r}"
 
 
-def backup_alert_unsent(
-    api: FakeBotApi, dirs: dict[str, Path], values: dict[str, str | int | bool],
-) -> str:
-    """With `paseka.toml` written without `[telegram]`, the next failed backup makes the alert end
-    `failed` with `paseka-tg notify`'s line in its journal and no send; the config is written
-    back after. No running unit reads `paseka.toml` again meanwhile."""
-    config = dirs["config"] / "paseka.toml"
-    config.write_text(
-        toml_text({k: v for k, v in values.items() if not k.startswith("telegram.")}),
-        encoding="utf-8",
-    )
+def backup_alert_unsent(api: FakeBotApi) -> str:
+    """While the fake Bot API refuses `sendMessage`, the next failed backup makes the alert end
+    `failed` with `paseka-tg notify`'s line in its journal, no message sent, and no other run."""
+    api.refuse.set()
     try:
         before = len(api.sent)
         since = int(time.time())
         backup_fails()
         state = alert_ended(("failed",), api, since)
         if state["Result"] != "exit-code":
-            raise Failure(f"{ALERT} with no telegram config ended {state}")
+            raise Failure(f"{ALERT} refused by the Bot API ended {state}")
         line = poll(
             f"a paseka-tg notify line in the journal of {ALERT}", JOURNAL_TIMEOUT,
             lambda: journal(ALERT, since, "paseka-tg notify: "),
         )[-1]
-        if len(api.sent) != before:
-            raise Failure(f"{ALERT} with no telegram config sent {api.sent[before:]}")
-        return f"{ALERT} {state}, no send, journal: {line!r}"
+        runs = [line for line in manager_lines(since, ALERT) if line.startswith("Starting ")]
+        if len(api.sent) != before or not api.refused or len(runs) > 1:
+            raise Failure(
+                f"{ALERT} refused: sent {api.sent[before:]}, refused {len(api.refused)}, "
+                f"runs {runs}"
+            )
+        return f"{ALERT} {state}, {len(api.refused)} refused sends, journal: {line!r}"
     finally:
-        config.write_text(toml_text(values), encoding="utf-8")
+        api.refuse.clear()
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
@@ -1662,7 +1664,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             if alerted:
                 passed &= notices.check(
                     starts, f"{mode} {ALERT} without telegram",
-                    lambda: backup_alert_unsent(api, dirs, values),
+                    lambda: backup_alert_unsent(api),
                 )
         finally:
             backup_env.unlink()
