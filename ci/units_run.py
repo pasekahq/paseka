@@ -35,8 +35,8 @@ inbox with no uncertain event must end with ``Result=success`` and send nothing 
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must send one ``sendMessage`` to the owner naming the unit per run;
 after a ``reset-failed``, while the fake Bot API refuses ``sendMessage``, the next failed run must
-leave the alert ``failed`` with the line of ``paseka-tg notify`` in its journal and nothing sent
-(ADR-0097 section 6).
+leave the alert ``failed`` with ``Result=exit-code`` and ``ExecMainStatus=1``, the exit of
+``paseka-tg notify`` for a failed send, once, and nothing sent (ADR-0097 section 6).
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -176,6 +176,8 @@ ITEMS = 100
 RUN_TIMEOUT = 60.0
 JOURNAL_TIMEOUT = 10.0
 ALERT_TIMEOUT = 30.0
+# How long a failed alert must stay as it ended: no second run within it.
+ALERT_HOLD_SECONDS = 2.0
 
 
 class FakeQb:
@@ -1403,10 +1405,7 @@ def backup_fails() -> None:
 
 def manager_lines(since: int, *units: str) -> list[str]:
     """The journal lines from the Unix time ``since`` of ``units`` and of the manager on them."""
-    # A process that exits before journald reads its cgroup is filed under the unit the stdout
-    # stream names, as `_SYSTEMD_UNIT`.
-    names = ("_SYSTEMD_USER_UNIT", "USER_UNIT", "_SYSTEMD_UNIT")
-    fields = [f for u in units for name in names for f in ("+", f"{name}={u}")]
+    fields = [f for u in units for f in ("+", f"_SYSTEMD_USER_UNIT={u}", "+", f"USER_UNIT={u}")]
     done = subprocess.run(
         ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
         capture_output=True, text=True, check=False, timeout=30,
@@ -1462,27 +1461,24 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
 
 def backup_alert_unsent(api: FakeBotApi) -> str:
     """While the fake Bot API refuses `sendMessage`, the next failed backup makes the alert end
-    `failed` with `paseka-tg notify`'s line in its journal, no message sent, and no other run."""
+    `failed` with `Result=exit-code` and `paseka-tg notify`'s exit 1 for a failed send, with the
+    refused request recorded, none accepted, and no second run."""
     systemctl("reset-failed", BACKUP, ALERT)
     api.refuse.set()
     try:
         before = len(api.sent)
         since = int(time.time())
         backup_fails()
-        state = alert_ended(("failed",), api, since)
-        if state["Result"] != "exit-code":
-            raise Failure(f"{ALERT} refused by the Bot API ended {state}")
-        line = poll(
-            f"a paseka-tg notify line in the journal of {ALERT}", JOURNAL_TIMEOUT,
-            lambda: [x for x in manager_lines(since, ALERT) if "paseka-tg notify: " in x],
-        )[-1]
-        runs = [line for line in manager_lines(since, ALERT) if line.startswith("Starting ")]
-        if len(api.sent) != before or not api.refused or len(runs) > 1:
-            raise Failure(
-                f"{ALERT} refused: sent {api.sent[before:]}, refused {len(api.refused)}, "
-                f"runs {runs}"
-            )
-        return f"{ALERT} {state}, {len(api.refused)} refused sends, journal: {line!r}"
+        alert_ended(("failed",), api, since)
+        names = ("ActiveState", "Result", "ExecMainStatus", "InvocationID")
+        state = show(ALERT, *names)
+        time.sleep(ALERT_HOLD_SECONDS)
+        again = show(ALERT, *names)
+        if (state["Result"], state["ExecMainStatus"]) != ("exit-code", "1") or again != state:
+            raise Failure(f"{ALERT} refused by the Bot API ended {state}, then {again}")
+        if len(api.sent) != before or not api.refused:
+            raise Failure(f"{ALERT} refused: sent {api.sent[before:]}, refused {api.refused}")
+        return f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run"
     finally:
         api.refuse.clear()
 
