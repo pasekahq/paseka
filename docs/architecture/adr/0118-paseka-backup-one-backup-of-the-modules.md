@@ -191,7 +191,7 @@ kind=<kind>: <keys>; the keys are <the keys of that kind>`:
 | `dir` | `exclude` | array of strings | `[]` | restic patterns relative to `path` (`*` and `?` within a name, `**` across names, a match of a directory excludes its tree); no leading `/`, no `..` component |
 | `dir` | `follow` | bool | `false` | a symbolic link at `path` itself is resolved, as `cp -L` does for the root only; without it a link there is "not a directory" |
 | `dir` | `scan_sqlite` | bool | `false` | every regular file under the tree that starts with `SQLite format 3\0` and is not excluded is copied as a `sqlite` state with `check = "auto"` (section 7); off by default because reading a header of every file costs more than the walk on a tree of thousands of files |
-| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity`, `quick` or `none`; `auto` is `integrity_check` up to 1 GiB of copy and `quick_check` above; `none` checks nothing (section 7.1) |
+| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity`, `quick` or `none`; `auto` is `integrity_check` up to 1 GiB of copy, `quick_check` up to 2 GiB and the light check above; `integrity_check` and `quick_check` stop at 1800 s; `none` checks nothing (section 7.1) |
 | `sqlite` | `name` | string | basename of `path` | a plain file name: no `/`, not starting with `.` |
 | `sqlite` | `replicate` | bool | `false` | `true`: Litestream replicates the database instead of the spool (section 16); neither its path nor its name holds `$`, else `a replicated database's path and name must not hold $: Litestream expands $ in its config` |
 | `command` | `argv` | array of strings | required | non-empty; run without a shell, its stdout is the state |
@@ -363,10 +363,23 @@ Each database is copied with SQLite's online backup API in one step of all pages
 `cache_size` of 4 MiB and `mmap_size = 0`. One step holds one read transaction, so the copy is the
 state of one commit while WAL writers go on; the objection of ADR-0115 section 5 applies to the
 CLI's `.backup` in steps of 100 pages, which restart on another process's write, not to one step.
-The copy is then set to `journal_mode = DELETE` so that it is one file, checked with
-`integrity_check(20)` or `quick_check(20)` by `check`, set to mode 0600, fsynced and renamed over
-the previous copy, and its directory fsynced. Any failure removes the temporary file and leaves the
-previous copy, which still goes to restic, and is a failure of the run.
+The copy is then set to `journal_mode = DELETE` so that it is one file, checked by `check`, set to
+mode 0600, fsynced and renamed over the previous copy, and its directory fsynced. `auto` resolves
+by the copy's size: `integrity_check(20)` up to 1 GiB, `quick_check(20)` up to 2 GiB, and above
+2 GiB the light check, the schema read through `sqlite_schema` and `page_count * page_size` equal
+to the copy's size. The line `copied <path> -> <copy> (check <name>, <n> ms)` names the check
+used: `integrity`, `quick`, `light` or `none`. `integrity_check` and `quick_check` read b-tree
+pages in random order, so each stops at a wall-clock budget of 1800 s through `sqlite3_interrupt`;
+the copy then fails with the reason `<pragma> of the copy stopped at its budget of 1800 s`. Any
+failure removes the temporary file and leaves the previous copy, which still goes to restic, and is
+a failure of the run.
+
+Before a database is copied, its stale temporary files `.<name>.tmp-*` of any pid, with their
+`-journal`, `-wal` and `-shm`, are removed; the spool's lock (section 6 step 2) means no other run
+writes them. A previous copy larger than 1 GiB is removed with its fingerprint entry at the same
+time, so that the spool never holds two full copies of a large database. That is the one exception
+to keeping the previous copy: a failure after the removal leaves no copy of that database in the
+spool or in this run's snapshot, and the earlier snapshots keep it.
 
 Amended 2026-12-04 (hotfix): `check = "none"` copies with the same backup API and runs no check.
 It is for a database whose check cannot finish in a night under the background class: the owner's
@@ -414,7 +427,8 @@ for a night never removes its copies.
 
 Before the first copy, the spool's file system must have free blocks for the copies of this run:
 the sum, over the databases to copy, of the database's size and its `-wal`'s, plus `max_mb` MiB of
-each due command state. When it has fewer, the run stops before any copy and any restic call with
+each due command state. The bytes of the files removed before the copies (section 7.1: stale
+temporary files and previous copies above 1 GiB) count as free. When it has fewer, the run stops before any copy and any restic call with
 one line `paseka-backup: spool: <spool> has <free> MiB free, the copies of this run need up to
 <need> MiB`, exit 1, rather than leave a half-written copy.
 

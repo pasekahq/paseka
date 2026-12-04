@@ -161,7 +161,7 @@ pub fn backup(
     let reserve = plan.commands.iter().fold(0u64, |sum, c| {
         sum.saturating_add(c.max_mb.saturating_mul(MIB))
     });
-    let copies = match copy::copy_databases(&spool, &plan.databases, reserve, sqlite::QUICK_ABOVE) {
+    let copies = match copy::copy_databases(&spool, &plan.databases, reserve, &sqlite::LIMITS) {
         Ok(copies) => copies,
         Err(line) => {
             report.fail(line);

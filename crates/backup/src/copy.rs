@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 use crate::config::Check;
 use crate::plan::Database;
 use crate::shown;
-use crate::spool::{Spool, write_atomic};
-use crate::sqlite::{self, CopyError};
+use crate::spool::{Spool, temporaries, write_atomic};
+use crate::sqlite::{self, CopyError, Limits, Used};
 
 /// The fingerprint store, outside every module directory of the spool.
 pub const FINGERPRINTS: &str = ".fingerprints.json";
@@ -169,8 +169,9 @@ pub(crate) fn save(file: &Path, map: &Map<String, Value>) -> std::io::Result<()>
 
 /// Copies the databases of a run into `spool`: an unchanged one with an intact copy is reused,
 /// one gone is skipped (a required one is missing), and the copies of the others are made.
-/// `reserve` is the bytes the run's command outputs may take in the spool besides the copies;
-/// `quick_above` is [`sqlite::QUICK_ABOVE`] outside tests.
+/// `reserve` is the bytes the run's command outputs may take in the spool besides the copies.
+/// Before each copy its stale temporary files and a previous copy above
+/// `limits.drop_previous_above` are removed, and the free space counts their bytes as free.
 ///
 /// # Errors
 /// The one line that stops the run before any copy: the spool's free space is below what the
@@ -179,7 +180,7 @@ pub fn copy_databases(
     spool: &Spool,
     databases: &[Database],
     reserve: u64,
-    quick_above: u64,
+    limits: &Limits,
 ) -> Result<Copies, String> {
     let mut out = Copies::default();
     let file = spool.dir().join(FINGERPRINTS);
@@ -187,6 +188,7 @@ pub fn copy_databases(
     out.lines.extend(unreadable);
     let mut todo = Vec::new();
     let mut need = reserve;
+    let mut freed = 0u64;
     for db in databases {
         let copy = spool.dir().join(&db.spool_name);
         let source = match fingerprint(db) {
@@ -216,46 +218,36 @@ pub fn copy_databases(
                 .push(format!("reused {} -> {}", shown(&db.path), shown(&copy)));
             continue;
         }
+        let removals = match removals(&copy, limits) {
+            Ok(removals) => removals,
+            Err(line) => {
+                out.failures.push(line);
+                continue;
+            }
+        };
+        freed = freed.saturating_add(removals.iter().map(|(_, size)| size).sum());
         need = need
             .saturating_add(source.db.size)
             .saturating_add(source.wal.map_or(0, |w| w.size));
-        todo.push((db, copy, source));
+        todo.push((db, copy, source, removals));
     }
     if need > 0 {
-        room(spool, need)?;
+        room(spool, need, freed)?;
     }
     let mut changed = false;
-    for (db, copy, source) in todo {
+    for (db, copy, source, removals) in todo {
+        if let Err(line) = remove_all(&removals) {
+            out.failures.push(line);
+            continue;
+        }
+        if removals.iter().any(|(path, _)| *path == copy)
+            && let Some(key) = db.spool_name.to_str()
+        {
+            changed |= store.remove(key).is_some();
+        }
         let started = Instant::now();
-        match sqlite::copy(&db.path, &copy, db.check, quick_above) {
-            Ok(used) => {
-                out.lines.push(format!(
-                    "copied {} -> {} (check {}, {} ms)",
-                    shown(&db.path),
-                    shown(&copy),
-                    used.name(),
-                    started.elapsed().as_millis()
-                ));
-                let meta = match fs::metadata(&copy) {
-                    Ok(meta) => meta,
-                    Err(e) => {
-                        out.failures.push(format!(
-                            "paseka-backup: copy: {}: the copy cannot be read: {e}",
-                            shown(&copy)
-                        ));
-                        continue;
-                    }
-                };
-                // A spool name that is not UTF-8 has no key in the store and is copied every run.
-                if let Some(key) = db.spool_name.to_str() {
-                    let entry = Entry {
-                        source,
-                        copy: Stat::of(&meta),
-                    };
-                    store.insert(key.to_owned(), entry.to_json());
-                    changed = true;
-                }
-            }
+        match sqlite::copy(&db.path, &copy, db.check, limits) {
+            Ok(used) => changed |= out.copied(db, &copy, source, used, started, &mut store),
             Err(CopyError::Gone) => out.gone(db),
             Err(CopyError::Failed(reason)) => out.failures.push(format!(
                 "paseka-backup: copy: {}: {reason}",
@@ -272,14 +264,58 @@ pub fn copy_databases(
     Ok(out)
 }
 
-/// The stop line when the spool's file system has fewer than `need` bytes free.
-fn room(spool: &Spool, need: u64) -> Result<(), String> {
-    let free = spool.free_bytes().map_err(|e| {
+/// The files to remove before `copy` is made again, with their sizes: its stale temporary files,
+/// and `copy` itself when it is larger than `limits.drop_previous_above`.
+///
+/// # Errors
+/// The failure line when the temporary files cannot be listed.
+fn removals(copy: &Path, limits: &Limits) -> Result<Vec<(PathBuf, u64)>, String> {
+    let mut found = temporaries(copy).map_err(|e| {
         format!(
-            "paseka-backup: spool: {} free space cannot be read: {e}",
-            shown(spool.dir())
+            "paseka-backup: copy: {}: its temporary files cannot be listed: {e}",
+            shown(copy)
         )
     })?;
+    if let Ok(meta) = copy.symlink_metadata()
+        && meta.is_file()
+        && meta.len() > limits.drop_previous_above
+    {
+        found.push((copy.to_owned(), meta.len()));
+    }
+    Ok(found)
+}
+
+/// Removes the files of [`removals`]; one already gone counts as removed.
+///
+/// # Errors
+/// The failure line of the first file that cannot be removed.
+fn remove_all(files: &[(PathBuf, u64)]) -> Result<(), String> {
+    for (path, _) in files {
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                return Err(format!(
+                    "paseka-backup: copy: {} cannot be removed: {e}",
+                    shown(path)
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The stop line when the spool's file system has fewer than `need` bytes free, counting the
+/// `freed` bytes of the files removed before the copies.
+fn room(spool: &Spool, need: u64, freed: u64) -> Result<(), String> {
+    let free = spool
+        .free_bytes()
+        .map_err(|e| {
+            format!(
+                "paseka-backup: spool: {} free space cannot be read: {e}",
+                shown(spool.dir())
+            )
+        })?
+        .saturating_add(freed);
     if free < need {
         return Err(format!(
             "paseka-backup: spool: {} has {} MiB free, the copies of this run need up to {} MiB",
@@ -292,6 +328,45 @@ fn room(spool: &Spool, need: u64) -> Result<(), String> {
 }
 
 impl Copies {
+    /// The line of a copy made and its entry in `store`; whether the store changed.
+    fn copied(
+        &mut self,
+        db: &Database,
+        copy: &Path,
+        source: Fingerprint,
+        used: Used,
+        started: Instant,
+        store: &mut Map<String, Value>,
+    ) -> bool {
+        self.lines.push(format!(
+            "copied {} -> {} (check {}, {} ms)",
+            shown(&db.path),
+            shown(copy),
+            used.name(),
+            started.elapsed().as_millis()
+        ));
+        let meta = match fs::metadata(copy) {
+            Ok(meta) => meta,
+            Err(e) => {
+                self.failures.push(format!(
+                    "paseka-backup: copy: {}: the copy cannot be read: {e}",
+                    shown(copy)
+                ));
+                return false;
+            }
+        };
+        // A spool name that is not UTF-8 has no key in the store and is copied every run.
+        let Some(key) = db.spool_name.to_str() else {
+            return false;
+        };
+        let entry = Entry {
+            source,
+            copy: Stat::of(&meta),
+        };
+        store.insert(key.to_owned(), entry.to_json());
+        true
+    }
+
     /// A database gone before its copy: a missing state when required, else skipped.
     fn gone(&mut self, db: &Database) {
         if db.required {
