@@ -124,7 +124,7 @@ check(WEB_VIEW.components.some(function (c) { return c.type === 'matrix' && c.ar
     // The averages are of finished days: under red, met green, no goal plain.
     check(lines[1].cells.map(mark).join(' ') === 'missed met plain', 'the averages\' marks, got ' + lines[1].cells.map(mark).join(' '));
     const title = lines[1].cells[0].getAttribute('title') || '';
-    check(title.indexOf('below target') >= 0 && title.indexOf('average of 3 past days, without today') >= 0 && title.indexOf('judged on 3 days with a goal: target from 50') >= 0, 'the red average says why, got ' + title);
+    check(title.indexOf('below target') >= 0 && title.indexOf('average of 3 past days, without today') >= 0 && title.indexOf('target from 50: the mean goal of the 3 days that had one') >= 0, 'the red average says why, got ' + title);
     check(lines[1].cells[0].textContent === '26', 'the push-ups average, got ' + lines[1].cells[0].textContent);
   }
 }

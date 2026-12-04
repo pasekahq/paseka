@@ -283,7 +283,7 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
         sums.insert(label.clone(), amount::number(total_of(k, &values)));
         averages.insert(label.clone(), amount::number(mean(&values)));
         averages_days.insert(label.clone(), json!(values.len()));
-        if let Some((state, goal)) = judged_average(conn, k, &days, column, &counted)? {
+        if let Some((state, goal)) = judged_average(conn, k, &days, &counted, mean(&values))? {
             averages_states.insert(label.clone(), json!(state));
             averages_goals.insert(label.clone(), goal);
         }
@@ -319,34 +319,34 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
     Ok(out)
 }
 
-/// The state of the average of `k` over the `counted` of `days` and the goal it is judged
-/// against, judged as a day is: the mean of the days that had a day goal against the mean of their
-/// goals, so a day without a goal counts in the average, not in its state. None without such a day.
+/// The state of `average`, the shown average of `k` over the `counted` of `days`, and the goal it
+/// is judged against: the mean of the day goals of the counted days that had one, so a period of
+/// changed goals is judged against what was in force on its days and the number and its colour never
+/// disagree. None when no counted day had a day goal.
 fn judged_average(
     conn: &Connection,
     k: &Kind,
     days: &[String],
-    column: &[i64],
     counted: &[usize],
+    average: i64,
 ) -> Result<Option<(&'static str, Value)>, Fail> {
-    let mut judged: Vec<(i64, Goal)> = Vec::new();
+    let mut judged: Vec<Goal> = Vec::new();
     for &i in counted {
         if let Some(goal) = goal_on(conn, k.id, "day", &days[i])? {
-            judged.push((column[i], goal));
+            judged.push(goal);
         }
     }
     if judged.is_empty() {
         return Ok(None);
     }
     let bound = |pick: fn(&Goal) -> Option<i64>| {
-        let of: Vec<i64> = judged.iter().filter_map(|(_, g)| pick(g)).collect();
+        let of: Vec<i64> = judged.iter().filter_map(pick).collect();
         (!of.is_empty()).then(|| mean(&of))
     };
     let goal = Goal {
         min: bound(|g| g.min),
         max: bound(|g| g.max),
     };
-    let value = mean(&judged.iter().map(|(v, _)| *v).collect::<Vec<_>>());
     let mut target = Map::new();
     if let Some(min) = goal.min {
         target.insert("min".to_owned(), amount::number(min));
@@ -355,7 +355,7 @@ fn judged_average(
         target.insert("max".to_owned(), amount::number(max));
     }
     target.insert("days".to_owned(), json!(judged.len()));
-    Ok(Some((state_of(value, goal), Value::Object(target))))
+    Ok(Some((state_of(average, goal), Value::Object(target))))
 }
 
 /// The total of `k` over the values of days: their sum, or a `max` kind's best day.
