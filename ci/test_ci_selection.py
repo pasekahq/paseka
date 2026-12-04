@@ -38,7 +38,8 @@ class Selection(unittest.TestCase):
     def test_paths_outside_the_allowlist(self):
         for path in ("crates/channels/tests/fixtures/render/x.md", "contracts/CHANGELOG.md",
                      "Cargo.lock", "Cargo.toml", "docs/example.toml", ".github/x.md",
-                     "crates/core/src/x.md", "hive-py/AGENTS.md", "ecosystem.lock"):
+                     "crates/core/src/x.md", "hive-py/AGENTS.md", "ecosystem.lock",
+                     "contracts/c4g-qb-gateway.openapi.json"):
             with self.subTest(path=path):
                 self.assertFalse(documentation(path))
                 self.assertFalse(pr("M", path)["docs_only"])
