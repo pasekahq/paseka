@@ -602,6 +602,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.call.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.connector_authorize.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.connector_grant.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.connectors.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.core_settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.goals_nudged.json");
@@ -609,9 +611,14 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.toggle.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.ok.json");
+    roundtrip::<c::ConnectorAuthorization>("c12/valid/ConnectorAuthorization.todo.json");
+    roundtrip::<c::ConnectorAuthorization>("c12/valid/ConnectorAuthorization.url.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.failing.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.guide.json");
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.not_connected.json");
+    roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.services.json");
+    roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.granted.json");
+    roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_workout.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");

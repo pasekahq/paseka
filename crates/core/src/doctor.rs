@@ -13,7 +13,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -24,7 +24,7 @@ use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
 use paseka_stash::connectors::{
-    CONFIG_EXIT, CONNECTORS, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT,
+    CONFIG_EXIT, CONNECTORS, Check, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
 };
 use paseka_toml_subset::{Table, Value};
 
@@ -87,7 +87,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
     let tg_config = config.as_ref().map_or(flag, |c| Some(c.path.as_path()));
     let mut lines = vec![
-        match command(Path::new("uname"), &["-r"], None, COMMAND_TIMEOUT).and_then(success) {
+        match command(Path::new("uname"), &["-r"], None, None, COMMAND_TIMEOUT).and_then(success) {
             Ok(release) => kernel(&release),
             Err(reason) => Line::fail(
                 "kernel",
@@ -95,7 +95,14 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
                 "put uname on PATH",
             ),
         },
-        match command(Path::new(SYSTEMCTL), &["--version"], None, COMMAND_TIMEOUT).and_then(success)
+        match command(
+            Path::new(SYSTEMCTL),
+            &["--version"],
+            None,
+            None,
+            COMMAND_TIMEOUT,
+        )
+        .and_then(success)
         {
             Ok(version) => systemd(&version),
             Err(reason) => Line::fail(
@@ -457,7 +464,7 @@ fn show(units: &[&str]) -> Result<String, String> {
         "--no-pager",
     ];
     args.extend(units);
-    command(Path::new(SYSTEMCTL), &args, None, COMMAND_TIMEOUT).and_then(success)
+    command(Path::new(SYSTEMCTL), &args, None, None, COMMAND_TIMEOUT).and_then(success)
 }
 
 /// The `XDG_RUNTIME_DIR` of the `systemctl --user` calls of the account `uid`: `set` when it is
@@ -596,7 +603,7 @@ fn systemctl(user: Option<&Path>, args: &[&str]) -> Result<Done, String> {
         all.push("--user");
     }
     all.extend(args);
-    command(Path::new(SYSTEMCTL), &all, user, COMMAND_TIMEOUT)
+    command(Path::new(SYSTEMCTL), &all, user, None, COMMAND_TIMEOUT)
 }
 
 /// The sockets check: each socket key of C9 the config names, and always those of
@@ -1013,7 +1020,7 @@ fn bot(config: Option<&Path>) -> Line {
         Ok(found) => found,
         Err(reason) => return Line::fail("bot", &reason, "run the installed paseka"),
     };
-    match command(&tg, &args, None, BOT_TIMEOUT).and_then(success) {
+    match command(&tg, &args, None, None, BOT_TIMEOUT).and_then(success) {
         Ok(name) => Line::ok("bot", &format!("getMe {}", name.trim())),
         Err(reason) => Line::fail(
             "bot",
@@ -1037,6 +1044,8 @@ pub enum Checked {
     /// Exit 1: the service refused the key (HTTP 401 or 403), answered another status, or the
     /// stash could not be read.
     Failed(String),
+    /// `UNGRANTED_EXIT`: the service refused an OAuth connector's stored grant.
+    Ungranted(String),
     /// The subcommand is missing, could not run, gave no answer in time or ended otherwise.
     Unrunnable(String),
 }
@@ -1051,6 +1060,7 @@ impl Checked {
             | Self::Unavailable(line)
             | Self::Config(line)
             | Self::Failed(line)
+            | Self::Ungranted(line)
             | Self::Unrunnable(line) => line,
         }
     }
@@ -1078,9 +1088,11 @@ pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
             "check again later: the service is limiting calls, failing or unreachable".to_owned()
         }
         Checked::Config(_) => "fix the stash settings in paseka.toml".to_owned(),
-        Checked::Failed(_) => format!(
-            "send the bot /secret with the name {} and a key that works",
-            connector.secret()
+        Checked::Failed(_) => send_todo(connector),
+        Checked::Ungranted(_) => format!(
+            "consent again: tick its services on Settings -> Connectors and allow them on {}'s \
+             screen",
+            connector.title_en
         ),
         Checked::Unrunnable(_) => {
             "install the release with deploy/install.sh, which puts paseka-tg beside paseka"
@@ -1088,6 +1100,19 @@ pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
         }
     };
     Verdict::Failing(todo)
+}
+
+/// What the owner sends to connect `connector` anew: its first secret with /secret.
+#[must_use]
+pub fn send_todo(connector: &Connector) -> String {
+    let credential = match &connector.check {
+        Check::OAuth(oauth) => oauth.credential,
+        Check::Header(_) => "a key that works",
+    };
+    format!(
+        "send the bot /secret with the name {} and {credential}",
+        connector.secret()
+    )
 }
 
 /// The line of `connector` named by its name: `ok` when it passed or is not connected, else a
@@ -1104,12 +1129,30 @@ pub fn connector(connector: &Connector, checked: &Checked) -> Line {
 /// bounded by [`CONNECTOR_TIMEOUT`].
 #[must_use]
 pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
-    let sub = [OsStr::new("connector"), OsStr::new(found.name)];
+    connector_run("connector", found, config, None)
+}
+
+/// The exchange of an OAuth connector's consent: `paseka-tg connector-grant NAME` beside this
+/// executable with `config` and `input`, the redirect URI, a line feed and the code, on its stdin,
+/// bounded by [`CONNECTOR_TIMEOUT`].
+#[must_use]
+pub fn grant(found: &Connector, config: Option<&Path>, input: &[u8]) -> Checked {
+    connector_run("connector-grant", found, config, Some(input))
+}
+
+/// What `paseka-tg <sub> NAME` found for `found` with `config` and `input` on its stdin.
+fn connector_run(
+    sub: &str,
+    found: &Connector,
+    config: Option<&Path>,
+    input: Option<&[u8]>,
+) -> Checked {
+    let sub = [OsStr::new(sub), OsStr::new(found.name)];
     let (tg, args) = match tg(&sub, config) {
         Ok(found) => found,
         Err(reason) => return Checked::Unrunnable(reason),
     };
-    let done = match command(&tg, &args, None, CONNECTOR_TIMEOUT) {
+    let done = match command(&tg, &args, None, input, CONNECTOR_TIMEOUT) {
         Ok(done) => done,
         Err(reason) => return Checked::Unrunnable(reason),
     };
@@ -1118,6 +1161,7 @@ pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
         Some(NOT_CONNECTED_EXIT) => Checked::NotConnected(done.stdout.trim().to_owned()),
         Some(UNAVAILABLE_EXIT) => Checked::Unavailable(failure(&done)),
         Some(CONFIG_EXIT) => Checked::Config(failure(&done)),
+        Some(UNGRANTED_EXIT) => Checked::Ungranted(failure(&done)),
         Some(1) => Checked::Failed(failure(&done)),
         _ => Checked::Unrunnable(failure(&done)),
     }
@@ -1153,12 +1197,13 @@ fn failure(done: &Done) -> String {
     }
 }
 
-/// Runs `program args` without stdin, with `XDG_RUNTIME_DIR` set to `runtime` when given,
-/// killing it at `timeout`; the failure is its reason.
+/// Runs `program args` with `input` on its stdin, else without stdin, with `XDG_RUNTIME_DIR` set
+/// to `runtime` when given, killing it at `timeout`; the failure is its reason.
 fn command<S: AsRef<OsStr>>(
     program: &Path,
     args: &[S],
     runtime: Option<&Path>,
+    input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Done, String> {
     let name = program.display();
@@ -1168,11 +1213,23 @@ fn command<S: AsRef<OsStr>>(
     }
     let mut child = builder
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{name}: {}", io_text(&e)))?;
+    // The input is a few KiB, within a pipe's buffer, so the write never waits on the child.
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take())
+        && let Err(e) = stdin.write_all(input)
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{name}: input: {}", io_text(&e)));
+    }
     let readers = (child.stdout.take(), child.stderr.take());
     let readers = match readers {
         (Some(out), Some(err)) => drain(out).and_then(|out| Ok((out, drain(err)?))),

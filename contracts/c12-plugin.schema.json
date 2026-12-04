@@ -1456,7 +1456,7 @@
     },
     "ClientOp": {
       "type": "string",
-      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6).",
+      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6). `connector_authorize` (with `connector`, `dashboard` and `session`) answers `ConnectorAuthorization`, the consent page of an OAuth connector to open, and keeps its `state` for 10 minutes for that session; `connector_grant` (with `connector`, `session`, `state` and `code`) spends that state once and has the code exchanged and its grant stored, and answers `ConnectorGrant` (ADR-0159 section 6).",
       "enum": [
         "plugins",
         "toggle",
@@ -1473,7 +1473,9 @@
         "core_settings_set",
         "goals_context",
         "goals_nudged",
-        "connectors"
+        "connectors",
+        "connector_authorize",
+        "connector_grant"
       ]
     },
     "Lang": {
@@ -1545,6 +1547,34 @@
         "used": {
           "type": "boolean",
           "description": "`goals_nudged`: whether the final reply held the nudge."
+        },
+        "connector": {
+          "type": "string",
+          "description": "`connector_authorize`, `connector_grant`: the connector's name in the registry.",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "dashboard": {
+          "type": "string",
+          "description": "`connectors`, `connector_authorize`: the dashboard's address `api.url`, the base of an OAuth connector's redirect URI `<dashboard>/api/connectors/<name>/callback`.",
+          "pattern": "^https?://[^/]+$"
+        },
+        "session": {
+          "type": "string",
+          "description": "`connector_authorize`, `connector_grant`: an opaque id of the client's session that asked, never the session's secret; a consent's `state` is spent only by the session it was given to.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "state": {
+          "type": "string",
+          "description": "`connector_grant`: the `state` the consent page sent back.",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "code": {
+          "type": "string",
+          "description": "`connector_grant`: the authorization code the consent page sent back; the host passes it on to the exchange and never keeps or logs it.",
+          "minLength": 1,
+          "maxLength": 2048
         }
       }
     },
@@ -1561,7 +1591,7 @@
           "description": "Whether the operation succeeded."
         },
         "result": {
-          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list."
+          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list; `connector_authorize`: `ConnectorAuthorization`; `connector_grant`: `ConnectorGrant`."
         },
         "refusal": {
           "$ref": "#/$defs/Refusal"
@@ -2017,6 +2047,19 @@
           "items": {
             "$ref": "#/$defs/ConnectorGuideStep"
           }
+        },
+        "services": {
+          "type": "array",
+          "description": "An OAuth connector's services in registry order, each with whether its scope is granted by the stored consent; absent for another connector.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/ConnectorService"
+          }
+        },
+        "redirect_uri": {
+          "type": "string",
+          "description": "An OAuth connector's exact redirect URI, `<dashboard>/api/connectors/<name>/callback`, which the owner registers with the OAuth client; absent for another connector or without `dashboard` in the request.",
+          "pattern": "^https?://"
         }
       }
     },
@@ -2043,6 +2086,75 @@
           }
         }
       }
+    },
+    "ConnectorService": {
+      "type": "object",
+      "description": "One service of an OAuth connector, one scope of its consent.",
+      "required": [
+        "name",
+        "title",
+        "granted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Its name in the registry, such as `gmail`.",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "description": "Its title in the request's language.",
+          "minLength": 1
+        },
+        "granted": {
+          "type": "boolean",
+          "description": "Whether the stored consent grants its scope."
+        }
+      }
+    },
+    "ConnectorAuthorization": {
+      "type": "object",
+      "description": "The answer of `connector_authorize`: the consent page to open, or without a usable OAuth client what the owner does first. Exactly one of `url` and `todo`.",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The consent page with every service's scope, offline access, the granted scopes included, a forced consent, the redirect URI and a fresh single-use `state`.",
+          "pattern": "^https://"
+        },
+        "todo": {
+          "type": "string",
+          "description": "What the owner does first, such as sending the bot /secret with the OAuth client.",
+          "minLength": 1
+        }
+      }
+    },
+    "ConnectorGrant": {
+      "type": "object",
+      "description": "The answer of `connector_grant`: whether the grant is stored, else why nothing was stored. It never carries the code, a token or a secret.",
+      "required": [
+        "granted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "granted": {
+          "type": "boolean",
+          "description": "Whether the exchange passed and the grant is stored."
+        },
+        "reason": {
+          "$ref": "#/$defs/ConnectorGrantReason"
+        }
+      }
+    },
+    "ConnectorGrantReason": {
+      "type": "string",
+      "description": "Why `connector_grant` stored nothing: `state` (unknown, already spent, expired or another session's), `client` (no usable OAuth client in the stash) or `exchange` (the code exchange failed).",
+      "enum": [
+        "state",
+        "client",
+        "exchange"
+      ]
     }
   }
 }

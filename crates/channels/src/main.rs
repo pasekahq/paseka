@@ -4,7 +4,9 @@
 //! `paseka-tg notify` sends one technical notice from stdin or a file (ADR-0097) and exits;
 //! `paseka-tg uncertain` tells the owner of the inbox's uncertain events once (ADR-0097 section 5).
 //! `paseka-tg getme` checks the token with `getMe` and prints the bot's name, never the token.
-//! `paseka-tg connector NAME` runs the live check of one connector of the registry (ADR-0159).
+//! `paseka-tg connector NAME` runs the live check of one connector of the registry (ADR-0159);
+//! `paseka-tg connector-grant NAME` exchanges an OAuth connector's consent code read on stdin into
+//! its stored grant.
 
 #![forbid(unsafe_code)]
 
@@ -23,19 +25,23 @@ use paseka_channels::bot_api::{Sender, Stop, SystemClock};
 use paseka_channels::c6;
 use paseka_channels::connector::{self, Outcome};
 use paseka_channels::notify::{self, MAX_TEXT_BYTES};
+use paseka_channels::oauth;
 use paseka_channels::tg::{
     AlertSettings, Channel, Inbox, Link, Outbound, SentTexts, Settings, Stash, Transport, load_bot,
     load_stash,
 };
 use paseka_stash::Store;
-use paseka_stash::connectors::{self, CONFIG_EXIT, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT};
+use paseka_stash::connectors::{
+    self, CONFIG_EXIT, Check, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
+};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n       \
                      paseka-tg notify [--config PATH] [--file PATH]\n       \
                      paseka-tg uncertain [--config PATH] --state PATH\n       \
                      paseka-tg getme [--config PATH]\n       \
-                     paseka-tg connector NAME [--config PATH]\n";
+                     paseka-tg connector NAME [--config PATH]\n       \
+                     paseka-tg connector-grant NAME [--config PATH] < REDIRECT_URI LF CODE\n";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -50,7 +56,8 @@ fn main() -> ExitCode {
         Some("notify") => return notify_main(&args[1..]),
         Some("uncertain") => return uncertain_main(&args[1..]),
         Some("getme") => return getme_main(&args[1..]),
-        Some("connector") => return connector_main(&args[1..]),
+        Some("connector") => return connector_main(&args[1..], false),
+        Some("connector-grant") => return connector_main(&args[1..], true),
         _ => {}
     }
     let path = match args.as_slice() {
@@ -146,8 +153,11 @@ fn getme_main(args: &[OsString]) -> ExitCode {
 /// `paseka-tg connector NAME [--config PATH]`: what the check of the connector `NAME` found on
 /// stdout, with exit 0 when it passed and `NOT_CONNECTED_EXIT` when the stash lacks its secret;
 /// else one stderr line and `CONFIG_EXIT` for an unusable config, `UNAVAILABLE_EXIT` for a
-/// service that did not answer usably or `EXIT_FAILURE` for another failed check.
-fn connector_main(args: &[OsString]) -> ExitCode {
+/// service that did not answer usably, `UNGRANTED_EXIT` for a refused OAuth grant or
+/// `EXIT_FAILURE` for another failed check. With `grant`, `paseka-tg connector-grant`: the
+/// exchange of the consent on stdin, the redirect URI, a line feed and the code, into the stored
+/// grant of the OAuth connector `NAME`, with the same outputs.
+fn connector_main(args: &[OsString], grant: bool) -> ExitCode {
     let Some((name, rest)) = args.split_first() else {
         return usage();
     };
@@ -157,10 +167,24 @@ fn connector_main(args: &[OsString]) -> ExitCode {
     ) else {
         return usage();
     };
+    let consent = match (grant, &found.check) {
+        (false, _) => None,
+        (true, Check::OAuth(flow)) => match read_consent() {
+            Some(consent) => Some((flow, consent)),
+            None => return usage(),
+        },
+        (true, Check::Header(_)) => return usage(),
+    };
     let outcome = match load_stash(config).map(|settings| settings.dir) {
         Err(e) => Err(e.to_string()),
         Ok(None) => Err("no stash directory: set stash.dir, XDG_STATE_HOME or HOME".to_owned()),
-        Ok(Some(dir)) => Ok(connector::check(found, &Store::new(dir))),
+        Ok(Some(dir)) => {
+            let store = Store::new(dir);
+            Ok(match &consent {
+                Some((flow, (uri, code))) => oauth::token(found, flow, &store, Some((uri, code))),
+                None => connector::check(found, &store),
+            })
+        }
     };
     let print = |line: &str, code: ExitCode| match writeln!(io::stdout().lock(), "{line}") {
         Ok(()) => code,
@@ -170,13 +194,29 @@ fn connector_main(args: &[OsString]) -> ExitCode {
         Err(line) => (CONFIG_EXIT, line),
         Ok(Outcome::Failed(line)) => (EXIT_FAILURE, line),
         Ok(Outcome::Unavailable(line)) => (UNAVAILABLE_EXIT, line),
+        Ok(Outcome::Ungranted(line)) => (UNGRANTED_EXIT, line),
         Ok(Outcome::Passed(line)) => return print(&line, ExitCode::SUCCESS),
         Ok(Outcome::NotConnected(line)) => {
             return print(&line, ExitCode::from(NOT_CONNECTED_EXIT));
         }
     };
-    let _ = writeln!(io::stderr().lock(), "paseka-tg connector: {line}");
+    let sub = if grant {
+        "connector-grant"
+    } else {
+        "connector"
+    };
+    let _ = writeln!(io::stderr().lock(), "paseka-tg {sub}: {line}");
     ExitCode::from(code)
+}
+
+/// The redirect URI and the code of `connector-grant`'s stdin: the URI, a line feed and the code;
+/// none for other input.
+fn read_consent() -> Option<(String, String)> {
+    let bytes = read_bounded(io::stdin().lock()).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let (uri, code) = text.trim_end().split_once('\n')?;
+    (!uri.is_empty() && !code.is_empty() && text.len() <= MAX_INPUT_BYTES)
+        .then(|| (uri.to_owned(), code.to_owned()))
 }
 
 /// The receipt line of the notice the run sent, if any, and why the inbox could not be read,

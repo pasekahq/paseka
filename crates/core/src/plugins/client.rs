@@ -195,7 +195,20 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
         }
         ClientOp::Waiting => to_value(&host.waiting(lang)),
         ClientOp::CoreSettings => to_value(&host.core_settings(lang)),
-        ClientOp::Connectors => to_value(&host.connectors(lang)),
+        ClientOp::Connectors => to_value(&host.connectors(lang, request.dashboard.as_deref())),
+        ClientOp::ConnectorAuthorize => {
+            let name = need(request.connector.as_deref(), "connector")?;
+            let dashboard = need(request.dashboard.as_deref(), "dashboard")?;
+            let session = need(request.session.as_deref(), "session")?;
+            to_value(&host.connector_authorize(name, dashboard, session, super::host::now())?)
+        }
+        ClientOp::ConnectorGrant => {
+            let name = need(request.connector.as_deref(), "connector")?;
+            let session = need(request.session.as_deref(), "session")?;
+            let state = need(request.state.as_deref(), "state")?;
+            let code = need(request.code.as_deref(), "code")?;
+            to_value(&host.connector_grant(name, session, state, code, super::host::now())?)
+        }
         ClientOp::CoreSettingsSet => {
             let key = need(request.key.as_deref(), "key")?;
             let value = need(request.value.as_deref(), "value")?;

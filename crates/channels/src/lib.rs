@@ -12,6 +12,7 @@ pub mod c6;
 pub mod connector;
 pub mod ingress;
 pub mod notify;
+pub mod oauth;
 pub mod render;
 pub mod stt;
 pub mod tg;

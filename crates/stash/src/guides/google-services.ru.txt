@@ -1,0 +1,7 @@
+gmail = Gmail
+calendar = Календарь
+drive = Диск
+sheets = Таблицы
+docs = Документы
+contacts = Контакты
+tasks = Задачи

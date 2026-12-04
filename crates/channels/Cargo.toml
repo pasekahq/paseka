@@ -17,6 +17,10 @@ name = "connector"
 required-features = ["connector-loopback-http"]
 
 [[test]]
+name = "google"
+required-features = ["connector-loopback-http"]
+
+[[test]]
 name = "r2"
 required-features = ["connector-loopback-http"]
 

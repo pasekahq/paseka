@@ -22,7 +22,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through `paseka-tg connector NAME` from its own directory, never from `PATH`, so the core links
   no TLS stack (ADR-0159 section 6): `doctor::check` runs it within `CONNECTOR_TIMEOUT` and
   `doctor::classify` turns its exit status into the state and todo that both the doctor and the
-  plugin host's `connectors` use; its version minimums are the two constants there.
+  plugin host's `connectors` use, and `doctor::grant` runs `paseka-tg connector-grant NAME`
+  with an OAuth consent's code on its stdin for the plugin host's `connector_grant`, which keeps
+  each consent's `state` in memory, bound to the asking session, for ten minutes and spends it
+  once; its version minimums are the two constants there.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.

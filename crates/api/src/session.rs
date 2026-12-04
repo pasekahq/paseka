@@ -106,6 +106,12 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// An opaque id of the session `token` for another process: the SHA-256 of the token, which
+/// names its file here and cannot be turned back into it.
+pub fn id(token: &str) -> String {
+    digest(token)
+}
+
 /// The session token of a `Cookie` header, if any.
 pub fn cookie_token(header: Option<&str>) -> Option<&str> {
     header?
