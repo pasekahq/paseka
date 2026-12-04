@@ -32,9 +32,9 @@ and its config; this repository is public.
    unchanged: `hive-py/hive/` (the package, still imported as `hive`), `hive-py/scripts/hive*.py`
    (the CLI and the hive's other scripts), `hive-py/tests/hive/` (the tests). It also holds
    `hive-py/AGENTS.md`, `hive-py/module.toml`, `hive-py/requirements.lock`,
-   `hive-py/requirements-test.lock`, `hive-py/config.example.toml` and `hive-py/SOURCE`
-   (section 6). The move set is these three source paths less the profile pack of section 2.3
-   and the files the table below keeps private; it is also the carry set of section 6.2.
+   `hive-py/requirements-test.lock` and `hive-py/config.example.toml`. The move set is these
+   three source paths less the profile pack of section 2.3 and the files the table below keeps
+   private.
 
    Every file outside `hive/`, `scripts/hive.py` and `tests/hive/` that the hive or its tests
    reach has this place:
@@ -45,7 +45,7 @@ and its config; this repository is public.
    | `scripts/hive_worktree_rotation.py` | `test_worktree_rotation.py`; its timer unit | Moves to `hive-py/scripts/` with its test: it works on the card workspaces of the live root only. |
    | `scripts/hive_migrate_cancellations.py`, `scripts/hive_migrate_classes.py` | `test_cancel.py` (the first) | Move to `hive-py/scripts/`: audited, idempotent migrations of the hive store, kept for the store they wrote. |
    | `deploy/hive/claude-hive` and its test `tests/hive/test_claude_hive.py` | the config's head binary list | Stay private with the deployment: the launcher holds the deployment's logins and fallback policy. The hive starts it only as a configured binary, of a vendor whose `tag_launcher` is true, and hands it a tagged card's tag and reads its refusal by the launcher contract of section 2.6, item 4. |
-   | The other `deploy/hive/*` files (dispatcher, steward and rotation units and timers, their drop-ins, the install scripts, the space-prep unit) | the deployment | Stay private with the deployment; the cutover step decides the units and the install of the moved hive. |
+   | The other `deploy/hive/*` files (dispatcher, steward and rotation units and timers, their drop-ins, the install scripts, the space-prep unit) | the deployment | Stay private with the deployment; ADR-0158 gives the hive's units and install. |
    | `brain/event_inbox` (the inbox library) | the dispatcher's drop adapter; the steward's `alert` in `scripts/hive_steward.py`; `test_hive.py` and the tests that import its fixtures; `test_steward.py`, which reads the inbox's `events.sqlite3` and `Inbox.payload()` | Stays private with the deployment. In production only the drop adapter of reform item 5 loads it, from the directory config `inbox_library` names (section 2.5); the steward's `alert` reaches it through the delivery interface. In `hive-py/tests/` the fake inbox of section 2.2 replaces it. |
    | `hive/config.toml` (the live config) | `store.load_config` by default; four tests: two in `test_hive.py` (one asserts `executors.dots.timeout_s == 3600`) and two in `test_queue_admission.py` | Stays private (section 4.5). All four tests load `hive-py/config.example.toml`, which carries the values they assert, such as `executors.dots.timeout_s = 3600`. |
 2. `hive-py/` is not under `crates/`: `crates/` holds only cargo packages, and every directory
@@ -93,13 +93,13 @@ and its config; this repository is public.
 3. Profile pack. A module whose subject is one of the owner's own sources or the migration of
    the owner's jobs off the old runtime (today the collectors of one issue and of the delegation
    watchdog, and the install and replay tools of that migration) is profile pack (ADR-0002) and
-   stays in the secretary repository with its tests. It reaches the moved hive as today: run by
-   the watch tick as a script card from its configured path, answering with its
-   `{"signals": [...]}` stdout. The generic watch modules (tick, gate, shared collector
+   stays outside this repository. A watch tick runs such a collector from its configured path
+   with the tick's own `hive-py` root first on `PYTHONPATH` (`watch.collector_environment`), so
+   it imports the hive of the release that runs the tick, and reads its `{"signals": [...]}`
+   stdout. The generic watch modules (tick, gate, shared collector
    plumbing) move.
 4. Fixes. A fix of existing behaviour is Python, in the `hive-py/` module it fixes, with its
-   test in `hive-py/tests/`. A fix is never a Rust rewrite of a module. A fix the live hive
-   needs before the cutover follows section 6.3.
+   test in `hive-py/tests/`. A fix is never a Rust rewrite of a module.
 5. Wires out of `hive-py/`. The hive reaches ulei and qb only over their contracts: C1 `publish`
    and `get` on `inbox.socket` (the `ulei` adapter of item 5 below) and the C4G turn on the qb
    gateway socket, both clients in the standard library. One out-of-tree import remains: the drop adapter of item 5 below loads the
@@ -122,9 +122,8 @@ and its config; this repository is public.
 ### 3. CI lane
 
 1. Job `hive-py` in `.github/workflows/ci.yml`, on `ubuntu-24.04`, on every push and pull
-   request. Interpreter: the image's `/usr/bin/python3`, CPython 3.12, the version the hive's
-   tests run on in the secretary repository; the job fails when `sys.version_info[:2]` is not
-   `(3, 12)`. A version change needs an ADR.
+   request. Interpreter: the image's `/usr/bin/python3`, CPython 3.12; the job fails when
+   `sys.version_info[:2]` is not `(3, 12)`. A version change needs an ADR.
 2. Packages. `hive-py/requirements.lock` holds the runtime package, `cronsim` at `==2.7`, with
    the `--hash=sha256:` of its distribution file; it is the only lock the live host installs.
    `hive-py/requirements-test.lock` holds `pytest` and the packages it requires at exact versions
@@ -176,39 +175,21 @@ Hard rule 7 holds for every file under `hive-py/`:
 
 ### 5. Compatibility promise
 
-The moved hive runs on the live data unchanged, and the hive of the secretary repository keeps
-running on the same data after the moved one touched it, so the cutover can roll back.
+A release rollback (ADR-0158: `hive/previous`, with `paseka-hive migrate` run at install) runs
+the previous release's hive on the live data after a newer release touched it.
 
 | Format | Promise |
 |---|---|
 | Live root layout | Byte-compatible paths: the store, workspaces, run directories, `job.json`, `last-message.txt`, `REPORT.md` and `REPORT-<label>.md`, result files, watch continuity files and their locks keep their relative paths and names. |
-| SQLite store | Schema-compatible: tables, columns, types, constraints, indexes and the meaning of every value stay. A change is additive only, through the existing `CREATE ... IF NOT EXISTS` and add-column path: a new table, index or nullable column. Never a rename, drop, retype or new meaning. A new value in an existing column is allowed only where the old hive reads it safely; otherwise it goes into a new column. |
-| TOML config | Every existing key keeps its name, type and meaning. New keys (section 4.2, the delivery adapter, the judge's tier) are added at the top level or in new tables, which the old hive ignores, so one file serves both; the cutover step adds their values. |
-| C1 packets of the drop and `ulei` adapters | Byte-compatible: for the same outbox row and producer key the moved hive publishes the same canonical packet bytes through either adapter, so a packet both hives publish dedupes on its digest. A golden fixture in `hive-py/tests/` pins them: the arguments the drop adapter passes for a synthetic outbox row and the packet the real inbox library makes of them, recorded with that library at the revision in `SOURCE`. The fake inbox of section 2.2 and the `ulei` adapter must give the same packet, and the fixture validates against C1. |
-| JSON files read by both hives (`job.json`, continuity, run records) and the collector stdout `{"signals": [...]}` | Schema-compatible: same keys and types; a new key is optional to the reader. |
-| CLI `scripts/hive*.py` | The commands, flags, exit codes and the keys of every `--json` output stay; new flags and keys are additive. Every caller (units, timers, head instructions, the secretary) sets `HIVE_CONFIG`, as the hive fails without it (section 4.5); the cutover step checks this. |
+| SQLite store | Schema-compatible: tables, columns, types, constraints, indexes and the meaning of every value stay. A change is additive only, through the existing `CREATE ... IF NOT EXISTS` and add-column path: a new table, index or nullable column. Never a rename, drop, retype or new meaning. A new value in an existing column is allowed only where the previous release reads it safely; otherwise it goes into a new column. |
+| TOML config | Every existing key keeps its name, type and meaning. A key the hive stops reading is listed in `store.OBSOLETE_KEYS`, so a config that still names it loads. |
+| C1 packets of the drop and `ulei` adapters | Byte-compatible: for the same outbox row and producer key both adapters publish the same canonical packet bytes, so an event published again through the other adapter dedupes on its digest. A golden fixture in `hive-py/tests/` pins them: the arguments the drop adapter passes for a synthetic outbox row and the packet the real inbox library makes of them. The fake inbox of section 2.2 and the `ulei` adapter must give the same packet, and the fixture validates against C1. |
+| JSON files the hive writes and reads back (`job.json`, continuity, run records) and the collector stdout `{"signals": [...]}` | Schema-compatible: same keys and types; a new key is optional to the reader. |
+| CLI `scripts/hive*.py` | The commands, flags, exit codes and the keys of every `--json` output stay; new flags and keys are additive. Every caller (units, timers, head instructions, the secretary) sets `HIVE_CONFIG`, as the hive fails without it (section 4.5). |
 
-### 6. Source revision and changes before the cutover
+### 6. Order
 
-1. The port takes one revision of the secretary repository; `hive-py/SOURCE` holds its commit
-   id, and the move changes only what section 2.2 allows.
-2. Until the cutover, hive changes flow one way, from the secretary repository into
-   `hive-py/`. Every change there to the move set of section 1.1 (`hive/`, `scripts/hive*.py`,
-   `tests/hive/`, less the profile pack of section 2.3 and the files section 1.1 keeps
-   private) after the recorded revision is carried over by a carry change in this repository:
-   the source diff from the recorded revision to the new one, limited to those paths, applied
-   with the scrub of section 4, its tests with it, and `SOURCE` advanced in the same commit. A
-   conflict with reform code is resolved there, keeping both behaviours.
-3. A fix the live hive needs lands in the secretary repository first and reaches `hive-py/` by
-   a carry. A fix or reform change only the moved hive needs lands in `hive-py/` only and never
-   flows back.
-4. The cutover step starts only when the diff of those paths from `SOURCE` to the revision the
-   live hive runs is empty. From then on the hive changes only in `hive-py/`, and the old tree
-   serves only the rollback. The cutover and its rollback are `docs/runbooks/hive-cutover.md`.
-
-### 7. Order
-
-1. Move: `hive-py/` with the scrub, the locks, `module.toml`, `config.example.toml`, `SOURCE`,
+1. Move: `hive-py/` with the scrub, the locks, `module.toml`, `config.example.toml`,
    `hive-py/AGENTS.md`, the `arch` and `module-map` changes of section 1, the CI job of section
    3, and the rows of root `AGENTS.md` and README.
 2. The delivery interface with its two adapters (item 5), since items 2 and 4 emit through it.
@@ -218,8 +199,3 @@ running on the same data after the moved one touched it, so the cutover can roll
 ## Consequences
 
 - The repository holds one Python tree besides `ci/`, bounded to the hive and to P6.
-- Hive fixes before the cutover cost a carry each; the one-way flow keeps the two trees from
-  diverging both ways.
-- The live config gains keys at the cutover; the old hive ignores them, so rollback keeps one
-  config file.
-- The cutover runbook, the hive's service units and the live install are the cutover step's.

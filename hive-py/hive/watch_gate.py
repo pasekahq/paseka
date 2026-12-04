@@ -282,12 +282,9 @@ class Decision:
         return _canonical(self.to_dict())
 
 
-def baseline(signals, now, seen=None):
-    """A checkpoint that treats the given signals as already delivered, optionally only keys in legacy `seen`."""
+def baseline(signals, now):
+    """A checkpoint that treats the given signals as already delivered."""
     current = _index(signals)
-    if seen is not None:
-        seen = set(seen)
-        current = {k: s for k, s in current.items() if k in seen}
     return Checkpoint({k: _record(s, now) for k, s in current.items()})
 
 

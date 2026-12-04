@@ -1,4 +1,4 @@
-"""Live formats the source hive at SOURCE wrote and read: the schema of a fresh store and the config key set."""
+"""Live formats a release keeps for the one before it (ADR-0068 section 5): the store schema and the config key set."""
 import json
 import re
 import sqlite3
@@ -11,17 +11,17 @@ from hive import classification, delivery, store
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
 TOML_TYPES = {str: 'string', int: 'integer', float: 'float', bool: 'boolean', list: 'array'}
-# Columns the reform adds to the source cards table (ADR-0068 section 5), appended by the add-column path.
-REFORM_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0, via TEXT'
-# Indexes the reform adds (ADR-0068 section 5: additive, through CREATE INDEX IF NOT EXISTS): the board's
+# Columns added to the cards table of base_schema.json, appended by the add-column path.
+ADDED_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0, via TEXT'
+# Indexes added through CREATE INDEX IF NOT EXISTS: the board's
 # (store.BOARD_INDEXES), the worktree rotation's (store.ROTATION_INDEXES) and a card's outbox rows (store.OUTBOX_INDEXES).
-REFORM_INDEXES = [['index', 'cards_board', 'cards', 'CREATE INDEX cards_board ON cards(card_class, kind, id)'],
+ADDED_INDEXES = [['index', 'cards_board', 'cards', 'CREATE INDEX cards_board ON cards(card_class, kind, id)'],
                   ['index', 'cards_finished', 'cards', 'CREATE INDEX cards_finished ON cards(COALESCE(finished_at, '
                    'updated_at), id, state, wait_reason, card_class, owner_visible)'],
                   ['index', 'links_followup', 'links', "CREATE INDEX links_followup ON links(card_id) WHERE kind='followup'"],
                   ['index', 'outbox_card', 'outbox', 'CREATE INDEX outbox_card ON outbox(card_id, created_at)']]
-# The reminders' table and its index (ADR-0100, store.REMINDERS: additive, through CREATE ... IF NOT EXISTS).
-REFORM_TABLES = [
+# The reminders' table and its index (ADR-0100, store.REMINDERS), added through CREATE ... IF NOT EXISTS.
+ADDED_TABLES = [
     ['table', 'reminders', 'reminders', "CREATE TABLE reminders(card_id TEXT PRIMARY KEY REFERENCES cards(id), state TEXT "
      "NOT NULL CHECK(state IN ('due', 'claimed', 'delivered', 'withdrawn', 'failed')), due_at REAL NOT NULL, claimed_at "
      "REAL, claimed_by TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL, error TEXT, sent_by TEXT, sent_text "
@@ -48,39 +48,40 @@ def schema(path):
     return rows
 
 
-def reform_cards(sql):
-    """The source cards table with REFORM_CARD_COLUMNS and its card_class CHECK taking the class `turn` too."""
-    return sql.replace(classification.NARROW_CHECK, classification.CHECK)[:-1] + REFORM_CARD_COLUMNS + ')'
+def added_cards(sql):
+    """The base cards table with ADDED_CARD_COLUMNS and its card_class CHECK taking the class `turn` too."""
+    return sql.replace(classification.NARROW_CHECK, classification.CHECK)[:-1] + ADDED_CARD_COLUMNS + ')'
 
 
-def source_schema_with_reform_columns():
-    """The schema the source store creates, its cards table extended by reform_cards, REFORM_INDEXES and
-    REFORM_TABLES only."""
-    return sorted([[kind, name, table, reform_cards(sql) if (kind, name) == ('table', 'cards') else sql]
-                   for kind, name, table, sql in json.loads((HERE / 'source_schema.json').read_text())]
-                  + REFORM_INDEXES + REFORM_TABLES,
+def base_schema_with_additions():
+    """base_schema.json, an older store's schema, with its cards table extended by added_cards, ADDED_INDEXES and
+    ADDED_TABLES only."""
+    return sorted([[kind, name, table, added_cards(sql) if (kind, name) == ('table', 'cards') else sql]
+                   for kind, name, table, sql in json.loads((HERE / 'base_schema.json').read_text())]
+                  + ADDED_INDEXES + ADDED_TABLES,
                   key=lambda r: (r[0], r[1]))
 
 
-def test_fresh_store_has_the_source_schema_with_the_reform_columns_only(tmp_path):
+def test_fresh_store_has_the_base_schema_with_additions_only(tmp_path):
     store.connect(tmp_path / 'hive.db').close()
-    assert schema(tmp_path / 'hive.db') == source_schema_with_reform_columns()
+    assert schema(tmp_path / 'hive.db') == base_schema_with_additions()
 
 
-def test_source_store_gains_the_reform_columns_on_connect(tmp_path):
+def test_base_store_gains_the_additions_on_connect(tmp_path):
     conn = sqlite3.connect(tmp_path / 'hive.db')
-    rows = json.loads((HERE / 'source_schema.json').read_text())
+    rows = json.loads((HERE / 'base_schema.json').read_text())
     for kind, name, _, sql in sorted(rows, key=lambda r: r[0] != 'table'):
         if sql is not None and name != 'sqlite_sequence':
             conn.execute(sql)
     conn.close()
     store.connect(tmp_path / 'hive.db', owner_actor='owner').close()
-    assert schema(tmp_path / 'hive.db') == source_schema_with_reform_columns()
+    assert schema(tmp_path / 'hive.db') == base_schema_with_additions()
 
 
-def test_config_with_every_source_key_and_the_new_keys_loads():
-    source = json.loads((HERE / 'source_config_keys.json').read_text())
-    current = {k: v for k, v in source.items() if tuple(k.split('.', 1)) not in store.OBSOLETE_KEYS}
+def test_config_with_every_base_key_and_the_new_keys_loads():
+    """Every key of base_config_keys.json that is not in store.OBSOLETE_KEYS keeps its TOML type."""
+    base = json.loads((HERE / 'base_config_keys.json').read_text())
+    current = {k: v for k, v in base.items() if tuple(k.split('.', 1)) not in store.OBSOLETE_KEYS}
     with EXAMPLE.open('rb') as f:
         keys = flat(tomllib.load(f))
     assert {k: keys.get(k) for k in current} == current
@@ -209,14 +210,14 @@ def test_config_is_required(monkeypatch):
         store.load_config()
 
 
-def test_migrate_command_brings_a_source_store_to_this_schema(tmp_path, monkeypatch, capsys):
+def test_migrate_command_brings_a_base_store_to_this_schema(tmp_path, monkeypatch, capsys):
     """`hive.py migrate`, which deploy/install.sh runs with a new release's code before it switches to it
-    (ADR-0158): a store of the SOURCE schema gains this release's columns, indexes and tables, and a second run
+    (ADR-0158): a store of base_schema.json gains this release's columns, indexes and tables, and a second run
     changes nothing."""
     import importlib.util
     db = tmp_path / 'hive.db'
     conn = sqlite3.connect(db)
-    for kind, name, _, sql in sorted(json.loads((HERE / 'source_schema.json').read_text()), key=lambda r: r[0] != 'table'):
+    for kind, name, _, sql in sorted(json.loads((HERE / 'base_schema.json').read_text()), key=lambda r: r[0] != 'table'):
         if sql is not None and name != 'sqlite_sequence':
             conn.execute(sql)
     conn.close()
@@ -228,4 +229,4 @@ def test_migrate_command_brings_a_source_store_to_this_schema(tmp_path, monkeypa
     for _ in range(2):
         assert cli.main(['migrate']) == 0
         assert capsys.readouterr().out == f'migrated {db}: the store has the schema of this release\n'
-        assert schema(db) == source_schema_with_reform_columns()
+        assert schema(db) == base_schema_with_additions()
