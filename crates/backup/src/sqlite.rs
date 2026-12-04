@@ -26,7 +26,7 @@ pub enum CopyError {
 
 /// Copies the database `source` over `dest` through a temporary file beside it and returns the
 /// check that passed: `Integrity` or `Quick`, `Auto` resolved by the copy's size against
-/// `quick_above`.
+/// `quick_above`, or `None` when the state asked for no check.
 ///
 /// # Errors
 /// [`CopyError::Gone`] when `source` does not exist when it is opened, else the failure of the
@@ -117,13 +117,15 @@ fn copy_into(
         Check::Auto => Check::Integrity,
         other => other,
     };
-    let pragma = if used == Check::Quick {
-        "quick_check"
-    } else {
-        "integrity_check"
+    let pragma = match used {
+        Check::None => None,
+        Check::Quick => Some("quick_check"),
+        Check::Auto | Check::Integrity => Some("integrity_check"),
     };
-    checked(&dst, pragma)
-        .map_err(|reason| CopyError::Failed(format!("{pragma} of the copy {reason}")))?;
+    if let Some(pragma) = pragma {
+        checked(&dst, pragma)
+            .map_err(|reason| CopyError::Failed(format!("{pragma} of the copy {reason}")))?;
+    }
     dst.close()
         .map_err(|(_, e)| failed("the copy cannot be closed", &e))?;
     Ok(used)

@@ -99,6 +99,7 @@ impl Entry {
             "auto" => Check::Auto,
             "integrity" => Check::Integrity,
             "quick" => Check::Quick,
+            "none" => Check::None,
             _ => return None,
         };
         let wal = match value.get("wal")? {
