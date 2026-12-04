@@ -122,6 +122,13 @@ Pass: all hold. Fail: `Result=exit-code` with one line `paseka-backup: <step>: <
 failure in the journal. `restic` as the step means the package is missing or older than 0.16; a
 copy that fails on a read-only file system names the drop-in, whose line `plan` prints.
 
+Every failed run, this one and each night's, also sends the owner one Telegram notice through
+`paseka-alert@paseka-backup.service` (ADR-0097 section 6): `paseka: paseka-backup.service failed on
+<host>, Result <result>.` and the `journalctl` command above. No notice after a failed run means
+the alert failed too; `systemctl --user status paseka-alert@paseka-backup.service` shows it, and
+its journal has the line of `paseka-tg notify` naming why, e.g. a missing `telegram` key of
+`paseka.toml`.
+
 Roll back: `systemctl --user disable --now paseka-backup.timer`, remove the drop-ins, then `rm -r
 ~/.local/share/paseka-backup <CACHE_HOME>/paseka-backup` to drop the local repository and its key.
 

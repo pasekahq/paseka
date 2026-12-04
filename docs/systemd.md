@@ -10,7 +10,8 @@ garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the ones
 uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
 its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
 oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
-`paseka-backup backup` (ADR-0118), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
+`paseka-backup backup` (ADR-0118), the oneshot template `paseka-alert@.service`, the unit-failure
+notice (ADR-0097 section 6), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
 and `paseka-hive-rotation.service` with their timers (ADR-0158, below). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
@@ -124,5 +125,16 @@ IO and `SCHED_BATCH` within `MemoryHigh=2G`, `MemoryMax=3G`, `TasksMax=128` and 
 repository, the state directory and its cache directory plus the directories of the drop-in
 `paseka-backup.service.d/20-paths.conf` whose lines `paseka-backup plan` prints, and has no
 `[Install]`; `paseka-backup.timer` starts it each night: `systemctl --user enable --now
-paseka-backup.timer`. Setting it up and restoring:
+paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service` through its
+`OnFailure=`. Setting it up and restoring:
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
+
+`paseka-alert@.service` is the failure alert a unit names in
+`OnFailure=paseka-alert@%n.service`; its user is `paseka-backup.service`. Each start, as
+`paseka-alert@<unit>.service`, pipes two lines into `paseka-tg notify`: `paseka: <unit> failed on
+<host>, Result <result>.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the
+failure. It runs in `paseka.slice` with the hardening of `paseka-uncertain.service` and writes
+nothing. A failed notice fails it with the line of `paseka-tg notify` in its journal
+(`journalctl --user -u 'paseka-alert@*'`); it has no `Restart=`, no `OnFailure=` and no `[Install]`,
+so nothing enables it and it never retries or triggers itself. A start by hand fails: the text
+needs the `$MONITOR_SERVICE_RESULT` the manager passes only to a unit `OnFailure=` starts.
