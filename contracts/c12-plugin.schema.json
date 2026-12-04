@@ -28,7 +28,7 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a connector that provides it (`StepsDayPayload`, `WorkoutPayload`) to the packages that consume it, and is never declared in `[[event]]`.",
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a connector that provides it (`StepsDayPayload`, `WorkoutPayload`, `WeighInPayload`) to the packages that consume it, and is never declared in `[[event]]`.",
       "pattern": "^[a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}$"
     },
     "Day": {
@@ -605,10 +605,11 @@
     },
     "DataType": {
       "type": "string",
-      "description": "A standard data type (ADR-0160 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`. The names `sleep_night`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first consumer.",
+      "description": "A standard data type (ADR-0160 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`, `weigh_in` is `WeighIn` (ADR-0165). The names `sleep_night`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first consumer.",
       "enum": [
         "steps_day",
-        "workout"
+        "workout",
+        "weigh_in"
       ]
     },
     "Provides": {
@@ -796,6 +797,66 @@
           "description": "The records.",
           "items": {
             "$ref": "#/$defs/Workout"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
+    "WeighIn": {
+      "type": "object",
+      "description": "A record of `weigh_in` (ADR-0165): one weigh-in of the owner's body weight, from a scale or typed into the source.",
+      "required": [
+        "source_ref",
+        "at",
+        "at_local",
+        "day",
+        "weight_g"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "at": {
+          "type": "string",
+          "description": "When, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "at_local": {
+          "type": "string",
+          "description": "The local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The local calendar day of the weigh-in."
+        },
+        "weight_g": {
+          "type": "integer",
+          "description": "The weight, grams.",
+          "minimum": 1
+        },
+        "source_type": {
+          "type": "string",
+          "description": "The source's own kind of weigh-in in snake case, such as `index_scale` (a smart scale) or `manual` (typed into the source).",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        }
+      }
+    },
+    "WeighInPayload": {
+      "type": "object",
+      "description": "The payload of the event `data.weigh_in`: 1 to 100 records; a longer history is several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/WeighIn"
           },
           "minItems": 1,
           "maxItems": 100
@@ -1161,7 +1222,7 @@
         },
         "payload": {
           "type": "object",
-          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`): the host drops each record that does not validate and keeps the rest."
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeighInPayload`): the host drops each record that does not validate and keeps the rest."
         }
       }
     },
@@ -1371,8 +1432,55 @@
         },
         "write_tool": {
           "$ref": "#/$defs/ToolName"
+        },
+        "fields": {
+          "type": "array",
+          "description": "The fields of a `form` (ADR-0165): it sends `args` with each field's value over them to `write_tool` (else `tool`), an empty field left out; a `form` without fields edits its `args` as JSON.",
+          "items": {
+            "$ref": "#/$defs/FormField"
+          },
+          "maxItems": 16
         }
       }
+    },
+    "FormField": {
+      "type": "object",
+      "description": "One field of a `form` component.",
+      "required": [
+        "key",
+        "label",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "The argument it fills.",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "type": {
+          "$ref": "#/$defs/FormFieldType"
+        },
+        "default": {
+          "type": "string",
+          "description": "Its first value; `$day` and `$today` are replaced by the client."
+        }
+      }
+    },
+    "FormFieldType": {
+      "type": "string",
+      "description": "How a field is entered: free text, a whole or a decimal number, a date `YYYY-MM-DD`, a time `HH:MM`, or a yes/no box.",
+      "enum": [
+        "text",
+        "int",
+        "decimal",
+        "date",
+        "time",
+        "bool"
+      ]
     },
     "View": {
       "type": "object",

@@ -174,7 +174,11 @@ window.PasekaViews = (function () {
   }
 
   // One stat into `box`: its value (a dash when unknown), its target or note, its state and bar.
+  // Decimals a stat shows by its unit: a weight to the 10 g a scale reads (ADR-0165); others to one.
+  const STAT_DIGITS = { kg: 2 };
+
   function drawStat(stat, comp, box) {
+    const digits = STAT_DIGITS[stat.unit || comp.unit || ''];
     const unit = unitText(stat.unit || comp.unit || '');
     const state = ['met', 'over', 'under', 'unknown'].indexOf(stat.state) >= 0 ? stat.state : 'unknown';
     const known = stat.value !== null && stat.value !== undefined;
@@ -184,7 +188,7 @@ window.PasekaViews = (function () {
     append(box, [
       h('p.stat-line', null,
         known
-          ? h('span.stat-value', null, num(stat.value), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
+          ? h('span.stat-value', null, num(stat.value, digits), unit ? h('span.stat-unit', { text: ' ' + unit }) : null)
           : h('span.stat-value.is-unknown', { title: t('unknown') }, '—')),
       // A stat without a target may carry a note instead (C12 0.1.2 `Stat.note`: the period, or a part left
       // out), so a money total does not read «цель не задана».
@@ -366,6 +370,10 @@ window.PasekaViews = (function () {
         const values = days.map(function (row) { const v = cellValue(row, metric); return v === null || v === undefined ? null : Number(v); });
         const known = values.filter(function (v) { return v !== null && Number.isFinite(v); });
         const max = known.length ? Math.max.apply(null, known.concat([0])) : 0;
+        // A measure whose changes are small next to its size (a weight) gives the `floor` its bars start from
+        // (ADR-0165); without one they start from 0.
+        const floor = result && !Array.isArray(result) && Number.isFinite(Number(result.floor)) && result.floor !== null
+          && Number(result.floor) < max ? Number(result.floor) : 0;
         const width = 300;
         const height = 48;
         const step = width / days.length;
@@ -375,7 +383,7 @@ window.PasekaViews = (function () {
             svg.appendChild(s('rect', { x: (i * step + step * 0.2).toFixed(2), y: height - 2, width: (step * 0.6).toFixed(2), height: 2, class: 'series-unknown' }));
             return;
           }
-          const bh = max > 0 ? (v / max) * height : 0;
+          const bh = max > floor ? (Math.max(0, v - floor) / (max - floor)) * height : 0;
           const rect = s('rect', { x: (i * step + step * 0.15).toFixed(2), y: (height - bh).toFixed(2), width: (step * 0.7).toFixed(2), height: bh.toFixed(2), class: days[i].day === ctx.today ? 'series-bar is-today' : 'series-bar' });
           const title = s('title', {});
           title.textContent = dayLabel(days[i].day, true) + ': ' + num(v);
@@ -385,7 +393,8 @@ window.PasekaViews = (function () {
         svg.appendChild(s('line', { x1: 0, y1: height + 1, x2: width, y2: height + 1, class: 'series-axis' }));
         grid.appendChild(h('figure.series', null,
           h('figcaption.series-title', null, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null,
-            known.length ? h('span.series-max', { text: ' (max ' + num(max) + ')' }) : null),
+            known.length ? h('span.series-max', { text: ' (max ' + num(max) + ')' }) : null,
+            floor ? h('span.series-floor', { text: ' ' + t('series_from', { v: num(floor) }) }) : null),
           svg,
           h('p.series-range', null, h('span', { text: dayLabel(days[0].day, true) }), h('span', { text: dayLabel(days[days.length - 1].day, true) }))));
       });
@@ -512,7 +521,7 @@ window.PasekaViews = (function () {
       input = h('select', { id: id }, field.options.map(function (o, i) { return h('option', { value: o, text: labels[i] || o }); }));
       input.value = value === undefined || value === null ? '' : String(value);
     } else {
-      const kind = { int: 'number', decimal: 'number', number: 'number', time: 'time' }[type] || 'text';
+      const kind = { int: 'number', decimal: 'number', number: 'number', time: 'time', date: 'date' }[type] || 'text';
       input = h('input', { type: kind, id: id, value: value === undefined || value === null ? '' : String(value) });
       if (type === 'decimal' || type === 'number') input.step = 'any';
       if (type === 'int') input.step = '1';
@@ -535,7 +544,7 @@ window.PasekaViews = (function () {
     const form = h('form.form', { novalidate: true });
     if (fields) {
       fields.forEach(function (f) {
-        const input = fieldInput(f, f.default);
+        const input = fieldInput(f, f.default !== undefined && ctx.substitute ? ctx.substitute(f.default) : f.default);
         inputs.push([f, input]);
         form.appendChild(h('div.field', null, h('label.field-label', { for: input.id, text: I.text(f.label) || f.key }), input));
       });
@@ -550,7 +559,12 @@ window.PasekaViews = (function () {
       ev.preventDefault();
       let args = {};
       if (fields) {
-        inputs.forEach(function (pair) { args[pair[0].key] = inputValue(pair[1], pair[0].type); });
+        // The view's `args` with each field's value over them; an empty field is left out (C12 `Component.fields`).
+        args = Object.assign({}, comp.args || {});
+        inputs.forEach(function (pair) {
+          const value = inputValue(pair[1], pair[0].type);
+          if (value === '') delete args[pair[0].key]; else args[pair[0].key] = value;
+        });
       } else {
         try { args = JSON.parse(inputs[0][1].value || '{}'); } catch (e) { args = null; }
         if (!args || typeof args !== 'object' || Array.isArray(args)) { status.textContent = t('form_bad_json'); return; }

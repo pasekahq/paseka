@@ -4,7 +4,9 @@
 
 use std::time::Instant;
 
-use paseka_contracts::generated::c12::{DataType, EventOut, Op, RequestFace, StepsDay, Workout};
+use paseka_contracts::generated::c12::{
+    DataType, EventOut, Op, RequestFace, StepsDay, WeighIn, Workout,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -130,6 +132,22 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             if r.avg_hr == Some(0) {
                 return Err("avg_hr is 0".to_owned());
+            }
+            (r.source_ref, r.day)
+        }
+        DataType::WeighIn => {
+            let r: WeighIn = typed(record, ty)?;
+            if !is_instant(&r.at) {
+                return Err("at is not RFC 3339 with its offset".to_owned());
+            }
+            if !shaped(&r.at_local, "9999-99-99 99:99") {
+                return Err("at_local is not YYYY-MM-DD HH:MM".to_owned());
+            }
+            if r.weight_g == 0 {
+                return Err("weight_g is 0".to_owned());
+            }
+            if r.source_type.as_ref().is_some_and(|t| !is_key(t, 64)) {
+                return Err("source_type is not a snake case key".to_owned());
             }
             (r.source_ref, r.day)
         }
@@ -262,6 +280,7 @@ mod tests {
     fn event_names_of_the_namespace() {
         assert_eq!(data_type("data.workout"), Some(DataType::Workout));
         assert_eq!(data_type("data.steps_day"), Some(DataType::StepsDay));
+        assert_eq!(data_type("data.weigh_in"), Some(DataType::WeighIn));
         assert_eq!(data_type("data.sleep_night"), None);
         assert_eq!(data_type("garmin.day_synced"), None);
         assert!(in_namespace("data.sleep_night") && !in_namespace("database.saved"));
@@ -318,5 +337,30 @@ mod tests {
         sport["sport"] = json!("TrailRun");
         let why = check_record(DataType::Workout, "watch", &sport).unwrap_err();
         assert!(why.starts_with("sport"), "{why}");
+    }
+
+    #[test]
+    fn a_weigh_in_carries_its_offset_and_whole_grams() {
+        let weigh = json!({
+            "source_ref": "scale:weight:41", "at": "2026-01-14T07:12:30+02:00",
+            "at_local": "2026-01-14 07:12", "day": "2026-01-14", "weight_g": 78450,
+            "source_type": "index_scale"
+        });
+        assert_eq!(check_record(DataType::WeighIn, "scale", &weigh), Ok(()));
+        let mut local = weigh.clone();
+        local["at"] = json!("2026-01-14T07:12:30");
+        let why = check_record(DataType::WeighIn, "scale", &local).unwrap_err();
+        assert!(why.starts_with("at "), "{why}");
+        let mut zero = weigh.clone();
+        zero["weight_g"] = json!(0);
+        assert!(check_record(DataType::WeighIn, "scale", &zero).is_err());
+        let mut grams = weigh.clone();
+        grams["weight_g"] = json!(78450.5);
+        assert!(check_record(DataType::WeighIn, "scale", &grams).is_err());
+        let mut kind = weigh.clone();
+        kind["source_type"] = json!("INDEX SCALE");
+        let why = check_record(DataType::WeighIn, "scale", &kind).unwrap_err();
+        assert!(why.starts_with("source_type"), "{why}");
+        assert!(check_record(DataType::WeighIn, "other", &weigh).is_err());
     }
 }

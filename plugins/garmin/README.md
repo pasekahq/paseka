@@ -13,8 +13,18 @@ on. Every plugin that consumes the types, such as "Sport and movement", keeps ea
 its `source_ref` (`garmin:steps:<day>`, `garmin:activity:<id>`), so nothing is doubled. A workout carries its distance, duration, steps, and its average heart rate
 and elevation gain when the watch measured them (`avg_hr`, `elevation_gain_m`; ADR-0152 section 3).
 
-- `plugin.toml`: the manifest (C12 0.1.9): `rights.network` (one host), `rights.secrets`, the
-  hourly job, the setting `history_days`, `[[provides]]` `steps_day` and `workout`.
+Weigh-ins (ADR-0165), on by default with the setting `weight`: an Index scale's or one typed into
+Garmin Connect, read from `/weight-service/weight/range/<from>/<to>?includeAll=true` with the
+sync's days, every one with the history's import (and once by itself after an upgrade whose
+history was already imported), stored by Garmin's `samplePk` and sent as `data.weigh_in`
+(`garmin:weight:<samplePk>`, the weight in grams, the instant with its offset, `source_type` such
+as `index_scale` or `manual`). A failed weigh-in request stops neither steps nor workouts; the
+status names it.
+
+- `plugin.toml`: the manifest (C12 0.1.13): `rights.network` (one host), `rights.secrets`, the
+  hourly job, the settings `history_days` and `weight`, `[[provides]]` `steps_day`, `workout`
+  and `weigh_in`.
+- `locale.json`: the Russian of the texts the program builds that are not in the manifest.
 - `schema/`: the store's migrations and the tools' schemas.
 - `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync
   and its error, the key's expiry note, and the history's question ("Waiting for you").

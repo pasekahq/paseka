@@ -65,3 +65,12 @@ fn a_consumer_plugin_shows_its_sources_with_their_live_state() {
 fn an_oauth_connector_shows_its_services_guide_consent_and_outcome() {
     node("oauth_node.mjs");
 }
+
+/// Weight on "Sport and movement" from the activity package's real web view (ADR-0165): the last weigh-in in kg with
+/// its time and sources, the series' bars from the answer's floor with an unknown day never 0, the ledger's sources,
+/// the form's date at the shown day sending its args with the fields and without an empty one, and "Sources" naming
+/// weigh-ins.
+#[test]
+fn weight_shows_its_last_value_chart_weigh_ins_and_hand_form() {
+    node("weight_node.mjs");
+}

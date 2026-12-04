@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.1.13
+- Additive (ADR-0165): `DataType` value `weigh_in`, its record `WeighIn` (`source_ref`, `at` with
+  its offset, `at_local`, `day`, `weight_g` in whole grams, optional `source_type`) and the payload
+  `WeighInPayload` of `data.weigh_in` (1 to 100 records); `Component.fields`, the fields of a
+  `form`, each a `FormField` (`key`, `label`, `type` of `FormFieldType`
+  `text`/`int`/`decimal`/`date`/`time`/`bool`, optional `default`).
+
 ## C12 0.1.12
 - Additive (ADR-0159 section 6): `ClientOp` values `connector_authorize`, answered by
   `ConnectorAuthorization` (`url`, the consent page of an OAuth connector, or `todo` without a

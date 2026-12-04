@@ -69,6 +69,43 @@
       "title": {
         "en": "Settings"
       }
+    },
+    {
+      "type": "form",
+      "id": "weigh",
+      "title": {
+        "en": "Log weight",
+        "ru": "Записать вес"
+      },
+      "write_tool": "example_weight_log",
+      "args": {
+        "origin": "web"
+      },
+      "fields": [
+        {
+          "key": "weight_kg",
+          "label": {
+            "en": "Weight, kg",
+            "ru": "Вес, кг"
+          },
+          "type": "decimal"
+        },
+        {
+          "key": "day",
+          "label": {
+            "en": "Day"
+          },
+          "type": "date",
+          "default": "$day"
+        },
+        {
+          "key": "time",
+          "label": {
+            "en": "Time"
+          },
+          "type": "time"
+        }
+      ]
     }
   ]
 }

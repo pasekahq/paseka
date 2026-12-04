@@ -14,6 +14,21 @@
       }
     },
     {
+      "type": "stat",
+      "id": "weight",
+      "title": {
+        "en": "Weight",
+        "ru": "Вес"
+      },
+      "tool": "activity_weight",
+      "args": {
+        "to": "$day",
+        "days": 90
+      },
+      "metric": "last",
+      "unit": "kg"
+    },
+    {
       "type": "waiting",
       "id": "waiting",
       "title": {
@@ -62,6 +77,75 @@
         "to": "$day",
         "days": 30
       }
+    },
+    {
+      "type": "form",
+      "id": "weight_log",
+      "title": {
+        "en": "Log weight",
+        "ru": "Записать вес"
+      },
+      "write_tool": "activity_weight_log",
+      "args": {
+        "origin": "web"
+      },
+      "fields": [
+        {
+          "key": "weight_kg",
+          "label": {
+            "en": "Weight, kg",
+            "ru": "Вес, кг"
+          },
+          "type": "decimal"
+        },
+        {
+          "key": "day",
+          "label": {
+            "en": "Day",
+            "ru": "День"
+          },
+          "type": "date",
+          "default": "$day"
+        },
+        {
+          "key": "time",
+          "label": {
+            "en": "Time (now if empty)",
+            "ru": "Время (пусто — сейчас)"
+          },
+          "type": "time"
+        }
+      ]
+    },
+    {
+      "type": "series",
+      "id": "weight_days",
+      "title": {
+        "en": "Weight, 90 days",
+        "ru": "Вес за 90 дней"
+      },
+      "tool": "activity_weight",
+      "args": {
+        "to": "$day",
+        "days": 90
+      },
+      "metrics": [
+        "weight_kg"
+      ]
+    },
+    {
+      "type": "ledger",
+      "id": "weigh_ins",
+      "title": {
+        "en": "Weigh-ins",
+        "ru": "Взвешивания"
+      },
+      "tool": "activity_weight",
+      "args": {
+        "to": "$day",
+        "days": 90
+      },
+      "write_tool": "activity_weight_correct"
     },
     {
       "type": "settings",

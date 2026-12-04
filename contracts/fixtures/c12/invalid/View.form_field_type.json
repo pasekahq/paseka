@@ -1,0 +1,22 @@
+{
+  "view": "web",
+  "components": [
+    {
+      "type": "form",
+      "id": "log",
+      "title": {
+        "en": "Log"
+      },
+      "write_tool": "example_log",
+      "fields": [
+        {
+          "key": "when",
+          "label": {
+            "en": "When"
+          },
+          "type": "datetime"
+        }
+      ]
+    }
+  ]
+}

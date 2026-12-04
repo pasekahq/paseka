@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::data::{self, Pick};
-use crate::garmin::{Activity, Trouble};
+use crate::garmin::{Activity, Trouble, WeighIn};
 use crate::net::Https;
 use crate::sync::{self, Found, Source};
 use crate::time::{date, local_at, parse_date};
@@ -61,15 +61,36 @@ pub struct Ctx {
     pub key: Option<String>,
     /// Days of steps the history's import reads (the owner's setting).
     pub history_days: i64,
+    /// Whether the sync and the history read the owner's weigh-ins (the setting `weight`, on by
+    /// default, ADR-0165).
+    pub weight: bool,
     /// The run's broker socket, when the host gave one.
     pub broker: Option<String>,
     /// The plugin's state directory (its `import/` holds files to import).
     pub store: String,
+    /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
+    pub words: Map<String, Value>,
 }
 
 impl Ctx {
     fn say(&self, ru: &str, en: &str) -> String {
         (if self.ru { ru } else { en }).to_owned()
+    }
+
+    /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
+    fn word(&self, key: &str, en: &str) -> String {
+        self.word_in(key, self.ru, en)
+    }
+
+    /// The text of `key` from the package's `locale.json` in Russian when `ru`, else `en`.
+    fn word_in(&self, key: &str, ru: bool, en: &str) -> String {
+        let lang = if ru { "ru" } else { "en" };
+        self.words
+            .get(key)
+            .and_then(|t| t.get(lang))
+            .and_then(Value::as_str)
+            .unwrap_or(en)
+            .to_owned()
     }
 }
 
@@ -191,6 +212,19 @@ fn sync_now(
         }
     };
     sync::record(&tx, ctx.now, None).map_err(internal)?;
+    let mut found = found;
+    let history: Option<String> =
+        tx.query_row("SELECT history FROM sync WHERE id = 1", [], |r| r.get(0))?;
+    // A weigh-in's day is Garmin's calendar day: one more day covers one before `day_start`.
+    let first_day = date(today - days);
+    weigh_ins(
+        &tx,
+        ctx,
+        &mut source,
+        Some(&first_day),
+        history.as_deref(),
+        &mut found,
+    )?;
     let asked = ask_history(&tx, ctx, &mut source)?;
     tx.commit()?;
     let (sent, events) = data::send_found(conn, &found)?;
@@ -200,11 +234,63 @@ fn sync_now(
             "days": days,
             "step_days": found.step_days,
             "activities": found.activities,
+            "weigh_ins": found.weigh_ins,
             "history_asked": asked,
             "sent": sent,
         }),
         events,
     ))
+}
+
+/// Reads the weigh-ins while the setting `weight` is on (ADR-0165): from `from` to today, or every
+/// one once when the history was imported (or is being imported, `from` none) and the weigh-ins'
+/// was not yet. A failure is recorded as the weigh-ins' trouble and stops nothing else.
+fn weigh_ins(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    from: Option<&str>,
+    history: Option<&str>,
+    found: &mut Found,
+) -> Result<(), Fail> {
+    if !ctx.weight {
+        return Ok(());
+    }
+    let read: Option<String> =
+        conn.query_row("SELECT weight_history FROM sync WHERE id = 1", [], |r| {
+            r.get(0)
+        })?;
+    let whole = from.is_none() || (history == Some("imported") && read.is_none());
+    let today = date(parse_date(&ctx.day).unwrap_or(0));
+    let outcome = if whole {
+        sync::all_weigh_ins(conn, source, ctx.now, &today).and_then(|list| {
+            found.weigh_ins += list.len();
+            sync::store_weigh_ins(conn, &list, ctx.offset, ctx.now, found).map_err(Trouble::Failed)
+        })
+    } else {
+        sync::sync_weigh_ins(
+            conn,
+            source,
+            ctx.now,
+            ctx.offset,
+            from.unwrap_or(&today),
+            &today,
+            found,
+        )
+    };
+    match outcome {
+        Ok(()) => {
+            sync::record_weight(conn, None).map_err(internal)?;
+            if whole {
+                conn.execute(
+                    "UPDATE sync SET weight_history = 'imported' WHERE id = 1",
+                    [],
+                )?;
+            }
+        }
+        Err(t) => sync::record_weight(conn, Some(&t)).map_err(internal)?,
+    }
+    Ok(())
 }
 
 /// Russian names of Garmin's common types, for the preview's words.
@@ -224,6 +310,16 @@ fn type_ru(kind: &str) -> &str {
         "other" => "другое",
         k => k,
     }
+}
+
+/// The preview's part about weigh-ins in English; `{n}` and `{first}` are filled in.
+const WEIGH_INS_EN: &str = "; weigh-ins: {n} since {first}";
+
+/// `template` with `{n}` and `{first}` filled in.
+fn fill(template: &str, n: u64, first: &str) -> String {
+    template
+        .replace("{n}", &n.to_string())
+        .replace("{first}", first)
 }
 
 /// The preview's words: workouts by type (the four most frequent) since the first day, and the
@@ -249,13 +345,27 @@ fn preview_words(ctx: &Ctx, preview: &Value) -> (String, String) {
     };
     let since = preview["first_day"].as_str().unwrap_or("—");
     let steps = ctx.history_days;
+    let (weigh_ru, weigh_en) = match preview["weigh_ins"].as_u64() {
+        Some(n) if n > 0 => {
+            let first = preview["weigh_ins_since"].as_str().unwrap_or("—");
+            (
+                fill(
+                    &ctx.word_in("history.weigh_ins", true, WEIGH_INS_EN),
+                    n,
+                    first,
+                ),
+                fill(WEIGH_INS_EN, n, first),
+            )
+        }
+        _ => (String::new(), String::new()),
+    };
     (
         format!(
-            "Загрузить историю с часов Garmin в «Спорт и движение»? Тренировок: {count} ({}) с {since}; шаги за последние {steps} дн. Повторов не будет: каждая запись с часов одна.",
+            "Загрузить историю с часов Garmin в «Спорт и движение»? Тренировок: {count} ({}) с {since}; шаги за последние {steps} дн.{weigh_ru}. Повторов не будет: каждая запись с часов одна.",
             list(true)
         ),
         format!(
-            "Import the Garmin history into «Sport and movement»? Workouts: {count} ({}) since {since}; steps of the last {steps} days. Nothing is doubled: each record from the watch is one entry.",
+            "Import the Garmin history into «Sport and movement»? Workouts: {count} ({}) since {since}; steps of the last {steps} days{weigh_en}. Nothing is doubled: each record from the watch is one entry.",
             list(false)
         ),
     )
@@ -270,7 +380,13 @@ fn ask_history(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<
         return Ok(false);
     }
     let (ru, en) = match sync::all_activities(conn, source, ctx.now) {
-        Ok(list) => preview_words(ctx, &sync::preview(&list, ctx.history_days)),
+        Ok(list) => {
+            let weighs = preview_weigh_ins(conn, ctx, source);
+            preview_words(
+                ctx,
+                &sync::preview(&list, ctx.history_days, weighs.as_deref()),
+            )
+        }
         Err(_) => (
             format!(
                 "Загрузить историю с часов Garmin в «Спорт и движение» (все тренировки и шаги за последние {} дн.)? Повторов не будет.",
@@ -288,6 +404,20 @@ fn ask_history(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<
     )?;
     conn.execute("UPDATE sync SET history = 'asked' WHERE id = 1", [])?;
     Ok(true)
+}
+
+/// The weigh-ins a preview counts: every one while the setting `weight` is on; none when it is
+/// off or Garmin did not answer.
+fn preview_weigh_ins(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+) -> Option<Vec<WeighIn>> {
+    if !ctx.weight {
+        return None;
+    }
+    let today = date(parse_date(&ctx.day).unwrap_or(0));
+    sync::all_weigh_ins(conn, source, ctx.now, &today).ok()
 }
 
 /// Imports the history: every workout Garmin lists and the steps of the last `history_days`.
@@ -337,7 +467,8 @@ fn history(
     if action == "preview" {
         return match sync::all_activities(conn, &mut source, ctx.now) {
             Ok(list) => {
-                let preview = sync::preview(&list, ctx.history_days);
+                let weighs = preview_weigh_ins(conn, ctx, &mut source);
+                let preview = sync::preview(&list, ctx.history_days, weighs.as_deref());
                 let (ru, en) = preview_words(ctx, &preview);
                 let mut out = preview;
                 out["words"] = Value::String(if ctx.ru { ru } else { en });
@@ -347,7 +478,7 @@ fn history(
         };
     }
     let tx = conn.transaction()?;
-    let found = match import(&tx, ctx, &mut source) {
+    let mut found = match import(&tx, ctx, &mut source) {
         Ok(found) => found,
         Err(t) => {
             drop(tx);
@@ -355,6 +486,7 @@ fn history(
         }
     };
     sync::record(&tx, ctx.now, None).map_err(internal)?;
+    weigh_ins(&tx, ctx, &mut source, None, Some("imported"), &mut found)?;
     tx.execute("UPDATE sync SET history = 'imported' WHERE id = 1", [])?;
     tx.execute(
         "UPDATE waiting SET answered_at = ?1, answer = 'import'
@@ -368,6 +500,7 @@ fn history(
             "imported": true,
             "activities": found.activities,
             "step_days": found.step_days,
+            "weigh_ins": found.weigh_ins,
             "sent": sent,
         }),
         events,
@@ -418,7 +551,7 @@ fn replay(conn: &Connection, args: &Map<String, Value>) -> Result<Answer, Fail> 
         .get("type")
         .cloned()
         .and_then(|t| serde_json::from_value(t).ok())
-        .ok_or_else(|| invalid("type is steps_day or workout"))?;
+        .ok_or_else(|| invalid("type is steps_day, workout or weigh_in"))?;
     let from = match args.get("from") {
         None | Some(Value::Null) => None,
         Some(Value::String(d)) if parse_date(d).is_some() => Some(d.as_str()),
@@ -586,6 +719,11 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
     )?;
     let days: i64 = conn.query_row("SELECT count(*) FROM day", [], |r| r.get(0))?;
     let workouts: i64 = conn.query_row("SELECT count(*) FROM activity", [], |r| r.get(0))?;
+    let weighs: i64 = conn.query_row("SELECT count(*) FROM weigh_in", [], |r| r.get(0))?;
+    let weight_trouble: Option<String> =
+        conn.query_row("SELECT weight_trouble FROM sync WHERE id = 1", [], |r| {
+            r.get(0)
+        })?;
     let latest: Option<String> = conn.query_row("SELECT max(day) FROM day", [], |r| r.get(0))?;
     let connected = ctx.key.is_some();
     let trouble_now = trouble.as_deref().map(|code| match code {
@@ -632,9 +770,23 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         )})),
     }
     items.push(json!({"text": ctx.say(
-        &format!("Хранится: шаги за {days} дн., тренировок {workouts}."),
-        &format!("Stored: steps of {days} days, {workouts} workouts."),
+        &format!("Хранится: шаги за {days} дн., тренировок {workouts}, взвешиваний {weighs}."),
+        &format!("Stored: steps of {days} days, {workouts} workouts, {weighs} weigh-ins."),
     )}));
+    if !ctx.weight {
+        items.push(json!({"text": ctx.word(
+            "status.weight_off",
+            "Weigh-ins are not read: the setting «Weigh-ins» is off.",
+        )}));
+    } else if let Some(detail) = &weight_trouble {
+        items.push(json!({
+            "text": ctx.word(
+                "status.weight_failed",
+                "Weigh-ins: the last read failed; steps and workouts go on as usual.",
+            ),
+            "detail": detail,
+        }));
+    }
     items.push(about(ctx));
     Ok(json!({
         "connected": connected,
@@ -644,6 +796,9 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         "trouble": trouble,
         "days": days,
         "activities": workouts,
+        "weigh_ins": weighs,
+        "weight": ctx.weight,
+        "weight_trouble": weight_trouble,
         "latest_day": latest,
         "history": history,
         "today": date(parse_date(&ctx.day).unwrap_or(0)),

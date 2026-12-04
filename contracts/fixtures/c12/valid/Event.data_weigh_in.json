@@ -1,0 +1,18 @@
+{
+  "id": "42",
+  "name": "data.weigh_in",
+  "emitter": "watch",
+  "day": "2026-01-14",
+  "at": 1768356000,
+  "payload": {
+    "records": [
+      {
+        "source_ref": "watch:weight:90313",
+        "at": "2026-01-14T07:05:00+03:00",
+        "at_local": "2026-01-14 07:05",
+        "day": "2026-01-14",
+        "weight_g": 78450
+      }
+    ]
+  }
+}

@@ -134,5 +134,41 @@
   "type_note.line": {
     "en": "{title}: {line}.",
     "ru": "{title} — это {line}."
+  },
+  "weight.joined": {
+    "en": "This is the weigh-in a source already sent: it is one weigh-in with both sources.",
+    "ru": "Это то же взвешивание, что уже пришло из источника: записано одно, с обоими источниками."
+  },
+  "weight.logged": {
+    "en": "The weight is logged.",
+    "ru": "Вес записан."
+  },
+  "weight.kg": {
+    "en": "kg",
+    "ru": "кг"
+  },
+  "weight.by_hand": {
+    "en": "by hand",
+    "ru": "вручную"
+  },
+  "weight.scale": {
+    "en": "scale",
+    "ru": "весы"
+  },
+  "weight.typed": {
+    "en": "typed in the app",
+    "ru": "введено в приложении"
+  },
+  "weight.corrected": {
+    "en": "corrected",
+    "ru": "исправлено"
+  },
+  "weight.in_30_days": {
+    "en": "in 30 days",
+    "ru": "за 30 дней"
+  },
+  "weight.none": {
+    "en": "no weigh-in yet",
+    "ru": "взвешиваний ещё нет"
   }
 }
