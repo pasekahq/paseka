@@ -266,6 +266,10 @@ pub enum Check {
     Integrity,
     /// `quick_check`.
     Quick,
+    /// No check of the copy: the online backup API's copy alone, for a database whose check
+    /// cannot finish in a night (ADR-0118 section 7.1, amended 2026-12-04). `restore` still runs
+    /// `integrity_check` on it.
+    None,
 }
 
 impl Check {
@@ -275,6 +279,7 @@ impl Check {
             Check::Auto => "auto",
             Check::Integrity => "integrity",
             Check::Quick => "quick",
+            Check::None => "none",
         }
     }
 }
@@ -1088,7 +1093,10 @@ fn decode_sqlite(cx: &Ctx<'_>, table: &Table, path: &Path) -> Result<Kind, Error
         None | Some(("auto", _)) => Check::Auto,
         Some(("integrity", _)) => Check::Integrity,
         Some(("quick", _)) => Check::Quick,
-        Some((_, line)) => return cx.err(line, "check must be one of auto, integrity, quick"),
+        Some(("none", _)) => Check::None,
+        Some((_, line)) => {
+            return cx.err(line, "check must be one of auto, integrity, quick, none");
+        }
     };
     let name = if let Some((name, line)) = cx.string(table, "name")? {
         plain_name(cx, name, line)?

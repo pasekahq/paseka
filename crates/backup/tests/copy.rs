@@ -196,6 +196,31 @@ fn check_auto_is_integrity_up_to_the_limit_and_quick_above_it() {
 }
 
 #[test]
+fn check_none_copies_without_a_check() {
+    let root = Root::new();
+    let db = root.srv.join("app.db");
+    make_db(&db, "DELETE", 20);
+    damage_index(&db);
+    let dest = root.srv.join("copy/app.db");
+    assert_eq!(
+        sqlite::copy(&db, &dest, Check::None, 0).expect("copy"),
+        Check::None
+    );
+    assert_eq!(rows(&dest).0, 20);
+
+    root.without_core("", &state(&db, "sqlite", "check = \"none\"\n"));
+    let out = copies(&root, 0);
+    assert_eq!(out.failures, Vec::<String>::new());
+    assert!(out.lines[0].contains("(check none, "), "{:?}", out.lines);
+    let out = copies(&root, 0);
+    assert!(
+        has(&out.lines, &format!("reused {} -> ", s(&db))),
+        "{:?}",
+        out.lines
+    );
+}
+
+#[test]
 fn a_failed_check_or_copy_keeps_the_previous_copy_and_fails_the_run() {
     let root = Root::new();
     let db = root.srv.join("app.db");
