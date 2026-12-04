@@ -8,7 +8,8 @@ spool with its lock; `src/copy.rs` decides by fingerprint which databases to cop
 spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step;
 `src/restic.rs` finds restic, checks its version, runs it with the children's environment and
 gives an `sftp:` repository its ssh options; `src/child.rs` runs every child with stdin
-`/dev/null`, its stdout read in blocks and its process group killed at its timeout;
+`/dev/null` in a process group of its own, its stdout and stderr polled and read in blocks, the
+group killed and the reading stopped at its timeout or a read error;
 `src/command.rs` streams a command state's stdout into the spool;
 `src/run.rs` is `paseka-backup backup`: the spool, restic and the password file, the `[[pre]]`
 commands, the plan, the copies and the command states, `manifest.json` and the stale spool files,

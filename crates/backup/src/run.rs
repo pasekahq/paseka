@@ -25,7 +25,7 @@ use crate::init::{create, exists, write_key};
 use crate::plan::{self, CommandState, Plan, shown_argv};
 use crate::restic::{Output, Restic, ended, sftp_options, url_arg};
 use crate::spool::{LOCK, Spool, write_atomic};
-use crate::{Dirs, shown, sqlite};
+use crate::{Dirs, shown, sqlite, unwritten};
 
 /// The list of spool files with their sources, read by a restore.
 pub const MANIFEST: &str = "manifest.json";
@@ -47,15 +47,21 @@ struct Named {
     module: String,
 }
 
-/// A command's stdout and its failures, each one stderr line.
+/// A command's stdout and its failures, each one stderr line. The first failed write to stdout
+/// is a failure, and nothing more is written there.
 pub(crate) struct Report<W: Write> {
     out: W,
     failures: usize,
+    broken: bool,
 }
 
 impl<W: Write> Report<W> {
     pub(crate) fn new(out: W) -> Self {
-        Self { out, failures: 0 }
+        Self {
+            out,
+            failures: 0,
+            broken: false,
+        }
     }
 
     pub(crate) fn failures(&self) -> usize {
@@ -63,17 +69,30 @@ impl<W: Write> Report<W> {
     }
 
     pub(crate) fn flush(&mut self) {
-        let _ = self.out.flush();
+        if !self.broken {
+            let flushed = self.out.flush();
+            self.written(flushed);
+        }
     }
 
     pub(crate) fn line(&mut self, line: impl Display) {
-        let _ = writeln!(self.out, "{line}");
+        if !self.broken {
+            let written = writeln!(self.out, "{line}");
+            self.written(written);
+        }
     }
 
     pub(crate) fn fail(&mut self, line: impl Display) {
-        let _ = self.out.flush();
+        self.flush();
         eprintln!("{line}");
         self.failures += 1;
+    }
+
+    fn written(&mut self, result: std::io::Result<()>) {
+        if let Err(e) = result {
+            self.broken = true;
+            self.fail(unwritten(&e));
+        }
     }
 
     /// One line a child printed, escaped and clipped, under `label`.
@@ -132,7 +151,7 @@ pub fn backup(
         run_pre(&restic, pre, &mut report);
     }
     let plan = plan::plan(config, dirs);
-    for line in plan.skipped.iter().chain(&plan.unreadable) {
+    for line in &plan.skipped {
         report.line(line);
     }
     for line in &plan.failures {
@@ -163,9 +182,9 @@ pub fn backup(
         command_state(&restic, &spool, state, &mut report);
     }
 
-    let named = named(config, &plan, &copies);
+    let mut named = named(config, &plan, &copies);
+    stale(&spool, &mut named, &plan.unread, &mut report);
     let listed = manifest(&spool, &named, &mut report);
-    stale(&spool, &named, &mut report);
     let lists = lists(&spool, &plan, &listed, &mut report);
     if let Some((files_from, excludes)) = &lists {
         let keyed = !first_use
@@ -200,7 +219,8 @@ pub fn backup(
 }
 
 /// One `[[pre]]` (section 6 step 4): its stdout and stderr into the run's output, then a line of
-/// how it ended; a non-zero exit, a timeout or an exec error warns, or fails the run when `fatal`.
+/// how it ended; a non-zero exit, a timeout, an exec error or an unread output warns, or fails
+/// the run when `fatal`.
 fn run_pre(restic: &Restic, pre: &Pre, report: &mut Report<impl Write>) {
     let shown = shown_argv(&pre.argv);
     let started = Instant::now();
@@ -219,6 +239,9 @@ fn run_pre(restic: &Restic, pre: &Pre, report: &mut Report<impl Write>) {
     lines.finish(|line| report.output("pre output", line));
     let problem = match ran {
         Ok(done) if done.timed_out => format!("timed out after {} s", pre.timeout_s),
+        Ok(child::Ended {
+            unread: Some(e), ..
+        }) => format!("its output cannot be read: {e}"),
         Ok(done) if done.status.success() => {
             report.line(format_args!(
                 "pre {shown}: exited 0 ({} ms)",
@@ -396,15 +419,29 @@ fn manifest(
 }
 
 /// Deletes the spool files and fingerprints no state of this run names, with one line of counts.
-fn stale(spool: &Spool, named: &BTreeMap<PathBuf, Named>, report: &mut Report<impl Write>) {
-    let mut removed = 0;
-    remove_stale(spool.dir(), Path::new(""), named, &mut removed, report);
+/// The files and fingerprints under a spool name of `unread` stay, the files named from now on.
+fn stale(
+    spool: &Spool,
+    named: &mut BTreeMap<PathBuf, Named>,
+    unread: &[PathBuf],
+    report: &mut Report<impl Write>,
+) {
+    let mut stale = Stale {
+        named,
+        unread,
+        removed: 0,
+    };
+    stale.remove(spool.dir(), Path::new(""), report);
+    let removed = stale.removed;
     let file = spool.dir().join(FINGERPRINTS);
     let (mut store, unreadable) = copy::load(&file);
     let mut entries = 0;
     if unreadable.is_none() {
         let before = store.len();
-        store.retain(|key, _| named.contains_key(Path::new(key)));
+        store.retain(|key, _| {
+            let key = Path::new(key);
+            named.contains_key(key) || unread.iter().any(|kept| key.starts_with(kept))
+        });
         entries = before - store.len();
         if entries > 0
             && let Err(e) = copy::save(&file, &store)
@@ -420,52 +457,80 @@ fn stale(spool: &Spool, named: &BTreeMap<PathBuf, Named>, report: &mut Report<im
     ));
 }
 
-fn remove_stale(
-    dir: &Path,
-    relative: &Path,
-    named: &BTreeMap<PathBuf, Named>,
-    removed: &mut usize,
-    report: &mut Report<impl Write>,
-) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            report.fail(format_args!(
-                "paseka-backup: stale: {} cannot be read: {e}",
-                shown(dir)
-            ));
-            return;
-        }
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name();
-        let path = entry.path();
-        let inner = relative.join(&name);
-        if relative.as_os_str().is_empty() && OWN.iter().any(|own| name == *own) {
-            continue;
-        }
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            remove_stale(&path, &inner, named, removed, report);
-            if fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none())
-                && let Err(e) = fs::remove_dir(&path)
-            {
+/// The walk of the spool for [`stale`].
+struct Stale<'a> {
+    named: &'a mut BTreeMap<PathBuf, Named>,
+    unread: &'a [PathBuf],
+    removed: usize,
+}
+
+impl Stale<'_> {
+    fn remove(&mut self, dir: &Path, relative: &Path, report: &mut Report<impl Write>) {
+        let entries = match fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
+            Ok(entries) => entries,
+            Err(e) => {
                 report.fail(format_args!(
-                    "paseka-backup: stale: {} cannot be removed: {e}",
-                    shown(&path)
+                    "paseka-backup: stale: {} cannot be read: {e}",
+                    shown(dir)
                 ));
+                return;
             }
-        } else if !named.contains_key(&inner) {
-            match fs::remove_file(&path) {
-                Ok(()) => *removed += 1,
-                Err(e) => report.fail(format_args!(
-                    "paseka-backup: stale: {} cannot be removed: {e}",
-                    shown(&path)
-                )),
+        };
+        for entry in entries {
+            let name = entry.file_name();
+            let path = entry.path();
+            let inner = relative.join(&name);
+            if relative.as_os_str().is_empty() && OWN.iter().any(|own| name == *own) {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) => {
+                    report.fail(format_args!(
+                        "paseka-backup: stale: {} cannot be read: {e}",
+                        shown(&path)
+                    ));
+                    continue;
+                }
+            };
+            if kind.is_dir() {
+                self.remove(&path, &inner, report);
+                if fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none())
+                    && let Err(e) = fs::remove_dir(&path)
+                {
+                    report.fail(format_args!(
+                        "paseka-backup: stale: {} cannot be removed: {e}",
+                        shown(&path)
+                    ));
+                }
+            } else if !self.named.contains_key(&inner) {
+                if let Some(kept) = self.kept(&inner) {
+                    self.named.insert(inner, kept);
+                    continue;
+                }
+                match fs::remove_file(&path) {
+                    Ok(()) => self.removed += 1,
+                    Err(e) => report.fail(format_args!(
+                        "paseka-backup: stale: {} cannot be removed: {e}",
+                        shown(&path)
+                    )),
+                }
             }
         }
+    }
+
+    /// The copy at spool name `inner` of a database found earlier where the scan cannot read
+    /// now: `<module>/.found/<path>` under a name of `unread`.
+    fn kept(&self, inner: &Path) -> Option<Named> {
+        self.unread.iter().find(|kept| inner.starts_with(kept))?;
+        let mut parts = inner.components();
+        let module = parts.next()?.as_os_str().to_string_lossy().into_owned();
+        parts.next()?;
+        Some(Named {
+            source: Path::new("/").join(parts.as_path()),
+            kind: "sqlite",
+            module,
+        })
     }
 }
 
@@ -749,9 +814,7 @@ fn step(
                 ended(out.status)
             ));
         }
-        Err(e) => report.fail(format_args!(
-            "paseka-backup: {verb}: {what}: restic cannot be run: {e}"
-        )),
+        Err(problem) => report.fail(format_args!("paseka-backup: {verb}: {what}: {problem}")),
     }
     false
 }
@@ -781,9 +844,7 @@ fn copy(
         .arg(&config.password_file)
         .arg(id)
         .args(["--retry-lock", "10m"]);
-    let out = restic
-        .run(command)
-        .map_err(|e| format!("restic cannot be run: {e}"))?;
+    let out = restic.run(command)?;
     let label = format!("copy {name}");
     report.restic(&label, &out);
     report.line(format_args!(
@@ -824,10 +885,8 @@ fn back_up(
         .args(["--retry-lock", "10m"]);
     let out = match restic.run(command) {
         Ok(out) => out,
-        Err(e) => {
-            report.fail(format_args!(
-                "paseka-backup: backup: {name}: restic cannot be run: {e}"
-            ));
+        Err(problem) => {
+            report.fail(format_args!("paseka-backup: backup: {name}: {problem}"));
             return None;
         }
     };
@@ -889,7 +948,7 @@ fn finish(started: Instant, report: &mut Report<impl Write>) {
         "done in {:.1} s, {failures} failures, {own}, {children}, VmHWM {hwm}",
         started.elapsed().as_secs_f64()
     ));
-    let _ = report.out.flush();
+    report.flush();
 }
 
 /// `read_bytes` and `write_bytes` of a `/proc` io file. A reaped child's IO counts in its parent's

@@ -83,6 +83,11 @@ impl Dirs {
     }
 }
 
+/// The one stderr line of a failed write to stdout.
+pub fn unwritten(e: &std::io::Error) -> String {
+    format!("paseka-backup: output: stdout cannot be written: {e}")
+}
+
 /// `path` as text for one output line: control characters escaped, other bytes lossy.
 pub fn shown(path: &Path) -> String {
     escape_controls(&path.to_string_lossy())

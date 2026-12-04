@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{
     KEY, Root, SNAPSHOT, SUMMARY, backup_args, check_args, forget_args, make_db, on_repo, s, state,
@@ -496,29 +496,115 @@ fn a_blank_at_the_end_of_an_excluded_path_stays_in_the_exclude_file() {
     assert_eq!(excludes[1], format!("{}/trail.db -wal", s(&scan)));
 }
 
+/// Directories set to mode 000 for its life, then back to 0700 so that the scratch account can be
+/// removed.
+struct Closed(Vec<PathBuf>);
+
+impl Closed {
+    fn new(dirs: &[&Path]) -> Self {
+        for dir in dirs {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).expect("chmod");
+        }
+        let closed = Self(dirs.iter().map(|d| d.to_path_buf()).collect());
+        for dir in dirs {
+            assert!(
+                fs::read_dir(dir).is_err(),
+                "mode 000 has to keep this account out of {}: run the tests as an account that \
+                 is not root, as CI's runner account is",
+                s(dir)
+            );
+        }
+        closed
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+    }
+}
+
 #[test]
-fn the_walks_unreadable_lines_appear_in_the_runs_output() {
+fn an_unreadable_subtree_of_a_scan_or_of_the_spool_fails_the_run_and_keeps_the_copies_found_there()
+{
     let root = Root::new();
     root.initialised();
     let scan = root.srv.join("scan");
     let closed = scan.join("closed");
-    write(&closed.join("x.db"), "");
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("chmod");
-    if fs::read_dir(&closed).is_ok() {
-        // The account reads any directory, as root does; there is nothing unreadable to show.
-        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("chmod");
-        return;
-    }
+    let inside = closed.join("inside.db");
+    let open = scan.join("open.db");
+    make_db(&inside, "WAL", 1);
+    make_db(&open, "WAL", 1);
     root.without_core("", &state(&scan, "dir", "scan_sqlite = true\n"));
     let out = root.run(&["backup"]);
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("chmod");
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        stdout(&out).contains(&format!(
-            "unreadable {}: Permission denied (os error 13)",
-            s(&closed)
-        )),
-        "{:?}",
-        stdout(&out)
+    let found = |db: &Path| {
+        Path::new("example/.found")
+            .join(db.strip_prefix("/").expect("absolute"))
+            .display()
+            .to_string()
+    };
+    let copy = root.spool().join(found(&inside));
+    assert!(copy.is_file());
+    let junk = root.spool().join("junk");
+    fs::create_dir(&junk).expect("mkdir junk");
+
+    let shut = Closed::new(&[&closed, &junk]);
+    let plan = root.run(&["plan"]);
+    let out = root.run(&["backup"]);
+    drop(shut);
+    let denied = "cannot be read: Permission denied (os error 13)";
+    let scan_line = format!("paseka-backup: plan: {} {denied}\n", s(&closed));
+    assert_eq!(
+        (plan.status.code(), stderr(&plan)),
+        (Some(1), scan_line.clone())
     );
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            format!("{scan_line}paseka-backup: stale: {} {denied}\n", s(&junk))
+        )
+    );
+    assert!(copy.is_file());
+    let store: Value =
+        serde_json::from_slice(&fs::read(root.spool().join(".fingerprints.json")).expect("store"))
+            .expect("json");
+    let keys: Vec<&String> = store.as_object().expect("object").keys().collect();
+    assert_eq!(keys, [&found(&inside), &found(&open)]);
+    assert!(stdout(&out).contains(&"stale: removed 0 spool files and 0 fingerprints".to_owned()));
+    assert!(root.last_files_from().contains(&s(&copy)));
+    assert!(
+        stdout(&out)
+            .iter()
+            .any(|l| l.starts_with(&format!("reused {} -> ", s(&open))))
+    );
+}
+
+#[test]
+fn a_closed_stdout_is_one_failure_line_and_exit_1() {
+    let root = Root::new();
+    root.initialised();
+    root.without_core("", &state(&root.srv, "dir", ""));
+    for command in ["plan", "backup", "--version"] {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        drop(reader);
+        let out = root
+            .command(&[command])
+            .stdout(writer)
+            .output()
+            .expect("run");
+        assert_eq!(
+            (out.status.code(), stderr(&out)),
+            (
+                Some(1),
+                "paseka-backup: output: stdout cannot be written: Broken pipe (os error 32)\n"
+                    .to_owned()
+            ),
+            "{command}"
+        );
+    }
+    assert_eq!(root.restic_calls_any_day().len(), 4);
 }

@@ -702,7 +702,7 @@ impl Ctx<'_> {
                 value: Value::Bool(b),
                 ..
             }) => Ok(Some(*b)),
-            Some(e) => self.err(e.line, format!("{key} must be true or false")),
+            Some(e) => self.err(e.line, format!("{key} must be a bool")),
         }
     }
 
@@ -1400,14 +1400,15 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
             }
         }
     }
+    // A default is refused at the dir state that holds it: backup.toml may not exist.
     let own = |key: &str, path: &Path, line: Option<usize>| -> Result<(), Error> {
         let under = paths
             .iter()
             .find(|(p, _, s)| matches!(s.kind, Kind::Dir { .. }) && path.starts_with(p));
-        match under {
-            Some((dir, manifest, state)) => Err(Error {
+        match (under, line) {
+            (Some((dir, manifest, state)), Some(line)) => Err(Error {
                 file: shown(&config.file),
-                line,
+                line: Some(line),
                 reason: format!(
                     "{key} {} lies under the dir state {} of {}",
                     shown(path),
@@ -1415,7 +1416,16 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
                     place(manifest, state)
                 ),
             }),
-            None => Ok(()),
+            (Some((dir, manifest, state)), None) => Err(Error {
+                file: manifest.file.clone(),
+                line: state.line,
+                reason: format!(
+                    "the default {key} {} lies under the dir state {}",
+                    shown(path),
+                    shown(dir)
+                ),
+            }),
+            (None, _) => Ok(()),
         }
     };
     own("password_file", &config.password_file, given.password_file)?;

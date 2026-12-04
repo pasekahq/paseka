@@ -23,14 +23,15 @@ const LIVE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 pub struct Plan {
     /// The stdout lines.
     pub lines: Vec<String>,
-    /// One failure line per required state that is missing and for an R2 entry that cannot be
-    /// read; the run would exit 1.
+    /// One failure line per required state that is missing, per file or directory the scan of a
+    /// tree cannot read and for an R2 entry that cannot be read; the run would exit 1.
     pub failures: Vec<String>,
     /// One line per optional state that is skipped and per command skipped by its `requires`,
     /// also in `lines`.
     pub skipped: Vec<String>,
-    /// One line per file or directory the scan of a tree could not read, also in `lines`.
-    pub unreadable: Vec<String>,
+    /// The spool name a database found at each file or directory the scan of a tree cannot read
+    /// would have, or that its databases would have under it; the run keeps their copies.
+    pub unread: Vec<PathBuf>,
     /// The present `dir` and `file` states at their resolved paths, which restic reads directly.
     pub paths: Vec<PathBuf>,
     /// The databases a run copies, each once, in the order of the plan.
@@ -367,14 +368,18 @@ impl Planner<'_> {
             &mut found,
             &mut unreadable,
         );
-        out.extend(unreadable.iter().map(|line| format!("  {line}")));
-        self.plan.unreadable.extend(unreadable);
+        for (path, e) in unreadable {
+            self.plan.failures.push(format!(
+                "paseka-backup: plan: {} cannot be read: {e}",
+                shown(&path)
+            ));
+            self.plan.unread.push(found_name(&state.module, &path));
+        }
         // A tree nested in another tree finds the same databases; each is copied once.
         self.declared
             .extend(found.iter().map(|(_, resolved)| resolved.clone()));
         for (db, _) in found {
-            let inner = db.strip_prefix("/").unwrap_or(&db);
-            let spool_name = Path::new(&state.module).join(".found").join(inner);
+            let spool_name = found_name(&state.module, &db);
             self.plan.lines.push(format!(
                 "  sqlite found {} -> {} (check auto)",
                 shown(&db),
@@ -467,31 +472,41 @@ pub(crate) fn shown_argv(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// `<module>/.found/<path without its leading />`, the spool name of a database found at `path`.
+fn found_name(module: &str, path: &Path) -> PathBuf {
+    let inner = path.strip_prefix("/").unwrap_or(path);
+    Path::new(module).join(".found").join(inner)
+}
+
 /// Databases under `dir` outside `patterns` whose resolved path is not in `declared`, in byte
-/// order of names, each with its resolved path; one `unreadable` line per entry it cannot read.
+/// order of names, each with its resolved path; in `unreadable` each directory or entry it
+/// cannot read, with the error.
 fn walk(
     dir: &Path,
     patterns: &[String],
     declared: &[PathBuf],
     found: &mut Vec<(PathBuf, PathBuf)>,
-    unreadable: &mut Vec<String>,
+    unreadable: &mut Vec<(PathBuf, std::io::Error)>,
 ) {
-    let entries = match fs::read_dir(dir) {
+    let mut entries = match fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>) {
         Ok(entries) => entries,
         Err(e) => {
-            unreadable.push(format!("unreadable {}: {e}", shown(dir)));
+            unreadable.push((dir.to_owned(), e));
             return;
         }
     };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
     entries.sort_by(|a, b| a.file_name().as_bytes().cmp(b.file_name().as_bytes()));
     for entry in entries {
         let path = entry.path();
         if patterns.iter().any(|p| excludes(p, &path)) {
             continue;
         }
-        let Ok(kind) = entry.file_type() else {
-            continue;
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(e) => {
+                unreadable.push((path, e));
+                continue;
+            }
         };
         if kind.is_dir() {
             walk(&path, patterns, declared, found, unreadable);
@@ -502,7 +517,7 @@ fn walk(
                     found.push((path, resolved));
                 }
                 Ok(_) => {}
-                Err(e) => unreadable.push(format!("unreadable {}: {e}", shown(&path))),
+                Err(e) => unreadable.push((path, e)),
             }
         }
     }
