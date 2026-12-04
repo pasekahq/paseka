@@ -13,13 +13,14 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c4g::ErrorClass;
+use paseka_contracts::routes;
 use serde_json::{Map, Value, json};
 
 use crate::agent::Ended;
 use crate::gateway::Error;
 use crate::mcp::TOOL_NAME_PREFIX;
 use crate::tools::realpath;
-use crate::{compress, night, trace};
+use crate::trace;
 
 /// Version of the journal's line format.
 pub const VERSION: u64 = 1;
@@ -46,12 +47,6 @@ const TRIGGERS: &[&str] = &["threshold", "context_too_long", "proactive_prune"];
 /// Longest [`Field::Token`].
 const TOKEN_CHARS: usize = 128;
 
-/// The route aliases paseka itself names: the one route of the install template
-/// (`deploy/paseka.toml.in`, `deploy/qb/gateway.toml.in`) and the engine's default routes of
-/// compaction and the night gardener. Any other alias is the owner's and leaves as
-/// [`CUSTOM_ROUTE`].
-const PASEKA_ROUTES: &[&str] = &["main", compress::DEFAULT_ROUTE, night::DEFAULT_ROUTE];
-
 /// What an owner's own route alias becomes.
 const CUSTOM_ROUTE: &str = "custom";
 
@@ -69,7 +64,7 @@ enum Field {
     /// A [`Field::Token`] naming a tool; a tool of an MCP server (`mcp__<server>__<tool>`) is kept
     /// as [`MCP_TOOL`].
     ToolName,
-    /// A [`Field::Token`] naming a route alias; one paseka does not name ([`PASEKA_ROUTES`]) is
+    /// A [`Field::Token`] naming a route alias; one paseka does not name ([`routes::ALL`]) is
     /// kept as [`CUSTOM_ROUTE`].
     RouteAlias,
     OneOf(&'static [&'static str]),
@@ -194,7 +189,7 @@ impl Field {
             }
             RouteAlias => {
                 let alias = value.as_str().filter(|s| is_token(s))?;
-                let alias = if PASEKA_ROUTES.contains(&alias) {
+                let alias = if routes::ALL.contains(&alias) {
                     alias
                 } else {
                     CUSTOM_ROUTE
@@ -500,7 +495,7 @@ mod tests {
             Value::Object(project(&turn("vlads-private-route")).unwrap()),
             json!({"kind": "turn", "route": "custom"})
         );
-        for alias in ["main", "compact", "small"] {
+        for alias in routes::ALL {
             assert_eq!(
                 Value::Object(project(&turn(alias)).unwrap()),
                 json!({"kind": "turn", "route": alias})

@@ -150,8 +150,8 @@ nothing installs into root's home.
     and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none:
     the gateway's socket `/run/user/<uid>/qb-gateway/gateway.sock`, which `qb.socket` of
     `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
-    `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the route
-    `main` on the role's step 1. The gateway admits its own uid without a `[[clients]]` entry, and
+    `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the routes
+    `main`, `compact` and `small` on the role's step 1. The gateway admits its own uid without a `[[clients]]` entry, and
     the engine, its user unit or the system unit with its proxy, runs as NAME, so the file has
     none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
     `qb-gateway.service.d/10-paseka-qb.conf` from `deploy/qb/qb-gateway.conf`, which runs

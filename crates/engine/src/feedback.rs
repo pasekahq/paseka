@@ -14,6 +14,7 @@ use paseka_contracts::generated::c6::{
     BugStory, DraftBugReport, DraftBugReportRequest, DraftBugReportRequestLanguage, WindowMessage,
     WindowMessageFrom,
 };
+use paseka_contracts::routes;
 
 use crate::agent::{side_turn, text, text_message};
 use crate::gateway::Client;
@@ -192,7 +193,7 @@ pub fn draft_bug_report(
     let route = request
         .route
         .clone()
-        .unwrap_or_else(|| "compact".to_owned());
+        .unwrap_or_else(|| routes::COMPACT.to_owned());
     let record = serde_json::json!({
         "owner_description": cut(&request.description, 2000),
         "messages": answer.window,

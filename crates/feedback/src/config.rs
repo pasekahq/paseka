@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::config::{self, Config, Value};
+use paseka_contracts::routes;
 
 use crate::time;
 
@@ -161,7 +162,7 @@ impl Settings {
             positive: emoji(POSITIVE),
             bug_drafts_per_day: 5,
             c6_socket: None,
-            bug_route: "compact".to_owned(),
+            bug_route: routes::COMPACT.to_owned(),
             bug_window: 6,
             endpoint: Endpoint::parse(DEFAULT_ENDPOINT).ok().flatten(),
             issue_link: false,
@@ -217,7 +218,7 @@ impl Settings {
                 .find_map(|p| entry.key.strip_prefix(p))
                 .and_then(|rest| rest.split('.').next());
             if let Some(name) = name
-                && !["main", "compact", "small"].contains(&name)
+                && !routes::ALL.contains(&name)
                 && !s.owner_names.iter().any(|n| n == name)
             {
                 s.owner_names.push(name.to_owned());

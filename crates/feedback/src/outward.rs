@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use paseka_contracts::generated::{c13, c14};
+use paseka_contracts::routes;
 use serde_json::{Map, Value};
 
 use crate::time;
@@ -78,9 +79,9 @@ pub fn tool_name(raw: &str) -> String {
 /// The route alias that may leave for `raw`: paseka's own, else `custom`.
 pub fn route(raw: Option<&str>) -> c13::RouteAlias {
     match raw {
-        Some("main") => c13::RouteAlias::Main,
-        Some("compact") => c13::RouteAlias::Compact,
-        Some("small") => c13::RouteAlias::Small,
+        Some(routes::MAIN) => c13::RouteAlias::Main,
+        Some(routes::COMPACT) => c13::RouteAlias::Compact,
+        Some(routes::SMALL) => c13::RouteAlias::Small,
         _ => c13::RouteAlias::Custom,
     }
 }

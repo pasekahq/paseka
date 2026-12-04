@@ -1,6 +1,6 @@
 # /etc/qb/qbd.toml written by deploy/bootstrap.sh in root mode; format: qb's docs/config.md at the
 # commit ecosystem.lock pins. The owner's Claude subscription as one vendor with its windows and one
-# login, the role of the gateway's route main, and the gateway as a client by bearer: qbd.service
+# login, the role of the gateway's routes, and the gateway as a client by bearer: qbd.service
 # runs with PrivateUsers=yes, which hides the callers' uids. A rerun keeps this file unless the
 # gateway's bearer changed.
 
