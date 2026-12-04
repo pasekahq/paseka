@@ -465,6 +465,53 @@ fn the_week_and_the_period_by_kind() {
 }
 
 #[test]
+fn the_week_table_carries_each_goals_state_by_day_and_for_the_week() {
+    let s = Store::new("period-states");
+    s.kind("отжимания", "count", "sum");
+    s.kind("бег", "km", "max");
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "day", "min": 20, "from": "2026-01-05"}),
+    );
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "отжимания", "period": "week", "min": 100, "from": "2026-01-05"}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "25 отжиманий", "kind": "отжимания", "amount": 25, "at": "2026-01-13 08:00"}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "пробежал 5 км", "kind": "бег", "amount": 5, "at": "2026-01-13 09:00"}),
+    );
+    let week = s.ok("activity_period", json!({"to": "2026-01-15", "week": true}));
+    let days = week["days"].as_array().unwrap();
+    // Monday without an entry is 0, under its day goal; Tuesday met; a kind without a goal has no state.
+    assert_eq!(days[0]["states"], json!({"Отжимания, раз": "under"}));
+    assert_eq!(days[1]["states"], json!({"Отжимания, раз": "met"}));
+    // The week's goal judged on the last day shown: 25 of 100.
+    assert_eq!(week["sums_states"], json!({"Отжимания, раз": "under"}));
+    // A week before the goals were set has no states.
+    let before = s.ok("activity_period", json!({"to": "2025-12-31", "week": true}));
+    assert!(
+        before["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["states"] == json!({}))
+    );
+    assert_eq!(before["sums_states"], json!({}));
+    // A plain period has the days' states and no week line.
+    let month = s.ok("activity_period", json!({"to": "2026-01-15", "days": 30}));
+    assert_eq!(
+        month["days"][27]["states"],
+        json!({"Отжимания, раз": "met"})
+    );
+    assert!(month.get("sums_states").is_none());
+}
+
+#[test]
 fn corrections_keep_the_previous_version() {
     let s = Store::new("correct");
     s.kind("отжимания", "count", "sum");

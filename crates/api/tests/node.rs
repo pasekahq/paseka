@@ -74,3 +74,10 @@ fn an_oauth_connector_shows_its_services_guide_consent_and_outcome() {
 fn weight_shows_its_last_value_chart_weigh_ins_and_hand_form() {
     node("weight_node.mjs");
 }
+
+/// The week table marks a cell by the goal state the plugin gives: met green, over and a finished day's under red, a
+/// cell without a goal plain, and today's under (or a running week's) not red.
+#[test]
+fn the_week_table_marks_met_and_missed_goals() {
+    node("goals_node.mjs");
+}

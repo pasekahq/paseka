@@ -727,7 +727,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{from, to, days: [{day, today, items, complete, totals}], sums, averages (complete days only)}"
+      "description": "{from, to, days: [{day, today, items, complete, totals, states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}}], sums, averages (complete days only)}"
     }
   },
   "nutrition_waiting": {

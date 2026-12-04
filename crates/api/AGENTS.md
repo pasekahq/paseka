@@ -26,7 +26,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `default-src 'self'`). One renderer per C12 component in `views.js`, registered as
   `RENDERERS.<type> = `; `assets::tests` checks that every component type has one. A plugin tab
   is drawn only from its view spec: never a page written for one plugin. `stat` shows unknown
-  (`null`) as a dash, never as 0, and no state line for state `unknown`. Three themes are three CSS files over the same DOM; a theme
+  (`null`) as a dash, never as 0, and no state line for state `unknown`. A `matrix` cell is green or red only by
+  the goal state the plugin gives beside it (a row's `states`, the answer's `sums_states`): `met` green,
+  `over` and `under` red, no state plain, and no red for `under` of today or of a period holding today. Three themes are three CSS files over the same DOM; a theme
   never needs a change of `app.js` or `views.js`. Strings are in `i18n.js`, Russian and English.
   The warning of the prompt editor is the owner's text, verbatim. Nothing names a tariff, a
   price or a payment.
