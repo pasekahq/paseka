@@ -150,7 +150,7 @@ string), a missing required key with `<key> is required`.
 | `keep_weekly` | integer | 4 | at least 0 |
 | `keep_monthly` | integer | 6 | at least 0; at least one `keep_*` above 0 |
 | `keep_tags` | array of strings | `[]` | each `[A-Za-z0-9._-]+`, not `nightly`; a snapshot carrying one of them is never forgotten |
-| `prune_weekday` | string | `"sun"` | `mon` to `sun`: the day of `--prune` and the sampled data check |
+| `prune_weekday` | string | `"sun"` | `mon` to `sun`: the weekday of the run's start in UTC that adds `--prune` and the sampled data check; a timer earlier in the local day than the host's UTC offset starts on the previous UTC day, so with the timer at 04:30 on a UTC+5 host `"sun"` prunes in the local Monday's run |
 
 `[replication]`, optional, Litestream's settings for every replicated database (section 16):
 
@@ -452,7 +452,8 @@ candidates, and among them one that also carries a listed tag is kept, so a snap
 hand with `restic tag --add final-2026` stays however old it gets. Then `restic check`, and on
 `prune_weekday` `restic check --read-data-subset=<n>/28` with `n` the ISO week number modulo 28
 plus 1, so 28 weeks read every pack once. The weekday and the week are those of the run's start
-in UTC.
+in UTC. A failed `forget` skips both checks, and a failed plain `check` skips the sampled data
+check, so that week's part is next read 28 weeks later.
 
 ### 10. Restore
 
@@ -467,7 +468,12 @@ in UTC.
   naming both files and the snapshot. When the live file is missing or was modified after the
   snapshot's time (restic's time with nanoseconds, compared in UTC), the comparison is skipped with
   one line and exit 0. An unknown REPO, a relative PATH, a non-empty DEST or a failed restore exit
-  1 with one line.
+  1 with one line. PATH goes to `--include` with each `*`, `?`, `[` and `\` escaped by `\`, which
+  restic's filter (`filepath.Match` per path component) reads as that character, so the pattern
+  matches PATH alone.
+- `restore`, `restore-test`, the snapshot listing of `restore-test` and `init`'s probe
+  `restic cat config` take a non-exclusive lock and pass `--retry-lock 10m`, as the run's commands
+  do, so they wait out the weekly prune's exclusive lock of the same repository.
 
 Amended 2026-12-04 (hotfix): with restic 0.17.0 or newer, `restore` and `restore-test` pass
 `--exclude-xattr system.posix_acl_access --exclude-xattr system.posix_acl_default`. A POSIX ACL

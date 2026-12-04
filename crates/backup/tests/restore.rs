@@ -139,6 +139,8 @@ fn restore_test_compares_by_sha256_and_skips_a_missing_or_newer_live_file() {
         "--tag",
         "nightly",
         "--json",
+        "--retry-lock",
+        "10m",
     ]);
     let restore = |n: u8| {
         args(&[
@@ -148,6 +150,8 @@ fn restore_test_compares_by_sha256_and_skips_a_missing_or_newer_live_file() {
             &s(&dest(n)),
             "--include",
             &s(&live),
+            "--retry-lock",
+            "10m",
         ])
     };
     let calls = |n: u8| -> Vec<Vec<String>> {
@@ -201,6 +205,50 @@ fn restore_test_compares_by_sha256_and_skips_a_missing_or_newer_live_file() {
     assert!(restored(4).is_file());
 
     assert_eq!(root.restic_calls()[9..], calls(4));
+}
+
+#[test]
+fn restore_test_escapes_glob_characters_so_only_the_named_file_is_restored() {
+    let root = account("");
+    let dir = root.srv.join(r"g*?[1]\x");
+    let live = dir.join("a[1].txt");
+    let twin = dir.join("a1.txt");
+    write(&live, "bracketed\n");
+    write(&root.stored(&live), "bracketed\n");
+    write(&root.stored(&twin), "twin\n");
+    set_mtime(&live, snapshot_time(-1));
+    let dest = root.path.join("dest");
+
+    let out = root.run(&["restore-test", "local", &s(&live), &s(&dest)]);
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    assert_eq!(
+        stdout(&out).last(),
+        Some(&format!(
+            "restore-test: ok, {} has the same sha256",
+            s(&live)
+        ))
+    );
+    let pattern = format!(r"{}/g\*\?\[1]\\x/a\[1].txt", s(&root.srv));
+    let restore = root.restic_calls().pop().expect("call");
+    assert_eq!(
+        restore[2..],
+        args(&[
+            "restore",
+            SNAPSHOT,
+            "--target",
+            &s(&dest),
+            "--include",
+            &pattern,
+            "--retry-lock",
+            "10m",
+        ])
+    );
+    let restored_dir = dest.join(dir.strip_prefix("/").expect("absolute"));
+    let names: Vec<_> = fs::read_dir(&restored_dir)
+        .expect("restored")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["a[1].txt"]);
 }
 
 #[test]
@@ -358,17 +406,8 @@ fn restore_moves_each_database_copy_to_its_source_path_and_checks_it() {
             vec!["version".to_owned()],
             [
                 vec!["--repo".to_owned(), s(&root.repo())],
-                args(&[
-                    "restore",
-                    "latest",
-                    "--target",
-                    &s(&target),
-                    "--host",
-                    HOST,
-                    "--tag",
-                    "nightly",
-                    "--verify",
-                ]),
+                args(&["restore", "latest", "--target", &s(&target), "--host", HOST]),
+                args(&["--tag", "nightly", "--verify", "--retry-lock", "10m"]),
             ]
             .concat(),
         ]

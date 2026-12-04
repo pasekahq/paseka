@@ -145,7 +145,7 @@ fn backup_probes_inits_and_copies_to_r2_with_its_keys_only_in_its_commands_envir
             on(&near, backup_args(&root, "paseka")),
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
-            on(URL, words(&["cat", "config"])),
+            on(URL, words(&["cat", "config", "--retry-lock", "10m"])),
             on(
                 URL,
                 words(&[

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::config::{Config, R2, Repository};
-use crate::restic::{Restic, ended, sftp_options, url_arg};
+use crate::restic::{RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::run::Report;
 use crate::{Dirs, shown};
 
@@ -95,7 +95,7 @@ fn one(restic: &Restic, config: &Config, repository: &Repository, report: &mut R
 /// How the call failed, as [`Restic::run`] says it.
 pub(crate) fn exists(restic: &Restic, repository: &Repository) -> Result<bool, String> {
     let mut probe = restic.command(Some(repository));
-    probe.args(["cat", "config"]);
+    probe.args(["cat", "config"]).args(RETRY_LOCK);
     restic.run(probe).map(|out| out.status.success())
 }
 
