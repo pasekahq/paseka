@@ -5,6 +5,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use common::{Root, make_db, s, state, stderr, stdout, write};
@@ -448,4 +449,50 @@ fn with_replication_on_and_no_r2_entry_restic_reads_the_file_replica_directory()
         stdout(&out)
     );
     assert!(root.last_files_from().contains(&s(&replica)));
+}
+
+#[test]
+fn with_replication_off_a_replicate_state_is_copied_listed_and_kept_like_any_other() {
+    let root = Root::new();
+    root.initialised();
+    let app = root.srv.join("app.db");
+    make_db(&app, "WAL", 1);
+    root.without_core("", &state(&app, "sqlite", "replicate = true\n"));
+    let copy = root.spool().join("example/app.db");
+
+    let plan = root.run(&["plan"]);
+    let first = root.run(&["backup"]);
+    let inode = fs::metadata(&copy).expect("the copy").ino();
+    let second = root.run(&["backup"]);
+
+    assert_eq!(
+        (plan.status.code(), stderr(&plan)),
+        (Some(0), String::new())
+    );
+    let lines = stdout(&plan);
+    assert!(
+        lines.contains(&format!(
+            "sqlite example {} -> {} (check auto)",
+            s(&app),
+            s(&copy)
+        )),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("replicat"))
+            .collect::<Vec<_>>(),
+        [&OFF.to_owned()]
+    );
+    for out in [&first, &second] {
+        assert_eq!(
+            (out.status.code(), stderr(out)),
+            (Some(0), String::new()),
+            "{:?}",
+            stdout(out)
+        );
+    }
+    assert_eq!(fs::metadata(&copy).expect("the copy").ino(), inode);
+    assert!(root.last_files_from().contains(&s(&copy)));
 }

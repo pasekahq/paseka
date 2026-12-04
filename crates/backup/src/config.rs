@@ -109,7 +109,7 @@ pub struct Config {
 /// `[replication]` with the replicated databases (ADR-0118 section 16).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replication {
-    /// Off, no database is replicated and every one goes into the spool and restic as before.
+    /// Off: no database is replicated; every one goes into the spool and restic.
     pub enabled: bool,
     /// Litestream's `sync-interval`.
     pub sync_interval: String,
@@ -404,6 +404,8 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
             Ok(toml) => replicated(&mut config, toml.as_ref())?,
             Err(e) => return Err(toml_refusal(&dirs.paseka_toml, e)),
         }
+    } else {
+        clear_replicate(&mut config.manifests);
     }
     config.r2 = match r2_target(dirs, &paseka_toml) {
         Ok(Some(target)) => {
@@ -1443,6 +1445,16 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Sets `replicate` of every `sqlite` state to false: with replication off, such a state is
+/// copied into the spool like any other.
+fn clear_replicate(manifests: &mut [Manifest]) {
+    for state in manifests.iter_mut().flat_map(|m| &mut m.states) {
+        if let Kind::Sqlite { replicate, .. } = &mut state.kind {
+            *replicate = false;
+        }
+    }
 }
 
 /// Fills `config.replication.databases`: the core's of `paseka.toml` when `core`, then each

@@ -609,7 +609,8 @@ real daily change; Litestream ships only the WAL frames written since its last s
   `identities` and `recipients` of a replica); the 0.5 line, rebuilt on its LTX format, has no age
   encryption, and a replica in R2 must not be readable by whoever holds the bucket's keys.
 - Opt-in: `[replication] enabled` is `false` by default, and while it is false no database is
-  replicated, `paseka.toml` is read only for the stash, every database is copied and given to
+  replicated, the `replicate` key of a `sqlite` state is checked but ignored, so that state is
+  copied into the spool like any other, `paseka.toml` is read only for the stash, every database is copied and given to
   restic, `plan` prints one line saying replication is off and how to turn it on, and
   `litestream-config` prints that line with exit 0. A host turns it on once Litestream runs there,
   so that no database is left without a backup in between.
