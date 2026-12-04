@@ -1693,6 +1693,32 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
             "states": Value::Object(states),
         }));
     }
+    let mut out = averages_lines(&means, &shares);
+    let totals: Map<String, Value> = means
+        .iter()
+        .map(|(k, mean)| {
+            (
+                k.clone(),
+                json!({"sum": values::round(mean.sum), "complete_days": mean.days}),
+            )
+        })
+        .collect();
+    out.insert("from".to_owned(), json!(time::date(end - count + 1)));
+    out.insert("to".to_owned(), json!(to));
+    out.insert("days".to_owned(), json!(rows));
+    out.insert("sums".to_owned(), Value::Object(totals));
+    out.insert("averages_over".to_owned(), json!("complete days only"));
+    out.insert("totals_without_today".to_owned(), json!(without_today));
+    Ok(Value::Object(out))
+}
+
+/// The averages of a period with their days, states and goals (`averages`, `averages_days`,
+/// `averages_states`, `averages_goals`): each nutrient's mean, and each share as the share of the
+/// summed grams in the summed energy, which is also what is judged.
+fn averages_lines(
+    means: &BTreeMap<String, Mean>,
+    shares: &BTreeMap<&'static str, (f64, f64, Mean)>,
+) -> Map<String, Value> {
     let mut averages = Map::new();
     let mut averages_days = Map::new();
     let mut averages_states = Map::new();
@@ -1709,10 +1735,10 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
             );
         }
     };
-    for (k, mean) in &means {
+    for (k, mean) in means {
         put(k, mean.value(), None, mean);
     }
-    for (key, (grams_kcal, energy, mean)) in &shares {
+    for (key, (grams_kcal, energy, mean)) in shares {
         let value = if *energy > 0.0 {
             values::round(grams_kcal / energy * 100.0)
         } else {
@@ -1721,27 +1747,12 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
         // The share of the sums is what is shown and what is judged.
         put(key, value, Some(value), mean);
     }
-    let totals: Map<String, Value> = means
-        .iter()
-        .map(|(k, mean)| {
-            (
-                k.clone(),
-                json!({"sum": values::round(mean.sum), "complete_days": mean.days}),
-            )
-        })
-        .collect();
-    Ok(json!({
-        "from": time::date(end - count + 1),
-        "to": to,
-        "days": rows,
-        "sums": Value::Object(totals),
-        "averages": Value::Object(averages),
-        "averages_over": "complete days only",
-        "averages_days": Value::Object(averages_days),
-        "averages_states": Value::Object(averages_states),
-        "averages_goals": Value::Object(averages_goals),
-        "totals_without_today": without_today,
-    }))
+    let mut out = Map::new();
+    out.insert("averages".to_owned(), Value::Object(averages));
+    out.insert("averages_days".to_owned(), Value::Object(averages_days));
+    out.insert("averages_states".to_owned(), Value::Object(averages_states));
+    out.insert("averages_goals".to_owned(), Value::Object(averages_goals));
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
