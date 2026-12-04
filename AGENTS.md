@@ -90,7 +90,8 @@ cargo build --release --locked -p paseka-engine --features web-loopback-http --b
 
 CI also runs `cargo deny check`, the MSRV check (1.89, without `xtask`), the ADR gate, schema
 compatibility against the base revision, the engine's contract test against qb built at
-the pin (job `qb-contract`, ADR-0038 section 6), the reproducible release with the install
+the pin with the vendored C4G compared byte for byte with qb's `docs/openapi-gateway.json` there
+(job `qb-contract`, `ci/c4g_pin_check.py`, ADR-0038 section 6), the reproducible release with the install
 script test (job `release`, ADR-0042 section 10), the garden's retrieval eval on the synthetic
 gold set (job `garden-eval`, ADR-0045 section 5), its ONNX path on a tiny model written at
 run time (job `garden-onnx`, ADR-0047 section 8) and its encoder engine path on a tiny checkpoint

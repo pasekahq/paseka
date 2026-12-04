@@ -236,6 +236,9 @@ jobs:
       - name: Unit tests of the docs-only CI selection
         timeout-minutes: 2
         run: python3 -m unittest ci.test_ci_selection
+      - name: Unit tests of the vendored C4G check against the qb pin
+        timeout-minutes: 2
+        run: python3 ci/test_c4g_pin_check.py
       # The README and docs/install.md run the scripts of deploy/ they name from a checkout
       # (`deploy/bootstrap.sh --release-dir ...`): each must be mode 100755 in git, else
       # Permission denied.
@@ -626,6 +629,14 @@ jobs:
           print(f"artifact={qb.get('artifact', '')}")
           print(f"sha256={qb.get('sha256', '')}")
           EOF
+      - name: Vendored C4G equals qb's at the pin
+        env:
+          QB_REPO: ${{ steps.pin.outputs.repo }}
+          QB_COMMIT: ${{ steps.pin.outputs.commit }}
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+            -o "$RUNNER_TEMP/openapi-gateway.json" "$QB_REPO/raw/$QB_COMMIT/docs/openapi-gateway.json"
+          python3 ci/c4g_pin_check.py "$RUNNER_TEMP/openapi-gateway.json" contracts/c4g-qb-gateway.openapi.json
       # A pin with a release artifact tests that binary, as a host installs it (ADR-0038 section 1).
       - name: Download qb's release binary at the pin
         if: steps.pin.outputs.artifact != ''
