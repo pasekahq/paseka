@@ -81,3 +81,12 @@ fn weight_shows_its_last_value_chart_weigh_ins_and_hand_form() {
 fn the_week_table_marks_met_and_missed_goals() {
     node("goals_node.mjs");
 }
+
+/// The week table's footer: with today left out by the plugin, "Total without today" and "Average
+/// without today"; the averages' goal states marked as finished days (under red even in a running
+/// week), their titles naming the days and the goal; a past week's plain "Total" and "Average"; a
+/// day of the table picking the page's day.
+#[test]
+fn the_week_table_shows_the_average_without_today_against_the_goals() {
+    node("averages_node.mjs");
+}

@@ -221,6 +221,9 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .matrix th[scope="row"], .matrix thead th:first-child { text-align: left; font-weight: 500; }
 .matrix tr.is-today th, .matrix tr.is-today td { background: var(--bg); }
 .today-mark { font-size: 12px; color: var(--muted); font-weight: 400; }
+.matrix-pick { font: inherit; text-decoration-color: var(--line); }
+.matrix-pick[aria-pressed="true"] { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+.matrix tfoot tr.matrix-sums + tr.matrix-averages th, .matrix tfoot tr.matrix-sums + tr.matrix-averages td { border-top-width: 1px; }
 .matrix tfoot th, .matrix tfoot td { border-bottom: 0; border-top: 1.5px solid var(--text); font-weight: 600; }
 /* A cell's goal state from the plugin (C12 `matrix` `states`): green met, red missed, in every theme;
    the selector outranks a theme's today row. */

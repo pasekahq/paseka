@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::tools::{
-    Ctx, Entry, Fail, Judged, Kind, all_kinds, capital, entries_between, entry_json, invalid,
-    judged_on, unit_label, value_of,
+    Ctx, Entry, Fail, Goal, Judged, Kind, all_kinds, capital, entries_between, entry_json, goal_on,
+    invalid, judged_on, state_of, unit_label, value_of,
 };
 use crate::{amount, entry, time};
 
@@ -32,6 +32,10 @@ pub struct PeriodArgs {
     days: Option<i64>,
     #[serde(default)]
     week: bool,
+    /// Sums and averages over the finished days only: today, while it runs, is left out of
+    /// them (the tables' "average without today").
+    #[serde(default)]
+    exclude_today: bool,
 }
 
 /// The longest period a view asks, days.
@@ -258,19 +262,32 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
         let states = goal_states(conn, ctx, n, "day", &kinds)?;
         rows.push(json!({"day": d, "totals": totals, "states": states}));
     }
-    let sums: Map<String, Value> = kinds
-        .iter()
-        .zip(&labels)
-        .zip(&columns)
-        .map(|((k, label), column)| {
-            let total = if k.is_max() {
-                column.iter().copied().max().unwrap_or(0)
-            } else {
-                column.iter().sum()
-            };
-            (label.clone(), amount::number(total))
-        })
+    // The days the sums and averages cover: all, or without today while it runs.
+    let counted: Vec<usize> = (from..)
+        .take(days.len())
+        .enumerate()
+        .filter(|&(_, n)| !(args.exclude_today && n == today))
+        .map(|(i, _)| i)
         .collect();
+    let without_today = counted.len() < days.len();
+    let mut sums = Map::new();
+    let mut averages = Map::new();
+    let mut averages_days = Map::new();
+    let mut averages_states = Map::new();
+    let mut averages_goals = Map::new();
+    for ((k, label), column) in kinds.iter().zip(&labels).zip(&columns) {
+        let values: Vec<i64> = counted.iter().map(|&i| column[i]).collect();
+        if values.is_empty() {
+            continue;
+        }
+        sums.insert(label.clone(), amount::number(total_of(k, &values)));
+        averages.insert(label.clone(), amount::number(mean(&values)));
+        averages_days.insert(label.clone(), json!(values.len()));
+        if let Some((state, goal)) = judged_average(conn, k, &days, column, &counted)? {
+            averages_states.insert(label.clone(), json!(state));
+            averages_goals.insert(label.clone(), goal);
+        }
+    }
     let mut out = json!({
         "from": first,
         "to": end,
@@ -278,12 +295,83 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
         "metrics": labels,
         "days": rows,
         "sums": sums,
+        "averages": averages,
+        "averages_days": averages_days,
+        "averages_states": averages_states,
+        "averages_goals": averages_goals,
+        "totals_without_today": without_today,
     });
     if args.week {
-        // The week's goals judged on the last day shown: the sums line is the week's value.
-        out["sums_states"] = Value::Object(goal_states(conn, ctx, last, "week", &kinds)?);
+        // The week's goals judged on the sums line's value: the week up to the last day shown,
+        // or to yesterday when today is left out.
+        let mut states = Map::new();
+        if let Some(&i) = counted.last() {
+            let on = time::date(from + i64::try_from(i).unwrap_or(0));
+            for ((k, label), column) in kinds.iter().zip(&labels).zip(&columns) {
+                if let Some(goal) = goal_on(conn, k.id, "week", &on)? {
+                    let values: Vec<i64> = counted.iter().map(|&i| column[i]).collect();
+                    states.insert(label.clone(), json!(state_of(total_of(k, &values), goal)));
+                }
+            }
+        }
+        out["sums_states"] = Value::Object(states);
     }
     Ok(out)
+}
+
+/// The state of the average of `k` over the `counted` of `days` and the goal it is judged
+/// against, judged as a day is: the mean of the days that had a day goal against the mean of their
+/// goals, so a day without a goal counts in the average, not in its state. None without such a day.
+fn judged_average(
+    conn: &Connection,
+    k: &Kind,
+    days: &[String],
+    column: &[i64],
+    counted: &[usize],
+) -> Result<Option<(&'static str, Value)>, Fail> {
+    let mut judged: Vec<(i64, Goal)> = Vec::new();
+    for &i in counted {
+        if let Some(goal) = goal_on(conn, k.id, "day", &days[i])? {
+            judged.push((column[i], goal));
+        }
+    }
+    if judged.is_empty() {
+        return Ok(None);
+    }
+    let bound = |pick: fn(&Goal) -> Option<i64>| {
+        let of: Vec<i64> = judged.iter().filter_map(|(_, g)| pick(g)).collect();
+        (!of.is_empty()).then(|| mean(&of))
+    };
+    let goal = Goal {
+        min: bound(|g| g.min),
+        max: bound(|g| g.max),
+    };
+    let value = mean(&judged.iter().map(|(v, _)| *v).collect::<Vec<_>>());
+    let mut target = Map::new();
+    if let Some(min) = goal.min {
+        target.insert("min".to_owned(), amount::number(min));
+    }
+    if let Some(max) = goal.max {
+        target.insert("max".to_owned(), amount::number(max));
+    }
+    target.insert("days".to_owned(), json!(judged.len()));
+    Ok(Some((state_of(value, goal), Value::Object(target))))
+}
+
+/// The total of `k` over the values of days: their sum, or a `max` kind's best day.
+fn total_of(k: &Kind, values: &[i64]) -> i64 {
+    if k.is_max() {
+        values.iter().copied().max().unwrap_or(0)
+    } else {
+        values.iter().sum()
+    }
+}
+
+/// The mean of `values`, thousandths, rounded to the nearest; 0 of none.
+fn mean(values: &[i64]) -> i64 {
+    let n = i64::try_from(values.len()).unwrap_or(1).max(1);
+    let sum: i64 = values.iter().sum();
+    (sum + n / 2).div_euclid(n)
 }
 
 /// The state (`met`, `under` or `over`) of each goal of `period` in force on `day`, by the label

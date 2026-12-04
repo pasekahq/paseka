@@ -846,7 +846,11 @@
           },
           refresh: draw,
         };
-        if (V.usesDay(spec)) drawDayBar(dayBar, today, draw);
+        // A day picked in a table (a `matrix` row) becomes the day bar's day, as its arrows do.
+        if (V.usesDay(spec)) {
+          ctx.selectDay = function (d) { if (d <= today && d !== state.day) { state.day = d; draw(); } };
+          drawDayBar(dayBar, today, draw);
+        }
         V.renderView(body, spec, ctx);
       };
       draw();
