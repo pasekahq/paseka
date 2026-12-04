@@ -1572,12 +1572,24 @@ fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail
                 slot.1 += 1;
             }
         }
+        // Each target's state as `nutrition_day` judges it; a day without a meal marks none.
+        let mut states = Map::new();
+        if items > 0
+            && let Value::Object(judged) = stats(&totals, &targets(ctx, &day))
+        {
+            for (key, stat) in judged {
+                if let Some(state @ ("met" | "under" | "over")) = stat["state"].as_str() {
+                    states.insert(key, json!(state));
+                }
+            }
+        }
         rows.push(json!({
             "day": day,
             "today": day == ctx.day,
             "items": items,
             "complete": complete,
             "totals": Value::Object(row),
+            "states": Value::Object(states),
         }));
     }
     let averages: Map<String, Value> = sums

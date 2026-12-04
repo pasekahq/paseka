@@ -222,6 +222,10 @@ details[open] > summary.rec-head .rec-text { white-space: normal; }
 .matrix tr.is-today th, .matrix tr.is-today td { background: var(--bg); }
 .today-mark { font-size: 12px; color: var(--muted); font-weight: 400; }
 .matrix tfoot th, .matrix tfoot td { border-bottom: 0; border-top: 1.5px solid var(--text); font-weight: 600; }
+/* A cell's goal state from the plugin (C12 `matrix` `states`): green met, red missed, in every theme;
+   the selector outranks a theme's today row. */
+table.matrix tr td.goal-met { background: #DCEFE2; color: #1F6B3D; }
+table.matrix tr td.goal-missed { background: #F8DEDA; color: #A8372C; }
 
 .series-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px 20px; }
 .series-title { font-size: 14px; color: var(--muted); margin-bottom: 4px; }

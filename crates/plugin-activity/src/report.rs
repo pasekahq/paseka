@@ -248,18 +248,16 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
     }
     let labels: Vec<String> = kinds.iter().map(|k| k.label(ctx.ru)).collect();
     let columns: Vec<Vec<i64>> = kinds.iter().map(|k| per_day(k, &days, &entries)).collect();
-    let rows: Vec<Value> = days
-        .iter()
-        .enumerate()
-        .map(|(i, d)| {
-            let totals: Map<String, Value> = labels
-                .iter()
-                .zip(&columns)
-                .map(|(label, column)| (label.clone(), amount::number(column[i])))
-                .collect();
-            json!({"day": d, "totals": totals})
-        })
-        .collect();
+    let mut rows: Vec<Value> = Vec::with_capacity(days.len());
+    for (i, (n, d)) in (from..).zip(&days).enumerate() {
+        let totals: Map<String, Value> = labels
+            .iter()
+            .zip(&columns)
+            .map(|(label, column)| (label.clone(), amount::number(column[i])))
+            .collect();
+        let states = goal_states(conn, ctx, n, "day", &kinds)?;
+        rows.push(json!({"day": d, "totals": totals, "states": states}));
+    }
     let sums: Map<String, Value> = kinds
         .iter()
         .zip(&labels)
@@ -273,12 +271,39 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
             (label.clone(), amount::number(total))
         })
         .collect();
-    Ok(json!({
+    let mut out = json!({
         "from": first,
         "to": end,
         "week": args.week,
         "metrics": labels,
         "days": rows,
         "sums": sums,
-    }))
+    });
+    if args.week {
+        // The week's goals judged on the last day shown: the sums line is the week's value.
+        out["sums_states"] = Value::Object(goal_states(conn, ctx, last, "week", &kinds)?);
+    }
+    Ok(out)
+}
+
+/// The state (`met`, `under` or `over`) of each goal of `period` in force on `day`, by the label
+/// of its kind among `kinds`, judged as `activity_day` judges it ([`judged_on`]); a kind without
+/// such a goal has no key. The tables mark their cells by it (C12 `matrix`, ADR-0147 section 9).
+fn goal_states(
+    conn: &Connection,
+    ctx: &Ctx,
+    day: i64,
+    period: &str,
+    kinds: &[Kind],
+) -> Result<Map<String, Value>, Fail> {
+    Ok(judged_on(conn, day)?
+        .into_iter()
+        .filter(|j| j.period == period)
+        .filter_map(|j| {
+            kinds
+                .iter()
+                .find(|k| k.id == j.kind.id)
+                .map(|k| (k.label(ctx.ru), json!(j.state)))
+        })
+        .collect())
 }
