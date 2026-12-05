@@ -78,7 +78,10 @@ const MIN_SUMMARY_TOKENS: usize = 2000;
 const SUMMARY_RATIO: f64 = 0.20;
 const SUMMARY_TOKENS_CEILING: usize = 10_000;
 const PRUNE_MIN_CHARS: usize = 200;
-const CHARS_PER_TOKEN: usize = 4;
+/// Tokens per five ASCII characters, and per five other characters outside the CJK ranges
+/// (Cyrillic, ...), of the rough estimate (ADR-0168, measured on the engine's own requests).
+const ASCII_TOKENS_PER_5_CHARS: usize = 2;
+const OTHER_TOKENS_PER_5_CHARS: usize = 3;
 const MAX_TAIL_MESSAGE_FLOOR: usize = 8;
 const PRESSURE_KEEP_RECENT_MESSAGES: usize = 3;
 const RESTART_HANDOFF_PROBE_EXTRA_MESSAGES: usize = 4;
@@ -1545,36 +1548,43 @@ fn unflatten(rows: Vec<Row>) -> Vec<Message> {
     messages
 }
 
-/// Rough tokens of `text`: one per CJK character, one per four other characters, rounded up.
+/// Rough tokens of `text` (ADR-0168): one per CJK character, two per five ASCII characters,
+/// three per five other characters, rounded up.
 pub fn estimate_tokens_rough(text: &str) -> usize {
     if text.is_empty() {
         return 0;
     }
     if text.is_ascii() {
-        return text.len().div_ceil(CHARS_PER_TOKEN);
+        return (text.len() * ASCII_TOKENS_PER_5_CHARS).div_ceil(5);
     }
-    let (mut dense, mut sparse) = (0, 0);
+    let (mut dense, mut ascii, mut other) = (0, 0, 0);
     for c in text.chars() {
         if matches!(c, '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}'
             | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')
         {
             dense += 1;
+        } else if c.is_ascii() {
+            ascii += 1;
         } else {
-            sparse += 1;
+            other += 1;
         }
     }
-    dense + usize::div_ceil(sparse, CHARS_PER_TOKEN)
+    dense + (ascii * ASCII_TOKENS_PER_5_CHARS + other * OTHER_TOKENS_PER_5_CHARS).div_ceil(5)
 }
 
-/// Tokens of a row in the tail walks: its content plus each tool call as sent.
+/// Tokens of a row in the tail walks: its content as the request escapes it, plus each tool
+/// call and each thinking block of an assistant row as sent (ADR-0168).
 fn budget_tokens(row: &Row) -> usize {
-    let calls: usize = row
+    let blocks: usize = row
         .blocks
         .iter()
-        .filter(|b| row.kind == Kind::Assistant && b.r#type == BlockType::ToolUse)
+        .filter(|b| {
+            row.kind == Kind::Assistant
+                && matches!(b.r#type, BlockType::ToolUse | BlockType::Thinking)
+        })
         .map(|b| estimate_tokens_rough(&serde_json::to_string(b).unwrap_or_default()))
         .sum();
-    estimate_tokens_rough(&row.text()) + 10 + calls
+    estimate_tokens_rough(&serde_json::to_string(&row.text()).unwrap_or_default()) + 10 + blocks
 }
 
 /// Tokens of a row as the request carries it.

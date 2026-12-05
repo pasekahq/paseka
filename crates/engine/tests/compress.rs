@@ -24,6 +24,7 @@ use paseka_engine::agent::{
 use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
 use paseka_engine::compress::{
     Compaction, Compression, Compressor, Error, Prune, Settings, Skip, Summary, Window,
+    estimate_tokens_rough,
 };
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::{Home, Journal, Turn};
@@ -1683,4 +1684,61 @@ fn a_compaction_written_before_the_rehome_stays_in_the_owner_session() {
         journal.messages(background(&journal, &home).id).unwrap(),
         live
     );
+}
+
+/// A Cyrillic word and a space, seven characters.
+const CYRILLIC_WORD: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} ";
+
+#[test]
+fn the_rough_estimate_weighs_ascii_cyrillic_and_cjk_as_measured() {
+    assert_eq!(estimate_tokens_rough(""), 0);
+    assert_eq!(estimate_tokens_rough(&"x".repeat(1000)), 400);
+    let event = json!({"event": "mail", "body": "a\n\"quoted\"\n".repeat(50)}).to_string();
+    assert_eq!(estimate_tokens_rough(&event), (event.len() * 2).div_ceil(5));
+    assert_eq!(estimate_tokens_rough(&"\u{44f}".repeat(1000)), 600);
+    let russian = CYRILLIC_WORD.repeat(100);
+    assert_eq!(estimate_tokens_rough(&russian), (600 * 3 + 100 * 2) / 5);
+    assert_eq!(estimate_tokens_rough(&"\u{4e00}".repeat(10)), 10);
+    assert_eq!(
+        estimate_tokens_rough(&format!("{}ab", "\u{4e00}".repeat(10))),
+        11
+    );
+}
+
+/// A user row of Cyrillic text and an assistant row with a thinking block, as the engine
+/// stores a vendor's thinking: an empty text and a signature.
+fn cyrillic_exchange() -> [Message; 2] {
+    let opaque = json!({"type": "thinking", "thinking": "", "signature": "A".repeat(600)});
+    [
+        user(&CYRILLIC_WORD.repeat(57)),
+        assistant(vec![
+            block(json!({"type": "thinking", "vendor": "v", "opaque": opaque.to_string()})),
+            text_block("ok"),
+        ]),
+    ]
+}
+
+#[test]
+fn the_tail_weighs_cyrillic_text_and_thinking_blocks_against_its_budget() {
+    let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
+    let messages: Vec<Message> = (0..30).flat_map(|_| cyrillic_exchange()).collect();
+    // Budget 0.2 x 10,000 = 2,000 tokens, soft 3,000. An exchange weighs about 530 tokens
+    // (the Cyrillic row about 240, the thinking block about 280); at one token per four
+    // characters and without its thinking it weighed about 120, and the tail kept 49 rows.
+    let window = Window {
+        context_length: 200_000,
+        threshold_tokens: 10_000,
+    };
+    let compression = compressor(&fake, SLOW)
+        .compress(&messages, window, NOW, &Interrupt::new())
+        .unwrap();
+    let Compression::Compacted { messages: kept, .. } = compression else {
+        panic!("not compacted: {compression:?}");
+    };
+    let tail = kept.len() - 4;
+    assert!(
+        (8..=12).contains(&tail),
+        "{tail} rows kept after the summary"
+    );
+    assert_eq!(kept[kept.len() - 2..], cyrillic_exchange());
 }

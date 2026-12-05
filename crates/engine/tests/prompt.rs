@@ -282,8 +282,9 @@ fn the_working_directory_is_read_past_a_home_line_without_one_after_it() {
     );
 }
 
-/// Tokens the shipped core may take by the engine's rough estimate.
-const CORE_TOKEN_CEILING: usize = 384;
+/// Tokens the shipped core may take by the engine's rough estimate: 1,536 ASCII characters,
+/// 384 tokens at four characters a token before ADR-0168.
+const CORE_TOKEN_CEILING: usize = 615;
 
 /// The core under the config file `text` in a scratch directory, with `env` for its variables.
 fn core_of(
