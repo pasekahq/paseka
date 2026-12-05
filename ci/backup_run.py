@@ -1073,6 +1073,8 @@ def move_into_place(restore_dir: Path, paths: list[Path], stamp: str) -> None:
             current = Path(f"{path}{suffix}")
             if current.exists():
                 current.rename(f"{current}.before-restore-{stamp}")
+        # A synthetic home lacks the parents the bootstrap makes on a real host.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         (restore_dir / path.relative_to("/")).rename(path)
 
 
@@ -1080,6 +1082,7 @@ def fresh_host(work: Path) -> str:
     """The runbook ``docs/runbooks/fresh-host-restore.md`` from A's backup to B's databases."""
     base = work / "fresh-host"
     home, bucket, kept = base / "home", base / "bucket", base / "kept"
+    base.mkdir(mode=0o700)
     bindir = litestream_unpack(base, base / "litestream-bin").parent
     env = host_env(home, bindir)
     dbs, inbox, key = old_host(home, bucket)
@@ -1142,6 +1145,7 @@ def fresh_host(work: Path) -> str:
         raise Failure(f"plan on B lists {planned}, not {sorted(dbs.values())}")
     for db in planned:
         output = Path(f"{db}.replica-restore")
+        db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         has(on_host(env, "replica-restore", str(db), str(output)).splitlines(),
             f"replica-restore: {db} -> {output} (latest): integrity_check ok")
         for current in (db, Path(f"{db}-wal"), Path(f"{db}-shm"),

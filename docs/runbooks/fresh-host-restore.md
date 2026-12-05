@@ -228,6 +228,7 @@ old `-wal`, `-shm` and Litestream shadow directory moved aside:
 
 ```sh
 db=<DB>
+install -d -m 0700 "$(dirname "$db")"
 ~/.local/bin/paseka-backup replica-restore "$db" "$db.replica-restore"
 for f in "$db" "$db-wal" "$db-shm" "$(dirname "$db")/.$(basename "$db")-litestream"; do
   if [ -e "$f" ]; then mv "$f" "$f.before-restore-<STAMP>"; fi
