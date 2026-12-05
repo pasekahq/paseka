@@ -5,9 +5,8 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,10 +18,10 @@ use crate::config::{Config, R2, Replicated};
 use crate::replicate::{
     self, ENV_ACCESS_KEY_ID, ENV_AGE_IDENTITY, ENV_AGE_RECIPIENT, ENV_SECRET_ACCESS_KEY, OFF,
 };
-use crate::restic::{ended, find_program};
+use crate::restic::{ended, find_program, parse_dotted};
 use crate::restore::{Utc, parse_restic_time};
 use crate::run::Report;
-use crate::{Dirs, age, shown, sqlite};
+use crate::{Dirs, age, create_private, shown, sqlite, unwritable};
 
 /// The oldest Litestream accepted; a later one must keep its major and minor version.
 pub const MIN_VERSION: (u64, u64, u64) = (0, 3, 14);
@@ -220,7 +219,7 @@ fn prepare(
         config: dirs.cache.join("paseka-backup/litestream.yml"),
     };
     litestream.check_version()?;
-    write_private(&litestream.config, &yaml)?;
+    write_config(&litestream.config, &yaml)?;
     Ok(litestream)
 }
 
@@ -275,12 +274,15 @@ impl Litestream {
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let first = text.lines().next().unwrap_or_default().trim();
-        let version = parse_version(first).ok_or_else(|| {
-            fail(format!(
-                "version cannot be read from \"{}\"",
-                printable(first.as_bytes())
-            ))
-        })?;
+        let version = first
+            .strip_prefix('v')
+            .and_then(parse_dotted)
+            .ok_or_else(|| {
+                fail(format!(
+                    "version cannot be read from \"{}\"",
+                    printable(first.as_bytes())
+                ))
+            })?;
         let (major, minor, patch) = version;
         if (major, minor) != (MIN_VERSION.0, MIN_VERSION.1) || patch < MIN_VERSION.2 {
             return Err(fail(format!(
@@ -406,20 +408,8 @@ fn wal_mode(db: &Replicated) -> Result<(), String> {
 }
 
 /// Writes `text` into `file` through a new temporary file of mode 0600, its directory made 0700.
-fn write_private(file: &Path, text: &str) -> Result<(), String> {
-    let fail = |e: std::io::Error| {
-        format!(
-            "paseka-backup: litestream: {} cannot be written: {e}",
-            shown(file)
-        )
-    };
-    if let Some(dir) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-    }
+fn write_config(file: &Path, text: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| unwritable("litestream", file, &e);
     let mut tmp = file.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -427,27 +417,10 @@ fn write_private(file: &Path, text: &str) -> Result<(), String> {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(fail(e)),
         _ => {}
     }
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })
+    create_private(&tmp, text.as_bytes())
         .and_then(|()| fs::rename(&tmp, file))
         .map_err(|e| {
             let _ = fs::remove_file(&tmp);
             fail(e)
         })
-}
-
-/// `x.y.z` from `litestream version`'s `v0.3.14`.
-fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = line.strip_prefix('v')?.splitn(3, '.').map(|part| {
-        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
-        digits.parse::<u64>().ok()
-    });
-    Some((parts.next()??, parts.next()??, parts.next()??))
 }

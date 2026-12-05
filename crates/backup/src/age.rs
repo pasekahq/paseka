@@ -2,12 +2,10 @@
 //! `AGE-SECRET-KEY-1...` in Bech32, and its recipient `age1...`, computed here so that a host
 //! needs no age package.
 
-use std::fs::{DirBuilder, File};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::ErrorKind;
 use std::path::Path;
 
-use crate::shown;
+use crate::{random_bytes, shown, unwritable, write_private};
 
 /// The Bech32 prefix of an identity, written in upper case.
 const IDENTITY_HRP: &str = "age-secret-key-";
@@ -36,35 +34,10 @@ pub struct Key {
 /// # Errors
 /// The one line of a directory or file that cannot be made or written.
 pub fn write_key(file: &Path) -> Result<(), String> {
-    let fail = |e: std::io::Error| {
-        format!(
-            "paseka-backup: age key: {} cannot be written: {e}",
-            shown(file)
-        )
-    };
-    if let Some(dir) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-    }
-    let mut secret = [0u8; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut secret))
-        .map_err(fail)?;
+    let secret = random_bytes().map_err(|e| unwritable("age key", file, &e))?;
     let mut text = bech32(IDENTITY_HRP, &secret).to_ascii_uppercase();
     text.push('\n');
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
-        .and_then(|mut f| {
-            f.write_all(text.as_bytes())?;
-            f.sync_all()
-        })
-        .map_err(fail)
+    write_private("age key", file, text.as_bytes())
 }
 
 /// The identity of `file`, its one line not starting with `#`, and its recipient.

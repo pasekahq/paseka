@@ -4,16 +4,14 @@
 //! (ADR-0163).
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::Instant;
 
 use crate::config::{Config, R2, Repository};
 use crate::restic::{RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::run::Report;
-use crate::{Dirs, age, shown};
+use crate::{Dirs, age, random_bytes, shown, unwritable, write_private};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -160,32 +158,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// # Errors
 /// The one line of a directory or file that cannot be made or written.
 pub(crate) fn write_key(file: &Path) -> Result<(), String> {
-    let fail = |e: std::io::Error| {
-        format!(
-            "paseka-backup: password: {} cannot be written: {e}",
-            shown(file)
-        )
-    };
-    if let Some(dir) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-    }
-    let mut bytes = [0u8; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(fail)?;
-    let hex = hex(&bytes);
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
-        .and_then(|mut f| {
-            f.write_all(hex.as_bytes())?;
-            f.sync_all()
-        })
-        .map_err(fail)
+    let bytes = random_bytes().map_err(|e| unwritable("password", file, &e))?;
+    write_private("password", file, hex(&bytes).as_bytes())
 }

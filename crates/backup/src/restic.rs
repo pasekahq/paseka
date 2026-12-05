@@ -312,7 +312,11 @@ fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
     if words.next()? != "restic" {
         return None;
     }
-    let version = words.next()?.trim_start_matches('v');
+    parse_dotted(words.next()?.trim_start_matches('v'))
+}
+
+/// `(x, y, z)` of a version `x.y.z`, each part's leading digits.
+pub(crate) fn parse_dotted(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.splitn(3, '.').map(|part| {
         let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<u64>().ok()
