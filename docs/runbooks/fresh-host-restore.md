@@ -38,6 +38,8 @@ Placeholders. Fill them on the hosts only; never write a value into this reposit
 | `<RESTORE_DIR>` | A directory that does not exist yet, on the same file system as the restored paths, e.g. `$HOME/paseka-restore`. |
 | `<DB>` | Each replicated database, the paths of the `replicated` lines of `paseka-backup plan`. |
 | `<STAMP>` | The UTC time of step 5, `date -u +%Y%m%dT%H%M%SZ`. |
+| `<FROZEN_AT>` | The UTC time the old host's writers stopped in step 1, RFC 3339. |
+| `<DROPINS>` | `<CONFIG_HOME>/systemd/user`, where the units' drop-ins `paseka-backup.service.d/20-paths.conf` and `paseka-backup-replicate.service.d/20-paths.conf` lie when the host has them. |
 
 ## 1. Keep the keys and the config off the host
 
@@ -81,16 +83,28 @@ cp -p <KEY> <AGE_KEY> <KEEP_DIR>/keys/
 cp -p <CONFIG_HOME>/paseka/backup.toml <KEEP_DIR>/config/
 cp -pr <CONFIG_HOME>/paseka/backup.d <KEEP_DIR>/config/
 cp -p <STASH>/key <STASH>/secrets.json <KEEP_DIR>/stash/
+for u in paseka-backup paseka-backup-replicate; do
+  f=<DROPINS>/$u.service.d/20-paths.conf
+  if [ -e "$f" ]; then cp -p "$f" "<KEEP_DIR>/config/$u.20-paths.conf"; fi
+done
 ls -l <KEEP_DIR>/keys <KEEP_DIR>/config <KEEP_DIR>/stash
 ```
 
 Skip the `backup.d` line when there is none. Expected: `password` (or the name of `<KEY>`),
-`age-identity`, `backup.toml`, `key` and `secrets.json`, each mode 0600.
+`age-identity`, `backup.toml`, `key` and `secrets.json`, each mode 0600, and each unit's
+`20-paths.conf` the host has. The drop-ins are kept to compare with the ones step 6 writes from
+`plan` on the new host.
 
 When the old host still runs, freeze it: stop its units and its backup as in
 `docs/runbooks/backup-restore.md` part 4, which leaves the replicator running, then take a last
 snapshot of the stopped state, wait two `sync_interval`s so the replicator ships the last writes,
 and stop it:
+
+```sh
+date -u +%Y-%m-%dT%H:%M:%SZ | tee <KEEP_DIR>/frozen-at.txt
+```
+
+Stop the units as in part 4 right after this line; its time is `<FROZEN_AT>`. Then:
 
 ```sh
 systemctl --user start paseka-backup.service
@@ -123,6 +137,9 @@ systemctl --user stop paseka-backup.timer
 
 Skip the `backup.d` line when none was kept. Answer the bootstrap's questions as on the old host
 (language, bot token, owner id, bot name); its `paseka.toml` is replaced by the old one in step 5.
+Give it the old host's flags too: `--system-engine` when the old host's engine ran as the system
+unit (`docs/runbooks/mvp-pilot-cutover.md` 6.3, case (b)). The `bootstrap.record` it writes beside
+`paseka.toml` is the one step 7's rerun reads.
 
 Expected: the bootstrap installs restic and sqlite3 when missing, Litestream into `~/.local/bin`
 (replication is on in the kept `backup.toml`), the units of profile full, and prints the line
@@ -204,9 +221,22 @@ step 7 here.
 
 Expected: part 5's lines, ending `restore r2: snapshot <SNAPSHOT> into <RESTORE_DIR>, 0
 failures`, and part 6's. The restored `<CONFIG_HOME>/paseka` brings back the old `paseka.toml`,
-token file and `backup.toml`, and `<STATE_HOME>/paseka` the old stash; the bootstrap's files stay
-beside them as `.before-restore-<STAMP>`. The replicated databases are in no snapshot, so their
-paths are empty until step 6.
+token file, `backup.toml` and `bootstrap.record`, and `<STATE_HOME>/paseka` the old stash; the
+bootstrap's files stay beside them as `.before-restore-<STAMP>`. The replicated databases are in no
+snapshot, so their paths are empty until step 6.
+
+Then put this host's own `bootstrap.record` back, keeping the old host's beside it for step 7's
+check:
+
+```sh
+mv <CONFIG_HOME>/paseka/bootstrap.record <CONFIG_HOME>/paseka/bootstrap.record.old-host
+cp -p <CONFIG_HOME>/paseka.before-restore-<STAMP>/bootstrap.record <CONFIG_HOME>/paseka/
+sed -n 's/^enabled //p' <CONFIG_HOME>/paseka/bootstrap.record
+```
+
+The record must describe this host's install: with the old one, step 7's bootstrap counts every
+unit the old host enabled as already enabled here and never enables the replicator. Expected: the
+units step 2's bootstrap enabled, without `paseka-backup-replicate.service`.
 
 Fail: as parts 5 and 6 say; roll back by step 8.
 
@@ -251,14 +281,46 @@ old one; `no matching backups found`
 means the bucket holds no replica of it. Remove `<DB>.replica-restore` before a retry. Roll back
 by step 8.
 
+Last, write the units' drop-ins from `plan` on the restored config, as
+`docs/runbooks/backup-restore.md` parts 1 and 9 do, and compare them with the kept ones:
+
+```sh
+plan=$(~/.local/bin/paseka-backup plan)
+lines=$(printf '%s\n' "$plan" | grep '^ReadWritePaths=')
+if [ -n "$lines" ]; then
+  install -d -m 0755 <DROPINS>/paseka-backup.service.d
+  printf '[Service]\n%s\n' "$lines" > <DROPINS>/paseka-backup.service.d/20-paths.conf
+fi
+lines=$(printf '%s\n' "$plan" | sed -n 's|^paseka-backup-replicate\.service\.d/20-paths\.conf ||p')
+if [ -n "$lines" ]; then
+  install -d -m 0755 <DROPINS>/paseka-backup-replicate.service.d
+  printf '[Service]\n%s\n' "$lines" > <DROPINS>/paseka-backup-replicate.service.d/20-paths.conf
+fi
+for u in paseka-backup paseka-backup-replicate; do
+  if [ -e "<KEEP_DIR>/config/$u.20-paths.conf" ]; then
+    diff "<KEEP_DIR>/config/$u.20-paths.conf" <DROPINS>/$u.service.d/20-paths.conf
+  fi
+done
+systemctl --user daemon-reload
+```
+
+Expected: a drop-in for each unit whose `plan` lines name a directory outside its built-in writable
+ones, none otherwise, and no `diff` output. A `diff` line names a path that differs from the old
+host's; `plan`'s line is the one that holds for the restored config.
+
 ## 7. Start the units and the replicator, and check them
 
-Start the units as in `docs/runbooks/backup-restore.md` part 7, then rerun the bootstrap, which now
-finds the age identity and enables and starts the replicator:
+Start the units as in `docs/runbooks/backup-restore.md` part 7, then rerun the bootstrap with the
+flags of step 2. It now finds the age identity, so the replicator is among the profile's units,
+and this host's record does not list it, so it enables and starts it as a new unit:
 
 ```sh
 sh <PASEKA_CHECKOUT>/deploy/bootstrap.sh --release-dir <RELEASE_DIR> --profile full
+systemctl --user is-enabled paseka-backup-replicate.service
 systemctl --user status paseka-backup-replicate.service --no-pager
+for u in $(sed -n 's/^enabled //p' <CONFIG_HOME>/paseka/bootstrap.record.old-host); do
+  printf '%s ' "$u"; systemctl --user is-enabled "$u"
+done
 systemctl --user start paseka-backup.service
 systemctl --user show -p Result paseka-backup.service
 ~/.local/bin/paseka-backup snapshots r2
@@ -273,8 +335,14 @@ After two `sync_interval`s, check one replica against the live database:
 rm $HOME/replica-check.sqlite3
 ```
 
-Expected: part 7's `exit 0` lines; the replicator `active (running)` with `litestream replicate`
-as its process: finding no shadow directory beside a database, Litestream starts a new generation
+Expected: the bootstrap's line `systemctl --user: enabled and started ...` naming
+`paseka-backup-replicate.service`, with any other unit the restored config now lets it start (for
+example the hive's, with the old `hive.toml`); `is-enabled` prints `enabled`; `status` shows the
+replicator `active (running)`; each unit the old host's record lists prints `enabled`. The rerun
+enables every unit of the profile that its record lacks and whose needs are met, so a unit of the
+old record that prints otherwise was skipped: the bootstrap printed `skipped <unit>: <what it
+lacks>, then rerun bootstrap.sh`; supply that and rerun the bootstrap. Then part 7's `exit 0`
+lines; the replicator runs `litestream replicate` as its process: finding no shadow directory beside a database, Litestream starts a new generation
 with a full snapshot of it, beside the old host's generations under the same replica path; the run
 `Result=success`, which creates the first repository anew on this host when it is a local one and
 copies its snapshot into `r2`; `snapshots r2` with the new snapshot of Host `<HOST>` after the old
@@ -287,7 +355,8 @@ in `docs/runbooks/backup-restore.md` part 1. Roll back by step 8.
 ## 8. Confirm, or roll back
 
 When the owner confirms the new host, remove the kept files on it as in
-`docs/runbooks/backup-restore.md` part 8 and, per `<DB>`, its `.before-restore-<STAMP>` files. Only
+`docs/runbooks/backup-restore.md` part 8, per `<DB>` its `.before-restore-<STAMP>` files, and
+`<CONFIG_HOME>/paseka/bootstrap.record.old-host`. Only
 then may the old host be decommissioned: its units stay disabled, since its backup and replicator
 write the same bucket and replica paths as the new host's.
 
@@ -305,6 +374,21 @@ On the new host also stop the units as in `docs/runbooks/backup-restore.md` part
 start its units as in part 7 there. Expected: the old host runs as before step 1, and its next
 nightly snapshot continues the series. What was written on the new host after step 7 does not go
 back to the old one.
+
+After the new host's run and replicator of step 7, `r2` holds the new host's snapshot as the
+newest of Host `<HOST>`, and each replica's newest Litestream generation is the new host's. Until
+the old host's next nightly run has ended and its replicator has synced a write of each database,
+`latest` and `replica-restore` without a `TIME` still give the new host's state. A restore meant
+for the old host in that time takes the snapshot by its ID, `<SNAPSHOT>` of step 5, and a database
+at `<FROZEN_AT>`, which the old host's generation spans and the new host's starts after:
+
+```sh
+~/.local/bin/paseka-backup restore r2 <RESTORE_DIR> <SNAPSHOT>
+~/.local/bin/paseka-backup replica-restore <DB> <DB>.replica-restore <FROZEN_AT>
+```
+
+A database with no write in the last segment before `<FROZEN_AT>` answers `no matching backups
+found`; its live file on the old host, untouched since step 1, is then its state.
 
 ## Expected data loss
 
