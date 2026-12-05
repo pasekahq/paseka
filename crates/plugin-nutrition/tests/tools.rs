@@ -1,16 +1,20 @@
 //! The nutrition program on a scratch store with the package of this repository: migrate and
 //! seed, the seven values always numbers and an empty day zero, duplicates, corrections in place,
 //! product versions, the day boundary, dated targets and the closing of a day (ADR-0126 sections
-//! 11 and 12, ADR-0133). Fictional data only.
+//! 11 and 12, ADR-0133). The day's weight through the program binary with the host's scripted
+//! `CallResult` lines (ADR-0167 section 10). Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use paseka_contracts::generated::c12::{
     Context, ContextLang, DatedValue, Event, Op, RefusalCode, Request, RequestFace, RequestType,
     Response,
 };
+use paseka_plugin_nutrition::tools::Fail;
 use paseka_plugin_nutrition::{handle, time};
 use serde_json::{Map, Value, json};
 
@@ -30,6 +34,13 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The host of the tests through `handle`: the layer holds no weigh-in.
+#[allow(clippy::unnecessary_wraps, reason = "a host call answers a Result")]
+fn no_weigh_ins(tool: &str, _args: Value) -> Result<Value, Fail> {
+    assert_eq!(tool, "data_query");
+    Ok(json!({"records": []}))
 }
 
 fn package() -> PathBuf {
@@ -96,11 +107,14 @@ impl Store {
     }
 
     fn op(&self, op: Op) -> Response {
-        handle(&self.request(op, None, json!({}), None))
+        handle(&self.request(op, None, json!({}), None), &mut no_weigh_ins)
     }
 
     fn call(&self, tool: &str, args: Value) -> Response {
-        handle(&self.request(Op::Call, Some(tool), args, None))
+        handle(
+            &self.request(Op::Call, Some(tool), args, None),
+            &mut no_weigh_ins,
+        )
     }
 
     fn ok(&self, tool: &str, args: Value) -> Value {
@@ -565,12 +579,15 @@ fn closing_a_day_twice_with_one_event_leaves_one_summary() {
         payload: Map::new(),
     };
     let close = || {
-        handle(&store.request(
-            Op::Call,
-            Some("nutrition_close_day"),
-            json!({}),
-            Some(event.clone()),
-        ))
+        handle(
+            &store.request(
+                Op::Call,
+                Some("nutrition_close_day"),
+                json!({}),
+                Some(event.clone()),
+            ),
+            &mut no_weigh_ins,
+        )
     };
     let first = close();
     assert!(first.ok, "{:?}", first.refusal);
@@ -1022,4 +1039,182 @@ fn the_replay_sends_every_stored_meal_in_events_of_at_most_a_hundred() {
     let (code, message) = store.refused("nutrition_replay", json!({"type": "weight"}));
     assert_eq!(code, RefusalCode::Invalid);
     assert!(message.contains("meal"), "{message}");
+}
+
+/// What one run of the program binary wrote: its `Call` lines and its response.
+struct Run {
+    calls: Vec<Value>,
+    response: Response,
+}
+
+impl Run {
+    fn ok(&self) -> &Value {
+        assert!(self.response.ok, "{:?}", self.response.refusal);
+        self.response.result.as_ref().unwrap()
+    }
+
+    /// The `args` of its `Call` lines, each of `data_query`.
+    fn queries(&self) -> Vec<Value> {
+        self.calls
+            .iter()
+            .map(|c| {
+                assert_eq!(c["tool"], json!("data_query"));
+                c["args"].clone()
+            })
+            .collect()
+    }
+}
+
+/// Runs the program binary on `request` with the host's `answers`, one line each, after it.
+fn run(request: &Request, answers: &[Value]) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paseka-plugin-nutrition"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{}", serde_json::to_string(request).unwrap()).unwrap();
+        for a in answers {
+            writeln!(stdin, "{a}").unwrap();
+        }
+    }
+    let mut calls = Vec::new();
+    let mut response = None;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        match line["type"].as_str() {
+            Some("call") => calls.push(line),
+            Some("response") => response = Some(serde_json::from_value(line).unwrap()),
+            other => panic!("an unexpected line of type {other:?}"),
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    Run {
+        calls,
+        response: response.unwrap(),
+    }
+}
+
+/// A `data_query` page of `records`, with `next` when given.
+fn page(records: &[Value], next: Option<u64>) -> Value {
+    let mut p = json!({"records": records});
+    if let Some(n) = next {
+        p["next"] = json!(n);
+    }
+    json!({"type": "result", "tool": "data_query", "ok": true, "result": p})
+}
+
+/// The host's refusal of `data_query` with `code`.
+fn query_refused(code: &str) -> Value {
+    json!({"type": "result", "tool": "data_query", "ok": false,
+           "refusal": {"code": code, "message": "data_query: refused"}})
+}
+
+/// A live `weight` record `id` of the layer showing `grams` at UTC `at` (`YYYY-MM-DDTHH:MM`).
+fn weigh_in(id: u64, at: &str, grams: i64) -> Value {
+    json!({
+        "id": id, "type": "weight", "revision": 1, "at": format!("{at}:00+00:00"),
+        "at_local": at.replace('T', " "), "day": &at[..10], "value": {"weight_g": grams},
+        "corrected": false, "deleted": false, "sources": [],
+    })
+}
+
+/// A `data_query` of `weight` for the days `from..=to`, after `after` when given.
+fn query(from: &str, to: &str, after: Option<u64>) -> Value {
+    let mut q = json!({"type": "weight", "from": from, "to": to, "limit": 500});
+    if let Some(a) = after {
+        q["after"] = json!(a);
+    }
+    q
+}
+
+#[test]
+fn the_days_weight_is_the_latest_weigh_in_by_time_across_pages() {
+    let s = Store::new("weight-pages");
+    let day = s.request(
+        Op::Call,
+        Some("nutrition_day"),
+        json!({"day": "2026-01-14"}),
+        None,
+    );
+    let run = run(
+        &day,
+        &[
+            page(&[weigh_in(3, "2026-01-13T20:00", 78_100)], Some(3)),
+            page(&[weigh_in(5, "2026-01-13T07:30", 78_650)], None),
+        ],
+    );
+    assert_eq!(
+        run.queries(),
+        [
+            query("2025-12-15", "2026-01-14", None),
+            query("2025-12-15", "2026-01-14", Some(3))
+        ]
+    );
+    assert_eq!(
+        run.ok()["weight"],
+        json!({"value": 78.1, "unit": "kg", "target": null, "state": "unknown",
+               "note": "2026-01-13 20:00", "day": "2026-01-13", "local_at": "2026-01-13 20:00"})
+    );
+    let without = s.ok("nutrition_day", json!({"day": "2026-01-14"}));
+    let mut shown = run.ok().clone();
+    shown.as_object_mut().unwrap().remove("weight");
+    assert_eq!(shown, without);
+}
+
+#[test]
+fn the_wider_query_runs_only_when_thirty_days_hold_no_weigh_in() {
+    let s = Store::new("weight-wider");
+    let day = s.request(
+        Op::Call,
+        Some("nutrition_day"),
+        json!({"day": "2026-01-14"}),
+        None,
+    );
+    let older = run(
+        &day,
+        &[
+            page(&[], None),
+            page(&[weigh_in(2, "2025-11-02T08:00", 80_000)], None),
+        ],
+    );
+    assert_eq!(
+        older.queries(),
+        [
+            query("2025-12-15", "2026-01-14", None),
+            query("0000-01-01", "2025-12-14", None)
+        ]
+    );
+    assert_eq!(older.ok()["weight"]["value"], json!(80));
+    assert_eq!(older.ok()["weight"]["day"], json!("2025-11-02"));
+    let none = run(&day, &[page(&[], None), page(&[], None)]);
+    assert_eq!(none.queries().len(), 2);
+    assert_eq!(none.ok().get("weight"), None);
+}
+
+#[test]
+fn no_weight_while_the_type_is_moved_or_when_the_run_may_not_call() {
+    let s = Store::new("weight-absent");
+    let mut day = s.request(Op::Call, Some("nutrition_day"), json!({}), None);
+    let moving = run(&day, &[query_refused("unavailable")]);
+    assert_eq!(moving.queries().len(), 1);
+    assert_eq!(moving.ok().get("weight"), None);
+    assert_eq!(moving.ok()["day"], json!("2026-01-15"));
+    day.may_call = false;
+    let relayed = run(&day, &[]);
+    assert_eq!(relayed.calls, Vec::<Value>::new());
+    assert_eq!(relayed.ok().get("weight"), None);
+}
+
+#[test]
+fn another_refusal_of_data_query_fails_the_day() {
+    let s = Store::new("weight-refused");
+    let day = s.request(Op::Call, Some("nutrition_day"), json!({}), None);
+    let refused = run(&day, &[query_refused("not_allowed")]);
+    assert!(!refused.response.ok, "{:?}", refused.response.result);
+    assert_eq!(
+        refused.response.refusal.unwrap().code,
+        RefusalCode::NotAllowed
+    );
 }

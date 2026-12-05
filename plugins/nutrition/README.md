@@ -12,6 +12,11 @@ of energy, protein, fat and carbs (one decimal; `estimate` when any of them is a
 incomplete), a deleted meal with `deleted`; `nutrition_replay` sends every stored meal again. The
 catalogue, dishes, portions and items stay in the plugin's store.
 
+The plugin reads the layer's `weight` (ADR-0167 section 10) and writes none: `nutrition_day`
+answers `weight`, the last weigh-in on or before the day (its kg, day and local time), and the tab
+shows it in kg. Nothing is computed from it. With no weigh-in, in a run that may not call, or
+while the layer moves the type, the answer has no `weight`.
+
 - `plugin.toml`: the manifest (C12 `Manifest`).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
   schemas (`tools.json`) and the events' payloads (`events.json`).

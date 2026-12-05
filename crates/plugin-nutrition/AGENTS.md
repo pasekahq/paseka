@@ -1,7 +1,8 @@
 # AGENTS.md — `paseka-plugin-nutrition`
 
 The program of the nutrition product plugin (ADR-0126 section 11, ADR-0133): one C12 `Request` on
-stdin, one `Response` on stdout per run; the store `store.sqlite` in the directory the host names.
+stdin, a `Call` out and a `CallResult` in for each host tool it calls, one `Response` on stdout per
+run; the store `store.sqlite` in the directory the host names.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -16,6 +17,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   section 4.3): every write that changes a meal's items or time sends it in the same response, a
   deletion sends its last version with `deleted`, and `nutrition_replay` sends them all. Nothing
   else of the store is published.
+- The program reads the layer's `weight` only for `nutrition_day`'s `weight` (`weight.rs`, ADR-0167
+  section 10), through the host's `data_query` over the C12 call exchange of `main.rs`: the last
+  live weigh-in by time on or before the day, from the 30 days up to it, else from all days before.
+  It writes no weight and computes nothing from one. No weigh-in, a run that may not call or
+  `unavailable` leave the field out; any other refusal fails the tool.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The tools' input schemas live in
   `plugins/nutrition/schema/tools.json`; the argument types here deny unknown fields and must

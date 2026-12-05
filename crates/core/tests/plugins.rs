@@ -70,7 +70,7 @@ description_en = "A day changed."
 
 [[uses]]
 plugin = "nutrition"
-version = "^0.2"
+version = "^0.3"
 tools = ["nutrition_day", "nutrition_log"]
 required = false
 "#;
@@ -789,7 +789,7 @@ fn install_source(tag: &str) -> (Scratch, Settings) {
     let toml = FAKE_TOML
         .replace("name = \"fake\"", "name = \"source\"")
         .replace(
-            "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.2\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
+            "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.3\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
             "",
         )
         + "\n[[tool]]\nname = \"fake_connect\"\nkind = \"write\"\nfaces = [\"client\"]\n\
@@ -1036,7 +1036,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.2.0 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.0 on"), "{on}");
 
     let init = post(
         port,
@@ -1126,7 +1126,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.2.0 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.0 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1137,7 +1137,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.2.0 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.0 on")),
         "{listed}"
     );
     assert!(
@@ -2216,8 +2216,8 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
 
 /// Every package of this repository loads under the host's data rules, and the client operation
 /// `plugins` lists its declared data types (ADR-0160 section 6, ADR-0167 section 5): garmin writes
-/// and activity reads steps, workouts and weight and writes weight, nutrition writes meals and
-/// finances neither.
+/// and activity reads steps, workouts and weight and writes weight, nutrition reads weight and
+/// writes meals, finances neither.
 #[test]
 fn the_plugins_operation_gives_the_packages_data_types() {
     let (_scratch, settings) = install("data-types");
@@ -2245,7 +2245,10 @@ fn the_plugins_operation_gives_the_packages_data_types() {
     let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
     assert_eq!(types("garmin"), (vec![], three.clone()));
     assert_eq!(types("activity"), (three, vec![DataType::Weight]));
-    assert_eq!(types("nutrition"), (vec![], vec![DataType::Meal]));
+    assert_eq!(
+        types("nutrition"),
+        (vec![DataType::Weight], vec![DataType::Meal])
+    );
     assert_eq!(types("finances"), (vec![], vec![]));
 }
 
@@ -2877,4 +2880,53 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
     assert_eq!(last["detail"], json!("Garmin, весы + вручную"));
     assert_eq!(last["change_30d_kg"], json!(-1.9));
     drop(scratch);
+}
+
+/// Nutrition shows the day's weight from the data layer (ADR-0167 section 10), with the real
+/// activity and nutrition programs: a weigh-in `activity_weight_log` sends and the delivery loop
+/// files is in `nutrition_day` for its day and for a later day without one, the later of two on
+/// one day; a day before the first has none and no error; one more than 31 days back is found by
+/// the wider query.
+#[test]
+fn nutrition_shows_the_days_weight_that_activity_logged() {
+    let (_scratch, settings) = install("nutrition-weight");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &settings.dir.join("activity"),
+    );
+    let host = Host::open(settings).unwrap();
+    host.enable("activity", "en").unwrap();
+    host.enable("nutrition", "en").unwrap();
+    // The evening weigh-in is logged first, so the layer's id order is not the order by time.
+    for (kg, at) in [(78.1, "2026-01-12 21:00"), (78.6, "2026-01-12 07:30")] {
+        host.call(
+            "activity",
+            "activity_weight_log",
+            args(json!({"weight_kg": kg, "at": at})),
+            Face::Agent,
+            "en",
+        )
+        .unwrap();
+    }
+    host.deliver_due(now() + 1);
+    let weight = |day: &str| {
+        let answer = host
+            .call(
+                "nutrition",
+                "nutrition_day",
+                args(json!({"day": day})),
+                Face::Client,
+                "en",
+            )
+            .unwrap();
+        assert_eq!(answer["day"], json!(day));
+        answer.get("weight").cloned()
+    };
+    let evening = json!({"value": 78.1, "unit": "kg", "target": null, "state": "unknown",
+                         "note": "2026-01-12 21:00", "day": "2026-01-12",
+                         "local_at": "2026-01-12 21:00"});
+    assert_eq!(weight("2026-01-12"), Some(evening.clone()));
+    assert_eq!(weight("2026-01-20"), Some(evening.clone()));
+    assert_eq!(weight("2026-01-11"), None);
+    assert_eq!(weight("2026-03-01"), Some(evening));
 }

@@ -100,6 +100,20 @@
       "unit": "g"
     },
     {
+      "type": "stat",
+      "id": "weight",
+      "title": {
+        "en": "Weight",
+        "ru": "Вес"
+      },
+      "tool": "nutrition_day",
+      "args": {
+        "day": "$day"
+      },
+      "metric": "weight",
+      "unit": "kg"
+    },
+    {
       "type": "waiting",
       "id": "waiting",
       "title": {
