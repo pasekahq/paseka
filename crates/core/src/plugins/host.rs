@@ -3,8 +3,9 @@
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
 //! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
 //! evening message (`lone`, ADR-0143 section 8), the cached list of the plugins' open questions
-//! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), and the core
-//! data types from their writers to their readers (`data`, ADR-0160, ADR-0167).
+//! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
+//! types from their writers to their readers (`data`, ADR-0160, ADR-0167), and the removal of a
+//! package with its types (`remove`, ADR-0167 section 9).
 
 pub mod connectors;
 pub mod core_settings;
@@ -13,6 +14,7 @@ pub mod evening;
 pub mod goals;
 pub mod jobs;
 pub mod lone;
+pub mod remove;
 pub mod waiting;
 
 use std::collections::HashMap;

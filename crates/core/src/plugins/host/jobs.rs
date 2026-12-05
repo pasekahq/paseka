@@ -18,7 +18,7 @@ use crate::plugins::manifest::Package;
 pub const BROKER_SOCKET: &str = "broker.sock";
 
 /// The `core_state` key of the last run of `job` of `plugin`.
-fn last_key(plugin: &str, job: &str) -> String {
+pub(super) fn last_key(plugin: &str, job: &str) -> String {
     format!("job:{plugin}:{job}")
 }
 

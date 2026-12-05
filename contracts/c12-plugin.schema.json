@@ -2256,7 +2256,7 @@
     },
     "ClientOp": {
       "type": "string",
-      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6). `connector_authorize` (with `connector`, `dashboard` and `session`) answers `ConnectorAuthorization`, the consent page of an OAuth connector to open, and keeps its `state` for 10 minutes for that session; `connector_grant` (with `connector`, `session`, `state` and `code`) spends that state once and has the code exchanged and its grant stored, and answers `ConnectorGrant` (ADR-0159 section 6).",
+      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6). `connector_authorize` (with `connector`, `dashboard` and `session`) answers `ConnectorAuthorization`, the consent page of an OAuth connector to open, and keeps its `state` for 10 minutes for that session; `connector_grant` (with `connector`, `session`, `state` and `code`) spends that state once and has the code exchanged and its grant stored, and answers `ConnectorGrant` (ADR-0159 section 6). `plugin_remove` (with `plugin`, an installed package that is off) answers `PluginRemoval`, what removing it would remove, and removes nothing; with `confirm`, the token of that answer, it removes the package and answers what it removed. A token that no longer matches the current state is refused `conflict` and removes nothing (ADR-0167 section 9).",
       "enum": [
         "plugins",
         "toggle",
@@ -2275,7 +2275,8 @@
         "goals_nudged",
         "connectors",
         "connector_authorize",
-        "connector_grant"
+        "connector_grant",
+        "plugin_remove"
       ]
     },
     "Lang": {
@@ -2375,6 +2376,11 @@
           "description": "`connector_grant`: the authorization code the consent page sent back; the host passes it on to the exchange and never keeps or logs it.",
           "minLength": 1,
           "maxLength": 2048
+        },
+        "confirm": {
+          "type": "string",
+          "description": "`plugin_remove`: the `PluginRemoval.confirm` token of the state the owner saw.",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -2391,7 +2397,7 @@
           "description": "Whether the operation succeeded."
         },
         "result": {
-          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list; `connector_authorize`: `ConnectorAuthorization`; `connector_grant`: `ConnectorGrant`."
+          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list; `connector_authorize`: `ConnectorAuthorization`; `connector_grant`: `ConnectorGrant`; `plugin_remove`: `PluginRemoval`."
         },
         "refusal": {
           "$ref": "#/$defs/Refusal"
@@ -2534,6 +2540,118 @@
             "used",
             "skipped"
           ]
+        }
+      }
+    },
+    "PluginRemoval": {
+      "type": "object",
+      "description": "The answer of `plugin_remove` (ADR-0167 section 9): without `confirm`, what removing the package would remove and the token that confirms exactly this state; with it, what was removed. The types it introduces go with every record of them, whoever wrote them; the paths it wrote into other types stay.",
+      "required": [
+        "plugin",
+        "version",
+        "types",
+        "store",
+        "registry",
+        "removed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "version": {
+          "type": "string",
+          "description": "The installed package's version.",
+          "minLength": 1
+        },
+        "types": {
+          "type": "array",
+          "description": "Each user type the package introduces, in manifest order.",
+          "items": {
+            "$ref": "#/$defs/RemovedType"
+          }
+        },
+        "store": {
+          "type": "boolean",
+          "description": "Whether the package has a store directory."
+        },
+        "registry": {
+          "$ref": "#/$defs/RemovedRows"
+        },
+        "removed": {
+          "type": "boolean",
+          "description": "Whether this answer is of the removal itself."
+        },
+        "confirm": {
+          "type": "string",
+          "description": "Without `confirm` in the request: the token of this state, to send back as `confirm`. Absent once removed.",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "RemovedType": {
+      "type": "object",
+      "description": "A user type a removal takes away with its records.",
+      "required": [
+        "type",
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/DataTypeName"
+        },
+        "records": {
+          "type": "integer",
+          "description": "Its records in the data layer, deleted ones too, whoever wrote them.",
+          "minimum": 0
+        }
+      }
+    },
+    "RemovedRows": {
+      "type": "object",
+      "description": "A removed package's rows in the registry `host.sqlite`, by table. Its audit lines stay.",
+      "required": [
+        "plugin",
+        "setting",
+        "prompt_override",
+        "goal_state",
+        "core_state",
+        "delivery"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "type": "integer",
+          "description": "Its row of `plugin`: 0 for a package never enabled.",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "setting": {
+          "type": "integer",
+          "description": "Its stored setting values.",
+          "minimum": 0
+        },
+        "prompt_override": {
+          "type": "integer",
+          "description": "The owner's texts of its prompts.",
+          "minimum": 0
+        },
+        "goal_state": {
+          "type": "integer",
+          "description": "Its last goal state.",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "core_state": {
+          "type": "integer",
+          "description": "The last runs of its jobs.",
+          "minimum": 0
+        },
+        "delivery": {
+          "type": "integer",
+          "description": "The pending deliveries to it and the pending filings of its types' records.",
+          "minimum": 0
         }
       }
     },

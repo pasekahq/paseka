@@ -131,7 +131,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   dropped with one audit line, and `data_query` of it answers no records. `manifest::check_data`
   refuses a package that breaks the rules of ADR-0167 sections 5 and 9, `Package::load` one whose
   schema file is missing or not of the flat form, and `enable` one introducing a type another
-  installed package introduces (`manifest::check_introduced`). `PluginEntry.type_hints` comes
+  installed package introduces (`manifest::check_introduced`). The client op `plugin_remove`
+  (`plugins/host/remove.rs`, ADR-0167 section 9) refuses an enabled package; without `confirm` it
+  answers C12 `PluginRemoval` with the token of the state it counted (`Layer::census`,
+  `Registry::owned`), and with that token it removes in three steps: the layer's records of the
+  types the package introduces and its marks (`Layer::remove`), its registry rows with one audit
+  line (`Registry::remove`), then its skills, store and package directory, so `plugin_remove`
+  again finishes a removal cut short. A hold it ends calls the type's replays and wakes the
+  delivery loop. `PluginEntry.type_hints` comes
   from `data::type_hint`; a hint never refuses. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`

@@ -1,0 +1,20 @@
+{
+  "plugin": "meter",
+  "version": "0.2.0",
+  "types": [
+    {
+      "type": "x.ivan.glucose",
+      "records": 42
+    }
+  ],
+  "store": true,
+  "registry": {
+    "plugin": 1,
+    "setting": 2,
+    "prompt_override": 0,
+    "goal_state": 0,
+    "core_state": 1,
+    "delivery": 0
+  },
+  "removed": true
+}

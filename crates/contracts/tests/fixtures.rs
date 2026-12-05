@@ -609,6 +609,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.connectors.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.core_settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.goals_nudged.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.plugin_remove.json");
+    roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.plugin_remove_confirm.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.settings_set.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.toggle.json");
     roundtrip::<c::ClientResponse>("c12/valid/ClientResponse.off.json");
@@ -661,6 +663,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.connector.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.reader.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.type_hints.json");
+    roundtrip::<c::PluginRemoval>("c12/valid/PluginRemoval.asked.json");
+    roundtrip::<c::PluginRemoval>("c12/valid/PluginRemoval.removed.json");
     roundtrip::<c::PromptEntry>("c12/valid/PromptEntry.basic.json");
     roundtrip::<c::PromptText>("c12/valid/PromptText.basic.json");
     roundtrip::<c::Request>("c12/valid/Request.call.json");

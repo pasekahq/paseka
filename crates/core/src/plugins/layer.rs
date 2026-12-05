@@ -1343,6 +1343,45 @@ impl Layer {
         Ok(())
     }
 
+    /// How many records of the type named `ty` the layer holds, deleted ones too, and the highest
+    /// id among them (0 for none).
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn census(&self, ty: &str) -> Result<(u64, i64), Error> {
+        let (records, last): (i64, i64) = self.conn.query_row(
+            "SELECT count(*), coalesce(max(id), 0) FROM record WHERE type = ?1",
+            params![ty],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let records = u64::try_from(records).map_err(|e| Error::Store(e.to_string()))?;
+        Ok((records, last))
+    }
+
+    /// Removes a package from the layer in one transaction: every record of each type named in
+    /// `types` with its paths and revisions, whoever wrote it, and every mark of `package`.
+    /// Answers the records removed per type, in the order of `types`.
+    ///
+    /// # Errors
+    /// A store error; then nothing is removed.
+    pub fn remove(&mut self, package: &str, types: &[&str]) -> Result<Vec<u64>, Error> {
+        let tx = self.conn.transaction()?;
+        let mut removed = Vec::with_capacity(types.len());
+        for ty in types {
+            let of_type = "record_id IN (SELECT id FROM record WHERE type = ?1)";
+            tx.execute(
+                &format!("DELETE FROM revision WHERE {of_type}"),
+                params![ty],
+            )?;
+            tx.execute(&format!("DELETE FROM source WHERE {of_type}"), params![ty])?;
+            let records = tx.execute("DELETE FROM record WHERE type = ?1", params![ty])?;
+            removed.push(u64::try_from(records).map_err(|e| Error::Store(e.to_string()))?);
+        }
+        tx.execute("DELETE FROM mark WHERE package = ?1", params![package])?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// The kept previous versions of record `id`, oldest first.
     ///
     /// # Errors

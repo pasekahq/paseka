@@ -13,12 +13,13 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::Scratch;
-use paseka_contracts::generated::c12::{DataType, Face};
+use paseka_contracts::generated::c12::{ClientRequest, DataType, Face};
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
-use paseka_core::plugins::{Host, Settings};
+use paseka_core::plugins::{Host, Settings, client};
 use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
@@ -1886,13 +1887,17 @@ fn the_owners_correction_of_a_user_type_is_a_revision_within_its_schema() {
     }
 }
 
+/// A product that writes `x.ivan.glucose` and `weight`.
+fn pen() -> String {
+    head("pen", "product")
+        + &tool("fake_data", "write")
+        + "\n[[writes]]\ntype = \"x.ivan.glucose\"\n\n[[writes]]\ntype = \"weight\"\n"
+}
+
 #[test]
 fn turning_the_introducer_off_keeps_its_type_and_records() {
     let scratch = Scratch::new();
-    let pen = head("pen", "product")
-        + &tool("fake_data", "write")
-        + "\n[[writes]]\ntype = \"x.ivan.glucose\"\n";
-    let host = glucose_host(&scratch, &[("pen", pen)]);
+    let host = glucose_host(&scratch, &[("pen", pen())]);
     send_glucose(
         &host,
         "meter",
@@ -1934,5 +1939,232 @@ fn a_user_type_named_like_a_core_type_gets_a_hint_and_is_installed() {
             hint("slep", "sleep"),
             hint("meals", "meal"),
         ]
+    );
+}
+
+/// The `ClientResponse` of `plugin_remove` of `plugin`, with `confirm` when given.
+fn plugin_remove(host: &Host, plugin: &str, confirm: Option<&Value>) -> Value {
+    let mut request = json!({"op": "plugin_remove", "plugin": plugin});
+    if let Some(token) = confirm {
+        request["confirm"] = token.clone();
+    }
+    let request: ClientRequest = serde_json::from_value(request).unwrap();
+    serde_json::to_value(client::handle(host, &request)).unwrap()
+}
+
+/// Asks to remove `plugin`, then removes it with the answer's token; answers the removal.
+fn removed(host: &Host, plugin: &str) -> Value {
+    let asked = plugin_remove(host, plugin, None);
+    assert_eq!(asked["ok"], json!(true), "{asked}");
+    let answer = plugin_remove(host, plugin, Some(&asked["result"]["confirm"]));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    answer["result"].clone()
+}
+
+/// The code and the message of a refused answer.
+fn refusal_of(answer: &Value) -> (Value, Value) {
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    (
+        answer["refusal"]["code"].clone(),
+        answer["refusal"]["message"].clone(),
+    )
+}
+
+/// `meter` and `pen` on with one glucose record each delivered, and `pen`'s weigh-in filed.
+fn two_writers(scratch: &Scratch) -> Host {
+    let host = glucose_host(scratch, &[("pen", pen())]);
+    send_glucose(
+        &host,
+        "meter",
+        &[glucose("meter", 1, "2026-01-14 08:05", 5.4)],
+    );
+    send_glucose(&host, "pen", &[glucose("pen", 1, "2026-01-14 12:30", 6.2)]);
+    let weight = json!({
+        "source_ref": "pen:weight:1", "at": "2026-01-14T07:52:00+02:00",
+        "at_local": "2026-01-14 07:52", "day": "2026-01-14", "weight_g": 78_450
+    });
+    send(
+        &host,
+        "pen",
+        &json!([{"name": "data.weight", "payload": {"records": [weight]}}]),
+    );
+    host.deliver_due(now() + 1);
+    host.deliver_due(now() + 1);
+    host
+}
+
+/// What removing `meter` 0.1.0 with `records` of its type and `delivery` pending filings takes.
+fn meter_removal(records: u64, delivery: u64) -> Value {
+    json!({
+        "plugin": "meter", "version": "0.1.0",
+        "types": [{"type": "x.ivan.glucose", "records": records}], "store": true,
+        "registry": {"plugin": 1, "setting": 0, "prompt_override": 0, "goal_state": 0,
+                     "core_state": 0, "delivery": delivery},
+        "removed": false
+    })
+}
+
+#[test]
+fn removing_an_introducer_first_answers_what_it_would_remove_and_refuses_a_stale_token() {
+    let scratch = Scratch::new();
+    let host = two_writers(&scratch);
+    let stale = (
+        json!("conflict"),
+        json!("the confirmation of removing meter is stale: ask again"),
+    );
+    assert_eq!(
+        refusal_of(&plugin_remove(&host, "meter", None)),
+        (
+            json!("conflict"),
+            json!("meter is on: turn it off before removing it")
+        )
+    );
+    host.disable("meter", "en").unwrap();
+    let mut asked = plugin_remove(&host, "meter", None)["result"].clone();
+    let token = asked.as_object_mut().unwrap().remove("confirm").unwrap();
+    assert_eq!(token.as_str().unwrap().len(), 64);
+    assert_eq!(asked, meter_removal(2, 0));
+    assert_eq!(
+        source_refs(&glucose_query(&host, "notes")),
+        [json!("meter:glucose:1"), json!("pen:glucose:1")]
+    );
+
+    // Another record filed since the answer, then another package in its place.
+    send_glucose(&host, "pen", &[glucose("pen", 2, "2026-01-14 18:00", 5.9)]);
+    host.deliver_due(now() + 1);
+    assert_eq!(
+        refusal_of(&plugin_remove(&host, "meter", Some(&token))),
+        stale
+    );
+    let token = plugin_remove(&host, "meter", None)["result"]["confirm"].clone();
+    write_package(
+        &scratch.0.join("plugins"),
+        "meter",
+        &meter().replace("\"0.1.0\"", "\"0.1.1\""),
+    );
+    assert_eq!(
+        refusal_of(&plugin_remove(&host, "meter", Some(&token))),
+        stale
+    );
+    assert_eq!(
+        source_refs(&glucose_query(&host, "notes")),
+        [
+            json!("meter:glucose:1"),
+            json!("pen:glucose:1"),
+            json!("pen:glucose:2")
+        ]
+    );
+}
+
+#[test]
+fn a_confirmed_removal_takes_the_introduced_type_with_every_writers_records() {
+    let scratch = Scratch::new();
+    let host = two_writers(&scratch);
+    host.disable("meter", "en").unwrap();
+    // A record of the type not filed yet goes with the type.
+    send_glucose(&host, "pen", &[glucose("pen", 2, "2026-01-14 18:00", 5.9)]);
+
+    let mut want = meter_removal(2, 1);
+    want["removed"] = json!(true);
+    assert_eq!(removed(&host, "meter"), want);
+    assert_eq!(glucose_query(&host, "notes")["records"], json!([]));
+    let plugins = scratch.0.join("plugins");
+    assert!(!plugins.join("meter").exists());
+    assert!(!scratch.0.join("state/meter").exists());
+    assert_eq!(
+        refusal_of(&plugin_remove(&host, "meter", None)).0,
+        json!("unknown_plugin")
+    );
+    let lines = audit(&host, "meter");
+    assert!(
+        lines.iter().any(|l| l.starts_with("enabled 0.1.0 ")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.last().unwrap(),
+        "removed 0.1.0 with records [2 x.ivan.glucose], store true, rows plugin 1 setting 0 \
+         prompt_override 0 goal_state 0 core_state 0 delivery 1"
+    );
+    let weights = weights_of(&scratch, "2026-01-14");
+    assert_eq!(weights.len(), 1);
+    assert_eq!(weights[0].sources[0].source_ref, "pen:weight:1");
+
+    write_package(&plugins, "meter", &meter());
+    put_schema(&scratch, "meter", GLUCOSE);
+    let again = plugin_remove(&host, "meter", None)["result"].clone();
+    assert_eq!(
+        again["types"],
+        json!([{"type": "x.ivan.glucose", "records": 0}])
+    );
+    assert_eq!(
+        (&again["store"], &again["registry"]["plugin"]),
+        (&json!(false), &json!(0))
+    );
+    host.enable("meter", "en").unwrap();
+    host.deliver_due(now() + 1);
+    assert_eq!(glucose_query(&host, "notes")["records"], json!([]));
+}
+
+#[test]
+fn removing_an_importer_that_holds_a_type_lifts_the_hold_and_wakes_the_delivery_loop() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("pantry", pantry("0.3.0")),
+        ],
+    );
+    host.enable("diary", "en").unwrap();
+    host.enable("pantry", "en").unwrap();
+    host.disable("pantry", "en").unwrap();
+    put_pantry(&scratch, "0.4.0");
+    host.enable("kitchen", "en").unwrap();
+    send_meals(&host, &[meal(1, "2026-01-14 08:05", 410.0)]);
+    host.deliver_due(now() + 1);
+    assert_moving(&host);
+    assert_eq!(replays(&scratch), Vec::<Value>::new());
+    // Takes the wakes so far.
+    host.wait(Duration::ZERO);
+
+    removed(&host, "pantry");
+    let asleep = Instant::now();
+    host.wait(Duration::from_secs(5));
+    assert!(asleep.elapsed() < Duration::from_secs(1));
+    assert_eq!(replays(&scratch), [json!({"type": "meal"})]);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(layer_meals(&scratch).1.len(), 1);
+}
+
+#[test]
+fn a_removal_interrupted_after_the_layer_step_completes_on_the_next_plugin_remove() {
+    let scratch = Scratch::new();
+    let host = glucose_host(&scratch, &[]);
+    send_glucose(
+        &host,
+        "meter",
+        &[glucose("meter", 1, "2026-01-14 08:05", 5.4)],
+    );
+    host.deliver_due(now() + 1);
+    host.disable("meter", "en").unwrap();
+    // The crash: the layer's step is done, the registry's and the files' are not.
+    let removed_records = Layer::open(&scratch.0.join("state/data.sqlite"), 0)
+        .unwrap()
+        .remove("meter", &["x.ivan.glucose"])
+        .unwrap();
+    assert_eq!(removed_records, [1]);
+
+    let removal = removed(&host, "meter");
+    assert_eq!(
+        removal["types"],
+        json!([{"type": "x.ivan.glucose", "records": 0}])
+    );
+    assert_eq!(removal["registry"]["plugin"], json!(1));
+    assert!(!scratch.0.join("plugins/meter").exists());
+    assert!(!scratch.0.join("state/meter").exists());
+    assert_eq!(
+        refusal_of(&plugin_remove(&host, "meter", None)).0,
+        json!("unknown_plugin")
     );
 }
