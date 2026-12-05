@@ -2350,8 +2350,9 @@ fn the_prompt_cache_mode_reaches_the_turn_compaction_and_classifier_requests() {
         ]);
         let fake = FakeGateway::start(script);
         let db = dir.0.join(format!("journal-{i}.sqlite3"));
+        // Above the rough count of the first request (ADR-0168), which has no reading yet.
         let sections = format!(
-            "{}[engine.compression]\nthreshold_tokens = 10000\n[engine.routes.main]\ncontext_length = 200000\n",
+            "{}[engine.compression]\nthreshold_tokens = 30000\n[engine.routes.main]\ncontext_length = 200000\n",
             guard_lines(&dir.0)
         );
         let config = guard_config(&fake, &db, &dir.0, &sections);

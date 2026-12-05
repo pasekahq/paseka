@@ -24,6 +24,7 @@ use paseka_engine::agent::{
 use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
 use paseka_engine::compress::{
     Compaction, Compression, Compressor, Error, Prune, Settings, Skip, Summary, Window,
+    estimate_tokens_rough,
 };
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::{Home, Journal, Turn};
@@ -281,8 +282,13 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     let before = journal.messages(session).unwrap();
     let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
 
+    // A tail that starts at a user row (step 4), so the summary is a row of its own.
+    let window = Window {
+        context_length: 200_000,
+        threshold_tokens: 12_000,
+    };
     let compression = compressor(&fake, SLOW)
-        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), window, NOW, &Interrupt::new())
         .unwrap();
 
     let Compression::Compacted { messages, summary } = compression else {
@@ -310,9 +316,12 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     assert_eq!(stored[..3], before[..3]);
     let summary_text = text_of(&stored[3]);
     assert_eq!(stored[3].role, Role::Assistant);
-    assert!(summary_text.starts_with(&format!(
-        "{SUMMARY_PREFIX}\n## Historical Task Snapshot\nUser asked (deterministic, from compacted turns): 'Please run step "
-    )));
+    assert!(
+        summary_text.starts_with(&format!(
+            "{SUMMARY_PREFIX}\n## Historical Task Snapshot\nUser asked (deterministic, from compacted turns): 'Please run step "
+        )),
+        "{summary_text}"
+    );
     assert!(summary_text.ends_with(&format!(
         "## Goal\nKeep the build notes current.\n\n## Completed Actions\n1. RAN make in /srv/build — ok [tool: terminal]\n\n{SUMMARY_END_MARKER}"
     )));
@@ -488,7 +497,7 @@ fn cooldown_rung(
 
 /// The fallback body of the compacted turns of a fresh 14-turn session.
 const FALLBACK_BODY: &str = "## Historical Task Snapshot
-User asked: 'Please run step 3.'
+User asked: 'Please run step 6.'
 
 ## Goal
 Recovered from a deterministic fallback because the LLM context summarizer was unavailable. Continue from the protected recent messages after this summary and use current file/system state for exact details.
@@ -504,8 +513,13 @@ Recovered from a deterministic fallback because the LLM context summarizer was u
 3. Step 2 is done.
 4. Called tool(s): terminal
 5. Step 3 is done.
-6. [terminal] ran `make step2` -> exit ?, 1 lines output
-7. [terminal] ran `make step3` -> exit ?, 1 lines output
+6. Called tool(s): terminal
+7. Step 4 is done.
+8. Called tool(s): terminal
+9. Step 5 is done.
+10. [terminal] ran `make step2` -> exit ?, 1 lines output
+11. [terminal] ran `make step3` -> exit ?, 1 lines output
+12. [terminal] ran `make step4` -> exit ?, 1 lines output
 
 ## Active State
 Unknown from deterministic fallback. Inspect current repository/session state if needed.
@@ -523,17 +537,17 @@ None recoverable from deterministic fallback.
 None.
 
 ## Last Dropped Turns
-- USER: Please run step 2.
-- ASSISTANT: tool calls: terminal; Running step 2.
-- TOOL: [terminal] ran `make step2` -> exit ?, 1 lines output
-- ASSISTANT: Step 2 is done.
-- USER: Please run step 3.
-- ASSISTANT: tool calls: terminal; Running step 3.
-- TOOL: [terminal] ran `make step3` -> exit ?, 1 lines output
-- ASSISTANT: Step 3 is done.
+- ASSISTANT: tool calls: terminal; Running step 4.
+- TOOL: [terminal] ran `make step4` -> exit ?, 1 lines output
+- ASSISTANT: Step 4 is done.
+- USER: Please run step 5.
+- ASSISTANT: tool calls: terminal; Running step 5.
+- TOOL: [terminal] ran `make step5` -> exit ?, 1 lines output
+- ASSISTANT: Step 5 is done.
+- USER: Please run step 6.
 
 ## Critical Context
-Summary generation was unavailable, so this is a best-effort deterministic fallback for 9 compacted message(s).";
+Summary generation was unavailable, so this is a best-effort deterministic fallback for 18 compacted message(s).";
 
 /// `first` stored the fallback summary of [`FALLBACK_BODY`] naming `reason`.
 fn assert_fallback(first: &Compression, stored: &[Message], reason: &str) {
@@ -1683,4 +1697,61 @@ fn a_compaction_written_before_the_rehome_stays_in_the_owner_session() {
         journal.messages(background(&journal, &home).id).unwrap(),
         live
     );
+}
+
+/// A Cyrillic word and a space, seven characters.
+const CYRILLIC_WORD: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} ";
+
+#[test]
+fn the_rough_estimate_weighs_ascii_cyrillic_and_cjk_as_measured() {
+    assert_eq!(estimate_tokens_rough(""), 0);
+    assert_eq!(estimate_tokens_rough(&"x".repeat(1000)), 400);
+    let event = json!({"event": "mail", "body": "a\n\"quoted\"\n".repeat(50)}).to_string();
+    assert_eq!(estimate_tokens_rough(&event), (event.len() * 2).div_ceil(5));
+    assert_eq!(estimate_tokens_rough(&"\u{44f}".repeat(1000)), 600);
+    let russian = CYRILLIC_WORD.repeat(100);
+    assert_eq!(estimate_tokens_rough(&russian), (600 * 3 + 100 * 2) / 5);
+    assert_eq!(estimate_tokens_rough(&"\u{4e00}".repeat(10)), 10);
+    assert_eq!(
+        estimate_tokens_rough(&format!("{}ab", "\u{4e00}".repeat(10))),
+        11
+    );
+}
+
+/// A user row of Cyrillic text and an assistant row with a thinking block, as the engine
+/// stores a vendor's thinking: an empty text and a signature.
+fn cyrillic_exchange() -> [Message; 2] {
+    let opaque = json!({"type": "thinking", "thinking": "", "signature": "A".repeat(600)});
+    [
+        user(&CYRILLIC_WORD.repeat(57)),
+        assistant(vec![
+            block(json!({"type": "thinking", "vendor": "v", "opaque": opaque.to_string()})),
+            text_block("ok"),
+        ]),
+    ]
+}
+
+#[test]
+fn the_tail_weighs_cyrillic_text_and_thinking_blocks_against_its_budget() {
+    let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
+    let messages: Vec<Message> = (0..30).flat_map(|_| cyrillic_exchange()).collect();
+    // Budget 0.2 x 10,000 = 2,000 tokens, soft 3,000. An exchange weighs about 530 tokens
+    // (the Cyrillic row about 240, the thinking block about 280); at one token per four
+    // characters and without its thinking it weighed about 120, and the tail kept 49 rows.
+    let window = Window {
+        context_length: 200_000,
+        threshold_tokens: 10_000,
+    };
+    let compression = compressor(&fake, SLOW)
+        .compress(&messages, window, NOW, &Interrupt::new())
+        .unwrap();
+    let Compression::Compacted { messages: kept, .. } = compression else {
+        panic!("not compacted: {compression:?}");
+    };
+    let tail = kept.len() - 4;
+    assert!(
+        (8..=12).contains(&tail),
+        "{tail} rows kept after the summary"
+    );
+    assert_eq!(kept[kept.len() - 2..], cyrillic_exchange());
 }
