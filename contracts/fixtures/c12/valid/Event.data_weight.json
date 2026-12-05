@@ -1,6 +1,6 @@
 {
   "id": "42",
-  "name": "data.weigh_in",
+  "name": "data.weight",
   "emitter": "watch",
   "day": "2026-01-14",
   "at": 1768356000,

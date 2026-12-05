@@ -1,10 +1,11 @@
 //! `paseka-plugin-fake`: the tests' scripted plugin program (C12), not released. It answers
 //! `migrate` and `seed` with `{}`, `fake_context` with the request's context, face,
-//! `on_behalf_of`, broker and secrets, `fake_call` (`{"tool": ..., "args": {...}}`) by writing one
-//! `Call` line and answering the host's `CallResult` as its result, `fake_connect`
-//! (`{"connect": "host:port"}`) with the run's broker's reply line, `fake_touch` by adding a
-//! line to `touched` in its store, `fake_keep` by adding the line `{face, args, event}` to `kept`
-//! in its store, `fake_data` with the events of `args.events`, and `fake_refuse` with a refusal.
+//! `on_behalf_of`, broker, secrets and subscribed types, `fake_call`
+//! (`{"tool": ..., "args": {...}}`) by writing one `Call` line and answering the host's
+//! `CallResult` as its result, `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
+//! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
+//! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
+//! `args.events`, and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -58,14 +59,7 @@ fn main() -> ExitCode {
         };
     }
     let result = match (request["op"].as_str(), tool) {
-        (Some("call"), "fake_context") => json!({
-            "context": request["context"],
-            "face": request["face"],
-            "on_behalf_of": request["on_behalf_of"],
-            "event": request["event"],
-            "broker": request["broker"],
-            "secrets": request["secrets"],
-        }),
+        (Some("call"), "fake_context") => context_of(&request),
         (Some("call"), "fake_connect") => broker_reply(&request),
         (Some("call"), "fake_touch") => {
             let path = Path::new(request["store"].as_str().unwrap_or_default()).join("touched");
@@ -117,6 +111,19 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
     }
+}
+
+/// The answer of `fake_context`: the request's fields a test reads back.
+fn context_of(request: &Value) -> Value {
+    json!({
+        "context": request["context"],
+        "face": request["face"],
+        "on_behalf_of": request["on_behalf_of"],
+        "event": request["event"],
+        "broker": request["broker"],
+        "secrets": request["secrets"],
+        "subscribed": request["subscribed"],
+    })
 }
 
 /// The reply line of the run's broker to `{"connect": args.connect}`, or the error as text.

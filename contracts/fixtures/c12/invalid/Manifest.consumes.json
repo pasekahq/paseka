@@ -1,14 +1,14 @@
 {
   "name": "moves",
   "version": "0.2.0",
-  "contract": "0.1.9",
+  "contract": "0.2.0",
   "class": "product",
   "default_enabled": false,
   "title": {
     "en": "Moves"
   },
   "summary": {
-    "en": "Keeps fictional workouts."
+    "en": "Keeps fictional workouts and reads the weight."
   },
   "program": "paseka-plugin-moves",
   "tool": [
@@ -25,10 +25,6 @@
   "consumes": [
     {
       "type": "workout",
-      "tool": "moves_data"
-    },
-    {
-      "type": "steps_day",
       "tool": "moves_data"
     }
   ]

@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
 version = "0.1.0"
-contract = "0.1.0"
+contract = "0.2.0"
 class = "developer"
 default_enabled = false
 title_en = "Fake"
@@ -627,7 +627,6 @@ fn install_source(tag: &str) -> (Scratch, Settings) {
     .unwrap();
     let toml = FAKE_TOML
         .replace("name = \"fake\"", "name = \"source\"")
-        .replace("contract = \"0.1.0\"", "contract = \"0.1.6\"")
         .replace(
             "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.1\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
             "",
@@ -2049,57 +2048,38 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
     assert_eq!(host.run_jobs(start + 3_600), None);
 }
 
-/// The client operation `plugins` lists each real package's declared data types (ADR-0160
-/// section 6): garmin provides and activity consumes steps, workouts and weigh-ins (ADR-0165),
-/// nutrition neither.
+/// Every package of this repository loads under the host's data rules, and the client operation
+/// `plugins` lists its declared data types (ADR-0160 section 6, ADR-0167 section 5): garmin writes
+/// and activity reads steps, workouts and weight, nutrition and finances neither.
 #[test]
 fn the_plugins_operation_gives_the_packages_data_types() {
     let (_scratch, settings) = install("data-types");
-    for name in ["activity", "garmin"] {
-        copy_tree(
-            &Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../plugins")
-                .join(name),
-            &settings.dir.join(name),
-        );
+    let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut names: Vec<String> = fs::read_dir(&packages)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["activity", "finances", "garmin", "nutrition"]);
+    for name in &names {
+        copy_tree(&packages.join(name), &settings.dir.join(name));
     }
     let host = Host::open(settings).unwrap();
+    for name in &names {
+        host.package(name).unwrap();
+    }
     let answer = client::handle(&host, &request(ClientOp::Plugins, None));
     assert!(answer.ok, "{answer:?}");
     let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
     let types = |name: &str| {
         let entry = entries.iter().find(|e| e.name == name).unwrap();
-        (entry.provides.clone(), entry.consumes.clone())
+        (entry.reads.clone(), entry.writes.clone())
     };
-    let both = Some(vec![
-        DataType::StepsDay,
-        DataType::Workout,
-        DataType::WeighIn,
-    ]);
-    assert_eq!(types("garmin"), (both.clone(), Some(vec![])));
-    assert_eq!(types("activity"), (Some(vec![]), both));
-    assert_eq!(types("nutrition"), (Some(vec![]), Some(vec![])));
-}
-
-/// A package declaring C12 before 0.1.6 (nutrition declares 0.1.3 with a network host) gets
-/// neither `broker` nor `secrets`: its program, built before them, refuses an unknown field.
-#[test]
-fn a_package_before_c12_0_1_6_gets_no_broker_and_no_secret() {
-    let (_scratch, settings) = install_source("source-old");
-    let toml = settings.dir.join("source/plugin.toml");
-    let text = fs::read_to_string(&toml)
-        .unwrap()
-        .replace("contract = \"0.1.6\"", "contract = \"0.1.5\"");
-    fs::write(&toml, text).unwrap();
-    let host = Host::open(settings).unwrap();
-    host.enable("source", "en").unwrap();
-    let context = host
-        .call("source", "fake_context", Map::new(), Face::Client, "en")
-        .unwrap();
-    assert_eq!(
-        (&context["broker"], &context["secrets"]),
-        (&Value::Null, &Value::Null)
-    );
+    let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
+    assert_eq!(types("garmin"), (vec![], three.clone()));
+    assert_eq!(types("activity"), (three, vec![]));
+    assert_eq!(types("nutrition"), (vec![], vec![]));
+    assert_eq!(types("finances"), (vec![], vec![]));
 }
 
 /// Home's "Waiting for you" from the daemon's kept list: with the refresher running, a read after the

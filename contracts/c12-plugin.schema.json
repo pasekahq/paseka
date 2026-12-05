@@ -28,7 +28,7 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a connector that provides it (`StepsDayPayload`, `WorkoutPayload`, `WeighInPayload`) to the packages that consume it, and is never declared in `[[event]]`.",
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`) to the packages that read it, and is never declared in `[[event]]`.",
       "pattern": "^[a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}$"
     },
     "Day": {
@@ -58,7 +58,7 @@
     },
     "PluginClass": {
       "type": "string",
-      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160): a data source with one or more `[[provides]]` and no tab view, `[evening]`, `[goals]`, `[[uses]]` or `[[consumes]]`.",
+      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160, ADR-0167): a data source with one or more `[[writes]]` and no tab view, `[evening]`, `[goals]`, `[[uses]]` or `[[reads]]`.",
       "enum": [
         "product",
         "developer",
@@ -605,19 +605,18 @@
     },
     "DataType": {
       "type": "string",
-      "description": "A standard data type (ADR-0160 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`, `weigh_in` is `WeighIn` (ADR-0165). The names `sleep_night`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first consumer.",
+      "description": "A core data type (ADR-0167 section 2): its records travel as the event `data.<type>`. A stored type is kept by the core, a delivered one is routed to its readers: `steps_day` is `StepsDay` (delivered), `workout` is `Workout` (delivered), `weight` is `Weight` (stored). The names `sleep`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first reader.",
       "enum": [
         "steps_day",
         "workout",
-        "weigh_in"
+        "weight"
       ]
     },
-    "Provides": {
+    "Writes": {
       "type": "object",
-      "description": "A data type a connector sends (`[[provides]]`, class `connector` only).",
+      "description": "A data type a package writes (`[[writes]]`): it sends the type's records as `data.<type>` events. Any class may write; a connector writes at least one type.",
       "required": [
-        "type",
-        "replay"
+        "type"
       ],
       "additionalProperties": false,
       "properties": {
@@ -626,16 +625,15 @@
         },
         "replay": {
           "$ref": "#/$defs/ToolName",
-          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; the host calls it with face `host` and args `type` (and optionally `from`, a `Day`) when a consumer of the type is turned on, or the connector is turned on while one is."
+          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; required for a connector and for a delivered type. The host calls it with face `host` and args `type` (and optionally `from`, a `Day`) when a reader of the type is turned on, or the writer is turned on while one is."
         }
       }
     },
-    "Consumes": {
+    "Reads": {
       "type": "object",
-      "description": "A data type a plugin takes (`[[consumes]]`, not in class `connector`): the host delivers each `data.<type>` event of any connector to `tool` with face `host`, whatever the emitter. Always optional: the plugin works with no connector of the type.",
+      "description": "A data type a package reads (`[[reads]]`, not in class `connector`). Always optional: the package works with no writer of the type.",
       "required": [
-        "type",
-        "tool"
+        "type"
       ],
       "additionalProperties": false,
       "properties": {
@@ -644,13 +642,13 @@
         },
         "tool": {
           "$ref": "#/$defs/ToolName",
-          "description": "Its tool the host calls with the event; idempotent on each record's `source_ref`."
+          "description": "Its tool the host calls with face `host` and each `data.<type>` event of any writer, whatever the emitter; idempotent on each record's `source_ref`. Required for a delivered type; a reader without it gets no event."
         }
       }
     },
     "SourceRef": {
       "type": "string",
-      "description": "A record's id `<connector>:<what>:<native id>`, such as `garmin:activity:1234`: unique within the connector, stable across its syncs, the consumer's idempotency key. The first part is the emitting connector's name.",
+      "description": "A record's id `<connector>:<what>:<native id>`, such as `garmin:activity:1234`: unique within the connector, stable across its syncs, the reader's idempotency key. The first part is the emitting package's name.",
       "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._-]{1,64}$"
     },
     "Sport": {
@@ -803,9 +801,9 @@
         }
       }
     },
-    "WeighIn": {
+    "Weight": {
       "type": "object",
-      "description": "A record of `weigh_in` (ADR-0165): one weigh-in of the owner's body weight, from a scale or typed into the source.",
+      "description": "A record of `weight` (ADR-0165, ADR-0167): one weigh-in of the owner's body weight, from a scale or typed into the source.",
       "required": [
         "source_ref",
         "at",
@@ -844,9 +842,9 @@
         }
       }
     },
-    "WeighInPayload": {
+    "WeightPayload": {
       "type": "object",
-      "description": "The payload of the event `data.weigh_in`: 1 to 100 records; a longer history is several events.",
+      "description": "The payload of the event `data.weight`: 1 to 100 records; a longer history is several events.",
       "required": [
         "records"
       ],
@@ -856,7 +854,7 @@
           "type": "array",
           "description": "The records.",
           "items": {
-            "$ref": "#/$defs/WeighIn"
+            "$ref": "#/$defs/Weight"
           },
           "minItems": 1,
           "maxItems": 100
@@ -865,7 +863,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[provides]]` and `[[consumes]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]` and `[[writes]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -980,18 +978,18 @@
             "$ref": "#/$defs/Listener"
           }
         },
-        "provides": {
+        "reads": {
           "type": "array",
-          "description": "The data types it sends (class `connector`).",
+          "description": "The data types it reads.",
           "items": {
-            "$ref": "#/$defs/Provides"
+            "$ref": "#/$defs/Reads"
           }
         },
-        "consumes": {
+        "writes": {
           "type": "array",
-          "description": "The data types it takes.",
+          "description": "The data types it writes.",
           "items": {
-            "$ref": "#/$defs/Consumes"
+            "$ref": "#/$defs/Writes"
           }
         }
       }
@@ -1139,6 +1137,13 @@
         "secrets": {
           "type": "object",
           "description": "The values of the plugin's `rights.secrets` that the owner's stash holds, name to value (ADR-0151); absent in a relayed call and for a plugin that declares none. The program never writes them into an answer, an event or a log."
+        },
+        "subscribed": {
+          "type": "array",
+          "description": "On every run of a package that declares `[[writes]]`: those of its written types that an enabled package reads (ADR-0167 section 8), in manifest order, empty when none is; absent for a package that writes none.",
+          "items": {
+            "$ref": "#/$defs/DataType"
+          }
         }
       }
     },
@@ -1207,7 +1212,7 @@
     },
     "EventOut": {
       "type": "object",
-      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`, or be `data.<type>` of a type in its `[[provides]]`.",
+      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`, or be `data.<type>` of a type in its `[[writes]]`.",
       "required": [
         "name",
         "payload"
@@ -1222,13 +1227,13 @@
         },
         "payload": {
           "type": "object",
-          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeighInPayload`): the host drops each record that does not validate and keeps the rest."
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`): the host drops each record that does not validate and keeps the rest."
         }
       }
     },
     "Event": {
       "type": "object",
-      "description": "An event as the host delivers it to a listener (`[[on]]`) or a consumer (`[[consumes]]`): from its outbox, at least once and in order per emitter.",
+      "description": "An event as the host delivers it to a listener (`[[on]]`) or a reader (`[[reads]]` with a `tool`): from its outbox, at least once and in order per emitter.",
       "required": [
         "id",
         "name",
@@ -1857,7 +1862,9 @@
         "summary",
         "has_program",
         "tabs",
-        "settings_count"
+        "settings_count",
+        "reads",
+        "writes"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1899,16 +1906,16 @@
           "description": "Its settings.",
           "minimum": 0
         },
-        "provides": {
+        "reads": {
           "type": "array",
-          "description": "The data types its `[[provides]]` declares, in manifest order; empty when it declares none. A host before C12 0.1.10 leaves it out.",
+          "description": "The data types its `[[reads]]` declares, in manifest order; empty when it declares none.",
           "items": {
             "$ref": "#/$defs/DataType"
           }
         },
-        "consumes": {
+        "writes": {
           "type": "array",
-          "description": "The data types its `[[consumes]]` declares, in manifest order; empty when it declares none. A host before C12 0.1.10 leaves it out.",
+          "description": "The data types its `[[writes]]` declares, in manifest order; empty when it declares none.",
           "items": {
             "$ref": "#/$defs/DataType"
           }

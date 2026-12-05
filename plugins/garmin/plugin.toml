@@ -1,10 +1,10 @@
-# The garmin data connector (ADR-0151, ADR-0160, ADR-0165): the owner's Garmin steps, workouts and
-# weigh-ins through Garmin's official Personal API with the owner's own key, saved with /secret,
-# sent as the C12 types `steps_day`, `workout` and `weigh_in`. Its JSON form is C12 `Manifest`; read with the strict TOML
+# The garmin data connector (ADR-0151, ADR-0160, ADR-0165, ADR-0167): the owner's Garmin steps,
+# workouts and weigh-ins through Garmin's official Personal API with the owner's own key, saved with
+# /secret, written as the C12 types `steps_day`, `workout` and `weight`. Its JSON form is C12 `Manifest`; read with the strict TOML
 # subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.3.0"
-contract = "0.1.13"
+version = "0.3.1"
+contract = "0.2.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"
@@ -74,21 +74,21 @@ output = "schema/tools.json#/garmin_waiting/output"
 name = "garmin_replay"
 kind = "write"
 faces = ["client"]
-description_en = "Send the stored records of a type again (steps_day, workout or weigh_in, from a day on when given) as data events; the host calls it when a consumer of the type is turned on. Consumers keep each record once, so nothing is doubled."
-description_ru = "Отправить сохранённые записи типа заново (steps_day, workout или weigh_in, с указанного дня) событиями данных; хост вызывает это, когда включается потребитель типа. Дублей не бывает."
+description_en = "Send the stored records of a type again (steps_day, workout or weight, from a day on when given) as data events; the host calls it when a reader of the type is turned on. Readers keep each record once, so nothing is doubled."
+description_ru = "Отправить сохранённые записи типа заново (steps_day, workout или weight, с указанного дня) событиями данных; хост вызывает это, когда включается плагин, читающий тип. Дублей не бывает."
 input = "schema/tools.json#/garmin_replay/input"
 output = "schema/tools.json#/garmin_replay/output"
 
-[[provides]]
+[[writes]]
 type = "steps_day"
 replay = "garmin_replay"
 
-[[provides]]
+[[writes]]
 type = "workout"
 replay = "garmin_replay"
 
-[[provides]]
-type = "weigh_in"
+[[writes]]
+type = "weight"
 replay = "garmin_replay"
 
 [[setting]]

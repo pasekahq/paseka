@@ -1,7 +1,7 @@
 {
   "name": "watch",
   "version": "0.2.0",
-  "contract": "0.1.9",
+  "contract": "0.2.0",
   "class": "connector",
   "default_enabled": false,
   "title": {
@@ -50,9 +50,9 @@
       "quiet_hours": false
     }
   ],
-  "provides": [
+  "writes": [
     {
-      "type": "sleep_night",
+      "type": "sleep",
       "replay": "watch_replay"
     }
   ]

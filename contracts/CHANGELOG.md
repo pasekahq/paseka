@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.2.0
+- Breaking (ADR-0167 sections 2, 5 and 8): `Manifest.reads` (`Reads`: `type`, optional `tool`,
+  required for a delivered type) and `Manifest.writes` (`Writes`: `type`, optional `replay`,
+  required for a connector and for a delivered type) replace `Manifest.provides` and
+  `Manifest.consumes` with no alias; a manifest with `[[provides]]` or `[[consumes]]` is refused.
+  `PluginEntry.reads` and `.writes` replace `.provides` and `.consumes` and are required.
+  `DataType` is the list of core types: `weigh_in` is renamed `weight` (`WeighIn` and
+  `WeighInPayload` are `Weight` and `WeightPayload`, the event `data.weight`), and `sleep` is
+  reserved in place of `sleep_night`. `Request.subscribed`: on every run of a package that
+  writes types, those of them that an enabled package reads.
+
 ## C12 0.1.13
 - Additive (ADR-0165): `DataType` value `weigh_in`, its record `WeighIn` (`source_ref`, `at` with
   its offset, `at_local`, `day`, `weight_g` in whole grams, optional `source_type`) and the payload

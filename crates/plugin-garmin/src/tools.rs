@@ -545,13 +545,13 @@ fn import_files(conn: &mut Connection, ctx: &Ctx) -> Result<Answer, Fail> {
 }
 
 /// `garmin_replay`: every stored record of `type` (of a day on or after `from` when given) again
-/// as `data.<type>` events; the host calls it when a consumer of the type is turned on.
+/// as `data.<type>` events; the host calls it when a reader of the type is turned on.
 fn replay(conn: &Connection, args: &Map<String, Value>) -> Result<Answer, Fail> {
     let ty: DataType = args
         .get("type")
         .cloned()
         .and_then(|t| serde_json::from_value(t).ok())
-        .ok_or_else(|| invalid("type is steps_day, workout or weigh_in"))?;
+        .ok_or_else(|| invalid("type is steps_day, workout or weight"))?;
     let from = match args.get("from") {
         None | Some(Value::Null) => None,
         Some(Value::String(d)) if parse_date(d).is_some() => Some(d.as_str()),

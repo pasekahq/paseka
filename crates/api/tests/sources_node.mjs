@@ -1,8 +1,8 @@
-// "Sources" of a plugin that consumes data types under Node: the dashboard's own `i18n.js`, `views.js` and `app.js`
+// "Sources" of a plugin that reads data types under Node: the dashboard's own `i18n.js`, `views.js` and `app.js`
 // on the stand-in DOM of `dom.mjs`, with `fetch` answering fixtures. Activity's tab and settings page draw the block
 // first with the connector package garmin connected, not connected, failing and off; "Connect" opens the connector's
 // page, "Disconnect" confirms and turns the package off once; a connectors failure stays inside the block while the
-// tab renders; no connector package gives one line to Settings → Connectors; a plugin with no `consumes` has no block.
+// tab renders; no connector package gives one line to Settings → Connectors; a plugin with no `reads` has no block.
 // usage: node sources_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,9 +10,9 @@ import vm from 'node:vm';
 
 import { Node, Element, makeDocument } from './dom.mjs';
 
-const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts and their goals.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, provides: [], consumes: ['steps_day', 'workout'] };
-const NOTES = { name: 'notes', version: '0.1.0', class: 'product', enabled: true, title: 'Notes', summary: 'Fictional notes.', has_program: true, tabs: ['web'], settings_count: 0, provides: [], consumes: [] };
-const GARMIN = { name: 'garmin', version: '0.2.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps and workouts from the watch.', has_program: true, tabs: ['settings'], settings_count: 1, provides: ['steps_day', 'workout'], consumes: [] };
+const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts and their goals.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout'], writes: [] };
+const NOTES = { name: 'notes', version: '0.1.0', class: 'product', enabled: true, title: 'Notes', summary: 'Fictional notes.', has_program: true, tabs: ['web'], settings_count: 0, reads: [], writes: [] };
+const GARMIN = { name: 'garmin', version: '0.2.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps and workouts from the watch.', has_program: true, tabs: ['settings'], settings_count: 1, reads: [], writes: ['steps_day', 'workout'] };
 const ENTRY = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY' };
 const CONNECTED = Object.assign({ state: 'connected', observed: 'the key-for-token exchange answered 200' }, ENTRY);
 const NOT_CONNECTED = Object.assign({ state: 'not_connected', observed: 'no GARMIN_API_KEY in the stash' }, ENTRY);
@@ -190,10 +190,10 @@ await go('#/tab/activity');
   check(asked('GET /api/connectors').length === before, 'no connector: the checks are not asked');
 }
 
-// A plugin with no `consumes` draws no block.
+// A plugin with no `reads` draws no block.
 plugins = [ACTIVITY, NOTES, GARMIN];
 await go('#/tab/notes');
-check(main.querySelector('h1').textContent === 'Notes' && sources() === null, 'a plugin with no consumes draws no block');
+check(main.querySelector('h1').textContent === 'Notes' && sources() === null, 'a plugin with no reads draws no block');
 
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
 console.log('sources: all checks hold');

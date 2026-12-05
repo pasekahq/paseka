@@ -1,5 +1,5 @@
 //! Weigh-ins in the activity program (ADR-0165): by hand from the chat and the web form, a
-//! duplicate within the hour refused, a connector's `data.weigh_in` filed once by its
+//! duplicate within the hour refused, a connector's `data.weight` filed once by its
 //! `source_ref`, the same weigh-in by hand and from a connector (or two connectors) one weigh-in
 //! naming every source with the primary's value, the owner's correction kept against a later sync,
 //! a deletion that a redelivery does not undo, and the view's last value, day series and floor.
@@ -36,7 +36,7 @@ fn now() -> u64 {
     u64::try_from(time::days_from_civil(2026, 1, 15) * 86_400 + 9 * 3600).unwrap()
 }
 
-/// A `weigh_in` record of `source` at UTC `at` (`YYYY-MM-DDTHH:MM:SS`).
+/// A `weight` record of `source` at UTC `at` (`YYYY-MM-DDTHH:MM:SS`).
 fn weigh(source: &str, id: u64, at: &str, grams: u64, kind: Option<&str>) -> Value {
     let mut r = json!({
         "source_ref": format!("{source}:weight:{id}"), "at": format!("{at}+00:00"),
@@ -97,6 +97,7 @@ impl Store {
             may_call: true,
             broker: None,
             secrets: None,
+            subscribed: None,
         }
     }
 
@@ -119,7 +120,7 @@ impl Store {
     fn deliver(&self, event_id: &str, emitter: &str, records: &[Value]) -> Response {
         let event = Event {
             id: event_id.to_owned(),
-            name: "data.weigh_in".to_owned(),
+            name: "data.weight".to_owned(),
             emitter: emitter.to_owned(),
             day: None,
             at: now(),

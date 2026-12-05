@@ -25,7 +25,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{synced: true, days, step_days, activities, weigh_ins, history_asked, sent: {steps_day, workout, weigh_in, defects: [{source_ref, cause}]}} or {synced: false, trouble, message}"
+   "description": "{synced: true, days, step_days, activities, weigh_ins, history_asked, sent: {steps_day, workout, weight, defects: [{source_ref, cause}]}} or {synced: false, trouble, message}"
   }
  },
  "garmin_history": {
@@ -46,7 +46,7 @@
   },
   "output": {
    "type": "object",
-   "description": "preview: {activities, by_type, first_day, step_days, weigh_ins?, weigh_ins_since?, words}; import: {imported: true, activities, step_days, weigh_ins, sent: {steps_day, workout, weigh_in, defects: [{source_ref, cause}]}}; import_files: also {files, skipped}; or {synced: false, trouble, message}"
+   "description": "preview: {activities, by_type, first_day, step_days, weigh_ins?, weigh_ins_since?, words}; import: {imported: true, activities, step_days, weigh_ins, sent: {steps_day, workout, weight, defects: [{source_ref, cause}]}}; import_files: also {files, skipped}; or {synced: false, trouble, message}"
   }
  },
  "garmin_waiting": {
@@ -95,7 +95,7 @@
      "enum": [
       "steps_day",
       "workout",
-      "weigh_in"
+      "weight"
      ],
      "description": "The data type to send again."
     },

@@ -1,14 +1,14 @@
 {
   "name": "watch",
   "version": "0.2.0",
-  "contract": "0.1.9",
+  "contract": "0.2.0",
   "class": "connector",
   "default_enabled": false,
   "title": {
     "en": "Watch"
   },
   "summary": {
-    "en": "Steps and workouts from a fictional watch."
+    "en": "Steps, workouts and weigh-ins from a fictional watch."
   },
   "program": "paseka-plugin-watch",
   "rights": {
@@ -50,13 +50,17 @@
       "quiet_hours": false
     }
   ],
-  "provides": [
+  "writes": [
     {
       "type": "steps_day",
       "replay": "watch_replay"
     },
     {
       "type": "workout",
+      "replay": "watch_replay"
+    },
+    {
+      "type": "weight",
       "replay": "watch_replay"
     }
   ]

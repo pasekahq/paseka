@@ -1,5 +1,5 @@
 //! Sources (ADR-0160 sections 3 and 4): the `steps_day` and `workout` records of any connector
-//! become the owner's entries (a `weigh_in` record goes to [`crate::weight`], ADR-0165). The host delivers each `data.<type>` event to `activity_data`,
+//! become the owner's entries (a `weight` record goes to [`crate::weight`], ADR-0165). The host delivers each `data.<type>` event to `activity_data`,
 //! which:
 //!
 //! - writes each record as an entry with `origin = source:<connector>` and its `source_ref`; a
@@ -1531,7 +1531,7 @@ pub fn consume(conn: &mut Connection, ctx: &Ctx, event_in: Option<&Event>) -> Re
             "{DATA_TOOL} is called by the host with a data event"
         ))
     })?;
-    if e.name == "data.weigh_in" {
+    if e.name == "data.weight" {
         return crate::weight::consume(conn, ctx, e);
     }
     let records = records_of(e)?;

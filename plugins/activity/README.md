@@ -17,8 +17,8 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 - `evals/`: the scenarios of ADR-0141 section 7.
 
 Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
-activity`; turn it off with `paseka plugin disable activity` (the data is kept). It consumes the
-C12 data types `steps_day`, `workout` and `weigh_in` from any connector, such as `garmin` (ADR-0160): the host
+activity`; turn it off with `paseka plugin disable activity` (the data is kept). It reads the
+C12 data types `steps_day`, `workout` and `weight` from any connector, such as `garmin` (ADR-0160): the host
 delivers them to `activity_data`, which keeps each record once by its `source_ref`, so a replay
 never doubles. Two connectors' records of one workout (the same kind, intervals overlapping by at
 least half of the shorter one) or of one day's steps make one entry, which shows field by field
@@ -32,7 +32,7 @@ kind and day (ADR-0152). Without a connector nothing changes.
 
 Weight (ADR-0165) is outside the kinds: no day's sum, no goal, no place in the week's matrix. A
 weigh-in is logged by hand (`activity_weight_log`, from the chat or the tab's form "Log weight")
-or comes from any connector that provides the C12 type `weigh_in`, such as `garmin`. Each path is
+or comes from any connector that writes the C12 type `weight`, such as `garmin`. Each path is
 kept by its `source_ref`, so a redelivery never doubles; a hand entry and a connector's record (or
 two connectors' records) at most 3 hours and 0.5 kg apart are one weigh-in, which shows the
 primary source's record, else another connector's, else the hand entry, and names every source.

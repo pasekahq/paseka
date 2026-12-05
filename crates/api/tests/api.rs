@@ -69,7 +69,7 @@ fn answers(request: &Value) -> Value {
         "plugins" => {
             json!({"ok": true, "result": [{"name": "nutrition", "version": "0.1.0", "class": "product",
             "enabled": true, "title": "Питание", "summary": "КБЖУ", "has_program": true, "tabs": ["web"],
-            "settings_count": 5}]})
+            "settings_count": 5, "reads": [], "writes": []}]})
         }
         "toggle" => json!({"ok": true, "result": {"name": plugin, "enabled": request["enabled"]}}),
         "view" => json!({"ok": true, "result": {"components": [{"type": "stat", "id": "energy",

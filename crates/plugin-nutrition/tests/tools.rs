@@ -89,6 +89,7 @@ impl Store {
             may_call: true,
             broker: None,
             secrets: None,
+            subscribed: None,
         }
     }
 

@@ -104,14 +104,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reader only; `stash.dir` or the stash's default) in `Request.secrets`, and its jobs: a
   `[[schedule]]` with `every` and `tool` only is called by the daemon's loop with face `host` once
   per interval (`core_state` `job:<plugin>:<id>`), never as a hive series and never a message to
-  the owner. A data connector (class `connector`, ADR-0160, `plugins/host/data.rs`) sends records
-  of a C12 data type as the event `data.<type>`: the host drops one from a package without that
-  `[[provides]]` and each record that does not validate against its type (an audit line of the
-  emitter with the type and the record's `source_ref`), writes the rest to the outbox with one
-  delivery per enabled package whose `[[consumes]]` takes the type, never to an `[[on]]`, and on
-  turning on a consumer, or a connector while a consumer is on, calls the providers' `replay` tools
-  with face `host` and `{type}`; `manifest::check_data` refuses a package that breaks the class's
-  rules. Once a logical day at the core setting `summary_time` it publishes one C1
+  the owner. A package that writes a C12 data type (`[[writes]]`, ADR-0160, ADR-0167,
+  `plugins/host/data.rs`) sends its records as the event `data.<type>`: the host drops one from a
+  package without that `[[writes]]` and each record that does not validate against its type (an
+  audit line of the emitter with the type and the record's `source_ref`), writes the rest to the
+  outbox with one delivery per enabled package whose `[[reads]]` of the type names a `tool`, never
+  to an `[[on]]`, and on turning on such a reader, or a writer while one is on, calls the writers'
+  `replay` tools with face `host` and `{type}`. Every run of a writer carries `Request.subscribed`,
+  its written types that an enabled package reads. `manifest::check_data` refuses a package that
+  breaks the rules of ADR-0167 section 5. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal

@@ -49,11 +49,11 @@ fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_func
     node("connectors_node.mjs");
 }
 
-/// "Sources" on the tab and settings page of a plugin that consumes data types: each connector package that gives
+/// "Sources" on the tab and settings page of a plugin that reads data types: each connector package that gives
 /// one of them with its live state or "Off", "Connect" to its page, "Disconnect" confirmed and sent once, a connectors
-/// failure inside the block only, one line to Settings → Connectors without any, and no block without `consumes`.
+/// failure inside the block only, one line to Settings → Connectors without any, and no block without `reads`.
 #[test]
-fn a_consumer_plugin_shows_its_sources_with_their_live_state() {
+fn a_reader_plugin_shows_its_sources_with_their_live_state() {
     node("sources_node.mjs");
 }
 

@@ -7,33 +7,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Consumes, Manifest, PluginClass, Provides, SettingType, Text, Tool, ToolKind, View, ViewKind,
+    Manifest, PluginClass, Reads, SettingType, Text, Tool, ToolKind, View, ViewKind, Writes,
 };
 use paseka_toml_subset::{Entry, Value as TomlValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.1.11";
+pub const CONTRACT: &str = "0.2.0";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
-
-/// The first C12 version with `Request.broker` and `Request.secrets` (ADR-0151): only a package
-/// declaring it or later gets them.
-pub const SOURCES_SINCE: &str = "0.1.6";
-
-/// Whether the C12 version `theirs` is `min` or later, compared number by number; false for a
-/// version that is not three numbers.
-pub fn at_least(theirs: &str, min: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u64>> {
-        let p: Vec<u64> = v
-            .split('.')
-            .map(|x| x.parse().ok())
-            .collect::<Option<_>>()?;
-        (p.len() == 3).then_some(p)
-    };
-    matches!((parts(theirs), parts(min)), (Some(a), Some(b)) if a >= b)
-}
 
 /// The shortest interval of a job (ADR-0151): a source is not polled more often.
 pub const MIN_JOB_SECONDS: i64 = 900;
@@ -148,16 +131,19 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// The data type rules (ADR-0160): a `connector` provides and has no tab view (`has_tab`),
-/// `[evening]`, `[goals]`, `[[uses]]` or `[[consumes]]`; only it provides; a type once per side;
-/// each `replay` and consumer `tool` is its tool; no `[[event]]` or `[[on]]` is in `data.`.
+/// The data type rules (ADR-0160 section 1, ADR-0167 section 5): a `connector` writes at least
+/// one type and has no tab view (`has_tab`), `[evening]`, `[goals]`, `[[uses]]` or `[[reads]]`; a
+/// type at most once per table; each `tool` and `replay` is its tool; a delivered type's reader
+/// names a `tool`, and a connector's or a delivered type's writer a `replay`; no `[[event]]` or
+/// `[[on]]` is in `data.`.
 ///
 /// # Errors
 /// One line naming what is wrong.
 pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
-    let provides = manifest.provides.as_deref().unwrap_or_default();
-    let consumes = manifest.consumes.as_deref().unwrap_or_default();
-    if manifest.class == PluginClass::Connector {
+    let reads = manifest.reads.as_deref().unwrap_or_default();
+    let writes = manifest.writes.as_deref().unwrap_or_default();
+    let connector = manifest.class == PluginClass::Connector;
+    if connector {
         let foreign = [
             (has_tab, "tab view views/web.json"),
             (manifest.evening.is_some(), "[evening]"),
@@ -166,41 +152,53 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
                 manifest.uses.as_ref().is_some_and(|u| !u.is_empty()),
                 "[[uses]]",
             ),
-            (!consumes.is_empty(), "[[consumes]]"),
+            (!reads.is_empty(), "[[reads]]"),
         ];
         if let Some((_, what)) = foreign.iter().find(|(has, _)| *has) {
             return Err(format!("a connector has no {what}"));
         }
-        if provides.is_empty() {
-            return Err("a connector provides at least one data type in [[provides]]".to_owned());
+        if writes.is_empty() {
+            return Err("a connector writes at least one data type in [[writes]]".to_owned());
         }
-    } else if !provides.is_empty() {
-        return Err(format!(
-            "[[provides]] is for class connector, not {}",
-            manifest.class.as_str()
-        ));
     }
     let tools = manifest.tool.as_deref().unwrap_or_default();
     let declared = |name: &str| tools.iter().any(|t| t.name == name);
-    let sides = provides
+    let sides = reads
         .iter()
-        .map(|p| ("[[provides]]", p.r#type, "replay", &p.replay))
-        .chain(
-            consumes
-                .iter()
-                .map(|c| ("[[consumes]]", c.r#type, "tool", &c.tool)),
-        );
+        .map(|r| ("[[reads]]", r.r#type, "tool", r.tool.as_deref(), false))
+        .chain(writes.iter().map(|w| {
+            (
+                "[[writes]]",
+                w.r#type,
+                "replay",
+                w.replay.as_deref(),
+                connector,
+            )
+        }));
     let mut seen = Vec::new();
-    for (table, ty, key, tool) in sides {
-        let ty = ty.as_str();
-        if seen.contains(&(table, ty)) {
-            return Err(format!("{table} {ty} twice"));
+    for (table, ty, key, tool, connector_writes) in sides {
+        let name = ty.as_str();
+        if seen.contains(&(table, name)) {
+            return Err(format!("{table} {name} twice"));
         }
-        seen.push((table, ty));
-        if !declared(tool) {
-            return Err(format!(
-                "{table} {ty} {key} {tool} is not a tool of the plugin"
-            ));
+        seen.push((table, name));
+        match tool {
+            Some(tool) if !declared(tool) => {
+                return Err(format!(
+                    "{table} {name} {key} {tool} is not a tool of the plugin"
+                ));
+            }
+            None if super::host::data::delivered(ty) => {
+                return Err(format!(
+                    "{table} {name} names no {key}: {name} is a delivered type"
+                ));
+            }
+            None if connector_writes => {
+                return Err(format!(
+                    "{table} {name} names no {key}: a connector replays each type it writes"
+                ));
+            }
+            _ => {}
         }
     }
     let namespaced = manifest
@@ -414,14 +412,14 @@ impl Package {
             .unwrap_or_default()
     }
 
-    /// The data types it provides (class `connector`).
-    pub fn provides(&self) -> &[Provides] {
-        self.manifest.provides.as_deref().unwrap_or_default()
+    /// The data types it reads.
+    pub fn reads(&self) -> &[Reads] {
+        self.manifest.reads.as_deref().unwrap_or_default()
     }
 
-    /// The data types it consumes.
-    pub fn consumes(&self) -> &[Consumes] {
-        self.manifest.consumes.as_deref().unwrap_or_default()
+    /// The data types it writes.
+    pub fn writes(&self) -> &[Writes] {
+        self.manifest.writes.as_deref().unwrap_or_default()
     }
 
     /// The plugin's name.
@@ -511,7 +509,7 @@ impl Package {
     }
 
     /// Whether a tool is a `write` tool.
-    pub fn writes(&self, tool: &str) -> bool {
+    pub fn is_write_tool(&self, tool: &str) -> bool {
         self.tool(tool).is_some_and(|t| t.kind == ToolKind::Write)
     }
 
@@ -588,7 +586,7 @@ mod tests {
     const TOML: &str = r#"
 name = "example"
 version = "0.1.0"
-contract = "0.1.0"
+contract = "0.2.0"
 class = "product"
 default_enabled = false
 title_en = "Example"
@@ -638,16 +636,9 @@ tool = "example_add"
         assert!(
             !is_name("Nutrition") && !is_name("1a") && !is_name("") && !is_name(&"a".repeat(33))
         );
-        assert!(compatible("0.1.0") && compatible("0.1.7"));
-        assert!(!compatible("0.2.0") && !compatible("1.1.0") && !compatible("0.1"));
-    }
-
-    #[test]
-    fn only_a_package_of_c12_0_1_6_or_later_speaks_sources() {
-        assert!(at_least("0.1.6", SOURCES_SINCE) && at_least("0.1.10", SOURCES_SINCE));
-        assert!(at_least("0.2.0", SOURCES_SINCE) && at_least("1.0.0", SOURCES_SINCE));
-        assert!(!at_least("0.1.5", SOURCES_SINCE) && !at_least("0.1.3", SOURCES_SINCE));
-        assert!(!at_least("0.1", SOURCES_SINCE) && !at_least("x.1.6", SOURCES_SINCE));
+        assert!(compatible("0.2.0") && compatible("0.2.7"));
+        assert!(!compatible("0.1.13") && !compatible("0.3.0") && !compatible("1.2.0"));
+        assert!(!compatible("0.2"));
     }
 
     #[test]

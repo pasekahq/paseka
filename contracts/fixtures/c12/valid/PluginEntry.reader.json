@@ -11,8 +11,9 @@
     "settings"
   ],
   "settings_count": 1,
-  "provides": [],
-  "consumes": [
-    "workout"
-  ]
+  "reads": [
+    "workout",
+    "weight"
+  ],
+  "writes": []
 }

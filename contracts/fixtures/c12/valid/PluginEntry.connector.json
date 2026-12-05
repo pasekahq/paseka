@@ -10,9 +10,10 @@
     "settings"
   ],
   "settings_count": 2,
-  "provides": [
+  "reads": [],
+  "writes": [
     "steps_day",
-    "workout"
-  ],
-  "consumes": []
+    "workout",
+    "weight"
+  ]
 }

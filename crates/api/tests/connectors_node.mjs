@@ -11,8 +11,8 @@ import vm from 'node:vm';
 import { Node, Element, makeDocument } from './dom.mjs';
 
 const PLUGINS = [
-  { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts and their goals.', has_program: true, tabs: ['web', 'settings'], settings_count: 0 },
-  { name: 'garmin', version: '0.2.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps and workouts from the watch.', has_program: true, tabs: ['settings'], settings_count: 1 },
+  { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts and their goals.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: [], writes: [] },
+  { name: 'garmin', version: '0.2.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps and workouts from the watch.', has_program: true, tabs: ['settings'], settings_count: 1, reads: [], writes: [] },
 ];
 const CONNECTORS = [
   { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'the key-for-token exchange answered 200' },
