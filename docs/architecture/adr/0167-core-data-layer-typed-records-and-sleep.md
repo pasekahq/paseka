@@ -105,12 +105,14 @@ sections 8 and 10:
 
 - `record`: one fact as the layer shows it: `id`, `type`, the time (`at`, its offset in seconds and
   `at_local`, or `start` and `end` each with its offset and local time), `day`, `value` (the type's
-  value as JSON), `corrected` (the owner corrected it), `revision`, `deleted`, `created_at`.
-- `source`: every path a record came by, never dropped: `source_ref` (primary key, so a redelivery
-  or a replay finds its path), `record_id`, `writer` (the package that wrote it), `source` (the
-  connector's name, or `hand` for the owner's own entry: a `source_ref` whose `<what>` is `hand`),
-  the record exactly as delivered (JSON) with its parsed time and value, `first_seen`, `last_seen`
-  and `removed`.
+  value as JSON), `corrected` (the owner corrected it), `revision`, `deleted` (by its sources or by
+  the owner), `created_at`.
+- `source`: every path a record came by, never dropped: `type` and `source_ref` (together the
+  primary key, so a redelivery or a replay finds its path, and one writer's hand entries of two
+  types, each `<writer>:hand:<id>` from its own ids, are two paths), `record_id`, `writer` (the
+  package that wrote it), `source` (the connector's name, or `hand` for the owner's own entry: a
+  `source_ref` whose `<what>` is `hand`), the record exactly as delivered (JSON) with its parsed
+  time and value, `first_seen`, `last_seen` and `removed`.
 - `revision`: the previous shown version of a record before each change of its shown time or value
   or its deletion: `record_id`, `revision`, `at`, `cause`, the `source_ref` that caused it when a
   source did, the owner's `reason` when the owner did, and `previous` (JSON).
@@ -186,8 +188,8 @@ its numbers come from nutrition's items.
 `steps_day` and `workout` keep ADR-0160 section 5's rules inside activity (section 11). A user type
 is never merged: each `source_ref` is its own record.
 
-Redelivery and replay of any stored type are idempotent on `source_ref`: the path is found and
-updated, never doubled.
+Redelivery and replay of any stored type are idempotent on the type's `source_ref`: the path is
+found and updated, never doubled.
 
 ### 5. Manifests: `[[reads]]`, `[[writes]]`, `[[introduces]]`
 
