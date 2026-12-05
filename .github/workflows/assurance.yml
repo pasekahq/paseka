@@ -100,8 +100,12 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # A free account runs 20 jobs at once: the mutants leave room for everything else.
-      max-parallel: 6
+      # Runner budget: the account runs 20 jobs at once, shared with CI. The scheduled run lands
+      # in the working day (GitHub fires the 02:23 cron hours late), and with 27 jobs at once it
+      # queued a pull request's CI for over 10 minutes on 2026-12-05. The max-parallel of all
+      # matrices here sum to 10 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3,
+      # sanitizer 1, miri 1, e2e 1), so CI always keeps 10 runners. Every job still runs.
+      max-parallel: 2
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
@@ -141,7 +145,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
@@ -302,6 +306,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 3  # runner budget, see mutants-infer
       matrix:
         include:
           - { target: weight_file_raw, max_len: 262144 }
@@ -383,6 +388,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         include:
           - { name: asan-infer, sanitizer: address, args: "-p paseka-infer --all-features" }
@@ -457,6 +463,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
+      max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         include:
           # Deterministic floats: Miri otherwise randomises NaN bits and adds error to library
@@ -572,6 +579,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         scenario: [index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace,
                    replace_model, unusable_while_running, start_states, upgrade, disk_full,
