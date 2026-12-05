@@ -5,6 +5,21 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.3.0
+- Breaking (ADR-0167 sections 4.4, 5, 9 and 12): type names widen to `x.<author>.<type>`. A
+  reader of 0.2 decodes `Request.subscribed`, `DataRecord`, a `data.<type>` event and
+  `PluginEntry.reads` and `.writes` against the closed list of core types, so a user type's name
+  fails it; every manifest moves to `contract = "0.3.0"`. User types: `DataTypeName`, a core type or
+  `x.<author>.<type>` (`<author>` `[a-z][a-z0-9-]{0,31}`, `<type>` `[a-z][a-z0-9_]{0,31}`),
+  names the type of `Reads`, `Writes`, `Request.subscribed`, `DataQuery`, `DataCorrect`,
+  `DataRecord` and `PluginEntry.reads` and `.writes`; `EventName` also allows
+  `data.x.<author>.<type>`. `Manifest.author` and `Manifest.introduces` (`Introduces`: `type`,
+  `schema`, the flat schema file in the package). `UserRecord`, a user type's record
+  (`source_ref`, the time of the schema's form, `day`, `value`, optional `deleted`), kept by the
+  core's data layer and never merged. `DataCorrect` gains `start`, `start_local`, `end`,
+  `end_local`, `day` and `value` for a user type's correction. `PluginEntry.type_hints`
+  (`TypeHint`: `type`, `core`) for a user type that looks like a core type.
+
 ## C12 0.2.3
 - Additive (ADR-0167 sections 2, 7 and 10): `weight` is kept by the core's data layer like
   `meal`: a writer's `data.weight` is filed there, readers query it with `data_query` and a reader

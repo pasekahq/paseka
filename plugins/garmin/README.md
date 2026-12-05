@@ -37,7 +37,7 @@ sync's days and every one as weight's history, stored by Garmin's `samplePk` and
 as `index_scale` or `manual`). A failed weigh-in request stops neither steps nor workouts; the
 status names it.
 
-- `plugin.toml`: the manifest (C12 0.2.0): `rights.network` (one host), `rights.secrets`, the
+- `plugin.toml`: the manifest (C12 0.3.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`
   and `weight`.
 - `locale.json`: the Russian of the texts the program builds that are not in the manifest.

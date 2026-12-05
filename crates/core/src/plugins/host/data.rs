@@ -1,22 +1,23 @@
-//! The core data types between the packages that write them and those that read them (ADR-0160
-//! sections 2 and 3, ADR-0167 sections 2, 4.1, 5 to 8 and 10): the host's event namespace `data`,
-//! each record checked against its C12 type, a routed type's readers, the filing of a kept type
-//! into the data layer under the core's primary source with its change events from `core`, the
-//! host's tools `data_query` and `data_correct`, the types of a writer that are subscribed, the
-//! writers' replays, and a package's import of its own records with the hold that orders it.
+//! The data types between the packages that write them and those that read them (ADR-0160
+//! sections 2 and 3, ADR-0167 sections 2, 4.1, 5 to 10): the host's event namespace `data`, each
+//! record checked against its C12 type or its user type's schema, a routed type's readers, the
+//! filing of a kept type into the data layer under the core's primary source with its change
+//! events from `core`, the host's tools `data_query` and `data_correct`, the types of a writer
+//! that are subscribed, the writers' replays, a package's import of its own records with the
+//! hold that orders it, and the hint of a user type that looks like a core type.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
     CallResult, CallResultType, DataCorrect, DataImportPage, DataQuery, DataQueryResult,
     DataRecord, DataSource, DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace,
-    StepsDay, Weight, Workout,
+    StepsDay, UserRecord, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{DEADLINE, Host, answer, internal, is_day, lock, now, shaped};
-use crate::plugins::layer::{self, Batch, Change, Correction, Mark, Query, Select, Time};
+use crate::plugins::layer::{self, Batch, Change, Correction, Mark, Query, Select, Time, UserType};
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::{Due, Emitted};
 use crate::plugins::run::{refusal, refused_call};
@@ -44,23 +45,47 @@ pub fn in_namespace(name: &str) -> bool {
     name.starts_with(NAMESPACE)
 }
 
-/// The C12 type of event `name`, none outside the namespace or for a type C12 does not define.
-pub fn data_type(name: &str) -> Option<DataType> {
-    let rest = name.strip_prefix(NAMESPACE)?;
-    serde_json::from_value(Value::String(rest.to_owned())).ok()
+/// The core type `name`, none for any other name.
+pub fn core_type(name: &str) -> Option<DataType> {
+    serde_json::from_value(Value::from(name)).ok()
+}
+
+/// Whether `text` is an author: `^[a-z][a-z0-9-]{0,31}$`.
+pub fn is_author(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.len() <= 32
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// The author and the `<type>` of a user type `x.<author>.<type>` (ADR-0167 section 9), none
+/// for a name outside that grammar.
+pub fn user_type(name: &str) -> Option<(&str, &str)> {
+    let (author, ty) = name.strip_prefix("x.")?.split_once('.')?;
+    (is_author(author) && is_key(ty, 32)).then_some((author, ty))
+}
+
+/// Whether `name` is a data type a manifest may name: a core type or a user type.
+pub fn is_type(name: &str) -> bool {
+    core_type(name).is_some() || user_type(name).is_some()
+}
+
+/// The type of event `name`, none outside the namespace or for a name that is neither a core
+/// type nor a user type.
+pub fn data_type(name: &str) -> Option<&str> {
+    name.strip_prefix(NAMESPACE).filter(|ty| is_type(ty))
 }
 
 /// Whether records of `ty` are routed to their readers' tools rather than kept by the core
 /// (ADR-0167 section 2).
-pub fn delivered(ty: DataType) -> bool {
-    match ty {
-        DataType::StepsDay | DataType::Workout => true,
-        DataType::Weight | DataType::Meal => false,
-    }
+pub fn delivered(ty: &str) -> bool {
+    matches!(core_type(ty), Some(DataType::StepsDay | DataType::Workout))
 }
 
-/// The layer's type of `ty` when the layer files it; none for a type routed to its readers.
-pub fn layered(ty: DataType) -> Option<layer::Type> {
+/// The layer's type of the core type `ty` when the layer files it; none for a type routed to
+/// its readers.
+fn layered(ty: DataType) -> Option<layer::Type<'static>> {
     match ty {
         DataType::Weight => Some(layer::Type::Weight),
         DataType::Meal => Some(layer::Type::Meal),
@@ -68,18 +93,23 @@ pub fn layered(ty: DataType) -> Option<layer::Type> {
     }
 }
 
+/// Whether the layer keeps records of `ty`: a kept core type or a user type.
+pub fn kept(ty: &str) -> bool {
+    user_type(ty).is_some() || core_type(ty).and_then(layered).is_some()
+}
+
 /// The `(listener, tool)` pairs among the enabled `packages` that take `data.<ty>` of `emitter`:
 /// a writer's event of a kept type goes to the layer alone, the layer's change event to the
 /// readers with a tool, a routed type's event to the readers with a tool.
-pub fn routes_among(packages: &[Package], emitter: &str, ty: DataType) -> Vec<(String, String)> {
-    if layered(ty).is_some() && emitter != LAYER {
+pub fn routes_among(packages: &[Package], emitter: &str, ty: &str) -> Vec<(String, String)> {
+    if kept(ty) && emitter != LAYER {
         return vec![(LAYER.to_owned(), FILE.to_owned())];
     }
     readers_among(packages, ty)
 }
 
 /// The `(reader, tool)` pairs among the enabled `packages` whose `[[reads]]` of `ty` names a tool.
-pub fn readers_among(packages: &[Package], ty: DataType) -> Vec<(String, String)> {
+pub fn readers_among(packages: &[Package], ty: &str) -> Vec<(String, String)> {
     packages
         .iter()
         .flat_map(|p| {
@@ -91,8 +121,79 @@ pub fn readers_among(packages: &[Package], ty: DataType) -> Vec<(String, String)
         .collect()
 }
 
+/// The other names of each core type (ADR-0167 section 9): its own, its reserved ones and the
+/// names C12 lists for it.
+const LOOKALIKES: [(&str, &[&str]); 7] = [
+    ("weight", &["weight", "body_weight", "weigh_in", "mass"]),
+    (
+        "sleep",
+        &["sleep", "nap", "night", "sleep_night", "bedtime"],
+    ),
+    ("meal", &["meal", "food", "food_log", "nutrition", "intake"]),
+    ("steps_day", &["steps_day"]),
+    ("workout", &["workout"]),
+    ("heart_rate_day", &["heart_rate_day"]),
+    ("kcal_burned_day", &["kcal_burned_day"]),
+];
+
+/// `name` without `_` and without a final `s`.
+fn folded(name: &str) -> String {
+    let joined: String = name.chars().filter(|c| *c != '_').collect();
+    joined.strip_suffix('s').unwrap_or(&joined).to_owned()
+}
+
+/// The edit distance of `a` and `b`, in characters.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != *cb));
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// The core type the user type `name` looks like (ADR-0167 section 9): its `<type>` folded
+/// equals a folded other name of the core type, or is at most 2 edits from one of at least 5
+/// letters; none when it looks like none.
+pub fn type_hint(name: &str) -> Option<&'static str> {
+    let ty = folded(user_type(name)?.1);
+    LOOKALIKES.iter().find_map(|(core, names)| {
+        names
+            .iter()
+            .map(|n| folded(n))
+            .any(|n| n == ty || (n.chars().count() >= 5 && edits(&ty, &n) <= 2))
+            .then_some(*core)
+    })
+}
+
+/// A type the layer keeps, a user type with its schema.
+pub(super) enum Kept {
+    /// A kept core type.
+    Core(layer::Type<'static>),
+    /// A user type.
+    User(UserType),
+}
+
+impl Kept {
+    /// The layer's type.
+    pub(super) fn ty(&self) -> layer::Type<'_> {
+        match self {
+            Self::Core(ty) => *ty,
+            Self::User(u) => layer::Type::User(u),
+        }
+    }
+}
+
 /// Whether `text` is a snake case key of at most `max` bytes: `^[a-z][a-z0-9_]{0,max-1}$`.
-fn is_key(text: &str, max: usize) -> bool {
+pub(crate) fn is_key(text: &str, max: usize) -> bool {
     let b = text.as_bytes();
     b.first().is_some_and(u8::is_ascii_lowercase)
         && b.len() <= max
@@ -155,16 +256,20 @@ fn typed<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
     })
 }
 
-/// Checks one record of `ty` from `emitter` against its C12 type; the reason names a field, not
-/// its value.
-fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), String> {
-    let what = format!("a {} record", ty.as_str());
-    let (source_ref, day) = match ty {
-        DataType::StepsDay => {
+/// Checks one record of `ty` from `emitter` against its C12 type, `UserRecord` for a user type;
+/// the reason names a field, not its value.
+fn check_record(ty: &str, emitter: &str, record: &Value) -> Result<(), String> {
+    let what = format!("a {ty} record");
+    let (source_ref, day) = match core_type(ty) {
+        None => {
+            let r: UserRecord = typed(record, &what)?;
+            (r.source_ref, r.day)
+        }
+        Some(DataType::StepsDay) => {
             let r: StepsDay = typed(record, &what)?;
             (r.source_ref, r.day)
         }
-        DataType::Workout => {
+        Some(DataType::Workout) => {
             let r: Workout = typed(record, &what)?;
             if !is_key(&r.sport, 64) {
                 return Err("sport is not a snake case key".to_owned());
@@ -189,7 +294,7 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             (r.source_ref, r.day)
         }
-        DataType::Weight => {
+        Some(DataType::Weight) => {
             let r: Weight = typed(record, &what)?;
             if !is_instant(&r.at) {
                 return Err("at is not RFC 3339 with its offset".to_owned());
@@ -211,7 +316,7 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             (r.source_ref, r.day)
         }
-        DataType::Meal => {
+        Some(DataType::Meal) => {
             let r: Meal = typed(record, &what)?;
             if !is_instant(&r.at) {
                 return Err("at is not RFC 3339 with its offset".to_owned());
@@ -251,6 +356,28 @@ fn quoted_ref(record: &Value) -> String {
 }
 
 impl Host {
+    /// The layer's type `ty`: a kept core type, or a user type with the schema of the installed
+    /// package that introduces it; none for a routed type or a user type no installed package
+    /// introduces.
+    ///
+    /// # Errors
+    /// The introducing package's schema cannot be read.
+    pub(super) fn kept_type(&self, ty: &str) -> Result<Option<Kept>, String> {
+        if user_type(ty).is_none() {
+            return Ok(core_type(ty).and_then(layered).map(Kept::Core));
+        }
+        for package in self.packages() {
+            if let Some(introduced) = package.introduced(ty) {
+                let schema = package.type_schema(introduced)?;
+                return Ok(Some(Kept::User(UserType {
+                    name: ty.to_owned(),
+                    schema,
+                })));
+            }
+        }
+        Ok(None)
+    }
+
     /// The outbox payload of `event`, a `data.<type>` event of `package`, with only its valid
     /// records; none when the event is dropped. Each drop is an audit line of the emitter naming
     /// the type and the record's `source_ref`.
@@ -267,13 +394,24 @@ impl Host {
         if !package.writes().iter().any(|w| w.r#type == ty) {
             self.audit(
                 emitter,
-                &format!(
-                    "dropped event {name}: {emitter} does not write {}",
-                    ty.as_str()
-                ),
+                &format!("dropped event {name}: {emitter} does not write {ty}"),
             );
             return None;
         }
+        let kept = match self.kept_type(ty) {
+            Ok(None) if user_type(ty).is_some() => {
+                self.audit(
+                    emitter,
+                    &format!("dropped event {name}: no installed package introduces {ty}"),
+                );
+                return None;
+            }
+            Ok(kept) => kept,
+            Err(e) => {
+                self.audit(emitter, &format!("dropped event {name}: {e}"));
+                return None;
+            }
+        };
         let records = match event.payload.get("records") {
             Some(Value::Array(records)) if (1..=MAX_RECORDS).contains(&records.len()) => records,
             _ => {
@@ -284,35 +422,34 @@ impl Host {
                 return None;
             }
         };
-        let mut kept = Vec::with_capacity(records.len());
+        let mut valid = Vec::with_capacity(records.len());
         for record in records {
-            let checked = check_record(ty, emitter, record).and_then(|()| match layered(ty) {
-                Some(kept) => layer::check(kept, emitter, record),
+            let checked = check_record(ty, emitter, record).and_then(|()| match &kept {
+                Some(kept) => layer::check(kept.ty(), emitter, record),
                 None => Ok(()),
             });
             match checked {
-                Ok(()) => kept.push(record.clone()),
+                Ok(()) => valid.push(record.clone()),
                 Err(why) => self.audit(
                     emitter,
                     &format!(
-                        "dropped a {} record {} of {emitter}: {why}",
-                        ty.as_str(),
+                        "dropped a {ty} record {} of {emitter}: {why}",
                         quoted_ref(record)
                     ),
                 ),
             }
         }
-        (!kept.is_empty()).then(|| json!({ "records": kept }).to_string())
+        (!valid.is_empty()).then(|| json!({ "records": valid }).to_string())
     }
 
     /// The `Request.subscribed` of a run of `package`: those of the types it writes that an enabled
     /// package reads, in manifest order; none for a package that writes none.
-    pub(super) fn subscribed(&self, package: &Package) -> Option<Vec<DataType>> {
+    pub(super) fn subscribed(&self, package: &Package) -> Option<Vec<String>> {
         if package.writes().is_empty() {
             return None;
         }
         let enabled = self.enabled_packages();
-        let read = |ty: DataType| {
+        let read = |ty: &str| {
             enabled
                 .iter()
                 .any(|p| p.reads().iter().any(|r| r.r#type == ty))
@@ -321,8 +458,8 @@ impl Host {
             package
                 .writes()
                 .iter()
-                .map(|w| w.r#type)
-                .filter(|ty| read(*ty))
+                .map(|w| w.r#type.clone())
+                .filter(|ty| read(ty))
                 .collect(),
         )
     }
@@ -333,15 +470,16 @@ impl Host {
     /// enabled package reads with a tool, its own. A failure is an audit line of the writer.
     pub(super) fn replay_for(&self, package: &Package, lang: &str) {
         let enabled = self.enabled_packages();
-        let mut calls: Vec<(&Package, String, DataType)> = Vec::new();
+        let mut calls: Vec<(&Package, String, &str)> = Vec::new();
         for read in package.reads() {
-            let ty = read.r#type;
-            let due = match layered(ty) {
+            let ty = read.r#type.as_str();
+            let due = if kept(ty) {
                 // A later reader of a kept type queries the layer: no backfill.
-                Some(_) => !enabled.iter().any(|p| {
-                    p.name() != package.name() && p.reads().iter().any(|r| r.r#type == ty)
-                }),
-                None => read.tool.is_some(),
+                !enabled
+                    .iter()
+                    .any(|p| p.name() != package.name() && p.reads().iter().any(|r| r.r#type == ty))
+            } else {
+                read.tool.is_some()
             };
             if !due {
                 continue;
@@ -360,10 +498,10 @@ impl Host {
         for written in package.writes() {
             // A kept type's writer replays once on its first run, not on each enable.
             if let Some(replay) = &written.replay
-                && layered(written.r#type).is_none()
-                && !readers_among(&enabled, written.r#type).is_empty()
+                && !kept(&written.r#type)
+                && !readers_among(&enabled, &written.r#type).is_empty()
             {
-                calls.push((package, replay.clone(), written.r#type));
+                calls.push((package, replay.clone(), &written.r#type));
             }
         }
         for (writer, tool, ty) in calls {
@@ -375,12 +513,13 @@ impl Host {
     /// replayed yet, after a run of its own that is not one of those replays; a held type's
     /// waits for its hold to lift.
     pub(super) fn first_replays(&self, package: &Package, tool: Option<&str>, lang: &str) {
-        let kept: Vec<(layer::Type, DataType, &str)> = package
+        let kept: Vec<(&str, &str)> = package
             .writes()
             .iter()
-            .filter_map(|w| Some((layered(w.r#type)?, w.r#type, w.replay.as_deref()?)))
+            .filter(|w| kept(&w.r#type))
+            .filter_map(|w| Some((w.r#type.as_str(), w.replay.as_deref()?)))
             .collect();
-        if kept.is_empty() || kept.iter().any(|(_, _, replay)| Some(*replay) == tool) {
+        if kept.is_empty() || kept.iter().any(|(_, replay)| Some(*replay) == tool) {
             return;
         }
         let held = match self.held() {
@@ -390,44 +529,48 @@ impl Host {
                 return;
             }
         };
-        for (ty, data_type, replay) in kept {
-            if held.contains(&data_type) {
+        for (ty, replay) in kept {
+            if held.iter().any(|h| h == ty) {
                 continue;
             }
-            let marked = lock(&self.layer).marked(package.name(), ty, Mark::Replay);
+            let marked = self.kept_type(ty).and_then(|layered| match layered {
+                Some(layered) => lock(&self.layer)
+                    .marked(package.name(), layered.ty(), Mark::Replay)
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
+                // No installed package introduces it: its records would be dropped.
+                None => Ok(None),
+            });
             match marked {
-                Ok(false) => {}
-                Ok(true) => continue,
+                Ok(Some(false)) => {}
+                Ok(Some(true) | None) => continue,
                 Err(e) => {
-                    self.audit(
-                        package.name(),
-                        &format!("first replay of {}: {e}", ty.as_str()),
-                    );
+                    self.audit(package.name(), &format!("first replay of {ty}: {e}"));
                     continue;
                 }
             }
-            self.replay(package, replay, data_type, LAYER, lang);
+            self.replay(package, replay, ty, LAYER, lang);
         }
     }
 
     /// Calls `writer`'s replay `tool` of `ty` for `whom` with face `host`; its audit line says
     /// how it went. A successful replay of a kept type marks the writer's one-time replay done;
     /// a held type's replay is not called.
-    fn replay(&self, writer: &Package, tool: &str, ty: DataType, whom: &str, lang: &str) {
-        if layered(ty).is_some() {
+    fn replay(&self, writer: &Package, tool: &str, ty: &str, whom: &str, lang: &str) {
+        if kept(ty) {
             let waits = match self.held() {
-                Ok(held) if held.contains(&ty) => Some(format!("{} is being moved", ty.as_str())),
+                Ok(held) if held.iter().any(|h| h == ty) => Some(format!("{ty} is being moved")),
                 Ok(_) => None,
                 Err(e) => Some(e),
             };
             if let Some(why) = waits {
-                let what = format!("replay of {} for {whom} waits: {why}", ty.as_str());
+                let what = format!("replay of {ty} for {whom} waits: {why}");
                 self.audit(writer.name(), &what);
                 return;
             }
         }
         let mut args = Map::new();
-        args.insert("type".to_owned(), Value::from(ty.as_str()));
+        args.insert("type".to_owned(), Value::from(ty));
         let outcome = self
             .invoke(
                 writer,
@@ -442,17 +585,23 @@ impl Host {
             )
             .and_then(answer);
         let what = match outcome {
-            Ok(_) => match layered(ty)
-                .map(|t| lock(&self.layer).mark(writer.name(), t, Mark::Replay, now()))
-            {
-                Some(Err(e)) => {
-                    format!("replay of {} for {whom}; its mark failed: {e}", ty.as_str())
-                }
-                _ => format!("replay of {} for {whom}", ty.as_str()),
+            Ok(_) => match self.mark_replayed(writer, ty) {
+                Err(e) => format!("replay of {ty} for {whom}; its mark failed: {e}"),
+                Ok(()) => format!("replay of {ty} for {whom}"),
             },
-            Err(r) => format!("replay of {} for {whom} failed: {}", ty.as_str(), r.message),
+            Err(r) => format!("replay of {ty} for {whom} failed: {}", r.message),
         };
         self.audit(writer.name(), &what);
+    }
+
+    /// Marks `writer`'s one-time replay of `ty` done when the layer keeps `ty`.
+    fn mark_replayed(&self, writer: &Package, ty: &str) -> Result<(), String> {
+        match self.kept_type(ty)? {
+            Some(layered) => lock(&self.layer)
+                .mark(writer.name(), layered.ty(), Mark::Replay, now())
+                .map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
     }
 
     /// Files the layer's delivery `due` of a writer's `data.<type>` event as one batch, then
@@ -461,8 +610,10 @@ impl Host {
     pub(super) fn file(&self, due: &Due, now: i64) -> Result<(), Refusal> {
         let data_type = data_type(&due.name)
             .ok_or_else(|| internal(format!("{}: C12 defines no such data type", due.name)))?;
-        let ty = layered(data_type)
-            .ok_or_else(|| internal(format!("the layer keeps no {}", data_type.as_str())))?;
+        let kept = self
+            .kept_type(data_type)
+            .map_err(internal)?
+            .ok_or_else(|| internal(format!("the layer keeps no {data_type}")))?;
         let payload: Value = serde_json::from_str(&due.payload)
             .map_err(|e| internal(format!("event {}: payload: {e}", due.outbox_id)))?;
         let records = payload
@@ -471,7 +622,7 @@ impl Host {
             .ok_or_else(|| internal(format!("event {}: no records", due.outbox_id)))?;
         let primary = self.primary_source().map_err(internal)?;
         let batch = Batch {
-            ty,
+            ty: kept.ty(),
             writer: &due.emitter,
             records,
             primary: primary.as_deref(),
@@ -480,23 +631,17 @@ impl Host {
         let filed = lock(&self.layer)
             .file(&batch)
             .map_err(|e| layer_refusal(&e))?;
-        self.tell_readers(data_type, ty, &filed.changed, now)
+        self.tell_readers(kept.ty(), &filed.changed, now)
     }
 
-    /// Writes the change events `data.<type>` from `core` of the layer's records `changed` to the
-    /// enabled readers of `data_type` with a tool, at most [`MAX_RECORDS`] records each.
-    fn tell_readers(
-        &self,
-        data_type: DataType,
-        ty: layer::Type,
-        changed: &[i64],
-        now: i64,
-    ) -> Result<(), Refusal> {
-        let listeners = readers_among(&self.enabled_packages(), data_type);
+    /// Writes the change events `data.<type>` from `core` of the layer's records `changed` of
+    /// `ty` to the enabled readers of `ty` with a tool, at most [`MAX_RECORDS`] records each.
+    fn tell_readers(&self, ty: layer::Type<'_>, changed: &[i64], now: i64) -> Result<(), Refusal> {
+        let listeners = readers_among(&self.enabled_packages(), ty.as_str());
         if changed.is_empty() || listeners.is_empty() {
             return Ok(());
         }
-        let name = format!("{NAMESPACE}{}", data_type.as_str());
+        let name = format!("{NAMESPACE}{}", ty.as_str());
         let mut payloads = Vec::new();
         for ids in changed.chunks(MAX_RECORDS) {
             let page = lock(&self.layer)
@@ -511,7 +656,7 @@ impl Host {
             let records = page
                 .records
                 .into_iter()
-                .map(|r| data_record(data_type, r))
+                .map(data_record)
                 .collect::<Result<Vec<_>, _>>()?;
             payloads.push(json!({ "records": records }).to_string());
         }
@@ -537,24 +682,24 @@ impl Host {
     ///
     /// # Errors
     /// The registry or the layer failed.
-    pub(super) fn held(&self) -> Result<Vec<DataType>, String> {
+    pub(super) fn held(&self) -> Result<Vec<String>, String> {
         let mut held = Vec::new();
         for package in self.packages() {
-            let imports: Vec<(DataType, layer::Type)> = package
+            let imports: Vec<(&str, layer::Type<'static>)> = package
                 .writes()
                 .iter()
                 .filter(|w| w.import.is_some())
-                .filter_map(|w| Some((w.r#type, layered(w.r#type)?)))
+                .filter_map(|w| Some((w.r#type.as_str(), core_type(&w.r#type).and_then(layered)?)))
                 .collect();
             if imports.is_empty() || lock(&self.registry).plugin(package.name())?.is_none() {
                 continue;
             }
-            for (data_type, ty) in imports {
+            for (name, ty) in imports {
                 let done = lock(&self.layer)
                     .marked(package.name(), ty, Mark::Import)
                     .map_err(|e| e.to_string())?;
-                if !done && !held.contains(&data_type) {
-                    held.push(data_type);
+                if !done && !held.iter().any(|h| h == name) {
+                    held.push(name.to_owned());
                 }
             }
         }
@@ -569,7 +714,7 @@ impl Host {
         Ok(self
             .held()?
             .into_iter()
-            .map(|ty| format!("{NAMESPACE}{}", ty.as_str()))
+            .map(|ty| format!("{NAMESPACE}{ty}"))
             .collect())
     }
 
@@ -579,7 +724,7 @@ impl Host {
     /// # Errors
     /// An import of a type the layer does not keep, a store error.
     pub(super) fn skip_imports(&self, package: &Package) -> Result<(), Refusal> {
-        for (_, ty, _) in imports(package)? {
+        for (ty, _) in imports(package)? {
             lock(&self.layer)
                 .mark(package.name(), ty, Mark::Import, now())
                 .map_err(|e| layer_refusal(&e))?;
@@ -595,9 +740,10 @@ impl Host {
     /// # Errors
     /// An import of a type the layer does not keep, a refused or malformed page, a store error;
     /// the import stays unmarked, said in an audit line.
-    pub(super) fn import(&self, package: &Package, lang: &str) -> Result<Vec<DataType>, Refusal> {
+    pub(super) fn import(&self, package: &Package, lang: &str) -> Result<Vec<String>, Refusal> {
         let mut lifted = Vec::new();
-        for (data_type, ty, tool) in imports(package)? {
+        for (ty, tool) in imports(package)? {
+            let name = ty.as_str();
             let done = lock(&self.layer)
                 .marked(package.name(), ty, Mark::Import)
                 .map_err(|e| layer_refusal(&e))?;
@@ -605,7 +751,7 @@ impl Host {
                 continue;
             }
             let filed = self
-                .import_pages(package, data_type, ty, tool, lang)
+                .import_pages(package, ty, tool, lang)
                 .and_then(|filed| {
                     self.adopt_primary_source(package.name())
                         .map_err(internal)?;
@@ -615,16 +761,13 @@ impl Host {
                     Ok(filed)
                 })
                 .map_err(|r| {
-                    let what = format!("import of {} failed: {}", data_type.as_str(), r.message);
+                    let what = format!("import of {name} failed: {}", r.message);
                     self.audit(package.name(), &what);
                     refusal(r.code, what)
                 })?;
-            self.audit(
-                package.name(),
-                &format!("imported {filed} {} records", data_type.as_str()),
-            );
-            if !self.held().map_err(internal)?.contains(&data_type) {
-                lifted.push(data_type);
+            self.audit(package.name(), &format!("imported {filed} {name} records"));
+            if !self.held().map_err(internal)?.iter().any(|h| h == name) {
+                lifted.push(name.to_owned());
             }
         }
         Ok(lifted)
@@ -634,8 +777,7 @@ impl Host {
     fn import_pages(
         &self,
         package: &Package,
-        data_type: DataType,
-        ty: layer::Type,
+        ty: layer::Type<'_>,
         tool: &str,
         lang: &str,
     ) -> Result<usize, Refusal> {
@@ -644,7 +786,7 @@ impl Host {
         let mut filed = 0;
         loop {
             let mut args = Map::new();
-            args.insert("type".to_owned(), Value::from(data_type.as_str()));
+            args.insert("type".to_owned(), Value::from(ty.as_str()));
             if let Some(after) = &after {
                 args.insert("after".to_owned(), Value::from(after.as_str()));
             }
@@ -676,7 +818,7 @@ impl Host {
                 .import(ty, records, at)
                 .map_err(|e| layer_refusal(&e))?;
             filed += ids.len();
-            self.tell_readers(data_type, ty, &ids, at)?;
+            self.tell_readers(ty, &ids, at)?;
             match page.next {
                 None => return Ok(filed),
                 Some(next) if after.as_deref() == Some(next.as_str()) => {
@@ -688,7 +830,7 @@ impl Host {
     }
 
     /// Calls each enabled writer's replay of `ty` after its hold lifted.
-    pub(super) fn replay_lifted(&self, ty: DataType, lang: &str) {
+    pub(super) fn replay_lifted(&self, ty: &str, lang: &str) {
         for writer in self.enabled_packages() {
             let replay = writer
                 .writes()
@@ -721,18 +863,18 @@ impl Host {
         let q: DataQuery = serde_json::from_value(Value::Object(args.clone()))
             .map_err(|e| invalid(e.to_string()))?;
         let name = q.r#type.as_str();
-        if !caller.reads().iter().any(|r| r.r#type == q.r#type) {
+        if !caller.reads().iter().any(|r| r.r#type == name) {
             return Err(refusal(
                 RefusalCode::NotAllowed,
                 format!("{QUERY}: {} does not read {name}", caller.name()),
             ));
         }
-        let ty = layered(q.r#type).ok_or_else(|| {
-            invalid(format!(
+        if !kept(name) {
+            return Err(invalid(format!(
                 "{name} is delivered to its readers' tools, the core keeps none"
-            ))
-        })?;
-        if self.held().map_err(internal)?.contains(&q.r#type) {
+            )));
+        }
+        if self.held().map_err(internal)?.iter().any(|h| h == name) {
             return Err(refusal(
                 RefusalCode::Unavailable,
                 format!("{QUERY}: {name} is being moved"),
@@ -754,9 +896,17 @@ impl Host {
             (None, None, Some(ids)) => Select::Ids(ids),
             _ => return Err(invalid("give from and to, or ids".to_owned())),
         };
+        let Some(kept) = self.kept_type(name).map_err(internal)? else {
+            // No installed package introduces the user type: its writes were dropped.
+            let none = DataQueryResult {
+                records: Vec::new(),
+                next: None,
+            };
+            return serde_json::to_value(none).map_err(|e| internal(e.to_string()));
+        };
         let page = lock(&self.layer)
             .query(&Query {
-                ty,
+                ty: kept.ty(),
                 select,
                 deleted: q.deleted.unwrap_or(false),
                 after: q.after.map(signed).transpose()?,
@@ -770,7 +920,7 @@ impl Host {
             records: page
                 .records
                 .into_iter()
-                .map(|r| data_record(q.r#type, r))
+                .map(data_record)
                 .collect::<Result<_, _>>()?,
             next: page
                 .next
@@ -811,7 +961,7 @@ impl Host {
         let c: DataCorrect = serde_json::from_value(Value::Object(args.clone()))
             .map_err(|e| invalid(e.to_string()))?;
         let name = c.r#type.as_str();
-        if !caller.writes().iter().any(|w| w.r#type == c.r#type) {
+        if !caller.writes().iter().any(|w| w.r#type == name) {
             return Err(refusal(
                 RefusalCode::NotAllowed,
                 format!("{CORRECT}: {} does not write {name}", caller.name()),
@@ -826,27 +976,38 @@ impl Host {
                 ),
             ));
         }
-        let ty = layered(c.r#type).ok_or_else(|| {
-            invalid(format!(
+        if !kept(name) {
+            return Err(invalid(format!(
                 "{name} is delivered to its readers' tools, the core keeps none"
-            ))
+            )));
+        }
+        let kept = self.kept_type(name).map_err(internal)?.ok_or_else(|| {
+            refusal(
+                RefusalCode::NotFound,
+                format!("{CORRECT}: no installed package introduces {name}"),
+            )
         })?;
-        if self.held().map_err(internal)?.contains(&c.r#type) {
+        if self.held().map_err(internal)?.iter().any(|h| h == name) {
             return Err(refusal(
                 RefusalCode::Unavailable,
                 format!("{CORRECT}: {name} is being moved"),
             ));
         }
-        let mut fields = Map::new();
-        if let Some(at) = c.at {
-            fields.insert("at".to_owned(), Value::from(at));
-        }
-        if let Some(at_local) = c.at_local {
-            fields.insert("at_local".to_owned(), Value::from(at_local));
-        }
-        if let Some(grams) = c.weight_g {
-            fields.insert("weight_g".to_owned(), Value::from(grams));
-        }
+        let given = [
+            ("at", c.at.map(Value::from)),
+            ("at_local", c.at_local.map(Value::from)),
+            ("start", c.start.map(Value::from)),
+            ("start_local", c.start_local.map(Value::from)),
+            ("end", c.end.map(Value::from)),
+            ("end_local", c.end_local.map(Value::from)),
+            ("day", c.day.map(Value::from)),
+            ("weight_g", c.weight_g.map(Value::from)),
+            ("value", c.value.map(Value::Object)),
+        ];
+        let fields: Map<String, Value> = given
+            .into_iter()
+            .filter_map(|(key, v)| Some((key.to_owned(), v?)))
+            .collect();
         let change = match (c.delete == Some(true), fields.is_empty()) {
             (true, true) => Change::Delete,
             (true, false) => return Err(invalid("delete takes no corrected field".to_owned())),
@@ -857,7 +1018,7 @@ impl Host {
         let at = now();
         let record = lock(&self.layer)
             .correct(&Correction {
-                ty,
+                ty: kept.ty(),
                 id: signed(c.id)?,
                 revision: c.revision.map(signed).transpose()?,
                 change,
@@ -868,33 +1029,32 @@ impl Host {
                 let r = layer_refusal(&e);
                 refusal(r.code, format!("{CORRECT}: {}", r.message))
             })?;
-        self.tell_readers(c.r#type, ty, &[record.id], at)?;
-        let answer = data_record(c.r#type, record)?;
+        self.tell_readers(kept.ty(), &[record.id], at)?;
+        let answer = data_record(record)?;
         serde_json::to_value(answer).map_err(|e| internal(e.to_string()))
     }
 }
 
-/// The `(type, layer's type, tool)` of each `import` of `package`.
+/// The layer's type and the tool of each `import` of `package`.
 ///
 /// # Errors
-/// An import of a type the layer does not keep.
-fn imports(package: &Package) -> Result<Vec<(DataType, layer::Type, &str)>, Refusal> {
+/// An import of a type the layer does not keep or of a user type.
+fn imports(package: &Package) -> Result<Vec<(layer::Type<'static>, &str)>, Refusal> {
     package
         .writes()
         .iter()
-        .filter_map(|w| Some((w.r#type, w.import.as_deref()?)))
+        .filter_map(|w| Some((w.r#type.as_str(), w.import.as_deref()?)))
         .map(|(ty, tool)| {
-            let kept = layered(ty).ok_or_else(|| {
+            let kept = core_type(ty).and_then(layered).ok_or_else(|| {
                 refusal(
                     RefusalCode::Invalid,
                     format!(
-                        "{} imports {}, which the data layer does not keep",
-                        package.name(),
-                        ty.as_str()
+                        "{} imports {ty}, which the data layer does not keep",
+                        package.name()
                     ),
                 )
             })?;
-            Ok((ty, kept, tool))
+            Ok((kept, tool))
         })
         .collect()
 }
@@ -910,14 +1070,15 @@ fn layer_refusal(e: &layer::Error) -> Refusal {
     refusal(code, e.to_string())
 }
 
-/// The C12 `DataRecord` of the layer's record `r` of `ty`.
-fn data_record(ty: DataType, r: layer::Record) -> Result<DataRecord, Refusal> {
+/// The C12 `DataRecord` of the layer's record `r`.
+fn data_record(r: layer::Record) -> Result<DataRecord, Refusal> {
     let unsigned =
         |n: i64| u64::try_from(n).map_err(|_| internal("a negative number in the layer"));
     let moment = |m: &layer::Moment| (Some(m.rfc3339()), Some(m.local.clone()));
     let ((at, at_local), (start, start_local), (end, end_local)) = match &r.time {
         Time::Instant(at) => (moment(at), (None, None), (None, None)),
         Time::Interval { start, end } => ((None, None), moment(start), moment(end)),
+        Time::Day(_) => ((None, None), (None, None), (None, None)),
     };
     let sources = r
         .sources
@@ -938,7 +1099,7 @@ fn data_record(ty: DataType, r: layer::Record) -> Result<DataRecord, Refusal> {
         .collect::<Result<_, _>>()?;
     Ok(DataRecord {
         id: unsigned(r.id)?,
-        r#type: ty,
+        r#type: r.ty,
         revision: unsigned(r.revision)?,
         at,
         at_local,
@@ -960,9 +1121,9 @@ mod tests {
 
     #[test]
     fn event_names_of_the_namespace() {
-        assert_eq!(data_type("data.workout"), Some(DataType::Workout));
-        assert_eq!(data_type("data.steps_day"), Some(DataType::StepsDay));
-        assert_eq!(data_type("data.weight"), Some(DataType::Weight));
+        assert_eq!(data_type("data.workout"), Some("workout"));
+        assert_eq!(data_type("data.steps_day"), Some("steps_day"));
+        assert_eq!(data_type("data.weight"), Some("weight"));
         assert_eq!(data_type("data.sleep"), None);
         assert_eq!(data_type("garmin.day_synced"), None);
         assert!(in_namespace("data.sleep") && !in_namespace("database.saved"));
@@ -1006,18 +1167,18 @@ mod tests {
             "start": "2026-01-14T07:05:00+03:00", "start_local": "2026-01-14 07:05",
             "day": "2026-01-14", "duration_s": 1800
         });
-        assert_eq!(check_record(DataType::Workout, "watch", &run), Ok(()));
+        assert_eq!(check_record("workout", "watch", &run), Ok(()));
         let mut wrong = run.clone();
         wrong["duration_s"] = json!("secret words");
-        let why = check_record(DataType::Workout, "watch", &wrong).unwrap_err();
+        let why = check_record("workout", "watch", &wrong).unwrap_err();
         assert!(!why.contains("secret"), "{why}");
         let mut missing = run.clone();
         missing.as_object_mut().unwrap().remove("source_ref");
-        let why = check_record(DataType::Workout, "watch", &missing).unwrap_err();
+        let why = check_record("workout", "watch", &missing).unwrap_err();
         assert!(why.contains("source_ref"), "{why}");
         let mut sport = run;
         sport["sport"] = json!("TrailRun");
-        let why = check_record(DataType::Workout, "watch", &sport).unwrap_err();
+        let why = check_record("workout", "watch", &sport).unwrap_err();
         assert!(why.starts_with("sport"), "{why}");
     }
 
@@ -1028,21 +1189,21 @@ mod tests {
             "at_local": "2026-01-14 07:12", "day": "2026-01-14", "weight_g": 78450,
             "source_type": "index_scale"
         });
-        assert_eq!(check_record(DataType::Weight, "scale", &weigh), Ok(()));
+        assert_eq!(check_record("weight", "scale", &weigh), Ok(()));
         let mut local = weigh.clone();
         local["at"] = json!("2026-01-14T07:12:30");
-        let why = check_record(DataType::Weight, "scale", &local).unwrap_err();
+        let why = check_record("weight", "scale", &local).unwrap_err();
         assert!(why.starts_with("at "), "{why}");
         let mut zero = weigh.clone();
         zero["weight_g"] = json!(0);
-        assert!(check_record(DataType::Weight, "scale", &zero).is_err());
+        assert!(check_record("weight", "scale", &zero).is_err());
         let mut grams = weigh.clone();
         grams["weight_g"] = json!(78450.5);
-        assert!(check_record(DataType::Weight, "scale", &grams).is_err());
+        assert!(check_record("weight", "scale", &grams).is_err());
         let mut kind = weigh.clone();
         kind["source_type"] = json!("INDEX SCALE");
-        let why = check_record(DataType::Weight, "scale", &kind).unwrap_err();
+        let why = check_record("weight", "scale", &kind).unwrap_err();
         assert!(why.starts_with("source_type"), "{why}");
-        assert!(check_record(DataType::Weight, "other", &weigh).is_err());
+        assert!(check_record("weight", "other", &weigh).is_err());
     }
 }

@@ -623,6 +623,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
     roundtrip::<c::DataChangePayload>("c12/valid/DataChangePayload.deleted.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.delete.json");
+    roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.user_type.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.weight.json");
     roundtrip::<c::DataImport>("c12/valid/DataImport.after.json");
     roundtrip::<c::DataImport>("c12/valid/DataImport.first.json");
@@ -630,11 +631,13 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataImportPage>("c12/valid/DataImportPage.page.json");
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.days.json");
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.ids.json");
+    roundtrip::<c::DataQuery>("c12/valid/DataQuery.user_type.json");
     roundtrip::<c::DataQueryResult>("c12/valid/DataQueryResult.page.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.weight.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
+    roundtrip::<c::Event>("c12/valid/Event.data_user_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_weight.json");
     roundtrip::<c::Event>("c12/valid/Event.data_workout.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
@@ -643,9 +646,11 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::GoalsContext>("c12/valid/GoalsContext.offer.json");
     roundtrip::<c::GoalsDecl>("c12/valid/GoalsDecl.food.json");
     roundtrip::<c::GoalsNudged>("c12/valid/GoalsNudged.used.json");
+    roundtrip::<c::Introduces>("c12/valid/Introduces.glucose.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.connector.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.importer.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.introducer.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.reader.json");
     roundtrip::<c::Meal>("c12/valid/Meal.basic.json");
@@ -655,12 +660,14 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.connector.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.reader.json");
+    roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.type_hints.json");
     roundtrip::<c::PromptEntry>("c12/valid/PromptEntry.basic.json");
     roundtrip::<c::PromptText>("c12/valid/PromptText.basic.json");
     roundtrip::<c::Request>("c12/valid/Request.call.json");
     roundtrip::<c::Request>("c12/valid/Request.event.json");
     roundtrip::<c::Request>("c12/valid/Request.migrate.json");
     roundtrip::<c::Request>("c12/valid/Request.on_behalf.json");
+    roundtrip::<c::Request>("c12/valid/Request.subscribed_user_type.json");
     roundtrip::<c::Request>("c12/valid/Request.writer.json");
     roundtrip::<c::Response>("c12/valid/Response.ok.json");
     roundtrip::<c::Response>("c12/valid/Response.refusal.json");
@@ -671,6 +678,9 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Stat>("c12/valid/Stat.unknown.json");
     roundtrip::<c::StepsDay>("c12/valid/StepsDay.basic.json");
     roundtrip::<c::StepsDayPayload>("c12/valid/StepsDayPayload.two.json");
+    roundtrip::<c::TypeHint>("c12/valid/TypeHint.weights.json");
+    roundtrip::<c::UserRecord>("c12/valid/UserRecord.day.json");
+    roundtrip::<c::UserRecord>("c12/valid/UserRecord.instant.json");
     roundtrip::<c::View>("c12/valid/View.web.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
     roundtrip::<c::Weight>("c12/valid/Weight.deleted.json");

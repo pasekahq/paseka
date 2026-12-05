@@ -35,7 +35,7 @@ use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
 version = "0.1.0"
-contract = "0.2.0"
+contract = "0.3.0"
 class = "developer"
 default_enabled = false
 title_en = "Fake"
@@ -621,7 +621,7 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
 /// A reader of meals without a tool: it asks the host's `data_query` through `fake_call`.
 const DIARY_TOML: &str = r#"name = "diary"
 version = "0.1.0"
-contract = "0.2.1"
+contract = "0.3.0"
 class = "product"
 default_enabled = false
 title_en = "Diary"
@@ -2238,9 +2238,15 @@ fn the_plugins_operation_gives_the_packages_data_types() {
     let answer = client::handle(&host, &request(ClientOp::Plugins, None));
     assert!(answer.ok, "{answer:?}");
     let entries: Vec<PluginEntry> = serde_json::from_value(answer.result.unwrap()).unwrap();
+    let core = |names: &[String]| -> Vec<DataType> {
+        names
+            .iter()
+            .map(|n| serde_json::from_value(json!(n)).unwrap())
+            .collect()
+    };
     let types = |name: &str| {
         let entry = entries.iter().find(|e| e.name == name).unwrap();
-        (entry.reads.clone(), entry.writes.clone())
+        (core(&entry.reads), core(&entry.writes))
     };
     let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
     assert_eq!(types("garmin"), (vec![], three.clone()));
@@ -2317,7 +2323,7 @@ fn the_daemon_answers_waiting_from_its_kept_list() {
 /// The fake connector `garmin` of the move of weight: `fake_data` sends its events.
 const GARMIN_TOML: &str = r#"name = "garmin"
 version = "0.1.0"
-contract = "0.2.0"
+contract = "0.3.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"

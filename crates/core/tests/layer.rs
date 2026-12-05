@@ -1,6 +1,7 @@
 //! The core data layer at its public API: the store's file, filing batches of synthetic records
-//! of `weight`, `sleep` and `meal`, the merge rule of each, revisions, the owner's correction and
-//! deletion, paged reads, import pages and the one-time marks. Fictional data only.
+//! of `weight`, `sleep`, `meal` and user types, the merge rule of each, revisions, the owner's
+//! correction and deletion, paged reads, import pages and the one-time marks. Fictional data
+//! only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -9,7 +10,7 @@ mod common;
 use common::Scratch;
 use paseka_core::plugins::layer::{
     Batch, Cause, Change, Correction, Error, HAND, Layer, MAX_LIMIT, Mark, Query, Record,
-    SCHEMA_VERSION, Select, Time, Type,
+    SCHEMA_VERSION, Schema, Select, Time, Type, UserType,
 };
 use serde_json::{Map, Value, json};
 
@@ -159,6 +160,7 @@ fn locals(r: &Record) -> (String, String) {
     match &r.time {
         Time::Interval { start, end } => (start.local.clone(), end.local.clone()),
         Time::Instant(at) => (at.local.clone(), String::new()),
+        Time::Day(day) => (day.clone(), String::new()),
     }
 }
 
@@ -914,4 +916,151 @@ fn a_store_of_schema_one_keeps_its_replay_marks_apart_from_import_marks() {
         .unwrap();
     assert!(layer.marked("kitchen", Type::Meal, Mark::Import).unwrap());
     assert!(!layer.marked("pantry", Type::Meal, Mark::Replay).unwrap());
+}
+
+/// A user type of `form` with a decimal `mmol_l` from 0.5 to 40.
+fn user_type(name: &str, form: &str) -> UserType {
+    let schema = format!(
+        r#"{{"time": "{form}", "fields": {{
+            "mmol_l": {{"type": "decimal", "required": true, "unit": "mmol/L", "min": 0.5,
+                        "max": 40}}}}}}"#
+    );
+    UserType {
+        name: name.to_owned(),
+        schema: Schema::parse(&schema).unwrap(),
+    }
+}
+
+fn glucose(source_ref: &str, at: &str, mmol_l: f64) -> Value {
+    json!({
+        "source_ref": source_ref,
+        "at": format!("{at}:00+03:00"),
+        "at_local": at.replace('T', " "),
+        "day": &at[..10],
+        "value": {"mmol_l": mmol_l},
+    })
+}
+
+#[test]
+fn a_user_type_is_never_merged_each_source_ref_its_own_record() {
+    let mut s = store();
+    let glucose_type = user_type("x.ivan.glucose", "instant");
+    let ty = Type::User(&glucose_type);
+    let records = [
+        glucose("meter:glucose:1", "2026-03-02T08:05", 5.4),
+        glucose("meter:glucose:2", "2026-03-02T08:05", 5.4),
+    ];
+    assert_eq!(s.file(ty, "meter", &records, None).len(), 2);
+    let all = s.all(ty, false);
+    assert_eq!(all.len(), 2);
+    for (r, source_ref) in all.iter().zip(["meter:glucose:1", "meter:glucose:2"]) {
+        assert_eq!(r.ty, "x.ivan.glucose");
+        assert_eq!(refs(r), [("meter", source_ref, false)]);
+        assert_eq!(Value::Object(r.value.clone()), json!({"mmol_l": 5.4}));
+        assert_eq!(
+            (r.day.as_str(), locals(r).0.as_str()),
+            ("2026-03-02", "2026-03-02 08:05")
+        );
+    }
+    assert_eq!(s.all(Type::Meal, false).len(), 0);
+    s.file(ty, "meter", &[deleted("meter:glucose:2")], None);
+    assert_eq!(s.all(ty, false).len(), 1);
+    assert_eq!(s.all(ty, true).len(), 2);
+}
+
+#[test]
+fn a_user_type_of_the_form_day_is_filed_by_its_day() {
+    let mut s = store();
+    let fasting_type = user_type("x.ivan.fasting", "day");
+    let ty = Type::User(&fasting_type);
+    let record =
+        json!({"source_ref": "diary:fasting:1", "day": "2026-03-02", "value": {"mmol_l": 6}});
+    let id = s.file(ty, "diary", std::slice::from_ref(&record), None)[0];
+    let r = s.one(ty, id);
+    assert_eq!(r.time, Time::Day("2026-03-02".to_owned()));
+    assert_eq!(r.day, "2026-03-02");
+    let again =
+        json!({"source_ref": "diary:fasting:1", "day": "2026-03-03", "value": {"mmol_l": 7}});
+    s.file(ty, "diary", &[again], None);
+    let r = s.one(ty, id);
+    assert_eq!((r.day.as_str(), r.revision), ("2026-03-03", 2));
+    assert_eq!(s.causes(id), [Cause::SourceChanged]);
+}
+
+#[test]
+fn a_user_type_record_outside_its_schema_refuses_its_batch() {
+    let mut s = store();
+    let glucose_type = user_type("x.ivan.glucose", "instant");
+    let ty = Type::User(&glucose_type);
+    let mut text = glucose("meter:glucose:2", "2026-03-02T08:05", 5.4);
+    text["value"]["mmol_l"] = json!("5.4");
+    let mut extra = glucose("meter:glucose:3", "2026-03-02T08:05", 5.4);
+    extra["value"]["mg_dl"] = json!(97);
+    for (bad, why) in [
+        (
+            glucose("meter:glucose:1", "2026-03-02T08:05", 0.4),
+            "meter:glucose:1: mmol_l is outside its min and max",
+        ),
+        (text, "meter:glucose:2: mmol_l is not a number"),
+        (extra, "meter:glucose:3: mg_dl is not a field of the type"),
+    ] {
+        let good = glucose("meter:glucose:9", "2026-03-02T09:00", 5.0);
+        let refused = s
+            .layer
+            .file(&Batch {
+                ty,
+                writer: "meter",
+                records: &[good, bad],
+                primary: None,
+                now: NOW,
+            })
+            .unwrap_err();
+        assert_eq!(refused, Error::Invalid(why.to_owned()));
+    }
+    assert_eq!(s.all(ty, true).len(), 0);
+}
+
+#[test]
+fn the_owners_correction_of_a_user_type_stays_within_its_schema() {
+    let mut s = store();
+    let glucose_type = user_type("x.ivan.glucose", "instant");
+    let ty = Type::User(&glucose_type);
+    let id = s.file(
+        ty,
+        "meter",
+        &[glucose("meter:glucose:1", "2026-03-02T08:05", 5.4)],
+        None,
+    )[0];
+    let correct = |s: &mut Store, set: &Value| {
+        let set = fields(set);
+        s.layer.correct(&Correction {
+            ty,
+            id,
+            revision: None,
+            change: Change::Set(&set),
+            reason: "the strip was old",
+            now: NOW,
+        })
+    };
+    let too_high = correct(&mut s, &json!({"value": {"mmol_l": 41}}));
+    assert_eq!(
+        too_high,
+        Err(Error::Invalid(
+            "mmol_l is outside its min and max".to_owned()
+        ))
+    );
+    let r = correct(&mut s, &json!({"value": {"mmol_l": 5.1}})).unwrap();
+    assert!(r.corrected);
+    assert_eq!(
+        (Value::Object(r.value.clone()), r.revision),
+        (json!({"mmol_l": 5.1}), 2)
+    );
+    s.file(
+        ty,
+        "meter",
+        &[glucose("meter:glucose:1", "2026-03-02T08:05", 5.6)],
+        None,
+    );
+    assert_eq!(s.one(ty, id).value["mmol_l"], json!(5.1));
+    assert_eq!(s.causes(id), [Cause::OwnerCorrected]);
 }

@@ -2,7 +2,7 @@
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
 version = "0.2.0"
-contract = "0.2.0"
+contract = "0.3.0"
 class = "product"
 default_enabled = false
 title_en = "Finances"
