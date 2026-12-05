@@ -75,6 +75,14 @@ fn weight_shows_its_last_value_chart_weigh_ins_and_hand_form() {
     node("weight_node.mjs");
 }
 
+/// Sleep on "Sport and movement" from the activity package's real web view (ADR-0167): last night's hours with its
+/// interval and sources, the period's nights and naps, the form sending bed, waking and the shown day; with no sleep, no
+/// value, the empty ledger line and no failure.
+#[test]
+fn sleep_shows_last_night_the_period_and_the_hand_form_and_nothing_without_one() {
+    node("sleep_node.mjs");
+}
+
 /// The week table marks a cell by the goal state the plugin gives: met green, over and a finished day's under red, a
 /// cell without a goal plain, and today's under (or a running week's) not red.
 #[test]

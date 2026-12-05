@@ -39,6 +39,7 @@ const ANSWERS = {
   activity_waiting: { waiting: [] },
   activity_period: WEEK,
   activity_weight: { unit: 'kg', days: [], records: [], metrics: ['weight_kg'], last: null },
+  activity_sleep: { from: '2030-01-02', to: '2030-01-15', last: { value: null, target: null, state: 'unknown', unit: 'h', note: 'no night yet' }, last_night: null, naps: [], records: [], count: 0 },
 };
 
 const failures = [];
@@ -53,7 +54,7 @@ const routes = {
   'GET /api/plugins/activity/view/web': function () { return { body: WEB_VIEW }; },
   'POST /api/plugins/activity/calls': function (body) { return { body: { results: body.calls.map(function (c) { return { status: 200, body: ANSWERS[c.tool] || {} }; }) } }; },
 };
-['activity_day', 'activity_waiting', 'activity_period', 'activity_weight'].forEach(function (tool) {
+['activity_day', 'activity_waiting', 'activity_period', 'activity_weight', 'activity_sleep'].forEach(function (tool) {
   routes['POST /api/plugins/activity/call/' + tool] = function () { return { body: ANSWERS[tool] }; };
 });
 function fetch(url, opts) {

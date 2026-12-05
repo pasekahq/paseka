@@ -29,6 +29,20 @@
       "unit": "kg"
     },
     {
+      "type": "stat",
+      "id": "sleep",
+      "title": {
+        "en": "Last night",
+        "ru": "Прошлая ночь"
+      },
+      "tool": "activity_sleep",
+      "args": {
+        "to": "$day",
+        "days": 14
+      },
+      "metric": "last"
+    },
+    {
       "type": "waiting",
       "id": "waiting",
       "title": {
@@ -147,6 +161,65 @@
         "days": 90
       },
       "write_tool": "activity_weight_correct"
+    },
+    {
+      "type": "form",
+      "id": "sleep_log",
+      "title": {
+        "en": "Log sleep",
+        "ru": "Записать сон"
+      },
+      "write_tool": "activity_sleep_log",
+      "args": {},
+      "fields": [
+        {
+          "key": "start",
+          "label": {
+            "en": "Went to bed",
+            "ru": "Лёг"
+          },
+          "type": "time"
+        },
+        {
+          "key": "end",
+          "label": {
+            "en": "Woke up",
+            "ru": "Встал"
+          },
+          "type": "time"
+        },
+        {
+          "key": "day",
+          "label": {
+            "en": "Woke up on",
+            "ru": "Встал в день"
+          },
+          "type": "date",
+          "default": "$day"
+        },
+        {
+          "key": "nap",
+          "label": {
+            "en": "Nap (a daytime sleep)",
+            "ru": "Дневной сон"
+          },
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "type": "ledger",
+      "id": "sleeps",
+      "title": {
+        "en": "Sleep, 14 days",
+        "ru": "Сон за 14 дней"
+      },
+      "tool": "activity_sleep",
+      "args": {
+        "to": "$day",
+        "days": 14
+      },
+      "write_tool": "activity_sleep_correct"
     },
     {
       "type": "settings",

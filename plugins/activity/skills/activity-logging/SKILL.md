@@ -1,6 +1,6 @@
 ---
 name: activity-logging
-description: Log the owner's activity (push-ups, steps, runs, any kind he made his own) and his weigh-ins into the activity plugin «Спорт и движение», set his goals by day or week, and answer how he is doing against them.
+description: Log the owner's activity (push-ups, steps, runs, any kind he made his own) his weigh-ins and his sleep into the activity plugin «Спорт и движение», set his goals by day or week, and answer how he is doing against them.
 ---
 
 # Activity logging («Спорт и движение»)
@@ -64,6 +64,14 @@ program computes every number; you only pass the owner's words and show its answ
     again. «How much do I weigh», «how did my weight change»: `activity_weight`
     (`last`, its `change_30d_kg`, the day series); a wrong weigh-in is `activity_weight_correct`
     with its `id` and a `reason`.
+13. **Sleep is not a kind** (ADR-0167). A night or a nap the owner names goes to
+    `activity_sleep_log` with `kind` (`night` or `nap`), `start` and `end` exactly as he said them
+    («went to bed at 1:30, got up at 9»: `start` `01:30`, `end` `09:00`) and `words` verbatim;
+    never `activity_log`, never a kind «sleep». A watch (such as garmin) brings nights by itself,
+    and the core shows his interval with the watch's measures (stages, score). A night or nap by
+    hand that overlaps one he logged is `duplicate`: correct that one instead. «How did I sleep»:
+    `activity_sleep` (`last_night`, today's `naps`, the period's `records`); a wrong entry is
+    `activity_sleep_correct` with its `id` and a `reason`.
 
 Steps and running are built in; the calorie balance (spent against eaten) is out of scope.
 See `references/examples.md`.

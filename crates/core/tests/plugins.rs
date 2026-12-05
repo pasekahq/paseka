@@ -8,7 +8,8 @@
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
 //! run's broker and its declared secrets, never in a relayed call, and its hourly job. The events of one response are written to the outbox in one commit. Weight moves from
-//! activity's store into the data layer on activity's upgrade (ADR-0167 section 10). The last
+//! activity's store into the data layer on activity's upgrade (ADR-0167 section 10); the owner's
+//! sleep by hand joins a watch's night there and shows the owner's interval. The last
 //! test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
 //! Fictional data only.
 
@@ -2217,8 +2218,8 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
 
 /// Every package of this repository loads under the host's data rules, and the client operation
 /// `plugins` lists its declared data types (ADR-0160 section 6, ADR-0167 section 5): garmin writes
-/// steps, workouts, weight and sleep, activity reads steps, workouts and weight and writes weight,
-/// nutrition reads weight and writes meals, finances neither.
+/// steps, workouts, weight and sleep, activity reads steps, workouts, weight and sleep and writes
+/// weight and sleep, nutrition reads weight and writes meals, finances neither.
 #[test]
 fn the_plugins_operation_gives_the_packages_data_types() {
     let (_scratch, settings) = install("data-types");
@@ -2249,11 +2250,17 @@ fn the_plugins_operation_gives_the_packages_data_types() {
         let entry = entries.iter().find(|e| e.name == name).unwrap();
         (core(&entry.reads), core(&entry.writes))
     };
-    let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
-    let mut four = three.clone();
-    four.push(DataType::Sleep);
-    assert_eq!(types("garmin"), (vec![], four));
-    assert_eq!(types("activity"), (three, vec![DataType::Weight]));
+    let four = vec![
+        DataType::StepsDay,
+        DataType::Workout,
+        DataType::Weight,
+        DataType::Sleep,
+    ];
+    assert_eq!(types("garmin"), (vec![], four.clone()));
+    assert_eq!(
+        types("activity"),
+        (four, vec![DataType::Weight, DataType::Sleep])
+    );
     assert_eq!(
         types("nutrition"),
         (vec![DataType::Weight], vec![DataType::Meal])
@@ -2625,7 +2632,7 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
         &manifest,
         current
             .replace(writes, "")
-            .replace("version = \"0.4.0\"", "version = \"0.3.1\""),
+            .replace("version = \"0.5.0\"", "version = \"0.3.1\""),
     )
     .unwrap();
     let host = Host::open(settings).unwrap();
@@ -2938,4 +2945,237 @@ fn nutrition_shows_the_days_weight_that_activity_logged() {
     assert_eq!(weight("2026-01-20"), Some(evening.clone()));
     assert_eq!(weight("2026-01-11"), None);
     assert_eq!(weight("2026-03-01"), Some(evening));
+}
+
+/// A Garmin `sleep` night of `day` from `start` to `end` (UTC `HH:MM`, the start the day before
+/// when later than the end) with its stages and `score`.
+fn garmin_night(day: &str, start: &str, end: &str, score: u32) -> Value {
+    let start_day = if start > end {
+        date_of_days(date_days(day) - 1)
+    } else {
+        day.to_owned()
+    };
+    json!({
+        "source_ref": format!("garmin:sleep:{day}"), "kind": "night",
+        "start": format!("{start_day}T{start}:00+00:00"), "start_local": format!("{start_day} {start}"),
+        "end": format!("{day}T{end}:00+00:00"), "end_local": format!("{day} {end}"), "day": day,
+        "asleep_s": 23_400, "deep_s": 5_400, "light_s": 12_600, "rem_s": 5_400, "awake_s": 1_200,
+        "score": score,
+    })
+}
+
+/// Every live `sleep` record of the layer, read beside the host, with its shown local interval.
+fn layer_sleeps(state: &Path) -> Vec<(layer::Record, String, String)> {
+    let layer = Layer::open(&state.join("data.sqlite"), 120).unwrap();
+    let page = layer
+        .query(&Query {
+            ty: layer::Type::Sleep,
+            select: Select::Days {
+                from: "2000-01-01",
+                to: "2100-12-31",
+            },
+            deleted: false,
+            after: None,
+            limit: 500,
+        })
+        .unwrap();
+    page.records
+        .into_iter()
+        .map(|r| {
+            let layer::Time::Interval { start, end } = &r.time else {
+                panic!("sleep {} is not an interval", r.id)
+            };
+            let (start, end) = (start.local.clone(), end.local.clone());
+            (r, start, end)
+        })
+        .collect()
+}
+
+/// The source refs of a layer record, in the order they were linked.
+fn refs_of(r: &layer::Record) -> Vec<&str> {
+    r.sources.iter().map(|s| s.source_ref.as_str()).collect()
+}
+
+/// The owner's sleep by hand with the real activity program and a fake `garmin` writer of nights
+/// (ADR-0167 sections 4.2 and 10): a hand night and Garmin's night of one date are one record,
+/// whichever comes first, showing the owner's interval and Garmin's measures; a nap is its own
+/// record; `activity_sleep` answers both; a correction of the end is a revision that a re-scored
+/// night does not undo; an overlapping second hand night is refused and files nothing.
+#[test]
+fn the_owners_sleep_by_hand_joins_garmins_night_and_shows_his_interval() {
+    let (_scratch, settings) = install("sleep");
+    let state = settings.state.clone();
+    let dir = settings.dir.clone();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &dir.join("activity"),
+    );
+    let garmin = dir.join("garmin");
+    fs::create_dir_all(garmin.join("schema")).unwrap();
+    fs::write(
+        garmin.join("plugin.toml"),
+        GARMIN_TOML.replace("type = \"weight\"", "type = \"sleep\""),
+    )
+    .unwrap();
+    fs::write(
+        garmin.join("schema/tools.json"),
+        r#"{"any": {"type": "object"}}"#,
+    )
+    .unwrap();
+    let host = Host::open(settings).unwrap();
+    host.enable("garmin", "en").unwrap();
+    host.enable("activity", "en").unwrap();
+    let send = |night: Value| {
+        host.call(
+            "garmin",
+            "fake_data",
+            args(json!({"events": [{"name": "data.sleep", "payload": {"records": [night]}}]})),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+        host.deliver_due(now() + 1);
+    };
+    let call = |tool: &str, a: Value| host.call("activity", tool, args(a), Face::Agent, "en");
+    let log = |a: Value| {
+        let logged = call("activity_sleep_log", a).unwrap();
+        assert_eq!(logged["logged"]["id"], Value::Null);
+        host.deliver_due(now() + 1);
+    };
+    let words = "went to bed at 1:30, got up at 9";
+
+    // Garmin's night first, then the owner's: one record, his interval, Garmin's measures.
+    send(garmin_night("2026-01-14", "01:47", "08:52", 80));
+    log(json!({"kind": "night", "start": "01:30", "end": "2026-01-14 09:00", "words": words}));
+    let sleeps = layer_sleeps(&state);
+    assert_eq!(sleeps.len(), 1);
+    let (night, start, end) = &sleeps[0];
+    assert_eq!(
+        refs_of(night),
+        ["garmin:sleep:2026-01-14", "activity:hand:1"]
+    );
+    assert_eq!(
+        (start.as_str(), end.as_str(), night.day.as_str()),
+        ("2026-01-14 01:30", "2026-01-14 09:00", "2026-01-14")
+    );
+    assert_eq!(
+        night.value,
+        args(
+            json!({"kind": "night", "asleep_s": 23_400, "deep_s": 5_400, "light_s": 12_600,
+                    "rem_s": 5_400, "awake_s": 1_200, "score": 80})
+        )
+    );
+    assert_eq!(night.sources[1].delivered["words"], json!(words));
+    let night_id = night.id;
+
+    // The owner's night first, then Garmin's: the same one record.
+    log(
+        json!({"kind": "night", "start": "23:40", "end": "2026-01-12 07:10",
+               "words": "bed 23:40, up 7:10"}),
+    );
+    send(garmin_night("2026-01-12", "23:55", "07:00", 75));
+    let sleeps = layer_sleeps(&state);
+    let (early, start, end) = sleeps.iter().find(|(r, ..)| r.day == "2026-01-12").unwrap();
+    assert_eq!(
+        refs_of(early),
+        ["activity:hand:2", "garmin:sleep:2026-01-12"]
+    );
+    assert_eq!(
+        (start.as_str(), end.as_str()),
+        ("2026-01-11 23:40", "2026-01-12 07:10")
+    );
+    assert_eq!(early.value["score"], json!(75));
+
+    // A nap beside the night is its own record.
+    log(json!({"kind": "nap", "start": "14:00", "end": "2026-01-14 14:40", "words": "napped"}));
+    let sleeps = layer_sleeps(&state);
+    assert_eq!(sleeps.len(), 3);
+    let (nap, ..) = sleeps
+        .iter()
+        .find(|(r, ..)| r.value["kind"] == json!("nap"))
+        .unwrap();
+    assert_eq!(refs_of(nap), ["activity:hand:3"]);
+    let nap_id = nap.id;
+
+    // The view: last night by time and the day's nap.
+    let view = call("activity_sleep", json!({"to": "2026-01-14", "days": 7})).unwrap();
+    let last = &view["last_night"];
+    assert_eq!(last["id"], json!(night_id));
+    assert_eq!(
+        (&last["start_local"], &last["end_local"], &last["score"]),
+        (
+            &json!("2026-01-14 01:30"),
+            &json!("2026-01-14 09:00"),
+            &json!(80)
+        )
+    );
+    assert_eq!(last["detail"], json!("Garmin + by hand · score 80"));
+    assert_eq!(last["sources"][1]["words"], json!(words));
+    assert_eq!(view["last"]["value"], json!(7.5));
+    let naps: Vec<&Value> = view["naps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| &n["id"])
+        .collect();
+    assert_eq!(naps, [&json!(nap_id)]);
+    assert_eq!(view["count"], json!(3));
+
+    // A second hand night over the first is refused and nothing is filed.
+    let twin = call(
+        "activity_sleep_log",
+        json!({"kind": "night", "start": "02:00", "end": "2026-01-14 08:30"}),
+    )
+    .unwrap_err();
+    assert_eq!(twin.code, RefusalCode::Duplicate);
+    assert!(
+        twin.message.contains(&format!("sleep {night_id}")),
+        "{}",
+        twin.message
+    );
+    host.deliver_due(now() + 1);
+    let sleeps = layer_sleeps(&state);
+    assert_eq!(sleeps.len(), 3);
+    assert_eq!(
+        sleeps.iter().map(|(r, ..)| r.sources.len()).sum::<usize>(),
+        5
+    );
+
+    // The owner corrects the end; Garmin's night scored again changes the score, not his times.
+    let fixed = call(
+        "activity_sleep_correct",
+        json!({"id": night_id, "end": "09:20", "reason": "got up at 9:20"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            &fixed["sleep"]["end_local"],
+            &fixed["sleep"]["corrected"],
+            &fixed["sleep"]["revision"]
+        ),
+        (&json!("2026-01-14 09:20"), &json!(true), &json!(3))
+    );
+    send(garmin_night("2026-01-14", "01:47", "08:52", 84));
+    let sleeps = layer_sleeps(&state);
+    let (night, start, end) = sleeps.iter().find(|(r, ..)| r.id == night_id).unwrap();
+    assert_eq!(
+        (start.as_str(), end.as_str()),
+        ("2026-01-14 01:30", "2026-01-14 09:20")
+    );
+    assert_eq!(night.value["score"], json!(84));
+    let layer = Layer::open(&state.join("data.sqlite"), 120).unwrap();
+    let causes: Vec<Cause> = layer
+        .revisions(night_id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.cause)
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            Cause::SourceAdded,
+            Cause::OwnerCorrected,
+            Cause::SourceChanged
+        ]
+    );
 }

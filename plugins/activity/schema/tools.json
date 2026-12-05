@@ -560,6 +560,125 @@
    "description": "{unit: kg, from, to, last: Stat {value, target: null, state: unknown, unit: kg, note}, last_weigh_in: {id, day, local_at, weight_kg, text, detail, sources, fixed, revision, change_30d_kg} | null, metrics: [weight_kg], days: [{day, weight_kg | null}], floor (the whole kg under the period's lowest, where the chart starts), records: [weigh-ins oldest first, at most 60, each {id, day, local_at, weight_kg, text, detail, sources, fixed, revision}], count}"
   }
  },
+ "activity_sleep_log": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "start",
+    "end"
+   ],
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "night",
+      "nap"
+     ],
+     "description": "night (the main sleep) or nap (a daytime sleep)."
+    },
+    "nap": {
+     "type": "boolean",
+     "description": "The web form's box: a nap when set, else a night; instead of kind."
+    },
+    "start": {
+     "type": "string",
+     "description": "When the owner went to bed, or the nap began, exactly as said: local HH:MM or YYYY-MM-DD HH:MM. A bare time later than the end's falls on the day before the end's date."
+    },
+    "end": {
+     "type": "string",
+     "description": "When the owner woke up: local HH:MM or YYYY-MM-DD HH:MM, read as a weigh-in's at (a bare time later than now is yesterday's); never in the future."
+    },
+    "day": {
+     "type": "string",
+     "description": "The web form's date YYYY-MM-DD of a bare end; empty, the end is read as said."
+    },
+    "words": {
+     "type": "string",
+     "description": "The owner's words verbatim."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{logged: {id: null (the core files the entry after the call), revision: null, kind, day (the date of end_local), start_local, end_local, duration_s, text, detail, corrected: false, sources: [{source: hand, label, start_local, end_local, words?}]}, note}; whether the entry joined a watch's night, activity_sleep shows"
+  }
+ },
+ "activity_sleep_correct": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "reason"
+   ],
+   "properties": {
+    "id": {
+     "type": [
+      "integer",
+      "string"
+     ],
+     "description": "The sleep's id from activity_sleep (the core's sleep record)."
+    },
+    "revision": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "The revision the owner saw; refused as stale when it is not the current one."
+    },
+    "start": {
+     "type": "string",
+     "description": "The right start: HH:MM (on the end's date, or the day before when later than the end's time) or YYYY-MM-DD HH:MM."
+    },
+    "end": {
+     "type": "string",
+     "description": "The right end: HH:MM of the record's own end date, or YYYY-MM-DD HH:MM; never in the future."
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "night",
+      "nap"
+     ],
+     "description": "The right kind."
+    },
+    "delete": {
+     "type": "boolean",
+     "description": "Delete the sleep."
+    },
+    "reason": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Why, in a few words."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{sleep: {id, revision, kind, day, start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources, deleted}}: the record after the change"
+  }
+ },
+ "activity_sleep": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "to": {
+     "type": "string",
+     "description": "The last day shown, YYYY-MM-DD; today by default."
+    },
+    "days": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 60,
+     "description": "How many days up to to; 14 by default."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{from, to, last: Stat {value (hours, one decimal) | null, target: null, state: unknown, unit, note}, last_night: the latest live night by its end with day on or before to | null, naps: [the naps of to], records: [the period's nights and naps oldest first], count}; each sleep {id, revision, kind, day (the date it ended), start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources: [{source, label, start_local, end_local, words?}]}"
+  }
+ },
  "activity_weight_export": {
   "input": {
    "type": "object",

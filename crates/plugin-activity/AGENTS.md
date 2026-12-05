@@ -17,6 +17,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   that may call: a hand entry is a `data.weight` record `activity:hand:<id>`, a correction is
   `data_correct`, the view pages `data_query`. `activity_weight_export` pages the store's
   weight tables for the host's one import; nothing else reads them.
+- Sleep is not a kind either and is kept by the same layer (ADR-0167 sections 4.2 and 10,
+  `src/sleep.rs`): a hand night or nap is a `data.sleep` record `activity:hand:<id>`, refused when
+  a hand record of its kind overlaps it; whether it joins a watch's night is the layer's rule, never
+  this crate's. `activity_sleep_correct` is `data_correct`, `activity_sleep` pages `data_query`.
+  The hand ids of every type come from one counter, `weight_hand` (`src/layer.rs`).
   The owner's words in Russian come from `plugins/activity/locale.json`, never from a `.rs`.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
   question, never a kind, until the owner says yes (or saves it in Settings → Plugins). The two
