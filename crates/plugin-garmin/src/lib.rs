@@ -15,7 +15,7 @@ pub mod tools;
 use std::path::Path;
 
 use paseka_contracts::generated::c12::{
-    ContextLang, EventOut, Op, Refusal, RefusalCode, Request, Response, ResponseType,
+    ContextLang, DataType, EventOut, Op, Refusal, RefusalCode, Request, Response, ResponseType,
 };
 use serde_json::{Value, json};
 
@@ -51,7 +51,8 @@ fn answered(result: Value, events: Vec<EventOut>) -> Response {
 /// The tool context of `request`.
 ///
 /// # Errors
-/// The request's `day_start` is not `HH:MM`, or its day is not `YYYY-MM-DD`.
+/// The request's `day_start` is not `HH:MM`, its day is not `YYYY-MM-DD`, or its `subscribed`
+/// names a type that is not a core type.
 pub fn context(request: &Request) -> Result<Ctx, Fail> {
     let c = &request.context;
     let day_start = time::parse_hhmm(&c.day_start)
@@ -87,7 +88,17 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
             .get("weight")
             .and_then(Value::as_str)
             .is_none_or(|v| v.trim() != "false"),
-        subscribed: request.subscribed.clone(),
+        subscribed: request
+            .subscribed
+            .as_ref()
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|n| serde_json::from_value(Value::from(n.as_str())))
+                    .collect::<Result<Vec<DataType>, _>>()
+            })
+            .transpose()
+            .map_err(|_| tools::invalid("subscribed names a type garmin does not write"))?,
         history_days: setting("history_days")
             .unwrap_or(sync::HISTORY_DAYS)
             .clamp(1, sync::MAX_HISTORY_DAYS),

@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use serde_json::{Map, Value};
 
 use rule::Shown;
-pub use rule::{HAND, Moment, Time, Type};
+pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserType};
 
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
@@ -216,8 +216,8 @@ pub struct Source {
 pub struct Record {
     /// Its id.
     pub id: i64,
-    /// Its type.
-    pub ty: Type,
+    /// Its type's name.
+    pub ty: String,
     /// The current revision, 1 for a record never changed.
     pub revision: i64,
     /// The shown time.
@@ -255,7 +255,7 @@ pub struct Revision {
 #[derive(Debug, Clone, Copy)]
 pub struct Batch<'a> {
     /// The type.
-    pub ty: Type,
+    pub ty: Type<'a>,
     /// The writing package: the first part of every `source_ref`.
     pub writer: &'a str,
     /// The records as delivered: `source_ref`, the time in the type's form, the value and
@@ -288,7 +288,7 @@ pub enum Change<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Correction<'a> {
     /// The type.
-    pub ty: Type,
+    pub ty: Type<'a>,
     /// The record.
     pub id: i64,
     /// The revision the owner saw; refused as stale when it is not current.
@@ -319,7 +319,7 @@ pub enum Select<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Query<'a> {
     /// The type.
-    pub ty: Type,
+    pub ty: Type<'a>,
     /// Which records.
     pub select: Select<'a>,
     /// Deleted records too.
@@ -365,7 +365,7 @@ impl Deleted {
 #[derive(Debug, Clone)]
 struct Row {
     id: i64,
-    ty: Type,
+    ty: String,
     shown: Shown,
     day: String,
     corrected: bool,
@@ -384,8 +384,9 @@ fn json_map(text: &str) -> rusqlite::Result<Map<String, Value>> {
     }
 }
 
-/// The time of the nine time columns from `first`.
-fn time_at(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Time> {
+/// The time of the nine time columns from `first`, or `day` for the form `day`, whose time
+/// columns are empty.
+fn time_at(r: &rusqlite::Row<'_>, first: usize, day: Option<String>) -> rusqlite::Result<Time> {
     let moment = |i: usize| -> rusqlite::Result<Option<Moment>> {
         let unix: Option<i64> = r.get(i)?;
         let Some(unix) = unix else { return Ok(None) };
@@ -398,7 +399,12 @@ fn time_at(r: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Time> {
     match (moment(first)?, moment(first + 3)?, moment(first + 6)?) {
         (Some(at), None, None) => Ok(Time::Instant(at)),
         (None, Some(start), Some(end)) => Ok(Time::Interval { start, end }),
-        _ => Err(corrupt("a time is neither an instant nor an interval")),
+        (None, None, None) => day
+            .map(Time::Day)
+            .ok_or_else(|| corrupt("a time is neither an instant, an interval nor a day")),
+        _ => Err(corrupt(
+            "a time is neither an instant, an interval nor a day",
+        )),
     }
 }
 
@@ -415,18 +421,24 @@ fn time_values(time: &Time) -> Vec<Sql> {
     let (at, start, end) = match time {
         Time::Instant(at) => (Some(at), None, None),
         Time::Interval { start, end } => (None, Some(start), Some(end)),
+        Time::Day(_) => (None, None, None),
     };
     [moment(at), moment(start), moment(end)].concat()
 }
 
+/// The `day` of a record as delivered, none when it has none.
+fn delivered_day(delivered: &str) -> Option<String> {
+    let record: Value = serde_json::from_str(delivered).ok()?;
+    record.get("day")?.as_str().map(str::to_owned)
+}
+
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let ty: String = r.get(1)?;
     let deleted: Option<String> = r.get(15)?;
     Ok(Row {
         id: r.get(0)?,
-        ty: Type::parse(&ty).ok_or_else(|| corrupt("an unknown type"))?,
+        ty: r.get(1)?,
         shown: Shown {
-            time: time_at(r, 2)?,
+            time: time_at(r, 2, r.get(11)?)?,
             value: json_map(&r.get::<_, String>(12)?)?,
         },
         day: r.get(11)?,
@@ -451,6 +463,7 @@ fn time_json(time: &Time) -> Map<String, Value> {
             put("start", start);
             put("end", end);
         }
+        Time::Day(_) => {}
     }
     out
 }
@@ -567,7 +580,7 @@ struct Imported<'a> {
 }
 
 /// Record `n` of an import page of `ty`; the error names a field and never a value.
-fn imported(ty: Type, n: usize, record: &Value) -> Result<Imported<'_>, Error> {
+fn imported<'a>(ty: Type<'_>, n: usize, record: &'a Value) -> Result<Imported<'a>, Error> {
     let invalid = |why: &str| Error::Invalid(format!("imported record {n}: {why}"));
     let record = record
         .as_object()
@@ -630,7 +643,7 @@ fn seconds(object: &Map<String, Value>, key: &str) -> Option<i64> {
 
 /// One path of an imported record: its delivered record read as [`Layer::file`] reads it, with
 /// its `source_ref` and `source` as given.
-fn imported_path(ty: Type, path: &Value) -> Result<ImportedPath<'_>, String> {
+fn imported_path<'a>(ty: Type<'_>, path: &'a Value) -> Result<ImportedPath<'a>, String> {
     let path = path.as_object().ok_or("a path is not an object")?;
     let text = |key: &str| {
         path.get(key)
@@ -704,7 +717,7 @@ pub struct Layer {
 /// One filing step's context.
 struct Cx<'a> {
     tx: &'a Transaction<'a>,
-    ty: Type,
+    ty: Type<'a>,
     setting: Option<&'a str>,
     now: i64,
     day_start: i64,
@@ -736,7 +749,7 @@ impl Cx<'_> {
     /// The live paths of record `id` in link order.
     fn live_paths(&self, id: i64) -> Result<Vec<rule::Path>, Error> {
         let mut stmt = self.tx.prepare(&format!(
-            "SELECT source, value, {TIME_COLUMNS} FROM source
+            "SELECT source, value, {TIME_COLUMNS}, delivered FROM source
              WHERE record_id = ?1 AND removed = 0 ORDER BY rowid"
         ))?;
         let rows = stmt.query_map(params![id], |r| {
@@ -744,7 +757,7 @@ impl Cx<'_> {
                 source: r.get(0)?,
                 shown: Shown {
                     value: json_map(&r.get::<_, String>(1)?)?,
-                    time: time_at(r, 2)?,
+                    time: time_at(r, 2, delivered_day(&r.get::<_, String>(11)?))?,
                 },
             })
         })?;

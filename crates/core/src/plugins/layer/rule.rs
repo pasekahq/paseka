@@ -1,6 +1,6 @@
-//! The stored core types (ADR-0167 sections 2 and 4): each type's time form and value, the
+//! The stored types (ADR-0167 sections 2, 4 and 9): each type's time form and value, the
 //! record's own `day`, when a new path joins a record, what a record shows, and which fields the
-//! owner may correct.
+//! owner may correct. A user type's form and fields come from its [`Schema`].
 
 use serde_json::{Map, Value};
 
@@ -14,35 +14,276 @@ const WEIGHT_JOIN_SECONDS: i64 = 3 * 3_600;
 const WEIGHT_JOIN_GRAMS: i64 = 500;
 /// The longest sleep interval.
 const MAX_INTERVAL_SECONDS: i64 = 24 * 3_600;
+/// The longest text of a user type's field or unit, in characters.
+const MAX_TEXT: usize = 200;
+/// The most fields a user type's schema declares.
+const MAX_FIELDS: usize = 64;
 
 /// The measures a sleep path may have; a path with none of them has no measures.
 const SLEEP_MEASURES: [&str; 6] = ["asleep_s", "deep_s", "light_s", "rem_s", "awake_s", "score"];
 
-/// A stored core type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type {
+/// A stored type: a core type, or a user type with its schema.
+#[derive(Debug, Clone, Copy)]
+pub enum Type<'a> {
     /// A weigh-in at an instant.
     Weight,
     /// A night or a nap over an interval.
     Sleep,
     /// A meal's totals at an instant, never merged.
     Meal,
+    /// A user type `x.<author>.<type>`, never merged.
+    User(&'a UserType),
 }
 
-impl Type {
+impl<'a> Type<'a> {
     /// The type's C12 name.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'a str {
         match self {
             Self::Weight => "weight",
             Self::Sleep => "sleep",
             Self::Meal => "meal",
+            Self::User(u) => &u.name,
         }
     }
+}
 
-    pub(super) fn parse(text: &str) -> Option<Self> {
-        [Self::Weight, Self::Sleep, Self::Meal]
-            .into_iter()
-            .find(|t| t.as_str() == text)
+/// A type is its name.
+impl PartialEq for Type<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Type<'_> {}
+
+/// A user type: its name `x.<author>.<type>` and the introducing package's schema.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserType {
+    /// The name.
+    pub name: String,
+    /// The schema.
+    pub schema: Schema,
+}
+
+/// The time form of a user type's records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// `at` and `at_local`.
+    Instant,
+    /// `start`, `start_local`, `end` and `end_local`.
+    Interval,
+    /// Only `day`.
+    Day,
+}
+
+/// The value type of a user type's field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldType {
+    /// A whole number.
+    Integer,
+    /// A number.
+    Decimal,
+    /// A text of at most [`MAX_TEXT`] characters.
+    Text,
+    /// True or false.
+    Bool,
+}
+
+/// One field of a user type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    /// The field's key.
+    pub name: String,
+    /// Its value type.
+    pub ty: FieldType,
+    /// Every record has it.
+    pub required: bool,
+    /// Its unit, if any.
+    pub unit: Option<String>,
+    /// The least number it may be.
+    pub min: Option<f64>,
+    /// The greatest number it may be.
+    pub max: Option<f64>,
+}
+
+/// A user type's schema in its flat form (ADR-0167 section 9): `time` and `fields`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Schema {
+    /// The time form.
+    pub time: Form,
+    /// The fields in the file's order.
+    pub fields: Vec<Field>,
+}
+
+/// Whether `text` is a snake case key of at most 32 bytes.
+fn is_key(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.len() <= 32
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+impl Schema {
+    /// The schema of the JSON `text`, or one line naming what is wrong.
+    ///
+    /// # Errors
+    /// Not an object of `time` and `fields`, an unknown key, a form or field type outside the
+    /// flat form, a missing `required`, `min` or `max` on a text or bool or above each other, a
+    /// unit that is not a text of 1 to 200 characters.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let doc: Value = serde_json::from_str(text).map_err(|_| "it is not JSON".to_owned())?;
+        let doc = doc.as_object().ok_or("it is not an object")?;
+        if let Some(key) = doc
+            .keys()
+            .find(|k| !matches!(k.as_str(), "time" | "fields"))
+        {
+            return Err(format!("{key} is not a key of the schema"));
+        }
+        let time = match doc.get("time").and_then(Value::as_str) {
+            Some("instant") => Form::Instant,
+            Some("interval") => Form::Interval,
+            Some("day") => Form::Day,
+            _ => return Err("time is not instant, interval or day".to_owned()),
+        };
+        let declared = doc
+            .get("fields")
+            .and_then(Value::as_object)
+            .filter(|f| (1..=MAX_FIELDS).contains(&f.len()))
+            .ok_or_else(|| format!("fields is not an object of 1 to {MAX_FIELDS} fields"))?;
+        let fields = declared
+            .iter()
+            .map(|(name, field)| Field::parse(name, field))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { time, fields })
+    }
+
+    fn field(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// `value` checked against the fields: every required one, no other, each of its type
+    /// within its range.
+    fn value(&self, value: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        if let Some(key) = value.keys().find(|k| self.field(k).is_none()) {
+            return Err(format!("{key} is not a field of the type"));
+        }
+        let mut out = Map::new();
+        for f in &self.fields {
+            match field(value, &f.name) {
+                None if f.required => return Err(format!("{} is missing", f.name)),
+                None => {}
+                Some(v) => {
+                    f.check(v)?;
+                    out.insert(f.name.clone(), v.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Field {
+    fn parse(name: &str, field: &Value) -> Result<Self, String> {
+        if !is_key(name) {
+            return Err(format!("field {name:?} is not a snake case key"));
+        }
+        let field = field
+            .as_object()
+            .ok_or_else(|| format!("field {name} is not an object"))?;
+        if let Some(key) = field
+            .keys()
+            .find(|k| !matches!(k.as_str(), "type" | "required" | "unit" | "min" | "max"))
+        {
+            return Err(format!("field {name}: {key} is not a key of a field"));
+        }
+        let ty = match field.get("type").and_then(Value::as_str) {
+            Some("integer") => FieldType::Integer,
+            Some("decimal") => FieldType::Decimal,
+            Some("text") => FieldType::Text,
+            Some("bool") => FieldType::Bool,
+            _ => {
+                return Err(format!(
+                    "field {name}: type is not integer, decimal, text or bool"
+                ));
+            }
+        };
+        let required = field
+            .get("required")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("field {name}: required is not true or false"))?;
+        let unit = match field.get("unit") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|u| (1..=MAX_TEXT).contains(&u.chars().count()))
+                    .ok_or_else(|| {
+                        format!("field {name}: unit is not a text of 1 to {MAX_TEXT} characters")
+                    })?
+                    .to_owned(),
+            ),
+        };
+        let bound = |key: &str| match field.get(key) {
+            None => Ok(None),
+            Some(_) if !matches!(ty, FieldType::Integer | FieldType::Decimal) => Err(format!(
+                "field {name}: {key} is only for an integer or a decimal"
+            )),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(Some)
+                .ok_or_else(|| format!("field {name}: {key} is not a number")),
+        };
+        let (min, max) = (bound("min")?, bound("max")?);
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return Err(format!("field {name}: min is above max"));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            ty,
+            required,
+            unit,
+            min,
+            max,
+        })
+    }
+
+    /// Checks one value of the field; the reason names the field, never the value.
+    fn check(&self, v: &Value) -> Result<(), String> {
+        let name = &self.name;
+        let number = match self.ty {
+            FieldType::Integer => Some(
+                v.as_i64()
+                    .and(v.as_f64())
+                    .ok_or_else(|| format!("{name} is not an integer"))?,
+            ),
+            FieldType::Decimal => Some(
+                v.as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or_else(|| format!("{name} is not a number"))?,
+            ),
+            FieldType::Text => {
+                let text = v.as_str().ok_or_else(|| format!("{name} is not a text"))?;
+                if text.chars().count() > MAX_TEXT {
+                    return Err(format!("{name} is longer than {MAX_TEXT} characters"));
+                }
+                None
+            }
+            FieldType::Bool => {
+                if !v.is_boolean() {
+                    return Err(format!("{name} is not true or false"));
+                }
+                None
+            }
+        };
+        if let Some(n) = number
+            && (self.min.is_some_and(|lo| n < lo) || self.max.is_some_and(|hi| n > hi))
+        {
+            return Err(format!("{name} is outside its min and max"));
+        }
+        Ok(())
     }
 }
 
@@ -88,6 +329,8 @@ pub enum Time {
         /// The end, after the start and at most 24 hours later.
         end: Moment,
     },
+    /// Only the day `YYYY-MM-DD` of a user type of the form `day`.
+    Day(String),
 }
 
 /// What a record shows: its time and its value.
@@ -190,11 +433,48 @@ fn moment(record: &Map<String, Value>, key: &str) -> Result<Moment, String> {
     })
 }
 
-/// The time of `record` in the form of `ty`.
+/// The time fields of each form.
+const FORM_KEYS: [(Form, &[&str]); 3] = [
+    (Form::Instant, &["at", "at_local"]),
+    (
+        Form::Interval,
+        &["start", "start_local", "end", "end_local"],
+    ),
+    (Form::Day, &["day"]),
+];
+
+/// The time of `record` in the form `form`.
+fn time_of(form: Form, record: &Map<String, Value>) -> Result<Time, String> {
+    match form {
+        Form::Instant => Ok(Time::Instant(moment(record, "at")?)),
+        Form::Interval => interval(moment(record, "start")?, moment(record, "end")?),
+        Form::Day => record
+            .get("day")
+            .and_then(Value::as_str)
+            .filter(|d| is_date(d))
+            .map(|d| Time::Day(d.to_owned()))
+            .ok_or_else(|| "day is not YYYY-MM-DD".to_owned()),
+    }
+}
+
+/// The time of `record` in the form of `ty`; a user type's record has no time field of another
+/// form.
 fn time(ty: Type, record: &Map<String, Value>) -> Result<Time, String> {
     match ty {
-        Type::Weight | Type::Meal => Ok(Time::Instant(moment(record, "at")?)),
-        Type::Sleep => interval(moment(record, "start")?, moment(record, "end")?),
+        Type::Weight | Type::Meal => time_of(Form::Instant, record),
+        Type::Sleep => time_of(Form::Interval, record),
+        Type::User(u) => {
+            let form = u.schema.time;
+            let foreign = FORM_KEYS
+                .iter()
+                .filter(|(f, _)| *f != form && *f != Form::Day)
+                .flat_map(|(_, keys)| keys.iter())
+                .find(|k| record.contains_key(**k));
+            if let Some(key) = foreign {
+                return Err(format!("{key} is not a time field of {}", u.name));
+            }
+            time_of(form, record)
+        }
     }
 }
 
@@ -279,6 +559,13 @@ fn value(ty: Type, record: &Map<String, Value>) -> Result<Map<String, Value>, St
                 .ok_or("estimate is not true or false")?;
             value.insert("estimate".to_owned(), estimate.clone());
         }
+        Type::User(u) => {
+            let given = record
+                .get("value")
+                .and_then(Value::as_object)
+                .ok_or("value is not an object")?;
+            value = u.schema.value(given)?;
+        }
     }
     Ok(value)
 }
@@ -293,11 +580,13 @@ pub(super) fn parse(ty: Type, record: &Map<String, Value>) -> Result<Shown, Stri
 }
 
 /// The record's own `day`: the logical day of `at_local` under `day_start` (seconds after
-/// midnight) for an instant, the local date of `end_local` for an interval.
+/// midnight) for an instant, the local date of `end_local` for an interval, the day itself for
+/// the form `day`.
 pub(super) fn day(time: &Time, day_start: i64) -> Result<String, String> {
     let (local, shift) = match time {
         Time::Instant(at) => (&at.local, day_start),
         Time::Interval { end, .. } => (&end.local, 0),
+        Time::Day(day) => return Ok(day.clone()),
     };
     let seconds = local_seconds(local).ok_or("a local time is not YYYY-MM-DD HH:MM")?;
     Ok(date_of_days((seconds - shift).div_euclid(86_400)))
@@ -407,15 +696,16 @@ pub(super) fn shown(
             }
             Some(Shown { time, value })
         }
-        Type::Meal => owner
+        Type::Meal | Type::User(_) => owner
             .cloned()
             .or_else(|| paths.first().map(|p| p.shown.clone())),
     }
 }
 
 /// `current` with the owner's `fields` set: for weight `at` with `at_local` and `weight_g`; for
-/// sleep `start` with `start_local`, `end` with `end_local` and `kind`. A meal is corrected by
-/// its writer, never here.
+/// sleep `start` with `start_local`, `end` with `end_local` and `kind`; for a user type the time
+/// fields of its form and `value`, the given value fields over the current ones, checked against
+/// its schema. A meal is corrected by its writer, never here.
 pub(super) fn correct(
     ty: Type,
     current: &Shown,
@@ -428,6 +718,16 @@ pub(super) fn correct(
         Type::Weight => &["at", "at_local", "weight_g"],
         Type::Sleep => &["start", "start_local", "end", "end_local", "kind"],
         Type::Meal => return Err("a meal is corrected by its writer".to_owned()),
+        Type::User(_) => &[
+            "at",
+            "at_local",
+            "start",
+            "start_local",
+            "end",
+            "end_local",
+            "day",
+            "value",
+        ],
     };
     if let Some(key) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(format!("{key} cannot be corrected"));
@@ -464,9 +764,48 @@ pub(super) fn correct(
                 next.value.insert("kind".to_owned(), Value::from(kind));
             }
         }
+        (Type::User(u), _) => return correct_user(u, current, fields),
         _ => return Err(format!("a {} record has the wrong time form", ty.as_str())),
     }
     Ok(next)
+}
+
+/// `current` of user type `u` with the owner's time fields of its form and value fields set.
+fn correct_user(
+    u: &UserType,
+    current: &Shown,
+    fields: &Map<String, Value>,
+) -> Result<Shown, String> {
+    let mut given = match &current.time {
+        Time::Instant(at) => moment_fields("at", at),
+        Time::Interval { start, end } => {
+            let mut out = moment_fields("start", start);
+            out.extend(moment_fields("end", end));
+            out
+        }
+        Time::Day(day) => Map::from_iter([("day".to_owned(), Value::from(day.as_str()))]),
+    };
+    for (key, v) in fields.iter().filter(|(k, _)| *k != "value") {
+        if !given.contains_key(key) {
+            return Err(format!("{key} is not a time field of {}", u.name));
+        }
+        given.insert(key.clone(), v.clone());
+    }
+    let mut value = current.value.clone();
+    if let Some(v) = fields.get("value") {
+        let set = v.as_object().ok_or("value is not an object")?;
+        value.extend(set.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    given.insert("value".to_owned(), Value::Object(value));
+    parse(Type::User(u), &given)
+}
+
+/// The fields `key` and `<key>_local` of moment `m`.
+fn moment_fields(key: &str, m: &Moment) -> Map<String, Value> {
+    Map::from_iter([
+        (key.to_owned(), Value::from(m.rfc3339())),
+        (format!("{key}_local"), Value::from(m.local.as_str())),
+    ])
 }
 
 #[cfg(test)]

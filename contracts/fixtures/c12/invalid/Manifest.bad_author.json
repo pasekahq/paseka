@@ -1,0 +1,58 @@
+{
+  "name": "meter",
+  "version": "0.2.0",
+  "contract": "0.3.0",
+  "class": "connector",
+  "default_enabled": false,
+  "title": {
+    "en": "Meter"
+  },
+  "summary": {
+    "en": "Glucose readings from a fictional meter."
+  },
+  "author": "Ivan",
+  "program": "paseka-plugin-meter",
+  "rights": {
+    "network": [
+      "api.meter.invalid:443"
+    ],
+    "secrets": [
+      "METER_API_KEY"
+    ]
+  },
+  "tool": [
+    {
+      "name": "meter_sync",
+      "kind": "write",
+      "faces": [
+        "agent",
+        "client"
+      ],
+      "description": {
+        "en": "Syncs now."
+      },
+      "input": "schema/tools.json#/meter_sync/input"
+    },
+    {
+      "name": "meter_replay",
+      "kind": "read",
+      "faces": [],
+      "description": {
+        "en": "Sends the stored records again."
+      },
+      "input": "schema/tools.json#/meter_replay/input"
+    }
+  ],
+  "writes": [
+    {
+      "type": "x.ivan.glucose",
+      "replay": "meter_replay"
+    }
+  ],
+  "introduces": [
+    {
+      "type": "x.ivan.glucose",
+      "schema": "schema/types/glucose.json"
+    }
+  ]
+}

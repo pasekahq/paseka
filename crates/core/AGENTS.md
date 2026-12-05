@@ -108,11 +108,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `plugins/host/data.rs`) sends its records as the event `data.<type>`: the host drops one from a
   package without that `[[writes]]` and each record that does not validate against its type (an
   audit line of the emitter with the type and the record's `source_ref`; a record the data layer
-  would refuse too) and writes the rest to the outbox. A routed type (`steps_day`, `workout`,
-  `weight`) gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`,
+  would refuse too) and writes the rest to the outbox. A routed type (`steps_day`, `workout`)
+  gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`,
   never an `[[on]]`, and turning on such a reader, or a writer while one is on, calls the
-  writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`meal`) gets one
-  delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
+  writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`weight`, `meal`
+  and every user type `x.<author>.<type>`) gets one delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
   change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
   to each enabled reader with a tool, then marks the delivery done; its writers' replays run when
   it gains its first enabled reader, and once on each writer's first run (the layer's `mark` of
@@ -125,8 +125,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   done its import of a type, the type is held: its layer deliveries are not due (no attempt, no
   expiry), its replays are not called and `data_query` of it is refused `unavailable`; when the
   import lifts the hold, every enabled writer's replay of the type is called. Every run of a writer carries `Request.subscribed`,
-  its written types that an enabled package reads. `manifest::check_data` refuses a package that
-  breaks the rules of ADR-0167 section 5. Once a logical day at the core setting `summary_time` it publishes one C1
+  its written types that an enabled package reads. A user type's records are checked against
+  the schema of the installed package that introduces it (`Host::kept_type`,
+  `Package::type_schema`); its event from a package when no installed package introduces it is
+  dropped with one audit line, and `data_query` of it answers no records. `manifest::check_data`
+  refuses a package that breaks the rules of ADR-0167 sections 5 and 9, `Package::load` one whose
+  schema file is missing or not of the flat form, and `enable` one introducing a type another
+  installed package introduces (`manifest::check_introduced`). `PluginEntry.type_hints` comes
+  from `data::type_hint`; a hint never refuses. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
   (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal
@@ -152,11 +158,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's
-  pragmas, `user_version`, compiled migrations): records of the stored types `weight`, `sleep` and
-  `meal`, every path by its type and `source_ref`, and a revision for each change of what a record
-  shows, the pages of a package's import, and the `mark` of each package's one-time replay and
-  import of a type. Each type's join and
-  precedence rule is in `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
+  pragmas, `user_version`, compiled migrations): records of the stored core types `weight`,
+  `sleep` and `meal` and of user types (`layer::Type::User` with the introducer's `Schema`: the
+  time form `instant`, `interval` or `day`, and the fields; never merged), every path by its type
+  and `source_ref`, and a revision for each change of what a record shows, the pages of a
+  package's import, and the `mark` of each package's one-time replay and import of a type. Each
+  type's join and precedence rule, and the check of a user type's record against its schema, is in
+  `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -3,7 +3,7 @@
 # per language.
 name = "activity"
 version = "0.4.0"
-contract = "0.2.3"
+contract = "0.3.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"

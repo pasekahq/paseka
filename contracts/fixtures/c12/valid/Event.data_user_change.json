@@ -1,0 +1,24 @@
+{
+  "id": "43",
+  "name": "data.x.ivan.glucose",
+  "emitter": "core",
+  "at": 1768386000,
+  "payload": {
+    "records": [
+      {
+        "id": 3,
+        "type": "x.ivan.glucose",
+        "revision": 1,
+        "at": "2026-01-14T08:05:00Z",
+        "at_local": "2026-01-14 08:05",
+        "day": "2026-01-14",
+        "value": {
+          "mmol_l": 5.4
+        },
+        "corrected": false,
+        "deleted": false,
+        "sources": []
+      }
+    ]
+  }
+}

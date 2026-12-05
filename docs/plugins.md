@@ -18,11 +18,15 @@ with its settings; the search field at the top finds any of them. The keys of th
 
 ## Data types between packages
 
-Records of one kind travel between packages as the core data types of C12 (ADR-0160, ADR-0167):
-`steps_day` (a day's steps), `workout` and `weight` (a weigh-in). A package's `plugin.toml` names
-the types it writes and those it reads:
+Records of one kind travel between packages as data types (ADR-0160, ADR-0167). The core types of
+C12 are `steps_day` (a day's steps) and `workout`, delivered to their readers' tools, and `weight`
+(a weigh-in) and `meal`, kept by the core's data layer. A package may also bring a user type
+`x.<author>.<type>`, which the layer keeps like a core type. A package's `plugin.toml` names the
+types it writes, those it reads and those it introduces:
 
 ```toml
+author = "ivan"           # needed to introduce a type, which is then x.ivan.<type>
+
 [[writes]]                # it sends records of the type as `data.<type>` events
 type = "weight"
 replay = "garmin_replay"  # its tool that sends its stored records of the type again
@@ -30,18 +34,46 @@ replay = "garmin_replay"  # its tool that sends its stored records of the type a
 [[reads]]                 # it takes records of the type
 type = "weight"
 tool = "activity_data"    # its tool the host calls with each `data.<type>` event
+
+[[introduces]]            # a user type it brings
+type = "x.ivan.glucose"
+schema = "schema/types/glucose.json"
 ```
 
 Any class may write; a connector (class `connector`, such as Garmin) writes at least one type, reads
 none and names a `replay` for each type. A `tool` is required for the delivered types `steps_day`
 and `workout`, and so is a writer's `replay`. Each record a package writes is checked against its
-type and reaches the `tool` of every enabled package that reads the type; turning a reader on calls
-the `replay` of every enabled writer of its types. On every run of a package that writes types, the
-host tells it in `Request.subscribed` which of them an enabled package reads. At install and at every
-enable the host refuses, with one line naming what is wrong, a package whose type is not a core
-type, that names a type twice in one table, whose `tool` or `replay` is not its own tool, that
-misses a required `tool` or `replay`, or that declares an `[[event]]` or `[[on]]` in the namespace
-`data`.
+type. A delivered type's record reaches the `tool` of every enabled package that reads the type,
+and turning a reader on calls the `replay` of every enabled writer of its types. A kept type's
+record is filed into the layer; a reader asks for records with the host's tool `data_query`, and a
+reader with a `tool` gets the changed records as `data.<type>` from `core`. On every run of a
+package that writes types, the host tells it in `Request.subscribed` which of them an enabled
+package reads.
+
+A user type's schema file is a flat form: `time` (`instant`, `interval` or `day`) and `fields`,
+each name to `type` (`integer`, `decimal`, `text` or `bool`), `required`, and optional `unit`,
+`min` and `max`; a text is at most 200 characters.
+
+```json
+{"time": "instant",
+ "fields": {"mmol_l": {"type": "decimal", "required": true, "unit": "mmol/L", "min": 0.5, "max": 40}}}
+```
+
+Its record is `source_ref`, the time of its form (`at` and `at_local`, `start`, `start_local`,
+`end` and `end_local`, or only `day`), `day` and `value` with the fields; a record that does not fit
+the schema is dropped with an audit line. Any package that declares `[[reads]]` or `[[writes]]` of
+the type reads or writes it as a core type's; each `source_ref` is its own record, never merged.
+A reader or writer of a type that no installed package introduces is accepted: it reads nothing,
+and its writes are dropped with an audit line. Turning the introducing package off keeps the type
+and its records. A user type whose name looks like a core type's (`x.ivan.weights`) gets a hint
+in the plugin's entry, `type_hints`: readers of the core type do not see it.
+
+At install and at every enable the host refuses, with one line naming what is wrong, a package
+whose type is neither a core type nor `x.<author>.<type>`, that names a type twice in one table,
+whose `tool`, `replay` or `import` is not its own tool, that misses a required `tool` or `replay`,
+that introduces a type without `author`, of another author or introduced by another installed
+package, whose schema file is missing or not of the flat form, or that declares an `[[event]]` or
+`[[on]]` in the namespace `data`.
 
 ## Nutrition (food and КБЖУ)
 

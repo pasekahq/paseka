@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.2.0\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.3.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )
@@ -399,11 +399,11 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
     let cases: Vec<(String, &str)> = vec![
         (
             connector() + &writes("sleep", "fake_keep"),
-            "unknown variant `sleep`",
+            "[[writes]] sleep: sleep is not a core type of C12",
         ),
         (
             product() + &reads("sleep", "fake_keep"),
-            "unknown variant `sleep`",
+            "[[reads]] sleep: sleep is not a core type of C12",
         ),
         (
             product() + &reads("workout", "fake_keep") + &reads("workout", "fake_keep"),
@@ -474,7 +474,10 @@ fn a_product_may_write_a_stored_type_and_read_it_without_a_tool() {
     let entry = host.enable("scale", "en").unwrap();
     assert_eq!(
         (entry.reads, entry.writes),
-        (vec![DataType::Weight], vec![DataType::Weight])
+        (
+            vec![DataType::Weight.as_str().to_owned()],
+            vec![DataType::Weight.as_str().to_owned()]
+        )
     );
 }
 
@@ -1546,4 +1549,390 @@ fn weights_of(scratch: &Scratch, day: &str) -> Vec<layer::Record> {
         })
         .unwrap()
         .records
+}
+
+/// The schema of `x.ivan.glucose`: an instant, a decimal `mmol_l` from 0.5 to 40 and an
+/// optional text `note`.
+const GLUCOSE: &str = r#"{"time": "instant", "fields": {
+    "mmol_l": {"type": "decimal", "required": true, "unit": "mmol/L", "min": 0.5, "max": 40},
+    "note": {"type": "text", "required": false}}}"#;
+
+fn introduces(ty: &str) -> String {
+    format!("\n[[introduces]]\ntype = \"{ty}\"\nschema = \"schema/types/glucose.json\"\n")
+}
+
+/// The connector `meter` of author `ivan`: it introduces and writes `x.ivan.glucose`, and
+/// corrects it with `fake_call`.
+fn meter() -> String {
+    head("meter", "connector")
+        + "author = \"ivan\"\n"
+        + &tool("fake_data", "write")
+        + &tool("fake_keep", "write")
+        + &tool("fake_call", "read")
+        + &tool("fake_context", "read")
+        + &writes("x.ivan.glucose", "fake_keep")
+        + &introduces("x.ivan.glucose")
+}
+
+/// A reader of `x.ivan.glucose` whose tool keeps each change event.
+fn sugar() -> String {
+    head("sugar", "product")
+        + &tool("fake_keep", "write")
+        + &tool("fake_call", "read")
+        + &reads("x.ivan.glucose", "fake_keep")
+}
+
+/// A reader of `x.ivan.glucose` with no tool.
+fn notes() -> String {
+    head("notes", "product")
+        + &tool("fake_call", "read")
+        + "\n[[reads]]\ntype = \"x.ivan.glucose\"\n"
+}
+
+/// Writes `text` as the schema file `schema/types/glucose.json` of the installed `package`.
+fn put_schema(scratch: &Scratch, package: &str, text: &str) {
+    let dir = scratch.0.join("plugins").join(package).join("schema/types");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("glucose.json"), text).unwrap();
+}
+
+/// A host with `meter`, `sugar`, `notes` and `extra` installed and on.
+fn glucose_host(scratch: &Scratch, extra: &[(&str, String)]) -> Host {
+    let mut packages = vec![("meter", meter()), ("sugar", sugar()), ("notes", notes())];
+    packages.extend(extra.iter().cloned());
+    let host = host(scratch, &packages);
+    put_schema(scratch, "meter", GLUCOSE);
+    for (name, _) in &packages {
+        host.enable(name, "en").unwrap();
+    }
+    host
+}
+
+fn glucose(writer: &str, id: u32, at_local: &str, mmol_l: f64) -> Value {
+    json!({
+        "source_ref": format!("{writer}:glucose:{id}"),
+        "at": format!("{}:00+03:00", at_local.replace(' ', "T")),
+        "at_local": at_local, "day": &at_local[..10], "value": {"mmol_l": mmol_l}
+    })
+}
+
+/// `writer` sends `records` as one `data.x.ivan.glucose` event.
+fn send_glucose(host: &Host, writer: &str, records: &[Value]) {
+    send(
+        host,
+        writer,
+        &json!([{"name": "data.x.ivan.glucose", "payload": {"records": records}}]),
+    );
+}
+
+fn glucose_query(host: &Host, plugin: &str) -> Value {
+    let args = json!({"type": "x.ivan.glucose", "from": "2026-01-01", "to": "2026-01-31",
+                      "limit": 50});
+    let answer = query(host, plugin, &args);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    answer["result"].clone()
+}
+
+fn source_refs(page: &Value) -> Vec<Value> {
+    page["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["sources"][0]["source_ref"].clone())
+        .collect()
+}
+
+#[test]
+fn a_user_type_is_filed_never_merged_and_read_by_each_reader_as_a_core_type() {
+    let scratch = Scratch::new();
+    let host = glucose_host(&scratch, &[]);
+    let context = host
+        .call("meter", "fake_context", Map::new(), Face::Client, "en")
+        .unwrap();
+    assert_eq!(context["subscribed"], json!(["x.ivan.glucose"]));
+    let records = [
+        glucose("meter", 1, "2026-01-14 08:05", 5.4),
+        glucose("meter", 2, "2026-01-14 08:05", 5.4),
+    ];
+    send_glucose(&host, "meter", &records);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let taken = kept(&scratch, "sugar");
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    let event = &taken[0]["event"];
+    assert_eq!(event["name"], json!("data.x.ivan.glucose"));
+    assert_eq!(event["emitter"], json!("core"));
+    let changed = event["payload"]["records"].as_array().unwrap();
+    assert_eq!(changed.len(), 2);
+    assert_eq!(changed[0]["type"], json!("x.ivan.glucose"));
+    assert_eq!(changed[0]["value"], json!({"mmol_l": 5.4}));
+    for reader in ["sugar", "notes"] {
+        let page = glucose_query(&host, reader);
+        assert_eq!(
+            source_refs(&page),
+            [json!("meter:glucose:1"), json!("meter:glucose:2")],
+            "{reader}"
+        );
+        assert_eq!(page["records"][1]["at_local"], json!("2026-01-14 08:05"));
+        assert_eq!(page["records"][1]["sources"][0]["delivered"], records[1]);
+    }
+}
+
+#[test]
+fn a_user_type_record_outside_its_schema_is_dropped_whole_with_one_audit_line() {
+    let scratch = Scratch::new();
+    let host = glucose_host(&scratch, &[]);
+    let mut missing = glucose("meter", 2, "2026-01-14 09:00", 5.0);
+    missing["value"] = json!({});
+    let mut text = glucose("meter", 3, "2026-01-14 09:00", 5.0);
+    text["value"]["mmol_l"] = json!("5.0");
+    let high = glucose("meter", 4, "2026-01-14 09:00", 41.0);
+    let mut unknown = glucose("meter", 5, "2026-01-14 09:00", 5.0);
+    unknown["value"]["mg_dl"] = json!(90);
+    let mut long = glucose("meter", 6, "2026-01-14 09:00", 5.0);
+    long["value"]["note"] = json!("a".repeat(201));
+    let mut interval = glucose("meter", 7, "2026-01-14 09:00", 5.0);
+    interval["start"] = json!("2026-01-14T08:00:00+03:00");
+    send_glucose(
+        &host,
+        "meter",
+        &[
+            glucose("meter", 1, "2026-01-14 08:05", 5.4),
+            missing,
+            text,
+            high,
+            unknown,
+            long,
+            interval,
+        ],
+    );
+    let dropped: Vec<String> = audit(&host, "meter")
+        .into_iter()
+        .filter(|line| line.starts_with("dropped"))
+        .collect();
+    let why = |id: u32, what: &str| {
+        format!("dropped a x.ivan.glucose record \"meter:glucose:{id}\" of meter: {what}")
+    };
+    assert_eq!(
+        dropped,
+        [
+            why(2, "mmol_l is missing"),
+            why(3, "mmol_l is not a number"),
+            why(4, "mmol_l is outside its min and max"),
+            why(5, "mg_dl is not a field of the type"),
+            why(6, "note is longer than 200 characters"),
+            why(7, "start is not a time field of x.ivan.glucose"),
+        ]
+    );
+    host.deliver_due(now() + 1);
+    assert_eq!(
+        source_refs(&glucose_query(&host, "notes")),
+        [json!("meter:glucose:1")]
+    );
+}
+
+#[test]
+fn the_host_refuses_a_package_that_breaks_the_introduces_rules() {
+    let scratch = Scratch::new();
+    let authored = || head("bad", "product") + "author = \"ivan\"\n" + &tool("fake_keep", "read");
+    let cases: Vec<(String, &str)> = vec![
+        (
+            authored() + &introduces("glucose"),
+            "[[introduces]] glucose: a package introduces only a user type x.<author>.<type>",
+        ),
+        (
+            authored() + &introduces("weight"),
+            "[[introduces]] weight: a package introduces only a user type x.<author>.<type>",
+        ),
+        (
+            authored() + &introduces("x.olga.glucose"),
+            "[[introduces]] x.olga.glucose: author ivan introduces only x.ivan.<type>",
+        ),
+        (
+            product() + &introduces("x.ivan.glucose"),
+            "[[introduces]] x.ivan.glucose needs the top-level key author",
+        ),
+        (
+            product() + &reads("x.Ivan.glucose", "fake_keep"),
+            "[[reads]] x.Ivan.glucose: a user type is x.<author>.<type>",
+        ),
+        (
+            authored() + &introduces("x.ivan.glucose"),
+            "[[introduces]] x.ivan.glucose schema schema/types/glucose.json: No such file",
+        ),
+    ];
+    let host = host(&scratch, &[]);
+    let dir = scratch.0.join("plugins");
+    assert_refused(&host, &dir, &cases);
+    // A schema of the wrong form.
+    let introducer = authored() + &introduces("x.ivan.glucose");
+    for (schema, needle) in [
+        (
+            r#"{"time": "week", "fields": {"mmol_l": {"type": "decimal", "required": true}}}"#,
+            "time is not instant, interval or day",
+        ),
+        (
+            r#"{"time": "instant", "fields": {"mmol_l": {"type": "float", "required": true}}}"#,
+            "field mmol_l: type is not integer, decimal, text or bool",
+        ),
+        (
+            r#"{"time": "instant", "fields": {"mmol_l": {"type": "decimal"}}}"#,
+            "field mmol_l: required is not true or false",
+        ),
+        (
+            r#"{"time": "instant", "fields": {"ok": {"type": "bool", "required": true, "max": 1}}}"#,
+            "field ok: max is only for an integer or a decimal",
+        ),
+    ] {
+        write_package(&dir, "bad", &introducer);
+        put_schema(&scratch, "bad", schema);
+        let refused = host.package("bad").unwrap_err();
+        let want =
+            format!("[[introduces]] x.ivan.glucose schema schema/types/glucose.json: {needle}");
+        assert!(refused.message.ends_with(&want), "{}", refused.message);
+        assert!(host.enable("bad", "en").is_err());
+    }
+    // A type another installed package introduces.
+    fs::remove_dir_all(dir.join("bad")).unwrap();
+    write_package(&dir, "meter", &meter());
+    put_schema(&scratch, "meter", GLUCOSE);
+    write_package(&dir, "copy", &introducer.replace("\"bad\"", "\"copy\""));
+    put_schema(&scratch, "copy", GLUCOSE);
+    let refused = host.enable("copy", "en").unwrap_err();
+    assert_eq!(
+        refused.message,
+        "[[introduces]] x.ivan.glucose: the installed package meter introduces it"
+    );
+}
+
+#[test]
+fn a_writer_of_a_user_type_nobody_introduces_is_accepted_and_its_writes_are_dropped() {
+    let scratch = Scratch::new();
+    let lonely = head("lonely", "product")
+        + &tool("fake_data", "write")
+        + &tool("fake_call", "read")
+        + "\n[[reads]]\ntype = \"x.nobody.thing\"\n\n[[writes]]\ntype = \"x.nobody.thing\"\n";
+    let host = host(&scratch, &[("lonely", lonely)]);
+    host.enable("lonely", "en").unwrap();
+    let thing = json!({"source_ref": "lonely:thing:1", "day": "2026-01-14", "value": {"n": 1}});
+    send(
+        &host,
+        "lonely",
+        &json!([{"name": "data.x.nobody.thing", "payload": {"records": [thing]}}]),
+    );
+    let dropped: Vec<String> = audit(&host, "lonely")
+        .into_iter()
+        .filter(|line| line.starts_with("dropped"))
+        .collect();
+    assert_eq!(
+        dropped,
+        ["dropped event data.x.nobody.thing: no installed package introduces x.nobody.thing"]
+    );
+    assert_eq!(host.deliver_due(now() + 1), 0);
+    let answer = query(
+        &host,
+        "lonely",
+        &json!({"type": "x.nobody.thing", "from": "2026-01-01", "to": "2026-01-31", "limit": 5}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    assert_eq!(answer["result"]["records"], json!([]));
+}
+
+#[test]
+fn the_owners_correction_of_a_user_type_is_a_revision_within_its_schema() {
+    let scratch = Scratch::new();
+    let host = glucose_host(&scratch, &[]);
+    send_glucose(
+        &host,
+        "meter",
+        &[glucose("meter", 1, "2026-01-14 08:05", 5.4)],
+    );
+    host.deliver_due(now() + 1);
+    let id = glucose_query(&host, "notes")["records"][0]["id"].clone();
+    let answer = correct(
+        &host,
+        "meter",
+        &json!({"type": "x.ivan.glucose", "id": id, "revision": 1,
+                "at": "2026-01-14T08:00:00+03:00", "at_local": "2026-01-14 08:00",
+                "value": {"mmol_l": 5.1}, "reason": "The strip was old."}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let record = &answer["result"];
+    assert_eq!(
+        (&record["revision"], &record["corrected"]),
+        (&json!(2), &json!(true))
+    );
+    assert_eq!(record["value"], json!({"mmol_l": 5.1}));
+    assert_eq!(record["at_local"], json!("2026-01-14 08:00"));
+    let layer = Layer::open(&scratch.0.join("state/data.sqlite"), 0).unwrap();
+    let revisions = layer.revisions(id.as_i64().unwrap()).unwrap();
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0].cause, Cause::OwnerCorrected);
+    assert_eq!(revisions[0].previous["value"], json!({"mmol_l": 5.4}));
+    for (args, message) in [
+        (
+            json!({"type": "x.ivan.glucose", "id": id, "value": {"mmol_l": 50}, "reason": "x"}),
+            "data_correct: mmol_l is outside its min and max",
+        ),
+        (
+            json!({"type": "x.ivan.glucose", "id": id, "start": "2026-01-14T08:00:00+03:00",
+                   "start_local": "2026-01-14 08:00", "reason": "x"}),
+            "data_correct: start is not a time field of x.ivan.glucose",
+        ),
+    ] {
+        let refused = correct(&host, "meter", &args);
+        assert_eq!(refused["refusal"]["code"], json!("invalid"), "{refused}");
+        assert_eq!(refused["refusal"]["message"], json!(message));
+    }
+}
+
+#[test]
+fn turning_the_introducer_off_keeps_its_type_and_records() {
+    let scratch = Scratch::new();
+    let pen = head("pen", "product")
+        + &tool("fake_data", "write")
+        + "\n[[writes]]\ntype = \"x.ivan.glucose\"\n";
+    let host = glucose_host(&scratch, &[("pen", pen)]);
+    send_glucose(
+        &host,
+        "meter",
+        &[glucose("meter", 1, "2026-01-14 08:05", 5.4)],
+    );
+    host.deliver_due(now() + 1);
+    host.disable("meter", "en").unwrap();
+    send_glucose(&host, "pen", &[glucose("pen", 1, "2026-01-14 12:30", 6.2)]);
+    host.deliver_due(now() + 1);
+    assert_eq!(
+        source_refs(&glucose_query(&host, "notes")),
+        [json!("meter:glucose:1"), json!("pen:glucose:1")]
+    );
+}
+
+#[test]
+fn a_user_type_named_like_a_core_type_gets_a_hint_and_is_installed() {
+    let scratch = Scratch::new();
+    let names = ["weights", "body_weight", "slep", "meals", "glucose"];
+    let toml = names.iter().fold(
+        head("ivan", "product") + "author = \"ivan\"\n" + &tool("fake_keep", "write"),
+        |toml, name| toml + &introduces(&format!("x.ivan.{name}")),
+    );
+    let host = host(&scratch, &[("ivan", toml)]);
+    put_schema(&scratch, "ivan", GLUCOSE);
+    let entry = host.enable("ivan", "en").unwrap();
+    let hints: Vec<(String, String)> = entry
+        .type_hints
+        .unwrap()
+        .into_iter()
+        .map(|h| (h.r#type, h.core))
+        .collect();
+    let hint = |ty: &str, core: &str| (format!("x.ivan.{ty}"), core.to_owned());
+    assert_eq!(
+        hints,
+        [
+            hint("weights", "weight"),
+            hint("body_weight", "weight"),
+            hint("slep", "sleep"),
+            hint("meals", "meal"),
+        ]
+    );
 }

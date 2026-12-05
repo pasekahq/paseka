@@ -28,8 +28,8 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`) to the packages that read it, and is never declared in `[[event]]`.",
-      "pattern": "^[a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}$"
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` or of a user type (`data.x.<author>.<type>`) from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `UserRecord`) to the packages that read it, and is never declared in `[[event]]`.",
+      "pattern": "^([a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}|data\\.x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
     },
     "Day": {
       "type": "string",
@@ -613,6 +613,11 @@
         "meal"
       ]
     },
+    "DataTypeName": {
+      "type": "string",
+      "description": "A data type's name wherever a manifest, a request, a host tool, a record or a change event names one (ADR-0167 section 9): a core type of `DataType`, or a user type `x.<author>.<type>` that an installed package introduces (`Introduces`). A user type is kept by the core's data layer, never merged, and never is or replaces a core type.",
+      "pattern": "^(steps_day|workout|weight|meal|x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
+    },
     "Writes": {
       "type": "object",
       "description": "A data type a package writes (`[[writes]]`): it sends the type's records as `data.<type>` events. Any class may write; a connector writes at least one type.",
@@ -622,7 +627,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "$ref": "#/$defs/DataType"
+          "$ref": "#/$defs/DataTypeName"
         },
         "replay": {
           "$ref": "#/$defs/ToolName",
@@ -643,11 +648,33 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "$ref": "#/$defs/DataType"
+          "$ref": "#/$defs/DataTypeName"
         },
         "tool": {
           "$ref": "#/$defs/ToolName",
           "description": "Its tool the host calls with face `host` and each `data.<type>` event; idempotent on each record's `source_ref`. For a routed type the events of every writer, whatever the emitter; required for such a type. For a type the layer keeps the events of emitter `core` with the changed `DataRecord`s (`DataChangePayload`). A reader without it gets no event."
+        }
+      }
+    },
+    "Introduces": {
+      "type": "object",
+      "description": "A user type a package brings (`[[introduces]]`, ADR-0167 section 9): only of the manifest's own `author` and not introduced by another installed package. Its records are `UserRecord`s.",
+      "required": [
+        "type",
+        "schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The user type `x.<author>.<type>`, `<author>` the manifest's `author`.",
+          "pattern": "^x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31}$"
+        },
+        "schema": {
+          "type": "string",
+          "description": "The type's schema file relative to the package, in the flat form the host checks: `time` (`instant`, `interval` or `day`) and `fields`, each name to `type` (`integer`, `decimal`, `text` or `bool`), `required`, and optional `unit`, `min` and `max`; a text is at most 200 characters.",
+          "minLength": 1,
+          "maxLength": 200
         }
       }
     },
@@ -958,6 +985,63 @@
         }
       }
     },
+    "UserRecord": {
+      "type": "object",
+      "description": "A record of a user type `x.<author>.<type>` (ADR-0167 section 9), sent in `data.x.<author>.<type>` as `{\"records\": [...]}` with 1 to 100 records: its `source_ref`, the time of the form its schema declares (an instant `at` with `at_local`, an interval `start`, `start_local`, `end` and `end_local`, or only `day`), `day` and `value`. The layer refuses a record that does not fit the introducing package's schema and keeps each `source_ref` as its own record.",
+      "required": [
+        "source_ref",
+        "day",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "at": {
+          "type": "string",
+          "description": "An instant, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "at_local": {
+          "type": "string",
+          "description": "The instant's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "start": {
+          "type": "string",
+          "description": "An interval's start, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "start_local": {
+          "type": "string",
+          "description": "The start's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "end": {
+          "type": "string",
+          "description": "An interval's end, RFC 3339 with its offset, after the start and at most 24 hours later.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "end_local": {
+          "type": "string",
+          "description": "The end's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The record's day; for the form `day` its time."
+        },
+        "value": {
+          "type": "object",
+          "description": "The schema's fields, name to value: an `integer`, a `decimal` number, a `text` of at most 200 characters or a `bool`, within `min` and `max`; every `required` field and no other."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "`true`: the writer no longer has the record; the layer marks its path removed and deletes the record."
+        }
+      }
+    },
     "DataSource": {
       "type": "object",
       "description": "One path of a `DataRecord`: a writer's record filed into it, kept when its source removed it.",
@@ -1018,7 +1102,7 @@
           "minimum": 1
         },
         "type": {
-          "$ref": "#/$defs/DataType"
+          "$ref": "#/$defs/DataTypeName"
         },
         "revision": {
           "type": "integer",
@@ -1090,7 +1174,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "$ref": "#/$defs/DataType"
+          "$ref": "#/$defs/DataTypeName"
         },
         "from": {
           "$ref": "#/$defs/Day",
@@ -1151,7 +1235,7 @@
     },
     "DataCorrect": {
       "type": "object",
-      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight`: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, an unknown `id`, and while the type is held for an import (`unavailable`).",
+      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight` and user types: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, an unknown `id`, and while the type is held for an import (`unavailable`).",
       "required": [
         "type",
         "id",
@@ -1160,7 +1244,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "$ref": "#/$defs/DataType"
+          "$ref": "#/$defs/DataTypeName"
         },
         "id": {
           "type": "integer",
@@ -1182,10 +1266,38 @@
           "description": "The corrected instant's local time `YYYY-MM-DD HH:MM`, with `at`.",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
         },
+        "start": {
+          "type": "string",
+          "description": "The corrected start of an interval, RFC 3339 with its offset, with `start_local`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "start_local": {
+          "type": "string",
+          "description": "The corrected start's local time `YYYY-MM-DD HH:MM`, with `start`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "end": {
+          "type": "string",
+          "description": "The corrected end of an interval, RFC 3339 with its offset, with `end_local`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "end_local": {
+          "type": "string",
+          "description": "The corrected end's local time `YYYY-MM-DD HH:MM`, with `end`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The corrected day of a user type whose time is `day`."
+        },
         "weight_g": {
           "type": "integer",
           "description": "The corrected weight of a `weight`, grams.",
           "minimum": 1
+        },
+        "value": {
+          "type": "object",
+          "description": "The corrected value fields of a user type, each within its schema."
         },
         "delete": {
           "type": "boolean",
@@ -1426,7 +1538,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]` and `[[writes]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -1463,6 +1575,11 @@
         },
         "summary": {
           "$ref": "#/$defs/Text"
+        },
+        "author": {
+          "type": "string",
+          "description": "The package's author, required to introduce a user type `x.<author>.*` (ADR-0167 section 9); the package's own claim, shown at install.",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
         },
         "program": {
           "type": "string",
@@ -1553,6 +1670,13 @@
           "description": "The data types it writes.",
           "items": {
             "$ref": "#/$defs/Writes"
+          }
+        },
+        "introduces": {
+          "type": "array",
+          "description": "The user types it introduces.",
+          "items": {
+            "$ref": "#/$defs/Introduces"
           }
         }
       }
@@ -1705,7 +1829,7 @@
           "type": "array",
           "description": "On every run of a package that declares `[[writes]]`: those of its written types that an enabled package reads (ADR-0167 section 8), in manifest order, empty when none is; absent for a package that writes none.",
           "items": {
-            "$ref": "#/$defs/DataType"
+            "$ref": "#/$defs/DataTypeName"
           }
         }
       }
@@ -2473,15 +2597,41 @@
           "type": "array",
           "description": "The data types its `[[reads]]` declares, in manifest order; empty when it declares none.",
           "items": {
-            "$ref": "#/$defs/DataType"
+            "$ref": "#/$defs/DataTypeName"
           }
         },
         "writes": {
           "type": "array",
           "description": "The data types its `[[writes]]` declares, in manifest order; empty when it declares none.",
           "items": {
-            "$ref": "#/$defs/DataType"
+            "$ref": "#/$defs/DataTypeName"
           }
+        },
+        "type_hints": {
+          "type": "array",
+          "description": "Its user types whose names look like a core type's (`TypeHint`), in manifest order; absent when none does.",
+          "items": {
+            "$ref": "#/$defs/TypeHint"
+          }
+        }
+      }
+    },
+    "TypeHint": {
+      "type": "object",
+      "description": "A hint at install (ADR-0167 section 9): a user type whose `<type>`, after removing `_` and a final `s`, equals a core type's name or one of its other names, or is at most 2 edits from one of them of at least 5 letters; readers of the core type do not see the user type. It never refuses. The other names: `weight`: `body_weight`, `weigh_in`, `mass`; `sleep` (reserved): `nap`, `night`, `sleep_night`, `bedtime`; `meal`: `food`, `food_log`, `nutrition`, `intake`; the reserved `heart_rate_day` and `kcal_burned_day`.",
+      "required": [
+        "type",
+        "core"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/DataTypeName"
+        },
+        "core": {
+          "type": "string",
+          "description": "The core type or reserved core name it looks like.",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
         }
       }
     },

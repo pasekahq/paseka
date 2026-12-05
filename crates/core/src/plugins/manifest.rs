@@ -7,14 +7,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Manifest, PluginClass, Reads, SettingType, Text, Tool, ToolKind, View, ViewKind, Writes,
+    Introduces, Manifest, PluginClass, Reads, SettingType, Text, Tool, ToolKind, View, ViewKind,
+    Writes,
 };
 use paseka_toml_subset::{Entry, Value as TomlValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use super::host::data;
+use super::layer::Schema;
+
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.2.0";
+pub const CONTRACT: &str = "0.3.0";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -131,11 +135,12 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// The data type rules (ADR-0160 section 1, ADR-0167 section 5): a `connector` writes at least
-/// one type and has no tab view (`has_tab`), `[evening]`, `[goals]`, `[[uses]]` or `[[reads]]`; a
-/// type at most once per table; each `tool` and `replay` is its tool; a delivered type's reader
-/// names a `tool`, and a connector's or a delivered type's writer a `replay`; no `[[event]]` or
-/// `[[on]]` is in `data.`.
+/// The data type rules (ADR-0160 section 1, ADR-0167 sections 5 and 9): a `connector` writes at
+/// least one type and has no tab view (`has_tab`), `[evening]`, `[goals]`, `[[uses]]` or
+/// `[[reads]]`; each type a core type or `x.<author>.<type>`, at most once per table; each `tool`
+/// and `replay` is its tool; a delivered type's reader names a `tool`, and a connector's or a
+/// delivered type's writer a `replay`; only a kept core type has an `import`; `[[introduces]]`
+/// only of the manifest's `author`; no `[[event]]` or `[[on]]` is in `data.`.
 ///
 /// # Errors
 /// One line naming what is wrong.
@@ -165,19 +170,20 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
     let declared = |name: &str| tools.iter().any(|t| t.name == name);
     let sides = reads
         .iter()
-        .map(|r| ("[[reads]]", r.r#type, "tool", r.tool.as_deref(), false))
+        .map(|r| ("[[reads]]", &r.r#type, "tool", r.tool.as_deref(), false))
         .chain(writes.iter().map(|w| {
             (
                 "[[writes]]",
-                w.r#type,
+                &w.r#type,
                 "replay",
                 w.replay.as_deref(),
                 connector,
             )
         }));
     let mut seen = Vec::new();
-    for (table, ty, key, tool, connector_writes) in sides {
-        let name = ty.as_str();
+    for (table, name, key, tool, connector_writes) in sides {
+        let name = name.as_str();
+        type_name(table, name)?;
         if seen.contains(&(table, name)) {
             return Err(format!("{table} {name} twice"));
         }
@@ -188,7 +194,7 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
                     "{table} {name} {key} {tool} is not a tool of the plugin"
                 ));
             }
-            None if super::host::data::delivered(ty) => {
+            None if data::delivered(name) => {
                 return Err(format!(
                     "{table} {name} names no {key}: {name} is a delivered type"
                 ));
@@ -201,21 +207,8 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
             _ => {}
         }
     }
-    for w in writes {
-        let (name, Some(import)) = (w.r#type.as_str(), w.import.as_deref()) else {
-            continue;
-        };
-        if !declared(import) {
-            return Err(format!(
-                "[[writes]] {name} import {import} is not a tool of the plugin"
-            ));
-        }
-        if super::host::data::delivered(w.r#type) {
-            return Err(format!(
-                "[[writes]] {name} import {import}: {name} is a delivered type"
-            ));
-        }
-    }
+    check_imports(writes, &declared)?;
+    check_introduces(manifest)?;
     let namespaced = manifest
         .event
         .as_deref()
@@ -230,9 +223,111 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
                 .iter()
                 .map(|o| ("[[on]]", &o.event)),
         )
-        .find(|(_, name)| super::host::data::in_namespace(name));
+        .find(|(_, name)| data::in_namespace(name));
     if let Some((table, name)) = namespaced {
         return Err(format!("{table} {name}: the namespace data is the host's"));
+    }
+    Ok(())
+}
+
+/// The `import` rules: each a tool of the package (`declared`), only of a kept core type.
+fn check_imports(writes: &[Writes], declared: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    for w in writes {
+        let (name, Some(import)) = (w.r#type.as_str(), w.import.as_deref()) else {
+            continue;
+        };
+        if !declared(import) {
+            return Err(format!(
+                "[[writes]] {name} import {import} is not a tool of the plugin"
+            ));
+        }
+        if data::delivered(name) {
+            return Err(format!(
+                "[[writes]] {name} import {import}: {name} is a delivered type"
+            ));
+        }
+        if data::user_type(name).is_some() {
+            return Err(format!(
+                "[[writes]] {name} import {import}: only a core type is imported"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `name` of `table` is a core type of C12's list or a user type.
+fn type_name(table: &str, name: &str) -> Result<(), String> {
+    if data::is_type(name) {
+        Ok(())
+    } else if name.contains('.') {
+        Err(format!(
+            "{table} {name}: a user type is x.<author>.<type>, <author> [a-z][a-z0-9-] and \
+             <type> [a-z][a-z0-9_], each at most 32"
+        ))
+    } else {
+        Err(format!("{table} {name}: {name} is not a core type of C12"))
+    }
+}
+
+/// The rules of `[[introduces]]` (ADR-0167 section 9): the top-level `author`, each type
+/// `x.<author>.<type>` of that author and at most once.
+fn check_introduces(manifest: &Manifest) -> Result<(), String> {
+    let introduces = manifest.introduces.as_deref().unwrap_or_default();
+    if let Some(author) = &manifest.author
+        && !data::is_author(author)
+    {
+        return Err(format!(
+            "author {author:?} is not [a-z][a-z0-9-], at most 32"
+        ));
+    }
+    let Some(first) = introduces.first() else {
+        return Ok(());
+    };
+    let Some(author) = &manifest.author else {
+        return Err(format!(
+            "[[introduces]] {} needs the top-level key author",
+            first.r#type
+        ));
+    };
+    for (i, introduced) in introduces.iter().enumerate() {
+        let ty = &introduced.r#type;
+        match data::user_type(ty) {
+            None => {
+                return Err(format!(
+                    "[[introduces]] {ty}: a package introduces only a user type x.<author>.<type>"
+                ));
+            }
+            Some((theirs, _)) if theirs != author => {
+                return Err(format!(
+                    "[[introduces]] {ty}: author {author} introduces only x.{author}.<type>"
+                ));
+            }
+            Some(_) => {}
+        }
+        if introduces[..i].iter().any(|t| t.r#type == *ty) {
+            return Err(format!("[[introduces]] {ty} twice"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `package` when another of the installed `packages` introduces a type it introduces.
+///
+/// # Errors
+/// One line naming the type and the other package.
+pub fn check_introduced(package: &Package, packages: &[Package]) -> Result<(), String> {
+    for introduced in package.introduces() {
+        let other = packages
+            .iter()
+            .filter(|p| p.name() != package.name())
+            .find(|p| p.introduced(&introduced.r#type).is_some());
+        if let Some(other) = other {
+            return Err(format!(
+                "[[introduces]] {}: the installed package {} introduces it",
+                introduced.r#type,
+                other.name()
+            ));
+        }
     }
     Ok(())
 }
@@ -393,10 +488,44 @@ impl Package {
                 ));
             }
         }
-        Ok(Self {
+        let package = Self {
             dir: dir.to_path_buf(),
             manifest,
-        })
+        };
+        for introduced in package.introduces() {
+            package
+                .type_schema(introduced)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(package)
+    }
+
+    /// The user types it introduces.
+    pub fn introduces(&self) -> &[Introduces] {
+        self.manifest.introduces.as_deref().unwrap_or_default()
+    }
+
+    /// Its `[[introduces]]` of `ty`.
+    pub fn introduced(&self, ty: &str) -> Option<&Introduces> {
+        self.introduces().iter().find(|i| i.r#type == ty)
+    }
+
+    /// The schema of its `introduced` type, read from the package.
+    ///
+    /// # Errors
+    /// The file is outside the package, missing or not of the flat form; one line naming the
+    /// type, the file and what is wrong.
+    pub fn type_schema(&self, introduced: &Introduces) -> Result<Schema, String> {
+        let (ty, file) = (&introduced.r#type, &introduced.schema);
+        let at = |why: String| format!("[[introduces]] {ty} schema {file}: {why}");
+        let inside = Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside {
+            return Err(at("it is not a path inside the package".to_owned()));
+        }
+        let text = fs::read_to_string(self.dir.join(file)).map_err(|e| at(e.to_string()))?;
+        Schema::parse(&text).map_err(at)
     }
 
     /// Its periodic jobs (ADR-0151), each checked by [`Package::load`].
@@ -609,7 +738,7 @@ mod tests {
     const TOML: &str = r#"
 name = "example"
 version = "0.1.0"
-contract = "0.2.0"
+contract = "0.3.0"
 class = "product"
 default_enabled = false
 title_en = "Example"
@@ -659,9 +788,9 @@ tool = "example_add"
         assert!(
             !is_name("Nutrition") && !is_name("1a") && !is_name("") && !is_name(&"a".repeat(33))
         );
-        assert!(compatible("0.2.0") && compatible("0.2.7"));
-        assert!(!compatible("0.1.13") && !compatible("0.3.0") && !compatible("1.2.0"));
-        assert!(!compatible("0.2"));
+        assert!(compatible("0.3.0") && compatible("0.3.7"));
+        assert!(!compatible("0.2.4") && !compatible("0.4.0") && !compatible("1.3.0"));
+        assert!(!compatible("0.3"));
     }
 
     #[test]

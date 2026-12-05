@@ -26,7 +26,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
     PluginEntry, PromptEntry, PromptText, Refusal, RefusalCode, Request, RequestFace, RequestType,
-    Response, SettingEntry, SettingType, View, ViewKind,
+    Response, SettingEntry, SettingType, TypeHint, View, ViewKind,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -309,8 +309,9 @@ impl Host {
             has_program: m.program.is_some(),
             tabs,
             settings_count: u64::try_from(m.setting.as_ref().map_or(0, Vec::len)).unwrap_or(0),
-            reads: package.reads().iter().map(|r| r.r#type).collect(),
-            writes: package.writes().iter().map(|w| w.r#type).collect(),
+            reads: package.reads().iter().map(|r| r.r#type.clone()).collect(),
+            writes: package.writes().iter().map(|w| w.r#type.clone()).collect(),
+            type_hints: Some(type_hints(package)).filter(|hints| !hints.is_empty()),
         }
     }
 
@@ -903,6 +904,8 @@ impl Host {
     pub fn enable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
         let package = self.package(name)?;
         self.check_cycles(&package)?;
+        manifest::check_introduced(&package, &self.packages())
+            .map_err(|e| refusal(RefusalCode::Invalid, e))?;
         let sha = package.sha256().map_err(internal)?;
         let before = lock(&self.registry).plugin(name).map_err(internal)?;
         let was_on = before.as_ref().is_some_and(|row| row.enabled);
@@ -967,7 +970,7 @@ impl Host {
             self.replay_for(&package, lang);
         }
         for ty in &lifted {
-            self.replay_lifted(*ty, lang);
+            self.replay_lifted(ty, lang);
         }
         if !lifted.is_empty() {
             // The held deliveries of the lifted types are due now.
@@ -1413,6 +1416,21 @@ impl Host {
         );
         self.prompt(plugin, id)
     }
+}
+
+/// The hints of the user types `package` introduces that look like a core type, in manifest
+/// order.
+fn type_hints(package: &Package) -> Vec<TypeHint> {
+    package
+        .introduces()
+        .iter()
+        .filter_map(|i| {
+            Some(TypeHint {
+                r#type: i.r#type.clone(),
+                core: data::type_hint(&i.r#type)?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`:

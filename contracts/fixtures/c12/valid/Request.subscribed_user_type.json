@@ -1,0 +1,33 @@
+{
+  "type": "request",
+  "id": "r-1",
+  "op": "call",
+  "tool": "example_sync",
+  "args": {},
+  "context": {
+    "day": "2026-01-14",
+    "now": 1768440600,
+    "tz": "Etc/UTC",
+    "utc_offset": 0,
+    "day_start": "02:00",
+    "lang": "en"
+  },
+  "package": "/srv/example/plugins/example",
+  "store": "/srv/example/state/plugins/example",
+  "settings": {
+    "daily_limit": "5"
+  },
+  "dated": [
+    {
+      "key": "daily_limit",
+      "valid_from": "2026-01-01",
+      "value": "5"
+    }
+  ],
+  "face": "host",
+  "may_call": true,
+  "subscribed": [
+    "weight",
+    "x.ivan.glucose"
+  ]
+}
