@@ -1995,16 +1995,20 @@ fn activity_goals_feed_the_goal_nudges() {
 
 /// The garmin package of this repository with its real program (ADR-0151, evals
 /// `plugin.garmin.toggle` and `.rights`): off by default, its only view is the settings page,
-/// the hourly job runs at once on enable and, without the owner's key in the stash, fetches
-/// nothing and says in the status to send /secret; off, no job runs. No network is reached: a
-/// run without the key never asks the broker.
+/// the hourly job runs at once on enable and, with activity reading its types but without the
+/// owner's key in the stash, fetches nothing and says in the status to send /secret; off, no job
+/// runs. No network is reached: a run without the key never asks the broker.
 #[test]
 fn the_garmin_package_is_a_source_plugin_of_the_host() {
     let (scratch, mut settings) = install("garmin");
-    copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/garmin"),
-        &settings.dir.join("garmin"),
-    );
+    for package in ["garmin", "activity"] {
+        copy_tree(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins")
+                .join(package),
+            &settings.dir.join(package),
+        );
+    }
     assert!(
         settings.bin_dir.join("paseka-plugin-garmin").is_file(),
         "no paseka-plugin-garmin in {}; build the workspace (cargo test --workspace)",
@@ -2024,6 +2028,7 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
         .unwrap();
     settings.stash = Some(stash);
     let host = Host::open(settings).unwrap();
+    host.enable("activity", "ru").unwrap();
     let entry = host.enable("garmin", "ru").unwrap();
     assert!(entry.enabled);
     assert_eq!(entry.title, "Garmin");

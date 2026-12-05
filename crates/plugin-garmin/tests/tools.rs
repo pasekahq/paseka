@@ -161,6 +161,7 @@ fn request_with(
         "face": "host",
         "may_call": true,
         "broker": "/nonexistent/broker.sock",
+        "subscribed": ["steps_day", "workout", "weight"],
     });
     if let Some(tool) = tool {
         r["tool"] = json!(tool);
@@ -183,6 +184,42 @@ fn run(garmin: &Rc<RefCell<Garmin>>, request: &Request) -> Response {
 
 fn call(garmin: &Rc<RefCell<Garmin>>, s: &Store, tool: &str, args: Value, key: bool) -> Response {
     run(garmin, &request(s, "call", Some(tool), args, key))
+}
+
+/// A call with the key `ago` days before NOW, whose host lists `subscribed` (`None`: no list).
+fn call_on(
+    garmin: &Rc<RefCell<Garmin>>,
+    s: &Store,
+    tool: &str,
+    args: Value,
+    subscribed: Option<&[&str]>,
+    ago: u16,
+) -> Response {
+    let mut r = request(s, "call", Some(tool), args, true);
+    r.subscribed = subscribed.map(|list| serde_json::from_value(json!(list)).unwrap());
+    r.context.now = NOW - u64::from(ago) * 86_400;
+    r.context.day = date(parse_date("2026-11-30").unwrap() - i64::from(ago));
+    run(garmin, &r)
+}
+
+/// The requests Garmin saw since the last call, the token's left out; clears them.
+fn requests(garmin: &Rc<RefCell<Garmin>>) -> Vec<String> {
+    let seen = std::mem::take(&mut garmin.borrow_mut().seen);
+    seen.into_iter()
+        .filter(|r| !r.starts_with("POST "))
+        .collect()
+}
+
+/// The search request of the workouts between two dates, first page.
+fn activities(from: &str, to: &str) -> String {
+    format!(
+        "GET /activitylist-service/activities/search/activities?start=0&limit=100&startDate={from}&endDate={to}"
+    )
+}
+
+/// The request of the steps between two dates.
+fn steps(from: &str, to: &str) -> String {
+    format!("GET /usersummary-service/stats/steps/daily/{from}/{to}")
 }
 
 fn ok(response: &Response) -> Value {
@@ -823,4 +860,245 @@ fn a_failed_weigh_in_request_stops_nothing() {
     assert_eq!(records(&again, "weight"), recent_weigh_ins());
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
     assert_eq!(status["weight_trouble"], Value::Null);
+}
+
+#[test]
+fn only_the_subscribed_types_are_fetched_by_a_sync_a_preview_and_an_import() {
+    let s = store("sub-steps");
+    let g = scripted();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let only = Some(&["steps_day"][..]);
+    let synced = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
+    assert_eq!(ok(&synced)["history_asked"], json!(true));
+    assert_eq!(requests(&g), [steps("2026-11-28", "2026-11-30")]);
+    assert_eq!(records(&synced, "steps_day").len(), 2);
+    assert_eq!(records(&synced, "workout"), Vec::<Value>::new());
+    let preview = ok(&call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "preview"}),
+        only,
+        0,
+    ));
+    assert_eq!(preview["activities"], json!(0));
+    assert_eq!(requests(&g), Vec::<String>::new());
+    let imported = call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "import"}),
+        only,
+        0,
+    );
+    assert_eq!(ok(&imported)["activities"], json!(0));
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-01", "2026-11-28"),
+            steps("2026-11-29", "2026-11-30")
+        ]
+    );
+    // Workouts and weigh-ins with the setting `weight` off: no weigh-in request.
+    let off = json!({"history_days": "30", "weight": "false"});
+    let mut r = request_with(&s, "call", Some("garmin_sync"), json!({}), true, &off);
+    r.subscribed = serde_json::from_value(json!(["workout", "weight"])).unwrap();
+    let synced = run(&g, &r);
+    assert_eq!(ok(&synced)["weigh_ins"], json!(0));
+    assert!(
+        requests(&g)
+            .iter()
+            .all(|r| r.contains("/activitylist-service/")),
+        "{:?}",
+        g.borrow().seen
+    );
+}
+
+#[test]
+fn with_nothing_subscribed_no_request_is_made_and_the_counts_are_zero() {
+    let s = store("sub-none");
+    let g = scripted();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let none = Some(&[][..]);
+    let synced = call_on(&g, &s, "garmin_sync", json!({}), none, 0);
+    let zero = json!({"steps_day": 0, "workout": 0, "weight": 0, "defects": []});
+    assert_eq!(
+        ok(&synced),
+        json!({"synced": true, "days": 3, "step_days": 0, "activities": 0, "weigh_ins": 0,
+               "history_asked": false, "sent": zero})
+    );
+    assert_eq!(synced.events, None);
+    let preview = ok(&call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "preview"}),
+        none,
+        0,
+    ));
+    assert_eq!(
+        (&preview["activities"], &preview["step_days"]),
+        (&json!(0), &json!(0))
+    );
+    let imported = ok(&call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "import"}),
+        none,
+        0,
+    ));
+    assert_eq!(
+        imported,
+        json!({"imported": true, "activities": 0, "step_days": 0, "weigh_ins": 0, "sent": zero})
+    );
+    assert_eq!(g.borrow().seen, Vec::<String>::new());
+    let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
+    assert_eq!(
+        (&status["trouble"], &status["weight_trouble"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
+#[test]
+fn a_type_first_subscribed_after_the_import_reads_its_history_once() {
+    let s = store("sub-first");
+    let g = scripted();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let steps_only = Some(&["steps_day"][..]);
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), steps_only, 0));
+    ok(&call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "import"}),
+        steps_only,
+        0,
+    ));
+    requests(&g);
+    let both = Some(&["steps_day", "workout"][..]);
+    let first = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
+    // The steps' history was read with the import: only their span; the workouts' 30 days.
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-28", "2026-11-30"),
+            activities("2026-10-31", "2026-11-30")
+        ]
+    );
+    assert_eq!(records(&first, "workout"), fixture_workouts());
+    let next = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-28", "2026-11-30"),
+            activities("2026-11-27", "2026-11-30")
+        ]
+    );
+    assert_eq!(next.events, None);
+}
+
+#[test]
+fn a_type_subscribed_again_reads_the_days_it_missed() {
+    let s = store("sub-gap");
+    let g = scripted();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let both = Some(&["steps_day", "workout"][..]);
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), both, 10));
+    ok(&call_on(
+        &g,
+        &s,
+        "garmin_sync",
+        json!({}),
+        Some(&["steps_day"][..]),
+        5,
+    ));
+    requests(&g);
+    // Workouts were last fetched on 2026-11-20, steps on 2026-11-25.
+    let again = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-26", "2026-11-30"),
+            activities("2026-11-20", "2026-11-30")
+        ]
+    );
+    // The workouts of the missed days are stored and sent.
+    assert_eq!(records(&again, "workout"), fixture_workouts());
+    // A gap longer than `history_days` (30) reaches back 30 days, in requests of 28 days.
+    let long = store("sub-gap-long");
+    ok(&run(&g, &request(&long, "migrate", None, json!({}), true)));
+    let steps_only = Some(&["steps_day"][..]);
+    ok(&call_on(
+        &g,
+        &long,
+        "garmin_sync",
+        json!({}),
+        steps_only,
+        60,
+    ));
+    requests(&g);
+    ok(&call_on(&g, &long, "garmin_sync", json!({}), steps_only, 0));
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-01", "2026-11-28"),
+            steps("2026-11-29", "2026-11-30")
+        ]
+    );
+}
+
+#[test]
+fn a_fetching_run_without_the_subscribed_list_is_refused() {
+    let s = store("sub-absent");
+    let g = scripted();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    for (tool, args) in [
+        ("garmin_sync", json!({})),
+        ("garmin_history", json!({"action": "preview"})),
+        ("garmin_history", json!({"action": "import"})),
+    ] {
+        let refused = call_on(&g, &s, tool, args, None, 0);
+        assert_eq!(
+            refused.refusal.unwrap().code,
+            paseka_contracts::generated::c12::RefusalCode::Invalid
+        );
+    }
+    assert_eq!(g.borrow().seen, Vec::<String>::new());
+    ok(&call_on(&g, &s, "garmin_status", json!({}), None, 0));
+}
+
+#[test]
+fn an_upgraded_store_keeps_what_each_type_fetched_and_read() {
+    let s = store("sub-upgrade");
+    let g = scripted();
+    // The store as the first four migrations left it after a sync of 2026-11-29 and the history's
+    // import with every weigh-in.
+    let conn = paseka_plugin_garmin::store::open(&s.0).unwrap();
+    for (n, path) in paseka_plugin_garmin::store::migrations(PathBuf::from(package()).as_path())
+        .unwrap()
+        .into_iter()
+        .filter(|(n, _)| *n <= 4)
+    {
+        conn.execute_batch(&std::fs::read_to_string(path).unwrap())
+            .unwrap();
+        conn.execute_batch(&format!("PRAGMA user_version = {n}"))
+            .unwrap();
+    }
+    conn.execute(
+        "UPDATE sync SET last_ok_at = ?1, history = 'imported', weight_history = 'imported'",
+        [parse_date("2026-11-29").unwrap() * 86_400 + 43_200],
+    )
+    .unwrap();
+    drop(conn);
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    ok(&call(&g, &s, "garmin_sync", json!({}), true));
+    assert_eq!(
+        requests(&g),
+        [
+            steps("2026-11-28", "2026-11-30"),
+            activities("2026-11-27", "2026-11-30"),
+            "GET /weight-service/weight/range/2026-11-27/2026-11-30?includeAll=true".to_owned()
+        ]
+    );
 }
