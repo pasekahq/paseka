@@ -1646,11 +1646,14 @@ def replicate_runs(replication: Replication) -> str:
 
 
 def oneshot(unit: str, result: str) -> dict[str, str]:
-    """Starts the oneshot ``unit`` anew and waits for it; a Failure unless it ended ``result``."""
-    before = show(unit, "InvocationID")["InvocationID"]
+    """Starts the oneshot ``unit`` anew and waits for it; a Failure unless it ended ``result``.
+    A oneshot that ended inactive has no InvocationID, so its main process's start time tells the
+    new run from the last."""
+    started = "ExecMainStartTimestampMonotonic"
+    before = show(unit, started)[started]
     done = systemctl("start", unit)
-    state = show(unit, "Result", "ExecMainStatus", "InvocationID")
-    if state["Result"] != result or state["InvocationID"] == before:
+    state = show(unit, "Result", "ExecMainStatus", started)
+    if state["Result"] != result or state[started] == before:
         raise Failure(f"systemctl --user start {unit}: exit {done.returncode} "
                       f"{done.stderr.strip()}; {state}, not {result}; journal: "
                       f"{journal_cause(unit)}")
