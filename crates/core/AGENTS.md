@@ -136,5 +136,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment). `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
+- The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's
+  pragmas, `user_version`, compiled migrations): records of the stored types `weight`, `sleep` and
+  `meal`, every path by its type and `source_ref`, and a revision for each change of what a record
+  shows. Each type's join and precedence rule is in `plugins/layer/rule.rs`; `tests/layer.rs`
+  drives it with synthetic records. Nothing in the host calls it.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.
