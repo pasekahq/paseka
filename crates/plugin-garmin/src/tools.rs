@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::data::{self, Pick};
-use crate::garmin::{Activity, Trouble, WeighIn};
+use crate::garmin::{Activity, Trouble};
 use crate::net::Https;
-use crate::sync::{self, Found, Source};
+use crate::sync::{self, Fetched, Found, Source};
 use crate::time::{date, local_at, parse_date};
 use crate::{KEY_SECRET, garmin};
 
@@ -59,11 +59,15 @@ pub struct Ctx {
     pub ru: bool,
     /// The owner's Personal API key from the stash, when saved.
     pub key: Option<String>,
-    /// Days of steps the history's import reads (the owner's setting).
+    /// Days back the steps' history, a type's first history read and a gap fill reach (the
+    /// owner's setting).
     pub history_days: i64,
     /// Whether the sync and the history read the owner's weigh-ins (the setting `weight`, on by
     /// default, ADR-0165).
     pub weight: bool,
+    /// The written types an enabled package reads (`Request.subscribed`); none when the host sent
+    /// none.
+    pub subscribed: Option<Vec<DataType>>,
     /// The run's broker socket, when the host gave one.
     pub broker: Option<String>,
     /// The plugin's state directory (its `import/` holds files to import).
@@ -125,6 +129,43 @@ pub fn call(
     }
 }
 
+/// The types a run that fetches asks Garmin for: the subscribed ones, weight only while the
+/// setting `weight` is on (ADR-0167 section 8).
+fn wanted(ctx: &Ctx) -> Result<Vec<DataType>, Fail> {
+    let subscribed = ctx
+        .subscribed
+        .as_ref()
+        .ok_or_else(|| invalid("a run that fetches needs the request's subscribed"))?;
+    Ok(subscribed
+        .iter()
+        .copied()
+        .filter(|ty| match ty {
+            DataType::StepsDay | DataType::Workout => true,
+            DataType::Weight => ctx.weight,
+        })
+        .collect())
+}
+
+/// The first day a sync reads of a type and whether that read is its history: the history
+/// (`history_days` back) once the owner imported theirs, else the span from `span_from`, widened
+/// back to the day after the last fetched one but no further than `history_days`.
+fn reach(
+    state: Fetched,
+    imported: bool,
+    span_from: i64,
+    today: i64,
+    history_days: i64,
+) -> (i64, bool) {
+    let oldest = today - history_days + 1;
+    if imported && !state.history_read {
+        return (span_from.min(oldest), true);
+    }
+    let from = state
+        .last_day
+        .map_or(span_from, |last| span_from.min((last + 1).max(oldest)));
+    (from, false)
+}
+
 /// The client and the key of a run that goes to Garmin.
 fn client(ctx: &Ctx, connect: &mut Connect<'_>) -> Result<(Box<dyn Https>, String), Trouble> {
     let key = ctx.key.clone().ok_or(Trouble::NoKey)?;
@@ -172,8 +213,9 @@ fn failed(conn: &Connection, ctx: &Ctx, trouble: &Trouble) -> Result<Answer, Fai
     ))
 }
 
-/// `garmin_sync`: the last days (3 by default, at most 14) from Garmin; the hourly job calls it.
-/// The first sync that succeeds opens the history's question with its preview.
+/// `garmin_sync`: the last days (3 by default, at most 14) of the wanted types from Garmin, each
+/// widened by [`reach`]; the hourly job calls it. The first sync that succeeds opens the history's
+/// question with its preview.
 fn sync_now(
     conn: &mut Connection,
     ctx: &Ctx,
@@ -188,45 +230,40 @@ fn sync_now(
             .ok_or_else(|| invalid("days is 1 to 14"))?,
     };
     let today = parse_date(&ctx.day).ok_or_else(|| invalid("context.day"))?;
-    let (mut https, key) = match client(ctx, connect) {
-        Ok(pair) => pair,
-        Err(t) => return failed(conn, ctx, &t),
-    };
-    let mut source = Source {
-        https: https.as_mut(),
-        key: &key,
-    };
-    let tx = conn.transaction()?;
-    let found = match sync::sync_span(
-        &tx,
-        &mut source,
-        ctx.now,
-        ctx.day_start,
-        today - days + 1,
-        today,
-    ) {
-        Ok(found) => found,
-        Err(t) => {
-            drop(tx);
-            return failed(conn, ctx, &t);
+    let wanted = wanted(ctx)?;
+    let mut found = Found::default();
+    let mut asked = false;
+    if !wanted.is_empty() {
+        let (mut https, key) = match client(ctx, connect) {
+            Ok(pair) => pair,
+            Err(t) => return failed(conn, ctx, &t),
+        };
+        let mut source = Source {
+            https: https.as_mut(),
+            key: &key,
+        };
+        let tx = conn.transaction()?;
+        let history: Option<String> =
+            tx.query_row("SELECT history FROM sync WHERE id = 1", [], |r| r.get(0))?;
+        let imported = history.as_deref() == Some("imported");
+        found = match read_days(&tx, ctx, &mut source, &wanted, today - days + 1, imported) {
+            Ok(found) => found,
+            Err(t) => {
+                drop(tx);
+                return failed(conn, ctx, &t);
+            }
+        };
+        sync::record(&tx, ctx.now, None).map_err(internal)?;
+        if wanted.contains(&DataType::Weight) {
+            // A weigh-in's day is Garmin's calendar day: one more day covers one before `day_start`.
+            let reached = sync::fetched(&tx, DataType::Weight)
+                .map(|state| reach(state, imported, today - days, today, ctx.history_days))
+                .map_err(internal)?;
+            weigh_ins(&tx, ctx, &mut source, reached, &mut found)?;
         }
-    };
-    sync::record(&tx, ctx.now, None).map_err(internal)?;
-    let mut found = found;
-    let history: Option<String> =
-        tx.query_row("SELECT history FROM sync WHERE id = 1", [], |r| r.get(0))?;
-    // A weigh-in's day is Garmin's calendar day: one more day covers one before `day_start`.
-    let first_day = date(today - days);
-    weigh_ins(
-        &tx,
-        ctx,
-        &mut source,
-        Some(&first_day),
-        history.as_deref(),
-        &mut found,
-    )?;
-    let asked = ask_history(&tx, ctx, &mut source)?;
-    tx.commit()?;
+        asked = ask_history(&tx, ctx, &wanted, &mut source)?;
+        tx.commit()?;
+    }
     let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
@@ -242,28 +279,55 @@ fn sync_now(
     ))
 }
 
-/// Reads the weigh-ins while the setting `weight` is on (ADR-0165): from `from` to today, or every
-/// one once when the history was imported (or is being imported, `from` none) and the weigh-ins'
-/// was not yet. A failure is recorded as the weigh-ins' trouble and stops nothing else.
+/// Reads and stores the steps and workouts a sync wants, each from its [`reach`] to today, and
+/// records each as fetched.
+fn read_days(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    wanted: &[DataType],
+    span_from: i64,
+    imported: bool,
+) -> Result<Found, Trouble> {
+    let today = parse_date(&ctx.day).ok_or_else(|| Trouble::Failed("context.day".to_owned()))?;
+    let mut found = Found::default();
+    for &ty in wanted {
+        if ty == DataType::Weight {
+            continue;
+        }
+        let state = sync::fetched(conn, ty).map_err(Trouble::Failed)?;
+        let (from, history) = reach(state, imported, span_from, today, ctx.history_days);
+        if ty == DataType::StepsDay {
+            sync::sync_steps(conn, source, ctx.now, from, today, &mut found)?;
+        } else {
+            sync::sync_activities(
+                conn,
+                source,
+                ctx.now,
+                ctx.day_start,
+                from,
+                today,
+                &mut found,
+            )?;
+        }
+        sync::mark_fetched(conn, ty, &ctx.day, history).map_err(Trouble::Failed)?;
+    }
+    Ok(found)
+}
+
+/// Reads the weigh-ins from `reached`'s first calendar day to today, or every one when `reached`
+/// is the history (ADR-0165), and records weight as fetched. A failure is recorded as the
+/// weigh-ins' trouble and stops nothing else.
 fn weigh_ins(
     conn: &Connection,
     ctx: &Ctx,
     source: &mut Source<'_>,
-    from: Option<&str>,
-    history: Option<&str>,
+    reached: (i64, bool),
     found: &mut Found,
 ) -> Result<(), Fail> {
-    if !ctx.weight {
-        return Ok(());
-    }
-    let read: Option<String> =
-        conn.query_row("SELECT weight_history FROM sync WHERE id = 1", [], |r| {
-            r.get(0)
-        })?;
-    let whole = from.is_none() || (history == Some("imported") && read.is_none());
-    let today = date(parse_date(&ctx.day).unwrap_or(0));
+    let (from, whole) = reached;
     let outcome = if whole {
-        sync::all_weigh_ins(conn, source, ctx.now, &today).and_then(|list| {
+        sync::all_weigh_ins(conn, source, ctx.now, &ctx.day).and_then(|list| {
             found.weigh_ins += list.len();
             sync::store_weigh_ins(conn, &list, ctx.offset, ctx.now, found).map_err(Trouble::Failed)
         })
@@ -273,20 +337,15 @@ fn weigh_ins(
             source,
             ctx.now,
             ctx.offset,
-            from.unwrap_or(&today),
-            &today,
+            &date(from),
+            &ctx.day,
             found,
         )
     };
     match outcome {
         Ok(()) => {
             sync::record_weight(conn, None).map_err(internal)?;
-            if whole {
-                conn.execute(
-                    "UPDATE sync SET weight_history = 'imported' WHERE id = 1",
-                    [],
-                )?;
-            }
+            sync::mark_fetched(conn, DataType::Weight, &ctx.day, whole).map_err(internal)?;
         }
         Err(t) => sync::record_weight(conn, Some(&t)).map_err(internal)?,
     }
@@ -373,20 +432,19 @@ fn preview_words(ctx: &Ctx, preview: &Value) -> (String, String) {
 
 /// Opens the history's question once, after the first sync that succeeded; answers whether it
 /// did. A preview that fails asks without its numbers.
-fn ask_history(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<bool, Fail> {
+fn ask_history(
+    conn: &Connection,
+    ctx: &Ctx,
+    wanted: &[DataType],
+    source: &mut Source<'_>,
+) -> Result<bool, Fail> {
     let state: Option<String> =
         conn.query_row("SELECT history FROM sync WHERE id = 1", [], |r| r.get(0))?;
     if state.is_some() {
         return Ok(false);
     }
-    let (ru, en) = match sync::all_activities(conn, source, ctx.now) {
-        Ok(list) => {
-            let weighs = preview_weigh_ins(conn, ctx, source);
-            preview_words(
-                ctx,
-                &sync::preview(&list, ctx.history_days, weighs.as_deref()),
-            )
-        }
+    let (ru, en) = match preview_of(conn, ctx, wanted, source) {
+        Ok(preview) => preview_words(ctx, &preview),
         Err(_) => (
             format!(
                 "Загрузить историю с часов Garmin в «Спорт и движение» (все тренировки и шаги за последние {} дн.)? Повторов не будет.",
@@ -406,40 +464,70 @@ fn ask_history(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<
     Ok(true)
 }
 
-/// The weigh-ins a preview counts: every one while the setting `weight` is on; none when it is
-/// off or Garmin did not answer.
-fn preview_weigh_ins(
+/// The history's preview of the wanted types: every workout Garmin lists, the days of steps the
+/// import reads, and every weigh-in; the weigh-ins are left out when Garmin did not answer them.
+///
+/// # Errors
+/// Garmin refused the key or could not be reached for the workouts.
+fn preview_of(
     conn: &Connection,
     ctx: &Ctx,
+    wanted: &[DataType],
     source: &mut Source<'_>,
-) -> Option<Vec<WeighIn>> {
-    if !ctx.weight {
-        return None;
-    }
-    let today = date(parse_date(&ctx.day).unwrap_or(0));
-    sync::all_weigh_ins(conn, source, ctx.now, &today).ok()
+) -> Result<Value, Trouble> {
+    let list: Vec<Activity> = if wanted.contains(&DataType::Workout) {
+        sync::all_activities(conn, source, ctx.now)?
+    } else {
+        Vec::new()
+    };
+    let weighs = wanted
+        .contains(&DataType::Weight)
+        .then(|| sync::all_weigh_ins(conn, source, ctx.now, &ctx.day).ok())
+        .flatten();
+    let step_days = if wanted.contains(&DataType::StepsDay) {
+        ctx.history_days
+    } else {
+        0
+    };
+    Ok(sync::preview(&list, step_days, weighs.as_deref()))
 }
 
-/// Imports the history: every workout Garmin lists and the steps of the last `history_days`.
-fn import(conn: &Connection, ctx: &Ctx, source: &mut Source<'_>) -> Result<Found, Trouble> {
+/// Imports the history of the wanted steps and workouts: the steps of the last `history_days` and
+/// every workout Garmin lists; records each as fetched with its history read.
+fn import(
+    conn: &Connection,
+    ctx: &Ctx,
+    wanted: &[DataType],
+    source: &mut Source<'_>,
+) -> Result<Found, Trouble> {
     let today = parse_date(&ctx.day).ok_or_else(|| Trouble::Failed("context.day".to_owned()))?;
-    let all: Vec<Activity> = sync::all_activities(conn, source, ctx.now)?;
-    let mut found = sync::sync_span(
-        conn,
-        source,
-        ctx.now,
-        ctx.day_start,
-        today - ctx.history_days + 1,
-        today,
-    )?;
-    found.activities = all.len();
-    sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
-        .map_err(Trouble::Failed)?;
+    let mut found = Found::default();
+    for &ty in wanted {
+        match ty {
+            DataType::StepsDay => sync::sync_steps(
+                conn,
+                source,
+                ctx.now,
+                today - ctx.history_days + 1,
+                today,
+                &mut found,
+            )?,
+            DataType::Workout => {
+                let all = sync::all_activities(conn, source, ctx.now)?;
+                found.activities = all.len();
+                sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
+                    .map_err(Trouble::Failed)?;
+            }
+            DataType::Weight => continue,
+        }
+        sync::mark_fetched(conn, ty, &ctx.day, true).map_err(Trouble::Failed)?;
+    }
     Ok(found)
 }
 
 /// `garmin_history`: `preview` (counts, nothing stored) or `import` (once, after the owner saw
-/// the preview).
+/// the preview) of the wanted types; a type not wanted now reads its history on its first sync
+/// after it is.
 fn history(
     conn: &mut Connection,
     ctx: &Ctx,
@@ -456,19 +544,25 @@ fn history(
     if action != "preview" && action != "import" {
         return Err(invalid("action is preview, import or import_files"));
     }
-    let (mut https, key) = match client(ctx, connect) {
-        Ok(pair) => pair,
-        Err(t) => return failed(conn, ctx, &t),
-    };
-    let mut source = Source {
+    let wanted = wanted(ctx)?;
+    let mut pair = None;
+    if !wanted.is_empty() {
+        match client(ctx, connect) {
+            Ok(p) => pair = Some(p),
+            Err(t) => return failed(conn, ctx, &t),
+        }
+    }
+    let mut source = pair.as_mut().map(|(https, key)| Source {
         https: https.as_mut(),
-        key: &key,
-    };
+        key: key.as_str(),
+    });
     if action == "preview" {
-        return match sync::all_activities(conn, &mut source, ctx.now) {
-            Ok(list) => {
-                let weighs = preview_weigh_ins(conn, ctx, &mut source);
-                let preview = sync::preview(&list, ctx.history_days, weighs.as_deref());
+        let preview = match source.as_mut() {
+            Some(source) => preview_of(conn, ctx, &wanted, source),
+            None => Ok(sync::preview(&[], 0, None)),
+        };
+        return match preview {
+            Ok(preview) => {
                 let (ru, en) = preview_words(ctx, &preview);
                 let mut out = preview;
                 out["words"] = Value::String(if ctx.ru { ru } else { en });
@@ -478,15 +572,20 @@ fn history(
         };
     }
     let tx = conn.transaction()?;
-    let mut found = match import(&tx, ctx, &mut source) {
-        Ok(found) => found,
-        Err(t) => {
-            drop(tx);
-            return failed(conn, ctx, &t);
+    let mut found = Found::default();
+    if let Some(source) = source.as_mut() {
+        found = match import(&tx, ctx, &wanted, source) {
+            Ok(found) => found,
+            Err(t) => {
+                drop(tx);
+                return failed(conn, ctx, &t);
+            }
+        };
+        sync::record(&tx, ctx.now, None).map_err(internal)?;
+        if wanted.contains(&DataType::Weight) {
+            weigh_ins(&tx, ctx, source, (0, true), &mut found)?;
         }
-    };
-    sync::record(&tx, ctx.now, None).map_err(internal)?;
-    weigh_ins(&tx, ctx, &mut source, None, Some("imported"), &mut found)?;
+    }
     tx.execute("UPDATE sync SET history = 'imported' WHERE id = 1", [])?;
     tx.execute(
         "UPDATE waiting SET answered_at = ?1, answer = 'import'

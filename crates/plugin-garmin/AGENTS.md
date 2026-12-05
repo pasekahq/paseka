@@ -22,8 +22,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`garmin:steps:<day>`, `garmin:activity:<id>`, `garmin:weight:<samplePk>`) never changes: readers key their entries by it.
   A stored workout that forms no valid record is a defect in the answer with its cause, never a
   silent drop.
-- Weigh-ins (ADR-0165) follow the setting `weight` (on unless `"false"`); a failed weigh-in
-  request is the status's `weight_trouble` and stops no other data. New Russian texts go to
+- A run that asks Garmin fetches only the types in `Request.subscribed` (ADR-0167 section 8),
+  weight only while the setting `weight` is on (unless `"false"`); without the list it is refused
+  as invalid, with none of them it makes no request. Each type's last fetched day and whether its
+  history was read live in the store's `fetched`; `tools.rs` `reach` picks a type's days: its
+  history once after the owner's import, else the span widened back to the day after its last
+  fetched day, at most `history_days`. A failed weigh-in request is the status's `weight_trouble`
+  and stops no other data. New Russian texts go to
   `plugins/garmin/locale.json` (`Ctx::word`), never into a `.rs`.
 - The store changes only by a new migration in `plugins/garmin/schema/NNNN-<slug>.sql`.
 - Tests use a scripted `net::Https` (`handle_with`); never the network. Fictional data only.
