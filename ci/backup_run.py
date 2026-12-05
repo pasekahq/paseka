@@ -37,8 +37,18 @@ and a sync interval of one second. ``init`` writes the 0600 age key without prin
 database; its config file is 0600 without the key. After the writes stop, each database's
 ``replica-restore`` to the latest position holds every row committed one sync interval before the
 stop, and one at a time in the middle of the writes holds rows and none stamped after it, both
-with ``integrity_check`` ok. The passed checks fold into one notice, a failed check is an error of
-its own; the config files, the drop-in, the repositories and the cache are removed at the end.
+with ``integrity_check`` ok. Then the fresh host check rehearses
+``docs/runbooks/fresh-host-restore.md`` on a synthetic home under WORKDIR with a file repository and a
+file replica directory beside it for the bucket: old host A, with replication on, runs ``init``, the
+replicator and one ``backup`` while a thread commits stamped rows to its three WAL databases, before
+and after the snapshot. A's home is moved aside and new host B gets a fresh home at the same path with
+the kept password, ``backup.toml`` and, before its databases, the age key; there ``restore`` of A's
+snapshot and the moves of the runbook's step 5, then per database of ``plan`` its ``replica-restore``
+moved into place. B's files must equal A's at the snapshot, each database must hold every row
+committed one sync interval before A's replicator stopped and rows written after the snapshot, and
+B's replicator must start on them; one notice of its own gives the counts. The passed checks fold
+into one notice, a failed check is an error of its own; the config files, the drop-in, the
+repositories and the cache are removed at the end.
 
 ``python3 ci/backup_run.py host-states WORKDIR RELEASE_DIR`` (ADR-0118 section 12) needs the same
 and sudo, and no ``paseka-priv`` installed as root. It installs the release's ``paseka-priv`` with
@@ -947,6 +957,226 @@ def replication(work: Path) -> str:
             "integrity_check ok")
 
 
+FRESH_FOLD = "fresh host restore"
+# The repository standing in for the bucket's: `r2` is the stash's, and backup.toml may not name it.
+BUCKET_REPO = "bucket"
+
+
+def host_env(home: Path, bindir: Path) -> dict[str, str]:
+    """The environment of one synthetic host's account at ``home``, Litestream in ``bindir``."""
+    env = {k: v for k, v in os.environ.items() if k != "PASEKA_CONFIG"}
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_STATE_HOME=str(home / ".local/state"), XDG_CACHE_HOME=str(home / ".cache"),
+               PATH=f"{bindir}:{os.environ['PATH']}")
+    return env
+
+
+def on_host(env: dict[str, str], *args: str) -> str:
+    """The binary's stdout of ``args`` on the host of ``env``; a Failure unless it exits 0."""
+    done = subprocess.run([str(BINARY), *args], capture_output=True, text=True, check=False,
+                          timeout=TIMEOUT, env=env)
+    if done.returncode != 0:
+        raise Failure(f"paseka-backup {' '.join(args)} on {env['HOME']}: exit {done.returncode}: "
+                      f"{done.stdout.strip()[-500:]} {done.stderr.strip()[-500:]}")
+    return done.stdout
+
+
+def start_replicator(env: dict[str, str], log: Path) -> subprocess.Popen:
+    """``paseka-backup replicate`` on the host of ``env``, still running after two sync intervals."""
+    with log.open("wb") as out:
+        replicator = subprocess.Popen([str(BINARY), "replicate"], stdout=out,
+                                      stderr=subprocess.STDOUT, env=env)
+    time.sleep(2 * SYNC_S)
+    if replicator.poll() is not None:
+        raise Failure(f"replicate on {env['HOME']} exited {replicator.returncode}: "
+                      f"{log.read_text(errors='replace')[-2000:]}")
+    return replicator
+
+
+def stop(replicator: subprocess.Popen | None) -> None:
+    if replicator is None or replicator.poll() is not None:
+        return
+    replicator.terminate()
+    try:
+        replicator.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        replicator.kill()
+        replicator.wait(timeout=30)
+
+
+def core_files(home: Path, skipped: set[Path]) -> dict[Path, tuple[bytes, int]]:
+    """Every file of the core's directories under ``home`` with its bytes and mode, but
+    ``skipped`` and what lies under it."""
+    found = {}
+    for root in (home / ".local/state/paseka", home / ".config/paseka",
+                 home / ".local/share/paseka"):
+        for path in root.rglob("*"):
+            if path.is_file() and not any(s == path or s in path.parents for s in skipped):
+                found[path] = (path.read_bytes(), path.stat().st_mode & 0o7777)
+    return found
+
+
+def old_host(home: Path, bucket: Path) -> tuple[dict[str, Path], Path, Path]:
+    """Host A's account: plain files, a rollback journal database, the core's three WAL
+    databases named by ``paseka.toml``, and a ``backup.toml`` with one repository and the replica
+    directory in ``bucket`` and replication on. Returns the databases, the other one and the
+    password file."""
+    state, config = home / ".local/state/paseka", home / ".config/paseka"
+    for path, content in ((state / "engine/memory.md", b"# Synthetic memory\n" * 50),
+                          (state / "telegram/attachments/photo.bin", os.urandom(65536)),
+                          (config / "SOUL.md", b"# Synthetic soul\n"),
+                          (home / ".local/share/paseka/models/model.bin", os.urandom(8192))):
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(content)
+        path.chmod(0o600)
+    inbox = state / "inbox/inbox.sqlite3"
+    database(inbox, wal=False, rows=INBOX_ROWS)
+    dbs = {key: state / table / f"{name}.sqlite3" for key, table, name in REPLICATED}
+    for path in dbs.values():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("CREATE TABLE stamps (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+        conn.close()
+    (config / "paseka.toml").write_text(
+        "# Synthetic paseka.toml of the fresh host check.\n" + "".join(
+            f'[{table}]\n{name} = "{dbs[key]}"\n\n' for key, table, name in REPLICATED),
+        encoding="utf-8")
+    (config / "backup.toml").write_text(
+        "# Synthetic config of the fresh host check: the bucket is a local directory.\n"
+        f'[[repository]]\nname = "{BUCKET_REPO}"\nurl = "{bucket / "restic"}"\n\n'
+        f'[replication]\nenabled = true\nsync_interval = "{SYNC_S}s"\n'
+        f'dir = "{bucket / "litestream"}"\n', encoding="utf-8")
+    (config / "backup.toml").chmod(0o600)
+    return dbs, inbox, home / ".local/share/paseka-backup/password"
+
+
+def skipped_files(dbs: dict[str, Path], inbox: Path) -> set[Path]:
+    """The live files of the databases and Litestream's shadow directories."""
+    paths = {Path(f"{db}{suffix}") for db in dbs.values() for suffix in ("", "-wal", "-shm")}
+    paths |= {db.with_name(f".{db.name}-litestream") for db in dbs.values()}
+    return paths | {inbox, Path(f"{inbox}-journal")}
+
+
+def keep(src: Path, dest: Path) -> None:
+    """Copies ``src`` to ``dest`` with mode 0600 in a 0700 directory, as the runbook installs it."""
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copyfile(src, dest)
+    dest.chmod(0o600)
+
+
+def move_into_place(restore_dir: Path, paths: list[Path], stamp: str) -> None:
+    """``docs/runbooks/backup-restore.md`` part 6: each path's current file and its database
+    suffixes kept aside, the restored one moved in."""
+    for path in paths:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            current = Path(f"{path}{suffix}")
+            if current.exists():
+                current.rename(f"{current}.before-restore-{stamp}")
+        (restore_dir / path.relative_to("/")).rename(path)
+
+
+def fresh_host(work: Path) -> str:
+    """The runbook ``docs/runbooks/fresh-host-restore.md`` from A's backup to B's databases."""
+    base = work / "fresh-host"
+    home, bucket, kept = base / "home", base / "bucket", base / "kept"
+    bindir = litestream_unpack(base, base / "litestream-bin").parent
+    env = host_env(home, bindir)
+    dbs, inbox, key = old_host(home, bucket)
+    age_key = key.with_name("age-identity")
+    skipped = skipped_files(dbs, inbox)
+    replicator = stamper = None
+    try:
+        on_host(env, "init")
+        replicator = start_replicator(env, base / "replicate-a.log")
+        stamper = Stamper(list(dbs.values()))
+        stamper.start()
+        time.sleep(WRITE_S / 2)
+        on_host(env, "backup")
+        snapshot_end = time.time()
+        expected = core_files(home, skipped)
+        time.sleep(WRITE_S / 2)
+        stamper.halt()
+        if stamper.error:
+            raise Failure(f"the writer failed: {stamper.error}")
+        time.sleep(3 * SYNC_S)
+        stopped = time.time()
+        stop(replicator)
+        live = {name: stamps(db) for name, db in dbs.items()}
+    finally:
+        if stamper is not None:
+            stamper.halt()
+        stop(replicator)
+    # Step 1: what is kept off the host.
+    for src in (key, age_key, home / ".config/paseka/backup.toml"):
+        keep(src, kept / src.name)
+    home.rename(base / "host-a")
+    # Step 2: the new host's fresh home at the same path with the kept password and config.
+    home.mkdir(mode=0o700)
+    keep(kept / key.name, key)
+    keep(kept / "backup.toml", home / ".config/paseka/backup.toml")
+    # Step 5: the old host's last snapshot restored and moved into place.
+    on_host(env, "snapshots", BUCKET_REPO)
+    found = json.loads(subprocess.run(
+        ["restic", "--repo", str(bucket / "restic"), "--password-file", str(key), "--no-cache",
+         "snapshots", "--json", "--host", "paseka", "--tag", "nightly"],
+        capture_output=True, text=True, check=True, timeout=60).stdout)
+    if len(found) != 1:
+        raise Failure(f"the bucket holds {len(found)} nightly snapshots of host paseka, not 1")
+    snapshot = found[0]
+    restore_dir = home / "paseka-restore"
+    out = on_host(env, "restore", BUCKET_REPO, str(restore_dir), snapshot["id"])
+    has(out.splitlines(), "restore: 1 of 1 databases moved and checked",
+        f"restore {BUCKET_REPO}: snapshot {snapshot['id']} into {restore_dir}, 0 failures")
+    # The replica directory is in the snapshot only because a directory stands in for R2.
+    left = (home / ".cache/paseka-backup/spool", bucket / "litestream")
+    paths = [Path(p) for p in snapshot["paths"]
+             if not any(Path(p) == d or d in Path(p).parents for d in left)]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    move_into_place(restore_dir, paths, stamp)
+    # Step 6: the age key, then each database of plan restored beside its path and moved in.
+    keep(kept / age_key.name, age_key)
+    planned = [Path(line.split()[2]) for line in on_host(env, "plan").splitlines()
+               if line.startswith("replicated ")]
+    if sorted(planned) != sorted(dbs.values()):
+        raise Failure(f"plan on B lists {planned}, not {sorted(dbs.values())}")
+    for db in planned:
+        output = Path(f"{db}.replica-restore")
+        has(on_host(env, "replica-restore", str(db), str(output)).splitlines(),
+            f"replica-restore: {db} -> {output} (latest): integrity_check ok")
+        for current in (db, Path(f"{db}-wal"), Path(f"{db}-shm"),
+                        db.with_name(f".{db.name}-litestream")):
+            if current.exists():
+                current.rename(f"{current}.before-restore-{stamp}")
+        output.rename(db)
+    got = core_files(home, skipped)
+    if got != expected:
+        differ = sorted(str(p) for p in set(got) ^ set(expected)
+                        | {p for p in set(got) & set(expected) if got[p] != expected[p]})
+        raise Failure(f"B's files differ from A's snapshot: {differ}")
+    inbox_rows = len(rows_of(inbox))
+    if inbox_rows != INBOX_ROWS:
+        raise Failure(f"B's {inbox.name} holds {inbox_rows} rows, not {INBOX_ROWS}")
+    counts = []
+    for name, db in dbs.items():
+        restored = {n for n, _ in stamps(db)}
+        wanted = {n for n, at in live[name] if at <= stopped - SYNC_S}
+        after = {n for n, at in live[name] if at > snapshot_end}
+        if not wanted or not wanted <= restored:
+            raise Failure(f"{name}: B lacks {len(wanted - restored)} of the {len(wanted)} rows "
+                          f"committed {SYNC_S}s before A's replicator stopped")
+        if not after or not after <= restored:
+            raise Failure(f"{name}: B lacks {len(after - restored)} of the {len(after)} rows "
+                          "written after the snapshot")
+        counts.append(f"{name} {len(restored)}/{len(live[name])} rows, {len(after)} after the "
+                      "snapshot")
+    # Step 7: B's replicator starts on the restored databases.
+    stop(start_replicator(env, base / "replicate-b.log"))
+    return (f"snapshot {snapshot['id'][:8]} of A restored on B: {len(got)} files equal to A's, "
+            f"{inbox.name} {inbox_rows} rows; {'; '.join(counts)}, every row committed {SYNC_S}s "
+            "before A's replicator stopped; B's replicator runs on them")
+
+
 def cleanup() -> None:
     for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
                  MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
@@ -980,7 +1210,8 @@ def round_trip(notices: Notices, work: Path) -> bool:
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
     ok = notices.check(FOLD, "backup.env refused", refused_env) and ok
-    return notices.check(FOLD, "replication", lambda: replication(work)) and ok
+    ok = notices.check(FOLD, "replication", lambda: replication(work)) and ok
+    return notices.check(FRESH_FOLD, "fresh host", lambda: fresh_host(work)) and ok
 
 
 def root(*command: str) -> str:
