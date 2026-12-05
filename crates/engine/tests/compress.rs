@@ -311,9 +311,12 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     assert_eq!(stored[..3], before[..3]);
     let summary_text = text_of(&stored[3]);
     assert_eq!(stored[3].role, Role::Assistant);
-    assert!(summary_text.starts_with(&format!(
-        "{SUMMARY_PREFIX}\n## Historical Task Snapshot\nUser asked (deterministic, from compacted turns): 'Please run step "
-    )));
+    assert!(
+        summary_text.starts_with(&format!(
+            "{SUMMARY_PREFIX}\n## Historical Task Snapshot\nUser asked (deterministic, from compacted turns): 'Please run step "
+        )),
+        "{summary_text}"
+    );
     assert!(summary_text.ends_with(&format!(
         "## Goal\nKeep the build notes current.\n\n## Completed Actions\n1. RAN make in /srv/build — ok [tool: terminal]\n\n{SUMMARY_END_MARKER}"
     )));
@@ -489,7 +492,7 @@ fn cooldown_rung(
 
 /// The fallback body of the compacted turns of a fresh 14-turn session.
 const FALLBACK_BODY: &str = "## Historical Task Snapshot
-User asked: 'Please run step 3.'
+User asked: 'Please run step 6.'
 
 ## Goal
 Recovered from a deterministic fallback because the LLM context summarizer was unavailable. Continue from the protected recent messages after this summary and use current file/system state for exact details.
@@ -505,8 +508,13 @@ Recovered from a deterministic fallback because the LLM context summarizer was u
 3. Step 2 is done.
 4. Called tool(s): terminal
 5. Step 3 is done.
-6. [terminal] ran `make step2` -> exit ?, 1 lines output
-7. [terminal] ran `make step3` -> exit ?, 1 lines output
+6. Called tool(s): terminal
+7. Step 4 is done.
+8. Called tool(s): terminal
+9. Step 5 is done.
+10. [terminal] ran `make step2` -> exit ?, 1 lines output
+11. [terminal] ran `make step3` -> exit ?, 1 lines output
+12. [terminal] ran `make step4` -> exit ?, 1 lines output
 
 ## Active State
 Unknown from deterministic fallback. Inspect current repository/session state if needed.
@@ -524,17 +532,17 @@ None recoverable from deterministic fallback.
 None.
 
 ## Last Dropped Turns
-- USER: Please run step 2.
-- ASSISTANT: tool calls: terminal; Running step 2.
-- TOOL: [terminal] ran `make step2` -> exit ?, 1 lines output
-- ASSISTANT: Step 2 is done.
-- USER: Please run step 3.
-- ASSISTANT: tool calls: terminal; Running step 3.
-- TOOL: [terminal] ran `make step3` -> exit ?, 1 lines output
-- ASSISTANT: Step 3 is done.
+- ASSISTANT: tool calls: terminal; Running step 4.
+- TOOL: [terminal] ran `make step4` -> exit ?, 1 lines output
+- ASSISTANT: Step 4 is done.
+- USER: Please run step 5.
+- ASSISTANT: tool calls: terminal; Running step 5.
+- TOOL: [terminal] ran `make step5` -> exit ?, 1 lines output
+- ASSISTANT: Step 5 is done.
+- USER: Please run step 6.
 
 ## Critical Context
-Summary generation was unavailable, so this is a best-effort deterministic fallback for 9 compacted message(s).";
+Summary generation was unavailable, so this is a best-effort deterministic fallback for 18 compacted message(s).";
 
 /// `first` stored the fallback summary of [`FALLBACK_BODY`] naming `reason`.
 fn assert_fallback(first: &Compression, stored: &[Message], reason: &str) {
