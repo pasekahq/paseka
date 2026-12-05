@@ -142,6 +142,7 @@ fn wanted(ctx: &Ctx) -> Result<Vec<DataType>, Fail> {
         .filter(|ty| match ty {
             DataType::StepsDay | DataType::Workout => true,
             DataType::Weight => ctx.weight,
+            DataType::Meal => false,
         })
         .collect())
 }
@@ -518,7 +519,7 @@ fn import(
                 sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
                     .map_err(Trouble::Failed)?;
             }
-            DataType::Weight => continue,
+            DataType::Weight | DataType::Meal => continue,
         }
         sync::mark_fetched(conn, ty, &ctx.day, true).map_err(Trouble::Failed)?;
     }
