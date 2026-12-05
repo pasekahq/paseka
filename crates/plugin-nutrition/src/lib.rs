@@ -1,5 +1,6 @@
 //! The program of the nutrition product plugin (ADR-0126 section 11, ADR-0133): one C12
-//! `Request` in, one `Response` out; the store, its migrations and seed, and the tools.
+//! `Request` in, the host's tools called through [`tools::Calls`] while the request may call, one
+//! `Response` out; the store, its migrations and seed, and the tools.
 
 #![forbid(unsafe_code)]
 
@@ -8,13 +9,14 @@ pub mod store;
 pub mod time;
 pub mod tools;
 pub mod values;
+pub mod weight;
 
 use std::path::Path;
 
 use paseka_contracts::generated::c12::{Op, Refusal, RefusalCode, Request, Response, ResponseType};
 use serde_json::{Value, json};
 
-use tools::{Ctx, Fail};
+use tools::{Calls, Ctx, Fail};
 
 fn refused(fail: Fail) -> Response {
     Response {
@@ -75,9 +77,10 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
     })
 }
 
-/// The response to `request`.
-pub fn handle(request: &Request) -> Response {
-    match run(request) {
+/// The response to `request`; its tools call the host's through `host` while the request may
+/// call.
+pub fn handle(request: &Request, host: &mut Calls<'_>) -> Response {
+    match run(request, host) {
         Ok((result, events)) => answered(result, events),
         Err(fail) => refused(fail),
     }
@@ -85,6 +88,7 @@ pub fn handle(request: &Request) -> Response {
 
 fn run(
     request: &Request,
+    host: &mut Calls<'_>,
 ) -> Result<(Value, Vec<paseka_contracts::generated::c12::EventOut>), Fail> {
     let ctx = context(request)?;
     let mut conn = store::open(Path::new(&request.store)).map_err(tools::internal)?;
@@ -110,7 +114,8 @@ fn run(
                 });
             }
             let args = request.args.clone().unwrap_or_default();
-            let done = tools::call(&mut conn, &ctx, tool, &args)?;
+            let host = request.may_call.then_some(host);
+            let done = tools::call(&mut conn, &ctx, host, tool, &args)?;
             Ok((done.result, done.events))
         }
     }

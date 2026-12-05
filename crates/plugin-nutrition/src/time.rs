@@ -102,6 +102,31 @@ pub fn rfc3339(at: i64, offset: i64) -> String {
     )
 }
 
+/// Unix seconds of RFC 3339 with seconds and its offset; a fraction is dropped.
+pub fn instant(text: &str) -> Option<i64> {
+    let day = parse_date(text.get(..10)?)?;
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return None;
+    }
+    let secs = parse_hhmm(text.get(11..16)?)? + text.get(17..19)?.parse::<i64>().ok()?;
+    let mut rest = text.get(19..)?;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &fraction[digits..];
+    }
+    let offset = if rest == "Z" {
+        0
+    } else {
+        let sign = match rest.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        sign * parse_hhmm(rest.get(1..)?)?
+    };
+    Some(day * 86_400 + secs - offset)
+}
+
 /// The logical day of local wall time `local` (seconds since the epoch in local time).
 pub fn day_of_local(local: i64, day_start: i64) -> String {
     date((local - day_start).div_euclid(86_400))
@@ -186,5 +211,16 @@ mod tests {
         );
         assert_eq!(parse_local("2026-01-15 12:00"), Some(at - 37 + 3 * 3600));
         assert_eq!(parse_local("2026-01-15T12:00"), None);
+    }
+
+    #[test]
+    fn instants_read_their_offset() {
+        assert_eq!(instant("1970-01-01T02:00:00+02:00"), Some(0));
+        assert_eq!(instant("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(instant("1970-01-01T00:00:01.250-01:00"), Some(3_601));
+        assert_eq!(instant("1970-01-01 00:00:00Z"), None);
+        assert_eq!(instant("1970-01-01T00:00:00"), None);
+        let at = days_from_civil(2026, 1, 15) * 86_400 + 9 * 3600 + 37;
+        assert_eq!(instant(&rfc3339(at, -(9 * 3600 + 30 * 60))), Some(at));
     }
 }

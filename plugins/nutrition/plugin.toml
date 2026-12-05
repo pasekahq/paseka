@@ -1,7 +1,7 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.2.0"
+version = "0.3.0"
 contract = "0.2.1"
 class = "product"
 default_enabled = false
@@ -94,8 +94,8 @@ output = "schema/tools.json#/nutrition_dish/output"
 name = "nutrition_day"
 kind = "read"
 faces = ["agent", "client"]
-description_en = "A day's meals, totals (an empty day is 0), shares of energy and each target's state (met, over, under, unknown) for that day's targets."
-description_ru = "Приёмы пищи за день, итоги (пустой день — 0), доли энергии и состояние каждой цели."
+description_en = "A day's meals, totals (an empty day is 0), shares of energy and each target's state (met, over, under, unknown) for that day's targets, and the owner's last weigh-in on or before the day (weight) when there is one."
+description_ru = "Приёмы пищи за день, итоги (пустой день — 0), доли энергии, состояние каждой цели и последнее взвешивание на этот день или раньше, если оно есть."
 input = "schema/tools.json#/nutrition_day/input"
 output = "schema/tools.json#/nutrition_day/output"
 
@@ -147,6 +147,11 @@ output = "schema/tools.json#/nutrition_replay/output"
 [[writes]]
 type = "meal"
 replay = "nutrition_replay"
+
+# The day's weight in `nutrition_day` is the layer's last weigh-in on or before the day, read with
+# the host's `data_query`; nutrition writes no weight and computes nothing from it.
+[[reads]]
+type = "weight"
 
 [[setting]]
 key = "energy_kcal_range"

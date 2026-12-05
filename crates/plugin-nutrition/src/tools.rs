@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::values::{self, SEVEN, Target, Total, Values};
-use crate::{layer, time};
+use crate::{layer, time, weight};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +50,9 @@ impl From<rusqlite::Error> for Fail {
         internal(format!("store: {e}"))
     }
 }
+
+/// A call of a host's tool with its arguments, answered by its result or its refusal.
+pub type Calls<'a> = dyn FnMut(&str, Value) -> Result<Value, Fail> + 'a;
 
 /// What a tool answers: its result and the events of its change.
 #[derive(Debug, Clone, PartialEq)]
@@ -111,13 +114,15 @@ fn event(name: &str, day: &str, payload: Value) -> EventOut {
     }
 }
 
-/// Runs `tool` with `args`.
+/// Runs `tool` with `args`; `host` calls the host's tools, none in a run that may not call.
 ///
 /// # Errors
-/// The tool's refusal: unknown tool, invalid arguments, a failed check, a missing record.
+/// The tool's refusal: unknown tool, invalid arguments, a failed check, a missing record, a
+/// refusal of a host's tool.
 pub fn call(
     conn: &mut Connection,
     ctx: &Ctx,
+    host: Option<&mut Calls<'_>>,
     tool: &str,
     args: &Map<String, Value>,
 ) -> Result<Done, Fail> {
@@ -131,10 +136,14 @@ pub fn call(
         "nutrition_day" => {
             let args: DayArgs = parse(args)?;
             let day = args.day.unwrap_or_else(|| ctx.day.clone());
-            if time::parse_date(&day).is_none() {
+            let Some(days) = time::parse_date(&day) else {
                 return Err(invalid("day must be YYYY-MM-DD"));
+            };
+            let mut view = day_view(conn, ctx, &day)?;
+            if let Some(w) = host.map(|h| weight::of_day(h, days)).transpose()?.flatten() {
+                view["weight"] = w;
             }
-            day_view(conn, ctx, &day).map(Done::only)
+            Ok(Done::only(view))
         }
         "nutrition_goals" => {
             let args: DayArgs = parse(args)?;

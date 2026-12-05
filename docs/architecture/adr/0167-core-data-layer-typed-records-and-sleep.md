@@ -379,7 +379,13 @@ after the change. Activity's `activity_weight_correct` keeps its name and argume
   Garmin and its hand path, the hand path with its words; no `source_ref` is doubled; and a second
   import files nothing.
 - Activity and nutrition both read `weight`; nutrition declares `[[reads]] type = "weight"` without
-  a tool. Which of nutrition's answers use it is not decided here.
+  a tool. Nutrition shows the day's weight, the last live weigh-in by time whose `day` is on or
+  before that day, in `nutrition_day`'s answer (`weight`) and on its tab, and computes nothing from
+  it. It reads with `data_query` the 30 days up to the day and, only when they hold none, the days
+  from `0000-01-01` to the 31st day before, each paged with `next`. With no weigh-in, in a run that
+  may not call, or while `weight` is held (`unavailable`), the answer has no `weight` and does not
+  fail; another refusal fails the tool. Nutrition writes no weight; weigh-ins are entered in
+  activity and its connectors.
 - Nutrition 0.2.0 declares `[[writes]] type = "meal"` with `replay = "nutrition_replay"`, which
   sends every stored meal (section 8); it sends a meal after each write that changes it. Its
   catalogue, dishes, portions and items stay in its store; only meals are published.
