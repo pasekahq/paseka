@@ -1645,19 +1645,46 @@ def replicate_runs(replication: Replication) -> str:
             f"the replica: {restored!r}")
 
 
-def oneshot(unit: str, result: str) -> dict[str, str]:
-    """Starts the oneshot ``unit`` anew and waits for it; a Failure unless it ended ``result``.
-    A oneshot that ended inactive has no InvocationID, so its main process's start time tells the
-    new run from the last."""
-    started = "ExecMainStartTimestampMonotonic"
-    before = show(unit, started)[started]
+def journal_cursor() -> str:
+    """The cursor of the journal's last entry, after which a new run's lines follow."""
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", "-n", "1", "--show-cursor"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    cursors = [x.removeprefix("-- cursor: ") for x in done.stdout.splitlines()
+               if x.startswith("-- cursor: ")]
+    if not cursors:
+        raise Failure(f"journalctl --show-cursor exit {done.returncode}: {done.stderr.strip()}")
+    return cursors[-1]
+
+
+def unit_lines_after(cursor: str, unit: str) -> list[str]:
+    """The journal lines of ``unit`` and of the manager on it after ``cursor``."""
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--after-cursor={cursor}",
+         f"_SYSTEMD_USER_UNIT={unit}", "+", f"USER_UNIT={unit}"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    return done.stdout.splitlines()
+
+
+def oneshot(unit: str, ok: bool) -> None:
+    """Starts the oneshot ``unit`` and waits for it; a Failure unless this run ended successfully
+    when ``ok``, else with an exit code. The manager drops a finished oneshot that nothing
+    references, so its properties read as never run; the manager's journal line on this run is
+    the proof."""
+    cursor = journal_cursor()
     done = systemctl("start", unit)
-    state = show(unit, "Result", "ExecMainStatus", started)
-    if state["Result"] != result or state[started] == before:
+    want = f"{unit}: Deactivated successfully" if ok else f"{unit}: Failed with result 'exit-code'"
+    try:
+        ended = poll(f"{want!r} in the journal", ALERT_TIMEOUT,
+                     lambda: [x for x in unit_lines_after(cursor, unit) if want in x])
+    except Failure as e:
         raise Failure(f"systemctl --user start {unit}: exit {done.returncode} "
-                      f"{done.stderr.strip()}; {state}, not {result}; journal: "
-                      f"{journal_cause(unit)}")
-    return state
+                      f"{done.stderr.strip()}; {e}; journal: "
+                      f"{unit_lines_after(cursor, unit)[-10:]}") from None
+    if (done.returncode == 0) != ok:
+        raise Failure(f"systemctl --user start {unit}: exit {done.returncode} after {ended}")
 
 
 def replica_units() -> str:
@@ -1674,7 +1701,7 @@ def watch_in_sync(api: FakeBotApi) -> str:
     nothing is sent."""
     before = len(api.sent)
     since = int(time.time())
-    oneshot(REPLICA_WATCH, "success")
+    oneshot(REPLICA_WATCH, ok=True)
     line = poll(f"the in-sync line of {REPLICA_WATCH}", ALERT_TIMEOUT,
                 lambda: journal(REPLICA_WATCH, since, "databases within lag_alert"))[-1]
     time.sleep(ALERT_HOLD_SECONDS)
@@ -1691,14 +1718,14 @@ def watch_episode(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     systemctl("stop", REPLICATE)
     before = len(api.sent)
     since = int(time.time())
-    oneshot(REPLICA_WATCH, "success")
-    oneshot(REPLICA_WATCH, "exit-code")
+    oneshot(REPLICA_WATCH, ok=True)
+    oneshot(REPLICA_WATCH, ok=False)
     poll(f"notice of {alert}", ALERT_TIMEOUT, lambda: api.sent[before:])
     alert_ended(REPLICA_WATCH, alert, ("inactive",), api, since, ALERT_TIMEOUT)
     cause = f"paseka-backup: replica-watch: {REPLICATE} is inactive, not active"
     caused = poll(f"the cause line of {REPLICA_WATCH}", ALERT_TIMEOUT,
                   lambda: journal(REPLICA_WATCH, since, cause))
-    oneshot(REPLICA_WATCH, "success")
+    oneshot(REPLICA_WATCH, ok=True)
     time.sleep(ALERT_HOLD_SECONDS)
     sent = api.sent[before:]
     want = (f"paseka: {REPLICA_WATCH} failed on ", f"journalctl --user -u {REPLICA_WATCH}")
@@ -1720,7 +1747,7 @@ def watch_ended(api: FakeBotApi) -> str:
     running(REPLICATE, START_TIMEOUT)
     before = len(api.sent)
     since = int(time.time())
-    oneshot(REPLICA_WATCH, "success")
+    oneshot(REPLICA_WATCH, ok=True)
     line = poll(f"the episode-ended line of {REPLICA_WATCH}", ALERT_TIMEOUT,
                 lambda: journal(REPLICA_WATCH, since, "replica-watch: the episode ended"))[-1]
     time.sleep(ALERT_HOLD_SECONDS)
@@ -1733,7 +1760,7 @@ def replica_check(replication: Replication) -> str:
     """With the replicate unit active, the check restores and checks the one replicated database
     with one line, removes the copy and ends with success."""
     since = int(time.time())
-    oneshot(REPLICA_CHECK, "success")
+    oneshot(REPLICA_CHECK, ok=True)
     want = f" {replication.db}: the latest position restored, integrity check ok"
     lines = poll(f"the line of {REPLICA_CHECK}", ALERT_TIMEOUT,
                  lambda: journal(REPLICA_CHECK, since, "replica-check: "))
