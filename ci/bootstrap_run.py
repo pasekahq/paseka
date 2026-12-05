@@ -128,6 +128,7 @@ FULL_EXTRA = (
     "paseka-hive-watchdog.timer", "paseka-backup.timer", "paseka-backup-replicate.service",
 )
 REPLICATE = "paseka-backup-replicate.service"
+SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 # The units of profile full left out until the configuration their daemons read exists.
 NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", "paseka-night.timer",
                 "paseka-hive-watchdog.timer", REPLICATE)
@@ -676,6 +677,12 @@ def run(release: Path, work: Path) -> bool:
         def downloads() -> int:
             return Fake.seen.count(LITESTREAM_PATH)
 
+        def backup_config(enabled: bool) -> str:
+            # The home lies under /tmp, where paseka-backup refuses the default spool; plan only
+            # validates the spool and never writes it.
+            return (f'[backup]\nspool = "{SYNTHETIC_SPOOL}"\n\n'
+                    f"[replication]\nenabled = {'true' if enabled else 'false'}\n")
+
         done = bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers))
         ok(done)
         off = replicate_lines(done)
@@ -683,7 +690,7 @@ def run(release: Path, work: Path) -> bool:
                 or REPLICATE in recorded(other)):
             raise Failure(f"replication off: {off}, {downloads()} downloads, litestream "
                           f"{litestream.exists()}, recorded {recorded(other)}")
-        backup_toml.write_text("[replication]\nenabled = true\n", encoding="utf-8")
+        backup_toml.write_text(backup_config(enabled=True), encoding="utf-8")
         good = Fake.routes[LITESTREAM_PATH]
         corrupt = bytearray(good)
         corrupt[len(corrupt) // 2] ^= 0xFF
@@ -718,7 +725,7 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != enable or REPLICATE not in recorded(other) or downloads() != fetched:
             raise Failure(f"with the key: calls {new_calls(calls)}, want {enable}; recorded "
                           f"{recorded(other)}; downloads {fetched} then {downloads()}")
-        backup_toml.write_text("[replication]\nenabled = false\n", encoding="utf-8")
+        backup_toml.write_text(backup_config(enabled=False), encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(other, rerun)
         ok(done)
