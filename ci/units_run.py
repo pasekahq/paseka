@@ -1668,11 +1668,40 @@ def unit_lines_after(cursor: str, unit: str) -> list[str]:
     return done.stdout.splitlines()
 
 
-def oneshot(unit: str, ok: bool) -> None:
+def printed(cursor: str, needle: str) -> list[str]:
+    """The lines `paseka-backup` wrote to the journal after ``cursor`` that hold ``needle``. They
+    are matched by the identifier of the stream the manager opens for a unit's output, which a
+    short oneshot's lines carry even when journald cannot tie them to the unit's cgroup."""
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--after-cursor={cursor}",
+         "SYSLOG_IDENTIFIER=paseka-backup"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    return [x for x in done.stdout.splitlines() if needle in x]
+
+
+def printed_line(cursor: str, needle: str, unit: str) -> list[str]:
+    """The lines of [`printed`] within ``ALERT_TIMEOUT``; a Failure quoting the journal after
+    ``cursor`` without them."""
+    try:
+        return poll(f"a line of {unit} holding {needle!r}", ALERT_TIMEOUT,
+                    lambda: printed(cursor, needle))
+    except Failure as e:
+        done = subprocess.run(
+            ["sudo", "-n", "journalctl", "--no-pager", "-o", "verbose",
+             f"--after-cursor={cursor}", "SYSLOG_IDENTIFIER=paseka-backup"],
+            capture_output=True, text=True, check=False, timeout=30,
+        )
+        raise Failure(f"{e}; paseka-backup's entries after the start: "
+                      f"{done.stdout.splitlines()[-40:]}; the unit's: "
+                      f"{unit_lines_after(cursor, unit)[-10:]}") from None
+
+
+def oneshot(unit: str, ok: bool) -> str:
     """Starts the oneshot ``unit`` and waits for it; a Failure unless this run ended successfully
-    when ``ok``, else with an exit code. The manager drops a finished oneshot that nothing
-    references, so its properties read as never run; the manager's journal line on this run is
-    the proof."""
+    when ``ok``, else with an exit code. Returns the journal cursor taken before the start. The
+    manager drops a finished oneshot that nothing references, so its properties read as never
+    run; the manager's journal line on this run is the proof."""
     cursor = journal_cursor()
     done = systemctl("start", unit)
     want = f"{unit}: Deactivated successfully" if ok else f"{unit}: Failed with result 'exit-code'"
@@ -1685,6 +1714,7 @@ def oneshot(unit: str, ok: bool) -> None:
                       f"{unit_lines_after(cursor, unit)[-10:]}") from None
     if (done.returncode == 0) != ok:
         raise Failure(f"systemctl --user start {unit}: exit {done.returncode} after {ended}")
+    return cursor
 
 
 def replica_units() -> str:
@@ -1700,10 +1730,8 @@ def watch_in_sync(api: FakeBotApi) -> str:
     """With the replicate unit active and its replica in sync, the watch ends with success and
     nothing is sent."""
     before = len(api.sent)
-    since = int(time.time())
-    oneshot(REPLICA_WATCH, ok=True)
-    line = poll(f"the in-sync line of {REPLICA_WATCH}", ALERT_TIMEOUT,
-                lambda: journal(REPLICA_WATCH, since, "databases within lag_alert"))[-1]
+    cursor = oneshot(REPLICA_WATCH, ok=True)
+    line = printed_line(cursor, "databases within lag_alert", REPLICA_WATCH)[-1]
     time.sleep(ALERT_HOLD_SECONDS)
     if api.sent[before:]:
         raise Failure(f"{REPLICA_WATCH} in sync, yet the Bot API got {api.sent[before:]}")
@@ -1719,12 +1747,11 @@ def watch_episode(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     before = len(api.sent)
     since = int(time.time())
     oneshot(REPLICA_WATCH, ok=True)
-    oneshot(REPLICA_WATCH, ok=False)
+    cursor = oneshot(REPLICA_WATCH, ok=False)
     poll(f"notice of {alert}", ALERT_TIMEOUT, lambda: api.sent[before:])
     alert_ended(REPLICA_WATCH, alert, ("inactive",), api, since, ALERT_TIMEOUT)
     cause = f"paseka-backup: replica-watch: {REPLICATE} is inactive, not active"
-    caused = poll(f"the cause line of {REPLICA_WATCH}", ALERT_TIMEOUT,
-                  lambda: journal(REPLICA_WATCH, since, cause))
+    caused = printed_line(cursor, cause, REPLICA_WATCH)
     oneshot(REPLICA_WATCH, ok=True)
     time.sleep(ALERT_HOLD_SECONDS)
     sent = api.sent[before:]
@@ -1746,10 +1773,8 @@ def watch_ended(api: FakeBotApi) -> str:
         raise Failure(f"systemctl --user start {REPLICATE}: {done.stderr.strip()}")
     running(REPLICATE, START_TIMEOUT)
     before = len(api.sent)
-    since = int(time.time())
-    oneshot(REPLICA_WATCH, ok=True)
-    line = poll(f"the episode-ended line of {REPLICA_WATCH}", ALERT_TIMEOUT,
-                lambda: journal(REPLICA_WATCH, since, "replica-watch: the episode ended"))[-1]
+    cursor = oneshot(REPLICA_WATCH, ok=True)
+    line = printed_line(cursor, "replica-watch: the episode ended", REPLICA_WATCH)[-1]
     time.sleep(ALERT_HOLD_SECONDS)
     if api.sent[before:]:
         raise Failure(f"the episode's end sent {api.sent[before:]}")
@@ -1759,11 +1784,9 @@ def watch_ended(api: FakeBotApi) -> str:
 def replica_check(replication: Replication) -> str:
     """With the replicate unit active, the check restores and checks the one replicated database
     with one line, removes the copy and ends with success."""
-    since = int(time.time())
-    oneshot(REPLICA_CHECK, ok=True)
+    cursor = oneshot(REPLICA_CHECK, ok=True)
     want = f" {replication.db}: the latest position restored, integrity check ok"
-    lines = poll(f"the line of {REPLICA_CHECK}", ALERT_TIMEOUT,
-                 lambda: journal(REPLICA_CHECK, since, "replica-check: "))
+    lines = printed_line(cursor, "replica-check: ", REPLICA_CHECK)
     if len(lines) != 1 or not lines[0].startswith("replica-check: synthetic/") \
             or not lines[0].endswith(want):
         raise Failure(f"{REPLICA_CHECK} printed {lines}, not one line ending {want!r}")
