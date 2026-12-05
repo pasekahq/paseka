@@ -5,6 +5,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.2.2
+- Additive (ADR-0167 section 10): `Writes.import`, a tool of the package, only for a type the
+  core's data layer keeps; its arguments `DataImport` (`type`, optional `after`) and its answer
+  `DataImportPage` (at most 100 `DataImportRecord`s and optional `next`): each record with its
+  shown time and value, `corrected`, optional `deleted` (`DataDeletion`: `source` or `owner`), its
+  paths (`DataImportSource`: `source`, `source_ref`, `delivered`, `first_seen`, `last_seen`,
+  `removed`) and its revisions (`DataImportRevision`: `at`, `cause` of `DataCause`, optional
+  `reason` and `source_ref`, `previous`). While a package that was enabled before has not done
+  its import of a type, `data_query` of the type is refused with `unavailable`.
+
 ## C12 0.2.1
 - Additive (ADR-0167 sections 2, 6 and 8): `DataType` value `meal`, kept by the core's data layer,
   its record `Meal` (`source_ref`, `at` with its offset, `at_local`, `day`, `energy_kcal`,

@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::types::Value as Sql;
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
@@ -155,6 +156,30 @@ pub struct SeriesRow {
 #[derive(Debug)]
 pub struct Registry {
     conn: Connection,
+}
+
+/// The condition that leaves out the deliveries to the listener bound at `?first` of the `held`
+/// event names bound after it; none when nothing is held.
+fn not_held(first: usize, held: usize) -> String {
+    if held == 0 {
+        return String::new();
+    }
+    let names = (first + 1..=first + held)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("AND NOT (d.listener = ?{first} AND o.name IN ({names}))")
+}
+
+/// The values [`not_held`] binds: `listener` and the `held` names, none when nothing is held.
+fn held_values(listener: &str, held: &[String]) -> Vec<Sql> {
+    if held.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once(listener)
+        .chain(held.iter().map(String::as_str))
+        .map(|text| Sql::Text(text.to_owned()))
+        .collect()
 }
 
 /// A registry error as one line.
@@ -425,22 +450,27 @@ impl Registry {
         Ok(ids)
     }
 
-    /// The deliveries due at `now`, in outbox order.
+    /// The deliveries due at `now`, in outbox order, but for those to `listener` of an event
+    /// named in `held`, which are not due while held.
     ///
     /// # Errors
     /// A database error.
-    pub fn due(&self, now: i64) -> Result<Vec<Due>, String> {
+    pub fn due(&self, now: i64, listener: &str, held: &[String]) -> Result<Vec<Due>, String> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT d.outbox_id, d.listener, d.tool, d.attempts, o.emitter, o.name, o.day,
                         o.payload, o.at
                  FROM delivery d JOIN outbox o ON o.id = d.outbox_id
-                 WHERE d.done = 0 AND d.next_at <= ?1 ORDER BY d.outbox_id, d.listener",
-            )
+                 WHERE d.done = 0 AND d.next_at <= ?1 {}
+                 ORDER BY d.outbox_id, d.listener",
+                not_held(2, held.len())
+            ))
             .map_err(|e| sql(&e))?;
+        let mut values = vec![Sql::Integer(now)];
+        values.extend(held_values(listener, held));
         let rows = stmt
-            .query_map(params![now], |r| {
+            .query_map(params_from_iter(values), |r| {
                 Ok(Due {
                     outbox_id: r.get(0)?,
                     listener: r.get(1)?,
@@ -457,15 +487,20 @@ impl Registry {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| sql(&e))
     }
 
-    /// The earliest time a delivery is due, none when nothing waits.
+    /// The earliest time a delivery is due, none when nothing waits; a delivery held as in
+    /// [`Registry::due`] waits for nothing.
     ///
     /// # Errors
     /// A database error.
-    pub fn next_due(&self) -> Result<Option<i64>, String> {
+    pub fn next_due(&self, listener: &str, held: &[String]) -> Result<Option<i64>, String> {
         self.conn
             .query_row(
-                "SELECT MIN(next_at) FROM delivery WHERE done = 0",
-                [],
+                &format!(
+                    "SELECT MIN(d.next_at) FROM delivery d JOIN outbox o ON o.id = d.outbox_id
+                     WHERE d.done = 0 {}",
+                    not_held(1, held.len())
+                ),
+                params_from_iter(held_values(listener, held)),
                 |r| r.get(0),
             )
             .map_err(|e| sql(&e))

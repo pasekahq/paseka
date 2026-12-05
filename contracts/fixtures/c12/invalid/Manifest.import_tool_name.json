@@ -1,0 +1,19 @@
+{
+  "name": "pantry",
+  "version": "0.4.0",
+  "contract": "0.2.2",
+  "class": "product",
+  "default_enabled": false,
+  "title": {
+    "en": "Pantry"
+  },
+  "summary": {
+    "en": "Moves its fictional meals into the data layer."
+  },
+  "writes": [
+    {
+      "type": "meal",
+      "import": "Pantry Export"
+    }
+  ]
+}

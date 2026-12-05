@@ -407,7 +407,9 @@ pub(super) fn shown(
             }
             Some(Shown { time, value })
         }
-        Type::Meal => paths.first().map(|p| p.shown.clone()),
+        Type::Meal => owner
+            .cloned()
+            .or_else(|| paths.first().map(|p| p.shown.clone())),
     }
 }
 
