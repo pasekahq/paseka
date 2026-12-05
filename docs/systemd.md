@@ -11,7 +11,9 @@ uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive
 its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
 oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
 `paseka-backup backup` (ADR-0118), `paseka-backup-replicate.service`, its continuous replication
-`paseka-backup replicate` (ADR-0118 section 16), the oneshot template `paseka-alert@.service`, the unit-failure
+`paseka-backup replicate` (ADR-0118 section 16), the oneshots `paseka-backup-replica-watch.service`
+and `paseka-backup-replica-check.service` with their timers, the replicas' watch and check, the
+oneshot template `paseka-alert@.service`, the unit-failure
 notice (ADR-0097 section 6), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
 and `paseka-hive-rotation.service` with their timers (ADR-0158, below). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
@@ -140,12 +142,26 @@ the families for R2, writable `~/.local/share/paseka-backup` (the default file r
 directory for `litestream.yml`, and the directories of the drop-in
 `paseka-backup-replicate.service.d/20-paths.conf` whose lines `paseka-backup plan` prints. On profile
 full `deploy/bootstrap.sh` installs the pinned Litestream of `deploy/litestream.toml` and enables the
-unit once replication is on and the age key exists:
+unit with the two timers below once replication is on, the age key exists and the unit's
+`litestream` is v0.3.14 or a later 0.3, and disables them together:
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md) part 9.
 
+`paseka-backup-replica-watch.timer` starts the oneshot `paseka-backup-replica-watch.service` every
+30 minutes: `paseka-backup replica-watch` compares each replicated database's modification time with
+its replica's end, alerts above `[replication] lag_alert` (default 20 minutes), and alerts when the
+replicate unit is not active or restarted since the last run; only the second bad check in a row
+fails the unit, once per episode, and starts `paseka-alert@paseka-backup-replica-watch.service`.
+`paseka-backup-replica-check.timer` starts the oneshot `paseka-backup-replica-check.service` each
+Wednesday: `paseka-backup replica-check` waits for the nightly backup's spool lock, restores each
+replica's latest position into its cache directory, checks it by size and removes it; a failure
+starts `paseka-alert@paseka-backup-replica-check.service`. Both run in `background.slice` with the
+backup's nice, IO class and sandbox and write only their cache directory; a spool outside it needs
+its directory in `paseka-backup-replica-check.service.d/20-paths.conf`.
+
 `paseka-alert@.service` is the failure alert a unit names in
-`OnFailure=paseka-alert@%N.service`; its users are `paseka-backup.service` and
-`paseka-backup-replicate.service`. Each start, as
+`OnFailure=paseka-alert@%N.service`; its users are `paseka-backup.service`,
+`paseka-backup-replicate.service`, `paseka-backup-replica-watch.service` and
+`paseka-backup-replica-check.service`. Each start, as
 `paseka-alert@<name>.service` with the failed service's name without its suffix as the instance
 (so `paseka-alert@paseka-backup.service`), pipes two lines into `paseka-tg notify`, `<unit>` being
 `<name>.service`: `paseka: <unit> failed on <host>, Result <result>.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the

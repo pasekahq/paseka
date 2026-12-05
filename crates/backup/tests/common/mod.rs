@@ -98,6 +98,21 @@ impl Root {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
 
+    /// Writes into `bin` a `systemctl` whose `show` prints `NRestarts=<restarts>` and
+    /// `ActiveState=<active>`, as `systemctl --user show UNIT --property=ActiveState,NRestarts`
+    /// does.
+    pub(crate) fn fake_systemctl(&self, active: &str, restarts: u64) {
+        let path = self.bin.join("systemctl");
+        write(
+            &path,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *\" show \"*) ;; *) echo \"fake systemctl: $*\" >&2; exit 2 ;; esac\n\
+                 printf 'NRestarts=%s\\nActiveState=%s\\n' '{restarts}' '{active}'\n"
+            ),
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
     /// The argv of each call of the fake litestream, in order.
     pub(crate) fn litestream_calls(&self) -> Vec<Vec<String>> {
         let mut calls = Vec::new();
@@ -442,8 +457,10 @@ pub(crate) fn put_r2_entry(root: &Root) {
 /// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
 /// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`. `restore` copies the database of
 /// its last argument to `-o`, making its directory; with `-timestamp` before `FAKE_LITESTREAM_START` or after
-/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches. `generations`
-/// lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`.
+/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches, and it fails when
+/// `FAKE_LITESTREAM_FAIL_RESTORE` is set. `generations` lists one generation from
+/// `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`, or prints `FAKE_LITESTREAM_GENERATIONS` when
+/// that is set.
 const FAKE_LITESTREAM: &str = r#"#!/bin/sh
 calls='@CALLS@'
 n=1
@@ -473,6 +490,10 @@ replicate)
   echo "fake litestream: replicating"
   exit "${FAKE_LITESTREAM_EXIT:-0}" ;;
 restore)
+  if [ -n "${FAKE_LITESTREAM_FAIL_RESTORE:-}" ]; then
+    echo 'time=2026-01-02T03:04:05Z level=ERROR msg="failed to run" error="cannot read the replica"' >&2
+    exit 1
+  fi
   if [ -n "$ts" ] && { expr "$ts" \< "$start" >/dev/null || expr "$ts" \> "$end" >/dev/null; }; then
     echo 'time=2026-01-02T03:04:05Z level=ERROR msg="failed to run" error="no matching backups found"' >&2
     exit 1
@@ -480,6 +501,10 @@ restore)
   echo "time=2026-01-02T03:04:05Z level=INFO msg=\"restoring snapshot\""
   mkdir -p "$(dirname "$out")" && cp "$db" "$out" || exit 1 ;;
 generations)
+  if [ -n "${FAKE_LITESTREAM_GENERATIONS+set}" ]; then
+    printf '%s\n' "$FAKE_LITESTREAM_GENERATIONS"
+    exit 0
+  fi
   echo "name  generation        lag  start  end"
   echo "file  0123456789abcdef  1s   $start  $end" ;;
 *)

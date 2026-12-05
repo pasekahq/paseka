@@ -287,7 +287,7 @@ fn gone(path: &Path) -> bool {
 }
 
 /// Removes a temporary copy and the files SQLite keeps beside it.
-fn remove(tmp: &Path) {
+pub(crate) fn remove(tmp: &Path) {
     for suffix in ["", "-journal", "-wal", "-shm"] {
         let mut path = tmp.as_os_str().to_owned();
         path.push(suffix);

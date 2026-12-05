@@ -1,0 +1,43 @@
+# paseka replica watch (user unit, ADR-0118 section 16): `paseka-backup replica-watch` runs once and
+# exits. It compares each replicated database's modification time with the end of its replica's
+# newest Litestream generation and asks the user manager whether paseka-backup-replicate.service is
+# active and how often it restarted; the second bad check in a row exits 1, once per episode, and
+# its state is a small file in the cache directory. paseka-backup-replica-watch.timer starts it;
+# it has no [Install].
+[Unit]
+Description=paseka replica watch
+# One notice to the owner per episode of bad checks (ADR-0097 section 6).
+OnFailure=paseka-alert@%N.service
+
+[Service]
+Type=oneshot
+# Background class (ADR-0103).
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+# The binary's default paths are these specifiers, which the sandbox below names.
+Environment=XDG_CONFIG_HOME=%E XDG_STATE_HOME=%S XDG_CACHE_HOME=%C
+ExecStart=%h/.local/bin/paseka-backup replica-watch
+TimeoutStartSec=10min
+# litestream.yml and the watch's state.
+CacheDirectory=paseka-backup
+CacheDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+# R2's S3 API and the user manager's socket; the resolver's address check uses netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+MemoryHigh=256M
+TasksMax=64

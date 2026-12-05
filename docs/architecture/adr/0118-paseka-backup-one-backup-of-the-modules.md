@@ -71,6 +71,8 @@ that builds ADR-0057 names its commands apart from these in its own ADR.
 | `paseka-backup litestream-config` | Prints the Litestream config of section 16 to stdout; while `[replication] enabled` is false one line saying replication is off and how to turn it on, with no replicated database one line `no database is replicated`, both exit 0. An R2 entry that cannot be read is its failure line of ADR-0163 and exit 1. |
 | `paseka-backup replicate` | Runs `litestream replicate` on that config (section 16). |
 | `paseka-backup replica-restore DB OUTPUT [TIME]` | Runs `litestream restore` of the replicated DB into the absent OUTPUT at the RFC 3339 TIME, by default the latest position, then `PRAGMA integrity_check` on OUTPUT (section 16). |
+| `paseka-backup replica-watch` | The lag of each replica and the state of `paseka-backup-replicate.service`; the second bad check in a row exits 1, once per episode (section 16). |
+| `paseka-backup replica-check` | Restores each replica's latest position under the cache directory, checks it by size and removes it, after the spool's lock (section 16). |
 
 Usage errors exit 2. `--version` prints `paseka-backup <identity>` (ADR-0109).
 
@@ -162,6 +164,7 @@ string), a missing required key with `<key> is required`.
 | `sync_interval` | string | `"1m"` | a whole number above 0 followed by `s`, `m` or `h`, else `<key> must be a whole number above 0 of s, m or h, such as 1m`; Litestream's `sync-interval` |
 | `snapshot_interval` | string | `"168h"` | the same rule; Litestream's `snapshot-interval` |
 | `retention` | string | `"504h"` | the same rule; Litestream's `retention` |
+| `lag_alert` | string | `"20m"` | the same rule; the lag of a replica above which `replica-watch` counts a check as bad |
 | `dir` | path | `~/.local/share/paseka-backup/replica` | the `file` replicas' directory without an R2 target; not under a backed-up `dir` state while a database is replicated; no `$`, else `dir must not hold $: Litestream expands $ in its config` |
 
 A `password_file`, the age key beside it (section 16), `spool`, replication `dir` while a database
@@ -714,8 +717,9 @@ real daily change; Litestream ships only the WAL frames written since its last s
   `no database is replicated` without a database. Litestream is found in `$HOME/.local/bin`, then
   on `PATH`; `litestream version` must print v0.3.14 or a later 0.3, else
   `paseka-backup: litestream: <program> is version <x.y.z>, not 0.3.14 or a later 0.3`, exit 1.
-  The config of `litestream-config` is written through a new temporary file of mode 0600 to
-  `$XDG_CACHE_HOME/paseka-backup/litestream.yml` and given as `-config`. Litestream's environment
+  The config of `litestream-config` is written to a temporary file `litestream.yml.tmp-<pid>` of
+  mode 0600 and renamed to `$XDG_CACHE_HOME/paseka-backup/litestream.yml`, so concurrent commands
+  never write or remove each other's temporary file, and given as `-config`. Litestream's environment
   is the parent's without `PATH` and any `LITESTREAM_...` variable, plus `PATH` with
   `$HOME/.local/bin` first, `LITESTREAM_AGE_IDENTITY`, `LITESTREAM_AGE_RECIPIENT` and, with the R2
   entry, `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY`; no key is in an argv, the
@@ -743,11 +747,61 @@ real daily change; Litestream ships only the WAL frames written since its last s
   `paseka-backup-replicate.service.d/20-paths.conf ReadWritePaths=-<dir>` after the backup's
   lines, and, while `enabled`, `age key <file>` or `age key <file>: it does not exist;
   paseka-backup init writes it`.
-- Install: `deploy/install.sh` installs the unit with the others. `deploy/bootstrap.sh` lists it
-  in profile full and enables and starts it only while `backup.toml` has `enabled = true` in
-  `[replication]`, the age key exists (the line of `plan`) and `litestream` is in
-  `$HOME/.local/bin` or on `PATH`; otherwise one line names what is missing (for the key:
-  `paseka-backup init`), and a unit it enabled earlier is disabled and stopped. While replication
+- Watch: `paseka-backup replica-watch` runs once. For each replicated database that exists, its
+  lag is the newer modification time of the database and its `-wal` minus the latest `end` of
+  `litestream generations`, 0 when that is later; the output must be the header `name generation
+  lag start end` and one row of those five columns per generation with RFC 3339 times. It reads
+  `ActiveState` and `NRestarts` of `paseka-backup-replicate.service` with `systemctl --user show`.
+  A check is bad when a lag exceeds `lag_alert` (`<module>/<name> <path> lags its replica by <n> s,
+  above lag_alert <value>`), a replica has no generation, the unit is not `active` (`<unit> is
+  <state>, not active`) or its `NRestarts` is above the previous run's (`<unit> restarted <n> times
+  since the last check, NRestarts <m>`); a lower `NRestarts`, after a start by hand, is the new
+  base. The first bad check prints its causes and `replica-watch: one bad check; the next one in a
+  row alerts`, exit 0. The second in a row starts an episode: one stderr line
+  `paseka-backup: replica-watch: <cause>` per cause and exit 1, which the unit's `OnFailure=` turns
+  into the one notice. Each later bad check prints `replica-watch: the episode goes on: <cause>`,
+  exit 0. A good check prints one line, after an episode `replica-watch: the episode ended: every
+  replica within lag_alert <value>, <unit> active`. The count of bad checks in a row and
+  `NRestarts` are the file `$XDG_CACHE_HOME/paseka-backup/replica-watch.state` (`bad <n>`,
+  `nrestarts <n>`), written through a temporary file of the process and a rename. A watch that
+  cannot run (Litestream missing or of another version, a `generations` output it cannot read,
+  `systemctl` failing, a state file it cannot read) exits 1 with one line, which alerts too, and
+  leaves the state as it was. With `enabled` false it prints `replica-watch: <the off line>`,
+  exit 0.
+- Check: `paseka-backup replica-check` runs once. It takes the spool's lock of section 6, waiting
+  with the line `replica-check: the spool <dir> is locked by another run; waiting for it` while the
+  nightly run holds it, so the two heavy jobs never share background.slice's IO; a nightly run that
+  starts while the check holds it stops with its line of section 6. It makes
+  `$XDG_CACHE_HOME/paseka-backup/replica-check` afresh and for each replicated database restores
+  the latest position with `litestream restore -config <file> -o <dir>/<n>.sqlite3 DB`, checks the
+  copy as section 7.1 checks a copy by its size (`check = "auto"`, within the same budget) and
+  removes it, one line each: `replica-check: <module>/<name> <path>: the latest position restored,
+  <check> check ok`, or the failure's stderr line. A database larger than the free space of that
+  directory is refused with one line and not restored; one not yet created is one line and passes.
+  Any failure exits 1, which alerts through `OnFailure=`. With `enabled` false it prints
+  `replica-check: <the off line>`, exit 0.
+- Watch and check units: `paseka-backup-replica-watch.service`, started every 30 minutes by
+  `paseka-backup-replica-watch.timer` (`OnCalendar=*:00/30`), and
+  `paseka-backup-replica-check.service`, started weekly by `paseka-backup-replica-check.timer`
+  (Wednesday 13:00 with up to 30 minutes of random delay, `Persistent=true`, away from the nightly
+  run). Both are `Type=oneshot` in `background.slice` with section 12's `Nice=19`,
+  `IOSchedulingClass=idle`, `CPUSchedulingPolicy=batch` and sandbox, without its writable paths:
+  they write only `CacheDirectory=paseka-backup` (`litestream.yml`, the watch's state, the spool's
+  lock and the restored copies) and read the databases and `file` replicas. The watch reaches the
+  user manager over its Unix socket; `MemoryHigh=256M`, `TimeoutStartSec=10min`. The check has
+  `MemoryHigh=1G` and `TimeoutStartSec=12h`, a nightly run's 8 hours of waiting and the restores and
+  checks; a spool elsewhere needs its directory in
+  `paseka-backup-replica-check.service.d/20-paths.conf`. Each has
+  `OnFailure=paseka-alert@%N.service`.
+- Install: `deploy/install.sh` installs the units with the others. `deploy/bootstrap.sh` lists
+  `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and
+  `paseka-backup-replica-check.timer` in profile full and enables and starts them together only
+  while `backup.toml` has `enabled = true` in `[replication]`, the age key exists (the line of
+  `plan`) and the `litestream` the unit runs, `$HOME/.local/bin/litestream` or else the first on
+  the user manager's `PATH` of `systemctl --user show-environment`, prints v0.3.14 or a later 0.3
+  to `litestream version`; otherwise one line per unit names what is missing (for the key:
+  `paseka-backup init`; for the version `<program> is Litestream <version>, not 0.3.14 or a later
+  0.3`), and units it enabled earlier are disabled and stopped. While replication
   is enabled and no `litestream` is there, it fetches the pinned release asset of
   `deploy/litestream.toml` (version, asset and sha256, the one place CI reads too) on x86_64 only,
   refuses an asset of another sha256 with one line before anything is installed, and installs its

@@ -1,0 +1,13 @@
+# paseka replica watch's timer (user unit, ADR-0118 section 16): starts
+# paseka-backup-replica-watch.service every 30 minutes. deploy/bootstrap.sh enables it together
+# with paseka-backup-replicate.service.
+[Unit]
+Description=paseka replica watch, every 30 minutes
+
+[Timer]
+OnCalendar=*:00/30
+AccuracySec=1min
+Unit=paseka-backup-replica-watch.service
+
+[Install]
+WantedBy=timers.target

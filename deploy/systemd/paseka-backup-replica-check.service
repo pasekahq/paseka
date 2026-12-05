@@ -1,0 +1,46 @@
+# paseka replica check (user unit, ADR-0118 section 16): `paseka-backup replica-check` runs once
+# and exits. After the spool lock, which the nightly paseka-backup.service holds while it runs, it
+# restores each replicated database's latest position from its replica into a fresh directory in
+# the cache directory, checks the copy by its size as the nightly copies are checked, within the
+# same budget, and removes it; one line per database, exit 1 when any fails.
+# paseka-backup-replica-check.timer starts it; it has no [Install].
+[Unit]
+Description=paseka replica check
+# One notice to the owner for each failed check (ADR-0097 section 6).
+OnFailure=paseka-alert@%N.service
+
+[Service]
+Type=oneshot
+# Background class (ADR-0103).
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+# The binary's default paths are these specifiers, which the sandbox below names.
+Environment=XDG_CONFIG_HOME=%E XDG_STATE_HOME=%S XDG_CACHE_HOME=%C
+ExecStart=%h/.local/bin/paseka-backup replica-check
+# A wait for a nightly run (8 h at most), then per database its restore and a check of 30 min.
+TimeoutStartSec=12h
+# litestream.yml, the default spool's lock and the restored copies. A spool elsewhere needs its
+# directory in paseka-backup-replica-check.service.d/20-paths.conf.
+CacheDirectory=paseka-backup
+CacheDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+# R2's S3 API; the resolver's address check uses netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# The page cache of a restore and of the check of a large copy.
+MemoryHigh=1G
+TasksMax=64
