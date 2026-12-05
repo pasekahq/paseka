@@ -30,11 +30,12 @@ const RETENTION_KEYS: [&str; 5] = [
     "keep_tags",
     "prune_weekday",
 ];
-const REPLICATION_KEYS: [&str; 5] = [
+const REPLICATION_KEYS: [&str; 6] = [
     "enabled",
     "sync_interval",
     "snapshot_interval",
     "retention",
+    "lag_alert",
     "dir",
 ];
 const PRE_KEYS: [&str; 3] = ["argv", "timeout_s", "fatal"];
@@ -117,6 +118,8 @@ pub struct Replication {
     pub snapshot_interval: String,
     /// Litestream's `retention`.
     pub retention: String,
+    /// The lag of a replica above which `replica-watch` counts a check as bad.
+    pub lag_alert: String,
     /// The directory of the `file` replicas when the stash holds no R2 target.
     pub dir: PathBuf,
     /// While `enabled`: the core's databases of `paseka.toml` when `core`, then each `sqlite`
@@ -560,6 +563,7 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
             sync_interval: "1m".into(),
             snapshot_interval: "168h".into(),
             retention: "504h".into(),
+            lag_alert: "20m".into(),
             dir: dirs.data().join("replica"),
             databases: Vec::new(),
         },
@@ -1078,6 +1082,7 @@ fn decode_replication(
         ("sync_interval", &mut replication.sync_interval),
         ("snapshot_interval", &mut replication.snapshot_interval),
         ("retention", &mut replication.retention),
+        ("lag_alert", &mut replication.lag_alert),
     ] {
         if let Some((text, line)) = cx.string(table, key)? {
             if !is_duration(text) {
@@ -1101,13 +1106,26 @@ fn decode_replication(
 
 /// `<n>s`, `<n>m` or `<n>h` with `n` above 0: one unit of Go's durations, which Litestream reads.
 fn is_duration(text: &str) -> bool {
-    let Some(number) = text.strip_suffix(['s', 'm', 'h']) else {
-        return false;
+    duration_seconds(text).is_some()
+}
+
+/// The seconds of a duration of [`is_duration`]; none for any other text.
+pub fn duration_seconds(text: &str) -> Option<u64> {
+    let unit = match text.as_bytes().last()? {
+        b's' => 1,
+        b'm' => 60,
+        b'h' => 3600,
+        _ => return None,
     };
-    !number.is_empty()
-        && !number.starts_with('0')
-        && number.len() <= 9
-        && number.bytes().all(|b| b.is_ascii_digit())
+    let number = &text[..text.len() - 1];
+    if number.is_empty()
+        || number.starts_with('0')
+        || number.len() > 9
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    number.parse::<u64>().ok().map(|n| n * unit)
 }
 
 fn decode_manifest(file: &Path, text: &str, dirs: &Dirs, core: bool) -> Result<Manifest, Error> {

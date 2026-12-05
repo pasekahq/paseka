@@ -30,6 +30,19 @@ impl Spool {
     /// One line `paseka-backup: spool: <dir> <reason>`: the directory cannot be made, is a
     /// symbolic link, not a directory or another account's, or another run holds its lock.
     pub fn open(dir: &Path) -> Result<Self, String> {
+        Self::locked(dir, None)
+    }
+
+    /// [`Spool::open`] that waits for a lock another run holds, calling `waiting` once before it
+    /// waits.
+    ///
+    /// # Errors
+    /// The lines of [`Spool::open`] but the lock held by another run.
+    pub fn wait(dir: &Path, waiting: &mut dyn FnMut()) -> Result<Self, String> {
+        Self::locked(dir, Some(waiting))
+    }
+
+    fn locked(dir: &Path, waiting: Option<&mut dyn FnMut()>) -> Result<Self, String> {
         let fail = |reason: String| format!("paseka-backup: spool: {} {reason}", shown(dir));
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|e| fail(format!("cannot be made: {e}")))?;
@@ -68,7 +81,17 @@ impl Spool {
             .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
             .open(dir.join(LOCK))
             .map_err(|e| fail(format!("lock cannot be opened: {e}")))?;
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+        let locked = match (
+            flock(&lock, FlockOperation::NonBlockingLockExclusive),
+            waiting,
+        ) {
+            (Err(Errno::WOULDBLOCK), Some(waiting)) => {
+                waiting();
+                flock(&lock, FlockOperation::LockExclusive)
+            }
+            (result, _) => result,
+        };
+        match locked {
             Ok(()) => Ok(Self {
                 dir: dir.to_owned(),
                 lock,

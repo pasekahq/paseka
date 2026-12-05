@@ -36,8 +36,10 @@
 # the apt-get command), paseka-connectors.service and paseka-hive-mcp.service the keys their
 # daemons require in paseka.toml, paseka-night.timer a [night] table there and
 # paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it, and
-# paseka-backup-replicate.service [replication] enabled = true in backup.toml beside it, the age
-# key `paseka-backup plan` names and litestream in ~/.local/bin or on PATH. While replication is
+# paseka-backup-replicate.service with paseka-backup-replica-watch.timer and
+# paseka-backup-replica-check.timer [replication] enabled = true in backup.toml beside it, the age
+# key `paseka-backup plan` names and the litestream the unit runs, ~/.local/bin's or else the first
+# on the user manager's PATH, of version 0.3.14 or a later 0.3. While replication is
 # enabled and no litestream is there, it downloads the Litestream release of litestream.toml
 # beside this script, x86_64 only, and installs its litestream (mode 0755) into ~/.local/bin after
 # the archive matches the pinned sha256, recorded like the unit files. In any profile, while
@@ -97,7 +99,8 @@ minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service pase
 hive_units="paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
-  paseka-backup.timer paseka-backup-replicate.service"
+  paseka-backup.timer paseka-backup-replicate.service paseka-backup-replica-watch.timer
+  paseka-backup-replica-check.timer"
 # The user units that reach a system unit's socket: the engine's (runbook part 6.3) and, for the
 # backup's root command states, paseka-priv's (ADR-0118 section 12).
 client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain
@@ -223,15 +226,45 @@ litestream_step() {
   echo "installed $bindir/litestream, Litestream $ls_version checked against the sha256 of $pinned"
 }
 
-# Sets $lacks to what paseka-backup-replicate.service needs at start and this install lacks:
-# replication enabled, litestream and the age key of `paseka-backup plan`.
+# Sets $unit_ls to the litestream paseka-backup-replicate.service runs: $bindir's, else the first
+# on the user manager's PATH; empty when there is none.
+unit_litestream() {
+  unit_ls=""
+  if [ -x "$bindir/litestream" ]; then
+    unit_ls=$bindir/litestream
+    return 0
+  fi
+  manager_path=$(systemctl --user show-environment 2> /dev/null < /dev/null | sed -n 's/^PATH=//p' | head -n 1)
+  saved_ifs=$IFS
+  IFS=:
+  for dir in $manager_path; do
+    case "$dir" in /*) ;; *) continue ;; esac
+    if [ -f "$dir/litestream" ] && [ -x "$dir/litestream" ]; then
+      unit_ls=$dir/litestream
+      break
+    fi
+  done
+  IFS=$saved_ifs
+}
+
+# Sets $lacks to what paseka-backup-replicate.service and its watch and check timers need at start
+# and this install lacks: replication enabled, the litestream the unit runs at version 0.3.14 or a
+# later 0.3, and the age key of `paseka-backup plan`.
 replicate_lacks() {
   if ! replication_on; then
     lacks="$confdir/backup.toml lacks enabled = true in [replication]; set it (docs/runbooks/backup-restore.md)"
     return 0
   fi
-  if ! has_litestream; then
-    lacks="no litestream in $bindir or on PATH, which this script downloads only on x86_64; install Litestream v$(pin "$deploy/litestream.toml" litestream version) into $bindir"
+  ls_pinned=$(pin "$deploy/litestream.toml" litestream version)
+  unit_litestream
+  if [ -z "$unit_ls" ]; then
+    lacks="no litestream in $bindir or on the user manager's PATH, which this script downloads only on x86_64; install Litestream v$ls_pinned into $bindir"
+  else
+    ls_said=$("$unit_ls" version 2> /dev/null < /dev/null | head -n 1) || ls_said=""
+    case "$ls_said" in
+      v0.3.1[4-9] | v0.3.[2-9][0-9] | v0.3.[1-9][0-9][0-9]*) ;;
+      *) lacks="$unit_ls is Litestream ${ls_said:-of no readable version}, not 0.3.14 or a later 0.3; install Litestream v$ls_pinned into $bindir" ;;
+    esac
   fi
   "$bindir/paseka-backup" plan > "$work/plan" 2> "$work/plan.err" < /dev/null || true
   key=$(sed -n 's/^age key //p' "$work/plan" | head -n 1)
@@ -250,7 +283,7 @@ replicate_lacks() {
 unit_lacks() {
   lacks=""
   case "$1" in
-    paseka-backup-replicate.service)
+    paseka-backup-replicate.service | paseka-backup-replica-watch.timer | paseka-backup-replica-check.timer)
       replicate_lacks
       return 0 ;;
     paseka-backup.timer)

@@ -1,0 +1,15 @@
+# paseka replica check's timer (user unit, ADR-0118 section 16): starts
+# paseka-backup-replica-check.service once a week, away from the nightly backup, and at the next
+# start of the user manager after a week it missed. deploy/bootstrap.sh enables it together with
+# paseka-backup-replicate.service.
+[Unit]
+Description=paseka replica check, weekly
+
+[Timer]
+OnCalendar=Wed *-*-* 13:00:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=paseka-backup-replica-check.service
+
+[Install]
+WantedBy=timers.target

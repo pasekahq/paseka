@@ -2,8 +2,9 @@
 //! decoder of `backup.toml` and of the module manifests, the core's built-in manifest, `plan`, the
 //! spool, the database copies, the run of `backup` with restic, its retention and check, `init`,
 //! `snapshots`, `restore` and `restore-test`, the Litestream config of the replicated databases,
-//! the age key of their replicas, and `replicate` and `replica-restore`, which run Litestream; the
-//! repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
+//! the age key of their replicas, `replicate` and `replica-restore`, which run Litestream,
+//! `replica-watch` and `replica-check`, which watch and check the replicas; the repository `r2`
+//! comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -21,6 +22,7 @@ pub mod init;
 pub mod litestream;
 pub mod pattern;
 pub mod plan;
+pub mod replica;
 pub mod replicate;
 pub mod restic;
 pub mod restore;

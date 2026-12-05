@@ -795,7 +795,7 @@ fn replication_table_and_keys() {
             "[replication]\nsync_every = \"1m\"\n",
             2,
             "unknown keys in [replication]: sync_every; the keys are enabled, sync_interval, \
-             snapshot_interval, retention, dir"
+             snapshot_interval, retention, lag_alert, dir"
                 .into(),
         ),
         (
@@ -817,6 +817,21 @@ fn replication_table_and_keys() {
             "[replication]\nretention = \"0h\"\n",
             2,
             format!("retention {durations}"),
+        ),
+        (
+            "[replication]\nlag_alert = \"20 min\"\n",
+            2,
+            format!("lag_alert {durations}"),
+        ),
+        (
+            "[replication]\nlag_alert = \"0m\"\n",
+            2,
+            format!("lag_alert {durations}"),
+        ),
+        (
+            "[replication]\nlag_alert = 20\n",
+            2,
+            "lag_alert must be a string".into(),
         ),
         (
             "[replication]\ndir = \"replicas\"\n",

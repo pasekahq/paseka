@@ -22,6 +22,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<PATHS>` | The paths to move back, from step 5: the snapshot's paths outside `<SPOOL>`, and the source path of each database `restore` moved that lies under none of them. |
 | `<STAMP>` | The UTC time of step 6, `date -u +%Y%m%dT%H%M%SZ`. |
 | `<TAG>` | A tag that keeps a snapshot for good, e.g. `final-2026`. |
+| `<DB>`, `<OUTPUT>` | A replicated database as `plan` lists it, and a path that does not exist yet for its restored copy, e.g. `$HOME/replica-check.sqlite3`. |
 
 What the backup does. `paseka-backup backup`, the unit's command, reads
 `<CONFIG_HOME>/paseka/backup.toml` (where to back up to and how long to keep it; absent, one local
@@ -316,6 +317,7 @@ ${EDITOR:-vi} <CONFIG_HOME>/paseka/backup.toml   # [replication] with enabled = 
 test -e "$(dirname <KEY>)/age-identity" || ~/.local/bin/paseka-backup init
 sh <PASEKA_CHECKOUT>/deploy/bootstrap.sh --release-dir <RELEASE_DIR> --profile full
 systemctl --user status paseka-backup-replicate.service --no-pager
+systemctl --user list-timers 'paseka-backup-replica-*' --no-pager
 ```
 
 Expected: `plan` prints each replicated database with its replica, a line `age key <file>`, and
@@ -326,14 +328,41 @@ ReadWritePaths=-<dir>`; write those lines without their first word under `[Servi
 as for the backup's drop-in in step 1. `init` writes the age key with mode 0600 when it is absent;
 keep a copy apart from the host with `<KEY>`, since no replica can be read without it. The bootstrap
 installs the pinned Litestream into `~/.local/bin` when none is there or on `PATH`, and enables and
-starts `paseka-backup-replicate.service` once replication is on, the age key exists and Litestream
-is there; otherwise it prints one line `skipped paseka-backup-replicate.service: ...` naming what is
-missing. `status` shows the unit `active (running)` with `litestream replicate` as its process.
+starts `paseka-backup-replicate.service` with `paseka-backup-replica-watch.timer` and
+`paseka-backup-replica-check.timer` once replication is on, the age key exists and the unit's
+Litestream is v0.3.14 or a later 0.3; otherwise it prints one line `skipped <unit>: ...` per unit
+naming what is missing. `status` shows the unit `active (running)` with `litestream replicate` as
+its process, and `list-timers` the watch every 30 minutes and the check on Wednesday.
 
 Pass: the unit is active and stays so. Fail: the unit restarts after a failure 5 s later; after
 its fifth start within 10 minutes it stays failed and `paseka-alert@paseka-backup-replicate.service`
 sends the owner one notice as in step 1. `journalctl --user -u paseka-backup-replicate -n 50
 --no-pager` has the line `paseka-backup: <step>: <reason>`, e.g. a database not in WAL mode.
 
+An alert from the watch, `paseka: paseka-backup-replica-watch.service failed on <host>`, means two
+checks in a row, 30 minutes apart, found a replica behind its database by more than `lag_alert`, a
+replica without a generation, the replicate unit not active, or the unit restarting; it comes once
+per episode. An alert from the check, `paseka: paseka-backup-replica-check.service failed`, means a
+replica did not restore, its copy failed its check, or the cache directory lacked the space. First
+commands:
+
+```sh
+journalctl --user -u paseka-backup-replica-watch -n 50 --no-pager
+journalctl --user -u paseka-backup-replica-check -n 50 --no-pager
+systemctl --user status paseka-backup-replicate.service --no-pager
+journalctl --user -u paseka-backup-replicate -n 50 --no-pager
+~/.local/bin/litestream generations -config <CACHE_HOME>/paseka-backup/litestream.yml <DB>
+systemctl --user start paseka-backup-replica-watch.service; echo "exit $?"
+```
+
+The watch's lines `paseka-backup: replica-watch: <cause>` name each cause: `<db> lags its replica by
+<n> s, above lag_alert <value>`, `<db> has no generation in its replica`, `paseka-backup-replicate.service
+is <state>, not active`, or `... restarted <n> times since the last check`; a line without a cause,
+such as Litestream missing, is the watch itself failing. The replicate unit's journal says why it
+stopped or restarts; `generations` shows each replica's `end`. Once the cause is fixed and the unit
+is active, the next watch prints `replica-watch: the episode ended: ...`. The check's journal has one
+line per database; `paseka-backup replica-restore <DB> <OUTPUT>` restores and checks one database by
+hand.
+
 Roll back: set `enabled = false` in `[replication]` and rerun the bootstrap, which disables and stops
-the unit; the next nightly run copies every database again.
+the unit and its two timers; the next nightly run copies every database again.

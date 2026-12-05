@@ -20,11 +20,13 @@ and its ``apt-get install``, and the four units whose configuration a fresh inst
 ``[night]`` added to ``paseka.toml`` making a rerun enable the night timer alone, an uninstall of such
 an install in another HOME, a rerun with a fake ``restic`` enabling the backup timer, in another
 HOME profile full with replication off downloading no Litestream and skipping
-``paseka-backup-replicate.service``, with ``[replication] enabled = true`` an asset of other bytes
-than the pin of ``deploy/litestream.toml`` refused with one line and nothing installed, the pinned
-one (which the fake GitHub serves at its path) installed as ``litestream`` 0755 and recorded while
-the unit is skipped naming ``paseka-backup init`` for the missing age key, the unit enabled once the
-key exists, disabled when replication is off again and ``litestream`` removed by the uninstall,
+``paseka-backup-replicate.service`` with its watch and check timers, with ``[replication] enabled =
+true`` an asset of other bytes than the pin of ``deploy/litestream.toml`` refused with one line and
+nothing installed, the pinned one (which the fake GitHub serves at its path) installed as
+``litestream`` 0755 and recorded while the three units are skipped naming ``paseka-backup init``
+for the missing age key, the units enabled together once the key exists, disabled together when
+replication is off again, skipped naming the version of a ``litestream`` printing v0.2.0, and
+``litestream`` removed by the uninstall,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
@@ -126,12 +128,16 @@ FULL_EXTRA = (
     "paseka-memory.service", "paseka-garden.service", "paseka-connectors.service",
     "paseka-hive-mcp.service", "paseka-uncertain.timer", "paseka-night.timer",
     "paseka-hive-watchdog.timer", "paseka-backup.timer", "paseka-backup-replicate.service",
+    "paseka-backup-replica-watch.timer", "paseka-backup-replica-check.timer",
 )
 REPLICATE = "paseka-backup-replicate.service"
+# The replicate unit with its watch and check timers, enabled and disabled together.
+REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
+                     "paseka-backup-replica-check.timer")
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 # The units of profile full left out until the configuration their daemons read exists.
 NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", "paseka-night.timer",
-                "paseka-hive-watchdog.timer", REPLICATE)
+                "paseka-hive-watchdog.timer", *REPLICATION_UNITS)
 NIGHT_TIMER = "paseka-night.timer"
 # The units a fresh profile full enables beside the minimal ones on a PATH without restic.
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
@@ -661,9 +667,11 @@ def run(release: Path, work: Path) -> bool:
 
     def replication() -> str:
         """Profile full with replication off downloads no Litestream and skips the replicate
-        unit; on, an asset of other bytes is refused with nothing installed, without the age key
-        litestream is installed 0755 and recorded and the unit skipped naming init, with the key
-        the unit is enabled; off again disables it, and an uninstall removes litestream."""
+        unit with its watch and check timers; on, an asset of other bytes is refused with nothing
+        installed, without the age key litestream is installed 0755 and recorded and the units
+        skipped naming init, with the key the units are enabled; off again disables them, on with
+        a litestream printing v0.2.0 skips them naming its version, and an uninstall removes
+        litestream."""
         other = work / "home-replication"
         other.mkdir()
         litestream = other / ".local/bin/litestream"
@@ -673,6 +681,16 @@ def run(release: Path, work: Path) -> bool:
 
         def replicate_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
             return [x for x in done.stdout.splitlines() if x.startswith(f"skipped {REPLICATE}: ")]
+
+        def skipped_together(done: subprocess.CompletedProcess[str]) -> list[str]:
+            """The one skipped line of each replication unit, all with the same reason."""
+            lines = [x for x in done.stdout.splitlines()
+                     if x.startswith(tuple(f"skipped {u}: " for u in REPLICATION_UNITS))]
+            reasons = {x.split(": ", 1)[1] for x in lines}
+            if len(lines) != len(REPLICATION_UNITS) or len(reasons) != 1:
+                raise Failure(f"want one skipped line per unit of {REPLICATION_UNITS} with one "
+                              f"reason, got {lines}")
+            return lines
 
         def downloads() -> int:
             return Fake.seen.count(LITESTREAM_PATH)
@@ -685,6 +703,7 @@ def run(release: Path, work: Path) -> bool:
 
         done = bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers))
         ok(done)
+        skipped_together(done)
         off = replicate_lines(done)
         if (len(off) != 1 or "[replication]" not in off[0] or downloads() or litestream.exists()
                 or REPLICATE in recorded(other)):
@@ -706,6 +725,7 @@ def run(release: Path, work: Path) -> bool:
                           f"{new_calls(calls)}")
         done = bootstrap(other, rerun)
         ok(done)
+        skipped_together(done)
         keyless = replicate_lines(done)
         record = (other / ".config/paseka/bootstrap.record").read_text(encoding="utf-8")
         if (len(keyless) != 1 or "paseka-backup init" not in keyless[0]
@@ -721,24 +741,38 @@ def run(release: Path, work: Path) -> bool:
         calls = len(bootstrap.calls())
         done = bootstrap(other, rerun)
         ok(done)
-        enable = [f"--user enable --now {REPLICATE}"]
-        if new_calls(calls) != enable or REPLICATE not in recorded(other) or downloads() != fetched:
+        enable = ["--user enable --now " + " ".join(REPLICATION_UNITS)]
+        if (new_calls(calls) != enable or not set(REPLICATION_UNITS) <= set(recorded(other))
+                or downloads() != fetched):
             raise Failure(f"with the key: calls {new_calls(calls)}, want {enable}; recorded "
                           f"{recorded(other)}; downloads {fetched} then {downloads()}")
         backup_toml.write_text(backup_config(enabled=False), encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(other, rerun)
         ok(done)
-        disable = [f"--user disable --now {REPLICATE}"]
-        if new_calls(calls) != disable or REPLICATE in recorded(other):
+        disable = ["--user disable --now " + " ".join(REPLICATION_UNITS)]
+        if new_calls(calls) != disable or set(REPLICATION_UNITS) & set(recorded(other)):
             raise Failure(f"replication off again: calls {new_calls(calls)}, want {disable}")
+        installed = litestream.read_bytes()
+        litestream.write_text("#!/bin/sh\necho v0.2.0\n", encoding="utf-8")
+        backup_toml.write_text(backup_config(enabled=True), encoding="utf-8")
+        calls = len(bootstrap.calls())
+        try:
+            done = bootstrap(other, rerun)
+        finally:
+            litestream.write_bytes(installed)
+        ok(done)
+        old = skipped_together(done)
+        if (new_calls(calls) or f"{litestream} is Litestream v0.2.0, not 0.3.14 or a later 0.3"
+                not in old[0]):
+            raise Failure(f"a litestream of v0.2.0: calls {new_calls(calls)}, lines {old}")
         done = bootstrap(other, ("--uninstall",))
         ok(done)
         if litestream.exists() or f"removed {litestream}" not in done.stdout:
             raise Failure(f"the uninstall left {litestream} or did not name it")
         return (f"off: {off[0]!r}, no download; a corrupted asset: {mismatch!r}; on without the "
                 f"key: litestream 0755 recorded, {keyless[0]!r}; with the key {enable}; off again "
-                f"{disable}; the uninstall removed litestream")
+                f"{disable}; v0.2.0: {old[0]!r}; the uninstall removed litestream")
 
     def sandboxed() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())

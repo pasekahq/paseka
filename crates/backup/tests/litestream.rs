@@ -372,3 +372,28 @@ fn replica_restore_refuses_an_unknown_database_an_existing_output_and_a_bad_time
     }
     assert_eq!(root.litestream_calls(), Vec::<Vec<String>>::new());
 }
+
+#[test]
+fn the_config_goes_through_a_temporary_of_this_process_and_leaves_another_runs_alone() {
+    let root = Root::new();
+    replicating(&root);
+    let config = config_file(&root);
+    let other = config.with_file_name("litestream.yml.tmp");
+    common::write(&other, "another run's temporary");
+
+    let out = root.run(&["replicate"]);
+
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    assert_eq!(
+        fs::read_to_string(&other).expect("the other temporary"),
+        "another run's temporary"
+    );
+    let mut left: Vec<String> = fs::read_dir(config.parent().expect("dir"))
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("litestream.yml"))
+        .collect();
+    left.sort();
+    assert_eq!(left, ["litestream.yml", "litestream.yml.tmp"]);
+    assert_eq!(root.litestream_recorded("mode", 2).trim(), "600");
+}

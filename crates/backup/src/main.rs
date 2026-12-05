@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use paseka_backup::day::Day;
 use std::path::Path;
 
-use paseka_backup::{Dirs, config, init, litestream, plan, replicate, restore, run};
+use paseka_backup::{Dirs, config, init, litestream, plan, replica, replicate, restore, run};
 
 const HELP: &str = "\
 paseka-backup: one backup of paseka's modules over restic.
@@ -27,6 +27,12 @@ paseka-backup: one backup of paseka's modules over restic.
                          litestream restore of the replicated DB into the absent
                          OUTPUT at the RFC 3339 TIME, by default the latest
                          position, then integrity_check of OUTPUT
+  paseka-backup replica-watch
+                         the lag of each replica and the replicate unit's state;
+                         the second bad check in a row exits 1, once per episode
+  paseka-backup replica-check
+                         each replica's latest position restored under the cache
+                         directory, checked by size and removed, after the spool lock
   paseka-backup snapshots [REPO]
                          restic snapshots of REPO, by default the first repository
   paseka-backup restore REPO TARGET [SNAPSHOT]
@@ -90,6 +96,12 @@ fn main() -> ExitCode {
                 &mut stdout,
             )
         }),
+        ["replica-watch"] => {
+            run(|config, dirs| replica::replica_watch(config, dirs, &parent_env(), &mut stdout))
+        }
+        ["replica-check"] => {
+            run(|config, dirs| replica::replica_check(config, dirs, &parent_env(), &mut stdout))
+        }
         ["init"] => run(|config, dirs| init::init(config, dirs, &parent_env(), &mut stdout)),
         ["snapshots", repo @ ..] if repo.len() <= 1 => run(|config, dirs| {
             restore::snapshots(

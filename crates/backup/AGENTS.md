@@ -35,11 +35,15 @@ replicas' directory, and prints the age key's line and the lines of the drop-in 
 file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
 is `replicate`, which checks each database's WAL header and replaces itself with
 `litestream replicate`, and `replica-restore`, which runs `litestream restore` and checks the
-output. Both find Litestream as restic is found, require v0.3.14 or a later 0.3, write the config
-0600 under the cache directory and give Litestream the R2 keys and the age key in its environment
-only. Tests run the fake litestream of `tests/common`; the real one, pinned in
-`deploy/litestream.toml`, runs only in CI job `systemd-units` (`ci/backup_run.py round-trip` and
-`ci/units_run.py`, the unit).
+output; `src/replica.rs` is `replica-watch`, the lag of each replica from `litestream generations`
+and the replicate unit's state from `systemctl --user show`, alerting once per episode through its
+state file in the cache directory, and `replica-check`, which restores each replica after the
+spool's lock and checks the copy as `src/sqlite.rs` checks one. They find Litestream as restic
+is found, require v0.3.14 or a later 0.3, write the config 0600 under the cache directory and give
+Litestream the R2 keys and the age key in its environment only. Tests run the fake litestream and
+the fake `systemctl` of `tests/common`; the real Litestream, pinned in `deploy/litestream.toml`,
+and the real user manager run only in CI job `systemd-units` (`ci/backup_run.py round-trip` and
+`ci/units_run.py`, the units).
 `ci/release.sh` builds the binary static for musl and `deploy/install.sh` installs it with the others.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:

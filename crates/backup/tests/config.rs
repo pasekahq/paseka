@@ -49,6 +49,7 @@ fn default_replication(d: &Dirs) -> Replication {
         sync_interval: "1m".into(),
         snapshot_interval: "168h".into(),
         retention: "504h".into(),
+        lag_alert: "20m".into(),
         dir: d.data().join("replica"),
         databases: Vec::new(),
     }

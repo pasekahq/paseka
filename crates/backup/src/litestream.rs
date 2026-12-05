@@ -5,8 +5,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,7 +22,8 @@ use crate::replicate::{
 use crate::restic::{ended, find_program, parse_dotted};
 use crate::restore::{Utc, parse_restic_time};
 use crate::run::Report;
-use crate::{Dirs, age, create_private, shown, sqlite, unwritable};
+use crate::spool::write_atomic;
+use crate::{Dirs, age, shown, sqlite, unwritable};
 
 /// The oldest Litestream accepted; a later one must keep its major and minor version.
 pub const MIN_VERSION: (u64, u64, u64) = (0, 3, 14);
@@ -31,8 +33,8 @@ pub const NO_MATCH: &str = "no matching backups found";
 const WAL_VERSIONS: [u8; 2] = [2, 2];
 
 /// Litestream with its environment and the config file it reads.
-struct Litestream {
-    program: PathBuf,
+pub(crate) struct Litestream {
+    pub(crate) program: PathBuf,
     env: Vec<(OsString, OsString)>,
     config: PathBuf,
 }
@@ -145,7 +147,7 @@ fn restore_checked(
         let (Some((text, utc)), true) = (at, first.no_match()) else {
             return Err(first.failure(report, step));
         };
-        match litestream.last_end(db)? {
+        match litestream.last_end(db, step)? {
             Some(end) if utc >= end => {}
             _ => return Err(first.failure(report, step)),
         }
@@ -175,7 +177,7 @@ fn restore_checked(
 }
 
 /// The one line of a command refused while `[replication] enabled` is false.
-fn refuse_off(config: &Config, step: &str) -> Result<(), String> {
+pub(crate) fn refuse_off(config: &Config, step: &str) -> Result<(), String> {
     if config.replication.enabled {
         Ok(())
     } else {
@@ -185,7 +187,7 @@ fn refuse_off(config: &Config, step: &str) -> Result<(), String> {
 
 /// Litestream ready to run: replication on with a database, the age key read, the program found
 /// and its version checked, and the config written.
-fn prepare(
+pub(crate) fn prepare(
     config: &Config,
     dirs: &Dirs,
     parent: &[(OsString, OsString)],
@@ -224,8 +226,8 @@ fn prepare(
 }
 
 /// What one Litestream call printed and how it ended.
-struct Called {
-    success: bool,
+pub(crate) struct Called {
+    pub(crate) success: bool,
     status: String,
     last: VecDeque<String>,
 }
@@ -236,7 +238,7 @@ impl Called {
     }
 
     /// Litestream's last lines to `report` and the failure line.
-    fn failure(&self, report: &mut Report<impl Write>, step: &str) -> String {
+    pub(crate) fn failure(&self, report: &mut Report<impl Write>, step: &str) -> String {
         for line in &self.last {
             report.line(format_args!("{step} litestream: {line}"));
         }
@@ -294,7 +296,12 @@ impl Litestream {
     }
 
     /// `litestream restore` of `db` into `output`, at `time` when given.
-    fn restore(&self, db: &Path, output: &Path, time: Option<&str>) -> Result<Called, String> {
+    pub(crate) fn restore(
+        &self,
+        db: &Path,
+        output: &Path,
+        time: Option<&str>,
+    ) -> Result<Called, String> {
         let mut command = self.command();
         command
             .arg("restore")
@@ -309,31 +316,49 @@ impl Litestream {
         self.call(command, |_| {})
     }
 
-    /// The latest `end` of `litestream generations` of `db`, none without a generation.
-    fn last_end(&self, db: &Path) -> Result<Option<Utc>, String> {
+    /// The latest `end` of `litestream generations` of `db`, none without a generation. The output
+    /// must be its header `name generation lag start end`, then one row of those five columns per
+    /// generation with RFC 3339 times; `step` names the command in a failure.
+    pub(crate) fn last_end(&self, db: &Path, step: &str) -> Result<Option<Utc>, String> {
         let mut command = self.command();
         command
             .arg("generations")
             .arg("-config")
             .arg(&self.config)
             .arg(db);
+        let mut header = false;
+        let mut unread: Option<String> = None;
         let mut end: Option<Utc> = None;
         let called = self.call(command, |line| {
             let words: Vec<&str> = line.split_whitespace().collect();
-            if let [_, _, _, _, last] = words.as_slice()
-                && let Some(utc) = parse_restic_time(last)
-            {
-                end = end.max(Some(utc));
+            match (header, words.as_slice()) {
+                (false, ["name", "generation", "lag", "start", "end"]) => header = true,
+                (true, [_, _, _, start, last]) => {
+                    match (parse_restic_time(start), parse_restic_time(last)) {
+                        (Some(_), Some(utc)) => end = end.max(Some(utc)),
+                        _ => {
+                            unread.get_or_insert_with(|| printable(line.as_bytes()));
+                        }
+                    }
+                }
+                _ => {
+                    unread.get_or_insert_with(|| printable(line.as_bytes()));
+                }
             }
         })?;
-        if called.success {
-            Ok(end)
-        } else {
-            Err(format!(
-                "paseka-backup: replica-restore: litestream generations {}: {}",
+        let fail =
+            |reason: String| format!("paseka-backup: {step}: litestream generations {reason}");
+        if !called.success {
+            return Err(fail(format!(
+                "{}: {}",
                 called.status,
                 called.last.back().map_or("", String::as_str)
-            ))
+            )));
+        }
+        match (unread, header) {
+            (Some(line), _) => Err(fail(format!("printed a line it cannot read: \"{line}\""))),
+            (None, false) => Err(fail("printed no header".to_owned())),
+            (None, true) => Ok(end),
         }
     }
 
@@ -407,20 +432,16 @@ fn wal_mode(db: &Replicated) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `text` into `file` through a new temporary file of mode 0600, its directory made 0700.
+/// Writes `text` into `file` through a temporary file of this process, mode 0600, its directory
+/// made 0700.
 fn write_config(file: &Path, text: &str) -> Result<(), String> {
     let fail = |e: std::io::Error| unwritable("litestream", file, &e);
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    match fs::remove_file(&tmp) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(fail(e)),
-        _ => {}
+    if let Some(dir) = file.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(fail)?;
     }
-    create_private(&tmp, text.as_bytes())
-        .and_then(|()| fs::rename(&tmp, file))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            fail(e)
-        })
+    write_atomic(file, text.as_bytes()).map_err(fail)
 }

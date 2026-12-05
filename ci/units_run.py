@@ -45,8 +45,16 @@ release of ``deploy/litestream.toml`` in ``~/.local/bin``: with the properties o
 that section it starts, stays active without a restart, and a row committed to the database is in
 the output of ``paseka-backup replica-restore`` within a few sync intervals. Its ``OnFailure=`` is
 ``paseka-alert@paseka-backup-replicate.service``; with the database out of WAL mode it ends failed
-at its start limit and that alert sends one notice to the owner naming the unit. Those files are
-removed at the end.
+at its start limit and that alert sends one notice to the owner naming the unit. Before that,
+``paseka-backup-replica-watch.service`` and ``paseka-backup-replica-check.service`` must name their
+own ``paseka-alert@`` instance in ``OnFailure=``; the watch, started by hand, must succeed and send
+nothing while the replicate unit is active and in sync; with that unit stopped the second watch in
+a row must end ``Result=exit-code`` with the stopped unit as its cause in its journal and one
+notice to the owner naming the watch, and a third must succeed and send nothing more; once the
+replicate unit runs again a watch must succeed with its episode-ended line. The check must restore
+and check the database with one line and remove the copy, and ``replica-restore`` at a time after
+the replica's last segment must restore the latest position through the real Litestream's no-match
+answer and its ``generations`` table. Those files are removed at the end.
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -131,6 +139,11 @@ ALERT = "paseka-alert@paseka-backup.service"
 # Continuous replication (ADR-0118 section 16) and its failure alert.
 REPLICATE = "paseka-backup-replicate.service"
 REPLICATE_ALERT = "paseka-alert@paseka-backup-replicate.service"
+# The watch and the check of the replicas, oneshots their timers start, and their failure alerts.
+REPLICA_WATCH = "paseka-backup-replica-watch.service"
+REPLICA_CHECK = "paseka-backup-replica-check.service"
+REPLICA_ALERTS = {REPLICA_WATCH: "paseka-alert@paseka-backup-replica-watch.service",
+                  REPLICA_CHECK: "paseka-alert@paseka-backup-replica-check.service"}
 # ADR-0118 section 16, as `systemctl show` prints them; a scheduling class may print as a number.
 REPLICATE_PROPERTIES = {
     "Slice": {"background.slice"}, "Nice": {"19"}, "IOSchedulingClass": {"3", "idle"},
@@ -1574,8 +1587,9 @@ class Replication:
         return f"plan named {lines} for {self.dropin.name}, the age key present"
 
     def cleanup(self) -> None:
-        systemctl("stop", REPLICATE)
-        systemctl("reset-failed", REPLICATE, REPLICATE_ALERT)
+        systemctl("stop", REPLICATE, *REPLICA_ALERTS)
+        systemctl("reset-failed", REPLICATE, REPLICATE_ALERT, *REPLICA_ALERTS,
+                  *REPLICA_ALERTS.values())
         for path in (self.backup_toml, self.dropin, self.litestream):
             path.unlink(missing_ok=True)
         for path in (self.manifests, self.dropin.parent, *self.made):
@@ -1629,6 +1643,119 @@ def replicate_runs(replication: Replication) -> str:
     restored = replica_holds(replication, 1)
     return (f"active as pid {pid} for {REPLICA_HOLD_SECONDS} s, no restart; a committed row in "
             f"the replica: {restored!r}")
+
+
+def oneshot(unit: str, result: str) -> dict[str, str]:
+    """Starts the oneshot ``unit`` anew and waits for it; a Failure unless it ended ``result``."""
+    before = show(unit, "InvocationID")["InvocationID"]
+    done = systemctl("start", unit)
+    state = show(unit, "Result", "ExecMainStatus", "InvocationID")
+    if state["Result"] != result or state["InvocationID"] == before:
+        raise Failure(f"systemctl --user start {unit}: exit {done.returncode} "
+                      f"{done.stderr.strip()}; {state}, not {result}; journal: "
+                      f"{journal_cause(unit)}")
+    return state
+
+
+def replica_units() -> str:
+    """Each replica unit's `OnFailure=` names its own alert."""
+    for unit, alert in REPLICA_ALERTS.items():
+        deps = show(unit, "OnFailure")["OnFailure"]
+        if deps != alert:
+            raise Failure(f"{unit} has OnFailure={deps}, not {alert}")
+    return ", ".join(f"{u} OnFailure={a}" for u, a in REPLICA_ALERTS.items())
+
+
+def watch_in_sync(api: FakeBotApi) -> str:
+    """With the replicate unit active and its replica in sync, the watch ends with success and
+    nothing is sent."""
+    before = len(api.sent)
+    since = int(time.time())
+    oneshot(REPLICA_WATCH, "success")
+    line = poll(f"the in-sync line of {REPLICA_WATCH}", ALERT_TIMEOUT,
+                lambda: journal(REPLICA_WATCH, since, "databases within lag_alert"))[-1]
+    time.sleep(ALERT_HOLD_SECONDS)
+    if api.sent[before:]:
+        raise Failure(f"{REPLICA_WATCH} in sync, yet the Bot API got {api.sent[before:]}")
+    return f"{REPLICA_WATCH} success, nothing sent: {line!r}"
+
+
+def watch_episode(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
+    """With the replicate unit stopped, the first watch succeeds, the second exits 1 and its alert
+    sends one notice to the owner naming the watch, whose journal names the stopped replicate unit
+    as the cause; a third run sends nothing more."""
+    alert = REPLICA_ALERTS[REPLICA_WATCH]
+    systemctl("stop", REPLICATE)
+    before = len(api.sent)
+    since = int(time.time())
+    oneshot(REPLICA_WATCH, "success")
+    oneshot(REPLICA_WATCH, "exit-code")
+    poll(f"notice of {alert}", ALERT_TIMEOUT, lambda: api.sent[before:])
+    alert_ended(REPLICA_WATCH, alert, ("inactive",), api, since, ALERT_TIMEOUT)
+    cause = f"paseka-backup: replica-watch: {REPLICATE} is inactive, not active"
+    caused = poll(f"the cause line of {REPLICA_WATCH}", ALERT_TIMEOUT,
+                  lambda: journal(REPLICA_WATCH, since, cause))
+    oneshot(REPLICA_WATCH, "success")
+    time.sleep(ALERT_HOLD_SECONDS)
+    sent = api.sent[before:]
+    want = (f"paseka: {REPLICA_WATCH} failed on ", f"journalctl --user -u {REPLICA_WATCH}")
+    owner = values["telegram.owner_ids"]
+    if len(sent) != 1:
+        raise Failure(f"three bad watches sent {len(sent)} notices: {sent}")
+    if sent[0]["chat_id"] != owner or not all(w in sent[0]["text"] for w in want):
+        raise Failure(f"{alert} sent {sent[0]}, want chat {owner} and {want}")
+    return (f"{REPLICATE} stopped: three watches, one notice {sent[0]['text']!r}; the journal: "
+            f"{caused[-1]!r}")
+
+
+def watch_ended(api: FakeBotApi) -> str:
+    """After the replicate unit starts again, a good watch prints the episode-ended line and
+    sends nothing."""
+    done = systemctl("start", REPLICATE)
+    if done.returncode != 0:
+        raise Failure(f"systemctl --user start {REPLICATE}: {done.stderr.strip()}")
+    running(REPLICATE, START_TIMEOUT)
+    before = len(api.sent)
+    since = int(time.time())
+    oneshot(REPLICA_WATCH, "success")
+    line = poll(f"the episode-ended line of {REPLICA_WATCH}", ALERT_TIMEOUT,
+                lambda: journal(REPLICA_WATCH, since, "replica-watch: the episode ended"))[-1]
+    time.sleep(ALERT_HOLD_SECONDS)
+    if api.sent[before:]:
+        raise Failure(f"the episode's end sent {api.sent[before:]}")
+    return f"{REPLICATE} active again: {line!r}"
+
+
+def replica_check(replication: Replication) -> str:
+    """With the replicate unit active, the check restores and checks the one replicated database
+    with one line, removes the copy and ends with success."""
+    since = int(time.time())
+    oneshot(REPLICA_CHECK, "success")
+    want = f" {replication.db}: the latest position restored, integrity check ok"
+    lines = poll(f"the line of {REPLICA_CHECK}", ALERT_TIMEOUT,
+                 lambda: journal(REPLICA_CHECK, since, "replica-check: "))
+    if len(lines) != 1 or not lines[0].startswith("replica-check: synthetic/") \
+            or not lines[0].endswith(want):
+        raise Failure(f"{REPLICA_CHECK} printed {lines}, not one line ending {want!r}")
+    copies = replication.dirs["home"] / ".cache/paseka-backup/replica-check"
+    if copies.exists():
+        raise Failure(f"{REPLICA_CHECK} left {copies}: {sorted(copies.iterdir())}")
+    return f"{REPLICA_CHECK} success: {lines[0]!r}, {copies} removed"
+
+
+def replica_restore_after_end(replication: Replication) -> str:
+    """The real Litestream answers a time after the replica's last segment with no match;
+    `replica-restore` then restores the latest position, read from its `generations` table."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    out = replication.work / "restored-after-end.sqlite3"
+    done = replication.run("replica-restore", str(replication.db), str(out), at)
+    want = [f"replica-restore: {replication.db}: the replica ends before {at}; restoring its "
+            "latest position",
+            f"replica-restore: {replication.db} -> {out} (latest): integrity_check ok"]
+    if done.returncode != 0 or done.stdout.splitlines() != want:
+        raise Failure(f"replica-restore at {at}: exit {done.returncode}, stdout "
+                      f"{done.stdout.splitlines()}, not {want}; stderr {done.stderr.strip()}")
+    return f"{want[0]!r}, then {want[1]!r}"
 
 
 def replicate_alert(replication: Replication, api: FakeBotApi,
@@ -1862,9 +1989,33 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         try:
             if notices.check(starts, f"{mode} {REPLICATE} config", replication.setup):
                 passed &= notices.check(
+                    starts, f"{mode} replica units' alerts", replica_units,
+                )
+                replicates = notices.check(
                     starts, f"{mode} {REPLICATE} replicates",
                     lambda: replicate_runs(replication),
                 )
+                passed &= replicates
+                if replicates:
+                    passed &= notices.check(
+                        starts, f"{mode} {REPLICA_WATCH} in sync", lambda: watch_in_sync(api),
+                    )
+                    passed &= notices.check(
+                        starts, f"{mode} {REPLICA_WATCH} episode: one notice",
+                        lambda: watch_episode(api, values),
+                    )
+                    passed &= notices.check(
+                        starts, f"{mode} {REPLICA_WATCH} episode ended",
+                        lambda: watch_ended(api),
+                    )
+                    passed &= notices.check(
+                        starts, f"{mode} {REPLICA_CHECK} restores",
+                        lambda: replica_check(replication),
+                    )
+                    passed &= notices.check(
+                        starts, f"{mode} replica-restore after the replica's end",
+                        lambda: replica_restore_after_end(replication),
+                    )
                 passed &= notices.check(
                     starts, f"{mode} {REPLICATE} failed: one notice",
                     lambda: replicate_alert(replication, api, values),
@@ -1906,7 +2057,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         return passed
     finally:
         systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG, BACKUP, ALERT, REPLICATE,
-                  REPLICATE_ALERT)
+                  REPLICATE_ALERT, *REPLICA_ALERTS, *REPLICA_ALERTS.values())
         systemctl("stop", "paseka-connector-*.service")
         api.release.set()
         api.shutdown()
