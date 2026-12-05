@@ -181,7 +181,7 @@ fn the_store_is_created_with_its_tables_and_schema_version() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(tables, ["record", "revision", "source"]);
+    assert_eq!(tables, ["mark", "record", "revision", "source"]);
     drop(conn);
     let Store {
         _dir, path, layer, ..

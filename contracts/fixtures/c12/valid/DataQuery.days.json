@@ -1,0 +1,8 @@
+{
+  "type": "meal",
+  "from": "2026-01-01",
+  "to": "2026-01-14",
+  "deleted": true,
+  "after": 120,
+  "limit": 500
+}

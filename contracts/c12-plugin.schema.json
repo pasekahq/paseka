@@ -23,7 +23,7 @@
     },
     "ToolName": {
       "type": "string",
-      "description": "A tool's name, `<plugin>_<operation>` by convention; unique among the tools of every installed plugin.",
+      "description": "A tool's name, `<plugin>_<operation>` by convention; unique among the tools of every installed plugin. `data_query` is the host's own tool and never a plugin's.",
       "pattern": "^[a-z][a-z0-9_]{0,63}$"
     },
     "EventName": {
@@ -605,11 +605,12 @@
     },
     "DataType": {
       "type": "string",
-      "description": "A core data type (ADR-0167 section 2): its records travel as the event `data.<type>`. A stored type is kept by the core, a delivered one is routed to its readers: `steps_day` is `StepsDay` (delivered), `workout` is `Workout` (delivered), `weight` is `Weight` (stored). The names `sleep`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first reader.",
+      "description": "A core data type (ADR-0167 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`, `weight` is `Weight` and `meal` is `Meal`. `meal` is kept by the core's data layer: a writer's records are filed there, a reader queries them with the host's tool `data_query` (`DataQuery`), and a reader whose `[[reads]]` names a tool gets `data.meal` from emitter `core` with the changed `DataRecord`s (`DataChangePayload`). `steps_day`, `workout` and `weight` are routed to their readers' tools. The names `sleep`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first reader.",
       "enum": [
         "steps_day",
         "workout",
-        "weight"
+        "weight",
+        "meal"
       ]
     },
     "Writes": {
@@ -625,7 +626,7 @@
         },
         "replay": {
           "$ref": "#/$defs/ToolName",
-          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; required for a connector and for a delivered type. The host calls it with face `host` and args `type` (and optionally `from`, a `Day`) when a reader of the type is turned on, or the writer is turned on while one is."
+          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; required for a connector and for a type routed to its readers. The host calls it with face `host` and args `type` (and optionally `from`, a `Day`). For a routed type: when a reader of the type is turned on, or the writer is turned on while one is. For `meal`: when the type gains its first enabled reader, and once on the package's first run as its writer."
         }
       }
     },
@@ -642,7 +643,7 @@
         },
         "tool": {
           "$ref": "#/$defs/ToolName",
-          "description": "Its tool the host calls with face `host` and each `data.<type>` event of any writer, whatever the emitter; idempotent on each record's `source_ref`. Required for a delivered type; a reader without it gets no event."
+          "description": "Its tool the host calls with face `host` and each `data.<type>` event; idempotent on each record's `source_ref`. For a routed type the events of every writer, whatever the emitter; required for such a type. For `meal` the events of emitter `core` with the changed `DataRecord`s (`DataChangePayload`). A reader without it gets no event."
         }
       }
     },
@@ -855,6 +856,298 @@
           "description": "The records.",
           "items": {
             "$ref": "#/$defs/Weight"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
+    "Meal": {
+      "type": "object",
+      "description": "A record of `meal` (ADR-0167 sections 2 and 4.3): one meal's totals over its items, never merged with another meal.",
+      "required": [
+        "source_ref",
+        "at",
+        "at_local",
+        "day",
+        "energy_kcal",
+        "protein_g",
+        "fat_g",
+        "carbs_g",
+        "estimate"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "at": {
+          "type": "string",
+          "description": "When, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "at_local": {
+          "type": "string",
+          "description": "The local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The logical day of the meal."
+        },
+        "energy_kcal": {
+          "type": "number",
+          "description": "Energy, kcal, at least 0 with at most one decimal.",
+          "minimum": 0
+        },
+        "protein_g": {
+          "type": "number",
+          "description": "Protein, grams, at least 0 with at most one decimal.",
+          "minimum": 0
+        },
+        "fat_g": {
+          "type": "number",
+          "description": "Fat, grams, at least 0 with at most one decimal.",
+          "minimum": 0
+        },
+        "carbs_g": {
+          "type": "number",
+          "description": "Carbohydrates, grams, at least 0 with at most one decimal.",
+          "minimum": 0
+        },
+        "estimate": {
+          "type": "boolean",
+          "description": "Some value is a best guess."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "`true`: the writer no longer has the meal; the layer marks its path removed and deletes the record."
+        }
+      }
+    },
+    "MealPayload": {
+      "type": "object",
+      "description": "The payload of the event `data.meal`: 1 to 100 records; a longer history is several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/Meal"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
+    "DataSource": {
+      "type": "object",
+      "description": "One path of a `DataRecord`: a writer's record filed into it, kept when its source removed it.",
+      "required": [
+        "source",
+        "writer",
+        "source_ref",
+        "delivered",
+        "last_seen",
+        "removed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "The writing package's name, or `hand` for the owner's own entry (a `source_ref` whose `<what>` is `hand`).",
+          "minLength": 1
+        },
+        "writer": {
+          "$ref": "#/$defs/PluginName"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "delivered": {
+          "type": "object",
+          "description": "The record exactly as last delivered."
+        },
+        "last_seen": {
+          "type": "integer",
+          "description": "When it was last delivered, Unix seconds.",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "boolean",
+          "description": "Its source sent `deleted`."
+        }
+      }
+    },
+    "DataRecord": {
+      "type": "object",
+      "description": "A record of a stored type as the core's data layer shows it (ADR-0167 sections 3 and 6): its shown time and value and every path it came by. An instant has `at` and `at_local`; an interval has `start`, `start_local`, `end` and `end_local`.",
+      "required": [
+        "id",
+        "type",
+        "revision",
+        "day",
+        "value",
+        "corrected",
+        "deleted",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The record's id in the layer.",
+          "minimum": 1
+        },
+        "type": {
+          "$ref": "#/$defs/DataType"
+        },
+        "revision": {
+          "type": "integer",
+          "description": "The current revision, 1 for a record never changed.",
+          "minimum": 1
+        },
+        "at": {
+          "type": "string",
+          "description": "The instant, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "at_local": {
+          "type": "string",
+          "description": "The instant's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "start": {
+          "type": "string",
+          "description": "The interval's start, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "start_local": {
+          "type": "string",
+          "description": "The start's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "end": {
+          "type": "string",
+          "description": "The interval's end, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "end_local": {
+          "type": "string",
+          "description": "The end's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The record's own day, derived by the layer: the logical day of `at_local` for an instant."
+        },
+        "value": {
+          "type": "object",
+          "description": "The shown value: the type's value fields, for `meal` `energy_kcal`, `protein_g`, `fat_g`, `carbs_g` and `estimate`."
+        },
+        "corrected": {
+          "type": "boolean",
+          "description": "The owner corrected it."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "It is deleted, by its sources or by the owner."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Every path it came by, in the order they were linked.",
+          "items": {
+            "$ref": "#/$defs/DataSource"
+          }
+        }
+      }
+    },
+    "DataQuery": {
+      "type": "object",
+      "description": "The arguments of the host's tool `data_query` (ADR-0167 section 6), a `Call` open to a package whose `[[reads]]` has the type, for a type the core's data layer keeps: `from` and `to` together, or `ids`. The host answers `DataQueryResult` from the layer and runs no program.",
+      "required": [
+        "type",
+        "limit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/DataType"
+        },
+        "from": {
+          "$ref": "#/$defs/Day",
+          "description": "The first day, by the record's `day`."
+        },
+        "to": {
+          "$ref": "#/$defs/Day",
+          "description": "The last day, by the record's `day`, not before `from`."
+        },
+        "ids": {
+          "type": "array",
+          "description": "The records by id.",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "minItems": 1,
+          "maxItems": 500
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Deleted records too; false when absent."
+        },
+        "after": {
+          "type": "integer",
+          "description": "Only ids after this one: the `next` of the page before.",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many records, 1 to 500.",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "DataQueryResult": {
+      "type": "object",
+      "description": "The answer of `data_query`: one page of records in id order.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/DataRecord"
+          }
+        },
+        "next": {
+          "type": "integer",
+          "description": "The `after` of the next page, present while more follow.",
+          "minimum": 1
+        }
+      }
+    },
+    "DataChangePayload": {
+      "type": "object",
+      "description": "The payload of `data.<type>` from emitter `core` to a reader whose `[[reads]]` of a type the layer keeps names a tool: the records one filing changed (created, revised, deleted, or a path added or removed); more than 100 are several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The changed records as they are now.",
+          "items": {
+            "$ref": "#/$defs/DataRecord"
           },
           "minItems": 1,
           "maxItems": 100
@@ -1227,13 +1520,13 @@
         },
         "payload": {
           "type": "object",
-          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`): the host drops each record that does not validate and keeps the rest."
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`): the host drops each record that does not validate and keeps the rest."
         }
       }
     },
     "Event": {
       "type": "object",
-      "description": "An event as the host delivers it to a listener (`[[on]]`) or a reader (`[[reads]]` with a `tool`): from its outbox, at least once and in order per emitter.",
+      "description": "An event as the host delivers it to a listener (`[[on]]`) or a reader (`[[reads]]` with a `tool`): from its outbox, at least once and in order per emitter. A reader of `meal` gets `data.meal` from emitter `core` (`DataChangePayload`), never a writer's event.",
       "required": [
         "id",
         "name",
@@ -1307,7 +1600,7 @@
     },
     "Call": {
       "type": "object",
-      "description": "A stdout line before the `Response`: the program asks the host to run a `read` tool of a plugin in its `[[uses]]` (depth one). The host answers with one `CallResult` line on stdin.",
+      "description": "A stdout line before the `Response`: the program asks the host to run a `read` tool of a plugin in its `[[uses]]` (depth one), or the host's own tool `data_query` (`DataQuery`, answered with `DataQueryResult`). The host answers with one `CallResult` line on stdin.",
       "required": [
         "type",
         "tool",

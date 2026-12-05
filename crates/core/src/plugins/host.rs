@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::Settings;
+use super::layer::Layer;
 use super::manifest::{self, Package, hex, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
@@ -48,13 +49,14 @@ const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
 const MAX_BACKOFF: i64 = 3_600;
 
-/// The host: its settings, the owner's zone, the registry, one lock per plugin and the OAuth
-/// consents waiting for their state.
+/// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin
+/// and the OAuth consents waiting for their state.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
     zone: Zone,
     registry: Mutex<Registry>,
+    layer: Mutex<Layer>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     runs: AtomicU64,
     wake: (Mutex<bool>, Condvar),
@@ -153,11 +155,11 @@ pub fn in_range(version: &str, range: &str) -> bool {
 }
 
 impl Host {
-    /// Opens the host of `settings`: its state directory (0700), its registry and the owner's
-    /// zone (UTC, said on stderr, when the zone cannot be read).
+    /// Opens the host of `settings`: its state directory (0700), its registry, its data layer
+    /// and the owner's zone (UTC, said on stderr, when the zone cannot be read).
     ///
     /// # Errors
-    /// The state directory or the registry cannot be made.
+    /// The state directory, the registry or the data layer cannot be made.
     pub fn open(settings: Settings) -> Result<Self, String> {
         fs::DirBuilder::new()
             .recursive(true)
@@ -165,6 +167,8 @@ impl Host {
             .create(&settings.state)
             .map_err(|e| format!("{}: {e}", settings.state.display()))?;
         let registry = Registry::open(&settings.state.join("host.sqlite"))?;
+        let layer = Layer::open(&settings.state.join("data.sqlite"), settings.day_start)
+            .map_err(|e| e.to_string())?;
         let dirs: Vec<&Path> = paseka_civil::ZONEINFO_DIRS.iter().map(Path::new).collect();
         let zone = match settings.timezone.as_deref() {
             Some(name) => Zone::named(name, &dirs),
@@ -178,6 +182,7 @@ impl Host {
             settings,
             zone,
             registry: Mutex::new(registry),
+            layer: Mutex::new(layer),
             locks: Mutex::new(HashMap::new()),
             runs: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
@@ -509,6 +514,9 @@ impl Host {
         };
         if response.ok {
             self.take_events(package, &response, now);
+            if may_call {
+                self.first_replays(package, tool, lang);
+            }
         }
         if on_behalf_of.is_none() && waiting::may_change(package, op, tool, request.args.as_ref()) {
             self.waiting_changed();
@@ -559,6 +567,9 @@ impl Host {
     /// The answer to a `Call` of `caller` (ADR-0129 section 7).
     fn relay(&self, caller: &Package, call: &Call, lang: &str, deadline: Instant) -> CallResult {
         let tool = call.tool.as_str();
+        if tool == data::QUERY {
+            return self.data_query(caller, &call.args);
+        }
         let uses = caller.manifest.uses.as_deref().unwrap_or_default();
         let Some(wanted) = uses.iter().find(|u| {
             u.tools
@@ -749,7 +760,9 @@ impl Host {
                 at: u64::try_from(d.at).unwrap_or(0),
                 payload,
             };
-            let outcome = if self.enabled(&d.listener) {
+            let outcome = if d.listener == data::LAYER {
+                self.file(&d, now)
+            } else if self.enabled(&d.listener) {
                 self.deliver(&d.listener, &d.tool, event).map(|_| ())
             } else {
                 Ok(())
@@ -1367,11 +1380,11 @@ impl Host {
 }
 
 /// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`:
-/// a `data.<type>` event goes to the readers of the type only, any other to its `[[on]]` rows.
+/// a `data.<type>` event as [`data::routes_among`] says, any other to its `[[on]]` rows.
 fn routes(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
     if data::in_namespace(name) {
         return data::data_type(name)
-            .map(|ty| data::readers_among(packages, ty))
+            .map(|ty| data::routes_among(packages, emitter, ty))
             .unwrap_or_default();
     }
     listeners_among(packages, emitter, name)

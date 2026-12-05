@@ -1,7 +1,8 @@
-//! The core data types through the plugin host (ADR-0160 sections 1 to 3, ADR-0167 sections 5
-//! and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
+//! The core data types through the plugin host (ADR-0160 sections 1 to 3, ADR-0167 sections 5,
+//! 6 and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
 //! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
-//! `[[on]]`, and `rogue` sends `data.workout` without writing it. Fictional data only.
+//! `[[on]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
+//! data layer, `diary` reads it with `data_query` and `coach` with a tool. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -492,4 +493,375 @@ fn a_writers_run_lists_its_types_that_an_enabled_package_reads() {
     assert_eq!(subscribed("scale"), Value::Null);
     host.disable("scale", "en").unwrap();
     assert_eq!(subscribed("garmin"), json!([]));
+}
+
+/// The writer of meals: `fake_keep` is its replay, `fake_call` asks the host.
+fn kitchen() -> String {
+    head("kitchen", "product")
+        + &tool("fake_data", "write")
+        + &tool("fake_keep", "write")
+        + &tool("fake_call", "read")
+        + &writes("meal", "fake_keep")
+}
+
+/// A reader of meals with no tool, which also reads workouts.
+fn diary() -> String {
+    head("diary", "product")
+        + &tool("fake_call", "read")
+        + &tool("fake_keep", "write")
+        + "\n[[reads]]\ntype = \"meal\"\n"
+        + &reads("workout", "fake_keep")
+}
+
+/// A reader of meals whose tool keeps each change event.
+fn coach() -> String {
+    head("coach", "product") + &tool("fake_keep", "write") + &reads("meal", "fake_keep")
+}
+
+fn meal(id: u32, at_local: &str, kcal: f64) -> Value {
+    json!({
+        "source_ref": format!("kitchen:meal:{id}"),
+        "at": format!("{}:00+03:00", at_local.replace(' ', "T")),
+        "at_local": at_local, "day": &at_local[..10],
+        "energy_kcal": kcal, "protein_g": 31.5, "fat_g": 12, "carbs_g": 60.2, "estimate": false
+    })
+}
+
+/// `kitchen` sends `records` as one `data.meal` event.
+fn send_meals(host: &Host, records: &[Value]) {
+    send(
+        host,
+        "kitchen",
+        &json!([{"name": "data.meal", "payload": {"records": records}}]),
+    );
+}
+
+/// The `CallResult` of `plugin`'s `data_query` with `args`.
+fn query(host: &Host, plugin: &str, args: &Value) -> Value {
+    let mut call = Map::new();
+    call.insert("tool".to_owned(), json!("data_query"));
+    call.insert("args".to_owned(), args.clone());
+    host.call(plugin, "fake_call", call, Face::Client, "en")
+        .unwrap()
+}
+
+fn january(extra: &Value) -> Value {
+    let mut args = json!({"type": "meal", "from": "2026-01-01", "to": "2026-01-31", "limit": 50});
+    args.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    args
+}
+
+#[test]
+fn a_writers_meals_are_filed_once_and_a_reader_queries_them_with_their_paths() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen()), ("diary", diary())]);
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    let records = [
+        meal(1, "2026-01-14 08:05", 410.0),
+        meal(2, "2026-01-14 13:20", 640.5),
+    ];
+    send_meals(&host, &records);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let answer = query(&host, "diary", &january(&json!({})));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let page = &answer["result"];
+    assert_eq!(page.get("next"), None);
+    let shown = page["records"].as_array().unwrap();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1]["type"], json!("meal"));
+    assert_eq!(shown[1]["at_local"], json!("2026-01-14 13:20"));
+    assert_eq!(shown[1]["day"], json!("2026-01-14"));
+    assert_eq!(shown[1]["revision"], json!(1));
+    assert_eq!(shown[1]["value"]["energy_kcal"], json!(640.5));
+    assert_eq!(shown[1]["value"]["estimate"], json!(false));
+    let path = &shown[1]["sources"][0];
+    assert_eq!(path["source_ref"], json!("kitchen:meal:2"));
+    assert_eq!(path["writer"], json!("kitchen"));
+    assert_eq!(path["source"], json!("kitchen"));
+    assert_eq!(path["removed"], json!(false));
+    assert_eq!(path["delivered"], records[1]);
+    // The same event again changes nothing.
+    send_meals(&host, &records);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let again = query(&host, "diary", &january(&json!({})));
+    let ids = |page: &Value| -> Vec<(Value, Value)> {
+        page["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].clone(), r["revision"].clone()))
+            .collect()
+    };
+    assert_eq!(ids(&again), ids(&answer));
+    assert_eq!(ids(&again).len(), 2);
+}
+
+#[test]
+fn a_deleted_meal_is_hidden_unless_the_query_asks_for_deleted_records() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen()), ("diary", diary())]);
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    send_meals(
+        &host,
+        &[
+            meal(1, "2026-01-14 08:05", 410.0),
+            meal(2, "2026-01-14 13:20", 640.5),
+        ],
+    );
+    let mut gone = meal(2, "2026-01-14 13:20", 640.5);
+    gone["deleted"] = json!(true);
+    send_meals(&host, &[gone]);
+    assert_eq!(host.deliver_due(now() + 1), 2);
+    let live = query(&host, "diary", &january(&json!({})));
+    let refs = |answer: &Value| -> Vec<Value> {
+        answer["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["sources"][0]["source_ref"].clone())
+            .collect()
+    };
+    assert_eq!(refs(&live), [json!("kitchen:meal:1")]);
+    let all = query(&host, "diary", &january(&json!({"deleted": true})));
+    assert_eq!(
+        refs(&all),
+        [json!("kitchen:meal:1"), json!("kitchen:meal:2")]
+    );
+    let deleted = &all["result"]["records"][1];
+    assert_eq!(deleted["deleted"], json!(true));
+    assert_eq!(deleted["sources"][0]["removed"], json!(true));
+}
+
+#[test]
+fn a_reader_with_a_tool_gets_the_cores_change_event_and_one_without_gets_none() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("coach", coach()),
+        ],
+    );
+    for name in ["kitchen", "diary", "coach"] {
+        host.enable(name, "en").unwrap();
+    }
+    let records = [
+        meal(1, "2026-01-14 08:05", 410.0),
+        meal(2, "2026-01-14 13:20", 640.5),
+    ];
+    send_meals(&host, &records);
+    // The writer's event goes to the layer only; its filing writes the change event.
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(kept(&scratch, "coach"), Vec::<Value>::new());
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let taken = kept(&scratch, "coach");
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    let event = &taken[0]["event"];
+    assert_eq!(taken[0]["face"], json!("host"));
+    assert_eq!(event["name"], json!("data.meal"));
+    assert_eq!(event["emitter"], json!("core"));
+    let changed = event["payload"]["records"].as_array().unwrap();
+    assert_eq!(changed.len(), 2);
+    assert_eq!(changed[0]["sources"][0]["delivered"], records[0]);
+    assert_eq!(changed[1]["value"]["energy_kcal"], json!(640.5));
+    assert_eq!(kept(&scratch, "diary"), Vec::<Value>::new());
+    // A redelivery changes nothing and tells nobody; a revised meal is one change.
+    send_meals(
+        &host,
+        &[records[0].clone(), meal(2, "2026-01-14 13:20", 700.0)],
+    );
+    host.deliver_due(now() + 1);
+    host.deliver_due(now() + 1);
+    let taken = kept(&scratch, "coach");
+    assert_eq!(taken.len(), 2, "{taken:?}");
+    let revised = taken[1]["event"]["payload"]["records"].as_array().unwrap();
+    assert_eq!(revised.len(), 1);
+    assert_eq!(revised[0]["revision"], json!(2));
+    assert_eq!(revised[0]["value"]["energy_kcal"], json!(700.0));
+}
+
+#[test]
+fn data_query_is_refused_to_a_non_reader_for_a_delivered_type_and_outside_its_limits() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen()), ("diary", diary())]);
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    let refused = |plugin: &str, args: &Value| -> (Value, String) {
+        let answer = query(&host, plugin, args);
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        let message = answer["refusal"]["message"].as_str().unwrap().to_owned();
+        assert!(!message.contains('\n'), "{message}");
+        (answer["refusal"]["code"].clone(), message)
+    };
+    assert_eq!(
+        refused("kitchen", &january(&json!({}))),
+        (
+            json!("not_allowed"),
+            "data_query: kitchen does not read meal".to_owned()
+        )
+    );
+    let (code, message) = refused("diary", &january(&json!({"type": "workout"})));
+    assert_eq!(code, json!("invalid"));
+    assert!(message.contains("workout is delivered"), "{message}");
+    for limit in [0, 501] {
+        let (code, message) = refused("diary", &january(&json!({"limit": limit})));
+        assert_eq!(code, json!("invalid"));
+        assert!(message.contains("limit is 1 to 500"), "{message}");
+    }
+    assert_eq!(
+        query(&host, "diary", &january(&json!({"limit": 500})))["ok"],
+        json!(true)
+    );
+}
+
+#[test]
+fn data_query_pages_with_next() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen()), ("diary", diary())]);
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    send_meals(
+        &host,
+        &[
+            meal(1, "2026-01-14 08:05", 410.0),
+            meal(2, "2026-01-14 13:20", 640.5),
+            meal(3, "2026-01-15 19:00", 520.0),
+        ],
+    );
+    host.deliver_due(now() + 1);
+    let first = query(&host, "diary", &january(&json!({"limit": 2})));
+    let ids = |answer: &Value| -> Vec<Value> {
+        answer["result"]["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect()
+    };
+    let shown = ids(&first);
+    assert_eq!(shown.len(), 2);
+    let next = first["result"]["next"].clone();
+    assert_eq!(next, shown[1]);
+    let second = query(
+        &host,
+        "diary",
+        &january(&json!({"limit": 2, "after": next})),
+    );
+    assert_eq!(ids(&second).len(), 1);
+    assert_eq!(second["result"].get("next"), None);
+    assert_ne!(ids(&second)[0], shown[1]);
+    let by_id = query(
+        &host,
+        "diary",
+        &json!({"type": "meal", "ids": [shown[1].clone()], "limit": 5}),
+    );
+    assert_eq!(ids(&by_id), [shown[1].clone()]);
+    let one_day = query(
+        &host,
+        "diary",
+        &json!({"type": "meal", "from": "2026-01-15", "to": "2026-01-15", "limit": 5}),
+    );
+    assert_eq!(one_day["result"]["records"][0]["day"], json!("2026-01-15"));
+    assert_eq!(ids(&one_day).len(), 1);
+}
+
+/// The `args` of each replay `kitchen` was asked for.
+fn replays(scratch: &Scratch) -> Vec<Value> {
+    kept(scratch, "kitchen")
+        .into_iter()
+        .map(|line| line["args"].clone())
+        .collect()
+}
+
+#[test]
+fn a_writers_first_run_replays_its_meals_once() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen())]);
+    host.enable("kitchen", "en").unwrap();
+    assert_eq!(replays(&scratch), [json!({"type": "meal"})]);
+    assert_eq!(kept(&scratch, "kitchen")[0]["face"], json!("host"));
+    send_meals(&host, &[meal(1, "2026-01-14 08:05", 410.0)]);
+    host.disable("kitchen", "en").unwrap();
+    host.enable("kitchen", "en").unwrap();
+    assert_eq!(replays(&scratch).len(), 1);
+    assert!(audit(&host, "kitchen").contains(&"replay of meal for core".to_owned()));
+}
+
+#[test]
+fn the_first_reader_of_meals_calls_the_writers_replay_and_a_second_does_not() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("coach", coach()),
+        ],
+    );
+    host.enable("kitchen", "en").unwrap();
+    let first_run = replays(&scratch).len();
+    host.enable("diary", "en").unwrap();
+    assert_eq!(replays(&scratch).len(), first_run + 1);
+    assert_eq!(replays(&scratch)[first_run], json!({"type": "meal"}));
+    host.enable("coach", "en").unwrap();
+    assert_eq!(replays(&scratch).len(), first_run + 1);
+    assert!(audit(&host, "kitchen").contains(&"replay of meal for diary".to_owned()));
+}
+
+#[test]
+fn a_meal_the_hosts_checks_refuse_is_not_filed() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen()), ("diary", diary())]);
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    let mut negative = meal(2, "2026-01-14 13:20", -5.0);
+    negative["protein_g"] = json!(10);
+    let mut fine = meal(3, "2026-01-14 19:00", 300.0);
+    fine["fat_g"] = json!(12.25);
+    let mut leap = meal(4, "2026-02-28 09:00", 300.0);
+    leap["at"] = json!("2026-02-30T09:00:00+03:00");
+    send_meals(
+        &host,
+        &[meal(1, "2026-01-14 08:05", 410.0), negative, fine, leap],
+    );
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let all = query(&host, "diary", &january(&json!({"deleted": true})));
+    let refs: Vec<&Value> = all["result"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["sources"][0]["source_ref"])
+        .collect();
+    assert_eq!(refs, [&json!("kitchen:meal:1")]);
+    let lines = audit(&host, "kitchen");
+    let dropped: Vec<&String> = lines.iter().filter(|l| l.starts_with("dropped")).collect();
+    assert_eq!(
+        dropped,
+        [
+            "dropped a meal record \"kitchen:meal:2\" of kitchen: energy_kcal is not a number of at least 0 with one decimal",
+            "dropped a meal record \"kitchen:meal:3\" of kitchen: fat_g is not a number of at least 0 with one decimal",
+            "dropped a meal record \"kitchen:meal:4\" of kitchen: at is not RFC 3339 with seconds and its offset",
+        ],
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_package_tool_may_not_take_the_hosts_name() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[]);
+    let dir = scratch.0.join("plugins");
+    assert_refused(
+        &host,
+        &dir,
+        &[(
+            product() + &tool("data_query", "read"),
+            "tool data_query is the host's own tool",
+        )],
+    );
 }

@@ -1,18 +1,23 @@
 //! The core data types between the packages that write them and those that read them (ADR-0160
-//! sections 2 and 3, ADR-0167 sections 2, 5 and 8): the host's event namespace `data`, each record
-//! checked against its C12 type, the readers of a type, the types of a writer that are subscribed,
-//! and the writers' replay when either side is turned on.
+//! sections 2 and 3, ADR-0167 sections 2, 5, 6 and 8): the host's event namespace `data`, each
+//! record checked against its C12 type, a routed type's readers, the filing of a kept type into
+//! the data layer with its change events from `core`, the host's tool `data_query`, the types of
+//! a writer that are subscribed, and the writers' replays.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    DataType, EventOut, Op, RequestFace, StepsDay, Weight, Workout,
+    CallResult, CallResultType, DataQuery, DataQueryResult, DataRecord, DataSource, DataType,
+    EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, StepsDay, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use super::{DEADLINE, Host, answer, is_day, shaped};
+use super::{DEADLINE, Host, answer, internal, is_day, lock, now, shaped};
+use crate::plugins::layer::{self, Batch, Query, Select, Time};
 use crate::plugins::manifest::Package;
+use crate::plugins::registry::{Due, Emitted};
+use crate::plugins::run::{refusal, refused_call};
 
 /// The prefix of the host's event namespace.
 pub const NAMESPACE: &str = "data.";
@@ -20,6 +25,13 @@ pub const NAMESPACE: &str = "data.";
 pub const MAX_RECORDS: usize = 100;
 /// The longest `source_ref` an audit line quotes.
 const QUOTED_REF: usize = 120;
+/// The listener of a writer's event of a type the layer keeps, and the emitter of its change
+/// events.
+pub const LAYER: &str = "core";
+/// The tool of the layer's delivery in the outbox.
+const FILE: &str = "file";
+/// The host's tool that reads the layer.
+pub const QUERY: &str = "data_query";
 
 /// Whether event `name` is in the namespace `data`.
 pub fn in_namespace(name: &str) -> bool {
@@ -37,8 +49,26 @@ pub fn data_type(name: &str) -> Option<DataType> {
 pub fn delivered(ty: DataType) -> bool {
     match ty {
         DataType::StepsDay | DataType::Workout => true,
-        DataType::Weight => false,
+        DataType::Weight | DataType::Meal => false,
     }
+}
+
+/// The layer's type of `ty` when the layer files it; none for a type routed to its readers.
+pub fn layered(ty: DataType) -> Option<layer::Type> {
+    match ty {
+        DataType::Meal => Some(layer::Type::Meal),
+        DataType::StepsDay | DataType::Workout | DataType::Weight => None,
+    }
+}
+
+/// The `(listener, tool)` pairs among the enabled `packages` that take `data.<ty>` of `emitter`:
+/// a writer's event of a kept type goes to the layer alone, the layer's change event to the
+/// readers with a tool, a routed type's event to the readers with a tool.
+pub fn routes_among(packages: &[Package], emitter: &str, ty: DataType) -> Vec<(String, String)> {
+    if layered(ty).is_some() && emitter != LAYER {
+        return vec![(LAYER.to_owned(), FILE.to_owned())];
+    }
+    readers_among(packages, ty)
 }
 
 /// The `(reader, tool)` pairs among the enabled `packages` whose `[[reads]]` of `ty` names a tool.
@@ -97,6 +127,12 @@ fn is_instant(text: &str) -> bool {
         None => rest,
     };
     rest == "Z" || shaped(rest, "+99:99") || shaped(rest, "-99:99")
+}
+
+/// Whether `n` is at least 0 with at most one decimal.
+fn tenths(n: f64) -> bool {
+    let scaled = n * 10.0;
+    n.is_finite() && n >= 0.0 && (scaled.round() - scaled).abs() < 1e-6
 }
 
 /// `record` as `T`, or why not in words that name a field and never a value.
@@ -161,6 +197,27 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             (r.source_ref, r.day)
         }
+        DataType::Meal => {
+            let r: Meal = typed(record, ty)?;
+            if !is_instant(&r.at) {
+                return Err("at is not RFC 3339 with its offset".to_owned());
+            }
+            if !shaped(&r.at_local, "9999-99-99 99:99") {
+                return Err("at_local is not YYYY-MM-DD HH:MM".to_owned());
+            }
+            let amounts = [
+                ("energy_kcal", r.energy_kcal),
+                ("protein_g", r.protein_g),
+                ("fat_g", r.fat_g),
+                ("carbs_g", r.carbs_g),
+            ];
+            if let Some((key, _)) = amounts.iter().find(|(_, n)| !tenths(*n)) {
+                return Err(format!(
+                    "{key} is not a number of at least 0 with one decimal"
+                ));
+            }
+            (r.source_ref, r.day)
+        }
     };
     if !is_source_ref(&source_ref, emitter) {
         return Err(format!("source_ref is not {emitter}:<what>:<id>"));
@@ -215,7 +272,11 @@ impl Host {
         };
         let mut kept = Vec::with_capacity(records.len());
         for record in records {
-            match check_record(ty, emitter, record) {
+            let checked = check_record(ty, emitter, record).and_then(|()| match layered(ty) {
+                Some(kept) => layer::check(kept, emitter, record),
+                None => Ok(()),
+            });
+            match checked {
                 Ok(()) => kept.push(record.clone()),
                 Err(why) => self.audit(
                     emitter,
@@ -252,59 +313,297 @@ impl Host {
         )
     }
 
-    /// Calls with face `host` and `{type}` each enabled writer's replay of a type `package` reads
-    /// with a tool, and `package`'s own replay of a type it writes that an enabled package reads
-    /// with a tool; a failure is an audit line of the writer and stops nothing.
+    /// The replays due when `package` is turned on, each with face `host` and `{type}`: for a
+    /// routed type it reads with a tool, each enabled writer's; for a kept type it reads and no
+    /// other enabled package reads, each enabled writer's; for a routed type it writes that an
+    /// enabled package reads with a tool, its own. A failure is an audit line of the writer.
     pub(super) fn replay_for(&self, package: &Package, lang: &str) {
         let enabled = self.enabled_packages();
         let mut calls: Vec<(&Package, String, DataType)> = Vec::new();
-        for read in package.reads().iter().filter(|r| r.tool.is_some()) {
+        for read in package.reads() {
+            let ty = read.r#type;
+            let due = match layered(ty) {
+                // A later reader of a kept type queries the layer: no backfill.
+                Some(_) => !enabled.iter().any(|p| {
+                    p.name() != package.name() && p.reads().iter().any(|r| r.r#type == ty)
+                }),
+                None => read.tool.is_some(),
+            };
+            if !due {
+                continue;
+            }
             for writer in &enabled {
                 let replay = writer
                     .writes()
                     .iter()
-                    .find(|w| w.r#type == read.r#type)
+                    .find(|w| w.r#type == ty)
                     .and_then(|w| w.replay.clone());
                 if let Some(replay) = replay {
-                    calls.push((writer, replay, read.r#type));
+                    calls.push((writer, replay, ty));
                 }
             }
         }
         for written in package.writes() {
+            // A kept type's writer replays once on its first run, not on each enable.
             if let Some(replay) = &written.replay
+                && layered(written.r#type).is_none()
                 && !readers_among(&enabled, written.r#type).is_empty()
             {
                 calls.push((package, replay.clone(), written.r#type));
             }
         }
         for (writer, tool, ty) in calls {
-            let mut args = Map::new();
-            args.insert("type".to_owned(), Value::from(ty.as_str()));
-            let outcome = self
-                .invoke(
-                    writer,
-                    Op::Call,
-                    Some(&tool),
-                    args,
-                    RequestFace::Host,
-                    None,
-                    None,
-                    lang,
-                    Instant::now() + DEADLINE,
-                )
-                .and_then(answer);
-            let what = match outcome {
-                Ok(_) => format!("replay of {} for {}", ty.as_str(), package.name()),
-                Err(r) => format!(
-                    "replay of {} for {} failed: {}",
-                    ty.as_str(),
-                    package.name(),
-                    r.message
-                ),
-            };
-            self.audit(writer.name(), &what);
+            self.replay(writer, &tool, ty, package.name(), lang);
         }
     }
+
+    /// The one-time replay of each kept type `package` writes with a `replay` and has not
+    /// replayed yet, after a run of its own that is not one of those replays.
+    pub(super) fn first_replays(&self, package: &Package, tool: Option<&str>, lang: &str) {
+        let kept: Vec<(layer::Type, DataType, &str)> = package
+            .writes()
+            .iter()
+            .filter_map(|w| Some((layered(w.r#type)?, w.r#type, w.replay.as_deref()?)))
+            .collect();
+        if kept.iter().any(|(_, _, replay)| Some(*replay) == tool) {
+            return;
+        }
+        for (ty, data_type, replay) in kept {
+            let marked = lock(&self.layer).marked(package.name(), ty);
+            match marked {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(e) => {
+                    self.audit(
+                        package.name(),
+                        &format!("first replay of {}: {e}", ty.as_str()),
+                    );
+                    continue;
+                }
+            }
+            self.replay(package, replay, data_type, LAYER, lang);
+        }
+    }
+
+    /// Calls `writer`'s replay `tool` of `ty` for `whom` with face `host`; its audit line says
+    /// how it went. A successful replay of a kept type marks the writer's one-time replay done.
+    fn replay(&self, writer: &Package, tool: &str, ty: DataType, whom: &str, lang: &str) {
+        let mut args = Map::new();
+        args.insert("type".to_owned(), Value::from(ty.as_str()));
+        let outcome = self
+            .invoke(
+                writer,
+                Op::Call,
+                Some(tool),
+                args,
+                RequestFace::Host,
+                None,
+                None,
+                lang,
+                Instant::now() + DEADLINE,
+            )
+            .and_then(answer);
+        let what = match outcome {
+            Ok(_) => match layered(ty).map(|t| lock(&self.layer).mark(writer.name(), t, now())) {
+                Some(Err(e)) => {
+                    format!("replay of {} for {whom}; its mark failed: {e}", ty.as_str())
+                }
+                _ => format!("replay of {} for {whom}", ty.as_str()),
+            },
+            Err(r) => format!("replay of {} for {whom} failed: {}", ty.as_str(), r.message),
+        };
+        self.audit(writer.name(), &what);
+    }
+
+    /// Files the layer's delivery `due` of a writer's `data.<type>` event as one batch, then
+    /// writes the change events of what it changed to the readers with a tool, at most
+    /// [`MAX_RECORDS`] records each. Filing an event again changes nothing.
+    pub(super) fn file(&self, due: &Due, now: i64) -> Result<(), Refusal> {
+        let data_type = data_type(&due.name)
+            .ok_or_else(|| internal(format!("{}: C12 defines no such data type", due.name)))?;
+        let ty = layered(data_type)
+            .ok_or_else(|| internal(format!("the layer keeps no {}", data_type.as_str())))?;
+        let payload: Value = serde_json::from_str(&due.payload)
+            .map_err(|e| internal(format!("event {}: payload: {e}", due.outbox_id)))?;
+        let records = payload
+            .get("records")
+            .and_then(Value::as_array)
+            .ok_or_else(|| internal(format!("event {}: no records", due.outbox_id)))?;
+        let batch = Batch {
+            ty,
+            writer: &due.emitter,
+            records,
+            primary: None,
+            now,
+        };
+        let filed = lock(&self.layer)
+            .file(&batch)
+            .map_err(|e| layer_refusal(&e))?;
+        let listeners = readers_among(&self.enabled_packages(), data_type);
+        if filed.changed.is_empty() || listeners.is_empty() {
+            return Ok(());
+        }
+        let mut payloads = Vec::new();
+        for ids in filed.changed.chunks(MAX_RECORDS) {
+            let page = lock(&self.layer)
+                .query(&Query {
+                    ty,
+                    select: Select::Ids(ids),
+                    deleted: true,
+                    after: None,
+                    limit: ids.len(),
+                })
+                .map_err(|e| layer_refusal(&e))?;
+            let records = page
+                .records
+                .into_iter()
+                .map(|r| data_record(data_type, r))
+                .collect::<Result<Vec<_>, _>>()?;
+            payloads.push(json!({ "records": records }).to_string());
+        }
+        let events: Vec<Emitted<'_>> = payloads
+            .iter()
+            .map(|payload| Emitted {
+                emitter: LAYER,
+                name: &due.name,
+                day: None,
+                payload,
+                at: now,
+                listeners: &listeners,
+            })
+            .collect();
+        lock(&self.registry).emit_all(&events).map_err(internal)?;
+        self.notify();
+        Ok(())
+    }
+
+    /// The answer to `caller`'s `Call` of [`QUERY`]: a page of the layer's records of a type
+    /// `caller` reads and the layer keeps.
+    pub(super) fn data_query(&self, caller: &Package, args: &Map<String, Value>) -> CallResult {
+        match self.query_page(caller, args) {
+            Ok(result) => CallResult {
+                r#type: CallResultType::Result,
+                tool: QUERY.to_owned(),
+                ok: true,
+                result: Some(result),
+                refusal: None,
+            },
+            Err(r) => refused_call(QUERY, r),
+        }
+    }
+
+    fn query_page(&self, caller: &Package, args: &Map<String, Value>) -> Result<Value, Refusal> {
+        let invalid = |what: String| refusal(RefusalCode::Invalid, format!("{QUERY}: {what}"));
+        let q: DataQuery = serde_json::from_value(Value::Object(args.clone()))
+            .map_err(|e| invalid(e.to_string()))?;
+        let name = q.r#type.as_str();
+        if !caller.reads().iter().any(|r| r.r#type == q.r#type) {
+            return Err(refusal(
+                RefusalCode::NotAllowed,
+                format!("{QUERY}: {} does not read {name}", caller.name()),
+            ));
+        }
+        let ty = layered(q.r#type).ok_or_else(|| {
+            invalid(format!(
+                "{name} is delivered to its readers' tools, the core keeps none"
+            ))
+        })?;
+        let signed =
+            |n: u64| i64::try_from(n).map_err(|_| invalid("an id is too large".to_owned()));
+        let ids = q
+            .ids
+            .as_deref()
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| signed(*id))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let select = match (q.from.as_deref(), q.to.as_deref(), ids.as_deref()) {
+            (Some(from), Some(to), None) => Select::Days { from, to },
+            (None, None, Some(ids)) => Select::Ids(ids),
+            _ => return Err(invalid("give from and to, or ids".to_owned())),
+        };
+        let page = lock(&self.layer)
+            .query(&Query {
+                ty,
+                select,
+                deleted: q.deleted.unwrap_or(false),
+                after: q.after.map(signed).transpose()?,
+                limit: usize::try_from(q.limit).unwrap_or(usize::MAX),
+            })
+            .map_err(|e| match e {
+                layer::Error::Invalid(m) => invalid(m),
+                other => layer_refusal(&other),
+            })?;
+        let result = DataQueryResult {
+            records: page
+                .records
+                .into_iter()
+                .map(|r| data_record(q.r#type, r))
+                .collect::<Result<_, _>>()?,
+            next: page
+                .next
+                .map(|n| u64::try_from(n).map_err(|_| internal("a negative record id")))
+                .transpose()?,
+        };
+        serde_json::to_value(result).map_err(|e| internal(e.to_string()))
+    }
+}
+
+/// The refusal of a layer error.
+fn layer_refusal(e: &layer::Error) -> Refusal {
+    let code = match e {
+        layer::Error::Invalid(_) => RefusalCode::Invalid,
+        layer::Error::NotFound(_) => RefusalCode::NotFound,
+        layer::Error::Stale(_) => RefusalCode::Conflict,
+        layer::Error::Store(_) => RefusalCode::Internal,
+    };
+    refusal(code, e.to_string())
+}
+
+/// The C12 `DataRecord` of the layer's record `r` of `ty`.
+fn data_record(ty: DataType, r: layer::Record) -> Result<DataRecord, Refusal> {
+    let unsigned =
+        |n: i64| u64::try_from(n).map_err(|_| internal("a negative number in the layer"));
+    let moment = |m: &layer::Moment| (Some(m.rfc3339()), Some(m.local.clone()));
+    let ((at, at_local), (start, start_local), (end, end_local)) = match &r.time {
+        Time::Instant(at) => (moment(at), (None, None), (None, None)),
+        Time::Interval { start, end } => ((None, None), moment(start), moment(end)),
+    };
+    let sources = r
+        .sources
+        .into_iter()
+        .map(|s| {
+            let Value::Object(delivered) = s.delivered else {
+                return Err(internal("a delivered record is not an object"));
+            };
+            Ok(DataSource {
+                source: s.source,
+                writer: s.writer,
+                source_ref: s.source_ref,
+                delivered,
+                last_seen: unsigned(s.last_seen)?,
+                removed: s.removed,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(DataRecord {
+        id: unsigned(r.id)?,
+        r#type: ty,
+        revision: unsigned(r.revision)?,
+        at,
+        at_local,
+        start,
+        start_local,
+        end,
+        end_local,
+        day: r.day,
+        value: r.value,
+        corrected: r.corrected,
+        deleted: r.deleted,
+        sources,
+    })
 }
 
 #[cfg(test)]

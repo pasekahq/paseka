@@ -1,0 +1,28 @@
+{
+  "id": "43",
+  "name": "data.meal",
+  "emitter": "core",
+  "at": 1768386000,
+  "payload": {
+    "records": [
+      {
+        "id": 3,
+        "type": "meal",
+        "revision": 1,
+        "at": "2026-01-14T08:05:00Z",
+        "at_local": "2026-01-14 08:05",
+        "day": "2026-01-14",
+        "value": {
+          "energy_kcal": 310,
+          "protein_g": 12.5,
+          "fat_g": 9,
+          "carbs_g": 44,
+          "estimate": false
+        },
+        "corrected": false,
+        "deleted": false,
+        "sources": []
+      }
+    ]
+  }
+}
