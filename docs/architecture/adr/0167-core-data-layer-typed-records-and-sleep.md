@@ -405,7 +405,7 @@ card that finds its version taken uses the next free one and records it in this 
 
 | Version | Change |
 |---|---|
-| C12 0.2.0 | Breaking. `Manifest.reads` (`Reads`: `type`, `tool?`) and `Manifest.writes` (`Writes`: `type`, `replay?`) replace `provides` and `consumes`; `PluginEntry.reads` and `.writes` replace `.provides` and `.consumes`; `DataType` becomes the list of core types with their kind (`weigh_in` renamed `weight`, `WeighIn` renamed `Weight`); `Request.subscribed`. |
+| C12 0.2.0 | Breaking. `Manifest.reads` (`Reads`: `type`, `tool?`) and `Manifest.writes` (`Writes`: `type`, `replay?`) replace `provides` and `consumes`; `PluginEntry.reads` and `.writes`, both required, replace `.provides` and `.consumes`; `DataType` becomes the list of core types with their kind (`weigh_in` renamed `weight`, `WeighIn` renamed `Weight`, `sleep` reserved in place of `sleep_night`); `Request.subscribed`. |
 | C12 0.2.1 | Additive. `DataRecord`, the host's `Call` tools `data_query` and `data_correct` with their arguments and answers, the reader's change event from `core`, `Writes.import` and `DataImportPage`, the optional `deleted` of every stored type's record. |
 | C12 0.2.2 | Additive. `meal`: `Meal` and `MealPayload`. |
 | C12 0.2.3 | Additive. User types: `DataTypeName` (core or `x.<author>.<type>`), `EventName` allowing `data.x.<author>.<type>`, `Manifest.author`, `Manifest.introduces` (`Introduces`: `type`, `schema`), `UserRecord`, `PluginEntry.type_hints`, `ClientOp` `plugin_remove`. |

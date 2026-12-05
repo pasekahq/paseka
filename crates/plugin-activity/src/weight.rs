@@ -1,5 +1,5 @@
 //! Weigh-ins (ADR-0165): the owner's body weight, by hand (`activity_weight_log`, corrected with
-//! `activity_weight_correct`) or from any connector that provides the C12 type `weigh_in`, shown
+//! `activity_weight_correct`) or from any connector that writes the C12 type `weight`, shown
 //! by `activity_weight` on "Sport and movement". A weigh-in is not a kind: it has no day's sum, no
 //! goal and no place in the week's matrix.
 //!
@@ -20,7 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use paseka_contracts::generated::c12::{Event, RefusalCode, WeighInPayload};
+use paseka_contracts::generated::c12::{Event, RefusalCode, WeightPayload};
 
 use crate::tools::{Ctx, Done, Fail, capital, internal, invalid, not_found};
 use crate::{amount, time};
@@ -275,7 +275,7 @@ fn instant(text: &str) -> Option<i64> {
 }
 
 /// The path of a connector's record.
-fn record_path(source: &str, r: paseka_contracts::generated::c12::WeighIn) -> Result<Path, Fail> {
+fn record_path(source: &str, r: paseka_contracts::generated::c12::Weight) -> Result<Path, Fail> {
     let at = instant(&r.at).ok_or_else(|| {
         invalid(format!(
             "{}: at is not RFC 3339 with its offset",
@@ -344,13 +344,13 @@ fn file(conn: &Connection, ctx: &Ctx, mut p: Path, counts: &mut Counts) -> Resul
     Ok(())
 }
 
-/// `activity_data` with a `data.weigh_in` event: files each record by its `source_ref`;
+/// `activity_data` with a `data.weight` event: files each record by its `source_ref`;
 /// idempotent on the event's id and on each record.
 ///
 /// # Errors
-/// A payload that is not C12's `WeighInPayload`; a store error.
+/// A payload that is not C12's `WeightPayload`; a store error.
 pub fn consume(conn: &mut Connection, ctx: &Ctx, e: &Event) -> Result<Done, Fail> {
-    let payload: WeighInPayload = serde_json::from_value(Value::Object(e.payload.clone()))
+    let payload: WeightPayload = serde_json::from_value(Value::Object(e.payload.clone()))
         .map_err(|err| invalid(format!("{}: {err}", e.name)))?;
     let total = payload.records.len();
     let seen = conn

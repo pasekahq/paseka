@@ -12,8 +12,8 @@ import { Node, Element, makeDocument } from './dom.mjs';
 
 const dir = process.argv[2];
 const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
-const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, provides: [], consumes: ['steps_day', 'workout', 'weigh_in'] };
-const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps, workouts and weigh-ins.', has_program: true, tabs: ['settings'], settings_count: 2, provides: ['steps_day', 'workout', 'weigh_in'], consumes: [] };
+const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout', 'weight'], writes: [] };
+const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps, workouts and weigh-ins.', has_program: true, tabs: ['settings'], settings_count: 2, reads: [], writes: ['steps_day', 'workout', 'weight'] };
 const CONNECTED = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'the exchange answered 200' };
 const WEIGHT = {
   unit: 'kg', from: '2030-01-13', to: '2030-01-15',

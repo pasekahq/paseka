@@ -1,7 +1,7 @@
-//! The standard data types through the plugin host (ADR-0160 sections 1 to 3), with fixture
-//! packages run by the scripted `paseka-plugin-fake`: the connector `watch` provides `workout` and
-//! `steps_day`, the plugin `moves` consumes both with no `[[uses]]` and no `[[on]]`, and `rogue`
-//! sends `data.workout` without providing it. Fictional data only.
+//! The core data types through the plugin host (ADR-0160 sections 1 to 3, ADR-0167 sections 5
+//! and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
+//! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
+//! `[[on]]`, and `rogue` sends `data.workout` without writing it. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -11,14 +11,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
-use paseka_contracts::generated::c12::Face;
+use paseka_contracts::generated::c12::{DataType, Face};
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::{Host, Settings};
 use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.1.9\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.2.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )
@@ -31,29 +31,29 @@ fn tool(name: &str, kind: &str) -> String {
     )
 }
 
-fn provides(ty: &str, replay: &str) -> String {
-    format!("\n[[provides]]\ntype = \"{ty}\"\nreplay = \"{replay}\"\n")
+fn writes(ty: &str, replay: &str) -> String {
+    format!("\n[[writes]]\ntype = \"{ty}\"\nreplay = \"{replay}\"\n")
 }
 
-fn consumes(ty: &str, tool: &str) -> String {
-    format!("\n[[consumes]]\ntype = \"{ty}\"\ntool = \"{tool}\"\n")
+fn reads(ty: &str, tool: &str) -> String {
+    format!("\n[[reads]]\ntype = \"{ty}\"\ntool = \"{tool}\"\n")
 }
 
-/// The connector of both types; its replay keeps its request.
+/// The writer of both types; its replay keeps its request.
 fn watch() -> String {
     head("watch", "connector")
         + &tool("fake_data", "write")
         + &tool("fake_keep", "write")
-        + &provides("steps_day", "fake_keep")
-        + &provides("workout", "fake_keep")
+        + &writes("steps_day", "fake_keep")
+        + &writes("workout", "fake_keep")
 }
 
-/// The consumer of both types; its tool keeps each event.
+/// The reader of both types; its tool keeps each event.
 fn moves() -> String {
     head("moves", "product")
         + &tool("fake_keep", "write")
-        + &consumes("workout", "fake_keep")
-        + &consumes("steps_day", "fake_keep")
+        + &reads("workout", "fake_keep")
+        + &reads("steps_day", "fake_keep")
 }
 
 fn write_package(dir: &Path, name: &str, toml: &str) {
@@ -136,7 +136,7 @@ fn audit(host: &Host, plugin: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_connectors_records_reach_its_consumer_with_no_uses_and_again_on_a_resend() {
+fn a_writers_records_reach_its_reader_with_no_uses_and_again_on_a_resend() {
     let scratch = Scratch::new();
     let host = host(&scratch, &[("watch", watch()), ("moves", moves())]);
     host.enable("watch", "en").unwrap();
@@ -162,7 +162,7 @@ fn a_connectors_records_reach_its_consumer_with_no_uses_and_again_on_a_resend() 
         taken[1]["event"]["payload"],
         json!({"records": [steps("2026-01-14")]})
     );
-    // The same record again is a new delivery: the consumer's idempotency is its own.
+    // The same record again is a new delivery: the reader's idempotency is its own.
     send(
         &host,
         "watch",
@@ -173,7 +173,7 @@ fn a_connectors_records_reach_its_consumer_with_no_uses_and_again_on_a_resend() 
     assert_eq!(taken.len(), 3);
     assert_eq!(taken[2]["event"]["payload"], json!({"records": [run("1")]}));
     assert_ne!(taken[2]["event"]["id"], taken[0]["event"]["id"]);
-    // Off, the consumer gets nothing.
+    // Off, the reader gets nothing.
     host.disable("moves", "en").unwrap();
     send(
         &host,
@@ -185,7 +185,7 @@ fn a_connectors_records_reach_its_consumer_with_no_uses_and_again_on_a_resend() 
 }
 
 #[test]
-fn a_data_event_of_a_package_that_does_not_provide_its_type_is_dropped() {
+fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
     let scratch = Scratch::new();
     let rogue = head("rogue", "product") + &tool("fake_data", "write");
     let host = host(
@@ -201,23 +201,23 @@ fn a_data_event_of_a_package_that_does_not_provide_its_type_is_dropped() {
          "day": "2026-01-14", "duration_s": 60}
     ]}});
     send(&host, "rogue", &json!([rogue_run]));
-    // A connector's type C12 does not define is dropped the same way.
+    // A type C12 does not define is dropped the same way.
     send(
         &host,
         "watch",
-        &json!([{"name": "data.sleep_night", "payload": {"records": [steps("2026-01-14")]}}]),
+        &json!([{"name": "data.sleep", "payload": {"records": [steps("2026-01-14")]}}]),
     );
     assert_eq!(host.deliver_due(now() + 1), 0);
     assert_eq!(kept(&scratch, "moves"), Vec::<Value>::new());
     assert!(
         audit(&host, "rogue")
-            .contains(&"dropped event data.workout: rogue does not provide workout".to_owned()),
+            .contains(&"dropped event data.workout: rogue does not write workout".to_owned()),
         "{:?}",
         audit(&host, "rogue")
     );
     assert!(
         audit(&host, "watch")
-            .contains(&"dropped event data.sleep_night: C12 defines no such data type".to_owned()),
+            .contains(&"dropped event data.sleep: C12 defines no such data type".to_owned()),
         "{:?}",
         audit(&host, "watch")
     );
@@ -273,21 +273,21 @@ fn an_invalid_record_is_dropped_by_its_source_ref_and_the_rest_is_delivered() {
 }
 
 #[test]
-fn turning_a_consumer_or_a_connector_on_calls_the_providers_replay() {
+fn turning_a_reader_or_a_writer_on_calls_the_writers_replay() {
     let scratch = Scratch::new();
     let broken = head("broken", "connector")
         + &tool("fake_refuse", "write")
-        + &provides("workout", "fake_refuse");
+        + &writes("workout", "fake_refuse");
     let host = host(
         &scratch,
         &[("watch", watch()), ("moves", moves()), ("broken", broken)],
     );
-    // No consumer yet: no replay.
+    // No reader yet: no replay.
     host.enable("watch", "en").unwrap();
     assert_eq!(kept(&scratch, "watch"), Vec::<Value>::new());
     host.enable("broken", "en").unwrap();
-    // The consumer on: each enabled provider's replay per type it consumes; the failing one is an
-    // audit line and the consumer is on.
+    // The reader on: each enabled writer's replay per type it reads; the failing one is an audit
+    // line and the reader is on.
     let entry = host.enable("moves", "en").unwrap();
     assert!(entry.enabled);
     let replays = kept(&scratch, "watch");
@@ -305,7 +305,7 @@ fn turning_a_consumer_or_a_connector_on_calls_the_providers_replay() {
         "{:?}",
         audit(&host, "broken")
     );
-    // The connector on while its consumer is: its own replay, per type it provides.
+    // The writer on while its reader is: its own replay, per type it writes.
     host.disable("watch", "en").unwrap();
     host.enable("watch", "en").unwrap();
     let replays = kept(&scratch, "watch");
@@ -316,66 +316,19 @@ fn turning_a_consumer_or_a_connector_on_calls_the_providers_replay() {
     );
 }
 
-#[test]
-fn the_host_refuses_a_package_that_breaks_the_data_rules() {
-    let scratch = Scratch::new();
-    let connector = || head("bad", "connector") + &tool("fake_keep", "read");
-    let cases: Vec<(String, &str)> = vec![
-        (
-            connector() + &provides("workout", "fake_keep") + "\n[evening]\ntool = \"fake_keep\"\n",
-            "a connector has no [evening]",
-        ),
-        (
-            connector() + &provides("workout", "fake_keep") + "\n[goals]\ntool = \"fake_keep\"\n",
-            "a connector has no [goals]",
-        ),
-        (
-            connector()
-                + &provides("workout", "fake_keep")
-                + "\n[[uses]]\nplugin = \"moves\"\nversion = \"^0.1\"\nrequired = false\n",
-            "a connector has no [[uses]]",
-        ),
-        (
-            connector() + &provides("workout", "fake_keep") + &consumes("steps_day", "fake_keep"),
-            "a connector has no [[consumes]]",
-        ),
-        (
-            head("bad", "product") + &tool("fake_keep", "read") + &provides("workout", "fake_keep"),
-            "[[provides]] is for class connector, not product",
-        ),
-        (
-            connector() + &provides("sleep_night", "fake_keep"),
-            "unknown variant `sleep_night`",
-        ),
-        (
-            head("bad", "product")
-                + &tool("fake_keep", "read")
-                + &consumes("sleep_night", "fake_keep"),
-            "unknown variant `sleep_night`",
-        ),
-        (
-            connector() + &provides("workout", "fake_replay"),
-            "[[provides]] workout replay fake_replay is not a tool of the plugin",
-        ),
-        (
-            head("bad", "product") + &tool("fake_keep", "read") + &consumes("workout", "fake_take"),
-            "[[consumes]] workout tool fake_take is not a tool of the plugin",
-        ),
-        (
-            connector(),
-            "a connector provides at least one data type in [[provides]]",
-        ),
-        (
-            head("bad", "product")
-                + &tool("fake_keep", "read")
-                + "\n[[on]]\nevent = \"data.workout\"\ntool = \"fake_keep\"\n",
-            "[[on]] data.workout: the namespace data is the host's",
-        ),
-    ];
-    let host = host(&scratch, &[]);
-    let dir = scratch.0.join("plugins");
-    for (toml, needle) in &cases {
-        write_package(&dir, "bad", toml);
+fn connector() -> String {
+    head("bad", "connector") + &tool("fake_keep", "read")
+}
+
+fn product() -> String {
+    head("bad", "product") + &tool("fake_keep", "read")
+}
+
+/// Each `(plugin.toml, needle)` of `cases` as the package `bad` in `dir`: refused at install and
+/// at enable with a line holding the needle.
+fn assert_refused(host: &Host, dir: &Path, cases: &[(String, &str)]) {
+    for (toml, needle) in cases {
+        write_package(dir, "bad", toml);
         let refused = host.package("bad").unwrap_err();
         assert!(
             refused.message.contains(needle),
@@ -384,11 +337,43 @@ fn the_host_refuses_a_package_that_breaks_the_data_rules() {
         );
         assert!(host.enable("bad", "en").is_err());
     }
+}
+
+#[test]
+fn the_host_refuses_a_connector_that_breaks_its_class() {
+    let scratch = Scratch::new();
+    let cases: Vec<(String, &str)> = vec![
+        (
+            connector() + &writes("workout", "fake_keep") + "\n[evening]\ntool = \"fake_keep\"\n",
+            "a connector has no [evening]",
+        ),
+        (
+            connector() + &writes("workout", "fake_keep") + "\n[goals]\ntool = \"fake_keep\"\n",
+            "a connector has no [goals]",
+        ),
+        (
+            connector()
+                + &writes("workout", "fake_keep")
+                + "\n[[uses]]\nplugin = \"moves\"\nversion = \"^0.1\"\nrequired = false\n",
+            "a connector has no [[uses]]",
+        ),
+        (
+            connector() + &writes("workout", "fake_keep") + &reads("steps_day", "fake_keep"),
+            "a connector has no [[reads]]",
+        ),
+        (
+            connector(),
+            "a connector writes at least one data type in [[writes]]",
+        ),
+    ];
+    let host = host(&scratch, &[]);
+    let dir = scratch.0.join("plugins");
+    assert_refused(&host, &dir, &cases);
     // A tab view in a connector.
     write_package(
         &dir,
         "bad",
-        &(connector() + &provides("workout", "fake_keep")),
+        &(connector() + &writes("workout", "fake_keep")),
     );
     host.package("bad").unwrap();
     fs::create_dir_all(dir.join("bad/views")).unwrap();
@@ -401,4 +386,110 @@ fn the_host_refuses_a_package_that_breaks_the_data_rules() {
         "{}",
         refused.message
     );
+}
+
+#[test]
+fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
+    let scratch = Scratch::new();
+    let cases: Vec<(String, &str)> = vec![
+        (
+            connector() + &writes("sleep", "fake_keep"),
+            "unknown variant `sleep`",
+        ),
+        (
+            product() + &reads("sleep", "fake_keep"),
+            "unknown variant `sleep`",
+        ),
+        (
+            product() + &reads("workout", "fake_keep") + &reads("workout", "fake_keep"),
+            "[[reads]] workout twice",
+        ),
+        (
+            connector() + &writes("weight", "fake_keep") + &writes("weight", "fake_keep"),
+            "[[writes]] weight twice",
+        ),
+        (
+            connector() + &writes("workout", "fake_replay"),
+            "[[writes]] workout replay fake_replay is not a tool of the plugin",
+        ),
+        (
+            product() + &reads("weight", "fake_take"),
+            "[[reads]] weight tool fake_take is not a tool of the plugin",
+        ),
+        (
+            product() + "\n[[reads]]\ntype = \"workout\"\n",
+            "[[reads]] workout names no tool: workout is a delivered type",
+        ),
+        (
+            connector() + "\n[[writes]]\ntype = \"weight\"\n",
+            "[[writes]] weight names no replay: a connector replays each type it writes",
+        ),
+        (
+            product() + "\n[[writes]]\ntype = \"steps_day\"\n",
+            "[[writes]] steps_day names no replay: steps_day is a delivered type",
+        ),
+        (
+            product() + "\n[[on]]\nevent = \"data.workout\"\ntool = \"fake_keep\"\n",
+            "[[on]] data.workout: the namespace data is the host's",
+        ),
+        (
+            product()
+                + "\n[[event]]\nname = \"data.weight\"\npayload = \"schema/tools.json#/any\"\n\
+                   description_en = \"A weight.\"\n",
+            "[[event]] data.weight: the namespace data is the host's",
+        ),
+        (
+            connector() + "\n[[provides]]\ntype = \"workout\"\nreplay = \"fake_keep\"\n",
+            "unknown field `provides`",
+        ),
+        (
+            product() + "\n[[consumes]]\ntype = \"workout\"\ntool = \"fake_keep\"\n",
+            "unknown field `consumes`",
+        ),
+    ];
+    assert_refused(&host(&scratch, &[]), &scratch.0.join("plugins"), &cases);
+}
+
+#[test]
+fn a_product_may_write_a_stored_type_and_read_it_without_a_tool() {
+    let scratch = Scratch::new();
+    let scale = head("scale", "product")
+        + &tool("fake_keep", "write")
+        + "\n[[reads]]\ntype = \"weight\"\n\n[[writes]]\ntype = \"weight\"\n";
+    let host = host(&scratch, &[("scale", scale)]);
+    let entry = host.enable("scale", "en").unwrap();
+    assert_eq!(
+        (entry.reads, entry.writes),
+        (vec![DataType::Weight], vec![DataType::Weight])
+    );
+}
+
+/// The writer `garmin` of steps, workouts and weight, and `scale`, a reader of weight alone that
+/// names no tool.
+#[test]
+fn a_writers_run_lists_its_types_that_an_enabled_package_reads() {
+    let scratch = Scratch::new();
+    let garmin = head("garmin", "connector")
+        + &tool("fake_context", "read")
+        + &tool("fake_keep", "write")
+        + &writes("steps_day", "fake_keep")
+        + &writes("workout", "fake_keep")
+        + &writes("weight", "fake_keep");
+    let scale = head("scale", "product")
+        + &tool("fake_context", "read")
+        + "\n[[reads]]\ntype = \"weight\"\n";
+    let host = host(&scratch, &[("garmin", garmin), ("scale", scale)]);
+    let subscribed = |plugin: &str| {
+        host.call(plugin, "fake_context", Map::new(), Face::Client, "en")
+            .unwrap()["subscribed"]
+            .clone()
+    };
+    host.enable("garmin", "en").unwrap();
+    assert_eq!(subscribed("garmin"), json!([]));
+    host.enable("scale", "en").unwrap();
+    assert_eq!(subscribed("garmin"), json!(["weight"]));
+    // A package that writes no type is told nothing.
+    assert_eq!(subscribed("scale"), Value::Null);
+    host.disable("scale", "en").unwrap();
+    assert_eq!(subscribed("garmin"), json!([]));
 }

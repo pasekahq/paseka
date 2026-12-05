@@ -8,11 +8,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C12: the host runs this program once per operation under the connectors' launcher
   (ADR-0129 section 5); it has no network, no other file than its store and its package, and
-  never a model. No device code: connectors such as Garmin send the C12 types `steps_day`,
-  `workout` and `weigh_in`, which the host delivers to `activity_data` (`src/source.rs`, ADR-0160); the
+  never a model. No device code: connectors such as Garmin write the C12 types `steps_day`,
+  `workout` and `weight`, which the host delivers to `activity_data` (`src/source.rs`, ADR-0160); the
   connector's name is only a label, and the plugin works the same with no connector.
 - Weight is not a kind (ADR-0165, `src/weight.rs`): weigh-ins by hand and the C12 type
-  `weigh_in` of any connector, each path kept by its `source_ref`, one weigh-in per real
+  `weight` of any connector, each path kept by its `source_ref`, one weigh-in per real
   weighing (paths at most 3 hours and 0.5 kg apart), outside the day's sums, goals and nudges.
   The owner's words in Russian come from `plugins/activity/locale.json`, never from a `.rs`.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a

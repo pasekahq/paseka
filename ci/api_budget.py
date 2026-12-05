@@ -49,7 +49,8 @@ def host_answer(request: dict) -> dict:
     if op == "plugins":
         return {"ok": True, "result": [{"name": "nutrition", "version": "0.1.0", "class": "product",
                                         "enabled": True, "title": "Nutrition", "summary": "Synthetic.",
-                                        "has_program": True, "tabs": ["web"], "settings_count": 5}]}
+                                        "has_program": True, "tabs": ["web"], "settings_count": 5,
+                                        "reads": [], "writes": []}]}
     if op == "view":
         return {"ok": True, "result": {"view": "web", "components": [
             {"type": "stat", "id": f"s{n}", "title": {"en": f"Stat {n}"}, "tool": "nutrition_day",

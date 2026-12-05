@@ -144,6 +144,7 @@ impl Store {
             may_call: true,
             broker: None,
             secrets: None,
+            subscribed: None,
         }
     }
 
@@ -1013,7 +1014,7 @@ fn a_call_without_a_data_event_files_nothing() {
         RefusalCode::Invalid
     );
     assert_eq!(
-        refused(s.delivered("e1", "garmin", "sleep_night", &[steps("2026-01-14", 1)])),
+        refused(s.delivered("e1", "garmin", "sleep", &[steps("2026-01-14", 1)])),
         RefusalCode::Invalid
     );
     let mut wrong = steps("2026-01-14", 8000);

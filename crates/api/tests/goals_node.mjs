@@ -12,8 +12,8 @@ import { Node, Element, makeDocument } from './dom.mjs';
 
 const dir = process.argv[2];
 const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
-const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, provides: [], consumes: [] };
-const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: false, title: 'Garmin', summary: 'Steps.', has_program: true, tabs: ['settings'], settings_count: 0, provides: [], consumes: [] };
+const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: [], writes: [] };
+const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: false, title: 'Garmin', summary: 'Steps.', has_program: true, tabs: ['settings'], settings_count: 0, reads: [], writes: [] };
 const CONNECTED = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'ok' };
 // The current week, Monday 2030-01-14 to today, Tuesday 2030-01-15.
 const WEEK = {

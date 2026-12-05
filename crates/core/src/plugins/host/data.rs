@@ -1,11 +1,12 @@
-//! The standard data types between connectors and the plugins that consume them (ADR-0160
-//! sections 2 and 3): the host's event namespace `data`, each record checked against its C12
-//! type, the consumers of a type, and the providers' replay when either side is turned on.
+//! The core data types between the packages that write them and those that read them (ADR-0160
+//! sections 2 and 3, ADR-0167 sections 2, 5 and 8): the host's event namespace `data`, each record
+//! checked against its C12 type, the readers of a type, the types of a writer that are subscribed,
+//! and the writers' replay when either side is turned on.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    DataType, EventOut, Op, RequestFace, StepsDay, WeighIn, Workout,
+    DataType, EventOut, Op, RequestFace, StepsDay, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -31,15 +32,24 @@ pub fn data_type(name: &str) -> Option<DataType> {
     serde_json::from_value(Value::String(rest.to_owned())).ok()
 }
 
-/// The `(consumer, tool)` pairs among the enabled `packages` that take records of `ty`.
-pub fn consumers_among(packages: &[Package], ty: DataType) -> Vec<(String, String)> {
+/// Whether records of `ty` are routed to their readers' tools rather than kept by the core
+/// (ADR-0167 section 2).
+pub fn delivered(ty: DataType) -> bool {
+    match ty {
+        DataType::StepsDay | DataType::Workout => true,
+        DataType::Weight => false,
+    }
+}
+
+/// The `(reader, tool)` pairs among the enabled `packages` whose `[[reads]]` of `ty` names a tool.
+pub fn readers_among(packages: &[Package], ty: DataType) -> Vec<(String, String)> {
     packages
         .iter()
         .flat_map(|p| {
-            p.consumes()
+            p.reads()
                 .iter()
-                .filter(move |c| c.r#type == ty)
-                .map(move |c| (p.name().to_owned(), c.tool.clone()))
+                .filter(move |r| r.r#type == ty)
+                .filter_map(move |r| Some((p.name().to_owned(), r.tool.clone()?)))
         })
         .collect()
 }
@@ -135,8 +145,8 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             (r.source_ref, r.day)
         }
-        DataType::WeighIn => {
-            let r: WeighIn = typed(record, ty)?;
+        DataType::Weight => {
+            let r: Weight = typed(record, ty)?;
             if !is_instant(&r.at) {
                 return Err("at is not RFC 3339 with its offset".to_owned());
             }
@@ -183,11 +193,11 @@ impl Host {
             );
             return None;
         };
-        if !package.provides().iter().any(|p| p.r#type == ty) {
+        if !package.writes().iter().any(|w| w.r#type == ty) {
             self.audit(
                 emitter,
                 &format!(
-                    "dropped event {name}: {emitter} does not provide {}",
+                    "dropped event {name}: {emitter} does not write {}",
                     ty.as_str()
                 ),
             );
@@ -220,34 +230,59 @@ impl Host {
         (!kept.is_empty()).then(|| json!({ "records": kept }).to_string())
     }
 
-    /// Calls with face `host` and `{type}` each enabled provider's replay of a type `package`
-    /// consumes, and `package`'s own of a type it provides that an enabled package consumes; a
-    /// failure is an audit line of the provider and stops nothing.
+    /// The `Request.subscribed` of a run of `package`: those of the types it writes that an enabled
+    /// package reads, in manifest order; none for a package that writes none.
+    pub(super) fn subscribed(&self, package: &Package) -> Option<Vec<DataType>> {
+        if package.writes().is_empty() {
+            return None;
+        }
+        let enabled = self.enabled_packages();
+        let read = |ty: DataType| {
+            enabled
+                .iter()
+                .any(|p| p.reads().iter().any(|r| r.r#type == ty))
+        };
+        Some(
+            package
+                .writes()
+                .iter()
+                .map(|w| w.r#type)
+                .filter(|ty| read(*ty))
+                .collect(),
+        )
+    }
+
+    /// Calls with face `host` and `{type}` each enabled writer's replay of a type `package` reads
+    /// with a tool, and `package`'s own replay of a type it writes that an enabled package reads
+    /// with a tool; a failure is an audit line of the writer and stops nothing.
     pub(super) fn replay_for(&self, package: &Package, lang: &str) {
         let enabled = self.enabled_packages();
         let mut calls: Vec<(&Package, String, DataType)> = Vec::new();
-        for consumed in package.consumes() {
-            for provider in &enabled {
-                if let Some(p) = provider
-                    .provides()
+        for read in package.reads().iter().filter(|r| r.tool.is_some()) {
+            for writer in &enabled {
+                let replay = writer
+                    .writes()
                     .iter()
-                    .find(|p| p.r#type == consumed.r#type)
-                {
-                    calls.push((provider, p.replay.clone(), p.r#type));
+                    .find(|w| w.r#type == read.r#type)
+                    .and_then(|w| w.replay.clone());
+                if let Some(replay) = replay {
+                    calls.push((writer, replay, read.r#type));
                 }
             }
         }
-        for provided in package.provides() {
-            if !consumers_among(&enabled, provided.r#type).is_empty() {
-                calls.push((package, provided.replay.clone(), provided.r#type));
+        for written in package.writes() {
+            if let Some(replay) = &written.replay
+                && !readers_among(&enabled, written.r#type).is_empty()
+            {
+                calls.push((package, replay.clone(), written.r#type));
             }
         }
-        for (provider, tool, ty) in calls {
+        for (writer, tool, ty) in calls {
             let mut args = Map::new();
             args.insert("type".to_owned(), Value::from(ty.as_str()));
             let outcome = self
                 .invoke(
-                    provider,
+                    writer,
                     Op::Call,
                     Some(&tool),
                     args,
@@ -267,7 +302,7 @@ impl Host {
                     r.message
                 ),
             };
-            self.audit(provider.name(), &what);
+            self.audit(writer.name(), &what);
         }
     }
 }
@@ -280,10 +315,10 @@ mod tests {
     fn event_names_of_the_namespace() {
         assert_eq!(data_type("data.workout"), Some(DataType::Workout));
         assert_eq!(data_type("data.steps_day"), Some(DataType::StepsDay));
-        assert_eq!(data_type("data.weigh_in"), Some(DataType::WeighIn));
-        assert_eq!(data_type("data.sleep_night"), None);
+        assert_eq!(data_type("data.weight"), Some(DataType::Weight));
+        assert_eq!(data_type("data.sleep"), None);
         assert_eq!(data_type("garmin.day_synced"), None);
-        assert!(in_namespace("data.sleep_night") && !in_namespace("database.saved"));
+        assert!(in_namespace("data.sleep") && !in_namespace("database.saved"));
     }
 
     #[test]
@@ -340,27 +375,27 @@ mod tests {
     }
 
     #[test]
-    fn a_weigh_in_carries_its_offset_and_whole_grams() {
+    fn a_weight_carries_its_offset_and_whole_grams() {
         let weigh = json!({
             "source_ref": "scale:weight:41", "at": "2026-01-14T07:12:30+02:00",
             "at_local": "2026-01-14 07:12", "day": "2026-01-14", "weight_g": 78450,
             "source_type": "index_scale"
         });
-        assert_eq!(check_record(DataType::WeighIn, "scale", &weigh), Ok(()));
+        assert_eq!(check_record(DataType::Weight, "scale", &weigh), Ok(()));
         let mut local = weigh.clone();
         local["at"] = json!("2026-01-14T07:12:30");
-        let why = check_record(DataType::WeighIn, "scale", &local).unwrap_err();
+        let why = check_record(DataType::Weight, "scale", &local).unwrap_err();
         assert!(why.starts_with("at "), "{why}");
         let mut zero = weigh.clone();
         zero["weight_g"] = json!(0);
-        assert!(check_record(DataType::WeighIn, "scale", &zero).is_err());
+        assert!(check_record(DataType::Weight, "scale", &zero).is_err());
         let mut grams = weigh.clone();
         grams["weight_g"] = json!(78450.5);
-        assert!(check_record(DataType::WeighIn, "scale", &grams).is_err());
+        assert!(check_record(DataType::Weight, "scale", &grams).is_err());
         let mut kind = weigh.clone();
         kind["source_type"] = json!("INDEX SCALE");
-        let why = check_record(DataType::WeighIn, "scale", &kind).unwrap_err();
+        let why = check_record(DataType::Weight, "scale", &kind).unwrap_err();
         assert!(why.starts_with("source_type"), "{why}");
-        assert!(check_record(DataType::WeighIn, "other", &weigh).is_err());
+        assert!(check_record(DataType::Weight, "other", &weigh).is_err());
     }
 }

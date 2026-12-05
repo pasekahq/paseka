@@ -1548,11 +1548,11 @@
     load();
   }
 
-  // ---------- "Sources" of a plugin that consumes data types (ADR-0160 section 6) ----------
+  // ---------- "Sources" of a plugin that reads data types (ADR-0160 section 6, ADR-0167 section 5) ----------
 
-  // The data types connector package `c` provides and plugin `p` consumes.
+  // The data types connector package `c` writes and plugin `p` reads.
   function sharedTypes(c, p) {
-    return (c.provides || []).filter(function (ty) { return (p.consumes || []).indexOf(ty) >= 0; });
+    return c.writes.filter(function (ty) { return p.reads.indexOf(ty) >= 0; });
   }
 
   // One source of plugin `p`: connector package `c` with its registry entry `entry` (null when the registry has
@@ -1590,10 +1590,10 @@
     return row;
   }
 
-  // The block "Sources" of an enabled plugin with a non-empty `consumes`, null for any other: one line per installed
-  // connector package that provides one of its types. A failure of `GET /api/connectors` shows inside the block.
+  // The block "Sources" of an enabled plugin with a non-empty `reads`, null for any other: one line per installed
+  // connector package that writes one of its types. A failure of `GET /api/connectors` shows inside the block.
   function sourcesBlock(p) {
-    if (!p.enabled || !(p.consumes || []).length) return null;
+    if (!p.enabled || !p.reads.length) return null;
     const b = block(t('src_title'), '.blk-sources');
     const sources = (state.plugins || []).filter(function (c) { return isConnector(c) && sharedTypes(c, p).length; });
     if (!sources.length) {

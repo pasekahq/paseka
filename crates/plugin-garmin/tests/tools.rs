@@ -4,7 +4,7 @@
 //! after the first sync with its preview, its import once, a refused key in the status, and the
 //! C12 records of `data.steps_day` and `data.workout` from a sync, an import and a replay; the
 //! weigh-ins (ADR-0165): on by default, read with the sync's days, every one with the history or
-//! once after an upgrade of an imported history, sent as `data.weigh_in`, off by the setting, and
+//! once after an upgrade of an imported history, sent as `data.weight`, off by the setting, and
 //! a failed weigh-in request stopping nothing. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use paseka_contracts::generated::c12::{Request, Response, StepsDay, WeighIn, Workout};
+use paseka_contracts::generated::c12::{Request, Response, StepsDay, Weight, Workout};
 use paseka_plugin_garmin::handle_with;
 use paseka_plugin_garmin::net::{Https, Reply};
 use paseka_plugin_garmin::time::{date, parse_date};
@@ -207,7 +207,7 @@ fn batches(response: &Response, ty: &str) -> Vec<Vec<Value>> {
                 match ty {
                     "steps_day" => drop(serde_json::from_value::<StepsDay>(r.clone()).unwrap()),
                     "workout" => drop(serde_json::from_value::<Workout>(r.clone()).unwrap()),
-                    "weigh_in" => drop(serde_json::from_value::<WeighIn>(r.clone()).unwrap()),
+                    "weight" => drop(serde_json::from_value::<Weight>(r.clone()).unwrap()),
                     other => panic!("no type {other}"),
                 }
             }
@@ -481,7 +481,7 @@ fn history_files_import_once_without_the_network_and_a_later_sync_adds_nothing()
     assert_eq!(result["activities"], json!(2));
     assert_eq!(
         result["sent"],
-        json!({"steps_day": 1, "workout": 2, "weigh_in": 0, "defects": []})
+        json!({"steps_day": 1, "workout": 2, "weight": 0, "defects": []})
     );
     assert_eq!(g.borrow().seen, Vec::<String>::new());
     let again = call(
@@ -544,7 +544,7 @@ fn a_sync_sends_the_changed_steps_and_workouts_as_c12_records() {
     assert_eq!(records(&first, "workout"), fixture_workouts());
     assert_eq!(
         ok(&first)["sent"],
-        json!({"steps_day": 2, "workout": 2, "weigh_in": 2, "defects": []})
+        json!({"steps_day": 2, "workout": 2, "weight": 2, "defects": []})
     );
     // The same answers again send nothing; a changed count sends only its day.
     let again = call(&g, &s, "garmin_sync", json!({}), true);
@@ -670,13 +670,7 @@ fn a_workout_without_its_start_offset_is_reported_and_an_unknown_type_refused() 
     g.borrow_mut().activities = scripted().borrow().activities.clone();
     let fixed = call(&g, &s, "garmin_sync", json!({}), true);
     assert_eq!(records(&fixed, "workout"), fixture_workouts()[..1]);
-    let unknown = call(
-        &g,
-        &s,
-        "garmin_replay",
-        json!({"type": "sleep_night"}),
-        false,
-    );
+    let unknown = call(&g, &s, "garmin_replay", json!({"type": "sleep"}), false);
     assert!(!unknown.ok);
     assert_eq!(
         unknown.refusal.unwrap().code,
@@ -691,7 +685,7 @@ fn weigh_ins_are_on_by_default_and_a_sync_sends_its_days_once() {
     ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
     let first = call(&g, &s, "garmin_sync", json!({}), true);
     let result = ok(&first);
-    assert_eq!(records(&first, "weigh_in"), recent_weigh_ins());
+    assert_eq!(records(&first, "weight"), recent_weigh_ins());
     assert_eq!(result["weigh_ins"], json!(2));
     assert!(
         g.borrow().seen.contains(
@@ -706,10 +700,10 @@ fn weigh_ins_are_on_by_default_and_a_sync_sends_its_days_once() {
     assert!(q.contains("взвешиваний: 3 с 2023-03-01"), "{q}");
     // The same answers again send nothing; a weigh-in Garmin changed goes out again.
     let again = call(&g, &s, "garmin_sync", json!({}), true);
-    assert_eq!(records(&again, "weigh_in"), Vec::<Value>::new());
+    assert_eq!(records(&again, "weight"), Vec::<Value>::new());
     g.borrow_mut().weights[0]["allWeightMetrics"][0]["weight"] = json!(78_300.0);
     let changed = call(&g, &s, "garmin_sync", json!({}), true);
-    let sent = records(&changed, "weigh_in");
+    let sent = records(&changed, "weight");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["weight_g"], json!(78300));
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
@@ -730,14 +724,14 @@ fn weigh_ins_are_on_by_default_and_a_sync_sends_its_days_once() {
         json!({"answer": {"id": id, "option": "Загрузить"}}),
         true,
     );
-    let old = records(&imported, "weigh_in");
+    let old = records(&imported, "weight");
     assert_eq!(old.len(), 1, "{old:?}");
     assert_eq!(old[0]["source_ref"], json!("garmin:weight:7000000001"));
     assert_eq!(old[0]["day"], json!("2023-03-01"));
     // A replay sends every stored weigh-in through the same mapping, oldest first.
-    let replay = call(&g, &s, "garmin_replay", json!({"type": "weigh_in"}), false);
+    let replay = call(&g, &s, "garmin_replay", json!({"type": "weight"}), false);
     assert_eq!(ok(&replay)["sent"], json!(3));
-    let all = records(&replay, "weigh_in");
+    let all = records(&replay, "weight");
     assert_eq!(all[0]["source_ref"], json!("garmin:weight:7000000001"));
     assert_eq!(all[1]["at"], json!("2026-11-29T07:52:00+02:00"));
 }
@@ -757,14 +751,14 @@ fn an_upgraded_garmin_with_its_history_imported_reads_every_weigh_in_once() {
     );
     assert_eq!(ok(&files)["imported"], json!(true));
     let first = call(&g, &s, "garmin_sync", json!({}), true);
-    let sent: Vec<Value> = records(&first, "weigh_in");
+    let sent: Vec<Value> = records(&first, "weight");
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert!(g.borrow().seen.contains(
         &"GET /weight-service/weight/range/2000-01-01/2026-11-30?includeAll=true".to_owned()
     ));
     g.borrow_mut().seen.clear();
     let second = call(&g, &s, "garmin_sync", json!({}), true);
-    assert_eq!(records(&second, "weigh_in"), Vec::<Value>::new());
+    assert_eq!(records(&second, "weight"), Vec::<Value>::new());
     let weight_requests: Vec<String> = g
         .borrow()
         .seen
@@ -792,7 +786,7 @@ fn the_weight_setting_off_reads_no_weigh_in() {
         &request_with(&s, "call", Some("garmin_sync"), json!({}), true, &off),
     );
     assert_eq!(ok(&sync)["synced"], json!(true));
-    assert_eq!(records(&sync, "weigh_in"), Vec::<Value>::new());
+    assert_eq!(records(&sync, "weight"), Vec::<Value>::new());
     assert!(
         !g.borrow()
             .seen
@@ -819,14 +813,14 @@ fn a_failed_weigh_in_request_stops_nothing() {
     assert_eq!(ok(&sync)["synced"], json!(true));
     assert_eq!(records(&sync, "steps_day").len(), 2);
     assert_eq!(records(&sync, "workout").len(), 2);
-    assert_eq!(records(&sync, "weigh_in"), Vec::<Value>::new());
+    assert_eq!(records(&sync, "weight"), Vec::<Value>::new());
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
     assert_eq!(status["trouble"], Value::Null);
     assert_eq!(status["weight_trouble"], json!("data: HTTP 500"));
     // Garmin answers again: the next sync sends the weigh-ins and clears the trouble.
     g.borrow_mut().weight_status = 0;
     let again = call(&g, &s, "garmin_sync", json!({}), true);
-    assert_eq!(records(&again, "weigh_in"), recent_weigh_ins());
+    assert_eq!(records(&again, "weight"), recent_weigh_ins());
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
     assert_eq!(status["weight_trouble"], Value::Null);
 }

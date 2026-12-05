@@ -16,6 +16,33 @@ The same switch is on the dashboard, in Settings → Plugins, where each plugin 
 with its settings; the search field at the top finds any of them. The keys of the host are the
 `[plugins]` table of [`paseka.example.toml`](paseka.example.toml).
 
+## Data types between packages
+
+Records of one kind travel between packages as the core data types of C12 (ADR-0160, ADR-0167):
+`steps_day` (a day's steps), `workout` and `weight` (a weigh-in). A package's `plugin.toml` names
+the types it writes and those it reads:
+
+```toml
+[[writes]]                # it sends records of the type as `data.<type>` events
+type = "weight"
+replay = "garmin_replay"  # its tool that sends its stored records of the type again
+
+[[reads]]                 # it takes records of the type
+type = "weight"
+tool = "activity_data"    # its tool the host calls with each `data.<type>` event
+```
+
+Any class may write; a connector (class `connector`, such as Garmin) writes at least one type, reads
+none and names a `replay` for each type. A `tool` is required for the delivered types `steps_day`
+and `workout`, and so is a writer's `replay`. Each record a package writes is checked against its
+type and reaches the `tool` of every enabled package that reads the type; turning a reader on calls
+the `replay` of every enabled writer of its types. On every run of a package that writes types, the
+host tells it in `Request.subscribed` which of them an enabled package reads. At install and at every
+enable the host refuses, with one line naming what is wrong, a package whose type is not a core
+type, that names a type twice in one table, whose `tool` or `replay` is not its own tool, that
+misses a required `tool` or `replay`, or that declares an `[[event]]` or `[[on]]` in the namespace
+`data`.
+
 ## Nutrition (food and КБЖУ)
 
 The plugin `nutrition` (ADR-0133, [`plugins/nutrition`](../plugins/nutrition/README.md)) is a food
@@ -76,7 +103,7 @@ is off by default. Turn it on, create a Personal API key in Garmin Connect (Sett
 `connect.garmin.com/app/settings/personalApiToken`) and send the bot `/secret` with the name
 `GARMIN_API_KEY`. The key stays in the secrets store; the plugin never sees it in the chat and
 never keeps it. Every hour the host syncs the last three days of steps and workouts through
-Garmin's official Personal API and sends them as the standard data types `steps_day` and
+Garmin's official Personal API and sends them as the core data types `steps_day` and
 `workout`; "Sport and movement" takes each day's steps and each workout once (a re-sync changes
 an entry in place, never adds one). A workout type it does not know yet is one question under
 "Waiting for you", whatever the connector: which of your kinds it is, or to ignore it. When a manual entry and

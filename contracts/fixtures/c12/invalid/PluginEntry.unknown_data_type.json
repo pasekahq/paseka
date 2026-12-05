@@ -8,8 +8,8 @@
   "has_program": true,
   "tabs": [],
   "settings_count": 0,
-  "provides": [],
-  "consumes": [
-    "sleep_night"
-  ]
+  "reads": [
+    "sleep"
+  ],
+  "writes": []
 }

@@ -3,8 +3,8 @@
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
 //! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
 //! evening message (`lone`, ADR-0143 section 8), the cached list of the plugins' open questions
-//! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), and the standard
-//! data types from connectors to their consumers (`data`, ADR-0160).
+//! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), and the core
+//! data types from their writers to their readers (`data`, ADR-0160, ADR-0167).
 
 pub mod connectors;
 pub mod core_settings;
@@ -304,8 +304,8 @@ impl Host {
             has_program: m.program.is_some(),
             tabs,
             settings_count: u64::try_from(m.setting.as_ref().map_or(0, Vec::len)).unwrap_or(0),
-            provides: Some(package.provides().iter().map(|p| p.r#type).collect()),
-            consumes: Some(package.consumes().iter().map(|c| c.r#type).collect()),
+            reads: package.reads().iter().map(|r| r.r#type).collect(),
+            writes: package.writes().iter().map(|w| w.r#type).collect(),
         }
     }
 
@@ -388,14 +388,14 @@ impl Host {
             deadline,
         )?;
         self.notify();
-        if response.ok && package.writes(tool) {
+        if response.ok && package.is_write_tool(tool) {
             // The goal state changes only through writes (ADR-0143 section 2).
             self.refresh_goals(&package);
         }
         answer(response)
     }
 
-    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` or `[[consumes]]` row) and
+    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` or `[[reads]]` row) and
     /// answers its result; the listener's tool is idempotent on the event's id.
     ///
     /// # Errors
@@ -460,19 +460,16 @@ impl Host {
         let (settings, dated) = self.request_settings(package, &context.day);
         let seq = self.runs.fetch_add(1, Ordering::Relaxed);
         let may_call = on_behalf_of.is_none();
-        // A relayed call reads the callee's store only: no network and no secret (ADR-0151). A
-        // package that declares C12 before 0.1.6 gets neither field: its program, built before
-        // them, refuses a request with a field it does not know.
-        let sources =
-            may_call && manifest::at_least(&package.manifest.contract, manifest::SOURCES_SINCE);
-        let secrets = if sources {
+        // A relayed call reads the callee's store only: no network and no secret (ADR-0151).
+        let secrets = if may_call {
             self.secrets_of(package)
         } else {
             None
         };
+        let subscribed = self.subscribed(package);
         let one = self.plugin_lock(&name);
         let held = lock(&one);
-        let broker = if sources {
+        let broker = if may_call {
             Self::broker_of(package, &store)?
         } else {
             None
@@ -494,6 +491,7 @@ impl Host {
             may_call,
             broker: broker.as_ref().map(|(_, path)| path.clone()),
             secrets,
+            subscribed,
         };
         let program = Program {
             launcher: &self.settings.launcher,
@@ -608,7 +606,7 @@ impl Host {
                     ),
                 );
             }
-            Some(_) if package.writes(tool) => {
+            Some(_) if package.is_write_tool(tool) => {
                 return refused_call(
                     tool,
                     refusal(
@@ -1369,11 +1367,11 @@ impl Host {
 }
 
 /// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`:
-/// a `data.<type>` event goes to the consumers of the type only, any other to its `[[on]]` rows.
+/// a `data.<type>` event goes to the readers of the type only, any other to its `[[on]]` rows.
 fn routes(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
     if data::in_namespace(name) {
         return data::data_type(name)
-            .map(|ty| data::consumers_among(packages, ty))
+            .map(|ty| data::readers_among(packages, ty))
             .unwrap_or_default();
     }
     listeners_among(packages, emitter, name)

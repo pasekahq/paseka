@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.3.0"
-contract = "0.1.13"
+version = "0.3.1"
+contract = "0.2.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -163,7 +163,7 @@ output = "schema/tools.json#/activity_weight/output"
 name = "activity_data"
 kind = "write"
 faces = []
-description_en = "Takes a connector's steps_day, workout and weigh_in records (the host delivers them); a weigh-in goes to the weight (ADR-0165), joining the same weigh-in by hand or from another connector. A steps or workout record is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; a record of the same workout or day's steps as another connector's entry joins that entry, which shows the primary source's values first; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
+description_en = "Takes a connector's steps_day, workout and weight records (the host delivers them); a weigh-in goes to the weight (ADR-0165), joining the same weigh-in by hand or from another connector. A steps or workout record is an entry with origin source:<connector>, found again by its source_ref, so a redelivery or a replay updates it in place and never doubles; a record of the same workout or day's steps as another connector's entry joins that entry, which shows the primary source's values first; steps and runs go to the built-in kinds «Шаги» and «Бег»; another sport without a kind, or a manual entry and a connector's of one kind and day, becomes one question."
 description_ru = "Принимает записи шагов, тренировок и взвешиваний от коннекторов; взвешивание идёт в вес и сливается с тем же взвешиванием вручную или из другого коннектора. Шаги и тренировки: каждая — запись с origin source:<коннектор> по её source_ref, повтор обновляет на месте без дублей; та же тренировка или шаги дня от второго коннектора присоединяются к записи первого, данные основного источника — первыми; шаги и бег идут во встроенные виды; спорт без вида или ручная запись рядом с записью коннектора — один вопрос."
 input = "schema/tools.json#/activity_data/input"
 output = "schema/tools.json#/activity_data/output"
@@ -200,16 +200,16 @@ name = "activity.day_changed"
 payload = "schema/events.json#/day_changed"
 description_en = "A connector's entries of a day were added, updated or decided by the owner: the day."
 
-# Steps, workouts and weigh-ins from any connector, by type (ADR-0160 section 3, ADR-0165):
-# optional, the plugin works with no connector.
-[[consumes]]
+# Steps, workouts and weigh-ins from any connector, by type (ADR-0160 section 3, ADR-0165,
+# ADR-0167): optional, the plugin works with no connector.
+[[reads]]
 type = "steps_day"
 tool = "activity_data"
 
-[[consumes]]
+[[reads]]
 type = "workout"
 tool = "activity_data"
 
-[[consumes]]
-type = "weigh_in"
+[[reads]]
+type = "weight"
 tool = "activity_data"

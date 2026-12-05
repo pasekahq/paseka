@@ -10,5 +10,7 @@
     "web",
     "card"
   ],
-  "settings_count": 1
+  "settings_count": 1,
+  "reads": [],
+  "writes": []
 }
