@@ -193,7 +193,7 @@ impl Kept {
 }
 
 /// Whether `text` is a snake case key of at most `max` bytes: `^[a-z][a-z0-9_]{0,max-1}$`.
-fn is_key(text: &str, max: usize) -> bool {
+pub(crate) fn is_key(text: &str, max: usize) -> bool {
     let b = text.as_bytes();
     b.first().is_some_and(u8::is_ascii_lowercase)
         && b.len() <= max

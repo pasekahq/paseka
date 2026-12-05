@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::plugins::host::data::is_key;
 use crate::plugins::host::{date_of_days, parse_hhmm};
 
 /// The `source` of the owner's own entries: a `source_ref` whose `<what>` is `hand`.
@@ -115,15 +116,6 @@ pub struct Schema {
     pub fields: Vec<Field>,
 }
 
-/// Whether `text` is a snake case key of at most 32 bytes.
-fn is_key(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.first().is_some_and(u8::is_ascii_lowercase)
-        && b.len() <= 32
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
-}
-
 impl Schema {
     /// The schema of the JSON `text`, or one line naming what is wrong.
     ///
@@ -185,7 +177,7 @@ impl Schema {
 
 impl Field {
     fn parse(name: &str, field: &Value) -> Result<Self, String> {
-        if !is_key(name) {
+        if !is_key(name, 32) {
             return Err(format!("field {name:?} is not a snake case key"));
         }
         let field = field
@@ -776,15 +768,10 @@ fn correct_user(
     current: &Shown,
     fields: &Map<String, Value>,
 ) -> Result<Shown, String> {
-    let mut given = match &current.time {
-        Time::Instant(at) => moment_fields("at", at),
-        Time::Interval { start, end } => {
-            let mut out = moment_fields("start", start);
-            out.extend(moment_fields("end", end));
-            out
-        }
-        Time::Day(day) => Map::from_iter([("day".to_owned(), Value::from(day.as_str()))]),
-    };
+    let mut given = super::time_json(&current.time);
+    if let Time::Day(day) = &current.time {
+        given.insert("day".to_owned(), Value::from(day.as_str()));
+    }
     for (key, v) in fields.iter().filter(|(k, _)| *k != "value") {
         if !given.contains_key(key) {
             return Err(format!("{key} is not a time field of {}", u.name));
@@ -798,14 +785,6 @@ fn correct_user(
     }
     given.insert("value".to_owned(), Value::Object(value));
     parse(Type::User(u), &given)
-}
-
-/// The fields `key` and `<key>_local` of moment `m`.
-fn moment_fields(key: &str, m: &Moment) -> Map<String, Value> {
-    Map::from_iter([
-        (key.to_owned(), Value::from(m.rfc3339())),
-        (format!("{key}_local"), Value::from(m.local.as_str())),
-    ])
 }
 
 #[cfg(test)]
