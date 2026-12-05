@@ -1,10 +1,11 @@
 # The garmin data connector (ADR-0151, ADR-0160, ADR-0165, ADR-0167): the owner's Garmin steps,
-# workouts and weigh-ins through Garmin's official Personal API with the owner's own key, saved with
-# /secret, written as the C12 types `steps_day`, `workout` and `weight`. Its JSON form is C12 `Manifest`; read with the strict TOML
-# subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
+# workouts, weigh-ins and nights through Garmin's official Personal API with the owner's own key,
+# saved with /secret, written as the C12 types `steps_day`, `workout`, `weight` and `sleep`. Its
+# JSON form is C12 `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and
+# `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.4.0"
-contract = "0.3.0"
+version = "0.5.0"
+contract = "0.4.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"
@@ -47,8 +48,8 @@ output = "schema/tools.json#/garmin_status/output"
 name = "garmin_sync"
 kind = "write"
 faces = ["agent", "client"]
-description_en = "Sync now: read the last days (3 by default, at most 14) of steps, workouts and weigh-ins from Garmin; «Sport and movement» imports what changed by itself. The host runs it every hour; call it only when the owner asks."
-description_ru = "Синхронизировать сейчас: шаги, тренировки и взвешивания за последние дни (по умолчанию 3, не больше 14); «Спорт и движение» заберёт изменения сам. Хост делает это каждый час."
+description_en = "Sync now: read the last days (3 by default, at most 14) of steps, workouts, weigh-ins and nights from Garmin; «Sport and movement» imports what changed by itself. The host runs it every hour; call it only when the owner asks."
+description_ru = "Синхронизировать сейчас: шаги, тренировки, взвешивания и сон за последние дни (по умолчанию 3, не больше 14); «Спорт и движение» заберёт изменения сам. Хост делает это каждый час."
 input = "schema/tools.json#/garmin_sync/input"
 output = "schema/tools.json#/garmin_sync/output"
 
@@ -74,8 +75,8 @@ output = "schema/tools.json#/garmin_waiting/output"
 name = "garmin_replay"
 kind = "write"
 faces = ["client"]
-description_en = "Send the stored records of a type again (steps_day, workout or weight, from a day on when given) as data events; the host calls it when a reader of the type is turned on. Readers keep each record once, so nothing is doubled."
-description_ru = "Отправить сохранённые записи типа заново (steps_day, workout или weight, с указанного дня) событиями данных; хост вызывает это, когда включается плагин, читающий тип. Дублей не бывает."
+description_en = "Send the stored records of a type again (steps_day, workout, weight or sleep, from a day on when given) as data events; the host calls it when a reader of the type is turned on. Readers keep each record once, so nothing is doubled."
+description_ru = "Отправить сохранённые записи типа заново (steps_day, workout, weight или sleep, с указанного дня) событиями данных; хост вызывает это, когда включается плагин, читающий тип. Дублей не бывает."
 input = "schema/tools.json#/garmin_replay/input"
 output = "schema/tools.json#/garmin_replay/output"
 
@@ -91,12 +92,16 @@ replay = "garmin_replay"
 type = "weight"
 replay = "garmin_replay"
 
+[[writes]]
+type = "sleep"
+replay = "garmin_replay"
+
 [[setting]]
 key = "history_days"
 type = "int"
 default = "60"
-label_en = "Steps from the history, days (1-365)"
-label_ru = "Шаги из истории, дней (1–365)"
+label_en = "Steps and nights from the history, days (1-365)"
+label_ru = "Шаги и сон из истории, дней (1–365)"
 dated = false
 
 # Weigh-ins (ADR-0165): on by default; off, the sync and the history read no weigh-in.

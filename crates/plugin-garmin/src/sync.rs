@@ -1,5 +1,5 @@
-//! The sync (ADR-0151, ADR-0167 section 8): Garmin's requests of steps, workouts and weigh-ins
-//! over given days, what changed stored and named for `data.<type>` events (ADR-0160), and each
+//! The sync (ADR-0151, ADR-0167 sections 8 and 10): Garmin's requests of steps, workouts,
+//! weigh-ins and nights over given days, what changed stored and named for `data.<type>` events (ADR-0160), and each
 //! written type's fetch state: the last day fetched and whether its history was read.
 
 use std::collections::BTreeSet;
@@ -8,7 +8,7 @@ use paseka_contracts::generated::c12::DataType;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::garmin::{self, Activity, DaySteps, PAGE, STEPS_SPAN, Trouble, WeighIn};
+use crate::garmin::{self, Activity, DaySteps, Night, PAGE, STEPS_SPAN, Trouble, WeighIn};
 use crate::net::Https;
 use crate::store::sql;
 use crate::time::{date, day_of_start, parse_date};
@@ -71,6 +71,10 @@ pub struct Found {
     pub new_weigh_ins: BTreeSet<String>,
     /// Weigh-ins read.
     pub weigh_ins: usize,
+    /// The calendar dates of the nights added or changed in any stored field.
+    pub new_nights: BTreeSet<String>,
+    /// Nights read.
+    pub nights: usize,
 }
 
 /// The token of the key: the stored one while it has an hour left, else a new one.
@@ -280,6 +284,107 @@ pub fn store_weigh_ins(
         .map_err(|e| sql(&e))?;
         if before.as_ref() != Some(&row) {
             found.new_weigh_ins.insert(w.id.clone());
+        }
+    }
+    Ok(())
+}
+
+/// A night's stored fields after its date: start, its offset, end, its offset, the measures and
+/// the score.
+type NightRow = (
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// Stores `night` by its calendar date and adds it to `found` when added or changed.
+///
+/// # Errors
+/// A database error.
+pub fn store_night(
+    conn: &Connection,
+    night: &Night,
+    now: i64,
+    found: &mut Found,
+) -> Result<(), String> {
+    let row: NightRow = (
+        night.start,
+        night.start_offset,
+        night.end,
+        night.end_offset,
+        night.asleep_s,
+        night.deep_s,
+        night.light_s,
+        night.rem_s,
+        night.awake_s,
+        night.score,
+    );
+    let before: Option<NightRow> = conn
+        .query_row(
+            "SELECT start_at, start_offset, end_at, end_offset, asleep_s, deep_s, light_s, rem_s,
+                    awake_s, score
+             FROM night WHERE day = ?1",
+            params![night.day],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| sql(&e))?;
+    conn.execute(
+        "INSERT INTO night (day, start_at, start_offset, end_at, end_offset, asleep_s, deep_s,
+                            light_s, rem_s, awake_s, score, synced_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(day) DO UPDATE SET start_at = ?2, start_offset = ?3, end_at = ?4,
+           end_offset = ?5, asleep_s = ?6, deep_s = ?7, light_s = ?8, rem_s = ?9, awake_s = ?10,
+           score = ?11, synced_at = ?12",
+        params![
+            night.day, row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, now
+        ],
+    )
+    .map_err(|e| sql(&e))?;
+    if before != Some(row) {
+        found.new_nights.insert(night.day.clone());
+    }
+    Ok(())
+}
+
+/// Reads the night of each calendar date `from` to `to` (day counts), one request per date, and
+/// stores each; a date without a night stores nothing.
+///
+/// # Errors
+/// Garmin refused the key, could not be reached, or the store failed.
+pub fn sync_sleep(
+    conn: &Connection,
+    source: &mut Source<'_>,
+    now: i64,
+    from: i64,
+    to: i64,
+    found: &mut Found,
+) -> Result<(), Trouble> {
+    for day in from..=to {
+        let answer = fetch(conn, source, now, &garmin::sleep_path(&date(day)))?;
+        if let Some(night) = garmin::parse_night(&answer) {
+            found.nights += 1;
+            store_night(conn, &night, now, found).map_err(Trouble::Failed)?;
         }
     }
     Ok(())

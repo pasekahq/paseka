@@ -5,7 +5,8 @@
 //! data layer, `diary` reads it with `data_query` and `coach` with a tool, and `pantry` moves its
 //! own meals into the layer with an import from 0.4.0 on. `scale` writes and reads `weight` and
 //! corrects it with `data_correct`, `weigher` reads it with a tool, and `mover` holds it for its
-//! import. Fictional data only.
+//! import. `garmin` writes sleep, and `activity` writes the owner's sleep by hand, reads it and
+//! corrects it. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -24,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.3.0\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.4.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )
@@ -211,7 +212,7 @@ fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
     send(
         &host,
         "watch",
-        &json!([{"name": "data.sleep", "payload": {"records": [steps("2026-01-14")]}}]),
+        &json!([{"name": "data.heart_rate_day", "payload": {"records": [steps("2026-01-14")]}}]),
     );
     assert_eq!(host.deliver_due(now() + 1), 0);
     assert_eq!(kept(&scratch, "moves"), Vec::<Value>::new());
@@ -222,8 +223,9 @@ fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
         audit(&host, "rogue")
     );
     assert!(
-        audit(&host, "watch")
-            .contains(&"dropped event data.sleep: C12 defines no such data type".to_owned()),
+        audit(&host, "watch").contains(
+            &"dropped event data.heart_rate_day: C12 defines no such data type".to_owned()
+        ),
         "{:?}",
         audit(&host, "watch")
     );
@@ -399,12 +401,12 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
     let scratch = Scratch::new();
     let cases: Vec<(String, &str)> = vec![
         (
-            connector() + &writes("sleep", "fake_keep"),
-            "[[writes]] sleep: sleep is not a core type of C12",
+            connector() + &writes("heart_rate_day", "fake_keep"),
+            "[[writes]] heart_rate_day: heart_rate_day is not a core type of C12",
         ),
         (
-            product() + &reads("sleep", "fake_keep"),
-            "[[reads]] sleep: sleep is not a core type of C12",
+            product() + &reads("kcal_burned_day", "fake_keep"),
+            "[[reads]] kcal_burned_day: kcal_burned_day is not a core type of C12",
         ),
         (
             product() + &reads("workout", "fake_keep") + &reads("workout", "fake_keep"),
@@ -2167,4 +2169,349 @@ fn a_removal_interrupted_after_the_layer_step_completes_on_the_next_plugin_remov
         refusal_of(&plugin_remove(&host, "meter", None)).0,
         json!("unknown_plugin")
     );
+}
+
+/// The connector `garmin`, a writer of sleep whose replay keeps its request.
+fn garmin_sleep() -> String {
+    head("garmin", "connector")
+        + &tool("fake_data", "write")
+        + &tool("fake_keep", "write")
+        + &writes("sleep", "fake_keep")
+}
+
+/// The product `activity`: it writes the owner's sleep by hand, reads sleep with `data_query` and
+/// corrects it with `data_correct`.
+fn activity_sleep() -> String {
+    head("activity", "product")
+        + &tool("fake_data", "write")
+        + &tool("fake_call", "read")
+        + "\n[[reads]]\ntype = \"sleep\"\n\n[[writes]]\ntype = \"sleep\"\n"
+}
+
+/// `garmin`'s night of `day` from `start` to `end` (local `HH:MM` at +02:00, the start on the day
+/// before when later than the end) scored `score`, with its four stages.
+fn garmin_night(day: &str, start: &str, end: &str, score: i64) -> Value {
+    let before = if start > end {
+        let d = day[8..].parse::<u32>().unwrap() - 1;
+        format!("{}{d:02}", &day[..8])
+    } else {
+        day.to_owned()
+    };
+    json!({
+        "source_ref": format!("garmin:sleep:{day}"), "kind": "night",
+        "start": format!("{before}T{start}:00+02:00"), "start_local": format!("{before} {start}"),
+        "end": format!("{day}T{end}:00+02:00"), "end_local": format!("{day} {end}"),
+        "day": day, "asleep_s": 23_700, "deep_s": 5_400, "light_s": 12_600, "rem_s": 5_700,
+        "awake_s": 1_800, "score": score
+    })
+}
+
+/// The owner's sleep `kind` by hand `activity:hand:<id>` on `day` from `start` to `end` at +02:00.
+fn hand_sleep(id: u32, kind: &str, day: &str, start: &str, end: &str) -> Value {
+    json!({
+        "source_ref": format!("activity:hand:{id}"), "kind": kind,
+        "start": format!("{day}T{start}:00+02:00"), "start_local": format!("{day} {start}"),
+        "end": format!("{day}T{end}:00+02:00"), "end_local": format!("{day} {end}"),
+        "day": day
+    })
+}
+
+/// `plugin` sends `records` as one `data.sleep` event, then the layer files it.
+fn send_sleep(host: &Host, plugin: &str, records: &[Value]) {
+    send(
+        host,
+        plugin,
+        &json!([{"name": "data.sleep", "payload": {"records": records}}]),
+    );
+    host.deliver_due(now() + 1);
+}
+
+/// `garmin`'s, `activity`'s and `dreamer`'s host, all on: `dreamer` reads sleep with a tool.
+fn sleepers(scratch: &Scratch) -> Host {
+    let dreamer =
+        head("dreamer", "product") + &tool("fake_keep", "write") + &reads("sleep", "fake_keep");
+    let host = host(
+        scratch,
+        &[
+            ("garmin", garmin_sleep()),
+            ("activity", activity_sleep()),
+            ("dreamer", dreamer),
+        ],
+    );
+    for name in ["garmin", "activity", "dreamer"] {
+        host.enable(name, "en").unwrap();
+    }
+    host
+}
+
+/// The sleep records `activity` queries for `day`, deleted ones too.
+fn sleeps_of(host: &Host, day: &str) -> Vec<Value> {
+    let answer = query(
+        host,
+        "activity",
+        &json!({"type": "sleep", "from": day, "to": day, "deleted": true, "limit": 10}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    answer["result"]["records"].as_array().unwrap().clone()
+}
+
+/// The source refs of `record`'s paths in link order.
+fn refs_of(record: &Value) -> Vec<&str> {
+    record["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["source_ref"].as_str().unwrap())
+        .collect()
+}
+
+/// The causes of the kept revisions of the sleep record `id`, oldest first.
+fn sleep_causes(scratch: &Scratch, id: &Value) -> Vec<Cause> {
+    let layer = Layer::open(&scratch.0.join("state/data.sqlite"), 0).unwrap();
+    causes(&layer, id.as_i64().unwrap())
+}
+
+#[test]
+fn a_garmin_night_and_a_hand_night_are_one_record_with_the_hand_interval_and_garmins_measures() {
+    let scratch = Scratch::new();
+    let host = sleepers(&scratch);
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "01:47", "08:52", 81)],
+    );
+    send_sleep(
+        &host,
+        "activity",
+        &[hand_sleep(3, "night", "2026-01-14", "01:30", "09:00")],
+    );
+    let records = sleeps_of(&host, "2026-01-14");
+    assert_eq!(records.len(), 1, "{records:?}");
+    let night = &records[0];
+    assert_eq!(
+        refs_of(night),
+        ["garmin:sleep:2026-01-14", "activity:hand:3"]
+    );
+    assert_eq!(night["sources"][1]["source"], json!("hand"));
+    assert_eq!(
+        (
+            &night["start"],
+            &night["start_local"],
+            &night["end"],
+            &night["end_local"],
+            &night["day"]
+        ),
+        (
+            &json!("2026-01-14T01:30:00+02:00"),
+            &json!("2026-01-14 01:30"),
+            &json!("2026-01-14T09:00:00+02:00"),
+            &json!("2026-01-14 09:00"),
+            &json!("2026-01-14")
+        )
+    );
+    assert_eq!(
+        night["value"],
+        json!({"kind": "night", "asleep_s": 23_700, "deep_s": 5_400, "light_s": 12_600,
+               "rem_s": 5_700, "awake_s": 1_800, "score": 81})
+    );
+    assert_eq!(sleep_causes(&scratch, &night["id"]), [Cause::SourceAdded]);
+    host.deliver_due(now() + 1);
+    let told: Vec<(Value, Value, usize)> = kept(&scratch, "dreamer")
+        .into_iter()
+        .map(|line| {
+            let records = &line["event"]["payload"]["records"];
+            (
+                line["event"]["emitter"].clone(),
+                line["event"]["name"].clone(),
+                records[0]["sources"].as_array().unwrap().len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("core"), json!("data.sleep"), 1),
+            (json!("core"), json!("data.sleep"), 2)
+        ]
+    );
+}
+
+#[test]
+fn a_nap_beside_a_night_stays_a_record_of_its_own() {
+    let scratch = Scratch::new();
+    let host = sleepers(&scratch);
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "23:10", "07:40", 70)],
+    );
+    // A nap inside the night's window is still a nap, and one after it too.
+    send_sleep(
+        &host,
+        "activity",
+        &[
+            hand_sleep(4, "nap", "2026-01-14", "02:00", "02:40"),
+            hand_sleep(5, "nap", "2026-01-14", "14:00", "14:40"),
+        ],
+    );
+    let records = sleeps_of(&host, "2026-01-14");
+    let shown: Vec<(Vec<&str>, &Value)> = records
+        .iter()
+        .map(|r| (refs_of(r), &r["value"]["kind"]))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (vec!["garmin:sleep:2026-01-14"], &json!("night")),
+            (vec!["activity:hand:4"], &json!("nap")),
+            (vec!["activity:hand:5"], &json!("nap")),
+        ]
+    );
+    assert_eq!(records[1]["value"], json!({"kind": "nap"}));
+}
+
+#[test]
+fn a_rescored_garmin_night_is_source_changed_and_never_overrides_the_owners_correction() {
+    let scratch = Scratch::new();
+    let host = sleepers(&scratch);
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "01:47", "08:52", 81)],
+    );
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "01:47", "08:52", 77)],
+    );
+    let night = sleeps_of(&host, "2026-01-14")[0].clone();
+    assert_eq!(
+        (&night["revision"], &night["value"]["score"]),
+        (&json!(2), &json!(77))
+    );
+    let id = night["id"].clone();
+    let answer = correct(
+        &host,
+        "activity",
+        &json!({"type": "sleep", "id": id, "revision": 2,
+                "start": "2026-01-14T01:30:00+02:00", "start_local": "2026-01-14 01:30",
+                "reason": "Went to bed at 1:30."}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    // Garmin scores the night again and moves its start: the owner's start stays.
+    let mut moved = garmin_night("2026-01-14", "01:52", "08:52", 79);
+    moved["light_s"] = json!(12_300);
+    send_sleep(&host, "garmin", &[moved]);
+    let night = &sleeps_of(&host, "2026-01-14")[0];
+    assert_eq!(
+        (&night["corrected"], &night["start"], &night["end"]),
+        (
+            &json!(true),
+            &json!("2026-01-14T01:30:00+02:00"),
+            &json!("2026-01-14T08:52:00+02:00")
+        )
+    );
+    assert_eq!(
+        (&night["value"]["score"], &night["value"]["light_s"]),
+        (&json!(79), &json!(12_300))
+    );
+    assert_eq!(
+        night["sources"][0]["delivered"]["start"],
+        json!("2026-01-14T01:52:00+02:00")
+    );
+    assert_eq!(
+        sleep_causes(&scratch, &id),
+        [
+            Cause::SourceChanged,
+            Cause::OwnerCorrected,
+            Cause::SourceChanged
+        ]
+    );
+}
+
+#[test]
+fn a_night_the_hosts_checks_refuse_is_not_filed() {
+    let scratch = Scratch::new();
+    let host = sleepers(&scratch);
+    let mut negative = garmin_night("2026-01-12", "23:00", "07:00", 70);
+    negative["deep_s"] = json!(-60);
+    let over = garmin_night("2026-01-13", "23:00", "07:00", 101);
+    let mut long = garmin_night("2026-01-14", "06:00", "07:00", 70);
+    long["start"] = json!("2026-01-13T05:59:00+02:00");
+    long["start_local"] = json!("2026-01-13 05:59");
+    send_sleep(
+        &host,
+        "garmin",
+        &[
+            negative,
+            over,
+            long,
+            garmin_night("2026-01-15", "23:00", "07:00", 70),
+        ],
+    );
+    let answer = query(
+        &host,
+        "activity",
+        &json!({"type": "sleep", "from": "2026-01-01", "to": "2026-01-31", "deleted": true,
+                "limit": 10}),
+    );
+    let records = answer["result"]["records"].as_array().unwrap();
+    let refs: Vec<Vec<&str>> = records.iter().map(refs_of).collect();
+    assert_eq!(refs, [vec!["garmin:sleep:2026-01-15"]]);
+    let lines = audit(&host, "garmin");
+    let dropped: Vec<&String> = lines.iter().filter(|l| l.starts_with("dropped")).collect();
+    assert_eq!(
+        dropped,
+        [
+            "dropped a sleep record \"garmin:sleep:2026-01-12\" of garmin: not a sleep record: a field has the wrong type",
+            "dropped a sleep record \"garmin:sleep:2026-01-13\" of garmin: score is above 100",
+            "dropped a sleep record \"garmin:sleep:2026-01-14\" of garmin: end is more than 24 hours after start",
+        ],
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_owners_correction_of_a_nights_interval_is_a_revision() {
+    let scratch = Scratch::new();
+    let host = sleepers(&scratch);
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "01:47", "08:52", 81)],
+    );
+    let night = sleeps_of(&host, "2026-01-14")[0].clone();
+    let id = night["id"].clone();
+    let answer = correct(
+        &host,
+        "activity",
+        &json!({"type": "sleep", "id": id, "revision": 1,
+                "start": "2026-01-14T01:30:00+02:00", "start_local": "2026-01-14 01:30",
+                "end": "2026-01-15T00:10:00+02:00", "end_local": "2026-01-15 00:10",
+                "kind": "night", "reason": "Slept late."}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let record = &answer["result"];
+    assert_eq!(
+        (&record["id"], &record["revision"], &record["corrected"]),
+        (&id, &json!(2), &json!(true))
+    );
+    // The record's day is the local date of its end.
+    assert_eq!(
+        (&record["start_local"], &record["end_local"], &record["day"]),
+        (
+            &json!("2026-01-14 01:30"),
+            &json!("2026-01-15 00:10"),
+            &json!("2026-01-15")
+        )
+    );
+    assert_eq!(record["value"]["score"], json!(81));
+    assert_eq!(sleep_causes(&scratch, &id), [Cause::OwnerCorrected]);
+    let refused = correct(
+        &host,
+        "activity",
+        &json!({"type": "sleep", "id": id, "kind": "siesta", "reason": "x"}),
+    );
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert_eq!(refused["refusal"]["code"], json!("invalid"));
 }

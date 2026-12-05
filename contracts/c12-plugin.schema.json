@@ -28,7 +28,7 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` or of a user type (`data.x.<author>.<type>`) from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `UserRecord`) to the packages that read it, and is never declared in `[[event]]`.",
+      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` or of a user type (`data.x.<author>.<type>`) from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `SleepPayload`, `UserRecord`) to the packages that read it, and is never declared in `[[event]]`.",
       "pattern": "^([a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}|data\\.x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
     },
     "Day": {
@@ -605,18 +605,19 @@
     },
     "DataType": {
       "type": "string",
-      "description": "A core data type (ADR-0167 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`, `weight` is `Weight` and `meal` is `Meal`. `weight` and `meal` are kept by the core's data layer: a writer's records are filed there, a reader queries them with the host's tool `data_query` (`DataQuery`), and a reader whose `[[reads]]` names a tool gets `data.<type>` from emitter `core` with the changed `DataRecord`s (`DataChangePayload`); the owner corrects a `weight` with the host's tool `data_correct` (`DataCorrect`). `steps_day` and `workout` are routed to their readers' tools. The names `sleep`, `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first reader.",
+      "description": "A core data type (ADR-0167 section 2): its records travel as the event `data.<type>`. `steps_day` is `StepsDay`, `workout` is `Workout`, `weight` is `Weight`, `meal` is `Meal` and `sleep` is `Sleep`. `weight`, `meal` and `sleep` are kept by the core's data layer: a writer's records are filed there, a reader queries them with the host's tool `data_query` (`DataQuery`), and a reader whose `[[reads]]` names a tool gets `data.<type>` from emitter `core` with the changed `DataRecord`s (`DataChangePayload`); the owner corrects a `weight` or a `sleep` with the host's tool `data_correct` (`DataCorrect`). `steps_day` and `workout` are routed to their readers' tools. The names `heart_rate_day` and `kcal_burned_day` are reserved for types defined with their first reader.",
       "enum": [
         "steps_day",
         "workout",
         "weight",
-        "meal"
+        "meal",
+        "sleep"
       ]
     },
     "DataTypeName": {
       "type": "string",
       "description": "A data type's name wherever a manifest, a request, a host tool, a record or a change event names one (ADR-0167 section 9): a core type of `DataType`, or a user type `x.<author>.<type>` that an installed package introduces (`Introduces`). A user type is kept by the core's data layer, never merged, and never is or replaces a core type.",
-      "pattern": "^(steps_day|workout|weight|meal|x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
+      "pattern": "^(steps_day|workout|weight|meal|sleep|x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
     },
     "Writes": {
       "type": "object",
@@ -985,6 +986,124 @@
         }
       }
     },
+    "SleepKind": {
+      "type": "string",
+      "description": "A sleep's kind (ADR-0167 section 4.2): a `night` or a `nap`. A night and a nap are never one record, whatever their overlap.",
+      "enum": [
+        "night",
+        "nap"
+      ]
+    },
+    "Sleep": {
+      "type": "object",
+      "description": "A record of `sleep` (ADR-0167 sections 2 and 4.2): one night or one nap over an interval, kept by the core's data layer, where the same night from several sources is one record. A measure the source did not give is absent, never 0.",
+      "required": [
+        "source_ref",
+        "kind",
+        "start",
+        "start_local",
+        "end",
+        "end_local",
+        "day"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {
+          "$ref": "#/$defs/SourceRef"
+        },
+        "kind": {
+          "$ref": "#/$defs/SleepKind"
+        },
+        "start": {
+          "type": "string",
+          "description": "When the sleep began, RFC 3339 with its offset.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "start_local": {
+          "type": "string",
+          "description": "The start's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "end": {
+          "type": "string",
+          "description": "When the sleep ended, RFC 3339 with its offset, after the start and at most 24 hours later.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        },
+        "end_local": {
+          "type": "string",
+          "description": "The end's local time `YYYY-MM-DD HH:MM`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
+        },
+        "day": {
+          "$ref": "#/$defs/Day",
+          "description": "The local date of `end_local`: a night belongs to the morning it ends in."
+        },
+        "asleep_s": {
+          "type": "integer",
+          "description": "Seconds asleep.",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "deep_s": {
+          "type": "integer",
+          "description": "Seconds of deep sleep.",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "light_s": {
+          "type": "integer",
+          "description": "Seconds of light sleep.",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "rem_s": {
+          "type": "integer",
+          "description": "Seconds of REM sleep.",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "awake_s": {
+          "type": "integer",
+          "description": "Seconds awake within the interval.",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "score": {
+          "type": "integer",
+          "description": "The source's score of the sleep, 0 to 100.",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "source_type": {
+          "type": "string",
+          "description": "The source's own kind of record in snake case.",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "`true`: the writer no longer has the sleep; the layer marks its path removed and recomputes the record."
+        }
+      }
+    },
+    "SleepPayload": {
+      "type": "object",
+      "description": "The payload of the event `data.sleep`: 1 to 100 records; a longer history is several events.",
+      "required": [
+        "records"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "records": {
+          "type": "array",
+          "description": "The records.",
+          "items": {
+            "$ref": "#/$defs/Sleep"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      }
+    },
     "UserRecord": {
       "type": "object",
       "description": "A record of a user type `x.<author>.<type>` (ADR-0167 section 9), sent in `data.x.<author>.<type>` as `{\"records\": [...]}` with 1 to 100 records: its `source_ref`, the time of the form its schema declares (an instant `at` with `at_local`, an interval `start`, `start_local`, `end` and `end_local`, or only `day`), `day` and `value`. The layer refuses a record that does not fit the introducing package's schema and keeps each `source_ref` as its own record.",
@@ -1141,11 +1260,11 @@
         },
         "day": {
           "$ref": "#/$defs/Day",
-          "description": "The record's own day, derived by the layer: the logical day of `at_local` for an instant."
+          "description": "The record's own day, derived by the layer: the logical day of `at_local` for an instant, the local date of `end_local` for a `sleep`."
         },
         "value": {
           "type": "object",
-          "description": "The shown value: the type's value fields, for `weight` `weight_g` and optional `source_type`, for `meal` `energy_kcal`, `protein_g`, `fat_g`, `carbs_g` and `estimate`."
+          "description": "The shown value: the type's value fields, for `weight` `weight_g` and optional `source_type`, for `meal` `energy_kcal`, `protein_g`, `fat_g`, `carbs_g` and `estimate`, for `sleep` `kind` and the optional measures `asleep_s`, `deep_s`, `light_s`, `rem_s`, `awake_s`, `score` and `source_type`, all from one path."
         },
         "corrected": {
           "type": "boolean",
@@ -1235,7 +1354,7 @@
     },
     "DataCorrect": {
       "type": "object",
-      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight` and user types: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, an unknown `id`, and while the type is held for an import (`unavailable`).",
+      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight`, `sleep` and user types: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, an unknown `id`, and while the type is held for an import (`unavailable`).",
       "required": [
         "type",
         "id",
@@ -1294,6 +1413,10 @@
           "type": "integer",
           "description": "The corrected weight of a `weight`, grams.",
           "minimum": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/SleepKind",
+          "description": "The corrected kind of a `sleep`."
         },
         "value": {
           "type": "object",
@@ -1914,7 +2037,7 @@
         },
         "payload": {
           "type": "object",
-          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`): the host drops each record that does not validate and keeps the rest."
+          "description": "Ids, the day and small numbers; never the owner's words, photos or a record. A `data.<type>` payload is the type's records (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `SleepPayload`): the host drops each record that does not validate and keeps the rest."
         }
       }
     },
@@ -2736,7 +2859,7 @@
     },
     "TypeHint": {
       "type": "object",
-      "description": "A hint at install (ADR-0167 section 9): a user type whose `<type>`, after removing `_` and a final `s`, equals a core type's name or one of its other names, or is at most 2 edits from one of them of at least 5 letters; readers of the core type do not see the user type. It never refuses. The other names: `weight`: `body_weight`, `weigh_in`, `mass`; `sleep` (reserved): `nap`, `night`, `sleep_night`, `bedtime`; `meal`: `food`, `food_log`, `nutrition`, `intake`; the reserved `heart_rate_day` and `kcal_burned_day`.",
+      "description": "A hint at install (ADR-0167 section 9): a user type whose `<type>`, after removing `_` and a final `s`, equals a core type's name or one of its other names, or is at most 2 edits from one of them of at least 5 letters; readers of the core type do not see the user type. It never refuses. The other names: `weight`: `body_weight`, `weigh_in`, `mass`; `sleep`: `nap`, `night`, `sleep_night`, `bedtime`; `meal`: `food`, `food_log`, `nutrition`, `intake`; the reserved `heart_rate_day` and `kcal_burned_day`.",
       "required": [
         "type",
         "core"

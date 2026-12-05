@@ -1,0 +1,61 @@
+{
+  "id": 7,
+  "type": "sleep",
+  "revision": 2,
+  "start": "2026-01-14T01:30:00+02:00",
+  "start_local": "2026-01-14 01:30",
+  "end": "2026-01-14T09:00:00+02:00",
+  "end_local": "2026-01-14 09:00",
+  "day": "2026-01-14",
+  "value": {
+    "kind": "night",
+    "asleep_s": 23700,
+    "deep_s": 5400,
+    "light_s": 12600,
+    "rem_s": 5700,
+    "awake_s": 1800,
+    "score": 81
+  },
+  "corrected": false,
+  "deleted": false,
+  "sources": [
+    {
+      "source": "watch",
+      "writer": "watch",
+      "source_ref": "watch:sleep:2026-01-14",
+      "delivered": {
+        "source_ref": "watch:sleep:2026-01-14",
+        "kind": "night",
+        "start": "2026-01-14T01:47:00+02:00",
+        "start_local": "2026-01-14 01:47",
+        "end": "2026-01-14T08:52:00+02:00",
+        "end_local": "2026-01-14 08:52",
+        "day": "2026-01-14",
+        "asleep_s": 23700,
+        "deep_s": 5400,
+        "light_s": 12600,
+        "rem_s": 5700,
+        "awake_s": 1800,
+        "score": 81
+      },
+      "last_seen": 1768370000,
+      "removed": false
+    },
+    {
+      "source": "hand",
+      "writer": "diary",
+      "source_ref": "diary:hand:12",
+      "delivered": {
+        "source_ref": "diary:hand:12",
+        "kind": "night",
+        "start": "2026-01-14T01:30:00+02:00",
+        "start_local": "2026-01-14 01:30",
+        "end": "2026-01-14T09:00:00+02:00",
+        "end_local": "2026-01-14 09:00",
+        "day": "2026-01-14"
+      },
+      "last_seen": 1768372000,
+      "removed": false
+    }
+  ]
+}

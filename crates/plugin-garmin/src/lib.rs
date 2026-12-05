@@ -1,6 +1,6 @@
-//! The program of the garmin connector (ADR-0151, ADR-0160, ADR-0165): one C12 `Request` in, one
-//! `Response` out; the store, its migrations, the sync through Garmin's Personal API over the
-//! host's broker, and the `steps_day`, `workout` and `weight` records.
+//! The program of the garmin connector (ADR-0151, ADR-0160, ADR-0165, ADR-0167): one C12
+//! `Request` in, one `Response` out; the store, its migrations, the sync through Garmin's Personal
+//! API over the host's broker, and the `steps_day`, `workout`, `weight` and `sleep` records.
 
 #![forbid(unsafe_code)]
 

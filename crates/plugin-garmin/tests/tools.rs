@@ -5,7 +5,9 @@
 //! C12 records of `data.steps_day` and `data.workout` from a sync, an import and a replay; the
 //! weigh-ins (ADR-0165): on by default, read with the sync's days, every one with the history or
 //! once after an upgrade of an imported history, sent as `data.weight`, off by the setting, and
-//! a failed weigh-in request stopping nothing. Fictional data only.
+//! a failed weigh-in request stopping nothing; the nights (ADR-0167 section 10): one request per
+//! date while `sleep` is subscribed, sent as `data.sleep`, the history read once, a gap filled and
+//! the stored nights replayed. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
@@ -13,7 +15,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use paseka_contracts::generated::c12::{Request, Response, StepsDay, Weight, Workout};
+use paseka_contracts::generated::c12::{Request, Response, Sleep, StepsDay, Weight, Workout};
 use paseka_plugin_garmin::handle_with;
 use paseka_plugin_garmin::net::{Https, Reply};
 use paseka_plugin_garmin::time::{date, parse_date};
@@ -39,6 +41,8 @@ struct Garmin {
     weights: Value,
     /// The status the weigh-in request answers when not 0.
     weight_status: u16,
+    /// Garmin's daily sleep objects by calendar date; another date answers `{}`.
+    nights: Value,
 }
 
 struct Scripted(Rc<RefCell<Garmin>>);
@@ -99,6 +103,10 @@ impl Https for Scripted {
                 200,
                 json!({"dailyWeightSummaries": days, "previousDateWeight": null}).to_string(),
             ));
+        }
+        if let Some(day) = path.strip_prefix("/wellness-service/wellness/dailySleep?date=") {
+            let night = g.nights.get(day).cloned().unwrap_or_else(|| json!({}));
+            return Ok(reply(200, night.to_string()));
         }
         if path.starts_with("/activitylist-service/activities/search/activities") {
             let all = g.activities.as_array().cloned().unwrap_or_default();
@@ -245,6 +253,7 @@ fn batches(response: &Response, ty: &str) -> Vec<Vec<Value>> {
                     "steps_day" => drop(serde_json::from_value::<StepsDay>(r.clone()).unwrap()),
                     "workout" => drop(serde_json::from_value::<Workout>(r.clone()).unwrap()),
                     "weight" => drop(serde_json::from_value::<Weight>(r.clone()).unwrap()),
+                    "sleep" => drop(serde_json::from_value::<Sleep>(r.clone()).unwrap()),
                     other => panic!("no type {other}"),
                 }
             }
@@ -518,7 +527,7 @@ fn history_files_import_once_without_the_network_and_a_later_sync_adds_nothing()
     assert_eq!(result["activities"], json!(2));
     assert_eq!(
         result["sent"],
-        json!({"steps_day": 1, "workout": 2, "weight": 0, "defects": []})
+        json!({"steps_day": 1, "workout": 2, "weight": 0, "sleep": 0, "defects": []})
     );
     assert_eq!(g.borrow().seen, Vec::<String>::new());
     let again = call(
@@ -581,7 +590,7 @@ fn a_sync_sends_the_changed_steps_and_workouts_as_c12_records() {
     assert_eq!(records(&first, "workout"), fixture_workouts());
     assert_eq!(
         ok(&first)["sent"],
-        json!({"steps_day": 2, "workout": 2, "weight": 2, "defects": []})
+        json!({"steps_day": 2, "workout": 2, "weight": 2, "sleep": 0, "defects": []})
     );
     // The same answers again send nothing; a changed count sends only its day.
     let again = call(&g, &s, "garmin_sync", json!({}), true);
@@ -707,7 +716,13 @@ fn a_workout_without_its_start_offset_is_reported_and_an_unknown_type_refused() 
     g.borrow_mut().activities = scripted().borrow().activities.clone();
     let fixed = call(&g, &s, "garmin_sync", json!({}), true);
     assert_eq!(records(&fixed, "workout"), fixture_workouts()[..1]);
-    let unknown = call(&g, &s, "garmin_replay", json!({"type": "sleep"}), false);
+    let unknown = call(
+        &g,
+        &s,
+        "garmin_replay",
+        json!({"type": "heart_rate_day"}),
+        false,
+    );
     assert!(!unknown.ok);
     assert_eq!(
         unknown.refusal.unwrap().code,
@@ -921,11 +936,11 @@ fn with_nothing_subscribed_no_request_is_made_and_the_counts_are_zero() {
     ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
     let none = Some(&[][..]);
     let synced = call_on(&g, &s, "garmin_sync", json!({}), none, 0);
-    let zero = json!({"steps_day": 0, "workout": 0, "weight": 0, "defects": []});
+    let zero = json!({"steps_day": 0, "workout": 0, "weight": 0, "sleep": 0, "defects": []});
     assert_eq!(
         ok(&synced),
         json!({"synced": true, "days": 3, "step_days": 0, "activities": 0, "weigh_ins": 0,
-               "history_asked": false, "sent": zero})
+               "nights": 0, "history_asked": false, "sent": zero})
     );
     assert_eq!(synced.events, None);
     let preview = ok(&call_on(
@@ -950,7 +965,8 @@ fn with_nothing_subscribed_no_request_is_made_and_the_counts_are_zero() {
     ));
     assert_eq!(
         imported,
-        json!({"imported": true, "activities": 0, "step_days": 0, "weigh_ins": 0, "sent": zero})
+        json!({"imported": true, "activities": 0, "step_days": 0, "weigh_ins": 0, "nights": 0,
+               "sent": zero})
     );
     assert_eq!(g.borrow().seen, Vec::<String>::new());
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
@@ -1101,4 +1117,247 @@ fn an_upgraded_store_keeps_what_each_type_fetched_and_read() {
             "GET /weight-service/weight/range/2026-11-27/2026-11-30?includeAll=true".to_owned()
         ]
     );
+}
+
+/// Epoch milliseconds of the local time `YYYY-MM-DD HH:MM` at the UTC offset `offset` (seconds).
+fn epoch_ms(local: &str, offset: i64) -> i64 {
+    let minutes =
+        local[11..13].parse::<i64>().unwrap() * 60 + local[14..16].parse::<i64>().unwrap();
+    let seconds = parse_date(&local[..10]).unwrap() * 86_400 + minutes * 60;
+    (seconds - offset) * 1000
+}
+
+/// Garmin's daily sleep object of `day`: from `start` to `end` (local `YYYY-MM-DD HH:MM`, each at
+/// its offset in seconds), with its stages, a nap total and the overall score when given.
+fn daily_sleep(day: &str, start: (&str, i64), end: (&str, i64), score: Option<i64>) -> Value {
+    let mut night = json!({
+        "calendarDate": day,
+        "sleepStartTimestampGMT": epoch_ms(start.0, start.1),
+        "sleepStartTimestampLocal": epoch_ms(start.0, start.1) + start.1 * 1000,
+        "sleepEndTimestampGMT": epoch_ms(end.0, end.1),
+        "sleepEndTimestampLocal": epoch_ms(end.0, end.1) + end.1 * 1000,
+        "sleepTimeSeconds": 24_600, "deepSleepSeconds": 5_400, "lightSleepSeconds": 13_200,
+        "remSleepSeconds": 6_000, "awakeSleepSeconds": 1_080, "napTimeSeconds": 1_800,
+        "sleepWindowConfirmed": true
+    });
+    if let Some(score) = score {
+        night["sleepScores"] = json!({"overall": {"value": score, "qualifierKey": "GOOD"}});
+    }
+    night
+}
+
+/// Two nights: 2026-11-29 at UTC+2 scored 82, and 2026-11-30 begun at UTC+2 and ended at UTC+3,
+/// unscored. 2026-11-28 has none.
+fn scripted_nights() -> Rc<RefCell<Garmin>> {
+    let g = scripted();
+    g.borrow_mut().nights = json!({
+        "2026-11-29": daily_sleep(
+            "2026-11-29", ("2026-11-28 23:47", 7_200), ("2026-11-29 07:12", 7_200), Some(82)
+        ),
+        "2026-11-30": daily_sleep(
+            "2026-11-30", ("2026-11-29 23:30", 7_200), ("2026-11-30 08:05", 10_800), None
+        ),
+    });
+    g
+}
+
+/// The C12 records of the two nights of [`scripted_nights`].
+fn nights() -> Vec<Value> {
+    let stages = json!({"asleep_s": 24_600, "deep_s": 5_400, "light_s": 13_200, "rem_s": 6_000,
+                        "awake_s": 1_080});
+    let with = |mut record: Value| {
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(stages.as_object().unwrap().clone());
+        record
+    };
+    vec![
+        with(
+            json!({"source_ref": "garmin:sleep:2026-11-29", "kind": "night",
+                    "start": "2026-11-28T23:47:00+02:00", "start_local": "2026-11-28 23:47",
+                    "end": "2026-11-29T07:12:00+02:00", "end_local": "2026-11-29 07:12",
+                    "day": "2026-11-29", "score": 82}),
+        ),
+        with(
+            json!({"source_ref": "garmin:sleep:2026-11-30", "kind": "night",
+                    "start": "2026-11-29T23:30:00+02:00", "start_local": "2026-11-29 23:30",
+                    "end": "2026-11-30T08:05:00+03:00", "end_local": "2026-11-30 08:05",
+                    "day": "2026-11-30"}),
+        ),
+    ]
+}
+
+/// The daily sleep request of each date `from` to `to`.
+fn sleep_requests(from: &str, to: &str) -> Vec<String> {
+    (parse_date(from).unwrap()..=parse_date(to).unwrap())
+        .map(|d| format!("GET /wellness-service/wellness/dailySleep?date={}", date(d)))
+        .collect()
+}
+
+#[test]
+fn a_subscribed_sync_sends_each_night_once_with_its_offsets() {
+    let s = store("sleep-sync");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let only = Some(&["sleep"][..]);
+    let synced = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
+    assert_eq!(requests(&g), sleep_requests("2026-11-28", "2026-11-30"));
+    let result = ok(&synced);
+    assert_eq!(
+        (&result["nights"], &result["sent"]["sleep"]),
+        (&json!(2), &json!(2))
+    );
+    assert_eq!(batches(&synced, "sleep"), [nights()]);
+    // The same answers again send nothing; a night Garmin scores again goes out alone.
+    let again = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
+    assert_eq!(again.events, None);
+    g.borrow_mut().nights["2026-11-29"]["sleepScores"]["overall"]["value"] = json!(79);
+    let rescored = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
+    let mut expected = nights()[0].clone();
+    expected["score"] = json!(79);
+    assert_eq!(records(&rescored, "sleep"), [expected]);
+}
+
+#[test]
+fn a_date_without_a_night_sends_nothing() {
+    let s = store("sleep-none");
+    let g = scripted();
+    // A flat object without its start, one without its end, and a date Garmin answers `{}`.
+    let mut no_start = daily_sleep(
+        "2026-11-29",
+        ("2026-11-28 23:47", 7_200),
+        ("2026-11-29 07:12", 7_200),
+        Some(82),
+    );
+    no_start["sleepStartTimestampGMT"] = Value::Null;
+    let mut no_end = daily_sleep(
+        "2026-11-30",
+        ("2026-11-29 23:30", 7_200),
+        ("2026-11-30 08:05", 7_200),
+        None,
+    );
+    no_end
+        .as_object_mut()
+        .unwrap()
+        .remove("sleepEndTimestampLocal");
+    g.borrow_mut().nights = json!({"2026-11-29": no_start, "2026-11-30": no_end});
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let synced = call_on(&g, &s, "garmin_sync", json!({}), Some(&["sleep"][..]), 0);
+    assert_eq!(requests(&g), sleep_requests("2026-11-28", "2026-11-30"));
+    assert_eq!(
+        (&ok(&synced)["nights"], &ok(&synced)["sent"]["sleep"]),
+        (&json!(0), &json!(0))
+    );
+    assert_eq!(synced.events, None);
+    let replayed = call(&g, &s, "garmin_replay", json!({"type": "sleep"}), false);
+    assert_eq!(ok(&replayed)["sent"], json!(0));
+}
+
+#[test]
+fn an_unsubscribed_sleep_makes_no_sleep_request() {
+    let s = store("sleep-off");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let synced = call(&g, &s, "garmin_sync", json!({}), true);
+    let seen = requests(&g);
+    assert_ne!(seen, Vec::<String>::new());
+    assert!(
+        seen.iter().all(|r| !r.contains("/wellness-service/")),
+        "{seen:?}"
+    );
+    assert_eq!(records(&synced, "sleep"), Vec::<Value>::new());
+    let imported = call(&g, &s, "garmin_history", json!({"action": "import"}), true);
+    assert_eq!(ok(&imported)["nights"], json!(0));
+    assert!(
+        requests(&g)
+            .iter()
+            .all(|r| !r.contains("/wellness-service/")),
+        "the import asked for nights"
+    );
+}
+
+#[test]
+fn sleep_first_subscribed_after_the_import_reads_its_history_once() {
+    let s = store("sleep-first");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let steps_only = Some(&["steps_day"][..]);
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), steps_only, 0));
+    ok(&call_on(
+        &g,
+        &s,
+        "garmin_history",
+        json!({"action": "import"}),
+        steps_only,
+        0,
+    ));
+    requests(&g);
+    let both = Some(&["steps_day", "sleep"][..]);
+    let first = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
+    // One request per day of `history_days` (30).
+    let mut expected = vec![steps("2026-11-28", "2026-11-30")];
+    expected.extend(sleep_requests("2026-11-01", "2026-11-30"));
+    assert_eq!(requests(&g), expected);
+    assert_eq!(records(&first, "sleep"), nights());
+    let next = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
+    let mut expected = vec![steps("2026-11-28", "2026-11-30")];
+    expected.extend(sleep_requests("2026-11-28", "2026-11-30"));
+    assert_eq!(requests(&g), expected);
+    assert_eq!(next.events, None);
+}
+
+#[test]
+fn sleep_subscribed_again_reads_the_dates_it_missed_within_the_history_days() {
+    let s = store("sleep-gap");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let only = Some(&["sleep"][..]);
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), only, 10));
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), Some(&[][..]), 5));
+    requests(&g);
+    // Last fetched on 2026-11-20: the dates after it to today.
+    let again = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
+    assert_eq!(requests(&g), sleep_requests("2026-11-21", "2026-11-30"));
+    assert_eq!(records(&again, "sleep"), nights());
+    // A gap longer than `history_days` (30) reaches back 30 days.
+    let long = store("sleep-gap-long");
+    ok(&run(&g, &request(&long, "migrate", None, json!({}), true)));
+    ok(&call_on(&g, &long, "garmin_sync", json!({}), only, 60));
+    requests(&g);
+    ok(&call_on(&g, &long, "garmin_sync", json!({}), only, 0));
+    assert_eq!(requests(&g), sleep_requests("2026-11-01", "2026-11-30"));
+}
+
+#[test]
+fn the_replay_sends_the_stored_nights_again_without_a_request() {
+    let s = store("sleep-replay");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    ok(&call_on(
+        &g,
+        &s,
+        "garmin_sync",
+        json!({}),
+        Some(&["sleep"][..]),
+        0,
+    ));
+    requests(&g);
+    for _ in 0..2 {
+        let replayed = call(&g, &s, "garmin_replay", json!({"type": "sleep"}), false);
+        assert_eq!(
+            (&ok(&replayed)["sent"], &ok(&replayed)["defects"]),
+            (&json!(2), &json!([]))
+        );
+        assert_eq!(batches(&replayed, "sleep"), [nights()]);
+    }
+    let from = call(
+        &g,
+        &s,
+        "garmin_replay",
+        json!({"type": "sleep", "from": "2026-11-30"}),
+        false,
+    );
+    assert_eq!(records(&from, "sleep"), nights()[1..]);
+    assert_eq!(g.borrow().seen, Vec::<String>::new());
 }

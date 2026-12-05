@@ -35,7 +35,7 @@ use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
 version = "0.1.0"
-contract = "0.3.0"
+contract = "0.4.0"
 class = "developer"
 default_enabled = false
 title_en = "Fake"
@@ -621,7 +621,7 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
 /// A reader of meals without a tool: it asks the host's `data_query` through `fake_call`.
 const DIARY_TOML: &str = r#"name = "diary"
 version = "0.1.0"
-contract = "0.3.0"
+contract = "0.4.0"
 class = "product"
 default_enabled = false
 title_en = "Diary"
@@ -2217,8 +2217,8 @@ fn the_garmin_package_is_a_source_plugin_of_the_host() {
 
 /// Every package of this repository loads under the host's data rules, and the client operation
 /// `plugins` lists its declared data types (ADR-0160 section 6, ADR-0167 section 5): garmin writes
-/// and activity reads steps, workouts and weight and writes weight, nutrition reads weight and
-/// writes meals, finances neither.
+/// steps, workouts, weight and sleep, activity reads steps, workouts and weight and writes weight,
+/// nutrition reads weight and writes meals, finances neither.
 #[test]
 fn the_plugins_operation_gives_the_packages_data_types() {
     let (_scratch, settings) = install("data-types");
@@ -2250,7 +2250,9 @@ fn the_plugins_operation_gives_the_packages_data_types() {
         (core(&entry.reads), core(&entry.writes))
     };
     let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
-    assert_eq!(types("garmin"), (vec![], three.clone()));
+    let mut four = three.clone();
+    four.push(DataType::Sleep);
+    assert_eq!(types("garmin"), (vec![], four));
     assert_eq!(types("activity"), (three, vec![DataType::Weight]));
     assert_eq!(
         types("nutrition"),
@@ -2324,7 +2326,7 @@ fn the_daemon_answers_waiting_from_its_kept_list() {
 /// The fake connector `garmin` of the move of weight: `fake_data` sends its events.
 const GARMIN_TOML: &str = r#"name = "garmin"
 version = "0.1.0"
-contract = "0.3.0"
+contract = "0.4.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"

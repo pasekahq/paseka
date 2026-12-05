@@ -1,0 +1,16 @@
+{
+  "records": [
+    {
+      "source_ref": "watch:sleep:2026-01-14",
+      "kind": "night",
+      "start": "2026-01-13T23:47:00Z",
+      "start_local": "2026-01-13 23:47",
+      "end": "2026-01-14T06:52:00Z",
+      "end_local": "2026-01-14 06:52",
+      "day": "2026-01-14",
+      "asleep_s": 23700,
+      "score": 74,
+      "source_type": "watch"
+    }
+  ]
+}

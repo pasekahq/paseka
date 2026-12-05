@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.3.0";
+pub const CONTRACT: &str = "0.4.0";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -738,7 +738,7 @@ mod tests {
     const TOML: &str = r#"
 name = "example"
 version = "0.1.0"
-contract = "0.3.0"
+contract = "0.4.0"
 class = "product"
 default_enabled = false
 title_en = "Example"
@@ -788,8 +788,8 @@ tool = "example_add"
         assert!(
             !is_name("Nutrition") && !is_name("1a") && !is_name("") && !is_name(&"a".repeat(33))
         );
-        assert!(compatible("0.3.0") && compatible("0.3.7"));
-        assert!(!compatible("0.2.4") && !compatible("0.4.0") && !compatible("1.3.0"));
+        assert!(compatible("0.4.0") && compatible("0.4.7"));
+        assert!(!compatible("0.3.2") && !compatible("0.5.0") && !compatible("1.4.0"));
         assert!(!compatible("0.3"));
     }
 
