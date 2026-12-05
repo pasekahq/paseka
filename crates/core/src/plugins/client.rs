@@ -214,6 +214,9 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
             let value = need(request.value.as_deref(), "value")?;
             to_value(&host.set_core_setting(key, value, lang)?)
         }
+        ClientOp::PluginRemove => {
+            to_value(&host.plugin_remove(plugin()?, request.confirm.as_deref())?)
+        }
         ClientOp::GoalsContext => to_value(&host.goals_context(super::host::now(), lang)),
         ClientOp::GoalsNudged => {
             let id = need(request.offer_id.as_deref(), "offer_id")?;

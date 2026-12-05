@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use paseka_contracts::generated::c12::RemovedRows;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
@@ -185,6 +186,93 @@ fn held_values(listener: &str, held: &[String]) -> Vec<Sql> {
 /// A registry error as one line.
 fn sql(e: &rusqlite::Error) -> String {
     format!("host.sqlite: {e}")
+}
+
+/// Whose rows [`Registry::owned`] and [`Registry::remove`] take: a package with its jobs' key
+/// prefix in `core_state`, and the layer's pending filings of the events `events`.
+#[derive(Debug, Clone, Copy)]
+pub struct Owner<'a> {
+    /// The package.
+    pub plugin: &'a str,
+    /// The prefix of its jobs' keys in `core_state`.
+    pub jobs: &'a str,
+    /// The listener that files records into the data layer.
+    pub layer: &'a str,
+    /// The names `data.<type>` of the types it introduces.
+    pub events: &'a [String],
+}
+
+/// The rows of `owner` in each table of [`RemovedRows`] as `(table, condition, values)`.
+fn owned_rows(owner: &Owner<'_>) -> [(&'static str, String, Vec<Sql>); 6] {
+    let text = |t: &str| Sql::Text(t.to_owned());
+    let plugin = || vec![text(owner.plugin)];
+    let mut values = plugin();
+    let delivery = if owner.events.is_empty() {
+        "done = 0 AND listener = ?1".to_owned()
+    } else {
+        let names = (3..3 + owner.events.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        values.push(text(owner.layer));
+        values.extend(owner.events.iter().map(|e| text(e)));
+        format!(
+            "done = 0 AND (listener = ?1 OR (listener = ?2 AND outbox_id IN \
+             (SELECT id FROM outbox WHERE name IN ({names}))))"
+        )
+    };
+    [
+        ("plugin", "name = ?1".to_owned(), plugin()),
+        ("setting", "plugin = ?1".to_owned(), plugin()),
+        ("prompt_override", "plugin = ?1".to_owned(), plugin()),
+        ("goal_state", "plugin = ?1".to_owned(), plugin()),
+        (
+            "core_state",
+            "substr(key, 1, length(?1)) = ?1".to_owned(),
+            vec![text(owner.jobs)],
+        ),
+        ("delivery", delivery, values),
+    ]
+}
+
+/// Counts, or deletes when `delete`, the rows of `owner` on `conn`.
+fn owned_on(conn: &Connection, owner: &Owner<'_>, delete: bool) -> rusqlite::Result<RemovedRows> {
+    let unsigned = |n: Result<u64, std::num::TryFromIntError>| {
+        n.map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    };
+    let mut counts = [0_u64; 6];
+    for (count, (table, condition, values)) in counts.iter_mut().zip(owned_rows(owner)) {
+        *count = if delete {
+            let rows = conn.execute(
+                &format!("DELETE FROM {table} WHERE {condition}"),
+                params_from_iter(values),
+            )?;
+            unsigned(u64::try_from(rows))?
+        } else {
+            let rows: i64 = conn.query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {condition}"),
+                params_from_iter(values),
+                |r| r.get(0),
+            )?;
+            unsigned(u64::try_from(rows))?
+        };
+    }
+    let [
+        plugin,
+        setting,
+        prompt_override,
+        goal_state,
+        core_state,
+        delivery,
+    ] = counts;
+    Ok(RemovedRows {
+        plugin,
+        setting,
+        prompt_override,
+        goal_state,
+        core_state,
+        delivery,
+    })
 }
 
 impl Registry {
@@ -542,6 +630,36 @@ impl Registry {
             )
             .map(|_| ())
             .map_err(|e| sql(&e))
+    }
+
+    /// The rows of `owner` by table.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn owned(&self, owner: &Owner<'_>) -> Result<RemovedRows, String> {
+        owned_on(&self.conn, owner, false).map_err(|e| sql(&e))
+    }
+
+    /// Deletes the rows of `owner` and appends the audit line `what` of its plugin at `at`, in
+    /// one transaction; answers the rows deleted by table. Its earlier audit lines stay.
+    ///
+    /// # Errors
+    /// A database error; then nothing is deleted.
+    pub fn remove(
+        &mut self,
+        owner: &Owner<'_>,
+        at: i64,
+        what: impl FnOnce(&RemovedRows) -> String,
+    ) -> Result<RemovedRows, String> {
+        let tx = self.conn.transaction().map_err(|e| sql(&e))?;
+        let removed = owned_on(&tx, owner, true).map_err(|e| sql(&e))?;
+        tx.execute(
+            "INSERT INTO audit (at, plugin, what) VALUES (?1, ?2, ?3)",
+            params![at, owner.plugin, what(&removed)],
+        )
+        .map_err(|e| sql(&e))?;
+        tx.commit().map_err(|e| sql(&e))?;
+        Ok(removed)
     }
 
     /// A value of `core_state`.

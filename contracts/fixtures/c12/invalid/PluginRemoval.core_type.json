@@ -1,0 +1,20 @@
+{
+  "plugin": "meter",
+  "version": "0.2.0",
+  "types": [
+    {
+      "type": "glucose",
+      "records": 1
+    }
+  ],
+  "store": false,
+  "registry": {
+    "plugin": 0,
+    "setting": 0,
+    "prompt_override": 0,
+    "goal_state": 0,
+    "core_state": 0,
+    "delivery": 0
+  },
+  "removed": false
+}

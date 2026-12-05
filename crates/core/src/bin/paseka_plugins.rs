@@ -253,6 +253,7 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         session: None,
         state: None,
         code: None,
+        confirm: None,
     }
 }
 

@@ -164,6 +164,7 @@ fn request(op: ClientOp) -> ClientRequest {
         session: None,
         state: None,
         code: None,
+        confirm: None,
     }
 }
 

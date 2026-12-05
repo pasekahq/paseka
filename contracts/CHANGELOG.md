@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.3.1
+- Additive (ADR-0167 section 9): `ClientOp` `plugin_remove` with `ClientRequest.plugin` and the
+  optional `ClientRequest.confirm`. Without `confirm` it removes nothing and answers
+  `PluginRemoval`: the package and its version, each type it introduces with its records
+  (`RemovedType`), whether it has a store, its registry rows by table (`RemovedRows`) and the
+  `confirm` token of exactly this state; with that token it removes and answers what it removed
+  (`removed`). A stale token is refused `conflict`, and so is the removal of an enabled package.
+
 ## C12 0.3.0
 - Breaking (ADR-0167 sections 4.4, 5, 9 and 12): type names widen to `x.<author>.<type>`. A
   reader of 0.2 decodes `Request.subscribed`, `DataRecord`, a `data.<type>` event and

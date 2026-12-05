@@ -979,6 +979,7 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         session: None,
         state: None,
         code: None,
+        confirm: None,
     }
 }
 

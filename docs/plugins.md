@@ -65,7 +65,7 @@ the schema is dropped with an audit line. Any package that declares `[[reads]]` 
 the type reads or writes it as a core type's; each `source_ref` is its own record, never merged.
 A reader or writer of a type that no installed package introduces is accepted: it reads nothing,
 and its writes are dropped with an audit line. Turning the introducing package off keeps the type
-and its records. A user type whose name looks like a core type's (`x.ivan.weights`) gets a hint
+and its records; removing it takes them (below). A user type whose name looks like a core type's (`x.ivan.weights`) gets a hint
 in the plugin's entry, `type_hints`: readers of the core type do not see it.
 
 At install and at every enable the host refuses, with one line naming what is wrong, a package
@@ -74,6 +74,27 @@ whose `tool`, `replay` or `import` is not its own tool, that misses a required `
 that introduces a type without `author`, of another author or introduced by another installed
 package, whose schema file is missing or not of the flat form, or that declares an `[[event]]` or
 `[[on]]` in the namespace `data`.
+
+## Removing a package
+
+A package that is off is removed with the C12 client operation `plugin_remove` (ADR-0167
+section 9); one that is on is refused until it is turned off. Asked without `confirm`, it removes
+nothing and answers what it would remove: the package and its version, each type it introduces
+with its records, whoever wrote them, whether it has a store, its registry rows by table, and a
+`confirm` token of exactly that state. Sent back with that token it removes, in this order:
+
+1. in `data.sqlite`, in one transaction, every record of the types it introduces with its paths
+   and revisions, and its marks;
+2. in `host.sqlite`, in one transaction, its `plugin` row, settings, prompt overrides, goal state
+   and its jobs' last runs, the pending deliveries to it and the pending filings of its types'
+   records, with one audit line that counts them; its earlier audit lines stay;
+3. its skills, its store and its package directory.
+
+The paths it wrote into core types and other packages' types stay. A token of another state (a
+record filed since, another package in its place) is refused as stale and removes nothing. A
+removal cut short is finished by `plugin_remove` again while the package directory remains.
+Removing an importer that has not done its import ends the hold of the type: its writers' replays
+are called and its held records are filed.
 
 ## Nutrition (food and КБЖУ)
 
