@@ -212,7 +212,7 @@ fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
     send(
         &host,
         "watch",
-        &json!([{"name": "data.sleep", "payload": {"records": [steps("2026-01-14")]}}]),
+        &json!([{"name": "data.heart_rate_day", "payload": {"records": [steps("2026-01-14")]}}]),
     );
     assert_eq!(host.deliver_due(now() + 1), 0);
     assert_eq!(kept(&scratch, "moves"), Vec::<Value>::new());
@@ -223,8 +223,9 @@ fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
         audit(&host, "rogue")
     );
     assert!(
-        audit(&host, "watch")
-            .contains(&"dropped event data.sleep: C12 defines no such data type".to_owned()),
+        audit(&host, "watch").contains(
+            &"dropped event data.heart_rate_day: C12 defines no such data type".to_owned()
+        ),
         "{:?}",
         audit(&host, "watch")
     );
@@ -400,12 +401,12 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
     let scratch = Scratch::new();
     let cases: Vec<(String, &str)> = vec![
         (
-            connector() + &writes("sleep", "fake_keep"),
-            "[[writes]] sleep: sleep is not a core type of C12",
+            connector() + &writes("heart_rate_day", "fake_keep"),
+            "[[writes]] heart_rate_day: heart_rate_day is not a core type of C12",
         ),
         (
-            product() + &reads("sleep", "fake_keep"),
-            "[[reads]] sleep: sleep is not a core type of C12",
+            product() + &reads("kcal_burned_day", "fake_keep"),
+            "[[reads]] kcal_burned_day: kcal_burned_day is not a core type of C12",
         ),
         (
             product() + &reads("workout", "fake_keep") + &reads("workout", "fake_keep"),
