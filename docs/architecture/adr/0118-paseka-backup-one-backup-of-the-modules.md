@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/architecture/module-map.md, docs/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
+Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/systemd/paseka-backup-replicate.service, deploy/litestream.toml, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, ci/units_run.py, ci/litestream_pin.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/architecture/module-map.md, docs/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
 Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check), ADR-0073 (sections 2 and 4 to 7: a command whose stdout is the caller's file descriptor; section 2: its TOML subset moves into a library crate)
 Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0103 (the background class), ADR-0108 (WAL databases), ADR-0117 (`sudo` and the sandbox of a user unit), ADR-0163 (the R2 target of the replicas)
 
@@ -634,7 +634,7 @@ runbook's manual inspection. ssh comes with the host; rclone is the owner's, onl
 repositories.
 
 Litestream is v0.3.14 or a later 0.3 (section 16), found as restic is; `paseka-backup` writes its
-config and runs it, and does not install it.
+config and runs it, and does not install it: `deploy/bootstrap.sh` does (section 16).
 
 ### 15. What changes in ADR-0115
 
@@ -726,6 +726,34 @@ real daily change; Litestream ships only the WAL frames written since its last s
   Litestream replicates only WAL databases`, before Litestream starts; an absent or empty file
   passes, as Litestream waits for it. It then replaces itself with `litestream replicate -config
   <file>`, so the unit's signals reach Litestream.
+- Unit: `paseka-backup-replicate.service`, a user unit with `[Install]` `WantedBy=default.target`
+  running `ExecStart=%h/.local/bin/paseka-backup replicate` as `Type=exec` in `background.slice`
+  at `Nice=19` and `IOSchedulingClass=idle`, within `MemoryHigh=1G` (the page cache of a first
+  snapshot of a large database) and `TasksMax=64`. `Restart=on-failure` with `RestartSec=5s` and
+  `RestartMode=direct`, `StartLimitBurst=5` in `StartLimitIntervalSec=10min`: a restart within the
+  limit passes no failed state, and after the fifth start in the interval the unit stays failed and
+  its `OnFailure=paseka-alert@%N.service` sends the owner one notice (ADR-0097 section 6). Its
+  sandbox is section 12's without `CPUSchedulingPolicy=` and `MemoryMax=`: the same address
+  families for R2, `ProtectSystem=strict`, `ProtectHome=read-only`, writable
+  `%h/.local/share/paseka-backup` (the default `dir`), `-%S/paseka` (the core's databases, beside
+  each of which Litestream writes its shadow directory `.<name>-litestream` and checkpoints the WAL)
+  and `CacheDirectory=paseka-backup` (`litestream.yml`). A replicated database or a `file` replica
+  directory elsewhere needs its directory in the drop-in
+  `paseka-backup-replicate.service.d/20-paths.conf`; `plan` prints each of its lines as
+  `paseka-backup-replicate.service.d/20-paths.conf ReadWritePaths=-<dir>` after the backup's
+  lines, and, while `enabled`, `age key <file>` or `age key <file>: it does not exist;
+  paseka-backup init writes it`.
+- Install: `deploy/install.sh` installs the unit with the others. `deploy/bootstrap.sh` lists it
+  in profile full and enables and starts it only while `backup.toml` has `enabled = true` in
+  `[replication]`, the age key exists (the line of `plan`) and `litestream` is in
+  `$HOME/.local/bin` or on `PATH`; otherwise one line names what is missing (for the key:
+  `paseka-backup init`), and a unit it enabled earlier is disabled and stopped. While replication
+  is enabled and no `litestream` is there, it fetches the pinned release asset of
+  `deploy/litestream.toml` (version, asset and sha256, the one place CI reads too) on x86_64 only,
+  refuses an asset of another sha256 with one line before anything is installed, and installs its
+  `litestream` into `$HOME/.local/bin` with mode 0755, recorded in `bootstrap.record` like the unit
+  files, so `--uninstall` removes it. A host turns replication on by setting the key and rerunning
+  the bootstrap in the same step (`docs/runbooks/backup-restore.md` part 9).
 - `replica-restore DB OUTPUT [TIME]`: DB is one of the replicated paths, OUTPUT absent, TIME RFC
   3339, each refused with one line otherwise. It runs `litestream restore -config <file> -o OUTPUT
   [-timestamp TIME] DB` and then `PRAGMA integrity_check` on OUTPUT, printing

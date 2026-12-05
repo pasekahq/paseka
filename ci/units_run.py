@@ -37,6 +37,16 @@ its ``OnFailure=`` starts, must send one ``sendMessage`` to the owner naming the
 after a ``reset-failed``, while the fake Bot API refuses ``sendMessage``, the next failed run must
 leave the alert ``failed`` with ``Result=exit-code`` and ``ExecMainStatus=1``, the exit of
 ``paseka-tg notify`` for a failed send, once, and nothing sent (ADR-0097 section 6).
+``paseka-backup-replicate.service`` (ADR-0118 section 16) gets a ``backup.toml`` with replication
+on, a file replica directory and a sync interval of one second, a manifest replicating one
+synthetic WAL database under WORKDIR, the age key of ``paseka-backup init``, the drop-in
+``20-paths.conf`` of the two directories ``paseka-backup plan`` names for it, and the Litestream
+release of ``deploy/litestream.toml`` in ``~/.local/bin``: with the properties of
+that section it starts, stays active without a restart, and a row committed to the database is in
+the output of ``paseka-backup replica-restore`` within a few sync intervals. Its ``OnFailure=`` is
+``paseka-alert@paseka-backup-replicate.service``; with the database out of WAL mode it ends failed
+at its start limit and that alert sends one notice to the owner naming the unit. Those files are
+removed at the end.
 ``paseka-hive-watchdog.service``, the hive's stall watchdog, runs the repository's ``hive.py`` on a
 fresh synthetic hive in its default root, named by its env-file: started by hand on the healthy
 hive it must end with ``Result=success`` and no alert, and after a vendor cooldown is put into the
@@ -101,6 +111,7 @@ from annotations import Notices, annotate
 from connectors_run import Bed, run_records, script
 from engine_idle import turn_stream
 from inbox_load import Failure, call, proc_field
+from litestream_pin import unpack as litestream_unpack
 from status_run import ANSWERS, read_target
 from tg_idle import OWNER_ID, OWNER_SESSION, TOKEN, FakeBotApi
 
@@ -117,6 +128,20 @@ WATCHDOG = "paseka-hive-watchdog.service"
 BACKUP = "paseka-backup.service"
 # The instance of the failure alert that the backup's OnFailure= starts (ADR-0097 section 6).
 ALERT = "paseka-alert@paseka-backup.service"
+# Continuous replication (ADR-0118 section 16) and its failure alert.
+REPLICATE = "paseka-backup-replicate.service"
+REPLICATE_ALERT = "paseka-alert@paseka-backup-replicate.service"
+# ADR-0118 section 16, as `systemctl show` prints them; a scheduling class may print as a number.
+REPLICATE_PROPERTIES = {
+    "Slice": {"background.slice"}, "Nice": {"19"}, "IOSchedulingClass": {"3", "idle"},
+    "MemoryHigh": {str(1 << 30)}, "Restart": {"on-failure"}, "StartLimitBurst": {"5"},
+    "StartLimitIntervalUSec": {"10min"},
+}
+REPLICA_SYNC_S = 1
+REPLICA_HOLD_SECONDS = 5.0
+REPLICA_TIMEOUT = 10.0
+# Five starts RestartSec=5s apart before the start limit fails the unit.
+REPLICA_FAIL_TIMEOUT = 90.0
 ROOT = Path(__file__).resolve().parent.parent
 UNITS = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", CONNECTORS, MEMORY, HIVE_MCP,
@@ -1416,25 +1441,28 @@ def manager_lines(since: int, *units: str) -> list[str]:
             and noise[0] not in line]
 
 
-def alert_ended(states: tuple[str, ...], api: FakeBotApi, since: int) -> dict[str, str]:
-    """The state of `ALERT` once its run ended in one of ``states``; else a failure naming its
-    state, the pending jobs, the messages the fake Bot API got and the journal from the Unix time
-    ``since`` of the backup, the alert and the manager on them."""
+def alert_ended(
+    unit: str, alert: str, states: tuple[str, ...], api: FakeBotApi, since: int, timeout: float,
+) -> dict[str, str]:
+    """The state of ``alert``, the failure alert of ``unit``, once its run ended in one of
+    ``states`` within ``timeout`` seconds; else a failure naming its state, the pending jobs, the
+    messages the fake Bot API got and the journal from the Unix time ``since`` of the unit, the
+    alert and the manager on them."""
     def ended() -> list[dict[str, str]]:
-        state = show(ALERT, "ActiveState", "Result")
+        state = show(alert, "ActiveState", "Result")
         return [state] if state["ActiveState"] in states else []
 
     try:
-        return poll(f"{ALERT} in {states}", ALERT_TIMEOUT, ended)[0]
+        return poll(f"{alert} in {states}", timeout, ended)[0]
     except Failure as e:
         state = show(
-            ALERT, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus",
+            alert, "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus",
             "InvocationID",
         )
         jobs = systemctl("list-jobs", "--no-legend").stdout.strip()
         raise Failure(
             f"{e}: {state}; jobs: {jobs!r}; Bot API sent {api.sent}; "
-            f"journal: {manager_lines(since, BACKUP, ALERT)[-15:]}"
+            f"journal: {manager_lines(since, unit, alert)[-15:]}"
         ) from None
 
 
@@ -1449,7 +1477,7 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
         since = int(time.time())
         backup_fails()
         poll(f"notice {run} of {ALERT}", ALERT_TIMEOUT, lambda: api.sent[run - 1:])
-        alert_ended(("inactive",), api, since)
+        alert_ended(BACKUP, ALERT, ("inactive",), api, since, ALERT_TIMEOUT)
         if len(api.sent) != run:
             raise Failure(f"{ALERT} sent {len(api.sent)} messages after run {run}: {api.sent}")
         text, chat = api.sent[-1]["text"], api.sent[-1]["chat_id"]
@@ -1469,7 +1497,7 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
         before = len(api.sent)
         since = int(time.time())
         backup_fails()
-        alert_ended(("failed",), api, since)
+        alert_ended(BACKUP, ALERT, ("failed",), api, since, ALERT_TIMEOUT)
         names = ("ActiveState", "Result", "ExecMainStatus", "InvocationID")
         state = show(ALERT, *names)
         time.sleep(ALERT_HOLD_SECONDS)
@@ -1481,6 +1509,159 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
         return f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run"
     finally:
         api.refuse.clear()
+
+
+class Replication:
+    """A synthetic WAL database outside the replicate unit's writable paths, replicated by the real
+    Litestream into a file replica directory beside it: ``backup.toml`` without the core's
+    manifest, a manifest of one ``replicate = true`` state, the age key of ``init``, the drop-in of
+    the lines ``plan`` names for the unit, and Litestream in the bin directory."""
+
+    def __init__(self, dirs: dict[str, Path], work: Path) -> None:
+        self.dirs = dirs
+        self.work = work / "replication"
+        self.db = self.work / "data" / "synthetic.sqlite3"
+        self.replica = self.work / "replica"
+        self.backup_toml = dirs["config"] / "backup.toml"
+        self.manifests = dirs["config"] / "backup.d"
+        self.dropin = dirs["config"].parent / "systemd/user" / f"{REPLICATE}.d" / "20-paths.conf"
+        self.litestream = dirs["bin"] / "litestream"
+        self.binary = dirs["bin"] / "paseka-backup"
+        # The age key, the default repository of init and the cache with litestream.yml.
+        self.made = [d for d in (dirs["home"] / ".local/share/paseka-backup",
+                                 dirs["home"] / ".cache/paseka-backup") if not d.exists()]
+
+    def run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.binary), *args], capture_output=True, text=True,
+                              check=False, timeout=120)
+
+    def setup(self) -> str:
+        for path in (self.backup_toml, self.manifests, self.dropin, self.litestream):
+            if path.exists():
+                raise Failure(f"{path} exists; the replication check needs an account without it")
+        self.db.parent.mkdir(parents=True)
+        self.replica.mkdir()
+        conn = sqlite3.connect(self.db, isolation_level=None)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("CREATE TABLE rows (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        conn.close()
+        self.backup_toml.write_text(
+            "# Synthetic config of the replicate unit's check.\n[backup]\ncore = false\n\n"
+            f'[replication]\nenabled = true\nsync_interval = "{REPLICA_SYNC_S}s"\n'
+            f'dir = "{self.replica}"\n', encoding="utf-8")
+        self.manifests.mkdir(mode=0o700)
+        (self.manifests / "replicated.toml").write_text(
+            "# Synthetic module manifest of the replicate unit's check.\n"
+            f'[[state]]\nmodule = "synthetic"\npath = "{self.db}"\nkind = "sqlite"\n'
+            "replicate = true\n", encoding="utf-8")
+        litestream_unpack(self.work, self.dirs["bin"])
+        init = self.run("init")
+        if init.returncode != 0:
+            raise Failure(f"paseka-backup init: exit {init.returncode}: {init.stderr.strip()}")
+        plan = self.run("plan")
+        prefix = f"{REPLICATE}.d/20-paths.conf "
+        lines = [x.removeprefix(prefix) for x in plan.stdout.splitlines() if x.startswith(prefix)]
+        want = sorted(f"ReadWritePaths=-{d}" for d in (self.db.parent, self.replica))
+        keyed = [x for x in plan.stdout.splitlines() if x.startswith("age key ")]
+        if sorted(lines) != want or len(keyed) != 1 or ":" in keyed[0]:
+            raise Failure(f"paseka-backup plan exit {plan.returncode} printed {lines} and {keyed}, "
+                          f"not {want} and the age key: {plan.stderr.strip()}")
+        self.dropin.parent.mkdir(parents=True)
+        self.dropin.write_text("[Service]\n" + "".join(f"{x}\n" for x in lines), encoding="utf-8")
+        reload = systemctl("daemon-reload")
+        if reload.returncode != 0:
+            raise Failure(f"systemctl --user daemon-reload: {reload.stderr.strip()}")
+        return f"plan named {lines} for {self.dropin.name}, the age key present"
+
+    def cleanup(self) -> None:
+        systemctl("stop", REPLICATE)
+        systemctl("reset-failed", REPLICATE, REPLICATE_ALERT)
+        for path in (self.backup_toml, self.dropin, self.litestream):
+            path.unlink(missing_ok=True)
+        for path in (self.manifests, self.dropin.parent, *self.made):
+            if path.exists():
+                shutil.rmtree(path)
+        systemctl("daemon-reload")
+
+
+def replica_holds(replication: Replication, row: int) -> str:
+    """The replica restored by ``replica-restore`` holds ``row`` within ``REPLICA_TIMEOUT``."""
+    deadline = time.monotonic() + REPLICA_TIMEOUT
+    tries = 0
+    while True:
+        tries += 1
+        out = replication.work / f"restored-{tries}.sqlite3"
+        done = replication.run("replica-restore", str(replication.db), str(out))
+        if done.returncode == 0:
+            conn = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+            try:
+                ids = [r[0] for r in conn.execute("SELECT id FROM rows")]
+            finally:
+                conn.close()
+            if row in ids:
+                return done.stdout.strip().splitlines()[-1]
+        if time.monotonic() > deadline:
+            raise Failure(f"no replica holding row {row} within {REPLICA_TIMEOUT} s, {tries} "
+                          f"restores; the last: exit {done.returncode} {done.stderr.strip()}")
+        time.sleep(REPLICA_SYNC_S)
+
+
+def replicate_runs(replication: Replication) -> str:
+    """`paseka-backup-replicate.service` with the values of ADR-0118 section 16 starts, stays
+    active without a restart, and a committed row reaches its replica."""
+    got = show(REPLICATE, *REPLICATE_PROPERTIES)
+    wrong = {k: got.get(k) for k, values in REPLICATE_PROPERTIES.items() if got.get(k) not in values}
+    if wrong:
+        raise Failure(f"{REPLICATE} has {wrong}, not {REPLICATE_PROPERTIES}")
+    done = systemctl("start", REPLICATE)
+    if done.returncode != 0:
+        raise Failure(f"systemctl --user start {REPLICATE}: {done.stderr.strip()}; journal: "
+                      f"{journal_cause(REPLICATE)}")
+    pid = running(REPLICATE, START_TIMEOUT)
+    time.sleep(REPLICA_HOLD_SECONDS)
+    state = show(REPLICATE, "ActiveState", "MainPID", "NRestarts")
+    if state != {"ActiveState": "active", "MainPID": pid, "NRestarts": "0"}:
+        raise Failure(f"{REPLICATE} after {REPLICA_HOLD_SECONDS} s: {state}, not active as pid "
+                      f"{pid}; journal: {journal_cause(REPLICATE)}")
+    conn = sqlite3.connect(replication.db, isolation_level=None)
+    conn.execute("INSERT INTO rows (id, body) VALUES (1, 'synthetic row')")
+    conn.close()
+    restored = replica_holds(replication, 1)
+    return (f"active as pid {pid} for {REPLICA_HOLD_SECONDS} s, no restart; a committed row in "
+            f"the replica: {restored!r}")
+
+
+def replicate_alert(replication: Replication, api: FakeBotApi,
+                    values: dict[str, str | int | bool]) -> str:
+    """With the database out of WAL mode `paseka-backup replicate` refuses it; the unit's restarts
+    end failed at its start limit and `REPLICATE_ALERT`, which its `OnFailure=` names, sends one
+    notice to the owner naming the unit."""
+    deps = show(REPLICATE, "OnFailure")["OnFailure"]
+    if deps != REPLICATE_ALERT:
+        raise Failure(f"{REPLICATE} has OnFailure={deps}, not {REPLICATE_ALERT}")
+    systemctl("stop", REPLICATE)
+    conn = sqlite3.connect(replication.db, isolation_level=None)
+    conn.execute("PRAGMA journal_mode = DELETE")
+    conn.close()
+    before = len(api.sent)
+    since = int(time.time())
+    systemctl("start", REPLICATE)
+    poll(f"notice of {REPLICATE_ALERT}", REPLICA_FAIL_TIMEOUT, lambda: api.sent[before:])
+    alert_ended(REPLICATE, REPLICATE_ALERT, ("inactive",), api, since, ALERT_TIMEOUT)
+    time.sleep(ALERT_HOLD_SECONDS)
+    state = show(REPLICATE, "ActiveState", "Result", "NRestarts")
+    sent = api.sent[before:]
+    want = (f"paseka: {REPLICATE} failed on ", f"journalctl --user -u {REPLICATE}")
+    owner = values["telegram.owner_ids"]
+    if state["ActiveState"] != "failed" or len(sent) != 1:
+        raise Failure(f"{REPLICATE} ended {state}; {REPLICATE_ALERT} sent {sent}")
+    if sent[0]["chat_id"] != owner or not all(w in sent[0]["text"] for w in want):
+        raise Failure(f"{REPLICATE_ALERT} sent {sent[0]}, want chat {owner} and {want}")
+    refused = [x for x in manager_lines(since, REPLICATE) if "is not in WAL mode" in x]
+    if not refused:
+        raise Failure(f"no refusal of the non-WAL database in the journal of {REPLICATE}")
+    return (f"{REPLICATE} ended {state} after {refused[-1]!r}; {REPLICATE_ALERT} sent one notice: "
+            f"{sent[0]['text']!r}")
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
@@ -1677,6 +1858,21 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             for d in made:
                 if d.exists():
                     d.rmdir()
+        replication = Replication(dirs, work)
+        try:
+            if notices.check(starts, f"{mode} {REPLICATE} config", replication.setup):
+                passed &= notices.check(
+                    starts, f"{mode} {REPLICATE} replicates",
+                    lambda: replicate_runs(replication),
+                )
+                passed &= notices.check(
+                    starts, f"{mode} {REPLICATE} failed: one notice",
+                    lambda: replicate_alert(replication, api, values),
+                )
+            else:
+                passed = False
+        finally:
+            replication.cleanup()
         if CONNECTORS in started:
             passed &= notices.check(
                 runs, f"{mode} {CONNECTORS} runs test", lambda: connector_ok(values),
@@ -1709,7 +1905,8 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         passed &= notices.check(ends, f"{mode} stop", lambda: stop_clean(api))
         return passed
     finally:
-        systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG, BACKUP, ALERT)
+        systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG, BACKUP, ALERT, REPLICATE,
+                  REPLICATE_ALERT)
         systemctl("stop", "paseka-connector-*.service")
         api.release.set()
         api.shutdown()

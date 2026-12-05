@@ -35,7 +35,12 @@
 # first run that finds them: paseka-backup.timer needs restic and sqlite3 on PATH (the line names
 # the apt-get command), paseka-connectors.service and paseka-hive-mcp.service the keys their
 # daemons require in paseka.toml, paseka-night.timer a [night] table there and
-# paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it. In any profile, while
+# paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it, and
+# paseka-backup-replicate.service [replication] enabled = true in backup.toml beside it, the age
+# key `paseka-backup plan` names and litestream in ~/.local/bin or on PATH. While replication is
+# enabled and no litestream is there, it downloads the Litestream release of litestream.toml
+# beside this script, x86_64 only, and installs its litestream (mode 0755) into ~/.local/bin after
+# the archive matches the pinned sha256, recorded like the unit files. In any profile, while
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store before that.
@@ -73,14 +78,14 @@
 # questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
 # sqlite3 whose command is not on PATH; when apt finds no candidate for one, its line names the
 # universe component and add-apt-repository universe.
-# --uninstall stops and disables the units of bootstrap.record, removes its unit files and
-# drop-ins, the binaries the install record names and that record, the hive's releases under
-# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and keeps hive.toml,
-# paseka.toml, the token file and the state directory, naming them. As root it first disables and
-# removes the system units of the root record and NAME's qb gateway files it recorded, runs that
-# as NAME, then removes the recorded qbd files, group or membership and qb binary, turns linger
-# off only when it turned it on, and keeps the account, its home and the qb credentials, naming
-# them. A failure exits 1 (2 for usage) with one line naming the step.
+# --uninstall stops and disables the units of bootstrap.record, removes its unit files,
+# drop-ins and litestream, the binaries the install record names and that record, the hive's
+# releases under ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and
+# keeps hive.toml, paseka.toml, the token file and the state directory, naming them. As root it
+# first disables and removes the system units of the root record and NAME's qb gateway files it
+# recorded, runs that as NAME, then removes the recorded qbd files, group or membership and qb
+# binary, turns linger off only when it turned it on, and keeps the account, its home and the qb
+# credentials, naming them. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
 
 repo=pasekahq/paseka
@@ -92,7 +97,7 @@ minimal_units="paseka-engine.service paseka-inbox.service paseka-tg.service pase
 hive_units="paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer"
 full_units="$minimal_units paseka-memory.service paseka-garden.service paseka-connectors.service
   paseka-hive-mcp.service paseka-uncertain.timer paseka-night.timer paseka-hive-watchdog.timer
-  paseka-backup.timer"
+  paseka-backup.timer paseka-backup-replicate.service"
 # The user units that reach a system unit's socket: the engine's (runbook part 6.3) and, for the
 # backup's root command states, paseka-priv's (ADR-0118 section 12).
 client_units="paseka-inbox paseka-tg paseka-memory paseka-garden paseka-night paseka-uncertain
@@ -179,12 +184,75 @@ toml_keys() {
   ' "$toml"
 }
 
+# Whether backup.toml sets enabled = true in its [replication] table.
+replication_on() {
+  [ -f "$confdir/backup.toml" ] || return 1
+  awk '
+    /^[ \t]*\[/ { t = $0; gsub(/[ \t]/, "", t); sub(/#.*$/, "", t); on = t == "[replication]"; next }
+    on && /^[ \t]*enabled[ \t]*=[ \t]*true[ \t]*(#.*)?$/ { found = 1 }
+    END { exit !found }
+  ' "$confdir/backup.toml"
+}
+
+# Whether litestream is in $bindir or on PATH, where paseka-backup replicate finds it.
+has_litestream() {
+  [ -x "$bindir/litestream" ] || command -v litestream > /dev/null 2>&1
+}
+
+# Installs the pinned Litestream into $bindir, recording it, while replication is enabled and no
+# litestream is there; on another machine than x86_64 unit_lacks names what to install.
+litestream_step() {
+  if ! replication_on || has_litestream || [ "$(uname -m)" != x86_64 ]; then return 0; fi
+  need curl curl
+  pinned=$deploy/litestream.toml
+  ls_version=$(pin "$pinned" litestream version)
+  ls_asset=$(pin "$pinned" litestream asset)
+  ls_sha=$(pin "$pinned" litestream sha256)
+  url=$(on_github "$(pin "$pinned" litestream releases)/v$ls_version/$ls_asset")
+  mkdir "$work/litestream"
+  fetch "$url" "$work/litestream/$ls_asset" litestream
+  got=$(sha256sum < "$work/litestream/$ls_asset" 2>&1) || fail litestream "$got"
+  [ "${got%% *}" = "$ls_sha" ] ||
+    fail litestream "$url does not match the sha256 of Litestream $ls_version in $pinned; nothing was installed"
+  reason=$(tar -xzf "$work/litestream/$ls_asset" -C "$work/litestream" litestream 2>&1) ||
+    fail litestream "cannot unpack litestream from $ls_asset: $reason"
+  put "$work/litestream/litestream" "$bindir/litestream" 0755
+  if ! listed "$bindir/litestream" "$files"; then files="$files$bindir/litestream$nl"; fi
+  save_record
+  changed=1
+  echo "installed $bindir/litestream, Litestream $ls_version checked against the sha256 of $pinned"
+}
+
+# Sets $lacks to what paseka-backup-replicate.service needs at start and this install lacks:
+# replication enabled, litestream and the age key of `paseka-backup plan`.
+replicate_lacks() {
+  if ! replication_on; then
+    lacks="$confdir/backup.toml lacks enabled = true in [replication]; set it (docs/runbooks/backup-restore.md)"
+    return 0
+  fi
+  if ! has_litestream; then
+    lacks="no litestream in $bindir or on PATH, which this script downloads only on x86_64; install Litestream v$(pin "$deploy/litestream.toml" litestream version) into $bindir"
+  fi
+  "$bindir/paseka-backup" plan > "$work/plan" 2> "$work/plan.err" < /dev/null || true
+  key=$(sed -n 's/^age key //p' "$work/plan" | head -n 1)
+  case "$key" in
+    "") key="paseka-backup plan names no age key: $(head -n 1 "$work/plan.err")" ;;
+    *": it does not exist; paseka-backup init writes it") key="no age key ${key%%: it does not exist*}; run $bindir/paseka-backup init" ;;
+    *) key="" ;;
+  esac
+  if [ -n "$key" ]; then lacks="$lacks${lacks:+; }$key"; fi
+}
+
 # Sets $lacks to what the unit $1 needs at start and this install lacks, empty when nothing: the
 # commands of paseka-backup.timer, the keys its daemon's config loader requires, the [night]
-# table the night gardener's budget and prices go in, or the watchdog's environment file.
+# table the night gardener's budget and prices go in, the watchdog's environment file, or what
+# replicate_lacks names.
 unit_lacks() {
   lacks=""
   case "$1" in
+    paseka-backup-replicate.service)
+      replicate_lacks
+      return 0 ;;
     paseka-backup.timer)
       backup_missing
       if [ -n "$missing" ]; then lacks="$missing not on PATH; install with sudo apt-get install $missing"; fi
@@ -470,7 +538,7 @@ read_record() {
           */*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
-      "file $bindir/paseka-backup") files="$files${line#file }$nl" ;;
+      "file $bindir/paseka-backup" | "file $bindir/litestream") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -902,6 +970,7 @@ account_main() {
   if [ "$engine" = system ]; then
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
+  if has paseka-backup-replicate.service "$units"; then litestream_step; fi
   ready=""
   for unit in $units; do
     unit_lacks "$unit"
@@ -1087,12 +1156,12 @@ account_files_step() {
   done
 }
 
-# The value of the key $1 of [products.qb] in $lock.
+# The value of the key $3 of the table [$2] in the file $1.
 pin() {
-  awk -v key="$1" '
-    /^\[/ { qb = $0 == "[products.qb]"; next }
-    qb && $1 == key && $2 == "=" { v = $3; gsub(/"/, "", v); print v; exit }
-  ' "$lock"
+  awk -v table="[$2]" -v key="$3" '
+    /^\[/ { in_table = $0 == table; next }
+    in_table && $1 == key && $2 == "=" { v = $3; gsub(/"/, "", v); print v; exit }
+  ' "$1"
 }
 
 # The URL $1 with a https://github.com/ prefix moved to the base URL $github.
@@ -1129,11 +1198,11 @@ qb_check_step() {
   need curl curl
   lock=$deploy/../ecosystem.lock
   [ -f "$lock" ] || fail qb "no ecosystem.lock beside $deploy, which pins qb"
-  qb_version=$(pin version)
-  qb_commit=$(pin commit)
-  qb_repo=$(pin repo)
-  qb_artifact=$(pin artifact)
-  qb_sha=$(pin sha256)
+  qb_version=$(pin "$lock" products.qb version)
+  qb_commit=$(pin "$lock" products.qb commit)
+  qb_repo=$(pin "$lock" products.qb repo)
+  qb_artifact=$(pin "$lock" products.qb artifact)
+  qb_sha=$(pin "$lock" products.qb sha256)
   version_of "$lock" "$qb_version"
   case "$qb_commit$qb_sha" in
     *[!0-9a-f]*) fail qb "$lock pins no qb commit and sha256" ;;

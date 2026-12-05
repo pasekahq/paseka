@@ -302,3 +302,38 @@ done
 
 Expected: each path holds what it held before step 6; the restored files stay as
 `<path>.restored-<STAMP>` until the owner removes them.
+
+## 9. Continuous replication
+
+Litestream replicates the core's databases and each `sqlite` state with `replicate = true` from
+their WAL instead of the nightly copy (ADR-0118 section 16). It is off until `backup.toml` turns it
+on, and it is turned on in one step, in this order, so that no database is left without a backup in
+between:
+
+```sh
+${EDITOR:-vi} <CONFIG_HOME>/paseka/backup.toml   # [replication] with enabled = true
+~/.local/bin/paseka-backup plan; echo "exit $?"
+test -e "$(dirname <KEY>)/age-identity" || ~/.local/bin/paseka-backup init
+sh <PASEKA_CHECKOUT>/deploy/bootstrap.sh --release-dir <RELEASE_DIR> --profile full
+systemctl --user status paseka-backup-replicate.service --no-pager
+```
+
+Expected: `plan` prints each replicated database with its replica, a line `age key <file>`, and
+for each replicated database or replica directory outside `~/.local/share/paseka-backup` and
+`<STATE_HOME>/paseka` one line `paseka-backup-replicate.service.d/20-paths.conf
+ReadWritePaths=-<dir>`; write those lines without their first word under `[Service]` into
+`<CONFIG_HOME>/systemd/user/paseka-backup-replicate.service.d/20-paths.conf` before the bootstrap,
+as for the backup's drop-in in step 1. `init` writes the age key with mode 0600 when it is absent;
+keep a copy apart from the host with `<KEY>`, since no replica can be read without it. The bootstrap
+installs the pinned Litestream into `~/.local/bin` when none is there or on `PATH`, and enables and
+starts `paseka-backup-replicate.service` once replication is on, the age key exists and Litestream
+is there; otherwise it prints one line `skipped paseka-backup-replicate.service: ...` naming what is
+missing. `status` shows the unit `active (running)` with `litestream replicate` as its process.
+
+Pass: the unit is active and stays so. Fail: the unit restarts after a failure 5 s later; after
+its fifth start within 10 minutes it stays failed and `paseka-alert@paseka-backup-replicate.service`
+sends the owner one notice as in step 1. `journalctl --user -u paseka-backup-replicate -n 50
+--no-pager` has the line `paseka-backup: <step>: <reason>`, e.g. a database not in WAL mode.
+
+Roll back: set `enabled = false` in `[replication]` and rerun the bootstrap, which disables and stops
+the unit; the next nightly run copies every database again.

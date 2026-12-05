@@ -1,0 +1,8 @@
+# The Litestream release of continuous replication (ADR-0118 section 16): deploy/bootstrap.sh
+# installs this asset after its sha256 check, and CI runs the same binary. The asset's URL is
+# <releases>/v<version>/<asset>.
+[litestream]
+version = "0.3.14"
+releases = "https://github.com/benbjohnson/litestream/releases/download"
+asset = "litestream-v0.3.14-linux-amd64.tar.gz"
+sha256 = "880ccafc9514650c4a2a0cc78eb1e61aaad95dd3e86e877c8694f955c9095436"

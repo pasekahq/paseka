@@ -1,0 +1,59 @@
+# paseka continuous replication (user unit, ADR-0118 section 16): `paseka-backup replicate` checks
+# each replicated database of %E/paseka/backup.toml, writes Litestream's config into its cache
+# directory and replaces itself with `litestream replicate`, which ships each database's WAL to its
+# replica until stopped. deploy/bootstrap.sh enables it on profile full while [replication]
+# enabled = true, the age key exists and litestream is installed.
+[Unit]
+Description=paseka continuous replication
+# A failure restarts it; after the fifth start in the interval it stays failed and alerts.
+StartLimitBurst=5
+StartLimitIntervalSec=10min
+# One notice to the owner when it ends failed (ADR-0097 section 6).
+OnFailure=paseka-alert@%N.service
+
+[Service]
+Type=exec
+# Background class (ADR-0103).
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+# The binary's default paths are these specifiers, which the sandbox below names.
+Environment=XDG_CONFIG_HOME=%E XDG_STATE_HOME=%S XDG_CACHE_HOME=%C
+# The default replica directory's parent must exist before ReadWritePaths= can open it; `+` runs
+# this one command outside the sandbox.
+ExecStartPre=+/usr/bin/mkdir -p -m 0700 %h/.local/share/paseka-backup
+ExecStart=%h/.local/bin/paseka-backup replicate
+Restart=on-failure
+RestartSec=5s
+# Restarts within the start limit pass no failed state, so only the last failure starts the alert.
+RestartMode=direct
+# litestream.yml.
+CacheDirectory=paseka-backup
+CacheDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# The default file replica directory beside the age key, and the state directory of the core's
+# databases, beside each of which Litestream keeps its shadow directory and checkpoints the WAL.
+# A replicated database or a replica directory elsewhere needs its directory in
+# paseka-backup-replicate.service.d/20-paths.conf, whose lines `paseka-backup plan` prints.
+ReadWritePaths=%h/.local/share/paseka-backup -%S/paseka
+PrivateTmp=yes
+# R2's S3 API; the resolver's address check uses netlink.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# The page cache of a first snapshot of a large database.
+MemoryHigh=1G
+TasksMax=64
+
+[Install]
+WantedBy=default.target

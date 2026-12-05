@@ -12,7 +12,9 @@ use common::{
     ENDPOINT, KEY_ID, Root, S3_SECRET, core, enable, make_db, put_r2_entry, s, state, stderr,
     stdout, write,
 };
+use paseka_backup::config::AGE_KEY;
 use paseka_backup::pattern::escape;
+use paseka_backup::plan::REPLICATE_DROPIN;
 use paseka_backup::replicate::OFF;
 
 /// The excludes of a replicated database: its live files, then its shadow directory.
@@ -472,4 +474,57 @@ fn with_replication_off_a_replicate_state_is_copied_listed_and_kept_like_any_oth
         (before.ino(), before.mtime(), before.mtime_nsec())
     );
     assert!(root.last_files_from().contains(&s(&copy)));
+}
+
+#[test]
+fn plan_names_the_replicate_units_dropin_lines_outside_its_writable_dirs_and_whether_the_age_key_exists()
+ {
+    let root = Root::new();
+    let replicas = root.path.join("replicas");
+    root.backup_toml(&format!(
+        "[replication]\nenabled = true\ndir = \"{}\"\n",
+        s(&replicas)
+    ));
+    core(&root);
+    let app = root.srv.join("app/app.db");
+    make_db(&app, "WAL", 1);
+    root.manifest("m.toml", &state(&app, "sqlite", "replicate = true\n"));
+    let key = root.dirs.data().join(AGE_KEY);
+
+    let before = root.run(&["plan"]);
+    write(&key, "synthetic");
+    let after = root.run(&["plan"]);
+
+    assert_eq!(
+        (before.status.code(), stderr(&before)),
+        (Some(0), String::new())
+    );
+    let dropin: Vec<String> = stdout(&before)
+        .into_iter()
+        .filter(|l| l.starts_with(REPLICATE_DROPIN))
+        .collect();
+    assert_eq!(
+        dropin,
+        [
+            format!(
+                "{REPLICATE_DROPIN} ReadWritePaths=-{}",
+                s(&root.srv.join("app"))
+            ),
+            format!("{REPLICATE_DROPIN} ReadWritePaths=-{}", s(&replicas)),
+        ]
+    );
+    let line = |out: &std::process::Output| {
+        stdout(out)
+            .into_iter()
+            .filter(|l| l.starts_with("age key "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        line(&before),
+        [format!(
+            "age key {}: it does not exist; paseka-backup init writes it",
+            s(&key)
+        )]
+    );
+    assert_eq!(line(&after), [format!("age key {}", s(&key))]);
 }

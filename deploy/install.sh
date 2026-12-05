@@ -590,7 +590,7 @@ set -- paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-connectors 
 units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugins.service paseka-connectors.service paseka-memory.service
   paseka-hive-mcp.service paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
-  paseka-backup.timer paseka-alert@.service paseka-api.service paseka-hive.service paseka-hive-steward.service paseka-hive-steward.timer
+  paseka-backup.timer paseka-backup-replicate.service paseka-alert@.service paseka-api.service paseka-hive.service paseka-hive-steward.service paseka-hive-steward.timer
   paseka-hive-rotation.service paseka-hive-rotation.timer"
 slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
@@ -872,4 +872,8 @@ the web dashboard on api.listen (default 127.0.0.1:8760; ADR-0130), then a one-t
 the nightly local backup into ~/.local/share/paseka-backup, once the package restic is installed
 (docs/runbooks/backup-restore.md):
   systemctl --user enable --now paseka-backup.timer
+continuous replication, once backup.toml has [replication] enabled = true, paseka-backup init
+wrote the age key and Litestream v0.3.14 is in $bindir (docs/runbooks/backup-restore.md):
+  systemctl --user enable --now paseka-backup-replicate.service
+  systemctl --user try-restart paseka-backup-replicate.service  # on an upgrade
 EOF

@@ -30,14 +30,16 @@ and `restic.rs` gives its S3 keys only to its own commands' environment.
 `sqlite` states with `replicate = true`) and `paseka-backup litestream-config`, the YAML whose
 keys are only `${LITESTREAM_...}` references; `plan.rs` keeps those databases out of the spool,
 gives restic the excludes of their files and shadow directory and, without an R2 target, the
-replicas' directory. `src/age.rs` writes and reads the replicas' age identity beside the password
+replicas' directory, and prints the age key's line and the lines of the drop-in of
+`paseka-backup-replicate.service`. `src/age.rs` writes and reads the replicas' age identity beside the password
 file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
 is `replicate`, which checks each database's WAL header and replaces itself with
 `litestream replicate`, and `replica-restore`, which runs `litestream restore` and checks the
 output. Both find Litestream as restic is found, require v0.3.14 or a later 0.3, write the config
 0600 under the cache directory and give Litestream the R2 keys and the age key in its environment
-only. Tests run the fake litestream of `tests/common`; the real one runs only in CI job
-`systemd-units` (`ci/backup_run.py round-trip`).
+only. Tests run the fake litestream of `tests/common`; the real one, pinned in
+`deploy/litestream.toml`, runs only in CI job `systemd-units` (`ci/backup_run.py round-trip` and
+`ci/units_run.py`, the unit).
 `ci/release.sh` builds the binary static for musl and `deploy/install.sh` installs it with the others.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:

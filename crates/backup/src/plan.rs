@@ -17,6 +17,9 @@ use paseka_stash::r2;
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// The live database and the files beside it, which never go to restic.
 const LIVE_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+/// The drop-in of `paseka-backup-replicate.service` that names the directories outside its own
+/// writable ones; `plan` prefixes each of its lines with it.
+pub const REPLICATE_DROPIN: &str = "paseka-backup-replicate.service.d/20-paths.conf";
 
 /// The plan's output.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -112,6 +115,7 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
         patterns: Vec::new(),
         declared: Vec::new(),
         written: Vec::new(),
+        replicate_written: Vec::new(),
     };
     let out = &mut planner.plan.lines;
     out.push(if config.present {
@@ -165,6 +169,9 @@ struct Planner<'a> {
     declared: Vec<PathBuf>,
     /// The directories a run writes into.
     written: Vec<PathBuf>,
+    /// The directories Litestream writes into: each replicated database's and the `file`
+    /// replicas' directory.
+    replicate_written: Vec<PathBuf>,
 }
 
 impl Planner<'_> {
@@ -187,8 +194,8 @@ impl Planner<'_> {
         all
     }
 
-    /// The replicated databases after the states: each with its replica and its excludes, and
-    /// the directory of `file` replicas, which restic reads so that they leave the host with it.
+    /// After the states: the off line, or the replicated databases and the age key's line, which
+    /// says whether the key exists.
     fn replicated(&mut self, patterns: Vec<Vec<String>>) {
         let config = self.config;
         let r = &config.replication;
@@ -196,14 +203,33 @@ impl Planner<'_> {
             self.plan.lines.push(OFF.to_owned());
             return;
         }
-        if r.databases.is_empty() {
-            return;
+        if !r.databases.is_empty() {
+            self.replicas(patterns);
         }
+        let key = config.age_key();
+        self.plan.lines.push(if key.exists() {
+            format!("age key {}", shown(&key))
+        } else {
+            format!(
+                "age key {}: it does not exist; paseka-backup init writes it",
+                shown(&key)
+            )
+        });
+    }
+
+    /// Each replicated database with its replica and excludes, and the directory of `file`
+    /// replicas, which restic reads so that they leave the host with it; each one's directory
+    /// and that one join the directories Litestream writes.
+    fn replicas(&mut self, patterns: Vec<Vec<String>>) {
+        let config = self.config;
+        let r = &config.replication;
         self.plan.lines.push(format!(
             "replication by Litestream: sync every {}, snapshot every {}, kept {}",
             r.sync_interval, r.snapshot_interval, r.retention
         ));
         for (db, patterns) in r.databases.iter().zip(patterns) {
+            self.replicate_written
+                .extend(db.path.parent().map(Path::to_path_buf));
             self.plan.lines.push(format!(
                 "replicated {} {} -> {}",
                 db.module,
@@ -218,6 +244,7 @@ impl Planner<'_> {
             }
         }
         if !matches!(config.r2, R2::Added { .. }) {
+            self.replicate_written.push(r.dir.clone());
             if r.dir.is_dir() {
                 self.plan
                     .lines
@@ -455,6 +482,9 @@ impl Planner<'_> {
         for dir in read_write_paths(&self.written, dirs) {
             out.push(dropin_line(&dir));
         }
+        for dir in read_write_paths(&self.replicate_written, dirs) {
+            out.push(format!("{REPLICATE_DROPIN} {}", dropin_line(&dir)));
+        }
     }
 }
 
@@ -526,8 +556,8 @@ fn is_database(path: &Path) -> std::io::Result<bool> {
     Ok(head == SQLITE_HEADER)
 }
 
-/// The directories of `written` the unit cannot write: outside its own writable directories
-/// (ADR-0118 section 12), each once, an inner one dropped for the one holding it.
+/// The directories of `written` the units cannot write: outside their own writable directories
+/// (ADR-0118 sections 12 and 16), each once, an inner one dropped for the one holding it.
 fn read_write_paths(written: &[PathBuf], dirs: &Dirs) -> Vec<PathBuf> {
     let writable = [
         dirs.data(),
@@ -545,7 +575,7 @@ fn read_write_paths(written: &[PathBuf], dirs: &Dirs) -> Vec<PathBuf> {
     out
 }
 
-/// `ReadWritePaths=-<dir>` for the drop-in `paseka-backup.service.d/20-paths.conf`, `%` doubled
+/// `ReadWritePaths=-<dir>` for a unit's drop-in `20-paths.conf`, `%` doubled
 /// and the word quoted when it holds a blank, a quote or a backslash.
 fn dropin_line(dir: &Path) -> String {
     let word = format!("-{}", shown(dir).replace('%', "%%"));

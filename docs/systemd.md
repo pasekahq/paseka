@@ -10,7 +10,8 @@ garden's `paseka-garden serve` with its embedder helper (ADR-0075), and the ones
 uncertain alerter `paseka-tg uncertain` (ADR-0097), and the oneshot `paseka-hive-watchdog.service` with
 its timer `paseka-hive-watchdog.timer`, the hive's stall watchdog `hive.py watchdog` (ADR-0101), and the
 oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
-`paseka-backup backup` (ADR-0118), the oneshot template `paseka-alert@.service`, the unit-failure
+`paseka-backup backup` (ADR-0118), `paseka-backup-replicate.service`, its continuous replication
+`paseka-backup replicate` (ADR-0118 section 16), the oneshot template `paseka-alert@.service`, the unit-failure
 notice (ADR-0097 section 6), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
 and `paseka-hive-rotation.service` with their timers (ADR-0158, below). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
@@ -129,8 +130,22 @@ paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service` t
 `OnFailure=`. Setting it up and restoring:
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
 
+`paseka-backup-replicate.service` runs `paseka-backup replicate` (ADR-0118 section 16), which
+replaces itself with `litestream replicate` on the databases `backup.toml` replicates while
+`[replication] enabled = true`. It runs in `background.slice` at `Nice=19` and idle IO within
+`MemoryHigh=1G`, restarts 5 s after a failure and, after its fifth start within 10 minutes, stays
+failed and starts `paseka-alert@paseka-backup-replicate.service` once. Its sandbox is the backup's:
+the families for R2, writable `~/.local/share/paseka-backup` (the default file replicas),
+`<state>/paseka` (the core's databases and Litestream's shadow directories beside them), its cache
+directory for `litestream.yml`, and the directories of the drop-in
+`paseka-backup-replicate.service.d/20-paths.conf` whose lines `paseka-backup plan` prints. On profile
+full `deploy/bootstrap.sh` installs the pinned Litestream of `deploy/litestream.toml` and enables the
+unit once replication is on and the age key exists:
+[docs/runbooks/backup-restore.md](runbooks/backup-restore.md) part 9.
+
 `paseka-alert@.service` is the failure alert a unit names in
-`OnFailure=paseka-alert@%N.service`; its user is `paseka-backup.service`. Each start, as
+`OnFailure=paseka-alert@%N.service`; its users are `paseka-backup.service` and
+`paseka-backup-replicate.service`. Each start, as
 `paseka-alert@<name>.service` with the failed service's name without its suffix as the instance
 (so `paseka-alert@paseka-backup.service`), pipes two lines into `paseka-tg notify`, `<unit>` being
 `<name>.service`: `paseka: <unit> failed on <host>, Result <result>.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the

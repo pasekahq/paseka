@@ -2,7 +2,7 @@
 
 ``python3 ci/bootstrap_run.py account RELEASE_DIR WORKDIR`` packs RELEASE_DIR into the release
 assets with ``ci/release_assets.sh`` and serves them, a source archive of this checkout's
-``deploy/`` and ``ecosystem.lock`` and the releases listing from a loopback HTTP server that stands
+``deploy/`` and ``ecosystem.lock``, the pinned Litestream asset and the releases listing from a loopback HTTP server that stands
 for GitHub and its API.
 
 Mode ``account`` runs the script as the current account with a recording ``systemctl`` on a PATH
@@ -18,7 +18,14 @@ profile enabling the rest of the units but ``paseka-backup.timer``, with one lin
 and its ``apt-get install``, and the four units whose configuration a fresh install lacks
 (connectors, hive tools, night gardener, hive watchdog), with one line each naming what it lacks, a
 ``[night]`` added to ``paseka.toml`` making a rerun enable the night timer alone, an uninstall of such
-an install in another HOME, a rerun with a fake ``restic`` enabling the backup timer, reruns keeping the sections, keys and values the owner added to
+an install in another HOME, a rerun with a fake ``restic`` enabling the backup timer, in another
+HOME profile full with replication off downloading no Litestream and skipping
+``paseka-backup-replicate.service``, with ``[replication] enabled = true`` an asset of other bytes
+than the pin of ``deploy/litestream.toml`` refused with one line and nothing installed, the pinned
+one (which the fake GitHub serves at its path) installed as ``litestream`` 0755 and recorded while
+the unit is skipped naming ``paseka-backup init`` for the missing age key, the unit enabled once the
+key exists, disabled when replication is off again and ``litestream`` removed by the uninstall,
+reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
 ``paseka-backup`` among them, through the install record, and the units and keeping the
@@ -100,6 +107,8 @@ from typing import Callable
 from annotations import Notices, annotate
 from doctor_run import CHECKS as DOCTOR_CHECKS
 from inbox_load import Failure
+from litestream_pin import GITHUB_PATH as LITESTREAM_PATH
+from litestream_pin import tarball as litestream_tarball
 from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
 from tg_idle import TOKEN as BOT_TOKEN
 from tg_idle import FakeBotApi
@@ -116,11 +125,12 @@ MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service",
 FULL_EXTRA = (
     "paseka-memory.service", "paseka-garden.service", "paseka-connectors.service",
     "paseka-hive-mcp.service", "paseka-uncertain.timer", "paseka-night.timer",
-    "paseka-hive-watchdog.timer", "paseka-backup.timer",
+    "paseka-hive-watchdog.timer", "paseka-backup.timer", "paseka-backup-replicate.service",
 )
+REPLICATE = "paseka-backup-replicate.service"
 # The units of profile full left out until the configuration their daemons read exists.
 NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", "paseka-night.timer",
-                "paseka-hive-watchdog.timer")
+                "paseka-hive-watchdog.timer", REPLICATE)
 NIGHT_TIMER = "paseka-night.timer"
 # The units a fresh profile full enables beside the minimal ones on a PATH without restic.
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
@@ -360,6 +370,7 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
         f"{REPO}/releases/download/{CORRUPT_TAG}/{ASSET}": bytes(corrupt),
         f"{REPO}/releases/download/{CORRUPT_TAG}/{ASSET}.sha256": line,
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": source_archive(),
+        LITESTREAM_PATH: litestream_tarball(),
     }
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -647,6 +658,81 @@ def run(release: Path, work: Path) -> bool:
                           f"recorded {recorded(home)}")
         return f"a rerun with restic and sqlite3 on PATH: {want}, recorded"
 
+    def replication() -> str:
+        """Profile full with replication off downloads no Litestream and skips the replicate
+        unit; on, an asset of other bytes is refused with nothing installed, without the age key
+        litestream is installed 0755 and recorded and the unit skipped naming init, with the key
+        the unit is enabled; off again disables it, and an uninstall removes litestream."""
+        other = work / "home-replication"
+        other.mkdir()
+        litestream = other / ".local/bin/litestream"
+        backup_toml = other / ".config/paseka/backup.toml"
+        key = other / ".local/share/paseka-backup/age-identity"
+        rerun = ("--release-dir", str(release))
+
+        def replicate_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+            return [x for x in done.stdout.splitlines() if x.startswith(f"skipped {REPLICATE}: ")]
+
+        def downloads() -> int:
+            return Fake.seen.count(LITESTREAM_PATH)
+
+        done = bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers))
+        ok(done)
+        off = replicate_lines(done)
+        if (len(off) != 1 or "[replication]" not in off[0] or downloads() or litestream.exists()
+                or REPLICATE in recorded(other)):
+            raise Failure(f"replication off: {off}, {downloads()} downloads, litestream "
+                          f"{litestream.exists()}, recorded {recorded(other)}")
+        backup_toml.write_text("[replication]\nenabled = true\n", encoding="utf-8")
+        good = Fake.routes[LITESTREAM_PATH]
+        corrupt = bytearray(good)
+        corrupt[len(corrupt) // 2] ^= 0xFF
+        Fake.routes[LITESTREAM_PATH] = bytes(corrupt)
+        calls = len(bootstrap.calls())
+        try:
+            done = bootstrap(other, rerun)
+        finally:
+            Fake.routes[LITESTREAM_PATH] = good
+        mismatch = refused(done, "litestream", "sha256", "nothing was installed")
+        if litestream.exists() or new_calls(calls):
+            raise Failure(f"the refused asset left litestream {litestream.exists()}, calls "
+                          f"{new_calls(calls)}")
+        done = bootstrap(other, rerun)
+        ok(done)
+        keyless = replicate_lines(done)
+        record = (other / ".config/paseka/bootstrap.record").read_text(encoding="utf-8")
+        if (len(keyless) != 1 or "paseka-backup init" not in keyless[0]
+                or not litestream.is_file() or mode(litestream) != 0o755
+                or f"file {litestream}" not in record.splitlines()
+                or REPLICATE in recorded(other)):
+            raise Failure(f"without the age key: {keyless}, litestream "
+                          f"{litestream.is_file() and oct(mode(litestream))}, record {record!r}")
+        key.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key.write_text("AGE-SECRET-KEY-1SYNTHETICBOOTSTRAPCHECK\n", encoding="utf-8")
+        key.chmod(0o600)
+        fetched = downloads()
+        calls = len(bootstrap.calls())
+        done = bootstrap(other, rerun)
+        ok(done)
+        enable = [f"--user enable --now {REPLICATE}"]
+        if new_calls(calls) != enable or REPLICATE not in recorded(other) or downloads() != fetched:
+            raise Failure(f"with the key: calls {new_calls(calls)}, want {enable}; recorded "
+                          f"{recorded(other)}; downloads {fetched} then {downloads()}")
+        backup_toml.write_text("[replication]\nenabled = false\n", encoding="utf-8")
+        calls = len(bootstrap.calls())
+        done = bootstrap(other, rerun)
+        ok(done)
+        disable = [f"--user disable --now {REPLICATE}"]
+        if new_calls(calls) != disable or REPLICATE in recorded(other):
+            raise Failure(f"replication off again: calls {new_calls(calls)}, want {disable}")
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        if litestream.exists() or f"removed {litestream}" not in done.stdout:
+            raise Failure(f"the uninstall left {litestream} or did not name it")
+        return (f"off: {off[0]!r}, no download; a corrupted asset: {mismatch!r}; on without the "
+                f"key: litestream 0755 recorded, {keyless[0]!r}; with the key {enable}; off again "
+                f"{disable}; the uninstall removed litestream")
+
     def sandboxed() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), "--system-engine", "--sandbox"))
@@ -742,6 +828,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap full profile enables a unit once it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
+            check("bootstrap replication", replication),
             check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
