@@ -6,6 +6,12 @@ catalogue with versions, meals with their items, dishes cooked once and eaten in
 targets, waiting questions and closed days. Every number is computed by the program; the agent
 and the clients only show it.
 
+Only meals reach the core data layer (ADR-0167 section 4.3): each write that changes a meal's items
+or time sends it as a `data.meal` record `nutrition:meal:<id>` with the meal's time and its totals
+of energy, protein, fat and carbs (one decimal; `estimate` when any of them is a best guess or
+incomplete), a deleted meal with `deleted`; `nutrition_replay` sends every stored meal again. The
+catalogue, dishes, portions and items stay in the plugin's store.
+
 - `plugin.toml`: the manifest (C12 `Manifest`).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
   schemas (`tools.json`) and the events' payloads (`events.json`).

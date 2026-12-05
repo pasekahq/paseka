@@ -44,6 +44,7 @@ fn now() -> u64 {
 struct Store {
     dir: Scratch,
     day_start: String,
+    offset: i64,
     settings: Map<String, Value>,
     dated: Vec<DatedValue>,
 }
@@ -53,6 +54,7 @@ impl Store {
         let store = Self {
             dir: Scratch::new(tag),
             day_start: "02:00".to_owned(),
+            offset: 0,
             settings: Map::new(),
             dated: Vec::new(),
         };
@@ -75,7 +77,7 @@ impl Store {
                 day: "2026-01-15".to_owned(),
                 now: now(),
                 tz: "Etc/UTC".to_owned(),
-                utc_offset: 0,
+                utc_offset: self.offset,
                 day_start: self.day_start.clone(),
                 lang: ContextLang::En,
             },
@@ -122,6 +124,38 @@ impl Store {
 
 fn value(v: &Value, path: &str) -> Value {
     v.pointer(path).cloned().unwrap_or(Value::Null)
+}
+
+/// The records of every `data.meal` event of `response`, and how many such events it has.
+fn published(response: &Response) -> (Vec<Value>, usize) {
+    let meals: Vec<&Map<String, Value>> = response
+        .events
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.name == "data.meal")
+        .map(|e| &e.payload)
+        .collect();
+    let records = meals
+        .iter()
+        .flat_map(|p| p["records"].as_array().unwrap().clone())
+        .collect();
+    (records, meals.len())
+}
+
+/// The one record `response` publishes.
+fn one_record(response: &Response) -> Value {
+    assert!(response.ok, "{:?}", response.refusal);
+    let (records, events) = published(response);
+    assert_eq!((records.len(), events), (1, 1), "{records:?}");
+    records[0].clone()
+}
+
+/// A free item with its seven values, none an estimate.
+fn weighed_soup(energy: f64) -> Value {
+    json!({"words": "a soup", "force": true, "items": [{"description": "soup", "values": {
+        "energy_kcal": energy, "protein_g": 12.34, "fat_g": 8.06, "carbs_g": 30, "sat_fat_g": 2,
+        "free_sugar_g": 4, "fibre_g": 5}}]})
 }
 
 #[test]
@@ -551,7 +585,14 @@ fn closing_a_day_twice_with_one_event_leaves_one_summary() {
         json!({"words": "late", "at": "2026-01-14 20:00", "items": [{"product": "apple", "unit": "piece"}]}),
     );
     let names: Vec<String> = late.events.unwrap().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, ["nutrition.meal_logged", "nutrition.day_changed"]);
+    assert_eq!(
+        names,
+        [
+            "nutrition.meal_logged",
+            "nutrition.day_changed",
+            "data.meal"
+        ]
+    );
 }
 
 #[test]
@@ -634,7 +675,7 @@ fn an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal() {
     );
     assert!(answer.ok, "{:?}", answer.refusal);
     let names: Vec<String> = answer.events.unwrap().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, ["nutrition.meal_corrected"]);
+    assert_eq!(names, ["nutrition.meal_corrected", "data.meal"]);
     let answered = answer.result.unwrap();
     assert_eq!(value(&answered, "/answered/applied"), json!(true));
     assert_eq!(
@@ -783,4 +824,202 @@ fn nutrition_goals_are_the_targets_of_the_day_as_a_goal_state() {
         store.refused("nutrition_goals", json!({"day": "15.01"})).0,
         RefusalCode::Invalid
     );
+}
+
+fn event_names(response: &Response) -> Vec<String> {
+    response
+        .events
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|e| e.name.clone())
+        .collect()
+}
+
+#[test]
+fn a_logged_meal_publishes_its_record_with_its_totals_and_estimate() {
+    let mut store = Store::new("publish-log");
+    store.offset = 3 * 3600;
+    let catalogue = store.call(
+        "nutrition_log",
+        json!({
+            "words": "съел 150 г гречки и куриную грудку 120 г",
+            "items": [{"product": "гречка", "amount": 150}, {"product": "куриная грудка", "amount": 120}]
+        }),
+    );
+    assert_eq!(
+        event_names(&catalogue),
+        ["nutrition.meal_logged", "data.meal"]
+    );
+    let id = value(catalogue.result.as_ref().unwrap(), "/meal/meal_id");
+    assert_eq!(
+        one_record(&catalogue),
+        json!({
+            "source_ref": format!("nutrition:meal:{id}"), "at": "2026-01-15T12:00:00+03:00",
+            "at_local": "2026-01-15 12:00", "day": "2026-01-15", "energy_kcal": 658.5,
+            "protein_g": 47.0, "fat_g": 8.2, "carbs_g": 107.3, "estimate": true
+        })
+    );
+    let soup = one_record(&store.call("nutrition_log", weighed_soup(250.04)));
+    assert_eq!(
+        [
+            &soup["energy_kcal"],
+            &soup["protein_g"],
+            &soup["fat_g"],
+            &soup["carbs_g"]
+        ],
+        [&json!(250.0), &json!(12.3), &json!(8.1), &json!(30.0)]
+    );
+    assert_eq!(soup["estimate"], json!(false));
+    assert!(soup.get("deleted").is_none(), "{soup}");
+}
+
+#[test]
+fn an_incomplete_total_marks_the_record_an_estimate() {
+    let store = Store::new("publish-incomplete");
+    store.ok("nutrition_log", weighed_soup(250.0));
+    let legacy = store.ok("nutrition_log", weighed_soup(300.0));
+    // A row stored before every value became required keeps a null.
+    let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
+    let id = value(&legacy, "/meal/meal_id").as_i64().unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT nutrients FROM meal_item WHERE meal_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut nutrients: Value = serde_json::from_str(&stored).unwrap();
+    nutrients["protein_g"] = Value::Null;
+    conn.execute(
+        "UPDATE meal_item SET nutrients = ?1 WHERE meal_id = ?2",
+        rusqlite::params![nutrients.to_string(), id],
+    )
+    .unwrap();
+    let replay = store.call("nutrition_replay", json!({"type": "meal"}));
+    let (records, _) = published(&replay);
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        (&records[0]["estimate"], &records[0]["protein_g"]),
+        (&json!(false), &json!(12.3))
+    );
+    assert_eq!(
+        (&records[1]["estimate"], &records[1]["protein_g"]),
+        (&json!(true), &json!(0.0))
+    );
+}
+
+#[test]
+fn a_correction_of_items_or_time_publishes_the_meal_again_and_one_of_words_does_not() {
+    let store = Store::new("publish-correct");
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "rice", "items": [{"product": "rice", "amount": 70}]}),
+    );
+    let id = value(&logged, "/meal/meal_id");
+    let grams = store.call(
+        "nutrition_correct",
+        json!({"meal_id": id, "reason": "the owner said 100 g", "items": [{"product": "rice", "amount": 100}]}),
+    );
+    assert_eq!(
+        event_names(&grams),
+        ["nutrition.meal_corrected", "data.meal"]
+    );
+    let record = one_record(&grams);
+    assert_eq!(record["source_ref"], json!(format!("nutrition:meal:{id}")));
+    assert_eq!(record["energy_kcal"], json!(360.0));
+    let moved = one_record(&store.call(
+        "nutrition_correct",
+        json!({"meal_id": id, "reason": "eaten earlier", "at": "08:00"}),
+    ));
+    assert_eq!(
+        (&moved["at"], &moved["at_local"], &moved["energy_kcal"]),
+        (
+            &json!("2026-01-15T08:00:00+00:00"),
+            &json!("2026-01-15 08:00"),
+            &json!(360.0)
+        )
+    );
+    let words = store.call(
+        "nutrition_correct",
+        json!({"meal_id": id, "reason": "typo", "words": "white rice"}),
+    );
+    assert!(words.ok, "{:?}", words.refusal);
+    assert_eq!(event_names(&words), ["nutrition.meal_corrected"]);
+}
+
+#[test]
+fn a_deleted_meal_is_published_deleted_with_its_last_version() {
+    let store = Store::new("publish-delete");
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "rice", "at": "08:00", "items": [{"product": "rice", "amount": 100}]}),
+    );
+    let id = value(&logged, "/meal/meal_id");
+    let gone = one_record(&store.call(
+        "nutrition_correct",
+        json!({"meal_id": id, "reason": "logged twice", "delete": true}),
+    ));
+    assert_eq!(
+        gone,
+        json!({
+            "source_ref": format!("nutrition:meal:{id}"), "at": "2026-01-15T08:00:00+00:00",
+            "at_local": "2026-01-15 08:00", "day": "2026-01-15", "energy_kcal": 360.0,
+            "protein_g": 6.7, "fat_g": 0.7, "carbs_g": 79.0, "estimate": true, "deleted": true
+        })
+    );
+    let replay = store.call("nutrition_replay", json!({"type": "meal"}));
+    assert_eq!(published(&replay), (Vec::new(), 0));
+}
+
+#[test]
+fn the_replay_sends_every_stored_meal_in_events_of_at_most_a_hundred() {
+    let store = Store::new("publish-replay");
+    store.ok("nutrition_log", weighed_soup(250.0));
+    // A hundred copies of the logged meal in one transaction: a hundred logs would take seconds.
+    let mut conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
+    let tx = conn.transaction().unwrap();
+    for _ in 0..100 {
+        tx.execute(
+            "INSERT INTO meal (at, local_at, logged_at, day, words, origin, fingerprint)
+             SELECT at, local_at, logged_at, day, words, origin, fingerprint FROM meal WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO meal_item (meal_id, pos, description, nutrients, estimates, source)
+             SELECT last_insert_rowid(), pos, description, nutrients, estimates, source
+             FROM meal_item WHERE meal_id = 1",
+            [],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let replay = store.call("nutrition_replay", json!({"type": "meal"}));
+    assert!(replay.ok, "{:?}", replay.refusal);
+    assert_eq!(
+        replay.result,
+        Some(json!({"type": "meal", "sent": 101, "events": 2}))
+    );
+    let sizes: Vec<usize> = replay
+        .events
+        .as_deref()
+        .unwrap()
+        .iter()
+        .map(|e| e.payload["records"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, [100, 1]);
+    let (records, _) = published(&replay);
+    let refs: std::collections::BTreeSet<&str> = records
+        .iter()
+        .map(|r| r["source_ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs.len(), 101);
+    assert_eq!(
+        (&records[100]["source_ref"], &records[100]["energy_kcal"]),
+        (&json!("nutrition:meal:101"), &json!(250.0))
+    );
+    let (code, message) = store.refused("nutrition_replay", json!({"type": "weight"}));
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("meal"), "{message}");
 }

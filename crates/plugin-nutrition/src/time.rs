@@ -79,6 +79,29 @@ fn local_text(local: i64) -> String {
     )
 }
 
+/// Local seconds since the epoch of `YYYY-MM-DD HH:MM`.
+pub fn parse_local(text: &str) -> Option<i64> {
+    let (date_part, time_part) = text.split_once(' ')?;
+    Some(parse_date(date_part)? * 86_400 + parse_hhmm(time_part)?)
+}
+
+/// Unix seconds `at` as RFC 3339 with seconds and the offset `offset` (seconds east of UTC).
+pub fn rfc3339(at: i64, offset: i64) -> String {
+    let local = at + offset;
+    let secs = local.rem_euclid(86_400);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = offset.abs() / 60;
+    format!(
+        "{}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        date(local.div_euclid(86_400)),
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        minutes / 60,
+        minutes % 60
+    )
+}
+
 /// The logical day of local wall time `local` (seconds since the epoch in local time).
 pub fn day_of_local(local: i64, day_start: i64) -> String {
     date((local - day_start).div_euclid(86_400))
@@ -151,5 +174,17 @@ mod tests {
         assert!(when(Some("8:15"), now, 0, 0).is_err());
         let w = when(None, now, 3 * 3600, 0).unwrap();
         assert_eq!((w.at, w.local.as_str()), (now, "2026-01-15 12:00"));
+    }
+
+    #[test]
+    fn instants_print_with_their_offset() {
+        let at = days_from_civil(2026, 1, 15) * 86_400 + 9 * 3600 + 37;
+        assert_eq!(rfc3339(at, 3 * 3600), "2026-01-15T12:00:37+03:00");
+        assert_eq!(
+            rfc3339(at, -(9 * 3600 + 30 * 60)),
+            "2026-01-14T23:30:37-09:30"
+        );
+        assert_eq!(parse_local("2026-01-15 12:00"), Some(at - 37 + 3 * 3600));
+        assert_eq!(parse_local("2026-01-15T12:00"), None);
     }
 }

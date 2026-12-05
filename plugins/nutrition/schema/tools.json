@@ -801,5 +801,27 @@
       "type": "object",
       "description": "{day, closed, complete, items, totals, targets, repeated?}"
     }
+  },
+  "nutrition_replay": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "meal"
+          ],
+          "description": "The data type to send again."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{type, sent, events}: every stored meal sent as data.meal records in events of at most 100"
+    }
   }
 }

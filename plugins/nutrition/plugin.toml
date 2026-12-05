@@ -1,8 +1,8 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.1.0"
-contract = "0.2.0"
+version = "0.2.0"
+contract = "0.2.1"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -133,6 +133,20 @@ faces = []
 description_en = "Write the day's summary when the host closes the day; idempotent on the event id."
 input = "schema/tools.json#/nutrition_close_day/input"
 output = "schema/tools.json#/nutrition_close_day/output"
+
+[[tool]]
+name = "nutrition_replay"
+kind = "write"
+faces = []
+description_en = "Send every stored meal again as data.meal records, in events of at most 100; the host calls it with {type} (meal only) so the data layer holds the meals stored before."
+input = "schema/tools.json#/nutrition_replay/input"
+output = "schema/tools.json#/nutrition_replay/output"
+
+# Each meal's totals are published to the core data layer (ADR-0167 section 4.3) after every
+# write that changes them; the catalogue, dishes, portions and items stay in this store.
+[[writes]]
+type = "meal"
+replay = "nutrition_replay"
 
 [[setting]]
 key = "energy_kcal_range"

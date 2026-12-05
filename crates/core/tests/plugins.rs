@@ -68,7 +68,7 @@ description_en = "A day changed."
 
 [[uses]]
 plugin = "nutrition"
-version = "^0.1"
+version = "^0.2"
 tools = ["nutrition_day", "nutrition_log"]
 required = false
 "#;
@@ -377,8 +377,10 @@ fn core_day_closed_delivered_twice_leaves_one_summary() {
     let store = host.store_dir("nutrition");
     assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 1);
 
-    // Through the outbox: one delivery to the listener, then nothing due.
+    // Through the outbox: one delivery to the listener, then nothing due. The meal's own
+    // delivery to the data layer is filed first.
     let t = now();
+    host.deliver_due(t);
     host.emit(
         "core",
         "core.day_closed",
@@ -614,6 +616,163 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
     assert_eq!(off["refusal"]["message"], json!("unavailable: off"));
 }
 
+/// A reader of meals without a tool: it asks the host's `data_query` through `fake_call`.
+const DIARY_TOML: &str = r#"name = "diary"
+version = "0.1.0"
+contract = "0.2.1"
+class = "product"
+default_enabled = false
+title_en = "Diary"
+summary_en = "The tests' reader of meals."
+program = "paseka-plugin-fake"
+
+[[tool]]
+name = "fake_call"
+kind = "read"
+faces = ["client"]
+description_en = "Relays one call."
+input = "schema/tools.json#/any"
+
+[[reads]]
+type = "meal"
+"#;
+
+/// The `meal` records `diary` reads from the layer, deleted ones too when `deleted`.
+fn layer_meals(host: &Host, deleted: bool) -> Vec<Value> {
+    let call = args(json!({"tool": "data_query", "args": {
+        "type": "meal", "from": "2000-01-01", "to": "2100-12-31", "deleted": deleted, "limit": 50
+    }}));
+    let answer = host
+        .call("diary", "fake_call", call, Face::Client, "en")
+        .unwrap();
+    answer["result"]["records"].as_array().unwrap().clone()
+}
+
+/// The causes of the revisions of the layer's record shown for `source_ref`, in order.
+fn causes(state: &Path, source_ref: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(state.join("data.sqlite")).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT r.cause FROM revision r JOIN source s ON s.record_id = r.record_id
+             WHERE s.source_ref = ?1 ORDER BY r.revision",
+        )
+        .unwrap();
+    stmt.query_map([source_ref], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn nutritions_meals_reach_the_data_layer_from_before_its_upgrade_and_after_each_write() {
+    let (_scratch, settings) = install("meals");
+    let diary = settings.dir.join("diary");
+    fs::create_dir_all(diary.join("schema")).unwrap();
+    fs::write(diary.join("plugin.toml"), DIARY_TOML).unwrap();
+    fs::write(
+        diary.join("schema/tools.json"),
+        r#"{"any": {"type": "object"}}"#,
+    )
+    .unwrap();
+    // The package before it published meals: the same one without its `[[writes]]`.
+    let manifest = settings.dir.join("nutrition/plugin.toml");
+    let current = fs::read_to_string(&manifest).unwrap();
+    let writes = "[[writes]]\ntype = \"meal\"\nreplay = \"nutrition_replay\"\n";
+    assert!(current.contains(writes));
+    fs::write(&manifest, current.replace(writes, "")).unwrap();
+    let state = settings.state.clone();
+    let host = Host::open(settings).unwrap();
+    host.enable("diary", "en").unwrap();
+    host.enable("nutrition", "en").unwrap();
+    let before = host
+        .call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
+        .unwrap();
+    let before_ref = format!("nutrition:meal:{}", before["meal"]["meal_id"]);
+    host.deliver_due(now() + 1);
+    assert_eq!(layer_meals(&host, true), Vec::<Value>::new());
+
+    // The upgrade: its first run with `[[writes]] meal` replays the meals stored before.
+    fs::write(&manifest, &current).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    host.deliver_due(now() + 1);
+    let shown = layer_meals(&host, false);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["sources"][0]["source_ref"], json!(before_ref));
+    assert_eq!(shown[0]["sources"][0]["writer"], json!("nutrition"));
+    assert_eq!(shown[0]["value"]["energy_kcal"], json!(658.5));
+    assert_eq!(shown[0]["value"]["estimate"], json!(true));
+    assert!(
+        host.audit_lines("nutrition")
+            .iter()
+            .any(|(_, what)| what == "replay of meal for core")
+    );
+
+    // A meal logged now is filed.
+    let lunch = host
+        .call(
+            "nutrition",
+            "nutrition_log",
+            args(json!({"words": "rice 70 g", "items": [{"product": "rice", "amount": 70}]})),
+            Face::Agent,
+            "en",
+        )
+        .unwrap();
+    let lunch_id = lunch["meal"]["meal_id"].clone();
+    let lunch_ref = format!("nutrition:meal:{lunch_id}");
+    host.deliver_due(now() + 1);
+    let shown = layer_meals(&host, false);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    let filed = |records: &[Value], source_ref: &str| -> Value {
+        records
+            .iter()
+            .find(|r| r["sources"][0]["source_ref"] == json!(source_ref))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        filed(&shown, &lunch_ref)["value"]["energy_kcal"],
+        json!(252.0)
+    );
+
+    // A correction is sent again and changes the shown record.
+    host.call(
+        "nutrition",
+        "nutrition_correct",
+        args(
+            json!({"meal_id": lunch_id, "reason": "the owner said 100 g",
+                    "items": [{"product": "rice", "amount": 100}]}),
+        ),
+        Face::Agent,
+        "en",
+    )
+    .unwrap();
+    host.deliver_due(now() + 1);
+    let shown = layer_meals(&host, false);
+    assert_eq!(
+        filed(&shown, &lunch_ref)["value"]["energy_kcal"],
+        json!(360.0)
+    );
+    assert_eq!(causes(&state, &lunch_ref), ["source_changed"]);
+
+    // A deleted meal is hidden unless the query asks for deleted records.
+    host.call(
+        "nutrition",
+        "nutrition_correct",
+        args(json!({"meal_id": lunch_id, "reason": "logged twice", "delete": true})),
+        Face::Agent,
+        "en",
+    )
+    .unwrap();
+    host.deliver_due(now() + 1);
+    let shown = layer_meals(&host, false);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["sources"][0]["source_ref"], json!(before_ref));
+    let all = layer_meals(&host, true);
+    let gone = filed(&all, &lunch_ref);
+    assert_eq!(gone["deleted"], json!(true));
+    assert_eq!(gone["sources"][0]["removed"], json!(true));
+}
+
 /// The source plugin of ADR-0151 as the fake: a network host, a declared secret and an hourly
 /// job, used by the fake package (which reads its context through a relayed call).
 fn install_source(tag: &str) -> (Scratch, Settings) {
@@ -628,7 +787,7 @@ fn install_source(tag: &str) -> (Scratch, Settings) {
     let toml = FAKE_TOML
         .replace("name = \"fake\"", "name = \"source\"")
         .replace(
-            "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.1\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
+            "[[uses]]\nplugin = \"nutrition\"\nversion = \"^0.2\"\ntools = [\"nutrition_day\", \"nutrition_log\"]\nrequired = false\n",
             "",
         )
         + "\n[[tool]]\nname = \"fake_connect\"\nkind = \"write\"\nfaces = [\"client\"]\n\
@@ -875,7 +1034,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.1.0 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.2.0 on"), "{on}");
 
     let init = post(
         port,
@@ -965,7 +1124,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.1.0 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.2.0 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -976,7 +1135,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.1.0 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.2.0 on")),
         "{listed}"
     );
     assert!(
@@ -2083,7 +2242,7 @@ fn the_plugins_operation_gives_the_packages_data_types() {
     let three = vec![DataType::StepsDay, DataType::Workout, DataType::Weight];
     assert_eq!(types("garmin"), (vec![], three.clone()));
     assert_eq!(types("activity"), (three, vec![]));
-    assert_eq!(types("nutrition"), (vec![], vec![]));
+    assert_eq!(types("nutrition"), (vec![], vec![DataType::Meal]));
     assert_eq!(types("finances"), (vec![], vec![]));
 }
 
