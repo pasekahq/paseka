@@ -235,10 +235,14 @@ for f in "$db" "$db-wal" "$db-shm" "$(dirname "$db")/.$(basename "$db")-litestre
 done
 mv "$db.replica-restore" "$db"
 ls -l "$db"*
+rm -f "$db.replica-restore.tmp-wal" "$db.replica-restore.tmp-shm"
 ```
 
 Expected: `replica-restore: <DB> -> <DB>.replica-restore (latest): integrity_check ok`, exit 0;
-then `<DB>` and the kept `.before-restore-<STAMP>` files, no `-wal` or `-shm` of `<DB>`.
+then `<DB>` and the kept `.before-restore-<STAMP>` files, no `-wal` or `-shm` of `<DB>`, and
+`<DB>.replica-restore.tmp-wal` of 0 bytes with its `-shm`: Litestream applies the replica's WAL to
+a temporary file, checkpoints it and renames only the database, so these two are empty leftovers
+that `rm` removes.
 
 Fail: `paseka-backup: replica-restore: <DB> is not a replicated database; plan lists them` means
 the restored `paseka.toml` does not name it; `paseka-backup: age key: ...` means `<AGE_KEY>` is

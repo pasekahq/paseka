@@ -1153,6 +1153,13 @@ def fresh_host(work: Path) -> str:
             if current.exists():
                 current.rename(f"{current}.before-restore-{stamp}")
         output.rename(db)
+        # Litestream applies the WAL to OUTPUT.tmp, checkpoints it and renames only the database,
+        # leaving that file's emptied -wal and its -shm behind.
+        left = Path(f"{output}.tmp-wal")
+        if left.exists() and left.stat().st_size != 0:
+            raise Failure(f"{left} holds {left.stat().st_size} bytes after the restore")
+        for suffix in ("-wal", "-shm"):
+            Path(f"{output}.tmp{suffix}").unlink(missing_ok=True)
     got = core_files(home, skipped)
     if got != expected:
         differ = sorted(str(p) for p in set(got) ^ set(expected)
