@@ -399,7 +399,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}; for data.weight {records, imported, linked (joined to a weigh-in by hand or of another connector), updated, skipped: [{source_ref, cause}]}; or {records, imported: 0, repeated: true} for an event already handled"
+   "description": "{records, imported, linked (records joined to another connector's entry), updated, held, pending, asked: [question ids]}; or {records, imported: 0, repeated: true} for an event already handled"
   }
  },
  "activity_source_types": {
@@ -492,7 +492,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{logged: {id, day, local_at, weight_kg, text, detail, sources: [{source, label, origin, weight_kg, local_at, words?}], fixed, revision}, joined (it joined a connector's weigh-in), note}"
+   "description": "{logged: {id: null (the core files the entry after the call), day, local_at, weight_kg, text, detail, sources: [{source: hand, label, origin, weight_kg, local_at, words?}], fixed: false, revision: null}, note}; whether the entry joined a scale's weigh-in, activity_weight shows"
   }
  },
  "activity_weight_correct": {
@@ -509,7 +509,7 @@
       "integer",
       "string"
      ],
-     "description": "The weigh-in's id from activity_weight."
+     "description": "The weigh-in's id from activity_weight (the core's weight record)."
     },
     "reason": {
      "type": "string",
@@ -558,6 +558,32 @@
   "output": {
    "type": "object",
    "description": "{unit: kg, from, to, last: Stat {value, target: null, state: unknown, unit: kg, note}, last_weigh_in: {id, day, local_at, weight_kg, text, detail, sources, fixed, revision, change_30d_kg} | null, metrics: [weight_kg], days: [{day, weight_kg | null}], floor (the whole kg under the period's lowest, where the chart starts), records: [weigh-ins oldest first, at most 60, each {id, day, local_at, weight_kg, text, detail, sources, fixed, revision}], count}"
+  }
+ },
+ "activity_weight_export": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "type"
+   ],
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "weight"
+     ],
+     "description": "The type to move."
+    },
+    "after": {
+     "type": "string",
+     "description": "The next of the page before; absent for the first page."
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "C12 DataImportPage: {records: [at most 100 weigh-ins, live and deleted, each {at, at_local, value: {weight_g, source_type?}, corrected, deleted?: owner, sources: [{source, source_ref, delivered, first_seen, last_seen, removed}], revisions: [{at, cause, reason?, previous}]}], next?}"
   }
  }
 }

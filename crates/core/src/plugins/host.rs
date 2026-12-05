@@ -506,7 +506,7 @@ impl Host {
             store: &store,
         };
         let response = {
-            let mut relay = |call: &Call| self.relay(package, call, lang, deadline);
+            let mut relay = |call: &Call| self.relay(package, face, call, lang, deadline);
             let response = run::run(&program, &request, deadline, &mut relay);
             drop(broker);
             drop(held);
@@ -564,11 +564,21 @@ impl Host {
         (values, dated)
     }
 
-    /// The answer to a `Call` of `caller` (ADR-0129 section 7).
-    fn relay(&self, caller: &Package, call: &Call, lang: &str, deadline: Instant) -> CallResult {
+    /// The answer to a `Call` of `caller` from its run of `face` (ADR-0129 section 7).
+    fn relay(
+        &self,
+        caller: &Package,
+        face: RequestFace,
+        call: &Call,
+        lang: &str,
+        deadline: Instant,
+    ) -> CallResult {
         let tool = call.tool.as_str();
         if tool == data::QUERY {
             return self.data_query(caller, &call.args);
+        }
+        if tool == data::CORRECT {
+            return self.data_correct(caller, face, &call.args);
         }
         let uses = caller.manifest.uses.as_deref().unwrap_or_default();
         let Some(wanted) = uses.iter().find(|u| {

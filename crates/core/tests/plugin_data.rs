@@ -3,7 +3,9 @@
 //! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
 //! `[[on]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
 //! data layer, `diary` reads it with `data_query` and `coach` with a tool, and `pantry` moves its
-//! own meals into the layer with an import from 0.4.0 on. Fictional data only.
+//! own meals into the layer with an import from 0.4.0 on. `scale` writes and reads `weight` and
+//! corrects it with `data_correct`, `weigher` reads it with a tool, and `mover` holds it for its
+//! import. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -870,10 +872,16 @@ fn a_package_tool_may_not_take_the_hosts_name() {
     assert_refused(
         &host,
         &dir,
-        &[(
-            product() + &tool("data_query", "read"),
-            "tool data_query is the host's own tool",
-        )],
+        &[
+            (
+                product() + &tool("data_query", "read"),
+                "tool data_query is the host's own tool",
+            ),
+            (
+                product() + &tool("data_correct", "write"),
+                "tool data_correct is the host's own tool",
+            ),
+        ],
     );
 }
 
@@ -1265,4 +1273,277 @@ fn an_importer_off_since_it_was_enabled_holds_the_type_and_its_replays_until_tur
     assert_eq!(replays(&scratch), [json!({"type": "meal"})]);
     assert_eq!(host.deliver_due(now() + 1), 1);
     assert_eq!(layer_meals(&scratch).1.len(), 1);
+}
+
+/// The writer and reader of weight: `fake_call` corrects with `data_correct`, and as its replay
+/// (face `host`) makes the call of `call.json` in its store; it also writes workouts.
+fn scale() -> String {
+    head("scale", "product")
+        + &tool("fake_data", "write")
+        + &tool("fake_keep", "write")
+        + &tool("fake_call", "read")
+        + "\n[[reads]]\ntype = \"weight\"\n"
+        + &writes("weight", "fake_call")
+        + &writes("workout", "fake_keep")
+}
+
+/// A reader of weight whose tool keeps each change event.
+fn weigher() -> String {
+    head("weigher", "product") + &tool("fake_keep", "write") + &reads("weight", "fake_keep")
+}
+
+/// The importer of weight `mover` at `version`: 0.3.0 keeps its weigh-ins itself; later versions
+/// move them into the layer with `fake_import`.
+fn mover(version: &str) -> String {
+    let package = head("mover", "product").replace("\"0.1.0\"", &format!("\"{version}\""))
+        + &tool("fake_import", "read");
+    if version == "0.3.0" {
+        return package;
+    }
+    package + "\n[[writes]]\ntype = \"weight\"\nimport = \"fake_import\"\n"
+}
+
+fn weigh_in(id: u32, at_local: &str, grams: u64) -> Value {
+    json!({
+        "source_ref": format!("scale:weight:{id}"),
+        "at": format!("{}:00+02:00", at_local.replace(' ', "T")),
+        "at_local": at_local, "day": &at_local[..10], "weight_g": grams,
+        "source_type": "index_scale"
+    })
+}
+
+/// The `CallResult` of `plugin`'s `data_correct` with `args`.
+fn correct(host: &Host, plugin: &str, args: &Value) -> Value {
+    let mut call = Map::new();
+    call.insert("tool".to_owned(), json!("data_correct"));
+    call.insert("args".to_owned(), args.clone());
+    host.call(plugin, "fake_call", call, Face::Client, "en")
+        .unwrap()
+}
+
+/// `scale`'s and `weigher`'s host with one weigh-in filed; answers it as `data_query` shows it.
+fn weighed(scratch: &Scratch, extra: &[(&str, String)]) -> (Host, Value) {
+    let mut packages = vec![("scale", scale()), ("weigher", weigher())];
+    packages.extend(extra.iter().cloned());
+    let host = host(scratch, &packages);
+    host.enable("scale", "en").unwrap();
+    host.enable("weigher", "en").unwrap();
+    send(
+        &host,
+        "scale",
+        &json!([{"name": "data.weight",
+                 "payload": {"records": [weigh_in(1, "2026-01-14 07:52", 78_450)]}}]),
+    );
+    host.deliver_due(now() + 1);
+    host.deliver_due(now() + 1);
+    let answer = query(
+        &host,
+        "scale",
+        &json!({"type": "weight", "from": "2026-01-14", "to": "2026-01-14", "limit": 5}),
+    );
+    (host, answer["result"]["records"][0].clone())
+}
+
+/// The change events `weigher` kept, each as its records.
+fn changes(scratch: &Scratch) -> Vec<Value> {
+    kept(scratch, "weigher")
+        .into_iter()
+        .map(|line| {
+            assert_eq!(line["event"]["emitter"], json!("core"));
+            assert_eq!(line["event"]["name"], json!("data.weight"));
+            line["event"]["payload"]["records"].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn the_owners_correction_of_a_weight_is_a_revision_and_its_reader_is_told() {
+    let scratch = Scratch::new();
+    let (host, filed) = weighed(&scratch, &[]);
+    assert_eq!(filed["value"]["weight_g"], json!(78_450));
+    assert_eq!(changes(&scratch).len(), 1);
+    let id = filed["id"].clone();
+    let answer = correct(
+        &host,
+        "scale",
+        &json!({"type": "weight", "id": id, "revision": 1, "weight_g": 78_000,
+                "reason": "The scale reads 450 g heavy."}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let record = &answer["result"];
+    assert_eq!(
+        (&record["id"], &record["revision"], &record["corrected"]),
+        (&id, &json!(2), &json!(true))
+    );
+    assert_eq!(record["value"]["weight_g"], json!(78_000));
+    assert_eq!(record["sources"][0]["delivered"]["weight_g"], json!(78_450));
+    // The owner saw revision 1, now stale.
+    let stale = correct(
+        &host,
+        "scale",
+        &json!({"type": "weight", "id": id, "revision": 1, "weight_g": 77_900, "reason": "again"}),
+    );
+    assert_eq!(stale["ok"], json!(false));
+    assert_eq!(stale["refusal"]["code"], json!("conflict"));
+    assert_eq!(
+        stale["refusal"]["message"],
+        json!(format!("data_correct: record {id} is at revision 2, not 1"))
+    );
+    // The reader with a tool gets the corrected record from `core`.
+    host.deliver_due(now() + 1);
+    let told = changes(&scratch);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[1][0]["corrected"], json!(true));
+    assert_eq!(told[1][0]["value"]["weight_g"], json!(78_000));
+    // A later delivery of the scale's path keeps the owner's value.
+    send(
+        &host,
+        "scale",
+        &json!([{"name": "data.weight",
+                 "payload": {"records": [weigh_in(1, "2026-01-14 07:52", 78_470)]}}]),
+    );
+    host.deliver_due(now() + 1);
+    let shown = query(
+        &host,
+        "scale",
+        &json!({"type": "weight", "ids": [id], "limit": 1}),
+    );
+    assert_eq!(
+        shown["result"]["records"][0]["value"]["weight_g"],
+        json!(78_000)
+    );
+    // A deletion with its reason.
+    let deleted = correct(
+        &host,
+        "scale",
+        &json!({"type": "weight", "id": id, "delete": true, "reason": "Not my weigh-in."}),
+    );
+    assert_eq!(deleted["result"]["deleted"], json!(true), "{deleted}");
+    host.deliver_due(now() + 1);
+    assert_eq!(changes(&scratch).last().unwrap()[0]["deleted"], json!(true));
+}
+
+#[test]
+fn data_correct_is_refused_with_one_line_each() {
+    let scratch = Scratch::new();
+    let store = scratch.0.join("state/scale");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(
+        store.join("call.json"),
+        json!({"tool": "data_correct",
+               "args": {"type": "weight", "id": 1, "weight_g": 70_000, "reason": "a replay"}})
+        .to_string(),
+    )
+    .unwrap();
+    let (host, filed) = weighed(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("mover", mover("0.3.0")),
+        ],
+    );
+    let id = filed["id"].clone();
+    for name in ["kitchen", "diary", "mover"] {
+        host.enable(name, "en").unwrap();
+    }
+    let refused = |plugin: &str, args: &Value| -> (Value, String) {
+        let answer = correct(&host, plugin, args);
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        let message = answer["refusal"]["message"].as_str().unwrap().to_owned();
+        assert!(!message.contains('\n'), "{message}");
+        (answer["refusal"]["code"].clone(), message)
+    };
+    let cases = [
+        (
+            "kitchen",
+            json!({"type": "meal", "id": 1, "delete": true, "reason": "x"}),
+            "invalid",
+            "data_correct: a meal is corrected by its writer".to_owned(),
+        ),
+        (
+            "scale",
+            json!({"type": "workout", "id": 1, "delete": true, "reason": "x"}),
+            "invalid",
+            "data_correct: workout is delivered to its readers' tools, the core keeps none"
+                .to_owned(),
+        ),
+        (
+            "diary",
+            json!({"type": "weight", "id": id, "delete": true, "reason": "x"}),
+            "not_allowed",
+            "data_correct: diary does not write weight".to_owned(),
+        ),
+        (
+            "scale",
+            json!({"type": "weight", "id": id, "revision": 2, "weight_g": 78_000, "reason": "x"}),
+            "conflict",
+            format!("data_correct: record {id} is at revision 1, not 2"),
+        ),
+        (
+            "scale",
+            json!({"type": "weight", "id": id, "weight_g": 78_000, "reason": " "}),
+            "invalid",
+            "data_correct: a correction gives its reason".to_owned(),
+        ),
+        (
+            "scale",
+            json!({"type": "weight", "id": 999, "weight_g": 78_000, "reason": "x"}),
+            "not_found",
+            "data_correct: no live weight record 999".to_owned(),
+        ),
+    ];
+    for (plugin, args, code, message) in cases {
+        assert_eq!(refused(plugin, &args), (json!(code), message));
+    }
+    // A run of face `host` (the replay) is not the owner acting.
+    let answers = lines_of(&store.join("answers"));
+    assert_ne!(answers, Vec::<Value>::new());
+    for answer in &answers {
+        assert_eq!(answer["ok"], json!(false), "{answer}");
+        assert_eq!(answer["refusal"]["code"], json!("not_allowed"));
+        assert_eq!(
+            answer["refusal"]["message"],
+            json!("data_correct: the owner corrects in a run of face agent or client, not host")
+        );
+    }
+    // While the type is held for an import, nothing is corrected.
+    write_package(&scratch.0.join("plugins"), "mover", &mover("0.4.0"));
+    assert_eq!(
+        refused(
+            "scale",
+            &json!({"type": "weight", "id": id, "weight_g": 78_000, "reason": "x"})
+        ),
+        (
+            json!("unavailable"),
+            "data_correct: weight is being moved".to_owned()
+        )
+    );
+    let shown = weights_of(&scratch, "2026-01-14");
+    assert_eq!(shown.len(), 1);
+    assert_eq!((shown[0].revision, shown[0].corrected), (1, false));
+}
+
+/// The JSON lines of the file at `path`.
+fn lines_of(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The layer's `weight` records of `day`, deleted ones too.
+fn weights_of(scratch: &Scratch, day: &str) -> Vec<layer::Record> {
+    Layer::open(&scratch.0.join("state/data.sqlite"), 0)
+        .unwrap()
+        .query(&Query {
+            ty: layer::Type::Weight,
+            select: Select::Days { from: day, to: day },
+            deleted: true,
+            after: None,
+            limit: 5,
+        })
+        .unwrap()
+        .records
 }

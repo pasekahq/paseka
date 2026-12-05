@@ -8,12 +8,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 
 - Speak only C12: the host runs this program once per operation under the connectors' launcher
   (ADR-0129 section 5); it has no network, no other file than its store and its package, and
-  never a model. No device code: connectors such as Garmin write the C12 types `steps_day`,
-  `workout` and `weight`, which the host delivers to `activity_data` (`src/source.rs`, ADR-0160); the
+  never a model. No device code: connectors such as Garmin write the C12 types `steps_day` and
+  `workout`, which the host delivers to `activity_data` (`src/source.rs`, ADR-0160); the
   connector's name is only a label, and the plugin works the same with no connector.
-- Weight is not a kind (ADR-0165, `src/weight.rs`): weigh-ins by hand and the C12 type
-  `weight` of any connector, each path kept by its `source_ref`, one weigh-in per real
-  weighing (paths at most 3 hours and 0.5 kg apart), outside the day's sums, goals and nudges.
+- Weight is not a kind (ADR-0165, `src/weight.rs`) and is kept by the core's data layer
+  (ADR-0167 section 10), outside the day's sums, goals and nudges. The weight tools reach it with
+  the C12 call exchange (`src/main.rs`: a `Call` line out, a `CallResult` line in), only in a run
+  that may call: a hand entry is a `data.weight` record `activity:hand:<id>`, a correction is
+  `data_correct`, the view pages `data_query`. `activity_weight_export` pages the store's
+  weight tables for the host's one import; nothing else reads them.
   The owner's words in Russian come from `plugins/activity/locale.json`, never from a `.rs`.
 - Kinds are the owner's data: the package ships none, and a kind the owner has not got becomes a
   question, never a kind, until the owner says yes (or saves it in Settings → Plugins). The two

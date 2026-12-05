@@ -5,6 +5,15 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.2.3
+- Additive (ADR-0167 sections 2, 7 and 10): `weight` is kept by the core's data layer like
+  `meal`: a writer's `data.weight` is filed there, readers query it with `data_query` and a reader
+  with a tool gets `data.weight` from emitter `core`. `Weight` gains the optional `deleted` and
+  `words` (the owner's own words of an entry by hand). The host's `Call` tool `data_correct` with
+  its arguments `DataCorrect` (`type`, `id`, optional `revision`, the corrected `at` with
+  `at_local` or `weight_g`, or `delete`, and `reason`), answered with the `DataRecord` after the
+  change. A tool of a package may not be named `data_correct`.
+
 ## C12 0.2.2
 - Additive (ADR-0167 section 10): `Writes.import`, a tool of the package, only for a type the
   core's data layer keeps; its arguments `DataImport` (`type`, optional `after`) and its answer

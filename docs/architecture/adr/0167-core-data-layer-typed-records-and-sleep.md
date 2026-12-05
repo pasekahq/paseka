@@ -319,7 +319,9 @@ after the change. Activity's `activity_weight_correct` keeps its name and argume
   `[[writes]] type = "weight"` with `import = "activity_weight_export"`. `activity_weight_log`
   sends the hand entry as a `data.weight` record (`activity:hand:<id>`, the owner's words in it)
   after checking the duplicate within the hour by `data_query`; `activity_weight_correct` calls
-  `data_correct`; `activity_weight` reads with `data_query`. Its answers keep their shape.
+  `data_correct`; `activity_weight` reads with `data_query`. `activity_weight_log` answers with the
+  entry it sent (`logged`, its `id` null until the core files it, no `joined`); the other answers
+  keep their shape.
 - The import runs inside the package's enable, right after its migration and before the package
   is marked enabled with its new version (ADR-0129 section 9; an upgrade of an enabled package is
   that enable again). An enable whose import fails is refused like a failed migration, with its

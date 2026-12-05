@@ -58,9 +58,10 @@ program computes every number; you only pass the owner's words and show its answ
     `activity_weight_log` with `weight_kg` exactly as he said it (decimal text), `words`
     verbatim and `at` only when he names a time; never `activity_log`, never a kind «weight».
     A scale connector (such as garmin) brings weigh-ins by itself; when the owner also types the
-    scale's number, the program files it into the same weigh-in (`joined`) and names both
-    sources. The same weight by hand within the hour is `duplicate`; set `force` only when he
-    says he weighed again. «How much do I weigh», «how did my weight change»: `activity_weight`
+    scale's number, the core files it into the same weigh-in and `activity_weight` names both
+    sources. The answer `logged` is the entry sent, its `id` null until the core files it. The
+    same weight by hand within the hour is `duplicate`; set `force` only when he says he weighed
+    again. «How much do I weigh», «how did my weight change»: `activity_weight`
     (`last`, its `change_30d_kg`, the day series); a wrong weigh-in is `activity_weight_correct`
     with its `id` and a `reason`.
 

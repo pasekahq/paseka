@@ -24,5 +24,5 @@ workspace = true
 # Read by `cargo xtask arch` and `cargo xtask module-map` (ADR-0001, ADR-0002).
 [package.metadata.paseka]
 class = 2
-role = "Product plugin: the activity program of C12, its store, the owner's kinds, goals, entries and sums, and his weigh-ins (ADR-0147, ADR-0165)."
+role = "Product plugin: the activity program of C12, its store, the owner's kinds, goals, entries and sums, and his weigh-ins through the core's data layer (ADR-0147, ADR-0165, ADR-0167)."
 contracts = ["C12"]

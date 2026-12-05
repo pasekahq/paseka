@@ -1,6 +1,6 @@
-//! The core's own settings (ADR-0139, ADR-0143 section 4), kept in the registry's `core_state`
-//! as `setting.<key>`: the evening summary's time, the quiet window and the goal nudges'. A
-//! stored empty text, or none, is the default.
+//! The core's own settings (ADR-0139, ADR-0143 section 4, ADR-0167 section 4.1), kept in the
+//! registry's `core_state` as `setting.<key>`: the evening summary's time, the quiet window, the
+//! goal nudges' and the data layer's primary source. A stored empty text, or none, is the default.
 
 use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingEntry, SettingType};
 
@@ -40,6 +40,9 @@ pub const REMOVED_TONE: &str = "goal_nudges_tone";
 pub const EXCLUDE: &str = "goal_nudges_exclude";
 /// The lone evening message of ADR-0143 section 8.
 pub const LONE_MESSAGE: &str = "goal_nudges_lone_message";
+/// The data layer's primary source of the stored types, a connector's name; unset by default and
+/// not in the core Settings list.
+pub const PRIMARY_SOURCE: &str = "primary_source";
 
 const SPECS: &[Spec] = &[
     Spec {
@@ -185,6 +188,41 @@ impl Host {
             .flatten()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| default.to_owned())
+    }
+
+    /// The core setting [`PRIMARY_SOURCE`], none when unset.
+    ///
+    /// # Errors
+    /// The registry failed.
+    pub(super) fn primary_source(&self) -> Result<Option<String>, String> {
+        Ok(lock(&self.registry)
+            .state(&state_key(PRIMARY_SOURCE))?
+            .filter(|v| !v.is_empty()))
+    }
+
+    /// Sets the core's [`PRIMARY_SOURCE`] to `package`'s own setting of that name when the core's
+    /// is unset and the package's is not; the copy is an audit line of the core.
+    ///
+    /// # Errors
+    /// The registry failed.
+    pub(super) fn adopt_primary_source(&self, package: &str) -> Result<(), String> {
+        if self.primary_source()?.is_some() {
+            return Ok(());
+        }
+        let rows = lock(&self.registry).settings(package)?;
+        let Some((_, _, value)) = rows
+            .into_iter()
+            .rfind(|(key, _, value)| key == PRIMARY_SOURCE && !value.trim().is_empty())
+        else {
+            return Ok(());
+        };
+        let value = value.trim();
+        lock(&self.registry).set_state(&state_key(PRIMARY_SOURCE), value)?;
+        self.audit(
+            "core",
+            &format!("setting {PRIMARY_SOURCE} = {value:?} from {package}"),
+        );
+        Ok(())
     }
 
     /// The installed plugins with a `[goals]`, as `(name, title in lang)`.

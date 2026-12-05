@@ -234,6 +234,8 @@ fn weigh_record(row: &WeighRow) -> Result<Weight, String> {
                 && t.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         }),
+        words: None,
+        deleted: None,
     })
 }
 

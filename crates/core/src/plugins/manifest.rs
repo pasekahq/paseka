@@ -333,7 +333,8 @@ impl Package {
             if tools[..i].iter().any(|t| t.name == tool.name) {
                 return Err(format!("{}: tool {} twice", path.display(), tool.name));
             }
-            if tool.name == super::host::data::QUERY {
+            if [super::host::data::QUERY, super::host::data::CORRECT].contains(&tool.name.as_str())
+            {
                 return Err(format!(
                     "{}: tool {} is the host's own tool",
                     path.display(),
