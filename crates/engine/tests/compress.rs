@@ -282,8 +282,13 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     let before = journal.messages(session).unwrap();
     let fake = FakeGateway::start(vec![text_step(MODEL_SUMMARY)]);
 
+    // A tail that starts at a user row (step 4), so the summary is a row of its own.
+    let window = Window {
+        context_length: 200_000,
+        threshold_tokens: 12_000,
+    };
     let compression = compressor(&fake, SLOW)
-        .compact(&mut journal, &home(session), WINDOW, NOW, &Interrupt::new())
+        .compact(&mut journal, &home(session), window, NOW, &Interrupt::new())
         .unwrap();
 
     let Compression::Compacted { messages, summary } = compression else {
