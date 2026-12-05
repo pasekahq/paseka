@@ -18,17 +18,12 @@ use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use paseka_contracts::generated::c12::{DataQueryResult, DataRecord, EventOut, RefusalCode};
+use paseka_contracts::generated::c12::{DataRecord, EventOut, RefusalCode};
 
-use crate::tools::{Calls, Ctx, Done, Fail, capital, internal, invalid, not_found};
-use crate::{amount, time};
+use crate::layer::{CORRECT, HAND, QUERY, given, source_label};
+use crate::tools::{Calls, Ctx, Done, Fail, internal, invalid, not_found};
+use crate::{amount, layer, time};
 
-/// The `source` of the owner's entries by hand.
-pub const HAND: &str = "hand";
-/// The host's tool that reads the layer.
-pub const QUERY: &str = "data_query";
-/// The host's tool by which the owner corrects a record of the layer.
-pub const CORRECT: &str = "data_correct";
 /// The tool the host calls to move the store's weigh-ins into the layer.
 pub const EXPORT_TOOL: &str = "activity_weight_export";
 /// How near in time the same weight by hand is a duplicate.
@@ -46,12 +41,8 @@ const MAX_GRAMS: i64 = 500_000;
 const MAX_LISTED: usize = 60;
 /// The days the change in `last` looks back.
 const CHANGE_DAYS: i64 = 30;
-/// The most records one `data_query` page holds.
-const QUERY_LIMIT: u64 = 500;
 /// The first day a read of the whole history starts from.
 const EPOCH: &str = "1970-01-01";
-/// The most characters of the owner's words a hand entry keeps.
-const MAX_WORDS: usize = 2_000;
 /// The store's revision reasons a source caused, by the layer's cause.
 const SOURCE_ADDED: [&str; 2] = [
     "a second source of the same weigh-in",
@@ -132,37 +123,17 @@ fn weigh_of(r: &DataRecord) -> Result<Weigh, Fail> {
 
 /// The live weigh-ins of the days `from..=to` from the layer, paged with `next`, by time.
 fn between(host: &mut Calls<'_>, from: &str, to: &str) -> Result<Vec<Weigh>, Fail> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let mut args = json!({"type": "weight", "from": from, "to": to, "limit": QUERY_LIMIT});
-        if let Some(after) = after {
-            args["after"] = json!(after);
-        }
-        let page: DataQueryResult = serde_json::from_value(host(QUERY, args)?)
-            .map_err(|e| internal(format!("{QUERY}: {e}")))?;
-        for r in page.records {
-            out.push(weigh_of(&r)?);
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
+    let mut out = layer::between(host, "weight", from, to)?
+        .iter()
+        .map(weigh_of)
+        .collect::<Result<Vec<_>, _>>()?;
     out.sort_by_key(|w| (w.at, w.id));
     Ok(out)
 }
 
 /// The live weigh-in `id` from the layer.
 fn by_id(host: &mut Calls<'_>, id: u64) -> Result<Weigh, Fail> {
-    let page: DataQueryResult = serde_json::from_value(host(
-        QUERY,
-        json!({"type": "weight", "ids": [id], "limit": 1}),
-    )?)
-    .map_err(|e| internal(format!("{QUERY}: {e}")))?;
-    page.records
-        .into_iter()
-        .next()
+    layer::by_id(host, "weight", id)?
         .map(|r| weigh_of(&r))
         .transpose()?
         .ok_or_else(|| not_found(format!("no weigh-in {id}")))
@@ -232,11 +203,6 @@ pub struct ReportArgs {
     days: Option<i64>,
 }
 
-/// Text that is not empty after trimming.
-fn given(text: Option<&String>) -> Option<&str> {
-    text.map(|t| t.trim()).filter(|t| !t.is_empty())
-}
-
 /// Grams of the owner's kg.
 fn grams_of(value: &Value) -> Result<i64, Fail> {
     let grams = amount::parse_value(value).map_err(|e| invalid(format!("weight_kg: {e}")))?;
@@ -277,17 +243,6 @@ fn when_of(ctx: &Ctx, args: &LogArgs) -> Result<time::When, Fail> {
     time::when(at.as_deref(), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)
 }
 
-/// The next id of the owner's entries by hand; never one used before.
-fn next_hand(conn: &mut Connection) -> Result<i64, Fail> {
-    let tx = conn.transaction()?;
-    tx.execute("UPDATE weight_hand SET last = last + 1 WHERE id = 1", [])?;
-    let id = tx.query_row("SELECT last FROM weight_hand WHERE id = 1", [], |r| {
-        r.get(0)
-    })?;
-    tx.commit()?;
-    Ok(id)
-}
-
 /// `activity_weight_log`: one weigh-in by hand, sent to the layer as a `data.weight` record; the
 /// layer files it after this run, so the answer is the entry sent, without a record id.
 ///
@@ -305,7 +260,7 @@ pub fn log(
     }
     let grams = grams_of(&args.weight_kg)?;
     let when = when_of(ctx, args)?;
-    let words = given(args.words.as_ref()).map(|w| w.chars().take(MAX_WORDS).collect::<String>());
+    let words = layer::words_of(args.words.as_ref());
     if !args.force {
         let day = time::parse_date(&when.day).ok_or_else(|| internal("a logical day"))?;
         let near = between(host, &time::date(day - 1), &time::date(day + 1))?;
@@ -325,7 +280,7 @@ pub fn log(
             });
         }
     }
-    let id = next_hand(conn)?;
+    let id = layer::next_hand(conn)?;
     let mut record = json!({
         "source_ref": format!("activity:{HAND}:{id}"),
         "at": time::rfc3339(when.at, ctx.offset),
@@ -384,13 +339,7 @@ pub fn correct(ctx: &Ctx, host: &mut Calls<'_>, args: &CorrectArgs) -> Result<Do
     if reason.is_empty() {
         return Err(invalid("a correction gives its reason"));
     }
-    let id = match &args.id {
-        Value::Number(n) => n.as_u64(),
-        Value::String(s) => s.trim().parse::<u64>().ok(),
-        _ => None,
-    }
-    .filter(|id| *id > 0)
-    .ok_or_else(|| invalid("id names a weigh-in"))?;
+    let id = layer::record_id(&args.id, "a weigh-in")?;
     if args.delete {
         host(
             CORRECT,
@@ -437,16 +386,7 @@ fn kg_text(grams: i64, ctx: &Ctx) -> String {
 
 /// A path as the owner reads it: `Garmin, scale`, `by hand`.
 fn path_label(p: &Path, ctx: &Ctx) -> String {
-    if p.source == HAND {
-        return ctx.word("weight.by_hand", "by hand").to_owned();
-    }
-    let kind = match p.source_type.as_deref() {
-        Some("index_scale" | "scale" | "smart_scale") => Some(ctx.word("weight.scale", "scale")),
-        Some("manual") => Some(ctx.word("weight.typed", "typed in the app")),
-        _ => None,
-    };
-    let name = capital(&p.source);
-    kind.map_or(name.clone(), |k| format!("{name}, {k}"))
+    source_label(&p.source, p.source_type.as_deref(), ctx)
 }
 
 /// A path as the tools answer it: an entry by hand names where it was typed (`chat` or `web`),
@@ -479,7 +419,7 @@ fn weigh_json(w: &Weigh, ctx: &Ctx) -> Value {
         .collect::<Vec<_>>()
         .join(" + ");
     let detail = if w.fixed {
-        format!("{detail} · {}", ctx.word("weight.corrected", "corrected"))
+        format!("{detail} · {}", ctx.word("corrected", "corrected"))
     } else {
         detail
     };

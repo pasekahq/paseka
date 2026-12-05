@@ -45,3 +45,17 @@ weigh-in; a day without one is unknown, never 0) on a chart that starts at the w
 the period's lowest, and the weigh-ins with their sources, all read by `data_query`. The upgrade
 to 0.4.0 moves the weigh-ins of the store's three weight tables into the layer once
 (`activity_weight_export`, run only by the host) and leaves the tables untouched.
+
+Sleep (ADR-0167 sections 4.2 and 10) is outside the kinds too. A night or a nap is logged by hand
+(`activity_sleep_log`, from the chat, «went to bed at 1:30, got up at 9», or the tab's form "Log
+sleep") or comes from any connector that writes the C12 type `sleep`, such as `garmin`'s nights.
+The end is read like a weigh-in's time and is never in the future; a bare start later than the
+end's time is on the day before the end's date. The hand entry is a `data.sleep` record
+`activity:hand:<id>` with the owner's words, its `day` the date it ended, checked first by
+`data_query` against a hand entry of the same kind that overlaps it (refused, naming that record's
+id). The layer joins a hand night and a connector's night into one record that shows the owner's
+interval and the connector's measures (asleep time, stages, score); a nap is always its own
+record. The owner corrects or deletes one with `activity_sleep_correct` (the host's
+`data_correct`). `activity_sleep` reads 14 days by default: last night (the latest night by its
+end), the day's naps and the period's records with their sources; the tab shows last night's
+duration and interval, the form and the period's records.

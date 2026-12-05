@@ -1,0 +1,10 @@
+{
+  "source_ref": "activity:hand:12",
+  "kind": "night",
+  "start": "2026-01-14T01:30:00+02:00",
+  "start_local": "2026-01-14 01:30",
+  "end": "2026-01-14T09:00:00+02:00",
+  "end_local": "2026-01-14 09:00",
+  "day": "2026-01-14",
+  "words": "went to bed at 1:30, got up at 9"
+}

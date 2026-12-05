@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.4.1
+- Additive (ADR-0167 sections 10 and 12): `Sleep` gains the optional `words`, the owner's own
+  words of an entry by hand (a `source_ref` whose `<what>` is `hand`), verbatim, 1 to 2000
+  characters, as `Weight.words`.
+
 ## C12 0.4.0
 - Breaking (ADR-0167 sections 2, 4.2, 7 and 12): `sleep` becomes a core type the core's data layer
   keeps. `DataType` gains `sleep` and `DataTypeName` accepts it; a reader of 0.3 decodes a type

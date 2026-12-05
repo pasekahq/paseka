@@ -2,14 +2,14 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.4.0"
-contract = "0.4.0"
+version = "0.5.0"
+contract = "0.4.1"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
 title_ru = "Спорт и движение"
-summary_en = "The bot keeps your activity journal: Steps and Running are built in and fill themselves from a connected watch (Steps can also be turned on by hand); create your own kinds (push-ups, yoga) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0. Weight: tell it «weight 78.4» or log it on the tab, or let a connected scale (Garmin) bring the weigh-ins; the tab shows the last one and the chart."
-summary_ru = "Бот ведёт журнал активности: «Шаги» и «Бег» встроены и заполняются сами с подключённых часов («Шаги» можно включить и вручную); свои виды (отжимания, йога) и цели на день или неделю заводите сами, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0. Вес: напишите «вес 78,4» или запишите на вкладке, а подключённые весы (Garmin) принесут взвешивания сами; на вкладке — последний вес и график."
+summary_en = "The bot keeps your activity journal: Steps and Running are built in and fill themselves from a connected watch (Steps can also be turned on by hand); create your own kinds (push-ups, yoga) and goals by day or week, tell it «did 30 push-ups», and it records the entry and shows your progress to the goal. A day without an entry counts as 0. Weight: tell it «weight 78.4» or log it on the tab, or let a connected scale (Garmin) bring the weigh-ins; the tab shows the last one and the chart, and beside it sleep, told as «went to bed at 1:30, got up at 9» or brought by a watch."
+summary_ru = "Бот ведёт журнал активности: «Шаги» и «Бег» встроены и заполняются сами с подключённых часов («Шаги» можно включить и вручную); свои виды (отжимания, йога) и цели на день или неделю заводите сами, напишите «сделал 30 отжиманий» — он запишет и покажет прогресс к цели. День без записей считается как 0. Вес: напишите «вес 78,4» или запишите на вкладке, а подключённые весы (Garmin) принесут взвешивания сами; на вкладке — последний вес и график, а рядом сон: «лёг в 1:30, встал в 9» или ночи с часов."
 program = "paseka-plugin-activity"
 evals = "evals"
 
@@ -160,6 +160,33 @@ input = "schema/tools.json#/activity_weight/input"
 output = "schema/tools.json#/activity_weight/output"
 
 [[tool]]
+name = "activity_sleep_log"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Store one night or nap the owner named (ADR-0167): kind night or nap, start (bed) and end (waking) exactly as said («went to bed at 1:30, got up at 9»: start 01:30, end 09:00), words verbatim. A bare start later than the end's time is the evening before; the end is never in the future. Sleep is not a kind: never use activity_log for it. The entry goes to the core's sleep records, where a watch's night of the same time becomes one night that shows the owner's times with the watch's measures; activity_sleep shows it. A hand entry of the same kind that overlaps it is refused as a duplicate: correct that one with activity_sleep_correct. Report the sleep and the note."
+description_ru = "Записать ночной или дневной сон со слов владельца: kind night или nap, start (лёг) и end (встал) ровно как названо, слова дословно. Сон — не вид активности: не записывать его через activity_log. Ночь с часов в то же время становится одной, с временем владельца и данными часов."
+input = "schema/tools.json#/activity_sleep_log/input"
+output = "schema/tools.json#/activity_sleep_log/output"
+
+[[tool]]
+name = "activity_sleep_correct"
+kind = "write"
+faces = ["agent", "client"]
+description_en = "Correct a night or nap (its id from activity_sleep): the right start, end or kind, or delete it; always give the reason. A bare HH:MM is read against the record's own dates. Keeps the previous version; the owner's interval is never overridden by a watch."
+description_ru = "Исправить сон (id из activity_sleep): начало, конец или вид, или удалить; всегда с причиной. Прежняя версия сохраняется, время владельца часы не перезаписывают."
+input = "schema/tools.json#/activity_sleep_correct/input"
+output = "schema/tools.json#/activity_sleep_correct/output"
+
+[[tool]]
+name = "activity_sleep"
+kind = "read"
+faces = ["agent", "client"]
+description_en = "The owner's sleep: last night (bed and waking, duration, the watch's asleep time, stages and score when a watch gave them), today's naps, and the period's nights and naps (14 days up to to by default) with their ids and sources (by hand, Garmin, ...). Answers «how did I sleep»."
+description_ru = "Сон владельца: прошлая ночь (лёг, встал, длительность, фазы и оценка с часов), дневной сон за день и ночи периода (по умолчанию 14 дней) с id и источниками."
+input = "schema/tools.json#/activity_sleep/input"
+output = "schema/tools.json#/activity_sleep/output"
+
+[[tool]]
 name = "activity_data"
 kind = "write"
 faces = []
@@ -228,3 +255,11 @@ type = "weight"
 [[writes]]
 type = "weight"
 import = "activity_weight_export"
+
+# Sleep from the core's data layer, read with data_query and written by hand as data.sleep; a
+# watch's nights join the owner's in the layer (ADR-0167 sections 4.2 and 10).
+[[reads]]
+type = "sleep"
+
+[[writes]]
+type = "sleep"

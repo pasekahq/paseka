@@ -284,6 +284,7 @@ fn night_record(row: &NightRow) -> Result<Sleep, String> {
         awake_s: seconds(row.awake_s),
         score: measure(row.score, |s| (0..=100).contains(&s)),
         source_type: None,
+        words: None,
         deleted: None,
     })
 }

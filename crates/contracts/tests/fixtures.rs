@@ -680,6 +680,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.dated.json");
     roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.enum_labels.json");
     roundtrip::<c::Sleep>("c12/valid/Sleep.deleted.json");
+    roundtrip::<c::Sleep>("c12/valid/Sleep.hand.json");
     roundtrip::<c::Sleep>("c12/valid/Sleep.nap.json");
     roundtrip::<c::Sleep>("c12/valid/Sleep.night.json");
     roundtrip::<c::SleepPayload>("c12/valid/SleepPayload.one.json");

@@ -32,6 +32,7 @@ const ANSWERS = {
   activity_waiting: { waiting: [] },
   activity_period: { days: [], metrics: [] },
   activity_weight: WEIGHT,
+  activity_sleep: { from: '2030-01-02', to: '2030-01-15', last: { value: null, target: null, state: 'unknown', unit: 'h', note: 'no night yet' }, last_night: null, naps: [], records: [], count: 0 },
 };
 
 const failures = [];
@@ -48,7 +49,7 @@ const routes = {
   'POST /api/plugins/activity/call/activity_weight': function () { return { body: WEIGHT }; },
   'POST /api/plugins/activity/call/activity_weight_log': function () { return { body: { logged: { ...WEIGHT.records[1], id: null, revision: null }, note: 'The weight is logged.' } }; },
 };
-['activity_day', 'activity_waiting', 'activity_period'].forEach(function (tool) {
+['activity_day', 'activity_waiting', 'activity_period', 'activity_sleep'].forEach(function (tool) {
   routes['POST /api/plugins/activity/call/' + tool] = function () { return { body: ANSWERS[tool] }; };
 });
 function fetch(url, opts) {

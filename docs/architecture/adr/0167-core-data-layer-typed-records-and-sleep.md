@@ -399,8 +399,12 @@ after the change. Activity's `activity_weight_correct` keeps its name and argume
 - Garmin writes no nap record: the path has no nap list and no nap times. `napTimeSeconds`, a total
   without an interval, is dropped. Naps come from the owner's hand entries, and later from
   connectors that deliver them as intervals.
-- Which package takes the owner's sleep by hand and shows sleep is not decided here; whichever it is
-  writes `sleep` with a `<what>` `hand` record and corrects it through `data_correct`.
+- Activity takes the owner's sleep by hand and shows sleep on its tab beside weight. Activity 0.5.0
+  declares `[[reads]]` and `[[writes]] type = "sleep"` (no tool, no import, no replay).
+  `activity_sleep_log` sends a night or a nap as a `data.sleep` record (`activity:hand:<id>`, the
+  owner's words in `words`) after checking by `data_query` that no hand record of the same kind
+  overlaps it; `activity_sleep_correct` calls `data_correct`; `activity_sleep` reads with
+  `data_query`. Whether a hand night joins a connector's is section 4.2's rule in the layer.
 
 ### 11. `steps_day` and `workout` stay delivered
 
@@ -425,6 +429,7 @@ card that finds its version taken uses the next free one and records it in this 
 | C12 0.3.0 | Breaking. User types: `DataTypeName` (core or `x.<author>.<type>`) in place of the closed `DataType` wherever a type is named, `EventName` allowing `data.x.<author>.<type>`, `Manifest.author`, `Manifest.introduces` (`Introduces`: `type`, `schema`), `UserRecord`, a user type's time and value fields in `DataCorrect`, `PluginEntry.type_hints` (`TypeHint`). A reader of 0.2 refuses a user type's name, so every manifest moves to `contract = "0.3.0"`. |
 | C12 0.3.1 | Additive. Removing an extension: `ClientOp` `plugin_remove` with `ClientRequest.confirm?`, its answer `PluginRemoval` (`RemovedType`, `RemovedRows`). |
 | C12 0.4.0 | Breaking. `sleep`: `Sleep` and `SleepPayload`, `DataCorrect.kind`. Adding `sleep` to `DataTypeName`'s pattern breaks a reader of 0.3, which refuses the name, so every manifest moves to `contract = "0.4.0"`. |
+| C12 0.4.1 | Additive. `Sleep.words`: the owner's own words of an entry by hand, verbatim, as `Weight.words`. |
 
 ### 13. What still holds of ADR-0160 and ADR-0165
 

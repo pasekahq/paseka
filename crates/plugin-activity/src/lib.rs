@@ -7,7 +7,9 @@
 pub mod amount;
 pub mod entry;
 pub mod kind;
+pub mod layer;
 pub mod report;
+pub mod sleep;
 pub mod source;
 pub mod store;
 pub mod time;

@@ -1079,6 +1079,12 @@
           "description": "The source's own kind of record in snake case.",
           "pattern": "^[a-z][a-z0-9_]{0,63}$"
         },
+        "words": {
+          "type": "string",
+          "description": "The owner's own words of an entry by hand (a `source_ref` whose `<what>` is `hand`), verbatim.",
+          "minLength": 1,
+          "maxLength": 2000
+        },
         "deleted": {
           "type": "boolean",
           "description": "`true`: the writer no longer has the sleep; the layer marks its path removed and recomputes the record."
