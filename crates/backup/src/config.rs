@@ -317,7 +317,8 @@ impl Kind {
 /// The check of a database copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
-    /// `integrity_check` up to 1 GiB of copy, `quick_check` above.
+    /// By the copy's size (ADR-0118 section 7.1): `integrity_check` up to 1 GiB, `quick_check` up
+    /// to 2 GiB, the light check above.
     Auto,
     /// `integrity_check`.
     Integrity,

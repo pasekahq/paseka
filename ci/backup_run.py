@@ -28,8 +28,8 @@ is being copied, ``Result=success``. After each start both repositories hold exa
 ``forget --group-by host,tags`` with the default retention and the keep tag leaves, the tagged
 snapshot and the one only ``--keep-tag`` keeps among them. A run without restic on PATH and a
 restore into a non-empty directory each fail with one stderr line naming their step, and a start with a ``backup.env`` fails with the one
-config line refusing it. Last, the replication check (ADR-0118 section 16) downloads the pinned
-Litestream v0.3.14 tarball, fails unless its sha256 is the pinned one, and names three synthetic WAL
+config line refusing it. Last, the replication check (ADR-0118 section 16) downloads the
+Litestream tarball of ``deploy/litestream.toml``, fails unless its sha256 is the pinned one, and names three synthetic WAL
 databases as the core's ``memory.archive``, ``engine.journal`` and ``garden.store`` in a synthetic
 ``paseka.toml`` beside a ``backup.toml`` with ``[replication] enabled``, a file replica directory
 and a sync interval of one second. ``init`` writes the 0600 age key without printing it, and
@@ -64,16 +64,16 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tarfile
 import threading
 import time
-import urllib.request
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from annotations import Notices, annotate
 from inbox_load import Failure
 from install_run import path_without
+from litestream_pin import VERSION as LITESTREAM_VERSION
+from litestream_pin import unpack as litestream_unpack
 from units_run import journal_cause, show, systemctl
 
 UNIT = "paseka-backup.service"
@@ -130,10 +130,6 @@ HOST_MODULE = "hoststate"
 OUTPUT_STATE = f"{HOST_MODULE}/synthetic.bin"
 NAMESPACES_STATE = f"{HOST_MODULE}/namespaces"
 HOST_FOLD = "backup root output on both host states"
-# ADR-0118 section 16: the pinned Litestream release asset and its published sha256.
-LITESTREAM_URL = ("https://github.com/benbjohnson/litestream/releases/download/v0.3.14/"
-                  "litestream-v0.3.14-linux-amd64.tar.gz")
-LITESTREAM_SHA256 = "880ccafc9514650c4a2a0cc78eb1e61aaad95dd3e86e877c8694f955c9095436"
 LITESTREAM_CONFIG = CACHE / "litestream.yml"
 AGE_KEY = BACKUP_DIR / "age-identity"
 # The core's replicated databases of paseka.toml: key, its table and its name.
@@ -841,29 +837,6 @@ class Stamper(threading.Thread):
         self.join(timeout=30)
 
 
-def litestream_bin(work: Path) -> Path:
-    """The pinned Litestream release, its sha256 checked, unpacked into a directory of its own."""
-    with urllib.request.urlopen(LITESTREAM_URL, timeout=120) as response:
-        data = response.read()
-    got = hashlib.sha256(data).hexdigest()
-    if got != LITESTREAM_SHA256:
-        raise Failure(f"{LITESTREAM_URL} has sha256 {got}, not the pinned {LITESTREAM_SHA256}")
-    tarball = work / "litestream.tar.gz"
-    tarball.write_bytes(data)
-    bindir = work / "litestream-bin"
-    bindir.mkdir()
-    try:
-        with tarfile.open(tarball) as tar:
-            member = tar.extractfile("litestream")
-            if member is None:
-                raise Failure(f"{LITESTREAM_URL} holds no file litestream")
-            (bindir / "litestream").write_bytes(member.read())
-    except (tarfile.TarError, KeyError) as e:
-        raise Failure(f"{LITESTREAM_URL} cannot be unpacked: {e}") from e
-    (bindir / "litestream").chmod(0o755)
-    return bindir
-
-
 def replication_setup(work: Path) -> tuple[dict[str, Path], dict[str, str]]:
     """The core's three WAL databases under WORKDIR named by a synthetic ``paseka.toml``, and a
     ``backup.toml`` with replication on, a file replica directory and a sync of ``SYNC_S``."""
@@ -911,7 +884,7 @@ def replica_restore(db: Path, output: Path, path: str, extra: dict[str, str], *a
 def replication(work: Path) -> str:
     """``paseka-backup replicate`` under the real Litestream while a thread commits stamped rows,
     then per database a restore of the latest position and one at a time in the middle."""
-    bindir = litestream_bin(work)
+    bindir = litestream_unpack(work, work / "litestream-bin").parent
     dbs, extra = replication_setup(work)
     path = f"{bindir}:{os.environ['PATH']}"
     init = binary("init", path=path, extra=extra)
@@ -970,7 +943,8 @@ def replication(work: Path) -> str:
         except subprocess.TimeoutExpired:
             replicate.kill()
             replicate.wait(timeout=30)
-    return f"litestream v0.3.14 sha256 ok; {'; '.join(counts)}; integrity_check ok"
+    return (f"litestream v{LITESTREAM_VERSION} sha256 ok; {'; '.join(counts)}; "
+            "integrity_check ok")
 
 
 def cleanup() -> None:
