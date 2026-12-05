@@ -54,7 +54,9 @@ impl fmt::Display for Target {
 /// The replica of `db`: in the R2 bucket when the stash gave one, else under `[replication] dir`.
 pub fn target(config: &Config, db: &Replicated) -> Target {
     match &config.r2 {
-        R2::Added { endpoint, bucket } => Target::S3 {
+        R2::Added {
+            endpoint, bucket, ..
+        } => Target::S3 {
             endpoint: endpoint.clone(),
             bucket: bucket.clone(),
             path: format!("{BUCKET_DIR}/{}/{}", db.module, db.name),
@@ -74,8 +76,9 @@ pub fn shadow_dir(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}-litestream"))
 }
 
-/// The stdout of `litestream-config`: the Litestream YAML of every replicated database, or one
-/// line while replication is off or replicates nothing.
+/// The stdout of `litestream-config`: the Litestream YAML of every replicated database, an R2
+/// target not set up named in a comment, or one line while replication is off or replicates
+/// nothing.
 ///
 /// # Errors
 /// The R2 entry's failure line, or a value holding `$`, which Litestream would expand.
@@ -94,8 +97,11 @@ pub fn litestream_config(config: &Config) -> Result<String, String> {
         "# Written by paseka-backup litestream-config; Litestream fills each variable reference \
          from its environment."
             .to_owned(),
-        "dbs:".to_owned(),
     ];
+    if let R2::NotSetUp = config.r2 {
+        lines.push(format!("# {}", crate::plan::r2_not_set_up()));
+    }
+    lines.push("dbs:".to_owned());
     for db in &r.databases {
         lines.push(format!("  - path: {}", quoted(&db.path.to_string_lossy())?));
         lines.push("    replicas:".to_owned());

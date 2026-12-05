@@ -1,18 +1,17 @@
-//! `paseka-backup init` (ADR-0118 sections 2 and 8): the password file when it is absent, then
-//! each repository probed with `restic cat config` and created with `restic init` unless the probe
-//! exits 0, and the failure line of an R2 entry that cannot be read (ADR-0163).
+//! `paseka-backup init` (ADR-0118 sections 2, 8 and 16): the password file and the replicas' age
+//! key when they are absent, then each repository probed with `restic cat config` and created with
+//! `restic init` unless the probe exits 0, and the failure line of an R2 entry that cannot be read
+//! (ADR-0163).
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::Instant;
 
 use crate::config::{Config, R2, Repository};
 use crate::restic::{RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::run::Report;
-use crate::{Dirs, shown};
+use crate::{Dirs, age, random_bytes, shown, unwritable, write_private};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -38,6 +37,21 @@ pub fn init(config: &Config, dirs: &Dirs, env: &[(OsString, OsString)], out: imp
         Err(e) => Err(format!(
             "paseka-backup: password: {} cannot be read: {e}",
             shown(file)
+        )),
+    };
+    if let Err(line) = written {
+        report.fail(line);
+        return 1;
+    }
+    let age_key = config.age_key();
+    let written = match age_key.symlink_metadata() {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => age::write_key(&age_key).map(|()| {
+            report.line(format_args!("age key {}: written", shown(&age_key)));
+        }),
+        Err(e) => Err(format!(
+            "paseka-backup: age key: {} cannot be read: {e}",
+            shown(&age_key)
         )),
     };
     if let Err(line) = written {
@@ -144,32 +158,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// # Errors
 /// The one line of a directory or file that cannot be made or written.
 pub(crate) fn write_key(file: &Path) -> Result<(), String> {
-    let fail = |e: std::io::Error| {
-        format!(
-            "paseka-backup: password: {} cannot be written: {e}",
-            shown(file)
-        )
-    };
-    if let Some(dir) = file.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-    }
-    let mut bytes = [0u8; 32];
-    File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(fail)?;
-    let hex = hex(&bytes);
-    File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)
-        .and_then(|mut f| {
-            f.write_all(hex.as_bytes())?;
-            f.sync_all()
-        })
-        .map_err(fail)
+    let bytes = random_bytes().map_err(|e| unwritable("password", file, &e))?;
+    write_private("password", file, hex(&bytes).as_bytes())
 }

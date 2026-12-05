@@ -18,7 +18,7 @@ the two lists, then per repository in order its init when it is a new local one,
 of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
 source, the source got none, its init with the source's chunker parameters or the copy fails, and
 after its snapshot `forget` and `check`; `src/day.rs` is the run's UTC day, its weekday and ISO
-week; `src/init.rs` is `paseka-backup init`, the key and the missing repositories;
+week; `src/init.rs` is `paseka-backup init`, the key, the age key and the missing repositories;
 `src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
 `manifest.json` to their source paths under the target and checks them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
@@ -30,7 +30,14 @@ and `restic.rs` gives its S3 keys only to its own commands' environment.
 `sqlite` states with `replicate = true`) and `paseka-backup litestream-config`, the YAML whose
 keys are only `${LITESTREAM_...}` references; `plan.rs` keeps those databases out of the spool,
 gives restic the excludes of their files and shadow directory and, without an R2 target, the
-replicas' directory. Nothing here runs Litestream.
+replicas' directory. `src/age.rs` writes and reads the replicas' age identity beside the password
+file and computes its recipient (X25519 and Bech32 in Rust, no age package); `src/litestream.rs`
+is `replicate`, which checks each database's WAL header and replaces itself with
+`litestream replicate`, and `replica-restore`, which runs `litestream restore` and checks the
+output. Both find Litestream as restic is found, require v0.3.14 or a later 0.3, write the config
+0600 under the cache directory and give Litestream the R2 keys and the age key in its environment
+only. Tests run the fake litestream of `tests/common`; the real one runs only in CI job
+`systemd-units` (`ci/backup_run.py round-trip`).
 `ci/release.sh` builds the binary static for musl and `deploy/install.sh` installs it with the others.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:

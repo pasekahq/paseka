@@ -67,8 +67,8 @@ pub struct Output {
 }
 
 impl Restic {
-    /// Finds restic in `$HOME/.local/bin`, then on the parent's `PATH`, and builds its children's
-    /// environment from `parent`: `PATH` with `$HOME/.local/bin` first, `RESTIC_PASSWORD_FILE`,
+    /// Finds restic as [`find_program`] does and builds its children's environment from
+    /// `parent`: `PATH` with `$HOME/.local/bin` first, `RESTIC_PASSWORD_FILE`,
     /// `RESTIC_CACHE_DIR`, and none of [`DROPPED`].
     ///
     /// # Errors
@@ -78,32 +78,7 @@ impl Restic {
         parent: &[(OsString, OsString)],
         password_file: &Path,
     ) -> Result<Self, String> {
-        let local_bin = dirs.home.join(".local/bin");
-        let parent_path = parent
-            .iter()
-            .find(|(k, _)| k == "PATH")
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
-        let mut search = vec![local_bin.clone()];
-        search.extend(std::env::split_paths(&parent_path).filter(|p| p.is_absolute()));
-        let program = search
-            .iter()
-            .map(|dir| dir.join("restic"))
-            .find(|p| {
-                p.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
-            .ok_or_else(|| {
-                format!(
-                    "paseka-backup: restic: not found in {} or on PATH",
-                    shown(&local_bin)
-                )
-            })?;
-        let mut path = local_bin.into_os_string();
-        if !parent_path.is_empty() {
-            path.push(":");
-            path.push(&parent_path);
-        }
+        let (program, path) = find_program(dirs, parent, "restic")?;
         let mut env: Vec<(OsString, OsString)> = parent
             .iter()
             .filter(|(k, _)| {
@@ -253,6 +228,45 @@ impl Output {
     }
 }
 
+/// The executable `name` in `$HOME/.local/bin`, then on the parent's `PATH`, and the children's
+/// `PATH` with `$HOME/.local/bin` first.
+///
+/// # Errors
+/// The one line `paseka-backup: <name>: not found ...`.
+pub(crate) fn find_program(
+    dirs: &Dirs,
+    parent: &[(OsString, OsString)],
+    name: &str,
+) -> Result<(PathBuf, OsString), String> {
+    let local_bin = dirs.home.join(".local/bin");
+    let parent_path = parent
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let mut search = vec![local_bin.clone()];
+    search.extend(std::env::split_paths(&parent_path).filter(|p| p.is_absolute()));
+    let program = search
+        .iter()
+        .map(|dir| dir.join(name))
+        .find(|p| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| {
+            format!(
+                "paseka-backup: {name}: not found in {} or on PATH",
+                shown(&local_bin)
+            )
+        })?;
+    let mut path = local_bin.into_os_string();
+    if !parent_path.is_empty() {
+        path.push(":");
+        path.push(&parent_path);
+    }
+    Ok((program, path))
+}
+
 /// `exited <n>` or `was killed by signal <n>`.
 pub fn ended(status: ExitStatus) -> String {
     match (status.code(), status.signal()) {
@@ -298,7 +312,11 @@ fn parse_version(line: &str) -> Option<(u64, u64, u64)> {
     if words.next()? != "restic" {
         return None;
     }
-    let version = words.next()?.trim_start_matches('v');
+    parse_dotted(words.next()?.trim_start_matches('v'))
+}
+
+/// `(x, y, z)` of a version `x.y.z`, each part's leading digits.
+pub(crate) fn parse_dotted(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.splitn(3, '.').map(|part| {
         let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<u64>().ok()

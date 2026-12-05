@@ -36,6 +36,9 @@ pub(crate) struct Root {
     pub(crate) calls: PathBuf,
     /// The tree of the fake restic's snapshot, its absolute paths below this directory.
     pub(crate) store: PathBuf,
+    /// Where the fake litestream records each call `n` as `argv-<n>`, `env-<n>` and, given a
+    /// `-config`, `config-<n>` and its mode `mode-<n>`.
+    pub(crate) litestream_calls: PathBuf,
 }
 
 impl Root {
@@ -62,12 +65,15 @@ impl Root {
             bin: path.join("bin"),
             calls: path.join("restic-calls"),
             store: path.join("snapshot"),
+            litestream_calls: path.join("litestream-calls"),
             path,
             dirs,
         };
         fs::create_dir_all(&root.srv).expect("mkdir srv");
         fs::create_dir_all(&root.calls).expect("mkdir calls");
+        fs::create_dir_all(&root.litestream_calls).expect("mkdir litestream calls");
         root.fake_restic(&root.bin, "0.16.4");
+        root.fake_litestream(&root.bin, "v0.3.14");
         root
     }
 
@@ -80,6 +86,33 @@ impl Root {
         let path = dir.join("restic");
         write(&path, script);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// Writes the fake litestream answering `version` with `version` into `dir`.
+    pub(crate) fn fake_litestream(&self, dir: &Path, version: &str) {
+        let script = FAKE_LITESTREAM
+            .replace("@CALLS@", &s(&self.litestream_calls))
+            .replace("@VERSION@", version);
+        let path = dir.join("litestream");
+        write(&path, script);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    /// The argv of each call of the fake litestream, in order.
+    pub(crate) fn litestream_calls(&self) -> Vec<Vec<String>> {
+        let mut calls = Vec::new();
+        while let Ok(argv) = fs::read_to_string(
+            self.litestream_calls
+                .join(format!("argv-{}", calls.len() + 1)),
+        ) {
+            calls.push(argv.lines().map(str::to_owned).collect());
+        }
+        calls
+    }
+
+    /// A file the fake litestream recorded for its call `n`, from 1.
+    pub(crate) fn litestream_recorded(&self, name: &str, n: usize) -> String {
+        fs::read_to_string(self.litestream_calls.join(format!("{name}-{n}"))).expect("recorded")
     }
 
     /// The argv of each call of the fake restic, in order.
@@ -350,6 +383,110 @@ pub(crate) fn add_rows(conn: &Connection, rows: i64) {
     }
     conn.execute_batch("COMMIT").expect("commit");
 }
+
+pub(crate) const ENDPOINT: &str =
+    "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com";
+pub(crate) const KEY_ID: &str = "synthid0000";
+pub(crate) const S3_SECRET: &str = "r2-secret-0000";
+
+/// The core's archive and journal under the state home, named by `paseka.toml`, and a third
+/// database beside the archive that nothing replicates.
+pub(crate) struct Core {
+    pub(crate) archive: PathBuf,
+    pub(crate) journal: PathBuf,
+    pub(crate) inbox: PathBuf,
+}
+
+pub(crate) fn core(root: &Root) -> Core {
+    let state = root.dirs.state.join("paseka");
+    let core = Core {
+        archive: state.join("memory/memory.archive"),
+        journal: state.join("engine/journal.sqlite3"),
+        inbox: state.join("memory/inbox.sqlite3"),
+    };
+    for db in [&core.archive, &core.journal, &core.inbox] {
+        make_db(db, "WAL", 2);
+    }
+    write(
+        &state.join("memory/.memory.archive-litestream/generations/0a/wal/00000000.wal"),
+        "wal frames",
+    );
+    write(
+        &root.dirs.paseka_toml,
+        format!(
+            "[engine]\njournal = \"{}\"\n\n[memory]\narchive = \"{}\"\n",
+            s(&core.journal),
+            s(&core.archive)
+        ),
+    );
+    core
+}
+
+/// `backup.toml` turning replication on.
+pub(crate) fn enable(root: &Root) {
+    root.backup_toml("[replication]\nenabled = true\n");
+}
+
+/// The stash entry of the R2 target as `paseka-tg` writes it.
+pub(crate) fn put_r2_entry(root: &Root) {
+    let entry = serde_json::json!({
+        "endpoint": ENDPOINT,
+        "bucket": "paseka-example",
+        "access_key_id": KEY_ID,
+        "secret_access_key": S3_SECRET,
+    });
+    root.put_secret("CLOUDFLARE_R2_BACKUP", &entry.to_string());
+}
+
+/// A litestream that records its argv, its environment and the config file of `-config` with its
+/// mode, and answers `version`, `replicate`, `restore` and `generations` as Litestream 0.3 does.
+/// `replicate` prints one line and exits `FAKE_LITESTREAM_EXIT`. `restore` copies the database of
+/// its last argument to `-o`, making its directory; with `-timestamp` before `FAKE_LITESTREAM_START` or after
+/// `FAKE_LITESTREAM_END`, compared as text, it answers that no backup matches. `generations`
+/// lists one generation from `FAKE_LITESTREAM_START` to `FAKE_LITESTREAM_END`.
+const FAKE_LITESTREAM: &str = r#"#!/bin/sh
+calls='@CALLS@'
+n=1
+while [ -e "$calls/argv-$n" ]; do n=$((n + 1)); done
+for arg in "$@"; do printf '%s\n' "$arg"; done > "$calls/argv-$n"
+env > "$calls/env-$n"
+cmd=$1
+shift
+config= out= ts= prev= db=
+for arg in "$@"; do
+  [ "$prev" = -config ] && config=$arg
+  [ "$prev" = -o ] && out=$arg
+  [ "$prev" = -timestamp ] && ts=$arg
+  prev=$arg
+  db=$arg
+done
+if [ -n "$config" ]; then
+  cp "$config" "$calls/config-$n" || exit 1
+  stat -c %a "$config" > "$calls/mode-$n"
+fi
+start=${FAKE_LITESTREAM_START:-2026-01-02T00:00:00Z}
+end=${FAKE_LITESTREAM_END:-2026-01-02T01:00:00Z}
+case $cmd in
+version)
+  echo "@VERSION@" ;;
+replicate)
+  echo "fake litestream: replicating"
+  exit "${FAKE_LITESTREAM_EXIT:-0}" ;;
+restore)
+  if [ -n "$ts" ] && { expr "$ts" \< "$start" >/dev/null || expr "$ts" \> "$end" >/dev/null; }; then
+    echo 'time=2026-01-02T03:04:05Z level=ERROR msg="failed to run" error="no matching backups found"' >&2
+    exit 1
+  fi
+  echo "time=2026-01-02T03:04:05Z level=INFO msg=\"restoring snapshot\""
+  mkdir -p "$(dirname "$out")" && cp "$db" "$out" || exit 1 ;;
+generations)
+  echo "name  generation        lag  start  end"
+  echo "file  0123456789abcdef  1s   $start  $end" ;;
+*)
+  echo "fake litestream: unknown command $cmd" >&2
+  exit 2 ;;
+esac
+"#;
 
 /// A restic that records its argv and environment and answers `version`, `cat config`, `init`,
 /// `backup`, `copy`, `forget` and `check` as restic 0.16 does. Every call but `version` needs a

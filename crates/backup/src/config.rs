@@ -146,12 +146,17 @@ pub enum R2 {
         endpoint: String,
         /// The bucket.
         bucket: String,
+        /// The entry's S3 keys, which Litestream gets in its environment only.
+        keys: S3Keys,
     },
     /// The stash holds the token without the entry: the setup of /secret failed.
     NotSetUp,
     /// The failure line of an entry or a stash that cannot be read.
     Failed(String),
 }
+
+/// The file name of the replicas' age identity.
+pub const AGE_KEY: &str = "age-identity";
 
 /// The name of the repository of the R2 target, refused in `backup.toml`.
 pub const R2_NAME: &str = "r2";
@@ -404,6 +409,14 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
             Ok(toml) => replicated(&mut config, toml.as_ref())?,
             Err(e) => return Err(toml_refusal(&dirs.paseka_toml, e)),
         }
+        if !config.replication.databases.is_empty() {
+            own(
+                &config,
+                "replication dir",
+                &config.replication.dir,
+                given.replica_dir,
+            )?;
+        }
     } else {
         clear_replicate(&mut config.manifests);
     }
@@ -413,6 +426,10 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
                 .repositories
                 .push(r2_repository(&target, &config.repositories));
             R2::Added {
+                keys: S3Keys {
+                    access_key_id: target.access_key_id.clone(),
+                    secret_access_key: target.secret_access_key.clone(),
+                },
                 endpoint: target.endpoint,
                 bucket: target.bucket,
             }
@@ -550,6 +567,11 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
 }
 
 impl Config {
+    /// The age identity of the replicas, beside the password file.
+    pub fn age_key(&self) -> PathBuf {
+        self.password_file.with_file_name(AGE_KEY)
+    }
+
     fn with_default_repository(mut self, dirs: &Dirs) -> Self {
         if self.repositories.is_empty() {
             self.repositories.push(Repository {
@@ -1400,35 +1422,9 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
             }
         }
     }
-    // A default is refused at the dir state that holds it: backup.toml may not exist.
-    let own = |key: &str, path: &Path, line: Option<usize>| -> Result<(), Error> {
-        let under = paths
-            .iter()
-            .find(|(p, _, s)| matches!(s.kind, Kind::Dir { .. }) && path.starts_with(p));
-        match (under, line) {
-            (Some((dir, manifest, state)), Some(line)) => Err(Error {
-                file: shown(&config.file),
-                line: Some(line),
-                reason: format!(
-                    "{key} {} lies under the dir state {} of {}",
-                    shown(path),
-                    shown(dir),
-                    place(manifest, state)
-                ),
-            }),
-            (Some((dir, manifest, state)), None) => Err(Error {
-                file: manifest.file.clone(),
-                line: state.line,
-                reason: format!(
-                    "the default {key} {} lies under the dir state {}",
-                    shown(path),
-                    shown(dir)
-                ),
-            }),
-            (None, _) => Ok(()),
-        }
-    };
+    let own = |key: &str, path: &Path, line: Option<usize>| own(config, key, path, line);
     own("password_file", &config.password_file, given.password_file)?;
+    own("age key", &config.age_key(), given.password_file)?;
     if config.spool.starts_with("/tmp") || config.spool.starts_with("/var/tmp") {
         return Err(Error {
             file: shown(&config.file),
@@ -1440,11 +1436,6 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
         });
     }
     own("spool", &config.spool, given.spool)?;
-    own(
-        "replication dir",
-        &config.replication.dir,
-        given.replica_dir,
-    )?;
     for repository in &config.repositories {
         if let Url::Local(path) = &repository.url {
             own(
@@ -1455,6 +1446,40 @@ fn check_across(config: &Config, given: &Given) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Refuses the backup's own file or directory `path` of `key` under a backed-up `dir` state: at
+/// `line` of `backup.toml`, or, for a default no line gave, at the line of that `dir` state.
+fn own(config: &Config, key: &str, path: &Path, line: Option<usize>) -> Result<(), Error> {
+    let under = config.manifests.iter().find_map(|manifest| {
+        manifest
+            .states
+            .iter()
+            .find(|s| matches!(s.kind, Kind::Dir { .. }) && path.starts_with(&s.path))
+            .map(|state| (manifest, state))
+    });
+    match (under, line) {
+        (Some((manifest, state)), Some(line)) => Err(Error {
+            file: shown(&config.file),
+            line: Some(line),
+            reason: format!(
+                "{key} {} lies under the dir state {} of {}",
+                shown(path),
+                shown(&state.path),
+                place(manifest, state)
+            ),
+        }),
+        (Some((manifest, state)), None) => Err(Error {
+            file: manifest.file.clone(),
+            line: state.line,
+            reason: format!(
+                "the default {key} {} lies under the dir state {}",
+                shown(path),
+                shown(&state.path)
+            ),
+        }),
+        (None, _) => Ok(()),
+    }
 }
 
 /// Sets `replicate` of every `sqlite` state to false: with replication off, such a state is

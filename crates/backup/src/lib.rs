@@ -1,18 +1,24 @@
 //! `paseka-backup`: one backup of paseka's modules over restic (ADR-0118). This crate holds the
 //! decoder of `backup.toml` and of the module manifests, the core's built-in manifest, `plan`, the
 //! spool, the database copies, the run of `backup` with restic, its retention and check, `init`,
-//! `snapshots`, `restore` and `restore-test`, and the Litestream config of the replicated
-//! databases; the repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
+//! `snapshots`, `restore` and `restore-test`, the Litestream config of the replicated databases,
+//! the age key of their replicas, and `replicate` and `replica-restore`, which run Litestream; the
+//! repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
 
 use std::ffi::OsString;
+use std::fs::{DirBuilder, File};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+pub mod age;
 mod child;
 mod command;
 pub mod config;
 pub mod copy;
 pub mod day;
 pub mod init;
+pub mod litestream;
 pub mod pattern;
 pub mod plan;
 pub mod replicate;
@@ -104,4 +110,50 @@ pub fn escape_controls(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// 32 bytes of `/dev/urandom`.
+///
+/// # Errors
+/// It cannot be opened or read.
+pub(crate) fn random_bytes() -> std::io::Result<[u8; 32]> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes))?;
+    Ok(bytes)
+}
+
+/// Writes `contents` into the new file `file`, mode 0600, its directory made 0700; an existing
+/// file is an error.
+///
+/// # Errors
+/// The directory or the file cannot be made, written or synced.
+pub(crate) fn create_private(file: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)
+        .and_then(|mut f| {
+            f.write_all(contents)?;
+            f.sync_all()
+        })
+}
+
+/// The one line `paseka-backup: <label>: <file> cannot be written: <e>`.
+pub(crate) fn unwritable(label: &str, file: &Path, e: &std::io::Error) -> String {
+    format!(
+        "paseka-backup: {label}: {} cannot be written: {e}",
+        shown(file)
+    )
+}
+
+/// [`create_private`] with its failure as the one line of [`unwritable`] under `label`.
+///
+/// # Errors
+/// That line.
+pub(crate) fn write_private(label: &str, file: &Path, contents: &[u8]) -> Result<(), String> {
+    create_private(file, contents).map_err(|e| unwritable(label, file, &e))
 }

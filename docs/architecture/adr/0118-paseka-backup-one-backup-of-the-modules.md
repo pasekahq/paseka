@@ -55,7 +55,7 @@ and `rustix` with `fs`. It is synchronous; restic, ssh and rclone are child proc
   the unit keep the name `paseka-backup`.
 
 The commands of this record are `backup`, `plan`, `init`, `snapshots`, `restore`,
-`restore-test` and `litestream-config`. ADR-0057's section 1 names `init` and `restore` for the encrypted copy; the card
+`restore-test`, `litestream-config`, `replicate` and `replica-restore`. ADR-0057's section 1 names `init` and `restore` for the encrypted copy; the card
 that builds ADR-0057 names its commands apart from these in its own ADR.
 
 ### 2. Commands
@@ -64,11 +64,13 @@ that builds ADR-0057 names its commands apart from these in its own ADR.
 |---|---|
 | `paseka-backup backup` | The nightly run of section 6. The unit's `ExecStart`. |
 | `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing. |
-| `paseka-backup init` | Writes the password file when it is absent (section 8), then for each repository runs `restic cat config` and, unless it answers 0, `restic init`, with `--copy-chunker-params` from its `copy_from` repository. One line per repository. Run by hand, outside the unit, it also records an sftp host's key. |
+| `paseka-backup init` | Writes the password file and the age key of section 16 when they are absent (section 8), then for each repository runs `restic cat config` and, unless it answers 0, `restic init`, with `--copy-chunker-params` from its `copy_from` repository. One line per repository. Run by hand, outside the unit, it also records an sftp host's key. |
 | `paseka-backup snapshots [REPO]` | `restic snapshots` of one repository, by default the first. |
 | `paseka-backup restore REPO TARGET [SNAPSHOT]` | Section 10. |
 | `paseka-backup restore-test REPO PATH DEST` | Section 10. |
 | `paseka-backup litestream-config` | Prints the Litestream config of section 16 to stdout; while `[replication] enabled` is false one line saying replication is off and how to turn it on, with no replicated database one line `no database is replicated`, both exit 0. An R2 entry that cannot be read is its failure line of ADR-0163 and exit 1. |
+| `paseka-backup replicate` | Runs `litestream replicate` on that config (section 16). |
+| `paseka-backup replica-restore DB OUTPUT [TIME]` | Runs `litestream restore` of the replicated DB into the absent OUTPUT at the RFC 3339 TIME, by default the latest position, then `PRAGMA integrity_check` on OUTPUT (section 16). |
 
 Usage errors exit 2. `--version` prints `paseka-backup <identity>` (ADR-0109).
 
@@ -160,13 +162,14 @@ string), a missing required key with `<key> is required`.
 | `sync_interval` | string | `"1m"` | a whole number above 0 followed by `s`, `m` or `h`, else `<key> must be a whole number above 0 of s, m or h, such as 1m`; Litestream's `sync-interval` |
 | `snapshot_interval` | string | `"168h"` | the same rule; Litestream's `snapshot-interval` |
 | `retention` | string | `"504h"` | the same rule; Litestream's `retention` |
-| `dir` | path | `~/.local/share/paseka-backup/replica` | the `file` replicas' directory without an R2 target; not under a backed-up `dir` state; no `$`, else `dir must not hold $: Litestream expands $ in its config` |
+| `dir` | path | `~/.local/share/paseka-backup/replica` | the `file` replicas' directory without an R2 target; not under a backed-up `dir` state while a database is replicated; no `$`, else `dir must not hold $: Litestream expands $ in its config` |
 
-A `password_file`, `spool`, replication `dir` or local repository under a backed-up `dir` state is
-refused at its line of `backup.toml` with `<key> <path> lies under the dir state <dir> of
+A `password_file`, the age key beside it (section 16), `spool`, replication `dir` while a database
+is replicated or local repository under a backed-up `dir` state is refused at its line of
+`backup.toml` (the age key at the line of `password_file`) with `<key> <path> lies under the dir state <dir> of
 <manifest> line <n>`. A default value, which no line of `backup.toml` gives, is refused at the line
 of that `dir` state with `the default <key> <path> lies under the dir state <dir>`, `<key>` being
-`password_file`, `spool`, `replication dir` or `repository <name>`.
+`password_file`, `age key`, `spool`, `replication dir` or `repository <name>`.
 
 #### 4.3 Manifests
 
@@ -630,8 +633,8 @@ SQLite and no longer needs the `sqlite3` package; an installer may still install
 runbook's manual inspection. ssh comes with the host; rclone is the owner's, only for `rclone:`
 repositories.
 
-Litestream is v0.3.14 (section 16); `paseka-backup` writes its config and neither installs nor
-runs it.
+Litestream is v0.3.14 or a later 0.3 (section 16), found as restic is; `paseka-backup` writes its
+config and runs it, and does not install it.
 
 ### 15. What changes in ADR-0115
 
@@ -700,6 +703,37 @@ real daily change; Litestream ships only the WAL frames written since its last s
   reset the WAL under Litestream and force a new generation, a full snapshot.
 - Rollback-journal databases stay in the spool and restic: Litestream replicates only WAL
   databases, and `replicate = true` belongs on a WAL database only.
+- Age key: the file `age-identity` beside `password_file`, mode 0600 in a 0700 directory, holding
+  one X25519 identity `AGE-SECRET-KEY-1...` as age writes it. `init` writes it from 32 bytes of
+  `/dev/urandom` when it is absent; the recipient `age1...` is computed from it at each run
+  (RFC 7748 X25519 and BIP 173 Bech32 in the crate), so a host needs no age package. Its contents
+  are never printed or put in an argv. A command that needs it while it is absent stops with
+  `paseka-backup: age key: <file> does not exist; paseka-backup init writes it, run it first`.
+- Running Litestream: `replicate` and `replica-restore` are each refused with
+  `paseka-backup: <command>: <the off line>` while `enabled` is false and with
+  `no database is replicated` without a database. Litestream is found in `$HOME/.local/bin`, then
+  on `PATH`; `litestream version` must print v0.3.14 or a later 0.3, else
+  `paseka-backup: litestream: <program> is version <x.y.z>, not 0.3.14 or a later 0.3`, exit 1.
+  The config of `litestream-config` is written through a new temporary file of mode 0600 to
+  `$XDG_CACHE_HOME/paseka-backup/litestream.yml` and given as `-config`. Litestream's environment
+  is the parent's without `PATH` and any `LITESTREAM_...` variable, plus `PATH` with
+  `$HOME/.local/bin` first, `LITESTREAM_AGE_IDENTITY`, `LITESTREAM_AGE_RECIPIENT` and, with the R2
+  entry, `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY`; no key is in an argv, the
+  config file or an output line. An R2 target not set up is the first comment of the config, the
+  line `plan` prints for it.
+- `replicate` refuses a replicated database whose header is not WAL (bytes 18 and 19 equal to 2)
+  with `paseka-backup: replicate: the database <module>/<name> <path> is not in WAL mode;
+  Litestream replicates only WAL databases`, before Litestream starts; an absent or empty file
+  passes, as Litestream waits for it. It then replaces itself with `litestream replicate -config
+  <file>`, so the unit's signals reach Litestream.
+- `replica-restore DB OUTPUT [TIME]`: DB is one of the replicated paths, OUTPUT absent, TIME RFC
+  3339, each refused with one line otherwise. It runs `litestream restore -config <file> -o OUTPUT
+  [-timestamp TIME] DB` and then `PRAGMA integrity_check` on OUTPUT, printing
+  `replica-restore: DB -> OUTPUT (latest|at TIME): integrity_check ok`. Litestream 0.3 answers
+  `no matching backups found` when no generation spans TIME; when TIME is at or after the latest
+  `end` of `litestream generations`, the replica's last segment, the latest position is the state
+  at TIME and is restored with the line `replica-restore: DB: the replica ends before TIME;
+  restoring its latest position`. A TIME before that is Litestream's failure, exit 1.
 
 ## Behaviour of the reference implementation
 
