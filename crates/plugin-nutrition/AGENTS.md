@@ -12,6 +12,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   show it. The seven values are required on every item, each a number (a best guess marked an
   estimate when not known; `null` is refused, owner 2026-12-01); a total over no item is 0, a
   `null` stored before that is never summed as zero; an estimate stays marked.
+- Meals are published to the core data layer as `data.meal` records (`layer.rs`, ADR-0167
+  section 4.3): every write that changes a meal's items or time sends it in the same response, a
+  deletion sends its last version with `deleted`, and `nutrition_replay` sends them all. Nothing
+  else of the store is published.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The tools' input schemas live in
   `plugins/nutrition/schema/tools.json`; the argument types here deny unknown fields and must

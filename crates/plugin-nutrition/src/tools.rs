@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::time;
 use crate::values::{self, SEVEN, Target, Total, Values};
+use crate::{layer, time};
 
 /// A refusal: its C12 code and one line for the reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +147,7 @@ pub fn call(
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
         "nutrition_waiting" => waiting(conn, ctx, &parse(args)?),
         "nutrition_close_day" => close_day(conn, ctx).map(Done::only),
+        "nutrition_replay" => replay(conn, &parse(args)?),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
             message: format!("no tool {other}"),
@@ -1041,6 +1042,7 @@ fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
     let closed = is_closed(&tx, &when.day)?;
     let meal_view = meal_json(&tx, meal)?;
     let day = day_view(&tx, ctx, &when.day)?;
+    let published = layer::changed(&tx, meal)?;
     tx.commit()?;
     let mut events = vec![event(
         "nutrition.meal_logged",
@@ -1054,6 +1056,7 @@ fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
             json!({"day": when.day}),
         ));
     }
+    events.push(published);
     let mut result = json!({"meal": meal_view, "day": day});
     if !asked.is_empty() {
         result["asked"] = Value::Array(asked);
@@ -1091,7 +1094,11 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
         params![args.meal_id, revision, ctx.now, args.reason, previous.to_string()],
     )?;
     let mut new_day = old_day.clone();
+    let mut published = None;
     if args.delete {
+        let mut gone = layer::record_of(&tx, args.meal_id)?;
+        gone.deleted = Some(true);
+        published = Some(layer::one(gone)?);
         delete_items(&tx, args.meal_id)?;
         tx.execute("DELETE FROM meal WHERE id = ?1", params![args.meal_id])?;
     } else {
@@ -1122,6 +1129,10 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
             "UPDATE meal SET revision = ?1 WHERE id = ?2",
             params![revision, args.meal_id],
         )?;
+        // The words are not published: a correction of only them leaves the record as it is.
+        if args.items.is_some() || args.at.is_some() {
+            published = Some(layer::changed(&tx, args.meal_id)?);
+        }
     }
     let mut changed_closed = Vec::new();
     for day in [&old_day, &new_day] {
@@ -1149,6 +1160,7 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
     for day in changed_closed {
         events.push(event("nutrition.day_changed", &day, json!({"day": day})));
     }
+    events.extend(published);
     Ok(Done {
         result: json!({
             "meal": meal_view,
@@ -1999,6 +2011,7 @@ fn apply_grams(
     if is_closed(conn, &day)? {
         events.push(event("nutrition.day_changed", &day, json!({"day": day})));
     }
+    events.push(layer::changed(conn, meal)?);
     Ok(Some((day, events)))
 }
 
@@ -2174,4 +2187,30 @@ fn close_day(conn: &mut Connection, ctx: &Ctx) -> Result<Value, Fail> {
     )?;
     tx.commit()?;
     Ok(result)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Replay
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayArgs {
+    r#type: String,
+}
+
+/// `nutrition_replay`: every stored meal again as `data.meal` events of at most
+/// [`layer::BATCH`] records; the host calls it with `{type}`.
+fn replay(conn: &Connection, args: &ReplayArgs) -> Result<Done, Fail> {
+    if args.r#type != "meal" {
+        return Err(invalid(format!(
+            "nutrition writes only meal, not {}",
+            args.r#type
+        )));
+    }
+    let records = layer::records(conn, None)?;
+    let events = layer::events(&records)?;
+    Ok(Done {
+        result: json!({"type": "meal", "sent": records.len(), "events": events.len()}),
+        events,
+    })
 }

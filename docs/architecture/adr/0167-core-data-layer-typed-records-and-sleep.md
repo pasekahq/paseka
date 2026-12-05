@@ -177,8 +177,9 @@ workouts are merged in activity. Changing it recomputes the type's records (`pri
 
 Nutrition publishes one `meal` record per stored meal: `source_ref` `nutrition:meal:<meal id>`,
 `at` and `at_local` of the meal, `day`, and the meal's totals of `energy_kcal`, `protein_g`,
-`fat_g` and `carbs_g` over its items, with `estimate` when any of the four is a best guess
-(ADR-0133). A meal is never merged: one writer, and two meals at one time are two meals. A meal
+`fat_g` and `carbs_g` over its items, each rounded to one decimal with an unknown value counted as
+0, and `estimate` when any of the four is a best guess (ADR-0133) or incomplete (an item missing
+it). A meal is never merged: one writer, and two meals at one time are two meals. A meal
 corrected in nutrition is sent again (`source_changed`); a meal deleted there is sent with
 `deleted` (`source_removed`). The owner corrects a meal in nutrition, never in the layer, because
 its numbers come from nutrition's items.

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod layer;
 pub mod store;
 pub mod time;
 pub mod tools;
