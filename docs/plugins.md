@@ -20,9 +20,9 @@ with its settings; the search field at the top finds any of them. The keys of th
 
 Records of one kind travel between packages as data types (ADR-0160, ADR-0167). The core types of
 C12 are `steps_day` (a day's steps) and `workout`, delivered to their readers' tools, and `weight`
-(a weigh-in) and `meal`, kept by the core's data layer. A package may also bring a user type
-`x.<author>.<type>`, which the layer keeps like a core type. A package's `plugin.toml` names the
-types it writes, those it reads and those it introduces:
+(a weigh-in), `sleep` (a night or a nap) and `meal`, kept by the core's data layer. A package may
+also bring a user type `x.<author>.<type>`, which the layer keeps like a core type. A package's
+`plugin.toml` names the types it writes, those it reads and those it introduces:
 
 ```toml
 author = "ivan"           # needed to introduce a type, which is then x.ivan.<type>
@@ -155,10 +155,11 @@ The data connector `garmin` (ADR-0151, ADR-0160, [`plugins/garmin`](../plugins/g
 is off by default. Turn it on, create a Personal API key in Garmin Connect (Settings → Personal API,
 `connect.garmin.com/app/settings/personalApiToken`) and send the bot `/secret` with the name
 `GARMIN_API_KEY`. The key stays in the secrets store; the plugin never sees it in the chat and
-never keeps it. Every hour the host syncs the last three days of steps and workouts through
-Garmin's official Personal API and sends them as the core data types `steps_day` and
-`workout`; "Sport and movement" takes each day's steps and each workout once (a re-sync changes
-an entry in place, never adds one). A workout type it does not know yet is one question under
+never keeps it. Every hour the host syncs the last three days of steps, workouts and weigh-ins
+through Garmin's official Personal API and sends them as the core data types `steps_day`,
+`workout` and `weight`, and, while a package reads sleep, the nights as `sleep`; "Sport and
+movement" takes each day's steps and each workout once (a re-sync changes an entry in place, never
+adds one). A workout type it does not know yet is one question under
 "Waiting for you", whatever the connector: which of your kinds it is, or to ignore it. When a manual entry and
 the watch's describe the same thing, it asks which to keep. After the first sync it asks once
 whether to import the history, with a preview of how many workouts by type since when. Settings →

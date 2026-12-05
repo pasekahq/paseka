@@ -1,12 +1,15 @@
 //! The core data types garmin writes (ADR-0160 sections 2 and 3, ADR-0165, ADR-0167): its stored
-//! days, workouts and weigh-ins as C12's `steps_day`, `workout` and `weight` records, sent as
-//! `data.<type>` events of at most [`BATCH`] records. One mapping serves the sync, the history's
-//! import and the replay; its `source_ref`s `garmin:steps:<day>`, `garmin:activity:<id>` and
-//! `garmin:weight:<samplePk>` are the keys readers file by.
+//! days, workouts, weigh-ins and nights as C12's `steps_day`, `workout`, `weight` and `sleep`
+//! records, sent as `data.<type>` events of at most [`BATCH`] records. One mapping serves the
+//! sync, the history's import and the replay; its `source_ref`s `garmin:steps:<day>`,
+//! `garmin:activity:<id>`, `garmin:weight:<samplePk>` and `garmin:sleep:<calendarDate>` are the
+//! keys readers file by.
 
 use std::collections::BTreeSet;
 
-use paseka_contracts::generated::c12::{DataType, EventOut, StepsDay, Weight, Workout};
+use paseka_contracts::generated::c12::{
+    DataType, EventOut, Sleep, SleepKind, StepsDay, Weight, Workout,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value, json};
 
@@ -20,13 +23,16 @@ pub const BATCH: usize = 100;
 const TITLE_MAX: usize = 200;
 /// The largest UTC offset a start may carry, seconds.
 const MAX_OFFSET: i64 = 18 * 3_600;
+/// The longest night, seconds.
+const MAX_NIGHT: i64 = 24 * 3_600;
 
 /// Which stored records go out.
 #[derive(Debug, Clone, Copy)]
 pub enum Pick<'a> {
     /// Every record of a day on or after the day given, or every record.
     From(Option<&'a str>),
-    /// The records of these keys: days for `steps_day`, Garmin ids for `workout` and `weight`.
+    /// The records of these keys: days for `steps_day` and `sleep`, Garmin ids for `workout` and
+    /// `weight`.
     Keys(&'a BTreeSet<String>),
 }
 
@@ -85,6 +91,40 @@ fn weigh_row(r: &Row<'_>) -> rusqlite::Result<WeighRow> {
         utc_offset: r.get(3)?,
         grams: r.get(4)?,
         source_type: r.get(5)?,
+    })
+}
+
+/// A stored night row.
+struct NightRow {
+    day: String,
+    start_at: i64,
+    start_offset: i64,
+    end_at: i64,
+    end_offset: i64,
+    asleep_s: Option<i64>,
+    deep_s: Option<i64>,
+    light_s: Option<i64>,
+    rem_s: Option<i64>,
+    awake_s: Option<i64>,
+    score: Option<i64>,
+}
+
+const NIGHT_COLUMNS: &str = "SELECT day, start_at, start_offset, end_at, end_offset, asleep_s,
+    deep_s, light_s, rem_s, awake_s, score FROM night";
+
+fn night_row(r: &Row<'_>) -> rusqlite::Result<NightRow> {
+    Ok(NightRow {
+        day: r.get(0)?,
+        start_at: r.get(1)?,
+        start_offset: r.get(2)?,
+        end_at: r.get(3)?,
+        end_offset: r.get(4)?,
+        asleep_s: r.get(5)?,
+        deep_s: r.get(6)?,
+        light_s: r.get(7)?,
+        rem_s: r.get(8)?,
+        awake_s: r.get(9)?,
+        score: r.get(10)?,
     })
 }
 
@@ -202,6 +242,52 @@ fn workout_record(row: &WorkoutRow) -> Result<Workout, String> {
     })
 }
 
+/// The local wall time `YYYY-MM-DDTHH:MM:SS` of Unix time `at` at the UTC offset `offset`.
+fn wall(at: i64, offset: i64) -> String {
+    let local = at + offset;
+    let secs = local.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}",
+        date(local.div_euclid(86_400)),
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
+}
+
+/// The `sleep` record of a stored night, kind `night`, or why it forms none.
+fn night_record(row: &NightRow) -> Result<Sleep, String> {
+    if parse_date(&row.day).is_none() {
+        return Err("its day is not YYYY-MM-DD".to_owned());
+    }
+    if row.end_at <= row.start_at || row.end_at - row.start_at > MAX_NIGHT {
+        return Err("its end is not after its start within 24 hours".to_owned());
+    }
+    let (start_offset, end_offset) = (offset_text(row.start_offset)?, offset_text(row.end_offset)?);
+    let (start, end) = (
+        wall(row.start_at, row.start_offset),
+        wall(row.end_at, row.end_offset),
+    );
+    let seconds = |v: Option<i64>| measure(v, |s| (0..=MAX_NIGHT).contains(&s));
+    Ok(Sleep {
+        source_ref: format!("garmin:sleep:{}", row.day),
+        kind: SleepKind::Night,
+        start: format!("{start}{start_offset}"),
+        start_local: start[..16].replace('T', " "),
+        end: format!("{end}{end_offset}"),
+        end_local: end[..16].replace('T', " "),
+        day: row.day.clone(),
+        asleep_s: seconds(row.asleep_s),
+        deep_s: seconds(row.deep_s),
+        light_s: seconds(row.light_s),
+        rem_s: seconds(row.rem_s),
+        awake_s: seconds(row.awake_s),
+        score: measure(row.score, |s| (0..=100).contains(&s)),
+        source_type: None,
+        deleted: None,
+    })
+}
+
 /// The `weight` record of a stored weigh-in, or why it forms none.
 fn weigh_record(row: &WeighRow) -> Result<Weight, String> {
     let id = row.id.trim();
@@ -212,15 +298,7 @@ fn weigh_record(row: &WeighRow) -> Result<Weight, String> {
         return Err("its day is not YYYY-MM-DD".to_owned());
     }
     let offset = offset_text(row.utc_offset)?;
-    let local = row.at + row.utc_offset;
-    let secs = local.rem_euclid(86_400);
-    let wall = format!(
-        "{}T{:02}:{:02}:{:02}",
-        date(local.div_euclid(86_400)),
-        secs / 3_600,
-        secs % 3_600 / 60,
-        secs % 60
-    );
+    let wall = wall(row.at, row.utc_offset);
     Ok(Weight {
         source_ref: format!("garmin:weight:{id}"),
         at: format!("{wall}{offset}"),
@@ -334,6 +412,19 @@ pub fn send(conn: &Connection, ty: DataType, pick: Pick<'_>) -> Result<Sent, Fai
                 }
             }
         }
+        DataType::Sleep => {
+            for row in rows(conn, NIGHT_COLUMNS, "day", "day", pick, night_row)? {
+                match night_record(&row) {
+                    Ok(record) => {
+                        records.push(serde_json::to_value(record).map_err(|e| record_error(&e))?);
+                    }
+                    Err(cause) => defects.push(json!({
+                        "source_ref": format!("garmin:sleep:{}", row.day),
+                        "cause": cause,
+                    })),
+                }
+            }
+        }
         // Garmin keeps no meals.
         DataType::Meal => {}
     }
@@ -345,7 +436,7 @@ pub fn send(conn: &Connection, ty: DataType, pick: Pick<'_>) -> Result<Sent, Fai
 }
 
 /// The records a sync or an import added or changed, every type: the events and the answer's
-/// `sent` (`{steps_day, workout, weight, defects}`).
+/// `sent` (`{steps_day, workout, weight, sleep, defects}`).
 ///
 /// # Errors
 /// A store error.
@@ -353,16 +444,20 @@ pub fn send_found(conn: &Connection, found: &Found) -> Result<(Value, Vec<EventO
     let steps = send(conn, DataType::StepsDay, Pick::Keys(&found.new_steps))?;
     let workouts = send(conn, DataType::Workout, Pick::Keys(&found.new_workouts))?;
     let weighs = send(conn, DataType::Weight, Pick::Keys(&found.new_weigh_ins))?;
+    let nights = send(conn, DataType::Sleep, Pick::Keys(&found.new_nights))?;
     let mut defects = workouts.defects;
     defects.extend(weighs.defects);
+    defects.extend(nights.defects);
     let summary = json!({
         "steps_day": steps.records,
         "workout": workouts.records,
         "weight": weighs.records,
+        "sleep": nights.records,
         "defects": defects,
     });
     let mut events = steps.events;
     events.extend(workouts.events);
     events.extend(weighs.events);
+    events.extend(nights.events);
     Ok((summary, events))
 }

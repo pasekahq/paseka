@@ -424,7 +424,7 @@ card that finds its version taken uses the next free one and records it in this 
 | C12 0.2.3 | Additive. The move of weight into the layer: the host's `Call` tool `data_correct` with its arguments and answer, the optional `deleted` of a `Weight`. |
 | C12 0.3.0 | Breaking. User types: `DataTypeName` (core or `x.<author>.<type>`) in place of the closed `DataType` wherever a type is named, `EventName` allowing `data.x.<author>.<type>`, `Manifest.author`, `Manifest.introduces` (`Introduces`: `type`, `schema`), `UserRecord`, a user type's time and value fields in `DataCorrect`, `PluginEntry.type_hints` (`TypeHint`). A reader of 0.2 refuses a user type's name, so every manifest moves to `contract = "0.3.0"`. |
 | C12 0.3.1 | Additive. Removing an extension: `ClientOp` `plugin_remove` with `ClientRequest.confirm?`, its answer `PluginRemoval` (`RemovedType`, `RemovedRows`). |
-| C12 0.3.2 | Additive. `sleep`: `Sleep` and `SleepPayload`. |
+| C12 0.4.0 | Breaking. `sleep`: `Sleep` and `SleepPayload`, `DataCorrect.kind`. Adding `sleep` to `DataTypeName`'s pattern breaks a reader of 0.3, which refuses the name, so every manifest moves to `contract = "0.4.0"`. |
 
 ### 13. What still holds of ADR-0160 and ADR-0165
 

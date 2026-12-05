@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.4.0
+- Breaking (ADR-0167 sections 2, 4.2, 7 and 12): `sleep` becomes a core type the core's data layer
+  keeps. `DataType` gains `sleep` and `DataTypeName` accepts it; a reader of 0.3 decodes a type
+  name against the closed list of core types, so `sleep` fails it and every manifest moves to
+  `contract = "0.4.0"`. Its record `Sleep`: `source_ref`, `kind` (`SleepKind`: `night` or `nap`),
+  the interval `start`, `start_local`, `end` and `end_local` (end after start, at most 24 hours),
+  `day` (the local date of `end_local`), the optional measures `asleep_s`, `deep_s`, `light_s`,
+  `rem_s` and `awake_s` (seconds, 0 to 86400) and `score` (0 to 100), the optional `source_type`
+  and `deleted`; the payload `SleepPayload` of `data.sleep` (1 to 100 records). `DataCorrect`
+  gains `kind`: the owner corrects a sleep's interval and kind.
+
 ## C12 0.3.1
 - Additive (ADR-0167 section 9): `ClientOp` `plugin_remove` with `ClientRequest.plugin` and the
   optional `ClientRequest.confirm`. Without `confirm` it removes nothing and answers

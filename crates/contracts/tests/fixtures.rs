@@ -625,6 +625,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
     roundtrip::<c::DataChangePayload>("c12/valid/DataChangePayload.deleted.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.delete.json");
+    roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.sleep.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.user_type.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.weight.json");
     roundtrip::<c::DataImport>("c12/valid/DataImport.after.json");
@@ -636,6 +637,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.user_type.json");
     roundtrip::<c::DataQueryResult>("c12/valid/DataQueryResult.page.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
+    roundtrip::<c::DataRecord>("c12/valid/DataRecord.sleep.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.weight.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
@@ -677,6 +679,10 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Response>("c12/valid/Response.refusal.json");
     roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.dated.json");
     roundtrip::<c::SettingEntry>("c12/valid/SettingEntry.enum_labels.json");
+    roundtrip::<c::Sleep>("c12/valid/Sleep.deleted.json");
+    roundtrip::<c::Sleep>("c12/valid/Sleep.nap.json");
+    roundtrip::<c::Sleep>("c12/valid/Sleep.night.json");
+    roundtrip::<c::SleepPayload>("c12/valid/SleepPayload.one.json");
     roundtrip::<c::Stat>("c12/valid/Stat.met.json");
     roundtrip::<c::Stat>("c12/valid/Stat.no_target.json");
     roundtrip::<c::Stat>("c12/valid/Stat.unknown.json");

@@ -140,7 +140,7 @@ fn wanted(ctx: &Ctx) -> Result<Vec<DataType>, Fail> {
         .iter()
         .copied()
         .filter(|ty| match ty {
-            DataType::StepsDay | DataType::Workout => true,
+            DataType::StepsDay | DataType::Workout | DataType::Sleep => true,
             DataType::Weight => ctx.weight,
             DataType::Meal => false,
         })
@@ -273,6 +273,7 @@ fn sync_now(
             "step_days": found.step_days,
             "activities": found.activities,
             "weigh_ins": found.weigh_ins,
+            "nights": found.nights,
             "history_asked": asked,
             "sent": sent,
         }),
@@ -280,8 +281,8 @@ fn sync_now(
     ))
 }
 
-/// Reads and stores the steps and workouts a sync wants, each from its [`reach`] to today, and
-/// records each as fetched.
+/// Reads and stores the steps, workouts and nights a sync wants, each from its [`reach`] to
+/// today, and records each as fetched.
 fn read_days(
     conn: &Connection,
     ctx: &Ctx,
@@ -298,10 +299,10 @@ fn read_days(
         }
         let state = sync::fetched(conn, ty).map_err(Trouble::Failed)?;
         let (from, history) = reach(state, imported, span_from, today, ctx.history_days);
-        if ty == DataType::StepsDay {
-            sync::sync_steps(conn, source, ctx.now, from, today, &mut found)?;
-        } else {
-            sync::sync_activities(
+        match ty {
+            DataType::StepsDay => sync::sync_steps(conn, source, ctx.now, from, today, &mut found)?,
+            DataType::Sleep => sync::sync_sleep(conn, source, ctx.now, from, today, &mut found)?,
+            _ => sync::sync_activities(
                 conn,
                 source,
                 ctx.now,
@@ -309,7 +310,7 @@ fn read_days(
                 from,
                 today,
                 &mut found,
-            )?;
+            )?,
         }
         sync::mark_fetched(conn, ty, &ctx.day, history).map_err(Trouble::Failed)?;
     }
@@ -493,8 +494,9 @@ fn preview_of(
     Ok(sync::preview(&list, step_days, weighs.as_deref()))
 }
 
-/// Imports the history of the wanted steps and workouts: the steps of the last `history_days` and
-/// every workout Garmin lists; records each as fetched with its history read.
+/// Imports the history of the wanted steps, workouts and nights: the steps and the nights of the
+/// last `history_days` and every workout Garmin lists; records each as fetched with its history
+/// read.
 fn import(
     conn: &Connection,
     ctx: &Ctx,
@@ -519,6 +521,14 @@ fn import(
                 sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
                     .map_err(Trouble::Failed)?;
             }
+            DataType::Sleep => sync::sync_sleep(
+                conn,
+                source,
+                ctx.now,
+                today - ctx.history_days + 1,
+                today,
+                &mut found,
+            )?,
             DataType::Weight | DataType::Meal => continue,
         }
         sync::mark_fetched(conn, ty, &ctx.day, true).map_err(Trouble::Failed)?;
@@ -601,6 +611,7 @@ fn history(
             "activities": found.activities,
             "step_days": found.step_days,
             "weigh_ins": found.weigh_ins,
+            "nights": found.nights,
             "sent": sent,
         }),
         events,
@@ -651,7 +662,7 @@ fn replay(conn: &Connection, args: &Map<String, Value>) -> Result<Answer, Fail> 
         .get("type")
         .cloned()
         .and_then(|t| serde_json::from_value(t).ok())
-        .ok_or_else(|| invalid("type is steps_day, workout or weight"))?;
+        .ok_or_else(|| invalid("type is steps_day, workout, weight or sleep"))?;
     let from = match args.get("from") {
         None | Some(Value::Null) => None,
         Some(Value::String(d)) if parse_date(d).is_some() => Some(d.as_str()),

@@ -119,6 +119,33 @@ pub struct WeighIn {
     pub source_type: Option<String>,
 }
 
+/// One night as Garmin's daily sleep answers it (ADR-0167 section 10); Garmin keeps no naps there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Night {
+    /// Garmin's `calendarDate`, the morning the night ends in, `YYYY-MM-DD`.
+    pub day: String,
+    /// The start, Unix seconds (`sleepStartTimestampGMT`).
+    pub start: i64,
+    /// The start's UTC offset, seconds: `sleepStartTimestampLocal` less the GMT value.
+    pub start_offset: i64,
+    /// The end, Unix seconds (`sleepEndTimestampGMT`).
+    pub end: i64,
+    /// The end's UTC offset, seconds: `sleepEndTimestampLocal` less the GMT value.
+    pub end_offset: i64,
+    /// `sleepTimeSeconds`.
+    pub asleep_s: Option<i64>,
+    /// `deepSleepSeconds`.
+    pub deep_s: Option<i64>,
+    /// `lightSleepSeconds`.
+    pub light_s: Option<i64>,
+    /// `remSleepSeconds`.
+    pub rem_s: Option<i64>,
+    /// `awakeSleepSeconds`.
+    pub awake_s: Option<i64>,
+    /// `sleepScores.overall.value`.
+    pub score: Option<i64>,
+}
+
 /// A JSON number as a whole number: an integer as it is, a finite float rounded; none otherwise.
 pub fn whole(value: &Value) -> Option<i64> {
     if let Some(n) = value.as_i64() {
@@ -292,6 +319,37 @@ pub fn parse_weigh_ins(answer: &Value) -> Vec<WeighIn> {
         });
     }
     out
+}
+
+/// The night of a daily sleep answer: a flat object with `calendarDate` and the start and end as
+/// epoch milliseconds, GMT and local; none when it has no start or no end. `napTimeSeconds` is a
+/// total without an interval and is dropped.
+pub fn parse_night(answer: &Value) -> Option<Night> {
+    let day = date_prefix(answer.get("calendarDate")?.as_str()?)?.to_owned();
+    let ms = |key: &str| answer.get(key).and_then(whole);
+    let (start_gmt, start_local) = (
+        ms("sleepStartTimestampGMT")?,
+        ms("sleepStartTimestampLocal")?,
+    );
+    let (end_gmt, end_local) = (ms("sleepEndTimestampGMT")?, ms("sleepEndTimestampLocal")?);
+    Some(Night {
+        day,
+        start: start_gmt.div_euclid(1000),
+        start_offset: (start_local - start_gmt).div_euclid(1000),
+        end: end_gmt.div_euclid(1000),
+        end_offset: (end_local - end_gmt).div_euclid(1000),
+        asleep_s: ms("sleepTimeSeconds"),
+        deep_s: ms("deepSleepSeconds"),
+        light_s: ms("lightSleepSeconds"),
+        rem_s: ms("remSleepSeconds"),
+        awake_s: ms("awakeSleepSeconds"),
+        score: answer.pointer("/sleepScores/overall/value").and_then(whole),
+    })
+}
+
+/// The daily sleep request of the calendar date `day`.
+pub fn sleep_path(day: &str) -> String {
+    format!("/wellness-service/wellness/dailySleep?date={day}")
 }
 
 /// The weigh-ins request of the calendar days `from` to `to`.

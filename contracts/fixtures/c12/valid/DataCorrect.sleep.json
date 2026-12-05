@@ -1,0 +1,11 @@
+{
+  "type": "sleep",
+  "id": 7,
+  "revision": 2,
+  "start": "2026-01-14T01:30:00+02:00",
+  "start_local": "2026-01-14 01:30",
+  "end": "2026-01-14T09:00:00+02:00",
+  "end_local": "2026-01-14 09:00",
+  "kind": "night",
+  "reason": "Went to bed at 1:30, got up at 9."
+}

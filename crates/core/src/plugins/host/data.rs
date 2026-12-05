@@ -1,7 +1,7 @@
 //! The data types between the packages that write them and those that read them (ADR-0160
-//! sections 2 and 3, ADR-0167 sections 2, 4.1, 5 to 10): the host's event namespace `data`, each
-//! record checked against its C12 type or its user type's schema, a routed type's readers, the
-//! filing of a kept type into the data layer under the core's primary source with its change
+//! sections 2 and 3, ADR-0167 sections 2, 4.1, 4.2, 5 to 10): the host's event namespace `data`,
+//! each record checked against its C12 type or its user type's schema, a routed type's readers,
+//! the filing of a kept type into the data layer under the core's primary source with its change
 //! events from `core`, the host's tools `data_query` and `data_correct`, the types of a writer
 //! that are subscribed, the writers' replays, a package's import of its own records with the
 //! hold that orders it, and the hint of a user type that looks like a core type.
@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
     CallResult, CallResultType, DataCorrect, DataImportPage, DataQuery, DataQueryResult,
-    DataRecord, DataSource, DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace,
+    DataRecord, DataSource, DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, Sleep,
     StepsDay, UserRecord, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
@@ -89,6 +89,7 @@ fn layered(ty: DataType) -> Option<layer::Type<'static>> {
     match ty {
         DataType::Weight => Some(layer::Type::Weight),
         DataType::Meal => Some(layer::Type::Meal),
+        DataType::Sleep => Some(layer::Type::Sleep),
         DataType::StepsDay | DataType::Workout => None,
     }
 }
@@ -337,12 +338,38 @@ fn check_record(ty: &str, emitter: &str, record: &Value) -> Result<(), String> {
             }
             (r.source_ref, r.day)
         }
+        Some(DataType::Sleep) => {
+            let r: Sleep = typed(record, &what)?;
+            check_sleep(&r)?;
+            (r.source_ref, r.day)
+        }
     };
     if !is_source_ref(&source_ref, emitter) {
         return Err(format!("source_ref is not {emitter}:<what>:<id>"));
     }
     if !is_day(&day) {
         return Err("day is not YYYY-MM-DD".to_owned());
+    }
+    Ok(())
+}
+
+/// Checks a `sleep` record's time forms, `score` and `source_type`; the layer checks its interval.
+fn check_sleep(r: &Sleep) -> Result<(), String> {
+    for (key, at) in [("start", &r.start), ("end", &r.end)] {
+        if !is_instant(at) {
+            return Err(format!("{key} is not RFC 3339 with its offset"));
+        }
+    }
+    for (key, local) in [("start_local", &r.start_local), ("end_local", &r.end_local)] {
+        if !shaped(local, "9999-99-99 99:99") {
+            return Err(format!("{key} is not YYYY-MM-DD HH:MM"));
+        }
+    }
+    if r.score.is_some_and(|s| s > 100) {
+        return Err("score is above 100".to_owned());
+    }
+    if r.source_type.as_ref().is_some_and(|t| !is_key(t, 64)) {
+        return Err("source_type is not a snake case key".to_owned());
     }
     Ok(())
 }
@@ -1002,6 +1029,7 @@ impl Host {
             ("end_local", c.end_local.map(Value::from)),
             ("day", c.day.map(Value::from)),
             ("weight_g", c.weight_g.map(Value::from)),
+            ("kind", c.kind.map(|k| Value::from(k.as_str()))),
             ("value", c.value.map(Value::Object)),
         ];
         let fields: Map<String, Value> = given
@@ -1124,7 +1152,8 @@ mod tests {
         assert_eq!(data_type("data.workout"), Some("workout"));
         assert_eq!(data_type("data.steps_day"), Some("steps_day"));
         assert_eq!(data_type("data.weight"), Some("weight"));
-        assert_eq!(data_type("data.sleep"), None);
+        assert_eq!(data_type("data.sleep"), Some("sleep"));
+        assert_eq!(data_type("data.heart_rate_day"), None);
         assert_eq!(data_type("garmin.day_synced"), None);
         assert!(in_namespace("data.sleep") && !in_namespace("database.saved"));
     }

@@ -108,16 +108,20 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `plugins/host/data.rs`) sends its records as the event `data.<type>`: the host drops one from a
   package without that `[[writes]]` and each record that does not validate against its type (an
   audit line of the emitter with the type and the record's `source_ref`; a record the data layer
-  would refuse too) and writes the rest to the outbox. A routed type (`steps_day`, `workout`)
+  would refuse too, such as a `sleep` whose `kind` is not `night` or `nap`, whose `end` is not
+  after its `start` within 24 hours, with a measure below 0 or a `score` outside 0 to 100) and
+  writes the rest to the outbox. A routed type (`steps_day`, `workout`)
   gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`,
   never an `[[on]]`, and turning on such a reader, or a writer while one is on, calls the
-  writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`weight`, `meal`
-  and every user type `x.<author>.<type>`) gets one delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
+  writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`weight`, `sleep`,
+  `meal` and every user type `x.<author>.<type>`) gets one delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
   change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
   to each enabled reader with a tool, then marks the delivery done; its writers' replays run when
   it gains its first enabled reader, and once on each writer's first run (the layer's `mark` of
-  kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer; a
-  package tool of that name is refused. A package's `[[writes]] import` of a kept type runs inside
+  kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer, and a
+  writer's `Call` of `data_correct` in a run of face `agent` or `client` corrects or deletes a
+  record of `weight`, `sleep` (its interval and `kind`) or a user type; a package tool of either
+  name is refused. A package's `[[writes]] import` of a kept type runs inside
   its enable after its migration and before it is marked enabled: the tool with face `host`, page
   by page until a page has no `next`, each page filed in one layer transaction, then the `mark` of
   kind `import`; a failed page refuses the enable with an audit line, and a package never enabled
