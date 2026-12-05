@@ -201,6 +201,21 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
             _ => {}
         }
     }
+    for w in writes {
+        let (name, Some(import)) = (w.r#type.as_str(), w.import.as_deref()) else {
+            continue;
+        };
+        if !declared(import) {
+            return Err(format!(
+                "[[writes]] {name} import {import} is not a tool of the plugin"
+            ));
+        }
+        if super::host::data::delivered(w.r#type) {
+            return Err(format!(
+                "[[writes]] {name} import {import}: {name} is a delivered type"
+            ));
+        }
+    }
     let namespaced = manifest
         .event
         .as_deref()

@@ -739,9 +739,17 @@ impl Host {
         Ok(id)
     }
 
-    /// Runs the deliveries due at `now`; answers how many succeeded.
+    /// Runs the deliveries due at `now`; answers how many succeeded. A delivery to the layer of
+    /// a type held for an import is not due: it is no attempt and never expires.
     pub fn deliver_due(&self, now: i64) -> usize {
-        let due = match lock(&self.registry).due(now) {
+        let held = match self.held_events() {
+            Ok(held) => held,
+            Err(e) => {
+                eprintln!("paseka-plugins: {e}");
+                return 0;
+            }
+        };
+        let due = match lock(&self.registry).due(now, data::LAYER, &held) {
             Ok(due) => due,
             Err(e) => {
                 eprintln!("paseka-plugins: {e}");
@@ -798,9 +806,16 @@ impl Host {
         done
     }
 
-    /// The next time a delivery is due.
+    /// The next time a delivery is due; a held one is not.
     pub fn next_due(&self) -> Option<i64> {
-        lock(&self.registry).next_due().ok().flatten()
+        let held = self
+            .held_events()
+            .map_err(|e| eprintln!("paseka-plugins: {e}"))
+            .ok()?;
+        lock(&self.registry)
+            .next_due(data::LAYER, &held)
+            .ok()
+            .flatten()
     }
 
     /// Emits `core.day_closed` for the day that ended before `now` unless it was emitted; on the
@@ -868,11 +883,13 @@ impl Host {
         Ok(())
     }
 
-    /// Turns `name` on (ADR-0129 section 9) and answers its entry in `lang`.
+    /// Turns `name` on (ADR-0129 section 9) and answers its entry in `lang`. After its migration
+    /// it runs the package's imports not done yet (ADR-0167 section 10); a package never enabled
+    /// before has nothing to import and its imports are marked done without a call.
     ///
     /// # Errors
-    /// The package is missing or invalid, its uses close a cycle, or its migration or seed
-    /// failed; the plugin then stays as it was.
+    /// The package is missing or invalid, its uses close a cycle, or its migration, seed or
+    /// import failed; the plugin then stays as it was.
     pub fn enable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
         let package = self.package(name)?;
         self.check_cycles(&package)?;
@@ -881,6 +898,7 @@ impl Host {
         let was_on = before.as_ref().is_some_and(|row| row.enabled);
         let version = &package.manifest.version;
         if before.is_none() {
+            self.skip_imports(&package)?;
             lock(&self.registry)
                 .set_plugin(name, version, &sha, false)
                 .map_err(internal)?;
@@ -923,6 +941,7 @@ impl Host {
                 self.audit(name, "seeded");
             }
         }
+        let lifted = self.import(&package, lang)?;
         self.install_skills(&package).map_err(internal)?;
         lock(&self.registry)
             .set_plugin(name, version, &sha, true)
@@ -936,6 +955,13 @@ impl Host {
             self.emit("core", "core.plugin_enabled", None, &payload, now())
                 .map_err(internal)?;
             self.replay_for(&package, lang);
+        }
+        for ty in &lifted {
+            self.replay_lifted(*ty, lang);
+        }
+        if !lifted.is_empty() {
+            // The held deliveries of the lifted types are due now.
+            self.notify();
         }
         self.refresh_goals(&package);
         Ok(self.entry(&package, lang))

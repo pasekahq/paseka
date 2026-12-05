@@ -1,0 +1,114 @@
+{
+  "records": [
+    {
+      "at": "2026-01-14T08:05:00+03:00",
+      "at_local": "2026-01-14 08:05",
+      "value": {
+        "energy_kcal": 500,
+        "protein_g": 12.5,
+        "fat_g": 9,
+        "carbs_g": 44,
+        "estimate": false
+      },
+      "corrected": true,
+      "sources": [
+        {
+          "source": "kitchen",
+          "source_ref": "kitchen:meal:41",
+          "delivered": {
+            "source_ref": "kitchen:meal:41",
+            "at": "2026-01-14T08:05:00+03:00",
+            "at_local": "2026-01-14 08:05",
+            "day": "2026-01-14",
+            "energy_kcal": 450,
+            "protein_g": 12.5,
+            "fat_g": 9,
+            "carbs_g": 44,
+            "estimate": false
+          },
+          "first_seen": 1768367100,
+          "last_seen": 1768370700,
+          "removed": false
+        }
+      ],
+      "revisions": [
+        {
+          "at": 1768374300,
+          "cause": "owner_corrected",
+          "reason": "The portion was bigger.",
+          "previous": {
+            "at": "2026-01-14T08:05:00+03:00",
+            "at_local": "2026-01-14 08:05",
+            "day": "2026-01-14",
+            "value": {
+              "energy_kcal": 450,
+              "protein_g": 12.5,
+              "fat_g": 9,
+              "carbs_g": 44,
+              "estimate": false
+            },
+            "corrected": false,
+            "deleted": null,
+            "revision": 1
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-01-15T19:00:00+03:00",
+      "at_local": "2026-01-15 19:00",
+      "value": {
+        "energy_kcal": 620,
+        "protein_g": 30,
+        "fat_g": 21.5,
+        "carbs_g": 70,
+        "estimate": true
+      },
+      "corrected": false,
+      "deleted": "source",
+      "sources": [
+        {
+          "source": "hand",
+          "source_ref": "pantry:hand:7",
+          "delivered": {
+            "source_ref": "pantry:hand:7",
+            "at": "2026-01-15T19:00:00+03:00",
+            "at_local": "2026-01-15 19:00",
+            "day": "2026-01-15",
+            "energy_kcal": 620,
+            "protein_g": 30,
+            "fat_g": 21.5,
+            "carbs_g": 70,
+            "estimate": true
+          },
+          "first_seen": 1768492800,
+          "last_seen": 1768496400,
+          "removed": true
+        }
+      ],
+      "revisions": [
+        {
+          "at": 1768496400,
+          "cause": "source_removed",
+          "source_ref": "pantry:hand:7",
+          "previous": {
+            "at": "2026-01-15T19:00:00+03:00",
+            "at_local": "2026-01-15 19:00",
+            "day": "2026-01-15",
+            "value": {
+              "energy_kcal": 620,
+              "protein_g": 30,
+              "fat_g": 21.5,
+              "carbs_g": 70,
+              "estimate": true
+            },
+            "corrected": false,
+            "deleted": null,
+            "revision": 1
+          }
+        }
+      ]
+    }
+  ],
+  "next": "page-2"
+}

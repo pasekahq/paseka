@@ -2,7 +2,8 @@
 //! 6 and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
 //! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
 //! `[[on]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
-//! data layer, `diary` reads it with `data_query` and `coach` with a tool. Fictional data only.
+//! data layer, `diary` reads it with `data_query` and `coach` with a tool, and `pantry` moves its
+//! own meals into the layer with an import from 0.4.0 on. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use common::Scratch;
 use paseka_contracts::generated::c12::{DataType, Face};
 use paseka_core::plugins::host::now;
+use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
 use paseka_core::plugins::{Host, Settings};
 use serde_json::{Map, Value, json};
 
@@ -428,6 +430,15 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
         (
             product() + "\n[[writes]]\ntype = \"steps_day\"\n",
             "[[writes]] steps_day names no replay: steps_day is a delivered type",
+        ),
+        (
+            product() + "\n[[writes]]\ntype = \"meal\"\nimport = \"fake_export\"\n",
+            "[[writes]] meal import fake_export is not a tool of the plugin",
+        ),
+        (
+            connector()
+                + "\n[[writes]]\ntype = \"workout\"\nreplay = \"fake_keep\"\nimport = \"fake_keep\"\n",
+            "[[writes]] workout import fake_keep: workout is a delivered type",
         ),
         (
             product() + "\n[[on]]\nevent = \"data.workout\"\ntool = \"fake_keep\"\n",
@@ -864,4 +875,394 @@ fn a_package_tool_may_not_take_the_hosts_name() {
             "tool data_query is the host's own tool",
         )],
     );
+}
+
+/// The importer `pantry` at `version`: 0.3.0 keeps its meals in its own store and writes none;
+/// later versions read meals and move their own into the layer with `fake_import`.
+fn pantry(version: &str) -> String {
+    let package = head("pantry", "product").replace("\"0.1.0\"", &format!("\"{version}\""))
+        + &tool("fake_call", "read")
+        + &tool("fake_import", "read");
+    if version == "0.3.0" {
+        return package;
+    }
+    package
+        + "\n[[reads]]\ntype = \"meal\"\n\n[[writes]]\ntype = \"meal\"\nimport = \"fake_import\"\n"
+}
+
+/// Puts `pantry` at `version` in place of the installed package.
+fn put_pantry(scratch: &Scratch, version: &str) {
+    write_package(&scratch.0.join("plugins"), "pantry", &pantry(version));
+}
+
+/// The pages `pantry`'s `fake_import` answers.
+fn import_pages(scratch: &Scratch, pages: &Value) {
+    let store = scratch.0.join("state/pantry");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("import.json"), pages.to_string()).unwrap();
+}
+
+/// The args of each call of `pantry`'s `fake_import`.
+fn import_calls(scratch: &Scratch) -> Vec<Value> {
+    match fs::read_to_string(scratch.0.join("state/pantry/imports")) {
+        Ok(text) => text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+const SEEN: i64 = 1_768_370_000;
+
+/// The value fields of the meal record `delivered`.
+fn meal_value(delivered: &Value) -> Value {
+    let keys = ["energy_kcal", "protein_g", "fat_g", "carbs_g", "estimate"];
+    Value::Object(
+        keys.iter()
+            .map(|k| ((*k).to_owned(), delivered[*k].clone()))
+            .collect(),
+    )
+}
+
+/// An import record with the one live path `delivered`, showing what it gave.
+fn moved(delivered: &Value) -> Value {
+    let source_ref = delivered["source_ref"].as_str().unwrap();
+    let source = match source_ref.split(':').collect::<Vec<_>>()[..] {
+        [_, "hand", _] => "hand",
+        [writer, ..] => writer,
+        [] => unreachable!(),
+    };
+    json!({
+        "at": delivered["at"], "at_local": delivered["at_local"],
+        "value": meal_value(delivered), "corrected": false,
+        "sources": [{
+            "source": source, "source_ref": source_ref, "delivered": delivered,
+            "first_seen": SEEN, "last_seen": SEEN + 30, "removed": false
+        }],
+        "revisions": []
+    })
+}
+
+/// The previous version a revision of the meal `delivered` keeps.
+fn previous(delivered: &Value, revision: i64) -> Value {
+    json!({
+        "at": delivered["at"], "at_local": delivered["at_local"], "day": delivered["day"],
+        "value": meal_value(delivered), "corrected": false, "deleted": null, "revision": revision
+    })
+}
+
+/// The hand entry `pantry:hand:7`, deleted by the owner.
+fn hand_meal() -> Value {
+    json!({
+        "source_ref": "pantry:hand:7", "at": "2026-01-15T12:00:00+03:00",
+        "at_local": "2026-01-15 12:00", "day": "2026-01-15",
+        "energy_kcal": 250, "protein_g": 8, "fat_g": 4.5, "carbs_g": 40, "estimate": true
+    })
+}
+
+/// Two pages of `pantry`'s meals: a plain one, one changed by its source, one the owner
+/// corrected and the owner's deleted hand entry.
+fn pantry_pages() -> Value {
+    let plain = moved(&meal(1, "2026-01-14 08:05", 410.0));
+    let mut changed = moved(&meal(2, "2026-01-14 13:20", 640.5));
+    changed["revisions"] = json!([{
+        "at": SEEN + 60, "cause": "source_changed", "source_ref": "kitchen:meal:2",
+        "previous": previous(&meal(2, "2026-01-14 13:20", 600.0), 1)
+    }]);
+    let mut corrected = moved(&meal(3, "2026-01-14 19:00", 450.0));
+    corrected["corrected"] = json!(true);
+    corrected["value"]["energy_kcal"] = json!(500.0);
+    corrected["revisions"] = json!([{
+        "at": SEEN + 120, "cause": "owner_corrected", "reason": "The portion was bigger.",
+        "previous": previous(&meal(3, "2026-01-14 19:00", 450.0), 1)
+    }]);
+    let mut deleted = moved(&hand_meal());
+    deleted["deleted"] = json!("owner");
+    deleted["revisions"] = json!([{
+        "at": SEEN + 180, "cause": "owner_deleted", "reason": "Never eaten.",
+        "previous": previous(&hand_meal(), 1)
+    }]);
+    json!([{"records": [plain, changed]}, {"records": [corrected, deleted]}])
+}
+
+/// Every meal of January in the layer, deleted too, read beside the host.
+fn layer_meals(scratch: &Scratch) -> (Layer, Vec<layer::Record>) {
+    let layer = Layer::open(&scratch.0.join("state/data.sqlite"), 0).unwrap();
+    let page = layer
+        .query(&Query {
+            ty: layer::Type::Meal,
+            select: Select::Days {
+                from: "2026-01-01",
+                to: "2026-01-31",
+            },
+            deleted: true,
+            after: None,
+            limit: 50,
+        })
+        .unwrap();
+    (layer, page.records)
+}
+
+/// The record of `layer_meals` with the path `source_ref`.
+fn with_ref<'a>(records: &'a [layer::Record], source_ref: &str) -> &'a layer::Record {
+    records
+        .iter()
+        .find(|r| r.sources.iter().any(|s| s.source_ref == source_ref))
+        .unwrap_or_else(|| panic!("no record with {source_ref}"))
+}
+
+/// The causes of the kept revisions of record `id`, oldest first.
+fn causes(layer: &Layer, id: i64) -> Vec<Cause> {
+    layer
+        .revisions(id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.cause)
+        .collect()
+}
+
+/// `diary`'s `data_query` of January's meals refused as `unavailable`, the type being moved.
+fn assert_moving(host: &Host) {
+    let answer = query(host, "diary", &january(&json!({})));
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    assert_eq!(answer["refusal"]["code"], json!("unavailable"));
+    assert_eq!(
+        answer["refusal"]["message"],
+        json!("data_query: meal is being moved")
+    );
+}
+
+/// `kitchen` and `diary` on beside `pantry` 0.3.0 on, then `pantry` 0.4.0 put in place.
+fn upgrading(scratch: &Scratch) -> Host {
+    let host = host(
+        scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("pantry", pantry("0.3.0")),
+        ],
+    );
+    for name in ["kitchen", "diary", "pantry"] {
+        host.enable(name, "en").unwrap();
+    }
+    host.deliver_due(now() + 1);
+    put_pantry(scratch, "0.4.0");
+    host
+}
+
+/// Each record of the import `pages` in the layer with its paths, its revisions as given and
+/// one more `imported`, and no other record.
+fn assert_imported(scratch: &Scratch, pages: &Value) {
+    let (layer, records) = layer_meals(scratch);
+    let given: Vec<&Value> = pages
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["records"].as_array().unwrap())
+        .collect();
+    assert_eq!(records.len(), given.len());
+    for record in given {
+        let path = &record["sources"][0];
+        let source_ref = path["source_ref"].as_str().unwrap();
+        let filed = with_ref(&records, source_ref);
+        assert_eq!(filed.sources.len(), 1);
+        let source = &filed.sources[0];
+        assert_eq!(
+            (
+                source.source.as_str(),
+                &source.delivered,
+                source.last_seen,
+                source.removed
+            ),
+            (
+                path["source"].as_str().unwrap(),
+                &path["delivered"],
+                SEEN + 30,
+                false
+            )
+        );
+        assert_eq!(Value::Object(filed.value.clone()), record["value"]);
+        assert_eq!(filed.corrected, record["corrected"] == json!(true));
+        assert_eq!(filed.deleted, record.get("deleted").is_some());
+        let revisions = layer.revisions(filed.id).unwrap();
+        let given = record["revisions"].as_array().unwrap();
+        assert_eq!(revisions.len(), given.len() + 1, "{source_ref}");
+        for (kept, given) in revisions.iter().zip(given) {
+            assert_eq!(kept.at, given["at"].as_i64().unwrap());
+            assert_eq!(kept.cause.as_str(), given["cause"].as_str().unwrap());
+            assert_eq!(kept.reason.as_deref(), given["reason"].as_str());
+            assert_eq!(kept.source_ref.as_deref(), given["source_ref"].as_str());
+            assert_eq!(kept.previous, given["previous"]);
+        }
+        let count = i64::try_from(revisions.len()).unwrap();
+        let last = revisions.last().unwrap();
+        assert_eq!((last.cause, last.revision), (Cause::Imported, count));
+        assert_eq!(filed.revision, count + 1);
+    }
+}
+
+#[test]
+fn an_importers_upgrade_holds_meals_until_its_import_then_files_the_held_ones_as_redeliveries() {
+    let scratch = Scratch::new();
+    let host = upgrading(&scratch);
+    import_pages(&scratch, &pantry_pages());
+    let held = [
+        meal(1, "2026-01-14 08:05", 410.0),
+        meal(2, "2026-01-14 13:20", 700.0),
+        meal(3, "2026-01-14 19:00", 480.0),
+        meal(9, "2026-01-16 09:00", 300.0),
+    ];
+    send_meals(&host, &held);
+    assert_eq!(host.deliver_due(now() + 1), 0);
+    assert_eq!(host.next_due(), None);
+    assert_moving(&host);
+    assert_eq!(layer_meals(&scratch).1, Vec::new());
+
+    host.enable("pantry", "en").unwrap();
+    assert_eq!(
+        import_calls(&scratch),
+        [
+            json!({"type": "meal"}),
+            json!({"type": "meal", "after": "1"})
+        ]
+    );
+    assert!(audit(&host, "pantry").contains(&"imported 4 meal records".to_owned()));
+    assert_imported(&scratch, &pantry_pages());
+
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let (layer, records) = layer_meals(&scratch);
+    let same = with_ref(&records, "kitchen:meal:1");
+    assert_eq!(causes(&layer, same.id), [Cause::Imported]);
+    let changed = with_ref(&records, "kitchen:meal:2");
+    assert_eq!(changed.value["energy_kcal"], json!(700.0));
+    assert_eq!(
+        causes(&layer, changed.id),
+        [Cause::SourceChanged, Cause::Imported, Cause::SourceChanged]
+    );
+    let corrected = with_ref(&records, "kitchen:meal:3");
+    assert!(corrected.corrected);
+    assert_eq!(corrected.value["energy_kcal"], json!(500.0));
+    assert_eq!(corrected.sources[0].delivered, held[2]);
+    assert_eq!(
+        causes(&layer, corrected.id),
+        [Cause::OwnerCorrected, Cause::Imported]
+    );
+    let new = with_ref(&records, "kitchen:meal:9");
+    assert_eq!(causes(&layer, new.id), []);
+    let mut refs: Vec<&str> = records
+        .iter()
+        .flat_map(|r| r.sources.iter().map(|s| s.source_ref.as_str()))
+        .collect();
+    refs.sort_unstable();
+    assert_eq!(
+        refs,
+        [
+            "kitchen:meal:1",
+            "kitchen:meal:2",
+            "kitchen:meal:3",
+            "kitchen:meal:9",
+            "pantry:hand:7"
+        ]
+    );
+    assert_eq!(
+        query(&host, "diary", &january(&json!({})))["ok"],
+        json!(true)
+    );
+
+    host.enable("pantry", "en").unwrap();
+    host.disable("pantry", "en").unwrap();
+    host.enable("pantry", "en").unwrap();
+    assert_eq!(import_calls(&scratch).len(), 2);
+    assert_eq!(layer_meals(&scratch).1.len(), 5);
+}
+
+#[test]
+fn a_failing_import_page_refuses_the_enable_and_the_type_stays_held_until_removed() {
+    let scratch = Scratch::new();
+    let host = upgrading(&scratch);
+    import_pages(&scratch, &json!([null]));
+    let refused = host.enable("pantry", "en").unwrap_err();
+    assert_eq!(
+        refused.message,
+        "import of meal failed: the fake's page is missing"
+    );
+    assert!(audit(&host, "pantry").contains(&refused.message));
+    send_meals(&host, &[meal(9, "2026-01-16 09:00", 300.0)]);
+    assert_eq!(host.deliver_due(now() + 1), 0);
+    assert_moving(&host);
+    fs::remove_dir_all(scratch.0.join("plugins/pantry")).unwrap();
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(layer_meals(&scratch).1.len(), 1);
+}
+
+#[test]
+fn an_import_interrupted_after_its_first_page_resumes_without_doubles() {
+    let scratch = Scratch::new();
+    let host = upgrading(&scratch);
+    let pages = pantry_pages();
+    import_pages(&scratch, &json!([pages[0], null]));
+    assert!(host.enable("pantry", "en").is_err());
+    assert_eq!(layer_meals(&scratch).1.len(), 2);
+    assert_moving(&host);
+    import_pages(&scratch, &pages);
+    host.enable("pantry", "en").unwrap();
+    assert_eq!(import_calls(&scratch).len(), 4);
+    assert_imported(&scratch, &pages);
+    assert!(audit(&host, "pantry").contains(&"imported 2 meal records".to_owned()));
+}
+
+#[test]
+fn an_importer_never_enabled_before_is_marked_without_a_call() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("pantry", pantry("0.4.0")),
+        ],
+    );
+    host.enable("kitchen", "en").unwrap();
+    host.enable("diary", "en").unwrap();
+    send_meals(&host, &[meal(1, "2026-01-14 08:05", 410.0)]);
+    assert!(host.deliver_due(now() + 1) >= 1);
+    host.enable("pantry", "en").unwrap();
+    assert_eq!(import_calls(&scratch), Vec::<Value>::new());
+    send_meals(&host, &[meal(2, "2026-01-14 13:20", 640.5)]);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(layer_meals(&scratch).1.len(), 2);
+    assert_eq!(
+        query(&host, "diary", &january(&json!({})))["ok"],
+        json!(true)
+    );
+}
+
+#[test]
+fn an_importer_off_since_it_was_enabled_holds_the_type_and_its_replays_until_turned_on() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[
+            ("kitchen", kitchen()),
+            ("diary", diary()),
+            ("pantry", pantry("0.3.0")),
+        ],
+    );
+    host.enable("diary", "en").unwrap();
+    host.enable("pantry", "en").unwrap();
+    host.disable("pantry", "en").unwrap();
+    put_pantry(&scratch, "0.4.0");
+    host.enable("kitchen", "en").unwrap();
+    assert_eq!(replays(&scratch), Vec::<Value>::new());
+    send_meals(&host, &[meal(1, "2026-01-14 08:05", 410.0)]);
+    host.deliver_due(now() + 1);
+    assert_eq!(layer_meals(&scratch).1, Vec::new());
+    assert_moving(&host);
+    import_pages(&scratch, &json!([{"records": []}]));
+    host.enable("pantry", "en").unwrap();
+    assert_eq!(replays(&scratch), [json!({"type": "meal"})]);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    assert_eq!(layer_meals(&scratch).1.len(), 1);
 }

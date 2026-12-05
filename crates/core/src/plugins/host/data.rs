@@ -1,20 +1,21 @@
 //! The core data types between the packages that write them and those that read them (ADR-0160
-//! sections 2 and 3, ADR-0167 sections 2, 5, 6 and 8): the host's event namespace `data`, each
-//! record checked against its C12 type, a routed type's readers, the filing of a kept type into
-//! the data layer with its change events from `core`, the host's tool `data_query`, the types of
-//! a writer that are subscribed, and the writers' replays.
+//! sections 2 and 3, ADR-0167 sections 2, 5, 6, 8 and 10): the host's event namespace `data`,
+//! each record checked against its C12 type, a routed type's readers, the filing of a kept type
+//! into the data layer with its change events from `core`, the host's tool `data_query`, the
+//! types of a writer that are subscribed, the writers' replays, and a package's import of its own
+//! records with the hold that orders it.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    CallResult, CallResultType, DataQuery, DataQueryResult, DataRecord, DataSource, DataType,
-    EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, StepsDay, Weight, Workout,
+    CallResult, CallResultType, DataImportPage, DataQuery, DataQueryResult, DataRecord, DataSource,
+    DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, StepsDay, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{DEADLINE, Host, answer, internal, is_day, lock, now, shaped};
-use crate::plugins::layer::{self, Batch, Query, Select, Time};
+use crate::plugins::layer::{self, Batch, Mark, Query, Select, Time};
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::{Due, Emitted};
 use crate::plugins::run::{refusal, refused_call};
@@ -135,15 +136,15 @@ fn tenths(n: f64) -> bool {
     n.is_finite() && n >= 0.0 && (scaled.round() - scaled).abs() < 1e-6
 }
 
-/// `record` as `T`, or why not in words that name a field and never a value.
-fn typed<T: DeserializeOwned>(record: &Value, ty: DataType) -> Result<T, String> {
-    serde_json::from_value(record.clone()).map_err(|e| {
+/// `value` as `T`, `what` it should be, or why not in words that name a field and never a value.
+fn typed<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| {
         let message = e.to_string();
         // A type error quotes the value; a missing or unknown field names only the field.
         if message.starts_with("missing field") || message.starts_with("unknown field") {
             message
         } else {
-            format!("not a {} record: a field has the wrong type", ty.as_str())
+            format!("not {what}: a field has the wrong type")
         }
     })
 }
@@ -151,13 +152,14 @@ fn typed<T: DeserializeOwned>(record: &Value, ty: DataType) -> Result<T, String>
 /// Checks one record of `ty` from `emitter` against its C12 type; the reason names a field, not
 /// its value.
 fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), String> {
+    let what = format!("a {} record", ty.as_str());
     let (source_ref, day) = match ty {
         DataType::StepsDay => {
-            let r: StepsDay = typed(record, ty)?;
+            let r: StepsDay = typed(record, &what)?;
             (r.source_ref, r.day)
         }
         DataType::Workout => {
-            let r: Workout = typed(record, ty)?;
+            let r: Workout = typed(record, &what)?;
             if !is_key(&r.sport, 64) {
                 return Err("sport is not a snake case key".to_owned());
             }
@@ -182,7 +184,7 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             (r.source_ref, r.day)
         }
         DataType::Weight => {
-            let r: Weight = typed(record, ty)?;
+            let r: Weight = typed(record, &what)?;
             if !is_instant(&r.at) {
                 return Err("at is not RFC 3339 with its offset".to_owned());
             }
@@ -198,7 +200,7 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             (r.source_ref, r.day)
         }
         DataType::Meal => {
-            let r: Meal = typed(record, ty)?;
+            let r: Meal = typed(record, &what)?;
             if !is_instant(&r.at) {
                 return Err("at is not RFC 3339 with its offset".to_owned());
             }
@@ -358,18 +360,29 @@ impl Host {
     }
 
     /// The one-time replay of each kept type `package` writes with a `replay` and has not
-    /// replayed yet, after a run of its own that is not one of those replays.
+    /// replayed yet, after a run of its own that is not one of those replays; a held type's
+    /// waits for its hold to lift.
     pub(super) fn first_replays(&self, package: &Package, tool: Option<&str>, lang: &str) {
         let kept: Vec<(layer::Type, DataType, &str)> = package
             .writes()
             .iter()
             .filter_map(|w| Some((layered(w.r#type)?, w.r#type, w.replay.as_deref()?)))
             .collect();
-        if kept.iter().any(|(_, _, replay)| Some(*replay) == tool) {
+        if kept.is_empty() || kept.iter().any(|(_, _, replay)| Some(*replay) == tool) {
             return;
         }
+        let held = match self.held() {
+            Ok(held) => held,
+            Err(e) => {
+                self.audit(package.name(), &format!("first replays: {e}"));
+                return;
+            }
+        };
         for (ty, data_type, replay) in kept {
-            let marked = lock(&self.layer).marked(package.name(), ty);
+            if held.contains(&data_type) {
+                continue;
+            }
+            let marked = lock(&self.layer).marked(package.name(), ty, Mark::Replay);
             match marked {
                 Ok(false) => {}
                 Ok(true) => continue,
@@ -386,8 +399,21 @@ impl Host {
     }
 
     /// Calls `writer`'s replay `tool` of `ty` for `whom` with face `host`; its audit line says
-    /// how it went. A successful replay of a kept type marks the writer's one-time replay done.
+    /// how it went. A successful replay of a kept type marks the writer's one-time replay done;
+    /// a held type's replay is not called.
     fn replay(&self, writer: &Package, tool: &str, ty: DataType, whom: &str, lang: &str) {
+        if layered(ty).is_some() {
+            let waits = match self.held() {
+                Ok(held) if held.contains(&ty) => Some(format!("{} is being moved", ty.as_str())),
+                Ok(_) => None,
+                Err(e) => Some(e),
+            };
+            if let Some(why) = waits {
+                let what = format!("replay of {} for {whom} waits: {why}", ty.as_str());
+                self.audit(writer.name(), &what);
+                return;
+            }
+        }
         let mut args = Map::new();
         args.insert("type".to_owned(), Value::from(ty.as_str()));
         let outcome = self
@@ -404,7 +430,9 @@ impl Host {
             )
             .and_then(answer);
         let what = match outcome {
-            Ok(_) => match layered(ty).map(|t| lock(&self.layer).mark(writer.name(), t, now())) {
+            Ok(_) => match layered(ty)
+                .map(|t| lock(&self.layer).mark(writer.name(), t, Mark::Replay, now()))
+            {
                 Some(Err(e)) => {
                     format!("replay of {} for {whom}; its mark failed: {e}", ty.as_str())
                 }
@@ -439,12 +467,25 @@ impl Host {
         let filed = lock(&self.layer)
             .file(&batch)
             .map_err(|e| layer_refusal(&e))?;
+        self.tell_readers(data_type, ty, &filed.changed, now)
+    }
+
+    /// Writes the change events `data.<type>` from `core` of the layer's records `changed` to the
+    /// enabled readers of `data_type` with a tool, at most [`MAX_RECORDS`] records each.
+    fn tell_readers(
+        &self,
+        data_type: DataType,
+        ty: layer::Type,
+        changed: &[i64],
+        now: i64,
+    ) -> Result<(), Refusal> {
         let listeners = readers_among(&self.enabled_packages(), data_type);
-        if filed.changed.is_empty() || listeners.is_empty() {
+        if changed.is_empty() || listeners.is_empty() {
             return Ok(());
         }
+        let name = format!("{NAMESPACE}{}", data_type.as_str());
         let mut payloads = Vec::new();
-        for ids in filed.changed.chunks(MAX_RECORDS) {
+        for ids in changed.chunks(MAX_RECORDS) {
             let page = lock(&self.layer)
                 .query(&Query {
                     ty,
@@ -465,7 +506,7 @@ impl Host {
             .iter()
             .map(|payload| Emitted {
                 emitter: LAYER,
-                name: &due.name,
+                name: &name,
                 day: None,
                 payload,
                 at: now,
@@ -475,6 +516,173 @@ impl Host {
         lock(&self.registry).emit_all(&events).map_err(internal)?;
         self.notify();
         Ok(())
+    }
+
+    /// The kept types held for an import (ADR-0167 section 10): each that an installed package
+    /// enabled before declares an `import` of and has not done. No record of a held type is
+    /// filed, no replay of it is called and `data_query` of it is refused.
+    ///
+    /// # Errors
+    /// The registry or the layer failed.
+    pub(super) fn held(&self) -> Result<Vec<DataType>, String> {
+        let mut held = Vec::new();
+        for package in self.packages() {
+            let imports: Vec<(DataType, layer::Type)> = package
+                .writes()
+                .iter()
+                .filter(|w| w.import.is_some())
+                .filter_map(|w| Some((w.r#type, layered(w.r#type)?)))
+                .collect();
+            if imports.is_empty() || lock(&self.registry).plugin(package.name())?.is_none() {
+                continue;
+            }
+            for (data_type, ty) in imports {
+                let done = lock(&self.layer)
+                    .marked(package.name(), ty, Mark::Import)
+                    .map_err(|e| e.to_string())?;
+                if !done && !held.contains(&data_type) {
+                    held.push(data_type);
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// The names `data.<type>` of the held types, whose deliveries to the layer wait.
+    ///
+    /// # Errors
+    /// As [`Host::held`].
+    pub(super) fn held_events(&self) -> Result<Vec<String>, String> {
+        Ok(self
+            .held()?
+            .into_iter()
+            .map(|ty| format!("{NAMESPACE}{}", ty.as_str()))
+            .collect())
+    }
+
+    /// Marks each import of `package` done without a call: a package never enabled before has
+    /// nothing to import.
+    ///
+    /// # Errors
+    /// An import of a type the layer does not keep, a store error.
+    pub(super) fn skip_imports(&self, package: &Package) -> Result<(), Refusal> {
+        for (_, ty, _) in imports(package)? {
+            lock(&self.layer)
+                .mark(package.name(), ty, Mark::Import, now())
+                .map_err(|e| layer_refusal(&e))?;
+        }
+        Ok(())
+    }
+
+    /// Runs each import of `package` not marked done: its tool with face `host`, page by page
+    /// until a page has no `next`, each page filed in one layer transaction, then the mark.
+    /// Answers the types whose hold this lifted.
+    ///
+    /// # Errors
+    /// An import of a type the layer does not keep, a refused or malformed page, a store error;
+    /// the import stays unmarked, said in an audit line.
+    pub(super) fn import(&self, package: &Package, lang: &str) -> Result<Vec<DataType>, Refusal> {
+        let mut lifted = Vec::new();
+        for (data_type, ty, tool) in imports(package)? {
+            let done = lock(&self.layer)
+                .marked(package.name(), ty, Mark::Import)
+                .map_err(|e| layer_refusal(&e))?;
+            if done {
+                continue;
+            }
+            let filed = self
+                .import_pages(package, data_type, ty, tool, lang)
+                .and_then(|filed| {
+                    lock(&self.layer)
+                        .mark(package.name(), ty, Mark::Import, now())
+                        .map_err(|e| layer_refusal(&e))?;
+                    Ok(filed)
+                })
+                .map_err(|r| {
+                    let what = format!("import of {} failed: {}", data_type.as_str(), r.message);
+                    self.audit(package.name(), &what);
+                    refusal(r.code, what)
+                })?;
+            self.audit(
+                package.name(),
+                &format!("imported {filed} {} records", data_type.as_str()),
+            );
+            if !self.held().map_err(internal)?.contains(&data_type) {
+                lifted.push(data_type);
+            }
+        }
+        Ok(lifted)
+    }
+
+    /// Files the pages of `package`'s import `tool` of `ty`; answers how many records it filed.
+    fn import_pages(
+        &self,
+        package: &Package,
+        data_type: DataType,
+        ty: layer::Type,
+        tool: &str,
+        lang: &str,
+    ) -> Result<usize, Refusal> {
+        let invalid = |why: String| refusal(RefusalCode::Invalid, format!("{tool}: {why}"));
+        let mut after: Option<String> = None;
+        let mut filed = 0;
+        loop {
+            let mut args = Map::new();
+            args.insert("type".to_owned(), Value::from(data_type.as_str()));
+            if let Some(after) = &after {
+                args.insert("after".to_owned(), Value::from(after.as_str()));
+            }
+            let result = self
+                .invoke(
+                    package,
+                    Op::Call,
+                    Some(tool),
+                    args,
+                    RequestFace::Host,
+                    None,
+                    None,
+                    lang,
+                    Instant::now() + DEADLINE,
+                )
+                .and_then(answer)?;
+            let page: DataImportPage = typed(&result, "a DataImportPage").map_err(invalid)?;
+            if page.records.len() > MAX_RECORDS {
+                return Err(invalid(format!(
+                    "a page has more than {MAX_RECORDS} records"
+                )));
+            }
+            let records = result
+                .get("records")
+                .and_then(Value::as_array)
+                .ok_or_else(|| invalid("a page has no records".to_owned()))?;
+            let at = now();
+            let ids = lock(&self.layer)
+                .import(ty, records, at)
+                .map_err(|e| layer_refusal(&e))?;
+            filed += ids.len();
+            self.tell_readers(data_type, ty, &ids, at)?;
+            match page.next {
+                None => return Ok(filed),
+                Some(next) if after.as_deref() == Some(next.as_str()) => {
+                    return Err(invalid("a page's next repeats its after".to_owned()));
+                }
+                Some(next) => after = Some(next),
+            }
+        }
+    }
+
+    /// Calls each enabled writer's replay of `ty` after its hold lifted.
+    pub(super) fn replay_lifted(&self, ty: DataType, lang: &str) {
+        for writer in self.enabled_packages() {
+            let replay = writer
+                .writes()
+                .iter()
+                .find(|w| w.r#type == ty)
+                .and_then(|w| w.replay.clone());
+            if let Some(replay) = replay {
+                self.replay(&writer, &replay, ty, LAYER, lang);
+            }
+        }
     }
 
     /// The answer to `caller`'s `Call` of [`QUERY`]: a page of the layer's records of a type
@@ -508,6 +716,12 @@ impl Host {
                 "{name} is delivered to its readers' tools, the core keeps none"
             ))
         })?;
+        if self.held().map_err(internal)?.contains(&q.r#type) {
+            return Err(refusal(
+                RefusalCode::Unavailable,
+                format!("{QUERY}: {name} is being moved"),
+            ));
+        }
         let signed =
             |n: u64| i64::try_from(n).map_err(|_| invalid("an id is too large".to_owned()));
         let ids = q
@@ -549,6 +763,31 @@ impl Host {
         };
         serde_json::to_value(result).map_err(|e| internal(e.to_string()))
     }
+}
+
+/// The `(type, layer's type, tool)` of each `import` of `package`.
+///
+/// # Errors
+/// An import of a type the layer does not keep.
+fn imports(package: &Package) -> Result<Vec<(DataType, layer::Type, &str)>, Refusal> {
+    package
+        .writes()
+        .iter()
+        .filter_map(|w| Some((w.r#type, w.import.as_deref()?)))
+        .map(|(ty, tool)| {
+            let kept = layered(ty).ok_or_else(|| {
+                refusal(
+                    RefusalCode::Invalid,
+                    format!(
+                        "{} imports {}, which the data layer does not keep",
+                        package.name(),
+                        ty.as_str()
+                    ),
+                )
+            })?;
+            Ok((ty, kept, tool))
+        })
+        .collect()
 }
 
 /// The refusal of a layer error.

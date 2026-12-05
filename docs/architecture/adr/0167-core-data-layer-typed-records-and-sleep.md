@@ -412,9 +412,10 @@ card that finds its version taken uses the next free one and records it in this 
 |---|---|
 | C12 0.2.0 | Breaking. `Manifest.reads` (`Reads`: `type`, `tool?`) and `Manifest.writes` (`Writes`: `type`, `replay?`) replace `provides` and `consumes`; `PluginEntry.reads` and `.writes`, both required, replace `.provides` and `.consumes`; `DataType` becomes the list of core types with their kind (`weigh_in` renamed `weight`, `WeighIn` renamed `Weight`, `sleep` reserved in place of `sleep_night`); `Request.subscribed`. |
 | C12 0.2.1 | Additive. The layer's API and `meal`: `meal` as a stored type with `Meal` and `MealPayload`, `DataRecord` with its paths (`DataSource`), the host's `Call` tool `data_query` with its arguments (`DataQuery`) and answer (`DataQueryResult`), the reader's change event `data.<type>` from `core` (`DataChangePayload`), the optional `deleted` of a `Meal`. |
-| C12 0.2.2 | Additive. The move of weight into the layer: the host's `Call` tool `data_correct` with its arguments and answer, `Writes.import` and `DataImportPage`, the optional `deleted` of a `Weight`. |
-| C12 0.2.3 | Additive. User types: `DataTypeName` (core or `x.<author>.<type>`), `EventName` allowing `data.x.<author>.<type>`, `Manifest.author`, `Manifest.introduces` (`Introduces`: `type`, `schema`), `UserRecord`, `PluginEntry.type_hints`, `ClientOp` `plugin_remove`. |
-| C12 0.2.4 | Additive. `sleep`: `Sleep` and `SleepPayload`. |
+| C12 0.2.2 | Additive. The import that orders the move: `Writes.import` with its arguments `DataImport` (`type`, `after?`) and its answer `DataImportPage` (records in the layer's form with their paths and revisions, `next?`). |
+| C12 0.2.3 | Additive. The move of weight into the layer: the host's `Call` tool `data_correct` with its arguments and answer, the optional `deleted` of a `Weight`. |
+| C12 0.2.4 | Additive. User types: `DataTypeName` (core or `x.<author>.<type>`), `EventName` allowing `data.x.<author>.<type>`, `Manifest.author`, `Manifest.introduces` (`Introduces`: `type`, `schema`), `UserRecord`, `PluginEntry.type_hints`, `ClientOp` `plugin_remove`. |
+| C12 0.2.5 | Additive. `sleep`: `Sleep` and `SleepPayload`. |
 
 ### 13. What still holds of ADR-0160 and ADR-0165
 

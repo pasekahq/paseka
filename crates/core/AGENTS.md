@@ -115,9 +115,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
   change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
   to each enabled reader with a tool, then marks the delivery done; its writers' replays run when
-  it gains its first enabled reader, and once on each writer's first run (the layer's `mark`). A
-  reader's `Call` of the host's tool `data_query` is answered from the layer; a package tool of
-  that name is refused. Every run of a writer carries `Request.subscribed`,
+  it gains its first enabled reader, and once on each writer's first run (the layer's `mark` of
+  kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer; a
+  package tool of that name is refused. A package's `[[writes]] import` of a kept type runs inside
+  its enable after its migration and before it is marked enabled: the tool with face `host`, page
+  by page until a page has no `next`, each page filed in one layer transaction, then the `mark` of
+  kind `import`; a failed page refuses the enable with an audit line, and a package never enabled
+  before is marked without a call. While an installed package that was enabled before has not
+  done its import of a type, the type is held: its layer deliveries are not due (no attempt, no
+  expiry), its replays are not called and `data_query` of it is refused `unavailable`; when the
+  import lifts the hold, every enabled writer's replay of the type is called. Every run of a writer carries `Request.subscribed`,
   its written types that an enabled package reads. `manifest::check_data` refuses a package that
   breaks the rules of ADR-0167 section 5. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
@@ -147,7 +154,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's
   pragmas, `user_version`, compiled migrations): records of the stored types `weight`, `sleep` and
   `meal`, every path by its type and `source_ref`, and a revision for each change of what a record
-  shows, and the `mark` of each package's one-time replay of a type. Each type's join and
+  shows, the pages of a package's import, and the `mark` of each package's one-time replay and
+  import of a type. Each type's join and
   precedence rule is in `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
