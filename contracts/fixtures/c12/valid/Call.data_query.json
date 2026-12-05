@@ -1,0 +1,10 @@
+{
+  "type": "call",
+  "tool": "data_query",
+  "args": {
+    "type": "meal",
+    "from": "2026-01-14",
+    "to": "2026-01-14",
+    "limit": 100
+  }
+}

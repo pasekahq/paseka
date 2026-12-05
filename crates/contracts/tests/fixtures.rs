@@ -599,6 +599,7 @@ fn c11_fixtures_match_the_types() {
 fn c12_fixtures_match_the_types() {
     use paseka_contracts::generated::c12 as c;
     roundtrip::<c::Call>("c12/valid/Call.basic.json");
+    roundtrip::<c::Call>("c12/valid/Call.data_query.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
     roundtrip::<c::ClientRequest>("c12/valid/ClientRequest.call.json");
@@ -619,7 +620,13 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorEntry>("c12/valid/ConnectorEntry.services.json");
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.granted.json");
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
+    roundtrip::<c::DataChangePayload>("c12/valid/DataChangePayload.deleted.json");
+    roundtrip::<c::DataQuery>("c12/valid/DataQuery.days.json");
+    roundtrip::<c::DataQuery>("c12/valid/DataQuery.ids.json");
+    roundtrip::<c::DataQueryResult>("c12/valid/DataQueryResult.page.json");
+    roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
+    roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_weight.json");
     roundtrip::<c::Event>("c12/valid/Event.data_workout.json");
     roundtrip::<c::Event>("c12/valid/Event.plugin_enabled.json");
@@ -632,6 +639,9 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.reader.json");
+    roundtrip::<c::Meal>("c12/valid/Meal.basic.json");
+    roundtrip::<c::Meal>("c12/valid/Meal.deleted.json");
+    roundtrip::<c::MealPayload>("c12/valid/MealPayload.one.json");
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.connector.json");

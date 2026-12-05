@@ -1,0 +1,15 @@
+{
+  "records": [
+    {
+      "source_ref": "nutrition:meal:18",
+      "at": "2026-01-14T08:05:00Z",
+      "at_local": "2026-01-14 08:05",
+      "day": "2026-01-14",
+      "energy_kcal": 0,
+      "protein_g": 0,
+      "fat_g": 0,
+      "carbs_g": 0,
+      "estimate": false
+    }
+  ]
+}

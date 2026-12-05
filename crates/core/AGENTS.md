@@ -107,10 +107,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the owner. A package that writes a C12 data type (`[[writes]]`, ADR-0160, ADR-0167,
   `plugins/host/data.rs`) sends its records as the event `data.<type>`: the host drops one from a
   package without that `[[writes]]` and each record that does not validate against its type (an
-  audit line of the emitter with the type and the record's `source_ref`), writes the rest to the
-  outbox with one delivery per enabled package whose `[[reads]]` of the type names a `tool`, never
-  to an `[[on]]`, and on turning on such a reader, or a writer while one is on, calls the writers'
-  `replay` tools with face `host` and `{type}`. Every run of a writer carries `Request.subscribed`,
+  audit line of the emitter with the type and the record's `source_ref`; a record the data layer
+  would refuse too) and writes the rest to the outbox. A routed type (`steps_day`, `workout`,
+  `weight`) gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`,
+  never an `[[on]]`, and turning on such a reader, or a writer while one is on, calls the
+  writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`meal`) gets one
+  delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
+  change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
+  to each enabled reader with a tool, then marks the delivery done; its writers' replays run when
+  it gains its first enabled reader, and once on each writer's first run (the layer's `mark`). A
+  reader's `Call` of the host's tool `data_query` is answered from the layer; a package tool of
+  that name is refused. Every run of a writer carries `Request.subscribed`,
   its written types that an enabled package reads. `manifest::check_data` refuses a package that
   breaks the rules of ADR-0167 section 5. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
@@ -140,7 +147,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's
   pragmas, `user_version`, compiled migrations): records of the stored types `weight`, `sleep` and
   `meal`, every path by its type and `source_ref`, and a revision for each change of what a record
-  shows. Each type's join and precedence rule is in `plugins/layer/rule.rs`; `tests/layer.rs`
-  drives it with synthetic records. Nothing in the host calls it.
+  shows, and the `mark` of each package's one-time replay of a type. Each type's join and
+  precedence rule is in `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
+  it with synthetic records and `tests/plugin_data.rs` through the host.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: `python3 -m ci.broad_check` from the repository root.

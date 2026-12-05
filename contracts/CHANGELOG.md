@@ -5,6 +5,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.2.1
+- Additive (ADR-0167 sections 2, 6 and 8): `DataType` value `meal`, kept by the core's data layer,
+  its record `Meal` (`source_ref`, `at` with its offset, `at_local`, `day`, `energy_kcal`,
+  `protein_g`, `fat_g` and `carbs_g`, each a number of at least 0 with at most one decimal,
+  `estimate`, and the optional `deleted`) and the payload `MealPayload` of `data.meal` (1 to 100
+  records); `DataRecord` with its paths `DataSource`; the host's `Call` tool `data_query` with its
+  arguments `DataQuery` and its answer `DataQueryResult`; `DataChangePayload`, the payload of the
+  reader's change event `data.<type>` from emitter `core` (1 to 100 `DataRecord`s). A tool of a
+  package may not be named `data_query`.
+
 ## C12 0.2.0
 - Breaking (ADR-0167 sections 2, 5 and 8): `Manifest.reads` (`Reads`: `type`, optional `tool`,
   required for a delivered type) and `Manifest.writes` (`Writes`: `type`, optional `replay`,

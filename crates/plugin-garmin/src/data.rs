@@ -332,6 +332,8 @@ pub fn send(conn: &Connection, ty: DataType, pick: Pick<'_>) -> Result<Sent, Fai
                 }
             }
         }
+        // Garmin keeps no meals.
+        DataType::Meal => {}
     }
     Ok(Sent {
         events: batches(ty, &records),

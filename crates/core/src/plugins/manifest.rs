@@ -290,7 +290,7 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
 
 impl Package {
     /// The package in `dir`, its manifest checked: its name is the directory's, its contract
-    /// compatible, its tool names unique.
+    /// compatible, its tool names unique and none the host's.
     ///
     /// # Errors
     /// One line naming what is wrong.
@@ -317,6 +317,13 @@ impl Package {
         for (i, tool) in tools.iter().enumerate() {
             if tools[..i].iter().any(|t| t.name == tool.name) {
                 return Err(format!("{}: tool {} twice", path.display(), tool.name));
+            }
+            if tool.name == super::host::data::QUERY {
+                return Err(format!(
+                    "{}: tool {} is the host's own tool",
+                    path.display(),
+                    tool.name
+                ));
             }
         }
         if let Some(evening) = &manifest.evening

@@ -65,6 +65,12 @@ CREATE TABLE revision (
   previous TEXT NOT NULL,
   PRIMARY KEY (record_id, revision)
 );
+CREATE TABLE mark (
+  package TEXT NOT NULL,
+  type TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (package, type)
+);
 "];
 
 /// The most records one query answers.
@@ -472,6 +478,21 @@ fn incoming<'a>(ty: Type, writer: &'a str, delivered: &'a Value) -> Result<Incom
         source: if what == HAND { HAND } else { writer },
         delivered,
         shown,
+    })
+}
+
+/// Checks one delivered record of `ty` from `writer` as [`Layer::file`] reads it.
+///
+/// # Errors
+/// The record would refuse its batch: why, naming a field and never a value.
+pub fn check(ty: Type, writer: &str, record: &Value) -> Result<(), String> {
+    incoming(ty, writer, record).map(|_| ()).map_err(|e| {
+        let text = e.to_string();
+        let source_ref = record.get("source_ref").and_then(Value::as_str);
+        match source_ref.and_then(|r| text.strip_prefix(r)?.strip_prefix(": ")) {
+            Some(why) => why.to_owned(),
+            None => text,
+        }
     })
 }
 
@@ -968,6 +989,34 @@ impl Layer {
             None
         };
         Ok(Page { records, next })
+    }
+
+    /// Whether `package`'s one-time replay of `ty` is marked done.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn marked(&self, package: &str, ty: Type) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM mark WHERE package = ?1 AND type = ?2",
+                params![package, ty.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Marks `package`'s one-time replay of `ty` done at `now`; marking it again keeps the first.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn mark(&mut self, package: &str, ty: Type, now: i64) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO mark (package, type, at) VALUES (?1, ?2, ?3)",
+            params![package, ty.as_str(), now],
+        )?;
+        Ok(())
     }
 
     /// The kept previous versions of record `id`, oldest first.
