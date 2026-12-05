@@ -34,8 +34,8 @@ Sleep (msgs 16472, 16474):
 - The source of truth for sleep is the record in Paseka; Garmin is one raw source among many.
 - Night sleep and naps are separate records, each with its sources. The same night from several
   sources is one record with all its sources, as weigh-ins are.
-- Inputs: any connector (Garmin first, from the Personal API's daily sleep and nap data) and the
-  owner's own words in the chat or on the web:
+- Inputs: any connector (Garmin first, from the Personal API's daily sleep data) and the owner's
+  own words in the chat or on the web:
 
 > «лёг в 1:30, встал в 9» (went to bed at 1:30, got up at 9)
 
@@ -123,7 +123,8 @@ sent `deleted`), `primary_changed`, `owner_corrected`, `owner_deleted` and `impo
   in place and recomputes the shown value (`source_changed` when it changes).
 - A source's `deleted` marks its path `removed` (kept); the shown value is recomputed from the
   live paths; a record with no live path and no correction is deleted (`source_removed`). A removed
-  path delivered again without `deleted` is live again.
+  path delivered again without `deleted` is live again, and a record that `source_removed` deleted
+  is live again with it (`source_changed`); a record the owner deleted never is.
 - The owner's correction (section 7) changes the shown time or value with a reason; the record is
   `corrected` and no later delivery changes what the owner set. The owner's deletion marks the
   record deleted with a reason; its paths stay with it, and a redelivery of one of them never
@@ -158,7 +159,8 @@ workouts are merged in activity. Changing it recomputes the type's records (`pri
   that night is a record of its own.
 - What the record shows, by groups of fields:
   - the interval and `kind`: the owner's correction; else the hand entry's; else the primary
-    source's; else the first linked connector's;
+    source's; else the first linked connector's (the hand entry before the device is this
+    record's own choice, put to the owner; the owner's answer replaces it by an amendment);
   - the measures (`asleep_s`, the four stages, `score`, `source_type`), as one group from one path:
     the primary source's; else the first linked connector's that has them; never the hand entry's,
     which has none, and never mixed from two paths.
@@ -226,9 +228,12 @@ schema = "schema/types/glucose.json"
 - Writing is ADR-0160's event `data.<type>` with `{"records": [...]}`, at most 100 records, from a
   package that writes the type, after the run committed its store; the host checks each record as
   `host/data.rs` does. A delivered type goes through the outbox to its readers' tools as before.
-  A stored type is filed into the layer when the host takes the run's response, in one layer
-  transaction per event, and is never put in the outbox. An owner's entry by hand is the writer's
-  record with `<what>` `hand` (`activity:hand:<id>`).
+  A stored type's event also goes into the outbox, in the same `host.sqlite` transaction in which
+  the host takes the run's events, with one delivery to the layer (listener `core`); the delivery
+  loop files it into `data.sqlite` in one layer transaction and then marks the delivery done. The
+  outbox is the durable queue: a crash after the layer's commit and before the mark files the event
+  again, which is idempotent on `source_ref`, and a crash before the layer's commit loses nothing.
+  An owner's entry by hand is the writer's record with `<what>` `hand` (`activity:hand:<id>`).
 - Reading is a C12 `Call` to the host's tool `data_query`, open to a package that reads the type,
   in any run that may call: `type`, a range of days `from` and `to` (by the record's `day`) or
   `ids`, `deleted` (false by default), `after` and `limit` (at most 500). The host answers from
@@ -245,8 +250,8 @@ schema = "schema/types/glucose.json"
 The host's tool `data_correct`, by `Call`, is open to a package that writes the type, in a run of
 face `agent` or `client` (the owner acting), for `weight`, `sleep` and user types: `type`, `id`, the
 `revision` the owner saw (optional; when given and not current, refused as stale), the corrected
-time or value fields, and `reason` (required); or `delete` with `reason`. It answers the record after the change. Activity's
-`activity_weight_correct` keeps its name and arguments and calls it.
+time or value fields, and `reason` (required); or `delete` with `reason`. It answers the record
+after the change. Activity's `activity_weight_correct` keeps its name and arguments and calls it.
 
 ### 8. Subscription and backfill
 
@@ -266,6 +271,9 @@ time or value fields, and `reason` (required); or `delete` with `reason`. It ans
   the layer), the host calls its `replay` once, so a writer's records from before (nutrition's
   meals) reach the layer without a subscriber.
 - When a type loses its last reader, connectors stop fetching it; the layer keeps its records.
+  When it gains a reader again, a connector that fetched it before reads it from the last day it
+  fetched to today on its next sync, so the gap is filled, and sends it.
+- Replays of a type held for its import (section 10) are called only after the import is done.
 
 ### 9. User types
 
@@ -307,39 +315,77 @@ time or value fields, and `reason` (required); or `delete` with `reason`. It ans
   sends the hand entry as a `data.weight` record (`activity:hand:<id>`, the owner's words in it)
   after checking the duplicate within the hour by `data_query`; `activity_weight_correct` calls
   `data_correct`; `activity_weight` reads with `data_query`. Its answers keep their shape.
-- The move: the host, when a package first runs with an `import` of a type (marked per package and
-  type in the layer), calls that tool with face `host` and `after`, page by page, until a page has
-  no `next`. A page (C12 `DataImportPage`) carries records in the layer's own form: each weigh-in
-  of `weigh_in` with its time, shown weight, `corrected`, `deleted`, every `weigh_in_source` row as
-  a path (its `source`, `source_ref`, grams and time as delivered, `source_type`, words,
-  `seen_at`), and every `weigh_in_revision` row with its time, previous version, reason and cause
-  (the export maps its reasons: a second source or the owner's hand entry `source_added`, a path
-  sent again changed `source_changed`, the primary source changed `primary_changed`, others
-  `owner_corrected` or `owner_deleted`). Hand refs `hand:<id>` become `activity:hand:<id>`. Each
-  page is one layer transaction; a record whose paths the layer already holds is skipped, so a
-  crash resumes without doubles. One more revision per record, cause `imported`, marks the move.
-  The host sets `primary_source` from activity's setting of the same name once.
+- The import runs inside the package's enable, right after its migration and before the package
+  is marked enabled with its new version (ADR-0129 section 9; an upgrade of an enabled package is
+  that enable again). An enable whose import fails is refused like a failed migration, with its
+  audit line. A package that was never enabled has nothing to import: its mark is set without a
+  call. An installed package that is off and was enabled before holds the type (below) until it is
+  turned on or removed.
+- One rule orders the move, enforced in one place, the layer's delivery in the host's delivery
+  loop: while an installed package declares an `import` of a stored type whose mark is not set,
+  the type is held. Held means: no record of the type is filed (every writer's `data.<type>` event
+  stays in the outbox with its layer delivery not yet due; a held delivery is not an attempt and
+  never expires), no replay of the type is called, and `data_query` and `data_correct` of the type
+  are refused with `unavailable` ("being moved"). The import's own pages are the only records
+  filed while the type is held. When the import's last page sets the mark, the held deliveries
+  become due in their outbox order and the replays due for the type are called. So on an upgrade,
+  Garmin's weigh-ins sent by its hourly job or its replay before activity's enable wait in the
+  outbox, and after the import they arrive as redeliveries of the paths the import brought: the
+  same values change nothing, other values are `source_changed` and never override a correction.
+  `activity_weight_log` cannot run before the import: until activity's enable finishes, activity
+  refuses every call because its store is not migrated, and after it the mark is set.
+- The move: the host calls the `import` tool with face `host` and `after`, page by page, until a
+  page has no `next`. A page (C12 `DataImportPage`) carries records in the layer's own form: each
+  weigh-in of `weigh_in` with its time, shown weight, `corrected`, `deleted`, every
+  `weigh_in_source` row as a path (its `source`, `source_ref`, grams and time as delivered,
+  `source_type`, words, `seen_at`), and every `weigh_in_revision` row with its time, previous
+  version, reason and cause (the export maps its reasons: a second source or the owner's hand entry
+  `source_added`, a path sent again changed `source_changed`, the primary source changed
+  `primary_changed`, others `owner_corrected` or `owner_deleted`). Hand refs `hand:<id>` become
+  `activity:hand:<id>`. Each page is one layer transaction. Because nothing else of the type is
+  filed before the mark, a path the layer holds during the import came from an earlier page of the
+  same import, so a record whose paths the layer already holds is one that page filed whole, and
+  skipping it resumes after a crash without doubles. One more revision per record, cause `imported`,
+  marks the move. The host sets `primary_source` from activity's setting of the same name once.
 - Activity 0.4.0's migration keeps the three tables untouched; activity reads and writes weight only
   through the layer. A later activity version drops them and the export tool, once a deployment has
   confirmed the move.
-- The deployment backs up programs, packages, `host.sqlite` and every store; after the upgrade the
-  layer must hold as many `weight` records, live and deleted, as activity's `weigh_in` rows, each
-  `source_ref` once, as many revisions plus one `imported` per record, and `activity_weight` must
-  answer what it answered before. The rollback restores all of them and removes `data.sqlite`.
+- The deployment backs up programs, packages, `host.sqlite` and every store; after the upgrade it
+  counts imported refs only, since new weigh-ins may be filed after the mark: the records with an
+  `imported` revision are as many as activity's `weigh_in` rows, live and deleted; each
+  `source_ref` of `weigh_in_source` (hand refs rewritten) is in the layer once; each imported
+  record has its `weigh_in_revision` rows plus one `imported`; and `activity_weight` answers for
+  the days before the upgrade what it answered before. The rollback restores all of them and
+  removes `data.sqlite`.
 - The synthetic proof: a test of `crates/core/tests/plugins.rs` with the real activity program
   builds a store with activity's migrations up to `0007-weight.sql` and synthetic weigh-ins (by hand
   only, Garmin only, Garmin and hand joined, two Garmin weigh-ins of one morning, one corrected, one
-  deleted, revisions of every cause, `primary_source` set), enables activity 0.4.0, and checks
-  against those rows: every weigh-in, path and revision is in the layer with its values, the
-  deleted one deleted, the corrected one corrected, and a second import files nothing.
+  deleted, revisions of every cause, `primary_source` set) and puts activity 0.4.0's package in
+  place. Before activity's enable, a writer package named `garmin` (the scripted fake plugin)
+  sends `data.weight` records and a replay of them with `garmin:weight:*` refs that overlap the
+  fixture's, among them the path of a corrected Garmin-only weigh-in (with Garmin's raw grams) and
+  the Garmin path of a Garmin and hand joined weigh-in; the test checks that the layer holds no
+  `weight` record and `data_query` of `weight` is refused. It then enables activity 0.4.0 and
+  checks against the fixture's rows: every weigh-in, path and revision of the 0.3.0 tables is in
+  the layer with its values; the deleted one deleted; the corrected one corrected and still
+  showing the owner's weight after Garmin's held records are filed; the joined one has both its
+  Garmin and its hand path, the hand path with its words; no `source_ref` is doubled; and a second
+  import files nothing.
 - Activity and nutrition both read `weight`; nutrition declares `[[reads]] type = "weight"` without
   a tool. Which of nutrition's answers use it is not decided here.
 - Nutrition 0.2.0 declares `[[writes]] type = "meal"` with `replay = "nutrition_replay"`, which
   sends every stored meal (section 8); it sends a meal after each write that changes it. Its
   catalogue, dishes, portions and items stay in its store; only meals are published.
-- Garmin writes `weight` (renamed) and `sleep`: the night (`garmin:sleep:<calendar date>`) and each
-  nap (`garmin:nap:<its start, Unix seconds>`) with the interval, the measures it has and
-  `source_type`, fetched only while `sleep` is subscribed.
+- Garmin writes `weight` (renamed) and `sleep` nights only, fetched only while `sleep` is
+  subscribed: `GET /wellness-service/wellness/dailySleep?date=YYYY-MM-DD`, one request per date
+  (a history read is one request per day), answers one flat night object. Its record:
+  `source_ref` `garmin:sleep:<calendarDate>`, `kind` `night`, the interval from
+  `sleepStartTimestampGMT` and `sleepEndTimestampGMT` (epoch milliseconds) with each offset from
+  the matching `...Local` value, `asleep_s` from `sleepTimeSeconds`, the four stages from
+  `deep/light/rem/awakeSleepSeconds`, and `score` from `sleepScores` when present.
+- Garmin writes no nap record: the path has no nap list and no nap times. `napTimeSeconds`, a total
+  without an interval, is dropped. Naps come from the owner's hand entries, and later from
+  connectors that deliver them as intervals.
 - Which package takes the owner's sleep by hand and shows sleep is not decided here; whichever it is
   writes `sleep` with a `<what>` `hand` record and corrects it through `data_correct`.
 
@@ -348,9 +394,9 @@ time or value fields, and `reason` (required); or `delete` with `reason`. It ans
 They stay on ADR-0160's delivery in this sprint. Activity is their only reader, and their merge
 (ADR-0160 section 5) builds the owner's journal entries of the owner's kinds from device records
 through the per-sport answers; moving them means splitting activity's entries from the device
-records and moving 1619 records with their links, for no second reader. They become stored types, with their
-merge moved into the layer, by their own ADR when a second reader needs them (nutrition's kcal
-burned, or a training plugin).
+records and moving 1619 records with their links, for no second reader. They become stored
+types, with their merge moved into the layer, by their own ADR when a second reader needs them
+(nutrition's kcal burned, or a training plugin).
 
 ### 12. C12 versions
 
