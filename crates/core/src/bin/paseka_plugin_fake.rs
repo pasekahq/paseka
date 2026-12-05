@@ -2,7 +2,8 @@
 //! `migrate` and `seed` with `{}`, `fake_context` with the request's context, face,
 //! `on_behalf_of`, broker, secrets and subscribed types, `fake_call`
 //! (`{"tool": ..., "args": {...}}`) by writing one `Call` line and answering the host's
-//! `CallResult` as its result, `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
+//! `CallResult` as its result (without `args.tool`, the call of `call.json` in its store, its
+//! `CallResult` added to `answers` there, or none without that file), `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
 //! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
 //! `args.events`, `fake_refuse` with a refusal, and `fake_import` by adding its args to `imports`
@@ -99,20 +100,10 @@ fn main() -> ExitCode {
             }
             json!({})
         }
-        (Some("call"), "fake_call") => {
-            let call = json!({
-                "type": "call",
-                "tool": request["args"]["tool"],
-                "args": request["args"]["args"],
-            });
-            if writeln!(out, "{call}").and_then(|()| out.flush()).is_err() {
-                return ExitCode::from(1);
-            }
-            match lines.next() {
-                Some(Ok(answer)) => serde_json::from_str(&answer).unwrap_or(Value::Null),
-                _ => return ExitCode::from(1),
-            }
-        }
+        (Some("call"), "fake_call") => match relay(&request, &mut out, &mut lines) {
+            Ok(answer) => answer,
+            Err(_) => return ExitCode::from(1),
+        },
         _ => json!({}),
     };
     let response = json!({"type": "response", "ok": true, "result": result});
@@ -120,6 +111,40 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
     }
+}
+
+/// The result of `fake_call`: the `CallResult` of the call of `args`, or of `call.json` in the
+/// store (then also added to `answers` there), or `{}` without that file.
+fn relay(
+    request: &Value,
+    out: &mut impl Write,
+    lines: &mut impl Iterator<Item = io::Result<String>>,
+) -> io::Result<Value> {
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    let scripted = if request["args"]["tool"].is_string() {
+        None
+    } else {
+        let Ok(text) = std::fs::read_to_string(store.join("call.json")) else {
+            return Ok(json!({}));
+        };
+        Some(serde_json::from_str::<Value>(&text)?)
+    };
+    let asked = scripted.as_ref().unwrap_or(&request["args"]);
+    let call = json!({"type": "call", "tool": asked["tool"], "args": asked["args"]});
+    writeln!(out, "{call}")?;
+    out.flush()?;
+    let line = lines
+        .next()
+        .ok_or_else(|| io::Error::other("no CallResult"))??;
+    let answer: Value = serde_json::from_str(&line)?;
+    if scripted.is_some() {
+        let mut kept = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(store.join("answers"))?;
+        writeln!(kept, "{answer}")?;
+    }
+    Ok(answer)
 }
 
 /// The response of `fake_import`, after its args are added to `imports`.

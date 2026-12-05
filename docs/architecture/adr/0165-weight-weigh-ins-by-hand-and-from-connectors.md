@@ -38,24 +38,20 @@ ADR-0160 section 2's table gains one row:
 The host checks a `weigh_in` record as it checks the others (its `source_ref` belongs to the
 emitter, `at` carries its offset, `day` is a date) and drops a bad one with its audit line.
 
-### 2. Weigh-ins in `activity`: their own table, not a kind
+### 2. Weigh-ins in `activity`: not a kind
 
-- A weigh-in is one row of `weigh_in` (migration `0007-weight.sql`): the weight in grams, when
-  (Unix seconds, the local wall time and the logical day under `day_start`), a revision and a
-  deleted mark. Each path it came by is one row of `weigh_in_source`: the owner's hand entry
-  (`source` `hand`, `source_ref` `hand:<weigh-in id>`, with his words) or a connector's record
-  (its connector, its `source_ref`, its weight and time as delivered).
+- The core's data layer keeps and merges every weigh-in, the owner's hand entries and the
+  connectors' records alike; activity sends, corrects and reads them through it (ADR-0167
+  section 10). The rules below are the layer's for the type `weight`.
 - **By hand**: `activity_weight_log` (faces `agent` and `client`) with the weight in kg as the
   owner said it (decimal text, never through a float), and optionally the local time (`HH:MM` or
   `YYYY-MM-DD HH:MM`, or the web form's `day` and `time`); now by default, never in the future. The
   same weight by hand within the hour is refused as a duplicate unless `force`, as `activity_log`
   does. `activity_weight_correct` changes a weigh-in's weight or time with a reason, keeping the
-  previous version in `weigh_in_revision`, or deletes one; a corrected value is the owner's and no
-  later record overrides it.
-- **From connectors**: activity declares `[[consumes]] type = "weigh_in"`; `activity_data` files
-  each record by its `source_ref`, so a redelivery or a replay updates its path in place and
-  never doubles. A record it cannot take (a weight outside 1 to 500 kg) is skipped and named in
-  the answer; the rest of the event is filed.
+  previous version, or deletes one; a corrected value is the owner's and no later record
+  overrides it.
+- **From connectors**: each record is kept by its `source_ref`, so a redelivery or a replay
+  updates its path in place and never doubles.
 - A correction's bare `HH:MM` is a time of the weigh-in's own date, never of today.
 - **The same weigh-in by two paths is one weigh-in.** A record (or a hand entry) joins a live
   weigh-in that has no path of its own source when their times are at most 3 hours apart and

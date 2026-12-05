@@ -135,10 +135,6 @@
     "en": "{title}: {line}.",
     "ru": "{title} — это {line}."
   },
-  "weight.joined": {
-    "en": "This is the weigh-in a source already sent: it is one weigh-in with both sources.",
-    "ru": "Это то же взвешивание, что уже пришло из источника: записано одно, с обоими источниками."
-  },
   "weight.logged": {
     "en": "The weight is logged.",
     "ru": "Вес записан."

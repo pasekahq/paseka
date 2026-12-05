@@ -11,8 +11,15 @@ use std::path::{Path, PathBuf};
 use paseka_contracts::generated::c12::{
     Context, ContextLang, GoalState, Op, RefusalCode, Request, RequestFace, RequestType, Response,
 };
-use paseka_plugin_activity::{handle, time};
+use paseka_plugin_activity::time;
 use serde_json::{Map, Value, json};
+
+/// The program's response to `request`; these tools call no host tool.
+fn handle(request: &Request) -> Response {
+    paseka_plugin_activity::handle(request, &mut |tool, _| {
+        panic!("{tool}: no host call expected")
+    })
+}
 
 struct Scratch(PathBuf);
 

@@ -599,6 +599,7 @@ fn c11_fixtures_match_the_types() {
 fn c12_fixtures_match_the_types() {
     use paseka_contracts::generated::c12 as c;
     roundtrip::<c::Call>("c12/valid/Call.basic.json");
+    roundtrip::<c::Call>("c12/valid/Call.data_correct.json");
     roundtrip::<c::Call>("c12/valid/Call.data_query.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
@@ -621,6 +622,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.granted.json");
     roundtrip::<c::ConnectorGrant>("c12/valid/ConnectorGrant.refused.json");
     roundtrip::<c::DataChangePayload>("c12/valid/DataChangePayload.deleted.json");
+    roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.delete.json");
+    roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.weight.json");
     roundtrip::<c::DataImport>("c12/valid/DataImport.after.json");
     roundtrip::<c::DataImport>("c12/valid/DataImport.first.json");
     roundtrip::<c::DataImportPage>("c12/valid/DataImportPage.last.json");
@@ -629,6 +632,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.ids.json");
     roundtrip::<c::DataQueryResult>("c12/valid/DataQueryResult.page.json");
     roundtrip::<c::DataRecord>("c12/valid/DataRecord.meal.json");
+    roundtrip::<c::DataRecord>("c12/valid/DataRecord.weight.json");
     roundtrip::<c::EveningBlock>("c12/valid/EveningBlock.food.json");
     roundtrip::<c::Event>("c12/valid/Event.data_meal_change.json");
     roundtrip::<c::Event>("c12/valid/Event.data_weight.json");
@@ -669,6 +673,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::StepsDayPayload>("c12/valid/StepsDayPayload.two.json");
     roundtrip::<c::View>("c12/valid/View.web.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
+    roundtrip::<c::Weight>("c12/valid/Weight.deleted.json");
+    roundtrip::<c::Weight>("c12/valid/Weight.hand.json");
     roundtrip::<c::Weight>("c12/valid/Weight.minimal.json");
     roundtrip::<c::Weight>("c12/valid/Weight.scale.json");
     roundtrip::<c::WeightPayload>("c12/valid/WeightPayload.two.json");

@@ -18,7 +18,7 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
 activity`; turn it off with `paseka plugin disable activity` (the data is kept). It reads the
-C12 data types `steps_day`, `workout` and `weight` from any connector, such as `garmin` (ADR-0160): the host
+C12 data types `steps_day` and `workout` from any connector, such as `garmin` (ADR-0160): the host
 delivers them to `activity_data`, which keeps each record once by its `source_ref`, so a replay
 never doubles. Two connectors' records of one workout (the same kind, intervals overlapping by at
 least half of the shorter one) or of one day's steps make one entry, which shows field by field
@@ -32,11 +32,16 @@ kind and day (ADR-0152). Without a connector nothing changes.
 
 Weight (ADR-0165) is outside the kinds: no day's sum, no goal, no place in the week's matrix. A
 weigh-in is logged by hand (`activity_weight_log`, from the chat or the tab's form "Log weight")
-or comes from any connector that writes the C12 type `weight`, such as `garmin`. Each path is
-kept by its `source_ref`, so a redelivery never doubles; a hand entry and a connector's record (or
-two connectors' records) at most 3 hours and 0.5 kg apart are one weigh-in, which shows the
-primary source's record, else another connector's, else the hand entry, and names every source.
-The owner's correction (`activity_weight_correct`) wins over any later record. The tab shows the
+or comes from any connector that writes the C12 type `weight`, such as `garmin`. The core's data
+layer keeps every weigh-in (ADR-0167 section 10): the hand entry is a `data.weight` record
+`activity:hand:<id>` with the owner's words, checked first by `data_query` against the same weight
+by hand within the hour. Each path is kept by its `source_ref`, so a redelivery never doubles; a
+hand entry and a connector's record (or two connectors' records) at most 3 hours and 0.5 kg apart
+are one weigh-in, which shows the primary source's record (the core setting `primary_source`),
+else another connector's, else the hand entry, and names every source. The owner's correction
+(`activity_weight_correct`, the host's `data_correct`) wins over any later record. The tab shows the
 last weigh-in with its change over 30 days, the weight of each day over 90 days (the day's last
 weigh-in; a day without one is unknown, never 0) on a chart that starts at the whole kilogram under
-the period's lowest, and the weigh-ins with their sources.
+the period's lowest, and the weigh-ins with their sources, all read by `data_query`. The upgrade
+to 0.4.0 moves the weigh-ins of the store's three weight tables into the layer once
+(`activity_weight_export`, run only by the host) and leaves the tables untouched.

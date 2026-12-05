@@ -1,5 +1,6 @@
 //! The program of the activity product plugin "Sport and movement" (ADR-0141, ADR-0147): one C12
-//! `Request` in, one `Response` out; the store, its migrations, and the tools.
+//! `Request` in, the host's tools called through [`tools::Calls`] while the request may call, one
+//! `Response` out; the store, its migrations, and the tools.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +21,7 @@ use paseka_contracts::generated::c12::{
 };
 use serde_json::{Map, Value, json};
 
-use tools::{Ctx, Fail};
+use tools::{Calls, Ctx, Fail};
 
 fn refused(fail: Fail) -> Response {
     Response {
@@ -81,15 +82,26 @@ fn locale(package: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// The response to `request`.
-pub fn handle(request: &Request) -> Response {
-    match run(request) {
+/// The response to `request`; its tools call the host's through `host`, and a run that may not
+/// call is refused each call.
+pub fn handle(request: &Request, host: &mut Calls<'_>) -> Response {
+    let mut calls = |tool: &str, args: Value| {
+        if request.may_call {
+            host(tool, args)
+        } else {
+            Err(Fail {
+                code: RefusalCode::NotAllowed,
+                message: format!("{tool}: a relayed run may not call the host"),
+            })
+        }
+    };
+    match run(request, &mut calls) {
         Ok((result, events)) => answered(result, events),
         Err(fail) => refused(fail),
     }
 }
 
-fn run(request: &Request) -> Result<(Value, Vec<EventOut>), Fail> {
+fn run(request: &Request, host: &mut Calls<'_>) -> Result<(Value, Vec<EventOut>), Fail> {
     let ctx = context(request)?;
     let mut conn = store::open(Path::new(&request.store)).map_err(tools::internal)?;
     let package = Path::new(&request.package);
@@ -116,7 +128,7 @@ fn run(request: &Request) -> Result<(Value, Vec<EventOut>), Fail> {
             let done = if tool == source::DATA_TOOL {
                 source::consume(&mut conn, &ctx, request.event.as_ref())?
             } else {
-                tools::call(&mut conn, &ctx, tool, &args)?
+                tools::call(&mut conn, &ctx, host, tool, &args)?
             };
             events.extend(done.events);
             Ok((done.result, events))

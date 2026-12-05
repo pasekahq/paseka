@@ -1,21 +1,22 @@
 //! The core data types between the packages that write them and those that read them (ADR-0160
-//! sections 2 and 3, ADR-0167 sections 2, 5, 6, 8 and 10): the host's event namespace `data`,
+//! sections 2 and 3, ADR-0167 sections 2, 4.1, 5 to 8 and 10): the host's event namespace `data`,
 //! each record checked against its C12 type, a routed type's readers, the filing of a kept type
-//! into the data layer with its change events from `core`, the host's tool `data_query`, the
-//! types of a writer that are subscribed, the writers' replays, and a package's import of its own
-//! records with the hold that orders it.
+//! into the data layer under the core's primary source with its change events from `core`, the
+//! host's tools `data_query` and `data_correct`, the types of a writer that are subscribed, the
+//! writers' replays, and a package's import of its own records with the hold that orders it.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    CallResult, CallResultType, DataImportPage, DataQuery, DataQueryResult, DataRecord, DataSource,
-    DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, StepsDay, Weight, Workout,
+    CallResult, CallResultType, DataCorrect, DataImportPage, DataQuery, DataQueryResult,
+    DataRecord, DataSource, DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace,
+    StepsDay, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{DEADLINE, Host, answer, internal, is_day, lock, now, shaped};
-use crate::plugins::layer::{self, Batch, Mark, Query, Select, Time};
+use crate::plugins::layer::{self, Batch, Change, Correction, Mark, Query, Select, Time};
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::{Due, Emitted};
 use crate::plugins::run::{refusal, refused_call};
@@ -33,6 +34,10 @@ pub const LAYER: &str = "core";
 const FILE: &str = "file";
 /// The host's tool that reads the layer.
 pub const QUERY: &str = "data_query";
+/// The host's tool by which the owner corrects or deletes a record of the layer.
+pub const CORRECT: &str = "data_correct";
+/// The longest owner's words a `weight` record carries, in characters.
+const MAX_WORDS: usize = 2_000;
 
 /// Whether event `name` is in the namespace `data`.
 pub fn in_namespace(name: &str) -> bool {
@@ -57,8 +62,9 @@ pub fn delivered(ty: DataType) -> bool {
 /// The layer's type of `ty` when the layer files it; none for a type routed to its readers.
 pub fn layered(ty: DataType) -> Option<layer::Type> {
     match ty {
+        DataType::Weight => Some(layer::Type::Weight),
         DataType::Meal => Some(layer::Type::Meal),
-        DataType::StepsDay | DataType::Workout | DataType::Weight => None,
+        DataType::StepsDay | DataType::Workout => None,
     }
 }
 
@@ -196,6 +202,12 @@ fn check_record(ty: DataType, emitter: &str, record: &Value) -> Result<(), Strin
             }
             if r.source_type.as_ref().is_some_and(|t| !is_key(t, 64)) {
                 return Err("source_type is not a snake case key".to_owned());
+            }
+            if r.words
+                .as_ref()
+                .is_some_and(|w| !(1..=MAX_WORDS).contains(&w.chars().count()))
+            {
+                return Err(format!("words is not 1 to {MAX_WORDS} characters"));
             }
             (r.source_ref, r.day)
         }
@@ -457,11 +469,12 @@ impl Host {
             .get("records")
             .and_then(Value::as_array)
             .ok_or_else(|| internal(format!("event {}: no records", due.outbox_id)))?;
+        let primary = self.primary_source().map_err(internal)?;
         let batch = Batch {
             ty,
             writer: &due.emitter,
             records,
-            primary: None,
+            primary: primary.as_deref(),
             now,
         };
         let filed = lock(&self.layer)
@@ -575,8 +588,9 @@ impl Host {
     }
 
     /// Runs each import of `package` not marked done: its tool with face `host`, page by page
-    /// until a page has no `next`, each page filed in one layer transaction, then the mark.
-    /// Answers the types whose hold this lifted.
+    /// until a page has no `next`, each page filed in one layer transaction, then the package's
+    /// own `primary_source` copied into the core's when that is unset, then the mark. Answers the
+    /// types whose hold this lifted.
     ///
     /// # Errors
     /// An import of a type the layer does not keep, a refused or malformed page, a store error;
@@ -593,6 +607,8 @@ impl Host {
             let filed = self
                 .import_pages(package, data_type, ty, tool, lang)
                 .and_then(|filed| {
+                    self.adopt_primary_source(package.name())
+                        .map_err(internal)?;
                     lock(&self.layer)
                         .mark(package.name(), ty, Mark::Import, now())
                         .map_err(|e| layer_refusal(&e))?;
@@ -762,6 +778,99 @@ impl Host {
                 .transpose()?,
         };
         serde_json::to_value(result).map_err(|e| internal(e.to_string()))
+    }
+
+    /// The answer to `caller`'s `Call` of [`CORRECT`] from a run of `face`: the owner's
+    /// correction or deletion of a layer's record of a type `caller` writes, then the change
+    /// event to the type's readers with a tool.
+    pub(super) fn data_correct(
+        &self,
+        caller: &Package,
+        face: RequestFace,
+        args: &Map<String, Value>,
+    ) -> CallResult {
+        match self.correct_record(caller, face, args) {
+            Ok(result) => CallResult {
+                r#type: CallResultType::Result,
+                tool: CORRECT.to_owned(),
+                ok: true,
+                result: Some(result),
+                refusal: None,
+            },
+            Err(r) => refused_call(CORRECT, r),
+        }
+    }
+
+    fn correct_record(
+        &self,
+        caller: &Package,
+        face: RequestFace,
+        args: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
+        let invalid = |what: String| refusal(RefusalCode::Invalid, format!("{CORRECT}: {what}"));
+        let c: DataCorrect = serde_json::from_value(Value::Object(args.clone()))
+            .map_err(|e| invalid(e.to_string()))?;
+        let name = c.r#type.as_str();
+        if !caller.writes().iter().any(|w| w.r#type == c.r#type) {
+            return Err(refusal(
+                RefusalCode::NotAllowed,
+                format!("{CORRECT}: {} does not write {name}", caller.name()),
+            ));
+        }
+        if !matches!(face, RequestFace::Agent | RequestFace::Client) {
+            return Err(refusal(
+                RefusalCode::NotAllowed,
+                format!(
+                    "{CORRECT}: the owner corrects in a run of face agent or client, not {}",
+                    face.as_str()
+                ),
+            ));
+        }
+        let ty = layered(c.r#type).ok_or_else(|| {
+            invalid(format!(
+                "{name} is delivered to its readers' tools, the core keeps none"
+            ))
+        })?;
+        if self.held().map_err(internal)?.contains(&c.r#type) {
+            return Err(refusal(
+                RefusalCode::Unavailable,
+                format!("{CORRECT}: {name} is being moved"),
+            ));
+        }
+        let mut fields = Map::new();
+        if let Some(at) = c.at {
+            fields.insert("at".to_owned(), Value::from(at));
+        }
+        if let Some(at_local) = c.at_local {
+            fields.insert("at_local".to_owned(), Value::from(at_local));
+        }
+        if let Some(grams) = c.weight_g {
+            fields.insert("weight_g".to_owned(), Value::from(grams));
+        }
+        let change = match (c.delete == Some(true), fields.is_empty()) {
+            (true, true) => Change::Delete,
+            (true, false) => return Err(invalid("delete takes no corrected field".to_owned())),
+            (false, _) => Change::Set(&fields),
+        };
+        let signed =
+            |n: u64| i64::try_from(n).map_err(|_| invalid("a number is too large".to_owned()));
+        let at = now();
+        let record = lock(&self.layer)
+            .correct(&Correction {
+                ty,
+                id: signed(c.id)?,
+                revision: c.revision.map(signed).transpose()?,
+                change,
+                reason: &c.reason,
+                now: at,
+            })
+            .map_err(|e| {
+                let r = layer_refusal(&e);
+                refusal(r.code, format!("{CORRECT}: {}", r.message))
+            })?;
+        self.tell_readers(c.r#type, ty, &[record.id], at)?;
+        let answer = data_record(c.r#type, record)?;
+        serde_json::to_value(answer).map_err(|e| internal(e.to_string()))
     }
 }
 

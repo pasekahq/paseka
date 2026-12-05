@@ -12,7 +12,7 @@ import { Node, Element, makeDocument } from './dom.mjs';
 
 const dir = process.argv[2];
 const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
-const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout', 'weight'], writes: [] };
+const ACTIVITY = { name: 'activity', version: '0.4.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout', 'weight'], writes: ['weight'] };
 const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps, workouts and weigh-ins.', has_program: true, tabs: ['settings'], settings_count: 2, reads: [], writes: ['steps_day', 'workout', 'weight'] };
 const CONNECTED = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'the exchange answered 200' };
 const WEIGHT = {
@@ -46,7 +46,7 @@ const routes = {
   'GET /api/plugins/activity/view/web': function () { return { body: WEB_VIEW }; },
   'POST /api/plugins/activity/calls': function (body) { return { body: { results: body.calls.map(function (c) { return { status: 200, body: ANSWERS[c.tool] || {} }; }) } }; },
   'POST /api/plugins/activity/call/activity_weight': function () { return { body: WEIGHT }; },
-  'POST /api/plugins/activity/call/activity_weight_log': function () { return { body: { logged: WEIGHT.records[1], joined: false, note: 'The weight is logged.' } }; },
+  'POST /api/plugins/activity/call/activity_weight_log': function () { return { body: { logged: { ...WEIGHT.records[1], id: null, revision: null }, note: 'The weight is logged.' } }; },
 };
 ['activity_day', 'activity_waiting', 'activity_period'].forEach(function (tool) {
   routes['POST /api/plugins/activity/call/' + tool] = function () { return { body: ANSWERS[tool] }; };

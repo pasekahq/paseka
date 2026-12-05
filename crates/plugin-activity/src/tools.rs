@@ -49,6 +49,10 @@ impl From<rusqlite::Error> for Fail {
     }
 }
 
+/// The host's tools a run may call (C12 `Call`, ADR-0129 section 7): a tool's name and arguments
+/// in, its result or its refusal out.
+pub type Calls<'a> = dyn FnMut(&str, Value) -> Result<Value, Fail> + 'a;
+
 /// What a tool answers: its result and the events of its change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Done {
@@ -146,6 +150,7 @@ pub fn event(name: &str, day: &str, payload: Value) -> EventOut {
 pub fn call(
     conn: &mut Connection,
     ctx: &Ctx,
+    host: &mut Calls<'_>,
     tool: &str,
     args: &Map<String, Value>,
 ) -> Result<Done, Fail> {
@@ -161,9 +166,10 @@ pub fn call(
         "activity_goals" => report::goals(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_types" => crate::source::types(conn, ctx, &parse(args)?).map(Done::only),
         "activity_source_type_set" => crate::source::type_set(conn, ctx, &parse(args)?),
-        "activity_weight_log" => crate::weight::log(conn, ctx, &parse(args)?),
-        "activity_weight_correct" => crate::weight::correct(conn, ctx, &parse(args)?),
-        "activity_weight" => crate::weight::report(conn, ctx, &parse(args)?).map(Done::only),
+        "activity_weight_log" => crate::weight::log(conn, ctx, host, &parse(args)?),
+        "activity_weight_correct" => crate::weight::correct(ctx, host, &parse(args)?),
+        "activity_weight" => crate::weight::report(ctx, host, &parse(args)?).map(Done::only),
+        crate::weight::EXPORT_TOOL => crate::weight::export(conn, &parse(args)?).map(Done::only),
         crate::source::DATA_TOOL => Err(invalid(format!(
             "{} is called by the host with a data event",
             crate::source::DATA_TOOL

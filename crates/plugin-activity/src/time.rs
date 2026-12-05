@@ -80,6 +80,54 @@ fn local_text(local: i64) -> String {
     )
 }
 
+/// Local seconds since the epoch of `YYYY-MM-DD HH:MM`.
+pub fn parse_local(text: &str) -> Option<i64> {
+    let (day, clock) = text.split_once(' ')?;
+    Some(parse_date(day)? * 86_400 + parse_hhmm(clock)?)
+}
+
+/// RFC 3339 with seconds of Unix time `at` at the UTC offset `offset` (whole minutes).
+pub fn rfc3339(at: i64, offset: i64) -> String {
+    let local = at + offset;
+    let secs = local.rem_euclid(86_400);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let minutes = offset.abs() / 60;
+    format!(
+        "{}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        date(local.div_euclid(86_400)),
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+/// Unix seconds of RFC 3339 with seconds and its offset; a fraction is dropped.
+pub fn instant(text: &str) -> Option<i64> {
+    let day = parse_date(text.get(..10)?)?;
+    if text.as_bytes().get(10) != Some(&b'T') {
+        return None;
+    }
+    let secs = parse_hhmm(text.get(11..16)?)? + text.get(17..19)?.parse::<i64>().ok()?;
+    let mut rest = text.get(19..)?;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        rest = &fraction[digits..];
+    }
+    let offset = if rest == "Z" {
+        0
+    } else {
+        let sign = match rest.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        sign * parse_hhmm(rest.get(1..)?)?
+    };
+    Some(day * 86_400 + secs - offset)
+}
+
 /// Local `YYYY-MM-DD HH:MM` of Unix time `at` at the UTC offset `offset`.
 pub fn local_at(at: i64, offset: i64) -> String {
     local_text(at + offset)
@@ -183,6 +231,22 @@ mod tests {
         assert!(when(Some("8:15"), now, 0, 0).is_err());
         let w = when(None, now, 3 * 3600, 0).unwrap();
         assert_eq!((w.at, w.local.as_str()), (now, "2026-01-15 12:00"));
+    }
+
+    #[test]
+    fn instants_read_their_offset_and_print_back() {
+        assert_eq!(instant("1970-01-01T02:00:00+02:00"), Some(0));
+        assert_eq!(instant("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(instant("1970-01-01T00:00:01.250-01:00"), Some(3_601));
+        assert_eq!(instant("1970-01-01 00:00:00Z"), None);
+        assert_eq!(instant("1970-01-01T00:00:00"), None);
+        assert_eq!(rfc3339(0, -9_000), "1969-12-31T21:30:00-02:30");
+        assert_eq!(
+            instant(&rfc3339(1_768_377_150, 10_800)),
+            Some(1_768_377_150)
+        );
+        assert_eq!(parse_local("1970-01-02 01:30"), Some(91_800));
+        assert_eq!(parse_local("1970-01-02T01:30"), None);
     }
 
     #[test]

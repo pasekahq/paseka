@@ -1,0 +1,46 @@
+{
+  "id": 41,
+  "type": "weight",
+  "revision": 3,
+  "at": "2026-01-14T07:52:00+02:00",
+  "at_local": "2026-01-14 07:52",
+  "day": "2026-01-14",
+  "value": {
+    "weight_g": 78000
+  },
+  "corrected": true,
+  "deleted": false,
+  "sources": [
+    {
+      "source": "scale",
+      "writer": "scale",
+      "source_ref": "scale:weight:1700000000123",
+      "delivered": {
+        "source_ref": "scale:weight:1700000000123",
+        "at": "2026-01-14T07:52:00+02:00",
+        "at_local": "2026-01-14 07:52",
+        "day": "2026-01-14",
+        "weight_g": 78450,
+        "source_type": "index_scale"
+      },
+      "last_seen": 1768370000,
+      "removed": false
+    },
+    {
+      "source": "hand",
+      "writer": "activity",
+      "source_ref": "activity:hand:12",
+      "delivered": {
+        "source_ref": "activity:hand:12",
+        "at": "2026-01-14T08:30:00+02:00",
+        "at_local": "2026-01-14 08:30",
+        "day": "2026-01-14",
+        "weight_g": 78400,
+        "source_type": "chat",
+        "words": "78.4 this morning"
+      },
+      "last_seen": 1768372000,
+      "removed": false
+    }
+  ]
+}

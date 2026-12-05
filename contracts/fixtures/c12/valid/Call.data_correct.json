@@ -1,0 +1,10 @@
+{
+  "type": "call",
+  "tool": "data_correct",
+  "args": {
+    "type": "weight",
+    "id": 41,
+    "weight_g": 78000,
+    "reason": "The scale reads 450 g heavy."
+  }
+}
