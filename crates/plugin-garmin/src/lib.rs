@@ -87,6 +87,7 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
             .get("weight")
             .and_then(Value::as_str)
             .is_none_or(|v| v.trim() != "false"),
+        subscribed: request.subscribed.clone(),
         history_days: setting("history_days")
             .unwrap_or(sync::HISTORY_DAYS)
             .clamp(1, sync::MAX_HISTORY_DAYS),

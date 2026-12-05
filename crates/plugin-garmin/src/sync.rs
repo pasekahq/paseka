@@ -1,11 +1,10 @@
-//! The sync (ADR-0151): the hourly job and the owner's «sync now» read the last days from
-//! Garmin, store what changed and name the changed records, which become `data.<type>` events
-//! (ADR-0160);
-//! the history's import reads every workout and the last days of steps once, after the owner saw
-//! its preview.
+//! The sync (ADR-0151, ADR-0167 section 8): Garmin's requests of steps, workouts and weigh-ins
+//! over given days, what changed stored and named for `data.<type>` events (ADR-0160), and each
+//! written type's fetch state: the last day fetched and whether its history was read.
 
 use std::collections::BTreeSet;
 
+use paseka_contracts::generated::c12::DataType;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -18,9 +17,10 @@ use crate::time::{date, day_of_start, parse_date};
 pub const RECENT_DAYS: i64 = 3;
 /// The most days of one «sync now».
 pub const MAX_SYNC_DAYS: i64 = 14;
-/// Days of steps the history's import reads unless the owner's setting says otherwise.
+/// Days back the steps' history, a type's first history read and a gap fill reach unless the
+/// owner's setting says otherwise.
 pub const HISTORY_DAYS: i64 = 60;
-/// The most days of steps the history's import reads.
+/// The most days back of `history_days`.
 pub const MAX_HISTORY_DAYS: i64 = 365;
 /// The directory under the plugin's state directory whose JSON files `import_files` reads.
 pub const IMPORT_DIR: &str = "import";
@@ -317,19 +317,19 @@ pub fn all_weigh_ins(
     Ok(garmin::parse_weigh_ins(&fetch(conn, source, now, &path)?))
 }
 
-/// Reads the days `from` to `to` (inclusive, day counts) of steps and workouts and stores them.
+/// Reads the steps of the days `from` to `to` (inclusive, day counts) in requests of at most
+/// [`STEPS_SPAN`] days and stores them.
 ///
 /// # Errors
 /// Garmin refused the key, could not be reached, or the store failed.
-pub fn sync_span(
+pub fn sync_steps(
     conn: &Connection,
     source: &mut Source<'_>,
     now: i64,
-    day_start: i64,
     from: i64,
     to: i64,
-) -> Result<Found, Trouble> {
-    let mut found = Found::default();
+    found: &mut Found,
+) -> Result<(), Trouble> {
     let mut start = from;
     while start <= to {
         let end = (start + STEPS_SPAN - 1).min(to);
@@ -341,13 +341,29 @@ pub fn sync_span(
         )?;
         let days = garmin::parse_steps(&answer);
         found.step_days += days.len();
-        store_steps(conn, &days, now, &mut found).map_err(Trouble::Failed)?;
+        store_steps(conn, &days, now, found).map_err(Trouble::Failed)?;
         start = end + 1;
     }
+    Ok(())
+}
+
+/// Reads the workouts of the logical days `from` to `to` (inclusive, day counts), page by page,
+/// and stores them.
+///
+/// # Errors
+/// Garmin refused the key, could not be reached, or the store failed.
+pub fn sync_activities(
+    conn: &Connection,
+    source: &mut Source<'_>,
+    now: i64,
+    day_start: i64,
+    from: i64,
+    to: i64,
+    found: &mut Found,
+) -> Result<(), Trouble> {
     // A workout just after midnight belongs to the day before under `day_start`.
-    let path = garmin::activities_path(0, PAGE, Some(&date(from - 1)), Some(&date(to)));
-    let list = garmin::parse_activities(&fetch(conn, source, now, &path)?);
-    found.activities = list.len();
+    let list = activity_pages(conn, source, now, Some(&date(from - 1)), Some(&date(to)))?;
+    found.activities += list.len();
     let in_span: Vec<Activity> = list
         .into_iter()
         .filter(|a| {
@@ -356,8 +372,7 @@ pub fn sync_span(
                 .is_some_and(|d| (from..=to).contains(&d))
         })
         .collect();
-    store_activities(conn, &in_span, day_start, now, &mut found).map_err(Trouble::Failed)?;
-    Ok(found)
+    store_activities(conn, &in_span, day_start, now, found).map_err(Trouble::Failed)
 }
 
 /// Every workout Garmin lists, page by page (at most [`MAX_PAGES`]), newest first.
@@ -369,13 +384,24 @@ pub fn all_activities(
     source: &mut Source<'_>,
     now: i64,
 ) -> Result<Vec<Activity>, Trouble> {
+    activity_pages(conn, source, now, None, None)
+}
+
+/// The workouts Garmin lists between the dates when given, page by page (at most [`MAX_PAGES`]).
+fn activity_pages(
+    conn: &Connection,
+    source: &mut Source<'_>,
+    now: i64,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<Activity>, Trouble> {
     let mut out = Vec::new();
     for page in 0..MAX_PAGES {
         let answer = fetch(
             conn,
             source,
             now,
-            &garmin::activities_path(page * PAGE, PAGE, None, None),
+            &garmin::activities_path(page * PAGE, PAGE, from, to),
         )?;
         let count = answer.as_array().map_or(0, Vec::len);
         out.extend(garmin::parse_activities(&answer));
@@ -384,6 +410,58 @@ pub fn all_activities(
         }
     }
     Ok(out)
+}
+
+/// What the store keeps of fetching one written type (ADR-0167 section 8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// The logical day of the last run that fetched the type, day count; none when never fetched.
+    pub last_day: Option<i64>,
+    /// Whether the type's history was read.
+    pub history_read: bool,
+}
+
+/// The fetch state of `ty`.
+///
+/// # Errors
+/// A database error, or a stored day that is not `YYYY-MM-DD`.
+pub fn fetched(conn: &Connection, ty: DataType) -> Result<Fetched, String> {
+    let row: Option<(String, bool)> = conn
+        .query_row(
+            "SELECT last_day, history_read FROM fetched WHERE type = ?1",
+            params![ty.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| sql(&e))?;
+    let Some((day, history_read)) = row else {
+        return Ok(Fetched::default());
+    };
+    let last_day =
+        parse_date(&day).ok_or_else(|| format!("store: {} fetched on {day}", ty.as_str()))?;
+    Ok(Fetched {
+        last_day: Some(last_day),
+        history_read,
+    })
+}
+
+/// Records that `ty` was fetched up to `day`, and that its history was read when `history`.
+///
+/// # Errors
+/// A database error.
+pub fn mark_fetched(
+    conn: &Connection,
+    ty: DataType,
+    day: &str,
+    history: bool,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO fetched (type, last_day, history_read) VALUES (?1, ?2, ?3)
+         ON CONFLICT(type) DO UPDATE SET last_day = ?2, history_read = max(history_read, ?3)",
+        params![ty.as_str(), day, history],
+    )
+    .map(|_| ())
+    .map_err(|e| sql(&e))
 }
 
 /// The preview of the history's import: workouts by type with the first date, the days of
