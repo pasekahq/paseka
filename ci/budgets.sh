@@ -169,65 +169,43 @@
 #   paseka-web-loopback to target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web;
 #   paseka-garden-embed to target/x86_64-unknown-linux-gnu/release/paseka-garden-embed;
 #   paseka-garden-embed-native to target/x86_64-unknown-linux-musl/release/paseka-garden-embed)
+# Every section runs by default. PASEKA_BUDGETS_ONLY runs only the sections it names and
+# PASEKA_BUDGETS_SKIP every section but those (not both together; an unknown name fails). A section
+# is named by its notice title: paseka, paseka-inbox (with `paseka status`), paseka-engine,
+# paseka-web (both builds), paseka-tg, paseka-garden, paseka-garden-embed, paseka-memory,
+# paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-garden-embed-native, paseka-backup,
+# paseka-feedback (with its uploader), paseka-plugins (the host and the four plugin programs),
+# paseka-api, paseka-intake; names are separated by spaces. A skipped section reads none of its
+# arguments, so its binaries need not exist. CI splits the sections over the parallel jobs
+# `budgets-1` and `budgets-2` of .github/workflows/ci.yml, each within the 10 notices of a step.
 set -euo pipefail
 
+sections=(paseka paseka-inbox paseka-engine paseka-web paseka-tg paseka-garden paseka-garden-embed paseka-memory
+  paseka-connectors paseka-hive-mcp paseka-priv paseka-garden-embed-native paseka-backup paseka-feedback
+  paseka-plugins paseka-api paseka-intake)
+read -ra only <<<"${PASEKA_BUDGETS_ONLY:-}"
+read -ra skip <<<"${PASEKA_BUDGETS_SKIP:-}"
+if [ "${#only[@]}" -gt 0 ] && [ "${#skip[@]}" -gt 0 ]; then
+  echo "::error::set PASEKA_BUDGETS_ONLY or PASEKA_BUDGETS_SKIP, not both"
+  exit 2
+fi
+for name in "${only[@]}" "${skip[@]}"; do
+  case " ${sections[*]} " in
+    *" $name "*) ;;
+    *) echo "::error::unknown budgets section $name"; exit 2 ;;
+  esac
+done
+selected() {
+  if [ "${#only[@]}" -gt 0 ]; then [[ " ${only[*]} " == *" $1 "* ]]; else [[ " ${skip[*]} " != *" $1 "* ]]; fi
+}
+skipped=()
+for name in "${sections[@]}"; do selected "$name" || skipped+=("$name"); done
+if [ "${#skipped[@]}" -gt 0 ]; then echo "sections skipped: ${skipped[*]}"; fi
+
 bin="${1:-target/x86_64-unknown-linux-musl/release/paseka}"
-max_bytes="${PASEKA_MAX_BINARY_BYTES:-524288}"
-max_rss_kb="${PASEKA_MAX_RSS_KB:-1024}"
-max_start_us="${PASEKA_MAX_START_US:-3000}"
-max_syscalls="${PASEKA_MAX_SYSCALLS:-40}"
 fail=0
 notice() { echo "::notice title=$1 budgets::$2"; }
-
-size=$(stat -c %s "$bin")
-echo "binary: $bin $size bytes (budget $max_bytes)"
-if [ "$size" -gt "$max_bytes" ]; then echo "::error::binary size $size > $max_bytes"; fail=1; fi
-if file "$bin" | grep -q 'dynamically linked'; then echo "::error::binary is dynamically linked, expected static"; fail=1; fi
-
-rss=$( { /usr/bin/time -f '%M' "$bin" --version >/dev/null; } 2>&1 | tail -1)
-echo "peak RSS of --version: ${rss} kB (budget ${max_rss_kb} kB)"
-if [ "$rss" -gt "$max_rss_kb" ]; then echo "::error::peak RSS ${rss} kB > ${max_rss_kb} kB"; fail=1; fi
-
-start=$(python3 - "$bin" <<'PY'
-import subprocess, sys, time
-t = []
-for _ in range(300):
-    a = time.perf_counter()
-    subprocess.run([sys.argv[1], "--version"], stdout=subprocess.DEVNULL, check=True)
-    t.append(time.perf_counter() - a)
-t.sort()
-print(int(t[len(t) // 2] * 1e6))
-PY
-)
-echo "cold start of --version: median ${start} us incl. spawn (budget ${max_start_us} us)"
-if [ "$start" -gt "$max_start_us" ]; then echo "::error::cold start ${start} us > ${max_start_us} us"; fail=1; fi
-
-if command -v strace >/dev/null; then
-  trace=$(mktemp)
-  strace -f -c -o "$trace" "$bin" --version >/dev/null
-  calls=$(awk '$NF == "total" {print $4}' "$trace")
-  opens=$(awk '$NF ~ /^open/ {s += $4} END {print s + 0}' "$trace")
-  echo "syscalls of --version: ${calls} (budget ${max_syscalls}), file opens: ${opens} (budget 0)"
-  if [ "$calls" -gt "$max_syscalls" ]; then echo "::error::syscalls ${calls} > ${max_syscalls}"; fail=1; fi
-  if [ "$opens" -gt 0 ]; then echo "::error::--version opened ${opens} files"; fail=1; fi
-  rm -f "$trace"
-else
-  echo "::warning::strace not installed; syscall budget not checked"
-fi
-notice paseka "binary $size B (budget $max_bytes B); --version peak RSS $rss kB (budget $max_rss_kb kB); cold start median $start us (budget $max_start_us us); syscalls ${calls:-unchecked} (budget $max_syscalls)"
-
-inbox="${2:-$(dirname "$bin")/paseka-inbox}"
-inbox_max_bytes="${PASEKA_INBOX_MAX_BINARY_BYTES:-2621440}"
-inbox_max_rss_kb="${PASEKA_INBOX_MAX_RSS_KB:-4096}"
-inbox_max_ready_us="${PASEKA_INBOX_MAX_READY_US:-10000}"
-inbox_max_idle_wakeups="${PASEKA_INBOX_MAX_IDLE_WAKEUPS:-0}"
-inbox_max_p99_us="${PASEKA_INBOX_MAX_PUBLISH_P99_US:-50000}"
-inbox_max_write_bytes="${PASEKA_INBOX_MAX_WRITE_BYTES:-131072}"
-
-size=$(stat -c %s "$inbox")
-echo "binary: $inbox $size bytes (budget $inbox_max_bytes)"
-if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
-if file "$inbox" | grep -q 'dynamically linked'; then echo "::error::paseka-inbox is dynamically linked, expected static"; fail=1; fi
+measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$run"; }
 
 work=$(mktemp -d -p /var/tmp paseka-budgets.XXXXXX)
 trap 'rm -rf "$work"' EXIT
@@ -237,481 +215,571 @@ case "$fs_type" in
   tmpfs | ramfs) echo "::error::$work is on $fs_type, the daemon budgets need the runner disk"; exit 1 ;;
 esac
 
-if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work"); then
-  echo "::error::paseka-inbox load run failed"
-  exit 1
+if selected paseka; then
+  max_bytes="${PASEKA_MAX_BINARY_BYTES:-524288}"
+  max_rss_kb="${PASEKA_MAX_RSS_KB:-1024}"
+  max_start_us="${PASEKA_MAX_START_US:-3000}"
+  max_syscalls="${PASEKA_MAX_SYSCALLS:-40}"
+
+  size=$(stat -c %s "$bin")
+  echo "binary: $bin $size bytes (budget $max_bytes)"
+  if [ "$size" -gt "$max_bytes" ]; then echo "::error::binary size $size > $max_bytes"; fail=1; fi
+  if file "$bin" | grep -q 'dynamically linked'; then echo "::error::binary is dynamically linked, expected static"; fail=1; fi
+
+  rss=$( { /usr/bin/time -f '%M' "$bin" --version >/dev/null; } 2>&1 | tail -1)
+  echo "peak RSS of --version: ${rss} kB (budget ${max_rss_kb} kB)"
+  if [ "$rss" -gt "$max_rss_kb" ]; then echo "::error::peak RSS ${rss} kB > ${max_rss_kb} kB"; fail=1; fi
+
+  start=$(python3 - "$bin" <<'PY'
+import subprocess, sys, time
+t = []
+for _ in range(300):
+    a = time.perf_counter()
+    subprocess.run([sys.argv[1], "--version"], stdout=subprocess.DEVNULL, check=True)
+    t.append(time.perf_counter() - a)
+t.sort()
+print(int(t[len(t) // 2] * 1e6))
+PY
+  )
+  echo "cold start of --version: median ${start} us incl. spawn (budget ${max_start_us} us)"
+  if [ "$start" -gt "$max_start_us" ]; then echo "::error::cold start ${start} us > ${max_start_us} us"; fail=1; fi
+
+  if command -v strace >/dev/null; then
+    trace=$(mktemp)
+    strace -f -c -o "$trace" "$bin" --version >/dev/null
+    calls=$(awk '$NF == "total" {print $4}' "$trace")
+    opens=$(awk '$NF ~ /^open/ {s += $4} END {print s + 0}' "$trace")
+    echo "syscalls of --version: ${calls} (budget ${max_syscalls}), file opens: ${opens} (budget 0)"
+    if [ "$calls" -gt "$max_syscalls" ]; then echo "::error::syscalls ${calls} > ${max_syscalls}"; fail=1; fi
+    if [ "$opens" -gt 0 ]; then echo "::error::--version opened ${opens} files"; fail=1; fi
+    rm -f "$trace"
+  else
+    echo "::warning::strace not installed; syscall budget not checked"
+  fi
+  notice paseka "binary $size B (budget $max_bytes B); --version peak RSS $rss kB (budget $max_rss_kb kB); cold start median $start us (budget $max_start_us us); syscalls ${calls:-unchecked} (budget $max_syscalls)"
 fi
-measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$run"; }
-cycles=$(measured cycles)
-idle_seconds=$(measured idle_seconds)
 
-ready=$(measured ready_us)
-echo "paseka-inbox ready: median ${ready} us of $(measured ready_restarts) restarts on the initialised root $(measured ready_root), spawn to the first 200 of health (budget ${inbox_max_ready_us} us)"
-if [ "$ready" -gt "$inbox_max_ready_us" ]; then echo "::error::paseka-inbox ready ${ready} us > ${inbox_max_ready_us} us"; fail=1; fi
+if selected paseka-inbox; then
+  inbox="${2:-$(dirname "$bin")/paseka-inbox}"
+  inbox_max_bytes="${PASEKA_INBOX_MAX_BINARY_BYTES:-2621440}"
+  inbox_max_rss_kb="${PASEKA_INBOX_MAX_RSS_KB:-4096}"
+  inbox_max_ready_us="${PASEKA_INBOX_MAX_READY_US:-10000}"
+  inbox_max_idle_wakeups="${PASEKA_INBOX_MAX_IDLE_WAKEUPS:-0}"
+  inbox_max_p99_us="${PASEKA_INBOX_MAX_PUBLISH_P99_US:-50000}"
+  inbox_max_write_bytes="${PASEKA_INBOX_MAX_WRITE_BYTES:-131072}"
 
-echo "paseka-inbox first start: median $(measured first_start_us) us of $(measured first_starts) fresh roots, spawn to the first 200 of health (no budget)"
+  size=$(stat -c %s "$inbox")
+  echo "binary: $inbox $size bytes (budget $inbox_max_bytes)"
+  if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
+  if file "$inbox" | grep -q 'dynamically linked'; then echo "::error::paseka-inbox is dynamically linked, expected static"; fail=1; fi
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-inbox peak RSS (VmHWM) after ${cycles} cycles: ${hwm} kB (budget ${inbox_max_rss_kb} kB)"
-if [ "$hwm" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka-inbox peak RSS ${hwm} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
+  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work"); then
+    echo "::error::paseka-inbox load run failed"
+    exit 1
+  fi
+  cycles=$(measured cycles)
+  idle_seconds=$(measured idle_seconds)
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-inbox voluntary context switches of all $(measured idle_threads) threads of serve with inbox.deliver in ${idle_seconds} s idle: ${wakeups} (budget ${inbox_max_idle_wakeups})"
-if [ "$wakeups" -gt "$inbox_max_idle_wakeups" ]; then echo "::error::paseka-inbox woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-deliver_hwm=$(measured deliver_vmhwm_kb)
-echo "paseka-inbox peak RSS (VmHWM) of serve with inbox.deliver after ${idle_seconds} s idle: ${deliver_hwm} kB (budget ${inbox_max_rss_kb} kB)"
-if [ "$deliver_hwm" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka-inbox serve with inbox.deliver peak RSS ${deliver_hwm} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
+  ready=$(measured ready_us)
+  echo "paseka-inbox ready: median ${ready} us of $(measured ready_restarts) restarts on the initialised root $(measured ready_root), spawn to the first 200 of health (budget ${inbox_max_ready_us} us)"
+  if [ "$ready" -gt "$inbox_max_ready_us" ]; then echo "::error::paseka-inbox ready ${ready} us > ${inbox_max_ready_us} us"; fail=1; fi
 
-p50=$(measured publish_p50_us)
-p99=$(measured publish_p99_us)
-echo "paseka-inbox publish p99 over ${cycles} connections: ${p99} us, p50 ${p50} us (budget p99 ${inbox_max_p99_us} us)"
-if [ "$p99" -gt "$inbox_max_p99_us" ]; then echo "::error::paseka-inbox publish p99 ${p99} us > ${inbox_max_p99_us} us"; fail=1; fi
+  echo "paseka-inbox first start: median $(measured first_start_us) us of $(measured first_starts) fresh roots, spawn to the first 200 of health (no budget)"
 
-written=$(measured write_bytes_per_event)
-echo "paseka-inbox write bytes per event (wchar over ${cycles} cycles): ${written} B (budget ${inbox_max_write_bytes} B)"
-if [ "$written" -gt "$inbox_max_write_bytes" ]; then echo "::error::paseka-inbox writes ${written} B per event > ${inbox_max_write_bytes} B"; fail=1; fi
-if ! status_run=$(python3 "$(dirname "$0")/status_run.py" "$bin" "$work"); then
-  echo "::error::paseka status run failed"
-  exit 1
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-inbox peak RSS (VmHWM) after ${cycles} cycles: ${hwm} kB (budget ${inbox_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka-inbox peak RSS ${hwm} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-inbox voluntary context switches of all $(measured idle_threads) threads of serve with inbox.deliver in ${idle_seconds} s idle: ${wakeups} (budget ${inbox_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$inbox_max_idle_wakeups" ]; then echo "::error::paseka-inbox woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  deliver_hwm=$(measured deliver_vmhwm_kb)
+  echo "paseka-inbox peak RSS (VmHWM) of serve with inbox.deliver after ${idle_seconds} s idle: ${deliver_hwm} kB (budget ${inbox_max_rss_kb} kB)"
+  if [ "$deliver_hwm" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka-inbox serve with inbox.deliver peak RSS ${deliver_hwm} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
+
+  p50=$(measured publish_p50_us)
+  p99=$(measured publish_p99_us)
+  echo "paseka-inbox publish p99 over ${cycles} connections: ${p99} us, p50 ${p50} us (budget p99 ${inbox_max_p99_us} us)"
+  if [ "$p99" -gt "$inbox_max_p99_us" ]; then echo "::error::paseka-inbox publish p99 ${p99} us > ${inbox_max_p99_us} us"; fail=1; fi
+
+  written=$(measured write_bytes_per_event)
+  echo "paseka-inbox write bytes per event (wchar over ${cycles} cycles): ${written} B (budget ${inbox_max_write_bytes} B)"
+  if [ "$written" -gt "$inbox_max_write_bytes" ]; then echo "::error::paseka-inbox writes ${written} B per event > ${inbox_max_write_bytes} B"; fail=1; fi
+  if ! status_run=$(python3 "$(dirname "$0")/status_run.py" "$bin" "$work"); then
+    echo "::error::paseka status run failed"
+    exit 1
+  fi
+  status_measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$status_run"; }
+  status_calls=$(status_measured status_syscalls)
+  status_opens=$(status_measured status_opens)
+  status_rss=$(status_measured status_rss_kb)
+  echo "paseka status against fake daemons: syscalls ${status_calls} (no budget), file opens ${status_opens} (budget 1), peak RSS ${status_rss} kB (budget ${inbox_max_rss_kb} kB)"
+  if [ "$status_opens" -ne 1 ]; then echo "::error::paseka status opened ${status_opens} files, expected 1"; fail=1; fi
+  if [ "$status_rss" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka status peak RSS ${status_rss} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
+  notice paseka-inbox "binary $size B (budget $inbox_max_bytes B); VmHWM after $cycles cycles $hwm kB (budget $inbox_max_rss_kb kB); ready median $ready us (budget $inbox_max_ready_us us); idle wakeups $wakeups (budget $inbox_max_idle_wakeups); serve with inbox.deliver idle VmHWM $deliver_hwm kB (budget $inbox_max_rss_kb kB); publish p99 $p99 us (budget $inbox_max_p99_us us); write $written B per event (budget $inbox_max_write_bytes B); paseka status syscalls $status_calls, file opens $status_opens (budget 1), peak RSS $status_rss kB (budget $inbox_max_rss_kb kB)"
 fi
-status_measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$status_run"; }
-status_calls=$(status_measured status_syscalls)
-status_opens=$(status_measured status_opens)
-status_rss=$(status_measured status_rss_kb)
-echo "paseka status against fake daemons: syscalls ${status_calls} (no budget), file opens ${status_opens} (budget 1), peak RSS ${status_rss} kB (budget ${inbox_max_rss_kb} kB)"
-if [ "$status_opens" -ne 1 ]; then echo "::error::paseka status opened ${status_opens} files, expected 1"; fail=1; fi
-if [ "$status_rss" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka status peak RSS ${status_rss} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
-notice paseka-inbox "binary $size B (budget $inbox_max_bytes B); VmHWM after $cycles cycles $hwm kB (budget $inbox_max_rss_kb kB); ready median $ready us (budget $inbox_max_ready_us us); idle wakeups $wakeups (budget $inbox_max_idle_wakeups); serve with inbox.deliver idle VmHWM $deliver_hwm kB (budget $inbox_max_rss_kb kB); publish p99 $p99 us (budget $inbox_max_p99_us us); write $written B per event (budget $inbox_max_write_bytes B); paseka status syscalls $status_calls, file opens $status_opens (budget 1), peak RSS $status_rss kB (budget $inbox_max_rss_kb kB)"
 
-engine="${3:-$(dirname "$bin")/paseka-engine}"
-engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-4194304}"
-engine_max_rss_kb="${PASEKA_ENGINE_MAX_RSS_KB:-4096}"
-engine_max_idle_wakeups="${PASEKA_ENGINE_MAX_IDLE_WAKEUPS:-0}"
-engine_max_search_us="${PASEKA_ENGINE_MAX_SESSION_SEARCH_P50_US:-20000}"
+if selected paseka-engine; then
+  engine="${3:-$(dirname "$bin")/paseka-engine}"
+  engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-4194304}"
+  engine_max_rss_kb="${PASEKA_ENGINE_MAX_RSS_KB:-4096}"
+  engine_max_idle_wakeups="${PASEKA_ENGINE_MAX_IDLE_WAKEUPS:-0}"
+  engine_max_search_us="${PASEKA_ENGINE_MAX_SESSION_SEARCH_P50_US:-20000}"
 
-size=$(stat -c %s "$engine")
-echo "binary: $engine $size bytes (budget $engine_max_bytes)"
-if [ "$size" -gt "$engine_max_bytes" ]; then echo "::error::paseka-engine binary size $size > $engine_max_bytes"; fail=1; fi
-if file "$engine" | grep -q 'dynamically linked'; then echo "::error::paseka-engine is dynamically linked, expected static"; fail=1; fi
+  size=$(stat -c %s "$engine")
+  echo "binary: $engine $size bytes (budget $engine_max_bytes)"
+  if [ "$size" -gt "$engine_max_bytes" ]; then echo "::error::paseka-engine binary size $size > $engine_max_bytes"; fail=1; fi
+  if file "$engine" | grep -q 'dynamically linked'; then echo "::error::paseka-engine is dynamically linked, expected static"; fail=1; fi
 
-if ! run=$(python3 "$(dirname "$0")/engine_idle.py" "$engine" "$work"); then
-  echo "::error::paseka-engine idle run failed"
-  exit 1
+  if ! run=$(python3 "$(dirname "$0")/engine_idle.py" "$engine" "$work"); then
+    echo "::error::paseka-engine idle run failed"
+    exit 1
+  fi
+  idle_seconds=$(measured idle_seconds)
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-engine peak RSS (VmHWM) blocked on the gateway after turn request $(measured request_id): ${hwm} kB (budget ${engine_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine peak RSS ${hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-engine voluntary context switches in ${idle_seconds} s idle: ${wakeups} (budget ${engine_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+
+  serve_hwm=$(measured serve_vmhwm_kb)
+  echo "paseka-engine serve peak RSS (VmHWM) holding an inbox_turns: ${serve_hwm} kB (budget ${engine_max_rss_kb} kB)"
+  if [ "$serve_hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine serve peak RSS ${serve_hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
+
+  serve_wakeups=$(measured serve_idle_wakeups)
+  echo "paseka-engine serve voluntary context switches in ${idle_seconds} s idle: ${serve_wakeups} (budget ${engine_max_idle_wakeups})"
+  if [ "$serve_wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine serve woke ${serve_wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
+  engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
+
+  if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
+    echo "::error::paseka-engine session_search run failed"
+    exit 1
+  fi
+  fill="$(measured fill_sessions) sessions of $(measured fill_messages) messages in $(measured fill_turns) submit_turn turns, $(measured fill_seconds) s"
+  echo "paseka-engine session_search journal: $fill (no budget)"
+  search_calls=$(measured search_calls)
+  shapes="discovery p50 $(measured discovery_p50_us) us of $(measured discovery_calls), scroll p50 $(measured scroll_p50_us) us of $(measured scroll_calls), read p50 $(measured read_p50_us) us of $(measured read_calls)"
+  search=$(measured search_p50_us)
+  echo "paseka-engine session_search p50 over ${search_calls} calls, gateway answer to the next request: ${search} us (budget ${engine_max_search_us} us); $shapes (no budget)"
+  if [ "$search" -gt "$engine_max_search_us" ]; then echo "::error::paseka-engine session_search p50 ${search} us > ${engine_max_search_us} us"; fail=1; fi
+  notice paseka-engine "$engine_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
 fi
-idle_seconds=$(measured idle_seconds)
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-engine peak RSS (VmHWM) blocked on the gateway after turn request $(measured request_id): ${hwm} kB (budget ${engine_max_rss_kb} kB)"
-if [ "$hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine peak RSS ${hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
+if selected paseka-web; then
+  web="${4:-$(dirname "$bin")/paseka-web}"
+  web_loopback="${5:-target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web}"
+  web_max_bytes="${PASEKA_WEB_MAX_BINARY_BYTES:-2097152}"
+  web_max_rss_kb="${PASEKA_WEB_MAX_RSS_KB:-81920}"
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-engine voluntary context switches in ${idle_seconds} s idle: ${wakeups} (budget ${engine_max_idle_wakeups})"
-if [ "$wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  size=$(stat -c %s "$web")
+  echo "binary: $web $size bytes (budget $web_max_bytes)"
+  if [ "$size" -gt "$web_max_bytes" ]; then echo "::error::paseka-web binary size $size > $web_max_bytes"; fail=1; fi
+  if file "$web" | grep -q 'dynamically linked'; then echo "::error::paseka-web is dynamically linked, expected static"; fail=1; fi
 
-serve_hwm=$(measured serve_vmhwm_kb)
-echo "paseka-engine serve peak RSS (VmHWM) holding an inbox_turns: ${serve_hwm} kB (budget ${engine_max_rss_kb} kB)"
-if [ "$serve_hwm" -gt "$engine_max_rss_kb" ]; then echo "::error::paseka-engine serve peak RSS ${serve_hwm} kB > ${engine_max_rss_kb} kB"; fail=1; fi
-
-serve_wakeups=$(measured serve_idle_wakeups)
-echo "paseka-engine serve voluntary context switches in ${idle_seconds} s idle: ${serve_wakeups} (budget ${engine_max_idle_wakeups})"
-if [ "$serve_wakeups" -gt "$engine_max_idle_wakeups" ]; then echo "::error::paseka-engine serve woke ${serve_wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
-engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
-
-if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
-  echo "::error::paseka-engine session_search run failed"
-  exit 1
+  if ! run=$(python3 "$(dirname "$0")/web_rss.py" "$web_loopback" "$work"); then
+    echo "::error::paseka-web RSS run failed"
+    exit 1
+  fi
+  rss=$(measured peak_rss_kb)
+  echo "paseka-web peak RSS of one web_extract with a $(measured reply_bytes)-byte Exa reply: ${rss} kB (budget ${web_max_rss_kb} kB)"
+  if [ "$rss" -gt "$web_max_rss_kb" ]; then echo "::error::paseka-web peak RSS ${rss} kB > ${web_max_rss_kb} kB"; fail=1; fi
+  notice paseka-web "binary $size B (budget $web_max_bytes B); web_extract peak RSS $rss kB (budget $web_max_rss_kb kB)"
 fi
-fill="$(measured fill_sessions) sessions of $(measured fill_messages) messages in $(measured fill_turns) submit_turn turns, $(measured fill_seconds) s"
-echo "paseka-engine session_search journal: $fill (no budget)"
-search_calls=$(measured search_calls)
-shapes="discovery p50 $(measured discovery_p50_us) us of $(measured discovery_calls), scroll p50 $(measured scroll_p50_us) us of $(measured scroll_calls), read p50 $(measured read_p50_us) us of $(measured read_calls)"
-search=$(measured search_p50_us)
-echo "paseka-engine session_search p50 over ${search_calls} calls, gateway answer to the next request: ${search} us (budget ${engine_max_search_us} us); $shapes (no budget)"
-if [ "$search" -gt "$engine_max_search_us" ]; then echo "::error::paseka-engine session_search p50 ${search} us > ${engine_max_search_us} us"; fail=1; fi
-notice paseka-engine "$engine_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
 
-web="${4:-$(dirname "$bin")/paseka-web}"
-web_loopback="${5:-target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web}"
-web_max_bytes="${PASEKA_WEB_MAX_BINARY_BYTES:-2097152}"
-web_max_rss_kb="${PASEKA_WEB_MAX_RSS_KB:-81920}"
+if selected paseka-tg; then
+  tg="${6:-$(dirname "$bin")/paseka-tg}"
+  tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-2764800}"
+  tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-4096}"
+  tg_max_idle_wakeups="${PASEKA_TG_MAX_IDLE_WAKEUPS:-0}"
 
-size=$(stat -c %s "$web")
-echo "binary: $web $size bytes (budget $web_max_bytes)"
-if [ "$size" -gt "$web_max_bytes" ]; then echo "::error::paseka-web binary size $size > $web_max_bytes"; fail=1; fi
-if file "$web" | grep -q 'dynamically linked'; then echo "::error::paseka-web is dynamically linked, expected static"; fail=1; fi
+  size=$(stat -c %s "$tg")
+  echo "binary: $tg $size bytes (budget $tg_max_bytes)"
+  if [ "$size" -gt "$tg_max_bytes" ]; then echo "::error::paseka-tg binary size $size > $tg_max_bytes"; fail=1; fi
+  if file "$tg" | grep -q 'dynamically linked'; then echo "::error::paseka-tg is dynamically linked, expected static"; fail=1; fi
 
-if ! run=$(python3 "$(dirname "$0")/web_rss.py" "$web_loopback" "$work"); then
-  echo "::error::paseka-web RSS run failed"
-  exit 1
+  if ! run=$(python3 "$(dirname "$0")/tg_idle.py" "$tg" "$work"); then
+    echo "::error::paseka-tg idle run failed"
+    exit 1
+  fi
+  idle_seconds=$(measured idle_seconds)
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-tg peak RSS (VmHWM) blocked in getUpdates: ${hwm} kB (budget ${tg_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$tg_max_rss_kb" ]; then echo "::error::paseka-tg peak RSS ${hwm} kB > ${tg_max_rss_kb} kB"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-tg voluntary context switches of $(measured threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${tg_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$tg_max_idle_wakeups" ]; then echo "::error::paseka-tg woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  notice paseka-tg "binary $size B (budget $tg_max_bytes B); idle VmHWM $hwm kB (budget $tg_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $tg_max_idle_wakeups)"
 fi
-rss=$(measured peak_rss_kb)
-echo "paseka-web peak RSS of one web_extract with a $(measured reply_bytes)-byte Exa reply: ${rss} kB (budget ${web_max_rss_kb} kB)"
-if [ "$rss" -gt "$web_max_rss_kb" ]; then echo "::error::paseka-web peak RSS ${rss} kB > ${web_max_rss_kb} kB"; fail=1; fi
-notice paseka-web "binary $size B (budget $web_max_bytes B); web_extract peak RSS $rss kB (budget $web_max_rss_kb kB)"
 
-tg="${6:-$(dirname "$bin")/paseka-tg}"
-tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-2764800}"
-tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-4096}"
-tg_max_idle_wakeups="${PASEKA_TG_MAX_IDLE_WAKEUPS:-0}"
+if selected paseka-garden; then
+  garden="${7:-$(dirname "$bin")/paseka-garden}"
+  garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-2621440}"
+  garden_max_rss_kb="${PASEKA_GARDEN_MAX_RSS_KB:-4352}"
+  garden_max_ready_us="${PASEKA_GARDEN_MAX_READY_US:-10000}"
+  garden_max_idle_wakeups="${PASEKA_GARDEN_MAX_IDLE_WAKEUPS:-0}"
+  garden_max_pointers_us="${PASEKA_GARDEN_MAX_POINTERS_P50_US:-10000}"
+  garden_max_search_us="${PASEKA_GARDEN_MAX_SEARCH_P50_US:-20000}"
+  garden_max_write_bytes="${PASEKA_GARDEN_MAX_WRITE_BYTES:-131072}"
+  garden_max_places_us="${PASEKA_GARDEN_MAX_PLACES_SEARCH_P95_US:-100000}"
 
-size=$(stat -c %s "$tg")
-echo "binary: $tg $size bytes (budget $tg_max_bytes)"
-if [ "$size" -gt "$tg_max_bytes" ]; then echo "::error::paseka-tg binary size $size > $tg_max_bytes"; fail=1; fi
-if file "$tg" | grep -q 'dynamically linked'; then echo "::error::paseka-tg is dynamically linked, expected static"; fail=1; fi
+  size=$(stat -c %s "$garden")
+  echo "binary: $garden $size bytes (budget $garden_max_bytes)"
+  if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
+  if file "$garden" | grep -q 'dynamically linked'; then echo "::error::paseka-garden is dynamically linked, expected static"; fail=1; fi
 
-if ! run=$(python3 "$(dirname "$0")/tg_idle.py" "$tg" "$work"); then
-  echo "::error::paseka-tg idle run failed"
-  exit 1
+  if ! run=$(python3 "$(dirname "$0")/garden_run.py" "$garden" "$work"); then
+    echo "::error::paseka-garden run failed"
+    exit 1
+  fi
+  requests=$(measured requests)
+  idle_seconds=$(measured idle_seconds)
+
+  seeded=$(measured write_bytes_per_seed)
+  echo "paseka-garden write bytes per seedbed write (wchar over $(measured fill_facts) proposes filling a fresh store): ${seeded} B (budget ${garden_max_write_bytes} B)"
+  if [ "$seeded" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${seeded} B per seedbed write > ${garden_max_write_bytes} B"; fail=1; fi
+  processed=$(measured write_bytes_per_processed)
+  echo "paseka-garden write bytes per processed record (wchar over seedbed_done of the $(measured fill_facts) records): ${processed} B (budget ${garden_max_write_bytes} B)"
+  if [ "$processed" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${processed} B per processed record > ${garden_max_write_bytes} B"; fail=1; fi
+
+  ready=$(measured ready_us)
+  echo "paseka-garden ready: median ${ready} us of $(measured ready_restarts) restarts on the filled store, spawn to the first 200 of health (budget ${garden_max_ready_us} us)"
+  if [ "$ready" -gt "$garden_max_ready_us" ]; then echo "::error::paseka-garden ready ${ready} us > ${garden_max_ready_us} us"; fail=1; fi
+
+  pointers=$(measured pointers_p50_us)
+  echo "paseka-garden pointers p50 over $(measured pointers_requests) connections: ${pointers} us, $(measured pointers_answered) answered with pointers (budget ${garden_max_pointers_us} us)"
+  if [ "$pointers" -gt "$garden_max_pointers_us" ]; then echo "::error::paseka-garden pointers p50 ${pointers} us > ${garden_max_pointers_us} us"; fail=1; fi
+
+  search=$(measured search_p50_us)
+  echo "paseka-garden search p50 over $(measured search_requests) connections: ${search} us, $(measured search_records_answered) answered with an unprocessed record (budget ${garden_max_search_us} us)"
+  if [ "$search" -gt "$garden_max_search_us" ]; then echo "::error::paseka-garden search p50 ${search} us > ${garden_max_search_us} us"; fail=1; fi
+
+  propose=$(measured propose_p50_us)
+  echo "paseka-garden propose p50 into the seedbed: ${propose} us (no budget)"
+
+  night_records=$(measured night_records)
+  control_bytes=$(measured control_write_bytes_per_processed)
+  control_done=$(measured control_done_p50_us)
+  echo "paseka-garden control night over ${night_records} records of $(measured control_entities) people: ${control_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${control_done} us per batch of $(measured night_batch) (no budget)"
+  if [ "$control_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${control_bytes} B per processed record of the control night > ${garden_max_write_bytes} B"; fail=1; fi
+  crowded_bytes=$(measured crowded_write_bytes_per_processed)
+  crowded_done=$(measured crowded_done_p50_us)
+  echo "paseka-garden crowded night over ${night_records} records of one person: ${crowded_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${crowded_done} us per batch of $(measured night_batch) (no budget)"
+  if [ "$crowded_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${crowded_bytes} B per processed record of the crowded night > ${garden_max_write_bytes} B"; fail=1; fi
+
+  places=$(measured places_search_p95_us)
+  places_line="paseka-garden places_search p95 over $(measured places_search_calls) connections on $(measured places_count) places: ${places} us, $(measured places_search_hits) answered with a place (budget ${garden_max_places_us} us)"
+  echo "$places_line"
+  if [ "$places" -gt "$garden_max_places_us" ]; then echo "::error::paseka-garden places_search p95 ${places} us > ${garden_max_places_us} us"; fail=1; fi
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-garden peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${garden_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$garden_max_rss_kb" ]; then echo "::error::paseka-garden peak RSS ${hwm} kB > ${garden_max_rss_kb} kB"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-garden voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle after $(measured published_misses) misses published: ${wakeups} (budget ${garden_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$garden_max_idle_wakeups" ]; then echo "::error::paseka-garden woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  notice paseka-garden "binary $size B (budget $garden_max_bytes B); VmHWM after $requests requests $hwm kB (budget $garden_max_rss_kb kB); ready median $ready us (budget $garden_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $garden_max_idle_wakeups); pointers p50 $pointers us (budget $garden_max_pointers_us us); search p50 $search us (budget $garden_max_search_us us); write $seeded B per seedbed write and $processed B per processed record (budget $garden_max_write_bytes B each); propose p50 $propose us (no budget); crowded night of $night_records records on one person $crowded_bytes B per processed record and seedbed_done p50 $crowded_done us per batch, control night on $(measured control_entities) people $control_bytes B and $control_done us (budget $garden_max_write_bytes B each, p50 no budget); places_search p95 $places us over $(measured places_search_calls) calls on $(measured places_count) places, $(measured places_search_hits) answered with a place (budget $garden_max_places_us us)"
 fi
-idle_seconds=$(measured idle_seconds)
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-tg peak RSS (VmHWM) blocked in getUpdates: ${hwm} kB (budget ${tg_max_rss_kb} kB)"
-if [ "$hwm" -gt "$tg_max_rss_kb" ]; then echo "::error::paseka-tg peak RSS ${hwm} kB > ${tg_max_rss_kb} kB"; fail=1; fi
-
-wakeups=$(measured idle_wakeups)
-echo "paseka-tg voluntary context switches of $(measured threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${tg_max_idle_wakeups})"
-if [ "$wakeups" -gt "$tg_max_idle_wakeups" ]; then echo "::error::paseka-tg woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-notice paseka-tg "binary $size B (budget $tg_max_bytes B); idle VmHWM $hwm kB (budget $tg_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $tg_max_idle_wakeups)"
-
-garden="${7:-$(dirname "$bin")/paseka-garden}"
-garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-2621440}"
-garden_max_rss_kb="${PASEKA_GARDEN_MAX_RSS_KB:-4352}"
-garden_max_ready_us="${PASEKA_GARDEN_MAX_READY_US:-10000}"
-garden_max_idle_wakeups="${PASEKA_GARDEN_MAX_IDLE_WAKEUPS:-0}"
-garden_max_pointers_us="${PASEKA_GARDEN_MAX_POINTERS_P50_US:-10000}"
-garden_max_search_us="${PASEKA_GARDEN_MAX_SEARCH_P50_US:-20000}"
-garden_max_write_bytes="${PASEKA_GARDEN_MAX_WRITE_BYTES:-131072}"
-garden_max_places_us="${PASEKA_GARDEN_MAX_PLACES_SEARCH_P95_US:-100000}"
-
-size=$(stat -c %s "$garden")
-echo "binary: $garden $size bytes (budget $garden_max_bytes)"
-if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
-if file "$garden" | grep -q 'dynamically linked'; then echo "::error::paseka-garden is dynamically linked, expected static"; fail=1; fi
-
-if ! run=$(python3 "$(dirname "$0")/garden_run.py" "$garden" "$work"); then
-  echo "::error::paseka-garden run failed"
-  exit 1
-fi
-requests=$(measured requests)
-idle_seconds=$(measured idle_seconds)
-
-seeded=$(measured write_bytes_per_seed)
-echo "paseka-garden write bytes per seedbed write (wchar over $(measured fill_facts) proposes filling a fresh store): ${seeded} B (budget ${garden_max_write_bytes} B)"
-if [ "$seeded" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${seeded} B per seedbed write > ${garden_max_write_bytes} B"; fail=1; fi
-processed=$(measured write_bytes_per_processed)
-echo "paseka-garden write bytes per processed record (wchar over seedbed_done of the $(measured fill_facts) records): ${processed} B (budget ${garden_max_write_bytes} B)"
-if [ "$processed" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${processed} B per processed record > ${garden_max_write_bytes} B"; fail=1; fi
-
-ready=$(measured ready_us)
-echo "paseka-garden ready: median ${ready} us of $(measured ready_restarts) restarts on the filled store, spawn to the first 200 of health (budget ${garden_max_ready_us} us)"
-if [ "$ready" -gt "$garden_max_ready_us" ]; then echo "::error::paseka-garden ready ${ready} us > ${garden_max_ready_us} us"; fail=1; fi
-
-pointers=$(measured pointers_p50_us)
-echo "paseka-garden pointers p50 over $(measured pointers_requests) connections: ${pointers} us, $(measured pointers_answered) answered with pointers (budget ${garden_max_pointers_us} us)"
-if [ "$pointers" -gt "$garden_max_pointers_us" ]; then echo "::error::paseka-garden pointers p50 ${pointers} us > ${garden_max_pointers_us} us"; fail=1; fi
-
-search=$(measured search_p50_us)
-echo "paseka-garden search p50 over $(measured search_requests) connections: ${search} us, $(measured search_records_answered) answered with an unprocessed record (budget ${garden_max_search_us} us)"
-if [ "$search" -gt "$garden_max_search_us" ]; then echo "::error::paseka-garden search p50 ${search} us > ${garden_max_search_us} us"; fail=1; fi
-
-propose=$(measured propose_p50_us)
-echo "paseka-garden propose p50 into the seedbed: ${propose} us (no budget)"
-
-night_records=$(measured night_records)
-control_bytes=$(measured control_write_bytes_per_processed)
-control_done=$(measured control_done_p50_us)
-echo "paseka-garden control night over ${night_records} records of $(measured control_entities) people: ${control_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${control_done} us per batch of $(measured night_batch) (no budget)"
-if [ "$control_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${control_bytes} B per processed record of the control night > ${garden_max_write_bytes} B"; fail=1; fi
-crowded_bytes=$(measured crowded_write_bytes_per_processed)
-crowded_done=$(measured crowded_done_p50_us)
-echo "paseka-garden crowded night over ${night_records} records of one person: ${crowded_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${crowded_done} us per batch of $(measured night_batch) (no budget)"
-if [ "$crowded_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${crowded_bytes} B per processed record of the crowded night > ${garden_max_write_bytes} B"; fail=1; fi
-
-places=$(measured places_search_p95_us)
-places_line="paseka-garden places_search p95 over $(measured places_search_calls) connections on $(measured places_count) places: ${places} us, $(measured places_search_hits) answered with a place (budget ${garden_max_places_us} us)"
-echo "$places_line"
-if [ "$places" -gt "$garden_max_places_us" ]; then echo "::error::paseka-garden places_search p95 ${places} us > ${garden_max_places_us} us"; fail=1; fi
-
-hwm=$(measured vmhwm_kb)
-echo "paseka-garden peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${garden_max_rss_kb} kB)"
-if [ "$hwm" -gt "$garden_max_rss_kb" ]; then echo "::error::paseka-garden peak RSS ${hwm} kB > ${garden_max_rss_kb} kB"; fail=1; fi
-
-wakeups=$(measured idle_wakeups)
-echo "paseka-garden voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle after $(measured published_misses) misses published: ${wakeups} (budget ${garden_max_idle_wakeups})"
-if [ "$wakeups" -gt "$garden_max_idle_wakeups" ]; then echo "::error::paseka-garden woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-notice paseka-garden "binary $size B (budget $garden_max_bytes B); VmHWM after $requests requests $hwm kB (budget $garden_max_rss_kb kB); ready median $ready us (budget $garden_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $garden_max_idle_wakeups); pointers p50 $pointers us (budget $garden_max_pointers_us us); search p50 $search us (budget $garden_max_search_us us); write $seeded B per seedbed write and $processed B per processed record (budget $garden_max_write_bytes B each); propose p50 $propose us (no budget); crowded night of $night_records records on one person $crowded_bytes B per processed record and seedbed_done p50 $crowded_done us per batch, control night on $(measured control_entities) people $control_bytes B and $control_done us (budget $garden_max_write_bytes B each, p50 no budget); places_search p95 $places us over $(measured places_search_calls) calls on $(measured places_count) places, $(measured places_search_hits) answered with a place (budget $garden_max_places_us us)"
-
-embed="${8:-target/x86_64-unknown-linux-gnu/release/paseka-garden-embed}"
+# Both builds of the helper share the size budget.
 embed_max_bytes="${PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES:-2097152}"
+if selected paseka-garden-embed; then
+  embed="${8:-target/x86_64-unknown-linux-gnu/release/paseka-garden-embed}"
 
-size=$(stat -c %s "$embed")
-echo "binary: $embed $size bytes (budget $embed_max_bytes)"
-if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed binary size $size > $embed_max_bytes"; fail=1; fi
-if ! file "$embed" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed is not dynamically linked"; fail=1; fi
-if ! libs=$(ldd "$embed" | awk '{print $1}' | xargs -n1 basename | sort | tr '\n' ' '); then
-  echo "::error::ldd cannot list the libraries of paseka-garden-embed"
-  exit 1
+  size=$(stat -c %s "$embed")
+  echo "binary: $embed $size bytes (budget $embed_max_bytes)"
+  if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed binary size $size > $embed_max_bytes"; fail=1; fi
+  if ! file "$embed" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed is not dynamically linked"; fail=1; fi
+  if ! libs=$(ldd "$embed" | awk '{print $1}' | xargs -n1 basename | sort | tr '\n' ' '); then
+    echo "::error::ldd cannot list the libraries of paseka-garden-embed"
+    exit 1
+  fi
+  echo "paseka-garden-embed dynamic libraries: $libs"
+  for lib in $libs; do
+    case "$lib" in
+      linux-vdso.so.1 | libc.so.6 | libm.so.6 | ld-linux-x86-64.so.2 | libgcc_s.so.1) ;;
+      *) echo "::error::paseka-garden-embed links $lib, only libc, libm, ld-linux and libgcc_s are allowed"; fail=1 ;;
+    esac
+  done
+  notice paseka-garden-embed "binary $size B (budget $embed_max_bytes B); dynamic libraries ${libs% }"
 fi
-echo "paseka-garden-embed dynamic libraries: $libs"
-for lib in $libs; do
-  case "$lib" in
-    linux-vdso.so.1 | libc.so.6 | libm.so.6 | ld-linux-x86-64.so.2 | libgcc_s.so.1) ;;
-    *) echo "::error::paseka-garden-embed links $lib, only libc, libm, ld-linux and libgcc_s are allowed"; fail=1 ;;
-  esac
-done
-notice paseka-garden-embed "binary $size B (budget $embed_max_bytes B); dynamic libraries ${libs% }"
 
-memory="${9:-$(dirname "$bin")/paseka-memory}"
-memory_max_bytes="${PASEKA_MEMORY_MAX_BINARY_BYTES:-2621440}"
-memory_max_rss_kb="${PASEKA_MEMORY_MAX_RSS_KB:-4096}"
-memory_max_ready_us="${PASEKA_MEMORY_MAX_READY_US:-10000}"
-memory_max_idle_wakeups="${PASEKA_MEMORY_MAX_IDLE_WAKEUPS:-0}"
-memory_max_put_us="${PASEKA_MEMORY_MAX_PUT_P50_US:-10000}"
-memory_max_search_us="${PASEKA_MEMORY_MAX_SEARCH_P50_US:-20000}"
-memory_max_write_bytes="${PASEKA_MEMORY_MAX_WRITE_BYTES:-131072}"
+if selected paseka-memory; then
+  memory="${9:-$(dirname "$bin")/paseka-memory}"
+  memory_max_bytes="${PASEKA_MEMORY_MAX_BINARY_BYTES:-2621440}"
+  memory_max_rss_kb="${PASEKA_MEMORY_MAX_RSS_KB:-4096}"
+  memory_max_ready_us="${PASEKA_MEMORY_MAX_READY_US:-10000}"
+  memory_max_idle_wakeups="${PASEKA_MEMORY_MAX_IDLE_WAKEUPS:-0}"
+  memory_max_put_us="${PASEKA_MEMORY_MAX_PUT_P50_US:-10000}"
+  memory_max_search_us="${PASEKA_MEMORY_MAX_SEARCH_P50_US:-20000}"
+  memory_max_write_bytes="${PASEKA_MEMORY_MAX_WRITE_BYTES:-131072}"
 
-size=$(stat -c %s "$memory")
-echo "binary: $memory $size bytes (budget $memory_max_bytes)"
-if [ "$size" -gt "$memory_max_bytes" ]; then echo "::error::paseka-memory binary size $size > $memory_max_bytes"; fail=1; fi
-if file "$memory" | grep -q 'dynamically linked'; then echo "::error::paseka-memory is dynamically linked, expected static"; fail=1; fi
+  size=$(stat -c %s "$memory")
+  echo "binary: $memory $size bytes (budget $memory_max_bytes)"
+  if [ "$size" -gt "$memory_max_bytes" ]; then echo "::error::paseka-memory binary size $size > $memory_max_bytes"; fail=1; fi
+  if file "$memory" | grep -q 'dynamically linked'; then echo "::error::paseka-memory is dynamically linked, expected static"; fail=1; fi
 
-if ! run=$(python3 "$(dirname "$0")/memory_run.py" "$memory" "$work"); then
-  echo "::error::paseka-memory run failed"
-  exit 1
+  if ! run=$(python3 "$(dirname "$0")/memory_run.py" "$memory" "$work"); then
+    echo "::error::paseka-memory run failed"
+    exit 1
+  fi
+  requests=$(measured requests)
+  idle_seconds=$(measured idle_seconds)
+
+  written=$(measured write_bytes_per_put)
+  echo "paseka-memory write bytes per stored put (wchar over $(measured fill_items) puts filling a fresh archive): ${written} B (budget ${memory_max_write_bytes} B)"
+  if [ "$written" -gt "$memory_max_write_bytes" ]; then echo "::error::paseka-memory writes ${written} B per stored put > ${memory_max_write_bytes} B"; fail=1; fi
+
+  ready=$(measured ready_us)
+  echo "paseka-memory ready: median ${ready} us of $(measured ready_restarts) restarts on the filled archive, spawn to the first 200 of health (budget ${memory_max_ready_us} us)"
+  if [ "$ready" -gt "$memory_max_ready_us" ]; then echo "::error::paseka-memory ready ${ready} us > ${memory_max_ready_us} us"; fail=1; fi
+
+  put=$(measured put_p50_us)
+  echo "paseka-memory put p50 over $(measured put_requests) connections on the filled archive: ${put} us (budget ${memory_max_put_us} us)"
+  if [ "$put" -gt "$memory_max_put_us" ]; then echo "::error::paseka-memory put p50 ${put} us > ${memory_max_put_us} us"; fail=1; fi
+
+  search=$(measured search_p50_us)
+  echo "paseka-memory search p50 over $(measured search_requests) connections: ${search} us (budget ${memory_max_search_us} us)"
+  if [ "$search" -gt "$memory_max_search_us" ]; then echo "::error::paseka-memory search p50 ${search} us > ${memory_max_search_us} us"; fail=1; fi
+
+  read_p50=$(measured read_p50_us)
+  echo "paseka-memory read p50 over $(measured read_requests) connections: ${read_p50} us (no budget)"
+
+  dialogue="$(measured dialogue_items) dialogue items and $(measured dialogue_skipped) skipped references"
+  pulls=$(measured pull_requests)
+  echo "paseka-memory pull from the fake engine: ${dialogue} at the first start, ${pulls} raw_sessions requests over the run, $(measured dialogue_reread) rows of the last page read again by each pull (no budget)"
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-memory peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$memory_max_rss_kb" ]; then echo "::error::paseka-memory peak RSS ${hwm} kB > ${memory_max_rss_kb} kB"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-memory voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${memory_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$memory_max_idle_wakeups" ]; then echo "::error::paseka-memory woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests $hwm kB (budget $memory_max_rss_kb kB); ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
 fi
-requests=$(measured requests)
-idle_seconds=$(measured idle_seconds)
 
-written=$(measured write_bytes_per_put)
-echo "paseka-memory write bytes per stored put (wchar over $(measured fill_items) puts filling a fresh archive): ${written} B (budget ${memory_max_write_bytes} B)"
-if [ "$written" -gt "$memory_max_write_bytes" ]; then echo "::error::paseka-memory writes ${written} B per stored put > ${memory_max_write_bytes} B"; fail=1; fi
+if selected paseka-connectors; then
+  connectors="${10:-$(dirname "$bin")/paseka-connectors}"
+  connectors_max_bytes="${PASEKA_CONNECTORS_MAX_BINARY_BYTES:-2621440}"
+  connectors_max_ready_us="${PASEKA_CONNECTORS_MAX_READY_US:-10000}"
+  connectors_max_idle_wakeups="${PASEKA_CONNECTORS_MAX_IDLE_WAKEUPS:-0}"
 
-ready=$(measured ready_us)
-echo "paseka-memory ready: median ${ready} us of $(measured ready_restarts) restarts on the filled archive, spawn to the first 200 of health (budget ${memory_max_ready_us} us)"
-if [ "$ready" -gt "$memory_max_ready_us" ]; then echo "::error::paseka-memory ready ${ready} us > ${memory_max_ready_us} us"; fail=1; fi
+  size=$(stat -c %s "$connectors")
+  echo "binary: $connectors $size bytes (budget $connectors_max_bytes)"
+  if [ "$size" -gt "$connectors_max_bytes" ]; then echo "::error::paseka-connectors binary size $size > $connectors_max_bytes"; fail=1; fi
+  if file "$connectors" | grep -q 'dynamically linked'; then echo "::error::paseka-connectors is dynamically linked, expected static"; fail=1; fi
 
-put=$(measured put_p50_us)
-echo "paseka-memory put p50 over $(measured put_requests) connections on the filled archive: ${put} us (budget ${memory_max_put_us} us)"
-if [ "$put" -gt "$memory_max_put_us" ]; then echo "::error::paseka-memory put p50 ${put} us > ${memory_max_put_us} us"; fail=1; fi
+  if ! run=$(python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" "$work"); then
+    echo "::error::paseka-connectors run failed"
+    exit 1
+  fi
+  idle_seconds=$(measured idle_seconds)
 
-search=$(measured search_p50_us)
-echo "paseka-memory search p50 over $(measured search_requests) connections: ${search} us (budget ${memory_max_search_us} us)"
-if [ "$search" -gt "$memory_max_search_us" ]; then echo "::error::paseka-memory search p50 ${search} us > ${memory_max_search_us} us"; fail=1; fi
+  ready=$(measured ready_us)
+  echo "paseka-connectors ready: median ${ready} us of $(measured ready_restarts) restarts with $(measured connectors) connectors, spawn to the ready line (budget ${connectors_max_ready_us} us)"
+  if [ "$ready" -gt "$connectors_max_ready_us" ]; then echo "::error::paseka-connectors ready ${ready} us > ${connectors_max_ready_us} us"; fail=1; fi
 
-read_p50=$(measured read_p50_us)
-echo "paseka-memory read p50 over $(measured read_requests) connections: ${read_p50} us (no budget)"
-
-dialogue="$(measured dialogue_items) dialogue items and $(measured dialogue_skipped) skipped references"
-pulls=$(measured pull_requests)
-echo "paseka-memory pull from the fake engine: ${dialogue} at the first start, ${pulls} raw_sessions requests over the run, $(measured dialogue_reread) rows of the last page read again by each pull (no budget)"
-
-hwm=$(measured vmhwm_kb)
-echo "paseka-memory peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
-if [ "$hwm" -gt "$memory_max_rss_kb" ]; then echo "::error::paseka-memory peak RSS ${hwm} kB > ${memory_max_rss_kb} kB"; fail=1; fi
-
-wakeups=$(measured idle_wakeups)
-echo "paseka-memory voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${memory_max_idle_wakeups})"
-if [ "$wakeups" -gt "$memory_max_idle_wakeups" ]; then echo "::error::paseka-memory woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests $hwm kB (budget $memory_max_rss_kb kB); ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
-
-connectors="${10:-$(dirname "$bin")/paseka-connectors}"
-connectors_max_bytes="${PASEKA_CONNECTORS_MAX_BINARY_BYTES:-2621440}"
-connectors_max_ready_us="${PASEKA_CONNECTORS_MAX_READY_US:-10000}"
-connectors_max_idle_wakeups="${PASEKA_CONNECTORS_MAX_IDLE_WAKEUPS:-0}"
-
-size=$(stat -c %s "$connectors")
-echo "binary: $connectors $size bytes (budget $connectors_max_bytes)"
-if [ "$size" -gt "$connectors_max_bytes" ]; then echo "::error::paseka-connectors binary size $size > $connectors_max_bytes"; fail=1; fi
-if file "$connectors" | grep -q 'dynamically linked'; then echo "::error::paseka-connectors is dynamically linked, expected static"; fail=1; fi
-
-if ! run=$(python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" "$work"); then
-  echo "::error::paseka-connectors run failed"
-  exit 1
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-connectors voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s with nothing due: ${wakeups} (budget ${connectors_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$connectors_max_idle_wakeups" ]; then echo "::error::paseka-connectors woke ${wakeups} times in ${idle_seconds} s with nothing due"; fail=1; fi
+  notice paseka-connectors "binary $size B (budget $connectors_max_bytes B); ready median $ready us (budget $connectors_max_ready_us us); idle wakeups $wakeups in $idle_seconds s with nothing due (budget $connectors_max_idle_wakeups); VmHWM after 100 runs and wchar per run: job systemd-units"
 fi
-idle_seconds=$(measured idle_seconds)
 
-ready=$(measured ready_us)
-echo "paseka-connectors ready: median ${ready} us of $(measured ready_restarts) restarts with $(measured connectors) connectors, spawn to the ready line (budget ${connectors_max_ready_us} us)"
-if [ "$ready" -gt "$connectors_max_ready_us" ]; then echo "::error::paseka-connectors ready ${ready} us > ${connectors_max_ready_us} us"; fail=1; fi
+if selected paseka-hive-mcp; then
+  hive_mcp="${11:-$(dirname "$bin")/paseka-hive-mcp}"
+  hive_mcp_max_bytes="${PASEKA_HIVE_MCP_MAX_BINARY_BYTES:-1048576}"
+  hive_mcp_max_rss_kb="${PASEKA_HIVE_MCP_MAX_RSS_KB:-2048}"
+  hive_mcp_max_ready_us="${PASEKA_HIVE_MCP_MAX_READY_US:-10000}"
+  hive_mcp_max_idle_wakeups="${PASEKA_HIVE_MCP_MAX_IDLE_WAKEUPS:-0}"
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-connectors voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s with nothing due: ${wakeups} (budget ${connectors_max_idle_wakeups})"
-if [ "$wakeups" -gt "$connectors_max_idle_wakeups" ]; then echo "::error::paseka-connectors woke ${wakeups} times in ${idle_seconds} s with nothing due"; fail=1; fi
-notice paseka-connectors "binary $size B (budget $connectors_max_bytes B); ready median $ready us (budget $connectors_max_ready_us us); idle wakeups $wakeups in $idle_seconds s with nothing due (budget $connectors_max_idle_wakeups); VmHWM after 100 runs and wchar per run: job systemd-units"
+  size=$(stat -c %s "$hive_mcp")
+  echo "binary: $hive_mcp $size bytes (budget $hive_mcp_max_bytes)"
+  if [ "$size" -gt "$hive_mcp_max_bytes" ]; then echo "::error::paseka-hive-mcp binary size $size > $hive_mcp_max_bytes"; fail=1; fi
+  if file "$hive_mcp" | grep -q 'dynamically linked'; then echo "::error::paseka-hive-mcp is dynamically linked, expected static"; fail=1; fi
 
-hive_mcp="${11:-$(dirname "$bin")/paseka-hive-mcp}"
-hive_mcp_max_bytes="${PASEKA_HIVE_MCP_MAX_BINARY_BYTES:-1048576}"
-hive_mcp_max_rss_kb="${PASEKA_HIVE_MCP_MAX_RSS_KB:-2048}"
-hive_mcp_max_ready_us="${PASEKA_HIVE_MCP_MAX_READY_US:-10000}"
-hive_mcp_max_idle_wakeups="${PASEKA_HIVE_MCP_MAX_IDLE_WAKEUPS:-0}"
+  if ! run=$(python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" "$work/hive-mcp"); then
+    echo "::error::paseka-hive-mcp run failed"
+    exit 1
+  fi
+  idle_seconds=$(measured idle_seconds)
+  requests=$(measured requests)
 
-size=$(stat -c %s "$hive_mcp")
-echo "binary: $hive_mcp $size bytes (budget $hive_mcp_max_bytes)"
-if [ "$size" -gt "$hive_mcp_max_bytes" ]; then echo "::error::paseka-hive-mcp binary size $size > $hive_mcp_max_bytes"; fail=1; fi
-if file "$hive_mcp" | grep -q 'dynamically linked'; then echo "::error::paseka-hive-mcp is dynamically linked, expected static"; fail=1; fi
+  ready=$(measured ready_us)
+  echo "paseka-hive-mcp ready: median ${ready} us of $(measured ready_restarts) restarts, spawn to the ready line (budget ${hive_mcp_max_ready_us} us)"
+  if [ "$ready" -gt "$hive_mcp_max_ready_us" ]; then echo "::error::paseka-hive-mcp ready ${ready} us > ${hive_mcp_max_ready_us} us"; fail=1; fi
 
-if ! run=$(python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" "$work/hive-mcp"); then
-  echo "::error::paseka-hive-mcp run failed"
-  exit 1
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-hive-mcp voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${hive_mcp_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$hive_mcp_max_idle_wakeups" ]; then echo "::error::paseka-hive-mcp woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-hive-mcp peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${hive_mcp_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$hive_mcp_max_rss_kb" ]; then echo "::error::paseka-hive-mcp peak RSS ${hwm} kB > ${hive_mcp_max_rss_kb} kB"; fail=1; fi
+  notice paseka-hive-mcp "binary $size B (budget $hive_mcp_max_bytes B); VmHWM after $requests requests $hwm kB (budget $hive_mcp_max_rss_kb kB); ready median $ready us (budget $hive_mcp_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $hive_mcp_max_idle_wakeups)"
 fi
-idle_seconds=$(measured idle_seconds)
-requests=$(measured requests)
 
-ready=$(measured ready_us)
-echo "paseka-hive-mcp ready: median ${ready} us of $(measured ready_restarts) restarts, spawn to the ready line (budget ${hive_mcp_max_ready_us} us)"
-if [ "$ready" -gt "$hive_mcp_max_ready_us" ]; then echo "::error::paseka-hive-mcp ready ${ready} us > ${hive_mcp_max_ready_us} us"; fail=1; fi
+if selected paseka-priv; then
+  priv="${12:-$(dirname "$bin")/paseka-priv}"
+  priv_max_bytes="${PASEKA_PRIV_MAX_BINARY_BYTES:-786432}"
+  priv_max_rss_kb="${PASEKA_PRIV_MAX_RSS_KB:-1024}"
+  priv_max_idle_wakeups="${PASEKA_PRIV_MAX_IDLE_WAKEUPS:-0}"
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-hive-mcp voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${hive_mcp_max_idle_wakeups})"
-if [ "$wakeups" -gt "$hive_mcp_max_idle_wakeups" ]; then echo "::error::paseka-hive-mcp woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  size=$(stat -c %s "$priv")
+  echo "binary: $priv $size bytes (budget $priv_max_bytes)"
+  if [ "$size" -gt "$priv_max_bytes" ]; then echo "::error::paseka-priv binary size $size > $priv_max_bytes"; fail=1; fi
+  if file "$priv" | grep -q 'dynamically linked'; then echo "::error::paseka-priv is dynamically linked, expected static"; fail=1; fi
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-hive-mcp peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${hive_mcp_max_rss_kb} kB)"
-if [ "$hwm" -gt "$hive_mcp_max_rss_kb" ]; then echo "::error::paseka-hive-mcp peak RSS ${hwm} kB > ${hive_mcp_max_rss_kb} kB"; fail=1; fi
-notice paseka-hive-mcp "binary $size B (budget $hive_mcp_max_bytes B); VmHWM after $requests requests $hwm kB (budget $hive_mcp_max_rss_kb kB); ready median $ready us (budget $hive_mcp_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $hive_mcp_max_idle_wakeups)"
+  if ! run=$(python3 "$(dirname "$0")/priv_run.py" "$priv" "$work"); then
+    echo "::error::paseka-priv run failed"
+    exit 1
+  fi
+  calls=$(measured calls)
+  caller_bytes=$(measured caller_bytes)
+  idle_seconds=$(measured idle_seconds)
 
-priv="${12:-$(dirname "$bin")/paseka-priv}"
-priv_max_bytes="${PASEKA_PRIV_MAX_BINARY_BYTES:-786432}"
-priv_max_rss_kb="${PASEKA_PRIV_MAX_RSS_KB:-1024}"
-priv_max_idle_wakeups="${PASEKA_PRIV_MAX_IDLE_WAKEUPS:-0}"
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-priv peak RSS (VmHWM) after ${calls} calls and a ${caller_bytes} B caller output: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$priv_max_rss_kb" ]; then echo "::error::paseka-priv peak RSS ${hwm} kB > ${priv_max_rss_kb} kB"; fail=1; fi
 
-size=$(stat -c %s "$priv")
-echo "binary: $priv $size bytes (budget $priv_max_bytes)"
-if [ "$size" -gt "$priv_max_bytes" ]; then echo "::error::paseka-priv binary size $size > $priv_max_bytes"; fail=1; fi
-if file "$priv" | grep -q 'dynamically linked'; then echo "::error::paseka-priv is dynamically linked, expected static"; fail=1; fi
-
-if ! run=$(python3 "$(dirname "$0")/priv_run.py" "$priv" "$work"); then
-  echo "::error::paseka-priv run failed"
-  exit 1
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-priv voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${priv_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$priv_max_idle_wakeups" ]; then echo "::error::paseka-priv woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls and a $caller_bytes B caller output $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
 fi
-calls=$(measured calls)
-caller_bytes=$(measured caller_bytes)
-idle_seconds=$(measured idle_seconds)
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-priv peak RSS (VmHWM) after ${calls} calls and a ${caller_bytes} B caller output: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
-if [ "$hwm" -gt "$priv_max_rss_kb" ]; then echo "::error::paseka-priv peak RSS ${hwm} kB > ${priv_max_rss_kb} kB"; fail=1; fi
+if selected paseka-garden-embed-native; then
+  embed_native="${13:-target/x86_64-unknown-linux-musl/release/paseka-garden-embed}"
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-priv voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${priv_max_idle_wakeups})"
-if [ "$wakeups" -gt "$priv_max_idle_wakeups" ]; then echo "::error::paseka-priv woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls and a $caller_bytes B caller output $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
-embed_native="${13:-target/x86_64-unknown-linux-musl/release/paseka-garden-embed}"
-
-size=$(stat -c %s "$embed_native")
-echo "binary: $embed_native $size bytes (budget $embed_max_bytes)"
-if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed (native, musl) binary size $size > $embed_max_bytes"; fail=1; fi
-if file "$embed_native" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed (native, musl) is dynamically linked, expected static"; fail=1; fi
-notice paseka-garden-embed-native "static musl binary with the encoder engine $size B (budget $embed_max_bytes B)"
-
-backup="${14:-$(dirname "$bin")/paseka-backup}"
-backup_max_bytes="${PASEKA_BACKUP_MAX_BINARY_BYTES:-2097152}"
-
-size=$(stat -c %s "$backup")
-echo "binary: $backup $size bytes (budget $backup_max_bytes)"
-if [ "$size" -gt "$backup_max_bytes" ]; then echo "::error::paseka-backup binary size $size > $backup_max_bytes"; fail=1; fi
-if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-backup is dynamically linked, expected static"; fail=1; fi
-notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
-
-feedback="${15:-$(dirname "$bin")/paseka-feedback}"
-feedback_max_bytes="${PASEKA_FEEDBACK_MAX_BINARY_BYTES:-2097152}"
-
-size=$(stat -c %s "$feedback")
-echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
-if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
-if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
-feedback_size=$size
-uploader="$(dirname "$feedback")/paseka-feedback-upload"
-uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2097152}"
-size=$(stat -c %s "$uploader")
-echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
-if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
-if file "$uploader" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback-upload is dynamically linked, expected static"; fail=1; fi
-if grep -qa 'rustls' "$feedback"; then echo "::error::paseka-feedback links TLS; only paseka-feedback-upload may (ADR-0137)"; fail=1; fi
-notice paseka-feedback "binary $feedback_size B (budget $feedback_max_bytes B); paseka-feedback-upload $size B (budget $uploader_max_bytes B)"
-
-plugins="${16:-$(dirname "$bin")/paseka-plugins}"
-plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
-size=$(stat -c %s "$plugins")
-echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
-if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
-if file "$plugins" | grep -q 'dynamically linked'; then echo "::error::paseka-plugins is dynamically linked, expected static"; fail=1; fi
-plugins_size=$size
-
-nutrition="${17:-$(dirname "$bin")/paseka-plugin-nutrition}"
-nutrition_max_bytes="${PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES:-2097152}"
-size=$(stat -c %s "$nutrition")
-echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
-if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
-if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
-nutrition_size=$size
-
-# The finances plugin's program (ADR-0144) beside the nutrition one, with the same size budget.
-finances="$(dirname "$nutrition")/paseka-plugin-finances"
-finances_max_bytes="${PASEKA_PLUGIN_FINANCES_MAX_BINARY_BYTES:-2097152}"
-size=$(stat -c %s "$finances")
-echo "binary: $finances $size bytes (budget $finances_max_bytes)"
-if [ "$size" -gt "$finances_max_bytes" ]; then echo "::error::paseka-plugin-finances binary size $size > $finances_max_bytes"; fail=1; fi
-if file "$finances" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-finances is dynamically linked, expected static"; fail=1; fi
-finances_size=$size
-
-# The activity plugin's program (ADR-0147) beside the nutrition one, with the same size budget.
-activity="$(dirname "$nutrition")/paseka-plugin-activity"
-activity_max_bytes="${PASEKA_PLUGIN_ACTIVITY_MAX_BINARY_BYTES:-2097152}"
-size=$(stat -c %s "$activity")
-echo "binary: $activity $size bytes (budget $activity_max_bytes)"
-if [ "$size" -gt "$activity_max_bytes" ]; then echo "::error::paseka-plugin-activity binary size $size > $activity_max_bytes"; fail=1; fi
-if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
-activity_size=$size
-
-# The garmin source plugin's program (ADR-0151) beside it: rustls with ring and the bundled roots
-# add about 1 MiB to a plugin program's SQLite and JSON.
-garmin="$(dirname "$nutrition")/paseka-plugin-garmin"
-garmin_max_bytes="${PASEKA_PLUGIN_GARMIN_MAX_BINARY_BYTES:-3670016}"
-size=$(stat -c %s "$garmin")
-echo "binary: $garmin $size bytes (budget $garmin_max_bytes)"
-if [ "$size" -gt "$garmin_max_bytes" ]; then echo "::error::paseka-plugin-garmin binary size $size > $garmin_max_bytes"; fail=1; fi
-if file "$garmin" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-garmin is dynamically linked, expected static"; fail=1; fi
-notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $nutrition_size B (budget $nutrition_max_bytes B); paseka-plugin-finances binary $finances_size B (budget $finances_max_bytes B); paseka-plugin-activity binary $activity_size B (budget $activity_max_bytes B); paseka-plugin-garmin binary $size B (budget $garmin_max_bytes B)"
-
-api="${18:-$(dirname "$bin")/paseka-api}"
-api_max_bytes="${PASEKA_API_MAX_BINARY_BYTES:-1572864}"
-api_max_rss_kb="${PASEKA_API_MAX_RSS_KB:-4096}"
-api_max_ready_us="${PASEKA_API_MAX_READY_US:-10000}"
-api_max_idle_wakeups="${PASEKA_API_MAX_IDLE_WAKEUPS:-0}"
-
-size=$(stat -c %s "$api")
-echo "binary: $api $size bytes (budget $api_max_bytes)"
-if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
-if file "$api" | grep -q 'dynamically linked'; then echo "::error::paseka-api is dynamically linked, expected static"; fail=1; fi
-
-if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
-  echo "::error::paseka-api run failed"
-  exit 1
+  size=$(stat -c %s "$embed_native")
+  echo "binary: $embed_native $size bytes (budget $embed_max_bytes)"
+  if [ "$size" -gt "$embed_max_bytes" ]; then echo "::error::paseka-garden-embed (native, musl) binary size $size > $embed_max_bytes"; fail=1; fi
+  if file "$embed_native" | grep -q 'dynamically linked'; then echo "::error::paseka-garden-embed (native, musl) is dynamically linked, expected static"; fail=1; fi
+  notice paseka-garden-embed-native "static musl binary with the encoder engine $size B (budget $embed_max_bytes B)"
 fi
-idle_seconds=$(measured idle_seconds)
-requests=$(measured requests)
 
-ready=$(measured ready_us)
-echo "paseka-api ready: median ${ready} us of $(measured ready_restarts) restarts, spawn to the ready line (budget ${api_max_ready_us} us)"
-if [ "$ready" -gt "$api_max_ready_us" ]; then echo "::error::paseka-api ready ${ready} us > ${api_max_ready_us} us"; fail=1; fi
+if selected paseka-backup; then
+  backup="${14:-$(dirname "$bin")/paseka-backup}"
+  backup_max_bytes="${PASEKA_BACKUP_MAX_BINARY_BYTES:-2097152}"
 
-wakeups=$(measured idle_wakeups)
-echo "paseka-api voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${api_max_idle_wakeups})"
-if [ "$wakeups" -gt "$api_max_idle_wakeups" ]; then echo "::error::paseka-api woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+  size=$(stat -c %s "$backup")
+  echo "binary: $backup $size bytes (budget $backup_max_bytes)"
+  if [ "$size" -gt "$backup_max_bytes" ]; then echo "::error::paseka-backup binary size $size > $backup_max_bytes"; fail=1; fi
+  if file "$backup" | grep -q 'dynamically linked'; then echo "::error::paseka-backup is dynamically linked, expected static"; fail=1; fi
+  notice paseka-backup "binary $size B (budget $backup_max_bytes B)"
+fi
 
-hwm=$(measured vmhwm_kb)
-echo "paseka-api peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${api_max_rss_kb} kB)"
-if [ "$hwm" -gt "$api_max_rss_kb" ]; then echo "::error::paseka-api peak RSS ${hwm} kB > ${api_max_rss_kb} kB"; fail=1; fi
-notice paseka-api "binary $size B (budget $api_max_bytes B); VmHWM after $requests requests $hwm kB (budget $api_max_rss_kb kB); ready median $ready us (budget $api_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $api_max_idle_wakeups)"
+if selected paseka-feedback; then
+  feedback="${15:-$(dirname "$bin")/paseka-feedback}"
+  feedback_max_bytes="${PASEKA_FEEDBACK_MAX_BINARY_BYTES:-2097152}"
 
-intake="${19:-$(dirname "$bin")/paseka-intake}"
-intake_max_bytes="${PASEKA_INTAKE_MAX_BINARY_BYTES:-2097152}"
-size=$(stat -c %s "$intake")
-echo "binary: $intake $size bytes (budget $intake_max_bytes)"
-if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
-if file "$intake" | grep -q 'dynamically linked'; then echo "::error::paseka-intake is dynamically linked, expected static"; fail=1; fi
-notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+  size=$(stat -c %s "$feedback")
+  echo "binary: $feedback $size bytes (budget $feedback_max_bytes)"
+  if [ "$size" -gt "$feedback_max_bytes" ]; then echo "::error::paseka-feedback binary size $size > $feedback_max_bytes"; fail=1; fi
+  if file "$feedback" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback is dynamically linked, expected static"; fail=1; fi
+  feedback_size=$size
+  uploader="$(dirname "$feedback")/paseka-feedback-upload"
+  uploader_max_bytes="${PASEKA_FEEDBACK_UPLOAD_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$uploader")
+  echo "binary: $uploader $size bytes (budget $uploader_max_bytes)"
+  if [ "$size" -gt "$uploader_max_bytes" ]; then echo "::error::paseka-feedback-upload binary size $size > $uploader_max_bytes"; fail=1; fi
+  if file "$uploader" | grep -q 'dynamically linked'; then echo "::error::paseka-feedback-upload is dynamically linked, expected static"; fail=1; fi
+  if grep -qa 'rustls' "$feedback"; then echo "::error::paseka-feedback links TLS; only paseka-feedback-upload may (ADR-0137)"; fail=1; fi
+  notice paseka-feedback "binary $feedback_size B (budget $feedback_max_bytes B); paseka-feedback-upload $size B (budget $uploader_max_bytes B)"
+fi
+
+if selected paseka-plugins; then
+  plugins="${16:-$(dirname "$bin")/paseka-plugins}"
+  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-2621440}"
+  size=$(stat -c %s "$plugins")
+  echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
+  if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
+  if file "$plugins" | grep -q 'dynamically linked'; then echo "::error::paseka-plugins is dynamically linked, expected static"; fail=1; fi
+  plugins_size=$size
+
+  nutrition="${17:-$(dirname "$bin")/paseka-plugin-nutrition}"
+  nutrition_max_bytes="${PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$nutrition")
+  echo "binary: $nutrition $size bytes (budget $nutrition_max_bytes)"
+  if [ "$size" -gt "$nutrition_max_bytes" ]; then echo "::error::paseka-plugin-nutrition binary size $size > $nutrition_max_bytes"; fail=1; fi
+  if file "$nutrition" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-nutrition is dynamically linked, expected static"; fail=1; fi
+  nutrition_size=$size
+
+  # The finances plugin's program (ADR-0144) beside the nutrition one, with the same size budget.
+  finances="$(dirname "$nutrition")/paseka-plugin-finances"
+  finances_max_bytes="${PASEKA_PLUGIN_FINANCES_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$finances")
+  echo "binary: $finances $size bytes (budget $finances_max_bytes)"
+  if [ "$size" -gt "$finances_max_bytes" ]; then echo "::error::paseka-plugin-finances binary size $size > $finances_max_bytes"; fail=1; fi
+  if file "$finances" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-finances is dynamically linked, expected static"; fail=1; fi
+  finances_size=$size
+
+  # The activity plugin's program (ADR-0147) beside the nutrition one, with the same size budget.
+  activity="$(dirname "$nutrition")/paseka-plugin-activity"
+  activity_max_bytes="${PASEKA_PLUGIN_ACTIVITY_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$activity")
+  echo "binary: $activity $size bytes (budget $activity_max_bytes)"
+  if [ "$size" -gt "$activity_max_bytes" ]; then echo "::error::paseka-plugin-activity binary size $size > $activity_max_bytes"; fail=1; fi
+  if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
+  activity_size=$size
+
+  # The garmin source plugin's program (ADR-0151) beside it: rustls with ring and the bundled roots
+  # add about 1 MiB to a plugin program's SQLite and JSON.
+  garmin="$(dirname "$nutrition")/paseka-plugin-garmin"
+  garmin_max_bytes="${PASEKA_PLUGIN_GARMIN_MAX_BINARY_BYTES:-3670016}"
+  size=$(stat -c %s "$garmin")
+  echo "binary: $garmin $size bytes (budget $garmin_max_bytes)"
+  if [ "$size" -gt "$garmin_max_bytes" ]; then echo "::error::paseka-plugin-garmin binary size $size > $garmin_max_bytes"; fail=1; fi
+  if file "$garmin" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-garmin is dynamically linked, expected static"; fail=1; fi
+  notice paseka-plugins "paseka-plugins binary $plugins_size B (budget $plugins_max_bytes B); paseka-plugin-nutrition binary $nutrition_size B (budget $nutrition_max_bytes B); paseka-plugin-finances binary $finances_size B (budget $finances_max_bytes B); paseka-plugin-activity binary $activity_size B (budget $activity_max_bytes B); paseka-plugin-garmin binary $size B (budget $garmin_max_bytes B)"
+fi
+
+if selected paseka-api; then
+  api="${18:-$(dirname "$bin")/paseka-api}"
+  api_max_bytes="${PASEKA_API_MAX_BINARY_BYTES:-1572864}"
+  api_max_rss_kb="${PASEKA_API_MAX_RSS_KB:-4096}"
+  api_max_ready_us="${PASEKA_API_MAX_READY_US:-10000}"
+  api_max_idle_wakeups="${PASEKA_API_MAX_IDLE_WAKEUPS:-0}"
+
+  size=$(stat -c %s "$api")
+  echo "binary: $api $size bytes (budget $api_max_bytes)"
+  if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
+  if file "$api" | grep -q 'dynamically linked'; then echo "::error::paseka-api is dynamically linked, expected static"; fail=1; fi
+
+  if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
+    echo "::error::paseka-api run failed"
+    exit 1
+  fi
+  idle_seconds=$(measured idle_seconds)
+  requests=$(measured requests)
+
+  ready=$(measured ready_us)
+  echo "paseka-api ready: median ${ready} us of $(measured ready_restarts) restarts, spawn to the ready line (budget ${api_max_ready_us} us)"
+  if [ "$ready" -gt "$api_max_ready_us" ]; then echo "::error::paseka-api ready ${ready} us > ${api_max_ready_us} us"; fail=1; fi
+
+  wakeups=$(measured idle_wakeups)
+  echo "paseka-api voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${api_max_idle_wakeups})"
+  if [ "$wakeups" -gt "$api_max_idle_wakeups" ]; then echo "::error::paseka-api woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
+
+  hwm=$(measured vmhwm_kb)
+  echo "paseka-api peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${api_max_rss_kb} kB)"
+  if [ "$hwm" -gt "$api_max_rss_kb" ]; then echo "::error::paseka-api peak RSS ${hwm} kB > ${api_max_rss_kb} kB"; fail=1; fi
+  notice paseka-api "binary $size B (budget $api_max_bytes B); VmHWM after $requests requests $hwm kB (budget $api_max_rss_kb kB); ready median $ready us (budget $api_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $api_max_idle_wakeups)"
+fi
+
+if selected paseka-intake; then
+  intake="${19:-$(dirname "$bin")/paseka-intake}"
+  intake_max_bytes="${PASEKA_INTAKE_MAX_BINARY_BYTES:-2097152}"
+  size=$(stat -c %s "$intake")
+  echo "binary: $intake $size bytes (budget $intake_max_bytes)"
+  if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
+  if file "$intake" | grep -q 'dynamically linked'; then echo "::error::paseka-intake is dynamically linked, expected static"; fail=1; fi
+  notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+fi
 exit "$fail"

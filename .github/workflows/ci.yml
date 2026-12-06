@@ -325,7 +325,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       - run: cargo xtask contracts --base "$BASE_SHA"
 
-  budgets:
+  # The sections of ci/budgets.sh in two parallel parts of about equal time (builds plus measurement,
+  # by their seconds in a warm run); each part builds only the binaries its sections measure, with
+  # its own cache. `budgets` below, the required check, passes only when both parts passed. The
+  # sections of budgets-1 are named twice: run there and skipped in budgets-2, so a new section
+  # runs in budgets-2 unless moved.
+  budgets-1:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-24.04
@@ -341,20 +346,62 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # musl-gcc compiles the bundled SQLite of paseka-core and paseka-engine for the musl target
-      # (ADR-0007, ADR-0014).
+      # (ADR-0007, ADR-0014); strace counts the syscalls of `paseka --version` and `paseka status`.
       - run: sudo apt-get install -y --no-install-recommends strace musl-tools
       # Separate builds: one build of both packages unifies their dependency features and
-      # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox and
-      # the connector runner paseka-connectors (ADR-0056 section 8).
+      # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox,
+      # the connector runner paseka-connectors (ADR-0056 section 8) and the plugins' host paseka-plugins.
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
       # for the AES-256-GCM of the owner's stash only (ADR-0128).
       - run: "! cargo tree --locked -p paseka-engine -e normal --target x86_64-unknown-linux-musl | grep -wE 'ureq|rustls|webpki-roots'"
+      - run: cargo build --release --locked -p paseka-channels --bin paseka-tg --target x86_64-unknown-linux-musl
+      # The nutrition plugin's program (ADR-0133); the host paseka-plugins comes with paseka-core.
+      - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
+      # The finances plugin's program (ADR-0144).
+      - run: cargo build --release --locked -p paseka-plugin-finances --target x86_64-unknown-linux-musl
+      # The activity plugin's program (ADR-0147).
+      - run: cargo build --release --locked -p paseka-plugin-activity --target x86_64-unknown-linux-musl
+      # The garmin source plugin's program (ADR-0151): rustls over the host's broker.
+      - run: cargo build --release --locked -p paseka-plugin-garmin --target x86_64-unknown-linux-musl
+      # The project's intake, not on owners' hosts (ADR-0137).
+      - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
+      # The builds above are at the default paths of ci/budgets.sh.
+      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin and paseka-intake
+        env:
+          PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+        run: ci/budgets.sh
+      # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
+      # all ok, then route main unavailable (before qb login), then the system engine inactive,
+      # the gateway stopped (its socket file left) and the token refused.
+      - name: paseka doctor
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 ci/doctor_run.py target/x86_64-unknown-linux-musl/release/paseka
+          "$(mktemp -d -p "$RUNNER_TEMP" paseka-doctor.XXXXXX)"
+
+  budgets-2:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      # musl-gcc compiles the bundled SQLite of the daemons for the musl target (ADR-0007, ADR-0014).
+      - run: sudo apt-get install -y --no-install-recommends musl-tools
+      # Separate builds, as in budgets-1: one build of several packages unifies their features.
       # The shipped helper, and the helper with the loopback test switch the RSS driver runs.
       - run: cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --features web-loopback-http --bin paseka-web --target x86_64-unknown-linux-musl --target-dir target/web-loopback
-      - run: cargo build --release --locked -p paseka-channels --bin paseka-tg --target x86_64-unknown-linux-musl
       # The garden daemon, without `onnx` (ADR-0047 section 7).
       - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
       # Its embedder helper's glibc build with `onnx`, not released (ADR-0047 section 7, ADR-0104).
@@ -371,43 +418,32 @@ jobs:
       - run: cargo build --release --locked -p paseka-backup --target x86_64-unknown-linux-musl
       # The feedback (ADR-0131).
       - run: cargo build --release --locked -p paseka-feedback --target x86_64-unknown-linux-musl
-      # The nutrition plugin's program (ADR-0133); the host paseka-plugins comes with paseka-core.
-      - run: cargo build --release --locked -p paseka-plugin-nutrition --target x86_64-unknown-linux-musl
-      # The finances plugin's program (ADR-0144).
-      - run: cargo build --release --locked -p paseka-plugin-finances --target x86_64-unknown-linux-musl
-      # The activity plugin's program (ADR-0147).
-      - run: cargo build --release --locked -p paseka-plugin-activity --target x86_64-unknown-linux-musl
-      # The garmin source plugin's program (ADR-0151): rustls over the host's broker.
-      - run: cargo build --release --locked -p paseka-plugin-garmin --target x86_64-unknown-linux-musl
       # The dashboard and the clients' API (ADR-0130 section 7).
       - run: cargo build --release --locked -p paseka-api --target x86_64-unknown-linux-musl
-      # The project's intake, not on owners' hosts (ADR-0137).
-      - run: cargo build --release --locked -p paseka-intake --target x86_64-unknown-linux-musl
-      - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-web, paseka-tg, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-connectors, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-api and paseka-intake
-        run: >-
-          ci/budgets.sh target/x86_64-unknown-linux-musl/release/paseka
-          target/x86_64-unknown-linux-musl/release/paseka-inbox
-          target/x86_64-unknown-linux-musl/release/paseka-engine
-          target/x86_64-unknown-linux-musl/release/paseka-web
-          target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web
-          target/x86_64-unknown-linux-musl/release/paseka-tg
-          target/x86_64-unknown-linux-musl/release/paseka-garden
-          target/x86_64-unknown-linux-gnu/release/paseka-garden-embed
-          target/x86_64-unknown-linux-musl/release/paseka-memory
-          target/x86_64-unknown-linux-musl/release/paseka-connectors
-          target/x86_64-unknown-linux-musl/release/paseka-hive-mcp
-          target/x86_64-unknown-linux-musl/release/paseka-priv
-          target/x86_64-unknown-linux-musl/release/paseka-garden-embed
-          target/x86_64-unknown-linux-musl/release/paseka-backup
-          target/x86_64-unknown-linux-musl/release/paseka-feedback
-      # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
-      # all ok, then route main unavailable (before qb login), then the system engine inactive,
-      # the gateway stopped (its socket file left) and the token refused.
-      - name: paseka doctor
-        if: ${{ !cancelled() }}
-        run: >-
-          python3 ci/doctor_run.py target/x86_64-unknown-linux-musl/release/paseka
-          "$(mktemp -d -p "$RUNNER_TEMP" paseka-doctor.XXXXXX)"
+      # The builds above are at the default paths of ci/budgets.sh.
+      - name: Budgets of paseka-web, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback and paseka-api
+        env:
+          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-tg paseka-connectors paseka-plugins paseka-intake
+        run: ci/budgets.sh
+
+  # The required check over both parts. Skipped with them on a docs-only pull request, which
+  # reports success as before.
+  budgets:
+    needs: [changes, budgets-1, budgets-2]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Both parts passed
+        env:
+          PART_1: ${{ needs.budgets-1.result }}
+          PART_2: ${{ needs.budgets-2.result }}
+        run: |
+          echo "budgets-1: $PART_1, budgets-2: $PART_2"
+          case "$PART_1/$PART_2" in
+            success/success | skipped/skipped) ;;
+            *) echo "::error::budgets-1 $PART_1, budgets-2 $PART_2: both parts must pass"; exit 1 ;;
+          esac
 
   # Retrieval recall@3 and warm p50 of the release `garden-eval` (ADR-0045 section 5) on the
   # synthetic gold set and corpus, lexical-only and with the fake embedder; no model, no network.
