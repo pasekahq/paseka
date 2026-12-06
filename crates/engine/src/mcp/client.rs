@@ -639,8 +639,8 @@ impl Session {
         ))
     }
 
-    /// Connects within `connect` and the deadline, writes `exchange` and registers the socket
-    /// with `interrupt`.
+    /// Connects within `connect` and the deadline, writes `exchange` within the deadline and
+    /// registers the socket with `interrupt`.
     fn send(
         &self,
         exchange: &Exchange<'_>,
@@ -664,9 +664,6 @@ impl Session {
             }
         };
         stream
-            .set_write_timeout(Some(bound(READ_TIMEOUT)))
-            .map_err(io("WriteError"))?;
-        stream
             .set_read_timeout(Some(bound(READ_TIMEOUT)))
             .map_err(io("ReadError"))?;
         let running = match interrupt {
@@ -689,7 +686,7 @@ impl Session {
         request.push_str("Connection: close\r\n\r\n");
         let mut bytes = request.into_bytes();
         bytes.extend_from_slice(exchange.body);
-        let written = (&stream).write_all(&bytes);
+        let written = write_by(&stream, &bytes, deadline);
         if let (Err(_), Some(interrupt), Some(running)) = (&written, interrupt, &running) {
             interrupt.detach_socket(running);
             if interrupt.is_interrupted() {
@@ -746,6 +743,37 @@ impl Session {
             },
         })
     }
+}
+
+/// Writes all of `bytes` before `deadline`, each write waiting at most [`READ_TIMEOUT`]. The
+/// socket's write timeout counts from each write call, and a call that sent part of its bytes
+/// returns that part when it runs out, so it is set to what is left before every call: a server
+/// that stops reading fails the write at the deadline, not one timeout per partial write later.
+fn write_by(
+    mut stream: &TcpStream,
+    mut bytes: &[u8],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    while !bytes.is_empty() {
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if left.is_some_and(|l| l.is_zero()) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        let limit = left.map_or(READ_TIMEOUT, |l| l.min(READ_TIMEOUT));
+        stream.set_write_timeout(Some(limit))?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            // A wait the clock's granularity ended just short of the deadline goes on to it.
+            Err(e)
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                    && limit < READ_TIMEOUT => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// The lowercase media type of a `Content-Type` value, without parameters.

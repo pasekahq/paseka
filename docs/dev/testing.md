@@ -17,13 +17,32 @@ Toolchain: stable Rust (CI uses `dtolnay/rust-toolchain` with `stable`); the MSR
 python3 -m ci.broad_check
 PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo test
 
-# One crate, or one test file of it
-cargo test --locked --all-features -p paseka-memory
-cargo test --locked --all-features -p paseka-channels --test render_golden
+# All tests as CI job `test` runs them: cargo-nextest with profile `ci` of .config/nextest.toml,
+# then the doctests, which nextest does not run
+cargo nextest run --workspace --all-features --locked --profile ci
+cargo test --doc --workspace --all-features --locked
+
+# One crate, one test file of it, or the tests whose name contains a filter
+cargo nextest run --locked --all-features -p paseka-memory
+cargo nextest run --locked --all-features -p paseka-channels --test render_golden
+cargo nextest run --locked --all-features -p paseka-garden --test worker restarts_the_helper
 
 # Contracts: metaschema, fixtures, CHANGELOG, generated code
 cargo xtask contracts
 ```
+
+CI runs the tests with [cargo-nextest](https://nexte.st) (`cargo install --locked
+cargo-nextest`; CI pins 0.9.152). `cargo test` with the same arguments runs the same tests,
+and `ci.broad_check` still uses it, but nextest differs in ways a test can notice:
+
+- Every test runs in a process of its own, so a process-wide lock (a `static Mutex`) in a test
+  file serializes nothing. Tests that must not overlap get a test group in
+  `.config/nextest.toml`, as the qb cases of `crates/engine/tests/qb_contract.rs` do.
+- A test that leaves a child process holding its stdout or stderr after it ends is reported
+  `LEAK`: kill and wait for every child it starts, grandchildren of a helper script included.
+- Profile `ci` retries nothing and stops at no failure; it names a test still running after
+  30 s as `SLOW` and ends one after 5 minutes. A plain `cargo nextest run` uses the default
+  profile. Pass `--no-capture` to see a test's output as it runs.
 
 `crates/hive-mcp/tests/real_hive.rs` runs the real hive CLI with the `python3` on `PATH`
 (3.11 or later); its cron part needs `cronsim` from `hive-py/requirements.lock` and is skipped
@@ -48,7 +67,7 @@ locally, CI runs them on every pull request.
 
 | Workflow | When | Jobs |
 |---|---|---|
-| `ci.yml` | every push and pull request | `fmt`, `clippy`, `test` (`cargo test --workspace --all-features`, including `crates/contracts/tests/fixtures.rs` and the xtask unit tests), `aarch64`, `msrv`, `deny`, `gitleaks`, `architecture` (`cargo xtask arch`, `module-map --check`, `adr`, `personal`, `names`, shellcheck, `ci/rollback_run.py`, `ci/release_assets_run.py`, the reconcile evals without a model), `hive-py`, `contracts`, `budgets` (passes when its two parallel parts `budgets-1` and `budgets-2` pass, each building and measuring some of the sections of `ci/budgets.sh`), `garden-eval`, `garden-onnx`, `garden-encoder`, `release` (`ci/release.sh`, `ci/install_run.py`, `ci/bootstrap_run.py account`, `ci/night_run.py`), `qb-contract`, `systemd-units` (connector runs, units, backup, IO classes) |
+| `ci.yml` | every push and pull request | `fmt`, `clippy`, `test` (`cargo nextest run --workspace --all-features --profile ci`, then the doctests with `cargo test --doc`; including `crates/contracts/tests/fixtures.rs` and the xtask unit tests), `aarch64`, `msrv`, `deny`, `gitleaks`, `architecture` (`cargo xtask arch`, `module-map --check`, `adr`, `personal`, `names`, shellcheck, `ci/rollback_run.py`, `ci/release_assets_run.py`, the reconcile evals without a model), `hive-py`, `contracts`, `budgets` (passes when its two parallel parts `budgets-1` and `budgets-2` pass, each building and measuring some of the sections of `ci/budgets.sh`), `garden-eval`, `garden-onnx`, `garden-encoder`, `release` (`ci/release.sh`, `ci/install_run.py`, `ci/bootstrap_run.py account`, `ci/night_run.py`), `qb-contract`, `systemd-units` (connector runs, units, backup, IO classes) |
 | `encoder.yml` | path-filtered pushes and pull requests | the encoder on the real e5-small model, downloaded at a pinned revision |
 | `assurance.yml` | on demand and weekly | mutation testing, fuzzing, sanitizers, Miri, the garden's end-to-end scenarios |
 | `judge-eval.yml` | on demand, weekly, path-filtered pull requests; never required | the night's judge on a real Claude model; skipped without a Claude credential secret |
@@ -124,8 +143,9 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 
 ## Optional tests outside the repository
 
-These are `#[ignore]`d (run with `-- --ignored`) or skip themselves when their variables are
-unset. A plain `cargo test` never needs them.
+These are `#[ignore]`d or skip themselves when their variables are unset. Run an ignored one
+with `cargo test ... -- --ignored` or `cargo nextest run ... --run-ignored only`; a plain
+`cargo nextest run` or `cargo test` never needs them.
 
 | Test | Needs | Variables | CI |
 |---|---|---|---|

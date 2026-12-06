@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.31.2
+- Descriptions of `garden.embedder.model_dir`, `ort_library` and `threads`: the directory holds
+  the encoder engine's weight file `model.paseka-infer`, which the released helper reads and
+  profile full of `deploy/bootstrap.sh` installs (ADR-0104, ADR-0171), or the ONNX model and its
+  tokenizer for a helper built with `onnx`; the released helper ignores `ort_library` and
+  `threads`. Description only.
+
 ## C9 0.31.1
 - Description of `engine.index_file`: deprecated and ignored since the system prompt no longer
   points to an INDEX.md (ADR-0020 section 6); still accepted, so that a file an earlier install

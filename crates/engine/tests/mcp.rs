@@ -1219,35 +1219,51 @@ fn an_answer_under_another_request_id_is_skipped() {
 
 #[test]
 fn a_call_whose_request_write_fails_leaves_no_socket_with_the_interrupt() {
+    // The handshake takes the fake's first five connections; the call's request is the first one
+    // the fake leaves unread, so its write stalls once the socket buffers are full.
+    const HANDSHAKE: usize = 5;
     let dir = Scratch::new();
-    let fake = FakeMcp::start(Spec {
-        deaf_from: Some(5),
-        ..Spec::new(vec![echo_tool()])
-    });
-    let (registry, _s, _) = connect(&servers(
-        &dir,
-        // The deadline covers building and serializing the 16 MiB request, which a loaded host
-        // may stretch to seconds; the write must start before it passes.
-        &tools_only(&fake.url(), "timeout = 20"),
-    ));
     let Value::Object(input) = json!({"text": "x".repeat(16 * 1024 * 1024)}) else {
         unreachable!()
     };
-    let interrupt = Interrupt::new();
-    let out = registry.execute(
-        "mcp__fake__echo",
-        &input,
-        Context {
-            cwd: Path::new("."),
-            interrupt: &interrupt,
-        },
-    );
-    assert!(
-        error_of("mcp__fake__echo", &out).starts_with("MCP call failed: TimeoutError: "),
-        "{out:?}"
-    );
-    assert_eq!(fake.listen(), Some(true));
-    drop(interrupt);
+    // The deadline covers building and serializing the 16 MiB request, which a loaded host may
+    // stretch to seconds: when the short deadline passes before the write starts, the request
+    // never reaches the fake and the call runs again with a long one.
+    for timeout in [2, 20] {
+        let fake = FakeMcp::start(Spec {
+            deaf_from: Some(HANDSHAKE),
+            ..Spec::new(vec![echo_tool()])
+        });
+        let (registry, _s, _) = connect(&servers(
+            &dir,
+            &tools_only(&fake.url(), &format!("timeout = {timeout}")),
+        ));
+        let interrupt = Interrupt::new();
+        let out = registry.execute(
+            "mcp__fake__echo",
+            &input,
+            Context {
+                cwd: Path::new("."),
+                interrupt: &interrupt,
+            },
+        );
+        let error = error_of("mcp__fake__echo", &out);
+        let waited: f64 = error
+            .strip_prefix("MCP call failed: TimeoutError: MCP call timed out after ")
+            .and_then(|rest| rest.strip_suffix(&format!("s (configured timeout: {timeout}.0s)")))
+            .and_then(|after| after.parse().ok())
+            .unwrap_or_else(|| panic!("{error}"));
+        if timeout < 20 && fake.connections() == HANDSHAKE {
+            continue;
+        }
+        // The write fails at the deadline. A socket write timeout counts from each write call,
+        // so one set once for the whole request gave every partial write a timeout of its own
+        // and the call took about three times its timeout; twice is room for a loaded host.
+        assert!(waited < f64::from(2 * timeout), "{error}");
+        assert_eq!(fake.listen(), Some(true));
+        drop(interrupt);
+        break;
+    }
 }
 
 #[test]

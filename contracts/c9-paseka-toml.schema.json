@@ -545,15 +545,15 @@
             },
             "model_dir": {
               "type": "string",
-              "description": "Directory of `onnx/model_quantized.onnx` and `tokenizer.json`; `serve` requires it when enabled."
+              "description": "Directory of the model the helper runs: the encoder engine's weight file `model.paseka-infer`, which the released helper reads (profile full of `deploy/bootstrap.sh` installs the release's e5-small one, ADR-0171), or `onnx/model_quantized.onnx` and `tokenizer.json` for a helper built with `onnx`, never both; `serve` requires it when enabled."
             },
             "ort_library": {
               "type": "string",
-              "description": "`libonnxruntime.so` of an official Linux x64 CPU release; `serve` requires it when enabled."
+              "description": "`libonnxruntime.so` of an official Linux x64 CPU release, read only by a helper built with `onnx`: the released helper ignores it; `serve` requires it when enabled."
             },
             "threads": {
               "type": "integer",
-              "description": "Intra-op threads of the helper; default 2."
+              "description": "Intra-op threads of a helper built with `onnx`; the released helper ignores it; default 2."
             },
             "load_timeout": {
               "type": "integer",

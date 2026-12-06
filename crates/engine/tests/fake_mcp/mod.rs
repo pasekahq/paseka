@@ -190,6 +190,11 @@ impl FakeMcp {
         self.shared.down.store(n, Ordering::SeqCst);
     }
 
+    /// How many connections the fake has taken so far, deaf ones included.
+    pub(crate) fn connections(&self) -> usize {
+        self.shared.connections.load(Ordering::SeqCst)
+    }
+
     /// Lets the deaf connections be read, then tells whether the client had closed the first
     /// one.
     pub(crate) fn listen(&self) -> Option<bool> {
