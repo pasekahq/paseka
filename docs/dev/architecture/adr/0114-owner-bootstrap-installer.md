@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs).
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -247,3 +248,35 @@ login` of profile `minimal` runs on a pseudo-terminal that types a scripted past
 - In root mode from a pipe, the account install and its uninstall run the `bootstrap.sh` of the
   tag's source archive, so a tag's release installs with that tag's script.
 - Profile `system` holds one account per host: the system unit's name is fixed.
+
+## Amendment 2026-12-06: outside a checkout the script runs the release's own `bootstrap.sh`
+
+The install command pipes `deploy/bootstrap.sh` from `main`, which runs ahead of the newest
+release: until now that newer script drove the release's binaries with its own steps, flags and
+records, and only `install.sh`, the units and the templates came from the tag's source archive.
+Since v0.1.0-alpha.9 has users, a change on `main` must not change how a published release
+installs.
+
+- `main()` first calls `released_bootstrap`. The script runs itself when `$0` is the
+  `bootstrap.sh` of a checkout or of an unpacked source archive (the test of section 1), when
+  `PASEKA_BOOTSTRAP_RELEASED=1` is set, with `--release-dir`, and when a readable file `*.sh` runs
+  `--uninstall` or `--qb-code-file`, which install no release: the root record's copy
+  `bootstrap.NAME.sh` runs both, as NAME under `env -i` and as root under `sudo`, which drop
+  `PASEKA_*`.
+- Otherwise it takes `--tag`, else the newest release as section 1 does (the same request, parsing
+  and check), unpacks the tag's source archive as section 1 does into a temporary directory,
+  prints `running bootstrap.sh of TAG` and runs that `deploy/bootstrap.sh` with
+  `PASEKA_BOOTSTRAP_RELEASED=1` and its own arguments, `--tag TAG` first in an install that names
+  none (`--uninstall` and `--qb-code-file` refuse `--tag`). Read from a pipe, the child's input is
+  `/dev/null`; run from a file, it keeps the caller's. It is run, not exec'd: the script then
+  removes the directory and exits with the child's status. `--github`, `--github-api` and their
+  variables apply as in the flag loop.
+- The release's script finds its own directory a checkout, so it fetches no second source
+  archive, and with `--tag` it fetches no releases list: a run fetches what it fetched before
+  (releases list, source archive, the asset and its `.sha256`, the model asset in profile full).
+  v0.1.0-alpha.9's script accepts `--tag` and installs as it did when piped itself.
+- The call sits in `main()`, so a truncated download still runs nothing.
+- Section 4: `ci/bootstrap_run.py` serves a source archive whose `bootstrap.sh` is a stub that
+  prints its arguments, the variable and its input, then exits 7, and checks the piped and the
+  downloaded runs, the passed status, the removed directory and the fetches, and that the
+  checkout's script and a copy `*.sh` running `--uninstall` resolve nothing.

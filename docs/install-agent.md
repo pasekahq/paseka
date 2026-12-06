@@ -16,8 +16,9 @@ Rules for the whole run:
   person sends them to the bot with `/secret` (section 5).
 - Tell the person what costs money before you spend it (a server), and get their yes.
 - This page follows `main`. The install takes the newest
-  [release](https://github.com/pasekahq/paseka/releases); `--tag <tag>` picks another. When a
-  line you see differs from this page, the release may be older than `main`.
+  [release](https://github.com/pasekahq/paseka/releases); `--tag <tag>` picks another. The
+  command runs that release's own `bootstrap.sh`, whose first line is `running bootstrap.sh of
+  <tag>`. When a line you see differs from this page, the release may be older than `main`.
 
 ## 1. What to ask the person
 

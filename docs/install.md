@@ -41,6 +41,10 @@ that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's na
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
 ```
 
+Read from a pipe, the script of `main` only picks the release: it prints `running bootstrap.sh of
+<tag>` and runs the `deploy/bootstrap.sh` of that tag's source archive with the same flags, so a
+release always installs with its own script.
+
 An AI agent that installs paseka for a person over ssh, from the server's hardening to the bot's
 first answer, follows [install-agent.md](install-agent.md).
 

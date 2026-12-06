@@ -23,7 +23,12 @@ the template with the bot's name and language, the plugins' host enabled with ev
 one line saying it is a first install, one info line instead of the lines on ``[host.io]``, the io
 controller and the engine's sandbox, no line of one left-out unit and the CLI named by its full
 path; a piped run from a directory holding a decoy ``install.sh``, ``paseka.toml.in`` and
-``systemd/`` still taking the tag's source archive, an idempotent second run from
+``systemd/`` still taking the tag's source archive, outside a checkout the ``deploy/bootstrap.sh``
+of a stub source archive run with ``PASEKA_BOOTSTRAP_RELEASED=1`` from a temporary directory
+removed after it, its exit status passed on (from a pipe with ``--tag`` of the newest release
+first and no input, with ``--uninstall`` and no ``--tag``, with ``--tag`` fetching only the
+source archive, from a downloaded ``bootstrap.sh`` with the caller's input) while the checkout's
+script and a copy ``*.sh`` running ``--uninstall`` run themselves, an idempotent second run from
 ``--release-dir``, a changed bot name and ``--lang ru`` rewriting only ``paseka.toml`` beside its
 backup and restarting the engine only after a fake engine's owner session stops running its turn,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
@@ -158,6 +163,19 @@ REPO = "/pasekahq/paseka"
 ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
+# The release whose source archive holds STUB as deploy/bootstrap.sh: the script a run outside a
+# checkout runs, which prints its arguments, PASEKA_BOOTSTRAP_RELEASED, its directory and its
+# input's first line, then exits 7.
+STUB_TAG = "v0.4.0"
+STUB = """#!/bin/sh
+printf 'stub args:'
+printf ' %s' "$@"
+printf '\\n'
+echo "stub released: ${PASEKA_BOOTSTRAP_RELEASED:-}"
+echo "stub dir: $(dirname "$0")"
+if IFS= read -r line; then echo "stub input: $line"; else echo "stub input: empty"; fi
+exit 7
+"""
 # The garden's model asset of a release (ADR-0171), the fake GitHub's a tiny model the released
 # helper converts at run time, and a release whose asset does not match its line.
 MODEL_ASSET = "paseka-garden-e5-small.paseka-infer"
@@ -269,6 +287,20 @@ def source_archive() -> bytes:
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         archive.add(ROOT / "deploy", arcname="paseka-0.1.0/deploy")
         archive.add(ROOT / "ecosystem.lock", arcname="paseka-0.1.0/ecosystem.lock")
+    return buffer.getvalue()
+
+
+def stub_archive() -> bytes:
+    """The source archive of ``STUB_TAG``: ``STUB`` as ``deploy/bootstrap.sh`` beside the
+    ``install.sh`` and ``paseka.toml.in`` the script requires of a source archive."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, text in (("bootstrap.sh", STUB), ("install.sh", "#!/bin/sh\nexit 1\n"),
+                           ("paseka.toml.in", "")):
+            data = text.encode()
+            info = tarfile.TarInfo(f"paseka-0.4.0/deploy/{name}")
+            info.size, info.mode = len(data), 0o755
+            archive.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
 
 
@@ -805,6 +837,73 @@ def run(release: Path, work: Path) -> bool:
         return ("from a pipe in a directory holding a decoy install.sh, paseka.toml.in and "
                 "systemd/: the tag's source archive fetched, the decoy never run")
 
+    def released() -> str:
+        """Outside a checkout the script runs the bootstrap.sh of the release it installs."""
+        stub_home = work / "home-released"
+        stub_home.mkdir()
+        releases = f"/repos{REPO}/releases?per_page=1"
+        source = f"{REPO}/archive/refs/tags/{STUB_TAG}.tar.gz"
+        downloaded, kept = work / "downloaded/bootstrap.sh", work / "kept/bootstrap.released.sh"
+        for copy in (downloaded, kept):
+            copy.parent.mkdir()
+            shutil.copyfile(SCRIPT, copy)
+
+        def from_file(script: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess[str]:
+            done = decoded(subprocess.run(
+                ["sh", str(script), *args], input=b"from the caller\n", cwd=work,
+                env=bootstrap.environ(stub_home, None), capture_output=True, check=False,
+                timeout=300, start_new_session=True))
+            bootstrap.clean()
+            return done
+
+        def stub(start: Callable[[], subprocess.CompletedProcess[str]], args: tuple[str, ...],
+                 given: str, fetched: list[str]) -> None:
+            seen = len(Fake.seen)
+            result = start()
+            lines = result.stdout.splitlines()
+            want = [f"running bootstrap.sh of {STUB_TAG}", "stub args: " + " ".join(args),
+                    "stub released: 1"]
+            if result.returncode != 7 or lines[:3] != want or f"stub input: {given}" not in lines:
+                raise Failure(f"want exit 7 and the lines {want} with the input {given!r}, got "
+                              f"exit {result.returncode}: {result.stdout!r} {result.stderr!r}")
+            ran = [x.removeprefix("stub dir: ") for x in lines if x.startswith("stub dir: ")]
+            if len(ran) != 1 or not ran[0].startswith(f"{bootstrap.tmp}/") or Path(ran[0]).exists():
+                raise Failure(f"the release's script ran in {ran}, not in a temporary directory "
+                              f"under {bootstrap.tmp} removed after it")
+            if Fake.seen[seen:] != fetched:
+                raise Failure(f"the run fetched {Fake.seen[seen:]}, not {fetched}")
+
+        def itself(start: Callable[[], subprocess.CompletedProcess[str]], where: str) -> None:
+            seen = len(Fake.seen)
+            done = start()
+            ok(done)
+            if "nothing to uninstall" not in done.stdout or "stub" in done.stdout:
+                raise Failure(f"{where} did not run its own --uninstall: {done.stdout!r}")
+            if Fake.seen[seen:]:
+                raise Failure(f"{where} fetched {Fake.seen[seen:]}")
+
+        Fake.routes[source] = stub_archive()
+        Fake.routes[releases] = f'[{{"tag_name": "{STUB_TAG}", "prerelease": true}}]'.encode()
+        try:
+            stub(lambda: bootstrap(stub_home, ("--lang", "en"), piped=True),
+                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [releases, source])
+            stub(lambda: bootstrap(stub_home, ("--uninstall",), piped=True),
+                 ("--uninstall",), "empty", [releases, source])
+            stub(lambda: bootstrap(stub_home, ("--tag", STUB_TAG, "--lang", "en"), piped=True),
+                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [source])
+            stub(lambda: from_file(downloaded, ("--lang", "en")),
+                 ("--tag", STUB_TAG, "--lang", "en"), "from the caller", [releases, source])
+            itself(lambda: bootstrap(stub_home, ("--uninstall",)), "the checkout's script")
+            itself(lambda: from_file(kept, ("--uninstall",)), f"the copy {kept.name}")
+        finally:
+            Fake.routes[releases] = RELEASES
+        return (f"outside a checkout the bootstrap.sh of {STUB_TAG}'s source archive ran with "
+                "PASEKA_BOOTSTRAP_RELEASED=1 from a removed temporary directory and its exit 7 "
+                "came through: from a pipe with --tag of the newest release first and no input, "
+                "with --uninstall and no --tag, with --tag fetching only the source archive, from "
+                "a downloaded bootstrap.sh with the caller's input; the checkout's script and a "
+                "copy *.sh running --uninstall ran themselves, fetching nothing")
+
     def owner_kept() -> str:
         text = toml.read_text(encoding="utf-8")
         if "deliver = true\n" not in text or f'owner_ids = "{OWNER}"\n' not in text:
@@ -1208,6 +1307,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap fresh install", fresh),
             check("bootstrap garden in vector mode on the release's model", vector),
             check("bootstrap piped beside decoys", decoy),
+            check("bootstrap outside a checkout runs the release's script", released),
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
             check("bootstrap rerun offers the stored language", language_kept),
