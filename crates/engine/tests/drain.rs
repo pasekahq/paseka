@@ -1,11 +1,13 @@
 //! The drain of `paseka-engine serve` at a stop (ADR-0170). Through the built binary and its C6
 //! socket, its turns on the fake gateway: SIGTERM during a turn lets it end, keeps its outcome,
-//! hands the turn queued behind it back unstarted with `stopping` to its held reader and exits 0
+//! hands the turn queued behind it back unstarted to its held reader and exits 0
 //! within the bound, SIGTERM or SIGINT while idle exits at once, and an inbox event offered
 //! during the drain is refused, so it stays with the inbox, and runs once after the restart.
 //! Through `paseka_engine::serve::Server` on socketpairs: the bound interrupts an attached turn,
 //! and the drain waits for an ended turn's last event to be read, for an inbox turn's delivery
-//! to be read by `status` and for the hand-back of a queued turn to be read.
+//! to be read by `status` and for the hand-back of a queued turn to be read. The drain's answers
+//! keep the wire of v0.1.0-alpha.9: code `internal`, status 500 and the message a channel of it
+//! matches.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -32,8 +34,8 @@ use paseka_contracts::generated::c6::{
 };
 use paseka_engine::journal::{Journal, Writer};
 use paseka_engine::serve::{
-    Detach, Drain, Drained, Ending, HANDED_BACK, Input, READ_TIMEOUT, RETRY_AFTER_S, Runner,
-    STOPPING, Server,
+    DRAINING, Detach, Drain, Drained, Ending, HANDED_BACK, Input, READ_TIMEOUT, RETRY_AFTER_S,
+    Runner, STOPPING, Server,
 };
 use paseka_engine::tools::Interrupt;
 use rustix::process::Signal;
@@ -80,19 +82,34 @@ fn journaled(dir: &Scratch, session: u64) -> Vec<String> {
         .collect()
 }
 
-/// The C6 error `stopping` of a call the draining engine refused, with its message.
+/// The message of a call the draining engine refused, with code `internal` and status 500 as in
+/// v0.1.0-alpha.9.
 fn refusal(response: &c6_wire::Response) -> String {
-    assert_eq!(response.status, 503, "{}", response.head);
     assert!(
         response
             .head
-            .starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            .starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
         "{}",
         response.head
     );
     let error: WireError = serde_json::from_slice(&response.body).unwrap();
-    assert_eq!(error.code, ErrorCode::Stopping, "{}", error.message);
+    assert_eq!(error.code, ErrorCode::Internal, "{}", error.message);
     error.message
+}
+
+/// Compatibility with v0.1.0-alpha.9: its channel tells the drain by code `internal` and the
+/// start of the message, and its C6 client does not parse the code `stopping`.
+#[test]
+fn the_drains_answers_keep_the_code_and_the_text_a_v0_1_0_alpha_9_channel_matches() {
+    assert_eq!(DRAINING, ErrorCode::Internal);
+    assert_eq!(
+        STOPPING,
+        "the engine is stopping; send it again once the engine is back"
+    );
+    assert!(
+        HANDED_BACK.starts_with("the engine is stopping"),
+        "{HANDED_BACK}"
+    );
 }
 
 #[test]
@@ -426,7 +443,7 @@ fn an_attached_turn_still_running_at_the_bound_is_interrupted_and_ends_before_th
     .unwrap();
     assert_eq!(
         (refused.code, refused.message.as_str()),
-        (ErrorCode::Stopping, STOPPING)
+        (ErrorCode::Internal, STOPPING)
     );
 }
 
@@ -475,7 +492,7 @@ fn the_drain_waits_for_an_ended_turns_last_event_to_be_read() {
 }
 
 /// Waits at most 10 s until `server` drains: a call that would start a turn is refused with
-/// `stopping` rather than looked up.
+/// [`STOPPING`] rather than looked up.
 fn until_draining(server: &Server) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -485,7 +502,7 @@ fn until_draining(server: &Server) {
             &json!({"turn": "no-such-turn"}),
         ))
         .unwrap();
-        if answer.code == ErrorCode::Stopping {
+        if (answer.code, answer.message.as_str()) == (ErrorCode::Internal, STOPPING) {
             return;
         }
         assert_eq!(answer.code, ErrorCode::NotFound, "{}", answer.message);
@@ -538,11 +555,11 @@ fn a_queued_turn_is_handed_back_unstarted_and_the_drain_waits_for_the_hand_back_
                     .as_bytes(),
             ),
         ));
-        assert_eq!(answer.status, 503, "{}", answer.head);
+        assert_eq!(answer.status, 500, "{}", answer.head);
         let handed: WireError = serde_json::from_slice(&answer.body).unwrap();
         assert_eq!(
             (handed.code, handed.message.as_str()),
-            (ErrorCode::Stopping, HANDED_BACK)
+            (ErrorCode::Internal, HANDED_BACK)
         );
         let read = Instant::now();
         assert_eq!(

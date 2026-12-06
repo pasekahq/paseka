@@ -334,7 +334,7 @@ pub struct Error {
     pub message: String,
 }
 
-/// Error class; the HTTP status of each is fixed in ADR-0008, 503 for `stopping`. `stopping`: the runtime drains at a stop and took nothing (ADR-0170, amendment of 2026-12-06): a call that would start a turn, or `turn_events` of a queued turn it handed back unstarted; the caller makes the call again, or submits that turn again, once the runtime is back.
+/// Error class; the HTTP status of each is fixed in ADR-0008, 503 for `stopping`. The drain's error is `stopping`, or `internal` with a message that starts with `the engine is stopping`, which a client takes the same way: the runtime drains at a stop and took nothing (ADR-0170, amendment of 2026-12-06), to a call that would start a turn or to `turn_events` of a queued turn it handed back unstarted; the caller makes the call again, or submits that turn again, once the runtime is back. The engine answers the drain with `internal` while v0.1.0-alpha.9, whose C6 clients do not parse `stopping`, is supported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`.

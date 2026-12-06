@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-06
 Affects: crates/engine, deploy/systemd, contract:C6
 Amends: ADR-0029 (section 3, `serve` registers no handler), ADR-0028 (section 8, the rows on the queue across a restart and on the signals of `serve`), ADR-0042 (sections 6 and 7, the engine's stop), ADR-0008 (section 3, the status of the code `stopping`)
-Amended by: ADR-0033 (amendment of 2026-12-06: the channel holds an owner message refused during the drain and submits it once the engine is back, instead of the engine-failure text); the amendment of 2026-12-06 below (C6 0.23.0: the refusal is the code `stopping`, and a queued turn is handed back unstarted instead of lost with the process)
+Amended by: ADR-0033 (amendment of 2026-12-06: the channel holds an owner message refused during the drain and submits it once the engine is back, instead of the engine-failure text); the amendment of 2026-12-06 below (C6 0.23.0: the code `stopping`, which the clients read now and the engine answers once v0.1.0-alpha.9 is no longer supported; a queued turn is handed back unstarted instead of lost with the process)
 Relates to: ADR-0037 (windows 3 and 5: a turn cut by an engine restart ends `uncertain`), ADR-0036 (the delivery loop and its tick), ADR-0140 (section 3, a detached turn the engine stopped with it), ADR-0102 (background jobs), ADR-0114 (`deploy/bootstrap.sh` waits for the owner's turn before it restarts the engine)
 
 ## Context
@@ -167,54 +167,69 @@ Section 2 refused a call that would start a turn with the code `internal` and th
 into the engine-failure text. And a turn queued in a session before the drain began stayed queued
 until the process ended, so its reader's `turn_events` was cut and the owner got the
 engine-unreachable text for a message the engine never ran, while the channel held every message
-sent during the drain itself. Paseka is pre-alpha with no users (the owner's directive of
-2026-12-06: "pre-alpha, zero users, no upgrade paths"), so the old form is replaced outright.
+sent during the drain itself. Since v0.1.0-alpha.9 an upgrade has to work while one component
+already runs the new binary and another still runs the old one (the compatibility policy of
+2026-12-06, baseline v0.1.0-alpha.9), so each change below keeps the wire an alpha.9 component
+reads.
 
 1. **C6 0.23.0: `ErrorCode` `stopping`, status 503** (`Service Unavailable`; ADR-0008 section 3
    gains the row). It says that the runtime drains at a stop and took nothing, so the call may be
-   made again once it is back. The engine answers it, with `serve::STOPPING`, to `submit_turn`,
-   `rerun_detached` and `answer_detached` from the drain's start; the message is a diagnostic that
-   no client reads. `inject` stays refused as by a busy owner session (section 2), which the inbox
+   made again once it is back. The clients of this release read it: the channel's
+   `Error::stopping`, and the status maps of the core's and the runtime adapters' C6 clients.
+   The engine does not answer it yet. The C6 client of v0.1.0-alpha.9 parses the code into a
+   closed enum and takes an unknown code as a malformed answer, so its channel would answer an
+   owner message refused during the drain with the engine-failure text instead of holding it.
+   The engine therefore still answers `submit_turn`, `rerun_detached` and `answer_detached` from
+   the drain's start with code `internal`, status 500 and the unchanged `serve::STOPPING`
+   (`serve::DRAINING`), and the channel takes `internal` with a message that starts with
+   `the engine is stopping` as it takes `stopping`, a fallback marked as compatibility with
+   v0.1.0-alpha.9; the C6 schema says so under `ErrorCode`. Once v0.1.0-alpha.9 is no longer
+   supported, the engine answers `stopping` and the text match goes, in one change amending this
+   record. `inject` stays refused as by a busy owner session (section 2), which the inbox
    already retries.
 2. **A queued turn is handed back.** When the running turn of a session ends during the drain, or
    is detached, the session's queued turns do not start: they leave the queue as handed back
    (`Lane::hand_back`), one stderr line each, and none of them ever runs in this process.
-   `turn_events` naming such a turn answers `stopping` with `serve::HANDED_BACK` at once, and a
-   held one is woken with it; `status` reads the turn `unknown`, as a turn the engine no longer
-   holds. The drain waits for each turn it handed back less than `handoff` ago until such an
-   answer was written, as it waits for an ended turn's last event (section 4). The hand-back
-   happens when the running turn ends, not at the drain's start, because a session's reader reads
-   its turns in order: it comes to the queued turn right after the running one, which is when the
-   wait for it begins. The start line counts the queued turns as `{n} queued turns are handed back
-   unstarted`.
+   `turn_events` naming such a turn answers the drain's error with `serve::HANDED_BACK`, which
+   starts as `serve::STOPPING` does, at once, and a held one is woken with it; `status` reads the
+   turn `unknown`, as a turn the engine no longer holds. The drain waits for each turn it handed
+   back less than `handoff` ago until such an answer was written, as it waits for an ended turn's
+   last event (section 4). The hand-back happens when the running turn ends, not at the drain's
+   start, because a session's reader reads its turns in order: it comes to the queued turn right
+   after the running one, which is when the wait for it begins. The start line counts the queued
+   turns as `{n} queued turns are handed back unstarted`. An alpha.9 channel takes the answer as
+   a failed read and gives the engine-unreachable text, as it did for the cut connection.
 3. **Exactly once.** The engine never starts a turn it handed back, and its queue goes with the
-   process. The caller submits such a turn again only on the answer `stopping`, never on a cut
+   process. The caller submits such a turn again only on the drain's error, never on a cut
    connection or a timeout, after which the turn may have run (ADR-0033, amendment of
    2026-12-06, second part). So a turn runs once: on this engine before the drain, or on the next
-   one after its second submission. A `stopping` answer lost on the wire leaves the turn unrun and
-   the owner with the engine-unreachable text, as before: lost, never doubled.
+   one after its second submission. A hand-back lost on the wire leaves the turn unrun and the
+   owner with the engine-unreachable text, as before: lost, never doubled. An alpha.9 engine
+   never answers `turn_events` with that text, so a channel of this release reading from it
+   resubmits nothing: its queued turn is lost with the process, as in alpha.9.
 4. **Handed back, not kept.** The engine's queue is in memory (ADR-0028 section 8). Keeping it
-   across the restart would need a journal table of queued requests and an idempotency key
-   shared with every caller, because a caller whose read was cut cannot tell whether its turn
-   still runs after the start; the restarted engine would also run a message the owner may have
-   followed up meanwhile. The callers outlive the engine, and the channel already holds work for
-   an engine that is away, in order and within its bounds (ADR-0033): handing the turn back
-   reuses that hold and needs no schema.
+   across the restart would need a journal table of queued requests, a journal migration, and an
+   idempotency key shared with every caller, because a caller whose read was cut cannot tell
+   whether its turn still runs after the start; the restarted engine would also run a message the
+   owner may have followed up meanwhile. The callers outlive the engine, and the channel already
+   holds work for an engine that is away, in order and within its bounds (ADR-0033): handing the
+   turn back reuses that hold and persists nothing, so the journal stays at version 12 and both
+   releases read it.
 5. **Limits.** A queue behind an attached turn that did not unwind within `unwind` is not handed
    back and dies with the process, as before. A handed-back turn whose caller never reads it costs
    at most `handoff`.
 
-This replaces section 2's first bullet on the code and its third bullet on a queued turn, the
-first sentence of the consequence on an owner message that arrives during the drain, and section
-7's second row, which now reads:
+This replaces section 2's third bullet on a queued turn, the first sentence of the consequence on
+an owner message that arrives during the drain, and section 7's second row, which now reads:
 
 | Behaviour | Upstream | Why |
 |---|---|---|
 | An inbox event offered during the drain is refused and stays in the inbox; a turn queued in a session is handed back unstarted to its caller, which submits it again once the engine is back | `gateway/run.py` `_queue_during_drain_enabled` keeps follow-ups across a gateway restart in queue mode | The inbox is durable and offers the event again after the start; the engine's queue is in memory, and the channel, a process of its own, holds the turn across the restart (ADR-0033). |
 
 Tests: `crates/engine/tests/drain.rs` (the built binary: a turn queued behind the running one is
-handed back to its held reader with `stopping` once that turn ends, never runs, and the engine
-exits 0 once both were read; the library server: the drain waits for the hand-back to be read,
-and a refused `submit_turn` carries `stopping`), `crates/channels/tests/c6.rs` (ADR-0033) and the
-drain check of `ci/units_run.py` (the refusal and the hand-back under systemd, by their status
-and code).
+handed back to its held reader with `serve::HANDED_BACK` once that turn ends, never runs, and the
+engine exits 0 once both were read; the library server: the drain waits for the hand-back to be
+read; the drain's answers keep code `internal`, status 500 and the text of v0.1.0-alpha.9),
+`crates/channels/tests/c6.rs` (ADR-0033), `crates/runtime-adapters/tests/c6_client.rs` (the
+`stopping` fixture with its status) and the drain check of `ci/units_run.py` (the refusal and the
+hand-back under systemd, by their status, code and text).

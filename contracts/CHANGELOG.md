@@ -9,13 +9,16 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Breaking (ADR-0172): `engine.index_file` and `garden.edge.reconcile_min_cosine`, kept only so
   that a file an earlier release wrote still started, are removed. A `paseka.toml` that holds
   either is refused with `unknown key <key>`; delete the line.
+
 ## C6 0.23.0
 - `ErrorCode` value `stopping` (additive, ADR-0170, amendment of 2026-12-06), status 503: the
-  runtime drains at a stop and took nothing. The engine answers it to `submit_turn`,
-  `rerun_detached` and `answer_detached` while it drains, instead of `internal` with a message
-  the channel had to match, and to `turn_events` of a queued turn it handed back unstarted as its
-  session's running turn ended; such a turn never runs, and its caller submits it again once the
-  runtime is back. `status` reads a handed-back turn `unknown`.
+  runtime drains at a stop and took nothing, to a call that would start a turn or to
+  `turn_events` of a queued turn it handed back unstarted as its session's running turn ended.
+  Such a turn never runs; its caller submits it again once the runtime is back, and `status`
+  reads it `unknown`. A client takes `internal` with a message that starts with
+  `the engine is stopping` the same way. The engine still answers the drain so, because a
+  v0.1.0-alpha.9 C6 client does not parse an unknown code; it moves to `stopping` once
+  v0.1.0-alpha.9 is no longer supported.
 
 ## C9 0.31.2
 - Descriptions of `garden.embedder.model_dir`, `ort_library` and `threads`: the directory holds

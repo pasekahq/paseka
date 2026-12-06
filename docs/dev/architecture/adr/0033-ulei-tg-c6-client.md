@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-19
 Affects: crates/channels, dep:rustix
-Amended by: the amendments of 2026-12-06 below (the engine thread holds work while the engine is away; the drain's code `stopping` and the turns it hands back)
+Amended by: the amendments of 2026-12-06 below (the engine thread holds work while the engine is away; the drain's code `stopping` next to its text, and the turns it hands back)
 
 ## Context
 
@@ -168,20 +168,23 @@ own process.
   restarting reply; a stop answers a held turn at once in the install language; a timeout, an
   error answer and a full queue keep the engine-unreachable notice).
 
-## Amendment of 2026-12-06: the drain's code `stopping` and the turns it hands back
+## Amendment of 2026-12-06: the drain's code `stopping` next to its text, and the turns it hands back
 
 Date: 2026-12-06
 
 The first amendment of this date told the drain's refusal by the start of its message, and a turn
 the engine had queued before its drain was lost with the process. ADR-0170's amendment of
-2026-12-06 gives the refusal its own C6 code, `stopping` (C6 0.23.0), and hands such a queued
-turn back unstarted. Pre-alpha, no engine answers the old form (the owner's directive of
-2026-12-06), so the channel keeps no fallback for it.
+2026-12-06 adds the C6 code `stopping` (C6 0.23.0) and hands such a queued turn back unstarted.
+The engine keeps answering the drain with code `internal` and its message while v0.1.0-alpha.9 is
+supported, whose C6 client does not parse an unknown code (the compatibility policy of
+2026-12-06), and a channel of this release may talk to an alpha.9 engine during an upgrade.
 
-- **The code, not the text.** `c6::Error::engine_away` is `Error::Unreachable` or the code
-  `stopping` (`c6::Error::stopping`); the message prefix `the engine is stopping` and its constant
-  are gone. An `internal` error is a failure whatever its message says.
-- **A handed-back turn is held.** A chat's reader whose `turn_events` answers `stopping`
+- **The code, and the text as a fallback.** `c6::Error::stopping` is the code `stopping`, or
+  `internal` with a message that starts with `c6::STOPPING` (`the engine is stopping`), the
+  latter marked in the code as compatibility with v0.1.0-alpha.9. `c6::Error::engine_away` is
+  `Error::Unreachable` or `Error::stopping`. Any other `internal` error is a failure. The text
+  match goes once the engine answers `stopping` (ADR-0170, amendment of 2026-12-06, point 1).
+- **A handed-back turn is held.** A chat's reader whose `turn_events` answers the drain's error
   (`follow::Read::HandedBack`) got back a turn the engine accepted and queued but never started.
   It shows the owner nothing and gives the turn back to the `engine` thread through `link::Back`,
   a weak handle of that thread's queue, so the readers never keep the thread from its stop. The
@@ -190,10 +193,12 @@ turn back unstarted. Pre-alpha, no engine answers the old form (the owner's dire
   of its transcripts, and submitted again with `new` when its first submission carried it (the
   turn after `/new`). Once the link is finished, at the channel's stop, the reader gives the
   owner the restarting reply instead.
-- **Exactly once.** Only `stopping` gives a turn back. A cut connection, a timeout or `unknown`
-  while a turn is read still gives the engine-unreachable text, because that turn may have run.
-  The engine never runs a turn it handed back, so the second submission is its only run.
+- **Exactly once.** Only the drain's error gives a turn back. A cut connection, a timeout or
+  `unknown` while a turn is read still gives the engine-unreachable text, because that turn may
+  have run. The engine never runs a turn it handed back, so the second submission is its only
+  run. An alpha.9 engine never answers `turn_events` with the drain's text, so reading from it
+  gives nothing back.
 - Tests: `crates/channels/tests/c6.rs` (a handed-back turn is submitted again and answered once;
   it goes to the engine before a turn held after it; it keeps `new` after `/new`; held past the
-  wait it gets the restarting reply once; an `internal` error with the drain's old message is a
-  failure, and the drain's refusal now carries `stopping`).
+  wait it gets the restarting reply once; the code `stopping` holds a refused turn and hands back
+  a queued one as the text does).

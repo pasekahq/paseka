@@ -110,13 +110,18 @@ pub const TITLE_CHARS: usize = 80;
 pub const DESCRIPTION_CHARS: usize = 400;
 /// Most tool names a turn's [`Progress`] keeps, the latest.
 pub const KEPT_TOOLS: usize = 32;
-/// The message of a C6 call refused with code `stopping` because it would start a turn while the
-/// server drains (ADR-0170).
+/// The message of a C6 call refused because it would start a turn while the server drains
+/// (ADR-0170).
 pub const STOPPING: &str = "the engine is stopping; send it again once the engine is back";
-/// The message of the code `stopping` that `turn_events` answers for a queued turn the draining
-/// server handed back unstarted (ADR-0170, amendment of 2026-12-06).
+/// The message `turn_events` answers for a queued turn the draining server handed back unstarted
+/// (ADR-0170, amendment of 2026-12-06). It starts as [`STOPPING`] does, which is what a channel
+/// matches.
 pub const HANDED_BACK: &str =
     "the engine is stopping and handed this queued turn back unstarted; submit it again";
+/// The C6 code of [`STOPPING`] and [`HANDED_BACK`]. Compatibility with v0.1.0-alpha.9: it stays
+/// `internal`, whose message an alpha.9 channel matches, and is not yet `stopping`, which an
+/// alpha.9 C6 client does not parse (ADR-0170, amendment of 2026-12-06).
+pub const DRAINING: ErrorCode = ErrorCode::Internal;
 
 /// How a stop drains the server (ADR-0170).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -906,7 +911,7 @@ impl Lanes {
 
     /// The state of the turn `request` names and its events after `after`; none while the
     /// request of `ticket` is the turn's latest and the turn has no such event yet but may. A
-    /// queued turn the drain handed back has the C6 error `stopping` instead.
+    /// queued turn the drain handed back has the C6 error [`HANDED_BACK`] instead.
     fn page(&mut self, request: &TurnEventsRequest, ticket: u64) -> Option<Paged> {
         let current = self.holds.get(&request.turn) == Some(&ticket);
         let handed_back = self
@@ -917,7 +922,7 @@ impl Lanes {
             if current {
                 self.holds.remove(&request.turn);
             }
-            return Some(Err(error(ErrorCode::Stopping, HANDED_BACK)));
+            return Some(Err(error(DRAINING, HANDED_BACK)));
         }
         let (state, events) = self.events(&request.session, &request.turn);
         let after = usize::try_from(request.after).unwrap_or(usize::MAX);
@@ -1309,7 +1314,7 @@ impl Kept {
 }
 
 /// A queued turn the drain handed back unstarted (ADR-0170, amendment of 2026-12-06): its
-/// `turn_events` answers the C6 error `stopping` with [`HANDED_BACK`].
+/// `turn_events` answers the C6 error [`HANDED_BACK`].
 struct HandedBack {
     turn: TurnId,
     /// When it was handed back.
@@ -1616,8 +1621,8 @@ impl Server {
 
     /// Answers `turn_events` at once when its page is ready, else hands `stream` to a thread
     /// that waits for it; a request releases the held one of the same turn. A page that holds
-    /// the last event of an ended or dropped turn marks it read, and so does the `stopping` of a
-    /// queued turn the drain handed back, which a drain waits for.
+    /// the last event of an ended or dropped turn marks it read, and so does the error
+    /// [`HANDED_BACK`] of a queued turn the drain handed back, which a drain waits for.
     fn turn_events(&self, stream: &UnixStream, input: Value) -> Result<Option<Reply>, Reply> {
         let request: TurnEventsRequest =
             serde_json::from_value(input).map_err(|_| invalid_body())?;
@@ -2119,11 +2124,11 @@ impl Server {
 
     /// Starts `turn` when its session runs none, else queues it behind the session's turns
     /// (`_queue_or_replace_pending_event`, `_enqueue_fifo`); a full queue refuses it, and a
-    /// draining server answers `stopping` with [`STOPPING`] (ADR-0170).
+    /// draining server answers [`STOPPING`] (ADR-0170).
     fn submit(&self, turn: SubmitTurnRequest) -> Result<SubmitTurnResponse, Reply> {
         let mut lanes = lock(&self.shared.lanes);
         if lanes.draining {
-            return Err(error(ErrorCode::Stopping, STOPPING));
+            return Err(error(DRAINING, STOPPING));
         }
         let busy = lanes
             .sessions
@@ -2492,11 +2497,11 @@ impl Server {
 
     /// Runs detached turn `turn` once more under its id as a new turn of its background session
     /// on a thread of its own, as `again` says; its status then. A draining server answers
-    /// `stopping` with [`STOPPING`] (ADR-0170).
+    /// [`STOPPING`] (ADR-0170).
     fn again(&self, turn: &str, again: Again<'_>) -> Result<DetachedStatus, Reply> {
         let mut lanes = lock(&self.shared.lanes);
         if lanes.draining {
-            return Err(error(ErrorCode::Stopping, STOPPING));
+            return Err(error(DRAINING, STOPPING));
         }
         let Some(detached) = lanes.detached_by_id(turn) else {
             drop(lanes);
@@ -2575,18 +2580,18 @@ pub struct Stopper(Arc<Shared>);
 impl Stopper {
     /// Drains the server as `drain` says and returns once the process may exit, one stderr line
     /// at its start and one at the bound. From the call on no turn starts: `submit_turn`,
-    /// `rerun_detached` and `answer_detached` answer `stopping` with [`STOPPING`], `inject` is
-    /// refused as by a busy owner session and `is_idle` answers busy, so the inbox keeps its
-    /// event for the next start, and the queued turns of a session are handed back unstarted
-    /// once its running turn ends or is detached: `turn_events` of each answers `stopping` with
-    /// [`HANDED_BACK`], and its caller submits it again after the start. The running turns,
-    /// attached and detached, go on to their end until `drain.bound`; then the attached ones
-    /// are interrupted and have `drain.unwind` to be journaled, and the detached ones are left
-    /// to the next start, which ends them `lost`. Each turn that ended less than
-    /// `drain.handoff` ago is waited for until its outcome is read ([`Kept::settled`]), and
-    /// each queued turn handed back less than `drain.handoff` ago until its hand-back is read;
-    /// then the connection being served for at most `drain.linger`. Then the server serves no connection any more. Waits
-    /// without a timer but these deadlines, woken by every turn's end, page and delivery read.
+    /// `rerun_detached` and `answer_detached` answer [`STOPPING`], `inject` is refused as by a
+    /// busy owner session and `is_idle` answers busy, so the inbox keeps its event for the next
+    /// start, and the queued turns of a session are handed back unstarted once its running turn
+    /// ends or is detached: `turn_events` of each answers [`HANDED_BACK`], and its caller
+    /// submits it again after the start. The running turns, attached and detached, go on to
+    /// their end until `drain.bound`; then the attached ones are interrupted and have
+    /// `drain.unwind` to be journaled, and the detached ones are left to the next start, which
+    /// ends them `lost`. Each turn that ended less than `drain.handoff` ago is waited for until
+    /// its outcome is read ([`Kept::settled`]), and each queued turn handed back less than
+    /// `drain.handoff` ago until its hand-back is read; then the connection being served for at
+    /// most `drain.linger`. Then the server serves no connection any more. Waits without a
+    /// timer but these deadlines, woken by every turn's end, page and delivery read.
     pub fn drain(&self, drain: &Drain) -> Drained {
         let shared = &self.0;
         let bound = Instant::now() + drain.bound;

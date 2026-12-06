@@ -487,16 +487,21 @@ fn a_refused_alias_shows_the_engines_message() {
     );
 }
 
-/// The engine's message of the C6 error `stopping` for a turn refused while it drains (ADR-0170
-/// section 2).
+/// The engine's C6 error message for a turn refused while it drains (ADR-0170 section 2).
 const STOPPING: &str = "the engine is stopping; send it again once the engine is back";
-/// Its message of `stopping` for the events of a queued turn it handed back unstarted.
+/// Its message for the events of a queued turn it handed back unstarted.
 const HANDED_BACK: &str =
     "the engine is stopping and handed this queued turn back unstarted; submit it again";
 
+/// The draining engine's refusal of a turn: code `internal` and [`STOPPING`], as in
+/// v0.1.0-alpha.9.
+fn refused() -> Answer {
+    error(500, "internal", STOPPING)
+}
+
 /// The `turn_events` answer of a queued turn the draining engine handed back unstarted.
 fn handed_back() -> Answer {
-    error(503, "stopping", HANDED_BACK)
+    error(500, "internal", HANDED_BACK)
 }
 
 /// A hold of at most `max` jobs, each for at most `wait`, tried again every 20 ms.
@@ -572,8 +577,8 @@ fn a_turn_the_draining_engine_refuses_is_submitted_again_and_answered_once() {
     let engine = FakeC6::start_with(
         &h.socket.0,
         vec![
-            ("submit_turn", error(503, "stopping", STOPPING)),
-            ("submit_turn", error(503, "stopping", STOPPING)),
+            ("submit_turn", refused()),
+            ("submit_turn", refused()),
             ("submit_turn", accepted(0)),
             ("turn_events", answered("t-0", "done")),
         ],
@@ -599,7 +604,7 @@ fn a_queued_turn_the_draining_engine_hands_back_is_submitted_again_and_answered_
             ("submit_turn", accepted(1)),
             ("turn_events", answered("t-0", "one")),
             ("turn_events", handed_back()),
-            ("submit_turn", error(503, "stopping", STOPPING)),
+            ("submit_turn", refused()),
             ("submit_turn", accepted(2)),
             ("turn_events", answered("t-2", "two")),
         ],
@@ -616,6 +621,33 @@ fn a_queued_turn_the_draining_engine_hands_back_is_submitted_again_and_answered_
             ("t-1".to_owned(), 0),
             ("t-2".to_owned(), 0)
         ]
+    );
+}
+
+#[test]
+fn the_code_stopping_holds_a_refused_turn_and_hands_back_a_queued_one_as_the_text_does() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
+    script_sends(&h.bot, 1);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", error(503, "stopping", "draining")),
+            ("submit_turn", accepted(0)),
+            ("turn_events", error(503, "stopping", "handed back")),
+            ("submit_turn", accepted(1)),
+            ("turn_events", answered("t-1", "done")),
+        ],
+    );
+    h.turn(7, "hello", None);
+    h.bot.wait_sent(1);
+    assert_eq!(h.finish(), [sent(7, "done")]);
+    assert_eq!(prompts(&engine), ["hello", "hello", "hello"]);
+    assert_eq!(
+        cursors(&engine),
+        [("t-0".to_owned(), 0), ("t-1".to_owned(), 0)]
     );
 }
 
@@ -637,7 +669,7 @@ fn a_handed_back_turn_goes_to_the_engine_before_a_later_held_one() {
         vec![
             ("submit_turn", accepted(0)),
             ("submit_turn", accepted(1)),
-            ("submit_turn", error(503, "stopping", STOPPING)),
+            ("submit_turn", refused()),
             ("submit_turn", accepted(2)),
             ("submit_turn", accepted(3)),
             ("turn_events", Answer::Held(first_read.clone())),
@@ -699,7 +731,7 @@ fn a_handed_back_turn_the_engine_never_takes_again_gets_the_restarting_reply_onc
     );
     script_sends(&h.bot, 1);
     let mut scripts = vec![("submit_turn", accepted(0)), ("turn_events", handed_back())];
-    scripts.extend((0..100).map(|_| ("submit_turn", error(503, "stopping", STOPPING))));
+    scripts.extend((0..100).map(|_| ("submit_turn", refused())));
     let engine = FakeC6::start_with(&h.socket.0, scripts);
     h.turn(7, "hello", None);
     h.bot.wait_sent(1);
@@ -775,7 +807,7 @@ fn a_stop_answers_a_held_turn_at_once_in_the_install_language() {
 #[test]
 fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
     let mut h = Harness::new(Duration::from_millis(300));
-    script_sends(&h.bot, 5);
+    script_sends(&h.bot, 4);
     let engine = h.engine();
     engine.script("submit_turn", Answer::Silent);
     engine.script(
@@ -786,14 +818,11 @@ fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
         "submit_turn",
         ok(json!({ "accepted": false, "queue_depth": 8 })),
     );
-    // Only the code `stopping` says the engine drains, never the text of another error.
-    engine.script("submit_turn", error(500, "internal", STOPPING));
     engine.script("status", error(500, "internal", "journal read failed"));
     h.turn(7, "timed out", None);
     h.turn(8, "failed", None);
     h.turn(9, "queue full", None);
-    h.turn(10, "internal", None);
-    h.command(11, Command::Status);
+    h.command(10, Command::Status);
     let unreachable = en(FailureReply::EngineUnreachable);
     assert_eq!(
         h.finish(),
@@ -801,19 +830,12 @@ fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
             sent(7, unreachable),
             sent(8, unreachable),
             sent(9, unreachable),
-            sent(10, unreachable),
-            sent(11, unreachable)
+            sent(10, unreachable)
         ]
     );
     assert_eq!(
         engine.methods(),
-        [
-            "submit_turn",
-            "submit_turn",
-            "submit_turn",
-            "submit_turn",
-            "status"
-        ]
+        ["submit_turn", "submit_turn", "submit_turn", "status"]
     );
 }
 
