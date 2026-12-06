@@ -60,7 +60,10 @@ full and a template that has the embedder's lines (`#embedder`, below) takes the
    asset only when the installed model lacks those bytes, so a rerun downloads it once; the asset
    must match the line;
 3. else (`--release-dir`, or a release without the asset: its `.sha256` answers 404, and one line
-   says so) only the model already installed.
+   says so) only the model already installed. Amended 2026-12-06: paseka has no installs to keep
+   compatible, so the bootstrap no longer serves releases from before this decision: a release
+   without the asset fails the run at its download like any missing file, and the check for the
+   template's `#embedder` lines is gone; `--release-dir` without `--model` keeps item 3.
 
 A file that does not match its line fails the run with one line before anything is written. The
 release's helper must then pass `paseka-garden-embed verify` on the file (the digest of its bytes is
@@ -98,10 +101,10 @@ handed over the same way.
 helper, as the asset of its fake GitHub. Mode `account` (job `release`) checks a fresh install
 downloading, checking, installing and recording it with `[garden.embedder]`, the installed
 `paseka-garden` on that `paseka.toml` answering C7 `health` with `dense` `ready`, profile minimal
-requesting no model, a model asset of other bytes refused with nothing written, a release without
-the asset staying lexical with one line, `--model FILE` and the uninstall. Mode `root` (job
-`systemd-units`) checks root's handover on a run by tag and the account's `paseka-garden.service`
-answering with `dense` `ready`.
+requesting no model, a model asset of other bytes refused with nothing written, `--model FILE` and
+the uninstall (amended 2026-12-06: the case of a release without the asset is gone). Mode `root`
+(job `systemd-units`) checks root's handover on a run by tag and the account's
+`paseka-garden.service` answering with `dense` `ready`.
 
 ## Consequences
 
@@ -112,4 +115,5 @@ answering with `dense` `ready`.
 - A host whose model the runbook made at the same path keeps it: it has the release's bytes.
 - `THIRD_PARTY_NOTICES.md` carries the model's MIT notice (`e5-small`); the release notes name it.
 - A release before this decision has no asset: bootstrap of such a tag installs no model and says
-  so; its template has no embedder lines either.
+  so; its template has no embedder lines either. Amended 2026-12-06: such a tag fails the run at
+  the asset's download (section 2, item 3).

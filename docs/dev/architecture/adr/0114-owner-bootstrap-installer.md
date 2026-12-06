@@ -164,10 +164,9 @@ nothing installs into root's home.
     `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
     `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the routes
     `main`, `compact` and `small` on the role's step 1 (amended 2026-12-06: `main` on step 1,
-    `compact` and `small` on step 0; a rerun keeps the file of an earlier install, which runs every
-    route on step 1). The gateway admits its own uid without a `[[clients]]` entry, and
-    the engine, its user unit or the system unit with its proxy, runs as NAME, so the file has
-    none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
+    `compact` and `small` on step 0). The gateway admits its own uid without a `[[clients]]`
+    entry, and the engine, its user unit or the system unit with its proxy, runs as NAME, so the
+    file has none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
     `qb-gateway.service.d/10-paseka-qb.conf` from `deploy/qb/qb-gateway.conf`, which runs
     `/usr/local/bin/qb`, enabled and started, or restarted on a change; a unit this script did not
     install is kept as it is.

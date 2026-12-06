@@ -271,10 +271,9 @@ write. Once the release's `paseka-garden-embed verify` passes it, it goes to
 `~/.local/share/paseka/garden/e5-small/model.paseka-infer` and `paseka.toml` gets
 `[garden.embedder]`, so the garden searches by meaning as well as by words, and the run says
 `the garden searches by meaning and words: ...`. Root mode downloads the asset and hands it to
-the account install as `--model FILE`; profile `minimal` downloads no model. Only releases tagged
-after ADR-0171 carry the asset. A release without it, or a `--release-dir` run, keeps an installed
-model that verifies; without one the garden searches by words only, and one line says so, until
-an upgrade to a release with the asset. In root mode `full` installs the packages `restic`
+the account install as `--model FILE`; profile `minimal` downloads no model. A `--release-dir` run
+without `--model` keeps an installed model that verifies; without one the garden searches by words
+only, and one line says so. In root mode `full` installs the packages `restic`
 and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` component, which
 `add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
 units it leaves out go in one line, `left out until what each lacks is there, then rerun
@@ -304,15 +303,6 @@ or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.
 state directory, and restarts the units it enabled when anything changed. Installing an older tag
 is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
 the release does the same for the files, and prints the `systemctl --user` commands to run.
-
-An upgrade keeps the qb files of an earlier install, so its routes stay where they were: every
-route on `claude-opus-5-5`, and an install of v0.1.0-alpha.3 to alpha.7 has only route `main` in
-`gateway.toml`. To move it to the ladder of [Release and install](#release-and-install) (`compact`
-and `small` on `claude-sonnet-5-5`), move `~/.config/qb/gateway.toml` of the account and
-`/etc/qb/qbd.toml` away (the earlier `qbd.toml` has only the Opus step) and run the root command
-again: it writes both from the templates and keeps the login's credential and the qbd bearer.
-Compaction stays on the route `engine.compression.route` of `paseka.toml` names, `main` in an
-earlier install, since a rerun keeps the values there; set it to `compact` to move it too.
 
 ## Hive
 
