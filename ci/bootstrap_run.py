@@ -58,9 +58,14 @@ every line ``ok`` with exit 0, then, in that shell, with the credential moved aw
 not connected and naming ``qb login`` and exit 1, and after one turn (qbd marks the login
 ``auth_dead``) ``FAIL qb`` with the route ``unavailable`` naming ``qb login`` and exit 1, and
 ``ok qb`` again once the command that line prints, pasted into that shell on a pseudo-terminal
-that types the sign-in's paste, has signed the gateway in and reloaded it; without the credential, a run without a terminal and a run on a pseudo-terminal whose
-``qb login`` (a fake ``qb`` that exits 1 there) fails, each exiting 0 with the root summary line
-last after one line saying the model is not signed in with the same root command, which, run as
+that types the sign-in's paste, has signed the gateway in and reloaded it; without the credential,
+a run without a terminal exiting 0 with the root summary line last after one line saying the model
+is not signed in, which names ``--qb-code-file -`` of the root record's copy of the script, and the
+authorize URL, the paste piped into that command signing the gateway in through the waiting
+``qb login`` and reloading it until doctor prints ``ok qb``, that command again refused with no
+login waiting, and a run on a pseudo-terminal whose
+``qb login`` (a fake ``qb`` that exits 1 there) fails, exiting 0 with the root summary line
+last after one line saying the model is not signed in with the root command, which, run as
 root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
 an idempotent rerun skipping the login; profile ``full`` over that install refused with the
 ``... is not on PATH after apt-get install ...`` line and nothing written when its ``apt-get
@@ -1425,14 +1430,20 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def skipped_login() -> str:
         """Without the credential, after a turn left route main unavailable: a run without a
-        terminal, and one on a pseudo-terminal whose qb login exits 1, each end with exit 0 and
-        the root summary line after one line saying the model is not signed in with the same
-        root command; that command, run as root without XDG_RUNTIME_DIR on a pseudo-terminal
-        that types the paste, signs the account's gateway in and reloads it: doctor's qb line is
-        ok again."""
+        terminal ends with exit 0 and the root summary line after one line saying the model is not
+        signed in that names ``--qb-code-file -`` of the root record's copy of the script, and
+        the authorize URL on the next line; the paste piped into that command signs the
+        account's gateway in through the waiting login and reloads it, and the same command
+        again is refused, no login waiting. Then a run on a pseudo-terminal whose qb login exits 1
+        ends with exit 0 and the root summary line after one line saying the model is not signed
+        in with the root command, which, run as root without XDG_RUNTIME_DIR on a
+        pseudo-terminal that types the paste, signs the gateway in and reloads it: doctor's qb
+        line is ok again each time."""
         uid, home = account()
         cred = qb_paths(home)["cred"]
         away, real = f"{cred}.login-away", f"{QB_BIN}.real"
+        kept = f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh"
+        finish = f"sh {kept} --user {ACCOUNT} --qb-code-file -"
         grants = len(Vendor.grants)
         if sudo("mv", cred, away).returncode != 0:
             raise Failure(f"sudo mv {cred} failed")
@@ -1440,7 +1451,29 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             as_account("python3", "-c", TURN, f"/run/user/{uid}/qb-gateway/gateway.sock")
             plain = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
             ok(plain)
-            command = login_command(plain, "no terminal for qb login: ")
+            lines = [x for x in plain.stdout.splitlines() if x.strip()]
+            said = [i for i, x in enumerate(lines) if "the model is not signed in" in x]
+            if len(said) != 1 or not lines[said[0]].startswith("no terminal for qb login: ") or \
+                    not lines[said[0]].endswith(f"as root: {finish}") or said[0] != len(lines) - 3 or \
+                    not lines[-1].startswith(f"installed for the account {ACCOUNT}, "):
+                raise Failure(f"want the line naming {finish!r}, the URL and the summary line last: "
+                              f"{lines[-4:]}")
+            state = re.fullmatch(r"https://\S*[?&]state=([A-Za-z0-9_-]+)\S*", lines[-2])
+            if not state:
+                raise Failure(f"the line after it is no authorize URL with a state: {lines[-2]!r}")
+            code = sudo("sh", "-c", finish, stdin=f"{QB_CODE}#{state.group(1)}\n".encode())
+            ok(code)
+            if not code.stdout.rstrip().endswith(f"signed the qb gateway of {ACCOUNT} in; "
+                                                 f"reloaded qb-gateway.service of {ACCOUNT}"):
+                raise Failure(f"{finish!r} said {code.stdout!r}")
+            if Vendor.grants[grants:] != [("authorization_code", QB_CODE)]:
+                raise Failure(f"after {finish!r} the fake vendor got {Vendor.grants[grants:]}")
+            waited = next(x for x in signed_in() if x.startswith("ok qb: "))
+            none = refused(sudo("sh", "-c", finish, stdin=f"{QB_CODE}#x\n".encode()),
+                           f"no qb login of {ACCOUNT} waits for a code")
+            if sudo("rm", "-f", cred).returncode != 0:
+                raise Failure(f"sudo rm {cred} failed")
+            grants = len(Vendor.grants)
             fake = f'#!/bin/sh\ncase "${{1:-}}" in login) exit 1 ;; esac\nexec {real} "$@"\n'
             if sudo("sh", "-c", f'mv "$1" "$2" && cat > "$1" && chmod 0755 "$1"', "sh",
                     str(QB_BIN), real, stdin=fake.encode()).returncode != 0:
@@ -1449,9 +1482,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                "--lang", "ru", "--token-file", str(token_file), "--owner-id", OWNER,
                                "--bot-name", RU_NAME, answer=lambda seen, typed: None, cwd=cwd)
             ok(skipped)
-            again = login_command(skipped, "warning: qb login exited 1: ")
-            if again != command:
-                raise Failure(f"the failed login's command {again!r} is not the no-terminal one {command!r}")
+            command = login_command(skipped, "warning: qb login exited 1: ")
             if sudo("mv", real, str(QB_BIN)).returncode != 0:
                 raise Failure(f"sudo mv {real} {QB_BIN} failed")
             sudo_tty("env", "-u", "XDG_RUNTIME_DIR", "sh", "-c", command, answer=paste, cwd=cwd)
@@ -1465,9 +1496,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 sudo("rm", "-f", away)
             else:
                 sudo("mv", away, cred)
-        return (f"without the credential, exit 0 with and without a terminal, the summary line "
-                f"last, the same root command: {command!r}; run as root without XDG_RUNTIME_DIR it "
-                f"signed in and reloaded the gateway: {ready}")
+        return (f"without the credential and a terminal, exit 0, the summary line last after the "
+                f"line naming {finish!r} and the URL; the paste piped into it signed in through the "
+                f"waiting login and reloaded the gateway: {waited}; again: {none}; on a terminal "
+                f"whose qb login exits 1, the root command {command!r}, run as root without "
+                f"XDG_RUNTIME_DIR, signed in and reloaded the gateway: {ready}")
 
     def qb_again() -> str:
         _, home = account()

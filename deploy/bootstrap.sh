@@ -9,6 +9,7 @@
 #   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--sandbox [--deny PATH]...
 #     [--owner-full-access]] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
+#   deploy/bootstrap.sh --user NAME --qb-code-file FILE|-
 # The release is the GitHub release TAG of pasekahq/paseka, by default the newest one the API lists,
 # prereleases included: its archive must match its .sha256 line before it is unpacked into a
 # temporary directory. --release-dir takes an unpacked release directory instead. install.sh
@@ -66,9 +67,15 @@
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
 # the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
 # drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
-# read from /dev/tty without echo, unless the login's credential exists; without a terminal, or
-# when qb login fails, it prints the root command that runs the login as NAME and reloads the
-# gateway, and the run ends as one that signed in. --sandbox with --profile minimal or full runs
+# read from /dev/tty without echo, unless the login's credential exists. Without a terminal (an
+# agent installing over ssh) it starts qb login as NAME in the transient unit
+# paseka-qb-login-NAME.service, which waits 30 minutes for the code on a FIFO only root opens, and
+# prints the authorize URL on a line of its own after the command that finishes the sign-in:
+# --user NAME --qb-code-file FILE (- for its input) hands the code#state the page shows to that
+# login, waits for it and reloads NAME's gateway, through the copy bootstrap.NAME.sh the root
+# record keeps; a rerun starts a new login with a new URL. When that unit cannot start, or qb
+# login fails on a terminal, it prints the root command that runs the login as NAME and reloads
+# the gateway. Either way the run ends as one that signed in. --sandbox with --profile minimal or full runs
 # the account install with --sandbox. --profile system first installs the engine's system unit
 # and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
 # --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
@@ -112,6 +119,8 @@ qb_bin=/usr/local/bin/qb
 qb_etc=/etc/qb
 qb_group=qb-clients
 qb_login=anthropic-1
+# How long, in seconds, a qb login started without a terminal waits for its code.
+qb_wait=1800
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -126,6 +135,7 @@ usage() {
   echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
   echo "         [--qb-token-url URL] [the account flags but --system-engine]" >&2
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
+  echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
   exit 2
 }
 
@@ -1464,9 +1474,87 @@ qb_gateway_step() {
   fi
 }
 
+# Stops a qb login that waits for its code in $waitunit and removes $waitdir.
+qb_login_unwait() {
+  systemctl stop "$waitunit" > /dev/null 2>&1 < /dev/null || true
+  rm -rf "$waitdir"
+}
+
+# Starts qb login as $user in the transient unit $waitunit, outside any terminal: the unit's root
+# shell opens the FIFO $waitdir/in read-write, so neither end ever blocks, as qb's input and
+# $waitdir/out as its output, and writes qb's exit status to $waitdir/status; the unit stops
+# after $qb_wait seconds. Sets $url to the authorize URL qb prints; returns 1 when the unit does
+# not start or prints none within 20 s.
+qb_login_wait() {
+  url=""
+  qb_login_unwait
+  { mkdir -m 0700 "$waitdir" && mkfifo -m 0600 "$waitdir/in"; } 2> /dev/null || return 1
+  # shellcheck disable=SC2016 # expanded by the unit's shell
+  if ! systemd-run --quiet --collect --unit="$waitunit" --property=RuntimeMaxSec="$qb_wait" \
+    sh -c 'exec 0<>"$1/in" > "$1/out" 2>&1
+cd / && runuser -u "$2" -- env -i HOME="$3" USER="$2" LOGNAME="$2" SHELL=/bin/sh \
+  PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="/run/user/$4" "$5" login --config "$6" "$7"
+echo "$?" > "$1/status"' sh "$waitdir" "$user" "$home" "$uid" "$qb_bin" "$gw" "$qb_login" \
+    < /dev/null > /dev/null 2>&1; then
+    rm -rf "$waitdir"
+    return 1
+  fi
+  tries=0
+  while [ "$tries" -lt 20 ]; do
+    url=$(grep -m 1 '^https://.*[?&]state=' "$waitdir/out" 2> /dev/null) || url=""
+    if [ -n "$url" ] || [ -s "$waitdir/status" ]; then break; fi
+    sleep 1
+    tries=$((tries + 1))
+  done
+  if [ -z "$url" ]; then
+    qb_login_unwait
+    return 1
+  fi
+}
+
+# --qb-code-file: hands the code#state in the first line of $code_from (- for this script's
+# input) to the qb login that waits in $waitunit, waits up to 60 s for it to end and, once it
+# wrote the credential, reloads $user's gateway. It prints qb's own lines after the URL, which
+# hold no value, and never the code.
+qb_code_main() {
+  [ -n "$home" ] || fail login "there is no account $user"
+  code=""
+  if [ "$code_from" = - ]; then
+    IFS= read -r code || true
+    from="the input"
+  else
+    { [ -f "$code_from" ] && [ -r "$code_from" ]; } || fail login "cannot read $code_from"
+    IFS= read -r code < "$code_from" || true
+    from="the first line of $code_from"
+  fi
+  code=$(printf '%s' "$code" | tr -d ' \t\r')
+  [ -n "$code" ] || fail login "no code#state in $from"
+  if ! systemctl is-active --quiet "$waitunit" < /dev/null || [ ! -p "$waitdir/in" ]; then
+    fail login "no qb login of $user waits for a code: one waits $((qb_wait / 60)) minutes after an install without a terminal printed its URL; run the install again for a new URL"
+  fi
+  printf '%s\n' "$code" 1<> "$waitdir/in" || fail login "cannot hand the code to the qb login of $user"
+  code=""
+  tries=0
+  while [ ! -s "$waitdir/status" ] && [ "$tries" -lt 60 ]; do
+    sleep 1
+    tries=$((tries + 1))
+  done
+  said=$(sed -e '1,/^https:\/\//d' -e 's/^<[0-7]>//' "$waitdir/out" 2> /dev/null | tr '\n' ' ' | sed 's/ *$//')
+  status=""
+  if [ -s "$waitdir/status" ]; then status=$(cat "$waitdir/status"); fi
+  qb_login_unwait
+  [ -n "$status" ] || fail login "the qb login of $user did not end within 60 s of the code: $said; run the install again for a new URL"
+  [ "$status" = 0 ] || fail login "qb login exited $status: $said; run the install again for a new URL"
+  reason=$(as_account systemctl --user try-reload-or-restart qb-gateway.service 2>&1) ||
+    fail login "systemctl --user try-reload-or-restart qb-gateway.service as $user: $reason"
+  if [ -n "$said" ]; then echo "$said"; fi
+  echo "signed the qb gateway of $user in; reloaded qb-gateway.service of $user"
+}
+
 # Signs the gateway's login in with qb login as $user, the paste read from the terminal without
-# echo, unless the login's credential exists. Without a terminal, or when qb login fails, it
-# prints the root command that does it later and the run goes on.
+# echo, unless the login's credential exists. Without a terminal it starts the login that waits
+# for --qb-code-file and prints its URL; when that cannot start, or qb login fails on the
+# terminal, it prints the root command that signs in later. The run goes on either way.
 qb_login_step() {
   # The command sets the account's XDG_RUNTIME_DIR itself: su - leaves it unset.
   run="stty -echo; runuser -u $user -- env -i HOME=$home PATH=/usr/local/bin:/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/$uid sh -c 'cd / && $qb_bin login --config $gw $qb_login && systemctl --user reload qb-gateway.service'; stty echo"
@@ -1475,6 +1563,11 @@ qb_login_step() {
     return 0
   fi
   if [ "$tty" -eq 0 ]; then
+    if qb_login_wait; then
+      echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; qb login $qb_login waits $((qb_wait / 60)) minutes: open the URL on the next line in a browser on any device, sign in with the Claude account of the subscription and pipe the code#state the page shows into this command as root: sh $kept_script --user $user --qb-code-file -"
+      echo "$url"
+      return 0
+    fi
     echo "no terminal for qb login: the model is not signed in and the engine's turns fail until it is; to sign the gateway in with the owner's Claude subscription, run as root: $run"
     return 0
   fi
@@ -1585,6 +1678,7 @@ root_uninstall() {
   [ -n "$home" ] || fail account "no account $user, which $rrecord names"
   { [ -f "$kept_script" ] && [ -r "$kept_script" ]; } || fail record "cannot read $kept_script"
   need systemctl systemd
+  qb_login_unwait
   need runuser util-linux
   need loginctl systemd
   need groupdel passwd
@@ -1652,6 +1746,8 @@ root_main() {
   [ "${#user}" -le 32 ] || fail account "$user is longer than 32 characters"
   rrecord=$rootdir/bootstrap.$user.record
   kept_script=$rootdir/bootstrap.$user.sh
+  waitunit=paseka-qb-login-$user
+  waitdir=/run/paseka-qb-login.$user
   dropdir=$system_unit.d
   home="" uid=""
   if entry=$(getent passwd "$user"); then
@@ -1671,6 +1767,10 @@ root_main() {
   trap 'exit 130' HUP INT TERM
   umask 077
 
+  if [ -n "$code_from" ]; then
+    qb_code_main
+    exit 0
+  fi
   if [ "$uninstall_mode" -eq 1 ]; then
     root_uninstall
     exit 0
@@ -1822,7 +1922,7 @@ root_main() {
 # truncated download.
 main() {
   tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0
-  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url=""
+  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from=""
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
@@ -1841,6 +1941,7 @@ main() {
       --owner-full-access) full_access=1; shift ;;
       --sandbox) sandbox=1; shift ;;
       --qb-token-url) [ "$#" -ge 2 ] || usage; qb_token_url=$2; shift 2 ;;
+      --qb-code-file) [ "$#" -ge 2 ] || usage; code_from=$2; shift 2 ;;
       --system-engine) system_engine=1; shift ;;
       --uninstall) uninstall_mode=1; shift ;;
       *) usage ;;
@@ -1849,6 +1950,9 @@ main() {
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
+  # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ] ||
+    [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
     *) usage ;;
@@ -1863,8 +1967,8 @@ main() {
   if [ -n "$user" ]; then
     fail account "--user $user needs root: run it as root (sudo), or run this script as the account itself without --user"
   fi
-  if [ "$profile" = system ] || [ -n "$deny$qb_token_url" ] || [ "$full_access" -eq 1 ]; then
-    fail account "--profile system, --deny, --owner-full-access and --qb-token-url need root: run as root with --user NAME"
+  if [ "$profile" = system ] || [ -n "$deny$qb_token_url$code_from" ] || [ "$full_access" -eq 1 ]; then
+    fail account "--profile system, --deny, --owner-full-access, --qb-token-url and --qb-code-file need root: run as root with --user NAME"
   fi
   # The engine's user unit is off beside the system unit, whose sandbox root chooses.
   if [ "$sandbox$system_engine" = 11 ]; then usage; fi

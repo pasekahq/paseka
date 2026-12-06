@@ -176,7 +176,21 @@ nothing installs into root's home.
     `XDG_RUNTIME_DIR=/run/user/<uid>` set, as `su - NAME` leaves it unset, running `qb login` and
     then `systemctl --user reload qb-gateway.service`, between `stty -echo` and `stty echo`. The
     install then goes on and ends with its summary line and exit 0. No output or record holds the
-    code, a token or the bearer.
+    code, a token or the bearer. Amended 2026-12-06, so that an agent can drive the whole install
+    over ssh and the owner only opens a URL and hands back a code: without a terminal the script
+    first starts `qb login` as NAME with `systemd-run` in the transient unit
+    `paseka-qb-login-NAME.service` (`RuntimeMaxSec` 30 minutes), whose root shell opens the FIFO
+    `/run/paseka-qb-login.NAME/in` read-write as qb's input, so neither end blocks, and writes qb's
+    output and exit status beside it in that 0700 directory. Its line that the model is not signed
+    in then names the command that finishes the sign-in, `sh /var/lib/paseka/bootstrap.NAME.sh
+    --user NAME --qb-code-file -`, and the authorize URL follows on a line of its own; a rerun
+    stops a waiting login and starts a new one. `--qb-code-file FILE` (`-` for its input), with
+    `--user` and no other flag, writes the code's first line to the FIFO, waits up to 60 s for qb
+    to end, removes the directory and, on exit 0, reloads NAME's gateway; it prints qb's lines
+    after the URL and exits 1 with them otherwise. Only when the unit does not start or prints no
+    URL within 20 s does the run print the root command above. qb itself is not changed (hard
+    rule 4): its `login` already reads the paste from any input. `--uninstall` stops a waiting
+    login.
   - The root record keeps the qb binary, the group, the membership, `/etc/qb`, qbd's files and
     NAME's gateway files the script made new.
 
