@@ -154,14 +154,18 @@ nothing installs into root's home.
     `paseka` whose ladder names it, and the client `gateway` by `bearer_sha256`, because
     `qbd.service` runs with `PrivateUsers=yes`. A rerun keeps that file unless it does not admit
     the gateway's bearer. Then `systemctl enable --now qbd.socket`, or `try-restart qbd.service`
-    on a change.
+    on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
+    difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
+    decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
   - As NAME, so root writes through no link in the home: `~/.config/qb` and its `credentials/`
     (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
     and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none:
     the gateway's socket `/run/user/<uid>/qb-gateway/gateway.sock`, which `qb.socket` of
     `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
     `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the routes
-    `main`, `compact` and `small` on the role's step 1. The gateway admits its own uid without a `[[clients]]` entry, and
+    `main`, `compact` and `small` on the role's step 1 (amended 2026-12-06: `main` on step 1,
+    `compact` and `small` on step 0; a rerun keeps the file of an earlier install, which runs every
+    route on step 1). The gateway admits its own uid without a `[[clients]]` entry, and
     the engine, its user unit or the system unit with its proxy, runs as NAME, so the file has
     none. qb's user unit `qb-gateway.service`, unchanged, and the drop-in
     `qb-gateway.service.d/10-paseka-qb.conf` from `deploy/qb/qb-gateway.conf`, which runs
@@ -227,7 +231,8 @@ login` of profile `minimal` runs on a pseudo-terminal that types a scripted past
   covers; the trust is the same HTTPS fetch as the script's.
 - `default_route` and `engine.compression.route` are `main` and `qb.socket` is
   `$XDG_RUNTIME_DIR/qb-gateway/gateway.sock`, which root mode provides; an account install without
-  that socket prints one line naming root mode. Account mode installs no qb.
+  that socket prints one line naming root mode. Account mode installs no qb. Amended 2026-12-06:
+  `engine.compression.route` is `compact`, the code's default, on the role's cheaper step.
 - The gateway answers `health` before `qb login`, so `paseka doctor`'s `qb` line was green before the
   sign-in; the engine's turns fail until the credential exists. Amended 2026-11-29: the `qb` check
   also asks C4G `GET /v1/model/routes` for the routes the turns run on and fails, naming `qb login`,
