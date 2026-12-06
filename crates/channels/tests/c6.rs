@@ -15,14 +15,16 @@ mod support {
 use std::fs;
 use std::os::unix::net::UnixListener;
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use paseka_channels::bot_api::{Client as BotClient, Config, Sender};
 use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, FailureReply, Link, Outbound, SentTexts, TRANSIENT_FAILURE, spawn_vital,
+    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, TRANSIENT_FAILURE,
+    spawn_vital,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
@@ -54,6 +56,15 @@ impl Harness {
 
     /// The harness whose failure replies are in `language`.
     fn in_language(call_timeout: Duration, language: Language) -> Self {
+        Self::with(call_timeout, language, Hold::DEFAULT)
+    }
+
+    /// The harness whose engine thread holds work for an engine away by `hold`.
+    fn holding(call_timeout: Duration, hold: Hold) -> Self {
+        Self::with(call_timeout, Language::En, hold)
+    }
+
+    fn with(call_timeout: Duration, language: Language, hold: Hold) -> Self {
         let bot = FakeBotApi::start();
         let mut config = Config::new("123456:TEST", Some(&bot.base_url()));
         config.read_timeout = Duration::from_secs(2);
@@ -63,7 +74,8 @@ impl Harness {
         let socket = Socket::new("c6");
         let client = Client::new(&socket.0, Duration::from_secs(1), call_timeout).expect("client");
         let link =
-            Link::start(client, outbound.outbox(), Zone::utc(), language, true).expect("link");
+            Link::start_holding(client, outbound.outbox(), Zone::utc(), language, true, hold)
+                .expect("link");
         Self {
             bot,
             clock,
@@ -475,42 +487,191 @@ fn a_refused_alias_shows_the_engines_message() {
     );
 }
 
-#[test]
-fn engine_down_gives_one_notice_and_the_next_turn_goes_through_once_it_is_up() {
-    let mut h = Harness::new(Duration::from_secs(2));
-    script_sends(&h.bot, 1);
-    h.turn(7, "first", None);
-    h.bot.wait_sent(1);
-    let engine = h.engine();
-    engine.script("submit_turn", accepted(0));
-    engine.script("turn_events", completed("t-0"));
-    h.turn(8, "second", None);
-    assert_eq!(h.finish(), [sent(7, en(FailureReply::EngineUnreachable))]);
-    assert_eq!(bodies(&engine, "submit_turn")[0]["prompt"], json!("second"));
+/// The engine's C6 error message for a turn refused while it drains (ADR-0170 section 2).
+const STOPPING: &str = "the engine is stopping; send it again once the engine is back";
+
+/// A hold of at most `max` jobs, each for at most `wait`, tried again every 20 ms.
+fn quick_hold(wait: Duration, max: usize) -> Hold {
+    Hold {
+        wait,
+        max,
+        retry: Duration::from_millis(20),
+    }
+}
+
+/// The prompts of the `submit_turn` calls.
+fn prompts(engine: &FakeC6) -> Vec<String> {
+    bodies(engine, "submit_turn")
+        .iter()
+        .map(|b| b["prompt"].as_str().expect("prompt").to_owned())
+        .collect()
 }
 
 #[test]
-fn a_refused_connection_a_timeout_or_an_error_answer_gives_one_notice_each() {
-    let mut h = Harness::new(Duration::from_millis(300));
+fn turns_and_a_command_for_an_engine_away_reach_it_once_each_in_order_when_it_is_back() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
     script_sends(&h.bot, 3);
+    // A stale socket refuses the connection, as while the engine restarts.
     drop(UnixListener::bind(&h.socket.0).expect("stale socket"));
-    h.turn(7, "refused", None);
-    h.bot.wait_sent(1);
+    h.turn(7, "first", None);
+    h.turn(8, "second", None);
+    h.command(9, Command::Stop);
+    thread::sleep(Duration::from_millis(200));
+    assert!(h.bot.calls("sendMessage").is_empty());
     fs::remove_file(&h.socket.0).expect("remove the stale socket");
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", accepted(0)),
+            ("submit_turn", accepted(1)),
+            ("turn_events", answered("t-0", "one")),
+            ("turn_events", answered("t-1", "two")),
+            ("interrupt", interrupted(false)),
+        ],
+    );
+    h.bot.wait_sent(3);
+    let shown = h.finish();
+    assert_eq!(prompts(&engine), ["first", "second"]);
+    let calls: Vec<String> = engine
+        .methods()
+        .into_iter()
+        .filter(|m| m != "turn_events")
+        .collect();
+    assert_eq!(calls, ["submit_turn", "submit_turn", "interrupt"]);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    assert!(shown.contains(&sent(7, "one")), "{shown:?}");
+    assert!(shown.contains(&sent(8, "two")), "{shown:?}");
+    let stopped = shown.iter().find(|(to, _)| *to == Some(9)).expect("reply");
+    for failure in [
+        FailureReply::EngineUnreachable,
+        FailureReply::EngineRestarting,
+    ] {
+        assert_ne!(stopped, &sent(9, en(failure)));
+    }
+}
+
+#[test]
+fn a_turn_the_draining_engine_refuses_is_submitted_again_and_answered_once() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
+    script_sends(&h.bot, 1);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", error(500, "internal", STOPPING)),
+            ("submit_turn", error(500, "internal", STOPPING)),
+            ("submit_turn", accepted(0)),
+            ("turn_events", answered("t-0", "done")),
+        ],
+    );
+    h.turn(7, "hello", None);
+    h.bot.wait_sent(1);
+    assert_eq!(h.finish(), [sent(7, "done")]);
+    assert_eq!(prompts(&engine), ["hello", "hello", "hello"]);
+    assert_eq!(cursors(&engine), [("t-0".to_owned(), 0)]);
+}
+
+#[test]
+fn a_turn_held_past_the_wait_gets_the_restarting_reply_once() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_millis(200), 20),
+    );
+    script_sends(&h.bot, 1);
+    h.turn(7, "first", None);
+    h.bot.wait_sent(1);
+    // Past the wait the turn is gone: an engine up now gets nothing.
+    let engine = h.engine();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(h.finish(), [sent(7, en(FailureReply::EngineRestarting))]);
+    assert!(engine.calls().is_empty(), "{:?}", engine.methods());
+}
+
+#[test]
+fn a_turn_past_the_held_cap_gets_the_restarting_reply_at_once_and_the_held_one_goes_on() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 1),
+    );
+    script_sends(&h.bot, 2);
+    h.turn(7, "first", None);
+    h.turn(8, "second", None);
+    h.bot.wait_sent(1);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", accepted(0)),
+            ("turn_events", answered("t-0", "one")),
+        ],
+    );
+    h.bot.wait_sent(2);
+    assert_eq!(
+        h.finish(),
+        [sent(8, en(FailureReply::EngineRestarting)), sent(7, "one")]
+    );
+    assert_eq!(prompts(&engine), ["first"]);
+}
+
+#[test]
+fn a_stop_answers_a_held_turn_at_once_in_the_install_language() {
+    for language in [Language::En, Language::Ru] {
+        let mut h = Harness::in_language(Duration::from_secs(2), language);
+        script_sends(&h.bot, 1);
+        h.turn(7, "first", None);
+        let stopping = Instant::now();
+        let shown = h.finish();
+        assert!(stopping.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            shown,
+            [sent(7, FailureReply::EngineRestarting.text(language))],
+            "{language:?}"
+        );
+        assert!(shown[0].1.contains("`paseka doctor`"), "{shown:?}");
+    }
+    assert_ne!(
+        FailureReply::EngineRestarting.text(Language::Ru),
+        en(FailureReply::EngineRestarting)
+    );
+}
+
+#[test]
+fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
+    let mut h = Harness::new(Duration::from_millis(300));
+    script_sends(&h.bot, 4);
     let engine = h.engine();
     engine.script("submit_turn", Answer::Silent);
+    engine.script(
+        "submit_turn",
+        error(500, "internal", "journal write failed"),
+    );
+    engine.script(
+        "submit_turn",
+        ok(json!({ "accepted": false, "queue_depth": 8 })),
+    );
     engine.script("status", error(500, "internal", "journal read failed"));
-    h.turn(8, "timed out", None);
-    h.command(9, Command::Status);
+    h.turn(7, "timed out", None);
+    h.turn(8, "failed", None);
+    h.turn(9, "queue full", None);
+    h.command(10, Command::Status);
+    let unreachable = en(FailureReply::EngineUnreachable);
     assert_eq!(
         h.finish(),
         [
-            sent(7, en(FailureReply::EngineUnreachable)),
-            sent(8, en(FailureReply::EngineUnreachable)),
-            sent(9, en(FailureReply::EngineUnreachable))
+            sent(7, unreachable),
+            sent(8, unreachable),
+            sent(9, unreachable),
+            sent(10, unreachable)
         ]
     );
-    assert_eq!(engine.methods(), ["submit_turn", "status"]);
+    assert_eq!(
+        engine.methods(),
+        ["submit_turn", "submit_turn", "submit_turn", "status"]
+    );
 }
 
 /// The `after` of every `turn_events` request, with its turn.
@@ -897,14 +1058,16 @@ fn the_auth_reply_is_in_the_install_language_with_the_qb_login_reload_and_doctor
 }
 
 #[test]
-fn an_unreachable_engine_is_answered_in_the_install_language_naming_paseka_doctor() {
+fn an_engine_failure_is_answered_in_the_install_language_naming_paseka_doctor() {
     let cases = [
         (Language::Ru, "⚠️ Движок Пасеки недоступен"),
         (Language::En, "⚠️ The paseka engine is unreachable"),
     ];
     for (language, opening) in cases {
-        let mut h = Harness::in_language(Duration::from_secs(2), language);
+        let mut h = Harness::in_language(Duration::from_millis(300), language);
         script_sends(&h.bot, 1);
+        let engine = h.engine();
+        engine.script("submit_turn", Answer::Silent);
         h.turn(7, "сделай", None);
         let shown = h.finish();
         assert_eq!(

@@ -4,5 +4,5 @@
 mod client;
 mod session;
 
-pub use client::{Client, Error, Event, EventsPage};
+pub use client::{Client, Error, Event, EventsPage, STOPPING};
 pub use session::{CHANNEL, ChatSession, session_key};

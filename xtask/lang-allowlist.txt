@@ -16,6 +16,7 @@
 locale README.ru.md
 locale crates/api/src/web/i18n.js
 locale crates/channels/src/tg/r2.ru.txt
+locale crates/channels/src/tg/restarting.ru.txt
 locale crates/engine/src/background.ru.txt
 locale crates/engine/src/lost.ru.txt
 locale crates/engine/src/prompt/background_work.ru.md

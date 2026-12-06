@@ -26,7 +26,13 @@ pub enum FailureReply {
     Provider,
     /// The engine could not take a turn or a command, or lost a turn.
     EngineUnreachable,
+    /// The engine was draining, restarting or not up yet and did not take a turn or a command
+    /// within the hold of the engine thread (ADR-0033, amendment of 2026-12-06).
+    EngineRestarting,
 }
+
+/// The Russian of [`FailureReply::EngineRestarting`], a locale file.
+const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
 
 impl FailureReply {
     /// The reply's text in `language`.
@@ -83,6 +89,11 @@ impl FailureReply {
             }
             (Self::EngineUnreachable, Language::En) => {
                 "⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor`"
+            }
+            (Self::EngineRestarting, Language::Ru) => RESTARTING_RU.trim_end(),
+            (Self::EngineRestarting, Language::En) => {
+                "⏳ The paseka engine is restarting or unavailable, so this message did not reach \
+                 it. Send it again in a minute; if this repeats, run `paseka doctor` on the server."
             }
         }
     }
