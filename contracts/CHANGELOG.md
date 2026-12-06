@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 0.4.2
+- Additive (ADR-0129, amendment of 2026-12-06): `PluginEntry` gains the optional `declined`, true
+  when the owner turned the plugin off or declined the agent's offer to turn it on. A `toggle`
+  with `enabled` false from any client records it, the agent's `plugin_disable` among them, also
+  for a plugin that is already off; a `toggle` with `enabled` true clears it. The agent does not
+  offer a declined plugin again.
+
 ## C12 0.4.1
 - Additive (ADR-0167 sections 10 and 12): `Sleep` gains the optional `words`, the owner's own
   words of an entry by hand (a `source_ref` whose `<what>` is `hand`), verbatim, 1 to 2000

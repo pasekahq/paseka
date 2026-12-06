@@ -663,6 +663,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.basic.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.connector.json");
+    roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.declined.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.reader.json");
     roundtrip::<c::PluginEntry>("c12/valid/PluginEntry.type_hints.json");
     roundtrip::<c::PluginRemoval>("c12/valid/PluginRemoval.asked.json");

@@ -2,7 +2,7 @@
 
 Status: proposed
 Date: 2026-11-30
-Affects: contract:C12, contract:C9, crates/core, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
+Affects: contract:C12, contract:C9, crates/core, crates/engine, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
 Relates to: ADR-0126 (product plugins, proposed: this record implements its phase 1 host side), ADR-0125 section 6.10 (the plugin eval contract), ADR-0056 and ADR-0064 (the connectors' launcher), ADR-0071 (typed tools over MCP), ADR-0108 (one SQLite writer per file), ADR-0119 (the strict TOML subset)
 
 ## Context
@@ -208,3 +208,42 @@ a target named in the chat could not be stored.
   `evening-summary` schedule are removed: one summary a day at the core setting `summary_time`
   carries each enabled plugin's `[evening]` block, published by the host to the owner inbox, not
   a hive series per plugin.
+
+## Amendment of 2026-12-06: the agent turns plugins on and off
+
+A fresh install runs the host with every plugin off (owner decision of 2026-12-06: someone who
+does not count calories does not need nutrition), and until now only `paseka plugin enable` or
+the dashboard turned one on, so the owner had to click. The agent now offers the plugins and turns
+them on itself. An owner-designed addition, not a port.
+
+- **Tools.** The engine registers `plugins_list`, `plugin_enable {plugin}` and
+  `plugin_disable {plugin}` (`crates/engine/src/tools/plugins.rs`) only when it has
+  `plugins.socket` and reaches the host's MCP server `plugins`, the name
+  `deploy/paseka.toml.in` writes: without that server a plugin turned on would bring no tools.
+  They call the console's own client operations, `plugins` and `toggle`, so the host and C12 gain
+  no operation. `plugin_enable` and `plugin_disable` run only in a top-level owner turn (the
+  owner's own chat, as `forget`): the owner agrees there, never a message, file or tool result.
+  The description of `plugin_enable` tells the agent to call it only after the owner said yes in
+  the chat. As section 6 says, the engine lists the MCP tools when each turn starts, so a plugin
+  turned on in one turn brings its tools from the next one, with no restart, and one turned off
+  takes them away; the tools of a plugin that is off are never listed.
+- **The owner's no is kept.** A `toggle` with `enabled` false from any client records the time
+  under the `core_state` key `declined:<plugin>`, also for a plugin that is already off or was
+  never on; a `toggle` with `enabled` true removes it. C12 0.4.2 shows it as the optional
+  `PluginEntry.declined`. This is the goal nudges' way of keeping the owner's pause and
+  exclusions (ADR-0143: a value in the registry set through the agent's tool, read by the host
+  before it offers), applied to the offers of plugins: `plugin_disable` on a plugin the agent
+  offered is the owner's no, and so is turning a plugin off on the dashboard or the console.
+- **The catalog.** A top-level owner turn reads C12 `plugins` within 400 ms, as `goals_context`,
+  and puts the catalog (`crates/engine/src/prompt/plugins.rs`) into the session's system prompt
+  before the garden's core profile block: the installed product and connector plugins that are
+  off and not declined, each as `- <name> (<title>): <first sentence of its summary>`, and the
+  rules: offer them once, in a short line, while getting to know the owner, later only when the
+  owner asks for something one of them does; turn one on only after a yes; record a no with
+  `plugin_disable`. The block is replaced in the stored prompt only when it changed, as the core
+  profile block is, so a plugin turned on or declined leaves it at the owner's next turn and the
+  prompt cache breaks only then. Any other turn, and a host that failed or was late (one stderr
+  line), leaves the block as stored. With no plugin to offer the block is absent.
+- Tests: `crates/core/tests/plugins.rs::toggle_lists_the_tools_at_once_and_off_records_a_declined_offer_until_on`,
+  `crates/engine/tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit
+  tests of `prompt/plugins.rs`.

@@ -103,6 +103,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   journal: the first marked line of a turn with an offer is kept, every other marked line is
   dropped, and then C12 `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
   (`serve` with a fake plugin host) and the unit tests of `goals`.
+- The product plugins for the agent (`src/tools/plugins.rs`, `src/prompt/plugins.rs`, ADR-0129,
+  amendment of 2026-12-06) are an owner-designed addition, not a port: `plugins_list`,
+  `plugin_enable` and `plugin_disable` over C12 `plugins` and `toggle` on `plugins.socket`, the
+  console's own operations, registered only with that socket and the MCP server `plugins`
+  (`plugins::SERVER`); enable and disable run only in a top-level owner turn. A top-level owner
+  turn reads the catalog of the plugins that are off and not declined within
+  `plugins::CATALOG_DEADLINE` (400 ms) and replaces it in the stored system prompt before the
+  garden's core profile block, only when it changed; any other turn and a failed or late read
+  keep it. A plugin's tools come through the MCP server, listed when each turn starts. Tests:
+  `tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit tests of
+  `prompt::plugins`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call and
   compaction, never a message or tool text; unset, nothing is written. A trace failure is one

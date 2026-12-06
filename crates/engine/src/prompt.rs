@@ -8,6 +8,7 @@ mod context;
 pub mod core;
 pub mod garden;
 pub(crate) mod memory;
+pub mod plugins;
 mod skills;
 pub mod store;
 

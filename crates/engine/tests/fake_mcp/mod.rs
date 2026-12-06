@@ -68,6 +68,9 @@ pub(crate) struct Spec {
     /// [`FakeMcp::listen`] or the drop of the fake, then reads it and records whether the client
     /// had closed it.
     pub(crate) deaf_from: Option<usize>,
+    /// When set, `tools/list` serves this list as it is at each request instead of `tools`, as a
+    /// server whose tools change between turns does.
+    pub(crate) live: Option<Arc<Mutex<Vec<Value>>>>,
 }
 
 impl Spec {
@@ -81,6 +84,7 @@ impl Spec {
             web_page: false,
             forget_after: None,
             deaf_from: None,
+            live: None,
         }
     }
 
@@ -351,10 +355,14 @@ fn answer(seen: &Seen, shared: &Shared) -> Option<Vec<u8>> {
                 }
                 json_answer(200, &result(&seen.body, &page))
             };
-            match (seen.body["params"]["cursor"].as_str(), spec.tools.len() > 2) {
-                (None, true) => page(&spec.tools[..2], Some("page-2")),
-                (Some("page-2"), _) => page(&spec.tools[2..], None),
-                _ => page(&spec.tools, None),
+            let tools = spec.live.as_ref().map_or_else(
+                || spec.tools.clone(),
+                |live| live.lock().expect("live").clone(),
+            );
+            match (seen.body["params"]["cursor"].as_str(), tools.len() > 2) {
+                (None, true) => page(&tools[..2], Some("page-2")),
+                (Some("page-2"), _) => page(&tools[2..], None),
+                _ => page(&tools, None),
             }
         }
         ("POST", "tools/call") => return tools_call(seen, shared, &id),

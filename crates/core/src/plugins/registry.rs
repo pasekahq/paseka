@@ -691,6 +691,18 @@ impl Registry {
             .map(|_| ())
             .map_err(|e| sql(&e))
     }
+
+    /// Removes a value of `core_state`; a key that is not there is no error.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn drop_state(&self, key: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM core_state WHERE key = ?1", params![key])
+            .map(|_| ())
+            .map_err(|e| sql(&e))
+    }
+
     /// Every series the host made and has not stopped.
     ///
     /// # Errors
