@@ -100,6 +100,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      # The prebuilt binary, checked against the checksum in the action's manifest; the action's
+      # pin fixes the version (cargo-nextest 0.9.152).
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest
       # crates/hive-mcp/tests/real_hive.rs runs the hive's CLI with the `python3` on PATH; its
       # cron series need the hive's one runtime package (ADR-0082), so the runtime lock goes first.
       # pip's download cache; the installs below check every file against the lock's hashes.
@@ -116,10 +121,15 @@ jobs:
       # crates/engine/tests/cli.rs checks under strace that `report export` opens no socket.
       - run: sudo apt-get install -y --no-install-recommends strace
       # Includes the contract consumer tests (crates/contracts/tests/fixtures.rs) and the
-      # xtask unit tests (boundary violations, schema compatibility, ADR parsing).
-      - run: cargo test --workspace --all-features --locked
+      # xtask unit tests (boundary violations, schema compatibility, ADR parsing). nextest runs
+      # each test in a process of its own and the tests of every binary side by side; profile
+      # `ci` in .config/nextest.toml (no retries, no fail-fast, slow tests named).
+      - run: cargo nextest run --workspace --all-features --locked --profile ci
+      # nextest runs no doctests; this reuses the build above.
+      - run: cargo test --doc --workspace --all-features --locked
       # ADR-0054 section 5: the token figures of the system prompt's core tier as a notice.
-      - run: cargo test --locked --all-features -p paseka-engine --test prompt the_core_tier_fits_its_token_ceiling -- --exact --nocapture
+      # `--workspace` keeps the features of the build above, so nothing is compiled again.
+      - run: cargo test --workspace --all-features --locked --test prompt the_core_tier_fits_its_token_ceiling -- --exact --nocapture
 
   # ADR-0087 E12a: the workspace on aarch64, natively on the arm64 runner. Clippy compiles the NEON
   # kernel (`#[cfg(target_arch = "aarch64")]`), which no x86 job builds; `paseka-infer`'s tests run
