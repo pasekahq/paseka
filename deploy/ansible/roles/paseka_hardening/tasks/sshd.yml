@@ -10,6 +10,30 @@
     _ph_dropin: /etc/systemd/system/ssh.service.d/50-paseka-pq.conf
     _ph_hostkey: /etc/ssh/ssh_host_mldsa44_ed25519_key
     _ph_home: "{{ _ph_passwd.stdout.split(':')[5] }}"
+    # Run with ssh.service and ssh.socket stopped: whatever still listens on the ssh port then is
+    # an sshd systemd no longer tracks (left when needrestart or a package restarted ssh.service
+    # in the middle of a run) and would keep the next sshd from binding. It is ended; the
+    # sessions are other processes and stay. Anything but an sshd on the port stops the switch.
+    _ph_free_port: |
+      tries=0
+      while :; do
+        held=$(ss -Hltnp "sport = :{{ paseka_hardening_ssh_port | int }}" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)
+        [ -n "$held" ] || break
+        for pid in $held; do
+          name=$(cat "/proc/$pid/comm" 2>/dev/null || true)
+          case "$name" in
+            sshd*) if [ "$tries" -lt 10 ]; then kill "$pid" 2>/dev/null || true; else kill -9 "$pid" 2>/dev/null || true; fi ;;
+            "") ;;
+            *) echo "port {{ paseka_hardening_ssh_port | int }} is held by $name (pid $pid), not by an sshd" >&2; exit 1 ;;
+          esac
+        done
+        tries=$((tries + 1))
+        if [ "$tries" -gt 20 ]; then
+          echo "port {{ paseka_hardening_ssh_port | int }} is still held by pid $held" >&2
+          exit 1
+        fi
+        sleep 0.5
+      done
 
 - name: Make the post-quantum host key
   ansible.builtin.command:

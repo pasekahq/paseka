@@ -21,6 +21,9 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             masked; the firewall passes ssh and the listed port and drops another; fail2ban's sshd
             jail runs; unattended-upgrades is on and its dry run passes;
   idempotent a second run over the post-quantum key changes nothing;
+  stray     an sshd that systemd does not track holds the ssh port (what a restart of
+            ssh.service by needrestart in the middle of a run left on a fresh Ubuntu VPS): the
+            next run ends it, and ssh.service binds the port again;
   manual    a changed sshd setting with the manual probe: the run waits until a login on the
             probe port (opened in the firewall for it) comes, then switches; a rerun changes
             nothing;
@@ -404,6 +407,8 @@ class Suite:
             if line not in dump:
                 raise Failure(f"updates: {line} not in apt-config dump")
         self.box.run("systemctl is-enabled apt-daily-upgrade.timer apt-daily.timer")
+        # apt.yml stops them for the run; the end of the run starts them again.
+        self.box.run("systemctl is-active apt-daily-upgrade.timer apt-daily.timer")
         self.box.run("unattended-upgrade --dry-run", timeout=600)
         self.ok("updates", "periodic update and unattended upgrade on, timers enabled, dry run passes")
 
@@ -414,6 +419,21 @@ class Suite:
             changed = re.findall(r"^changed: \[target\].*$|^TASK \[(.*)\]", out, re.M)
             raise Failure(f"{name}: exit {rc}, recap {recap}:\n{out[-6000:]}\n{changed}")
         self.ok(name, f"second run over the post-quantum key: {recap}")
+
+    def stray(self) -> None:
+        sshd = self.sshd()
+        self.box.run(f"systemctl stop ssh.service && {sshd} -f /etc/ssh/paseka/sshd_config")
+        wait_port(self.box.ip, 22)
+        rc, out = self.playbook("pq", {})
+        if rc != 0:
+            raise Failure(f"stray: exit {rc}:\n{out[-8000:]}")
+        main_pid = self.box.run("systemctl show -p MainPID --value ssh.service").stdout.strip()
+        held = self.box.run("ss -Hltnp 'sport = :22'").stdout
+        if main_pid in ("", "0") or f"pid={main_pid}," not in held:
+            raise Failure(f"stray: port 22 is not held by ssh.service (MainPID {main_pid}): {held}")
+        if self.login().returncode != 0:
+            raise Failure("stray: no post-quantum login after the run")
+        self.ok("stray", f"the untracked sshd was ended; ssh.service (pid {main_pid}) holds port 22")
 
     def manual(self) -> None:
         extra = {"paseka_hardening_probe": "manual", "paseka_hardening_admin_pubkeys": [self.pq_pub],
@@ -473,6 +493,7 @@ class Suite:
             self.first()
             self.pq()
             self.idempotent("idempotent", {})
+            self.stray()
             self.manual()
             self.ban()
         finally:

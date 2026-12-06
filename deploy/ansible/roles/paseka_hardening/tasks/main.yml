@@ -1,33 +1,56 @@
 ---
-# Order matters: everything that can be checked is checked before any change (preflight), the
-# firewall keeps the port Ansible came in on until sshd has switched, and sshd switches last,
-# only after a login with the post-quantum key worked against the new settings (probe), so no
-# later task of this run needs a new ssh connection.
-- name: Preflight
-  ansible.builtin.import_tasks: preflight.yml
+# Order matters: everything that can be checked is checked before any change (preflight), apt's
+# own jobs are held and the pending upgrades installed before anything else (apt), the firewall
+# keeps the port Ansible came in on until sshd has switched, and sshd switches last, only after a
+# login with the post-quantum key worked against the new settings (probe), so no later task of
+# this run needs a new ssh connection.
+- name: Harden the host
+  # needrestart restarts the services an upgrade touched, ssh.service among them, from apt's
+  # hook; held for the whole run so that only the role restarts sshd (apt.yml).
+  environment:
+    NEEDRESTART_SUSPEND: "1"
+  block:
+    - name: Preflight
+      ansible.builtin.import_tasks: preflight.yml
 
-- name: OpenSSH 10.6 or newer
-  ansible.builtin.import_tasks: openssh.yml
+    - name: apt's own jobs held, pending upgrades installed
+      ansible.builtin.import_tasks: apt.yml
 
-- name: Automatic security updates
-  ansible.builtin.import_tasks: updates.yml
-  when: paseka_hardening_auto_updates | bool
+    - name: OpenSSH 10.6 or newer
+      ansible.builtin.import_tasks: openssh.yml
 
-- name: Firewall (with the current ssh port while sshd may still switch)
-  ansible.builtin.include_tasks: firewall.yml
-  vars:
-    _ph_fw_ssh_ports: "{{ [paseka_hardening_ssh_port | int, _ph_connection_port | int] | unique }}"
-  when: paseka_hardening_firewall | bool
+    - name: Automatic security updates
+      ansible.builtin.import_tasks: updates.yml
+      when: paseka_hardening_auto_updates | bool
 
-- name: fail2ban
-  ansible.builtin.import_tasks: fail2ban.yml
-  when: paseka_hardening_fail2ban | bool
+    - name: Firewall (with the current ssh port while sshd may still switch)
+      ansible.builtin.include_tasks: firewall.yml
+      vars:
+        _ph_fw_ssh_ports: "{{ [paseka_hardening_ssh_port | int, _ph_connection_port | int] | unique }}"
+      when: paseka_hardening_firewall | bool
 
-- name: sshd with post-quantum algorithms only
-  ansible.builtin.import_tasks: sshd.yml
+    - name: fail2ban
+      ansible.builtin.import_tasks: fail2ban.yml
+      when: paseka_hardening_fail2ban | bool
 
-- name: Firewall (the ssh port only)
-  ansible.builtin.include_tasks: firewall.yml
-  vars:
-    _ph_fw_ssh_ports: "{{ [paseka_hardening_ssh_port | int] }}"
-  when: paseka_hardening_firewall | bool
+    - name: sshd with post-quantum algorithms only
+      ansible.builtin.import_tasks: sshd.yml
+
+    - name: Firewall (the ssh port only)
+      ansible.builtin.include_tasks: firewall.yml
+      vars:
+        _ph_fw_ssh_ports: "{{ [paseka_hardening_ssh_port | int] }}"
+      when: paseka_hardening_firewall | bool
+
+  always:
+    # apt.yml stopped them for the run; also after a failed run. Runtime state only, so a rerun
+    # reports no change.
+    - name: Start apt's timers again
+      ansible.builtin.command: >-
+        systemctl start
+        {{ 'apt-daily.timer apt-daily-upgrade.timer' if paseka_hardening_auto_updates | bool
+           else _ph_apt_timers_active | join(' ') }}
+      changed_when: false
+      when:
+        - _ph_apt_timers_active is defined
+        - paseka_hardening_auto_updates | bool or _ph_apt_timers_active | length > 0

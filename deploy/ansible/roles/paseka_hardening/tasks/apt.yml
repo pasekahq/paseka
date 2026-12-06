@@ -1,0 +1,100 @@
+---
+# A fresh host's own apt jobs restart services, ssh.service included, while the run goes on: the
+# timers of apt-daily and unattended-upgrades fire at their first chance on a new host
+# (Persistent=true, even on a daemon-reload), and needrestart restarts what an upgrade touched.
+# A restart in the middle can leave an sshd that systemd no longer tracks holding the ssh port.
+# So, before any change, the role stops apt's timers for the run (the end of main.yml starts
+# them again), waits for a job already running, installs the pending upgrades itself (needrestart
+# is held for the whole run, see main.yml) and reboots once when they ask for it, but only while
+# sshd is not the role's yet: on a fresh host, never under a running service.
+- name: Read the state of apt's timers
+  ansible.builtin.command: systemctl is-active apt-daily.timer apt-daily-upgrade.timer
+  changed_when: false
+  failed_when: false
+  register: _ph_apt_timers
+
+- name: Remember the timers that run
+  ansible.builtin.set_fact:
+    _ph_apt_timers_active: >-
+      {{ ['apt-daily.timer', 'apt-daily-upgrade.timer']
+         | zip(_ph_apt_timers.stdout_lines + ['', ''])
+         | selectattr('1', 'equalto', 'active') | map('first') | list }}
+  when: _ph_apt_timers_active is not defined
+
+# Runtime state only: the end of the run starts them again, so a rerun reports no change.
+- name: Stop apt's timers for the run
+  ansible.builtin.command: systemctl stop apt-daily.timer apt-daily-upgrade.timer
+  changed_when: false
+
+- name: Wait for an apt job that already runs
+  ansible.builtin.shell: |
+    end=$(( $(date +%s) + {{ paseka_hardening_apt_wait | int }} ))
+    while systemctl is-active apt-daily.service apt-daily-upgrade.service \
+        | grep -q -x -E 'active|activating|deactivating|reloading'; do
+      if [ "$(date +%s)" -ge "$end" ]; then
+        echo "apt-daily or unattended-upgrades still runs after {{ paseka_hardening_apt_wait | int }} s" >&2
+        exit 1
+      fi
+      sleep 10
+    done
+  changed_when: false
+
+- name: Install the pending upgrades
+  ansible.builtin.apt:
+    upgrade: dist
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: "{{ paseka_hardening_apt_wait | int }}"
+  when: paseka_hardening_upgrade | bool
+
+- name: Look for a pending reboot
+  ansible.builtin.stat:
+    path: /run/reboot-required
+  register: _ph_reboot_flag
+
+- name: Look for the role's live sshd config
+  ansible.builtin.stat:
+    path: /etc/ssh/paseka/sshd_config
+  register: _ph_live_cfg
+
+- name: Decide whether to reboot
+  ansible.builtin.set_fact:
+    _ph_reboot: >-
+      {{ _ph_reboot_flag.stat.exists
+         and paseka_hardening_reboot_if_required | bool
+         and not _ph_live_cfg.stat.exists
+         and ansible_facts['virtualization_type'] | default('') not in ['docker', 'podman', 'container', 'lxc', 'systemd-nspawn'] }}
+
+- name: Reboot before sshd changes
+  ansible.builtin.reboot:
+    msg: "paseka_hardening: reboot after the upgrade, before sshd changes"
+    reboot_timeout: 900
+  when: _ph_reboot | bool
+
+# The timers are enabled, so the boot started them again.
+- name: Stop apt's timers again after the reboot
+  ansible.builtin.command: systemctl stop apt-daily.timer apt-daily-upgrade.timer
+  changed_when: false
+  when: _ph_reboot | bool
+
+- name: Wait for an apt job started by the boot
+  ansible.builtin.shell: |
+    end=$(( $(date +%s) + {{ paseka_hardening_apt_wait | int }} ))
+    while systemctl is-active apt-daily.service apt-daily-upgrade.service \
+        | grep -q -x -E 'active|activating|deactivating|reloading'; do
+      if [ "$(date +%s)" -ge "$end" ]; then
+        echo "apt-daily or unattended-upgrades still runs after {{ paseka_hardening_apt_wait | int }} s" >&2
+        exit 1
+      fi
+      sleep 10
+    done
+  changed_when: false
+  when: _ph_reboot | bool
+
+- name: Say that a reboot is pending
+  ansible.builtin.debug:
+    msg: >-
+      The upgrade asks for a reboot (/run/reboot-required). {{ 'sshd already runs the role''s
+      settings, so the run does not reboot the host' if _ph_live_cfg.stat.exists else
+      'paseka_hardening_reboot_if_required is off' }}: reboot it when it suits you.
+  when: _ph_reboot_flag.stat.exists and not _ph_reboot | bool
