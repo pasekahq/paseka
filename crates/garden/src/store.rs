@@ -41,7 +41,7 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the one schema this code creates and reads, [`SCHEMA`]. A store of
+/// `PRAGMA user_version` of the one schema this code creates and reads, `SCHEMA`. A store of
 /// any other version is refused: no build upgrades a store before the first release.
 pub const SCHEMA_VERSION: i64 = 17;
 

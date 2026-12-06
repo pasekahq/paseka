@@ -29,7 +29,7 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
-/// `PRAGMA user_version` of the one schema this code creates and reads, [`SCHEMA`] with the
+/// `PRAGMA user_version` of the one schema this code creates and reads, `SCHEMA` with the
 /// forest's tables. A file of any other version is refused: no build upgrades an archive before
 /// the first release.
 pub const SCHEMA_VERSION: i64 = 5;
