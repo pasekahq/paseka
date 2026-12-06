@@ -143,7 +143,14 @@ Job `systemd-units`, parallel to the others:
 - `systemd-analyze security --offline=yes` per unit within its threshold, the measured 5.8 each;
 - the release of section 10 built by `ci/release.sh` and put in place by `deploy/install.sh`, the
   binaries in `$HOME/.local/bin` and the units in the user's unit directory, then
-  `systemd-analyze --user verify` of the three units, failing on any line that names one of them;
+  `systemd-analyze --user verify` of the three units, failing on any line that names one of them
+  (amendment 2026-12-06: this job builds `ci/release.sh` with a faster profile, LTO off and 16
+  codegen units through `CARGO_PROFILE_RELEASE_LTO=false` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` in its environment, in place of the fat-LTO build of
+  about 4 minutes, and runs its checks in two matrix shards, each with its own build, install and
+  user manager; the units therefore run on bytes that differ from the shipped ones, and the
+  shipped bytes are checked by job `release` of section 10, which runs the install script, the
+  bootstrap installer and the night gardener on its artifact);
 - the start test `ci/units_run.py` under the runner user's manager (lingering enabled), twice on
   fresh state directories: a synthetic `ulei.toml` in the layout of section 3, a fake qb gateway
   and a loopback fake Bot API; each unit running, `ulei status` exit 0, the rule of section 3

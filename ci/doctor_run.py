@@ -1,4 +1,4 @@
-"""Check of ``paseka doctor`` of the static musl release build in job ``budgets``.
+"""Check of ``paseka doctor`` of the static musl release build in job ``budgets-1``.
 
 ``python3 ci/doctor_run.py PASEKA WORKDIR`` serves the fake C1, C6 and C4G daemons of
 ``ci/status_run.py`` on Unix sockets under WORKDIR, a loopback fake Bot API and a fake
