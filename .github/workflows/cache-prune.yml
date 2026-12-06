@@ -1,0 +1,49 @@
+# Keeps the repository's Actions caches under their 10 GB limit with ci/cache_prune.py: one
+# generation of each cache per ref (the newest of the keys that differ only in their last
+# `-`-separated segment), and no cache of a closed pull request. Runs after each CI run on main,
+# daily, and on demand, where `dry_run` (default true) lists what it would delete.
+name: cache-prune
+
+on:
+  # zizmor: ignore[dangerous-triggers] reads no artifact, code or input of the triggering run
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: List the caches it would delete, delete nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # list and delete the caches
+      contents: read # check out the script
+      pull-requests: read # list the open pull requests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prune the caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            python3 -I ci/cache_prune.py --dry-run
+          else
+            python3 -I ci/cache_prune.py
+          fi

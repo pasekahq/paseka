@@ -178,11 +178,14 @@ ADR-0001 section 8 and ADR-0027.
   `SHA256SUMS`.
 - Job `release`, parallel to the others: `ci/release.sh` builds into `./target` and, at the same
   time, from a clean target directory under the runner's temporary directory; the job fails, naming
-  the file, unless both `SHA256SUMS` are identical. Each binary must be static (`file` shows no
-  interpreter). The released files, the runner and the connector tree among them, `SHA256SUMS`
-  over every file by relative path and the one notice of the static check are those of ADR-0056
-  section 6; `SHA256SUMS` is one notice and the `rustc`, `cargo` and C compiler versions another,
-  so the public check-runs API serves both without the log. The released files and `SHA256SUMS`
+  the file, unless both `SHA256SUMS` are identical. The rebuild runs on a push to `main` and on a
+  manual run; a pull request builds once, from the restored cache (amendment 2026-12-06: the
+  uncached rebuild took the step from about 250 s to 375 s), and the tag workflow `release.yml` of
+  ADR-0112 rebuilds every tag. Each binary must be static (`file` shows no interpreter). The
+  released files, the runner and the connector tree among them, `SHA256SUMS` over every file by
+  relative path and the one notice of the static check are those of ADR-0056 section 6;
+  `SHA256SUMS` is one notice and the `rustc`, `cargo` and C compiler versions another, so the public
+  check-runs API serves both without the log. The released files and `SHA256SUMS`
   are the artifact `ulei-x86_64-unknown-linux-musl` of the run; the artifact archive keeps no
   file mode.
 - `deploy/install.sh RELEASE_DIR`, POSIX sh, as the deployment's account and never as root: it

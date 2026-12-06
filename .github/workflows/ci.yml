@@ -544,8 +544,9 @@ jobs:
           "$RUNNER_TEMP/tiny-encoder/model" "$(mktemp -d)"
 
   # ADR-0042 section 10, ADR-0056 section 6: the static musl release with the test connector's
-  # tree and SHA256SUMS as the artifact, a second build from a clean target directory elsewhere
-  # with the same SHA256SUMS, and the install script on the artifact files under fake homes.
+  # tree and SHA256SUMS as the artifact, the install script on the artifact files under fake
+  # homes, and on a push to main or a manual run a second build from a clean target directory
+  # elsewhere with the same SHA256SUMS (a pull request builds once; release.yml rebuilds every tag).
   release:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
@@ -567,8 +568,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
           key: ${{ hashFiles('ci/release.sh') }}
       - run: sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Release build, and the rebuild from a clean target directory
-        run: ci/release.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/rebuild"
+      # The uncached rebuild beside the cached build takes the step from about 250 s to 375 s, so a
+      # pull request skips it; main and a manual run still prove the release reproducible.
+      - name: Release build, and on main or a manual run the rebuild from a clean target directory
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            ci/release.sh "$RUNNER_TEMP/release"
+          else
+            ci/release.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/rebuild"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paseka-x86_64-unknown-linux-musl
