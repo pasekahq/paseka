@@ -902,6 +902,8 @@ jobs:
         run: |
           systemctl --user daemon-reload
           systemctl --user log-level debug
+      # Its last checks stop the engine while a turn runs a terminal call: the drain of ADR-0170
+      # under the user manager, with KillMode=mixed keeping the call running and the turn kept.
       - name: Start test on the runner's default user namespace setting
         if: ${{ !cancelled() && matrix.shard == 1 }}
         timeout-minutes: 5

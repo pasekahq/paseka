@@ -63,7 +63,15 @@ store with ``Result=success`` and one ``watchdog_alert`` card due, without calli
 
 MODE ``default`` runs on the runner's own user namespace setting: a unit the manager starts
 without its mount namespace is a notice quoting the journal, and a fatal exit of ``paseka-tg``
-(exit 1 on a revoked token) must be restarted. MODE ``sandbox`` needs
+(exit 1 on a revoked token) must be restarted. Then a ``systemctl --user stop`` of
+``paseka-engine`` while a turn of a session of its own runs a ``terminal`` call must drain it
+(ADR-0170): the unit has ``KillMode=mixed``, the engine prints its stopping line, refuses a new
+turn and keeps the call's process running; once the call is let go the turn ends ``completed``
+and is read to its end, and the unit ends ``inactive`` within its ``TimeoutStopSec``
+with ``Result=success`` and exit 0, the stopped line without a cut turn, no line of the manager on
+a timeout, a killed or a remaining process, and no process left in its cgroup; the engine's
+journal holds the call's output and the answer, and started again the engine reads that turn back
+as its session's last and ``paseka status`` exits 0. MODE ``sandbox`` needs
 ``kernel.apparmor_restrict_unprivileged_userns=0``: each unit must run in its own mount namespace
 with ``/`` and the home read-only, its ReadWritePaths writable and a private ``/tmp``; then
 a turn of ``paseka-engine`` must end ``completed``, and after the fake qb is stopped, its directory
@@ -103,6 +111,7 @@ import http.client
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import socket
@@ -111,6 +120,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Callable
 
@@ -198,6 +208,22 @@ DROPINS = (
 )
 # The session of the turns around the gateway's re-created directory, apart from the owner's.
 GATEWAY_SESSION = "units-gateway"
+# The session of the turn a stop of the engine drains (ADR-0170), apart from the owner's.
+DRAIN_SESSION = "units-drain"
+# The engine's line at the start of that drain.
+DRAIN_STOPPING = (
+    "paseka-engine: stopping: 1 attached and 0 detached turns may run to their end within 120 s; "
+    "0 queued turns do not start"
+)
+# serve::STOPPING, the C6 error of a turn submitted during the drain.
+DRAIN_REFUSED = "the engine is stopping; send it again once the engine is back"
+# From the turn's release to the unit's end: the turn ends at once, then the drain lingers for the
+# connection being served at most 5 s. Far below the unit's TimeoutStopSec.
+DRAIN_TIMEOUT = 30.0
+# Words of the manager's lines on a unit whose stop timed out, a process it killed or one it
+# left behind.
+KILL_WORDS = ("timed out", "Killing", "remains running", "still around")
+SPAN_SECONDS = {"h": 3600.0, "min": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
 QB_TEXT = "Synthetic answer of the fake qb."
 START_TIMEOUT = 20.0
 STATUS_TIMEOUT = 30.0
@@ -220,14 +246,15 @@ ALERT_HOLD_SECONDS = 2.0
 
 class FakeQb:
     """The fake qb gateway on ``path``, a socket in a directory of its own as the gateway's: it
-    holds each `POST /v1/model/turn` unanswered, or ends it `end` with one text while ``answer``
-    is set."""
+    answers each `POST /v1/model/turn` with the next stream of ``replies`` while there is one,
+    else holds it unanswered, or ends it `end` with one text while ``answer`` is set."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.held: list[socket.socket] = []
         self.turn = threading.Event()
         self.answer = False
+        self.replies: list[bytes] = []
         self.listener: socket.socket | None = None
 
     def start(self) -> None:
@@ -255,9 +282,9 @@ class FakeQb:
 
 
 def serve_qb(listener: socket.socket, qb: FakeQb) -> None:
-    """Holds or ends each model turn on ``listener`` as ``qb`` says, answers each other C4G
-    request from ``ANSWERS["qb"]``, any other with a C4G `bad_request` error and one notice naming
-    the first such request, until closed."""
+    """Answers, holds or ends each model turn on ``listener`` as ``qb`` says, answers each other
+    C4G request from ``ANSWERS["qb"]``, any other with a C4G `bad_request` error and one notice
+    naming the first such request, until closed."""
     noted = False
     while True:
         try:
@@ -268,6 +295,10 @@ def serve_qb(listener: socket.socket, qb: FakeQb) -> None:
             target = read_target(conn)
         except (status_run.Failure, OSError):
             conn.close()
+            continue
+        if target == "POST /v1/model/turn" and qb.replies:
+            with conn:
+                conn.sendall(qb.replies.pop(0))
             continue
         if target == "POST /v1/model/turn" and qb.answer:
             with conn:
@@ -743,6 +774,233 @@ def engine_abort(
     return (
         f"turn {turn} reached the fake qb and runs; {restart_line}; paseka status exit 0, "
         f"{session_line}; {last}"
+    )
+
+
+def span_seconds(span: str) -> float:
+    """The seconds of a time span as `systemctl show` prints it, such as `3min` or `1min 30s`."""
+    parts = re.findall(r"(\d+(?:\.\d+)?)(h|min|ms|us|s)", span)
+    if not parts:
+        raise Failure(f"no time span in {span!r}")
+    return sum(float(count) * SPAN_SECONDS[unit] for count, unit in parts)
+
+
+def cgroup_dir(pid: str) -> Path:
+    """The cgroup directory of process ``pid``."""
+    cgroup = next(
+        line.removeprefix("0::")
+        for line in Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
+        if line.startswith("0::")
+    )
+    return Path("/sys/fs/cgroup" + cgroup)
+
+
+def cgroup_pids(group: Path) -> list[int]:
+    """The processes of cgroup ``group``; none once the manager removed it."""
+    try:
+        return [int(pid) for pid in (group / "cgroup.procs").read_text(encoding="ascii").split()]
+    except FileNotFoundError:
+        return []
+
+
+def command_line(pid: int) -> str:
+    """The command line of ``pid``; empty once it is gone."""
+    try:
+        line = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return line.replace(b"\0", b" ").decode(errors="replace")
+
+
+def read_turn(socket_path: str, session: str, turn: str) -> list[dict]:
+    """The events of ``turn`` read with `turn_events` as a channel reads them, up to its `end`."""
+    events: list[dict] = []
+    while not events or events[-1]["type"] not in ("end", "dropped"):
+        after = events[-1]["seq"] if events else 0
+        page, _ = call(socket_path, "turn_events",
+                       {"session": session, "turn": turn, "after": after}, TURN_TIMEOUT)
+        if not page["events"] and page["state"] not in ("queued", "running"):
+            raise Failure(f"turn {turn} is {page['state']} without an end after {events}")
+        events.extend(page["events"])
+    return events
+
+
+def journaled_turn(values: dict[str, str | int | bool], session: str) -> tuple[str, list[dict]]:
+    """The id `s<session>-t<turn>` of the last turn of ``session`` in the engine's journal, as
+    C6 `status` names it after a restart, and the messages of that turn."""
+    with closing(sqlite3.connect(str(values["engine.journal"]))) as db:
+        rows = db.execute(
+            "SELECT m.session, m.turn, m.message FROM messages m JOIN sessions s "
+            "ON s.id = m.session WHERE s.key = ? AND s.parent IS NULL AND m.origin = 'turn' "
+            "ORDER BY m.session, m.turn, m.seq", (session,),
+        ).fetchall()
+    if not rows:
+        raise Failure(f"the engine's journal holds no message of session {session}")
+    last = rows[-1][:2]
+    return (f"s{last[0]}-t{last[1]}",
+            [json.loads(message) for sid, number, message in rows if (sid, number) == last])
+
+
+def engine_back() -> None:
+    """After a failed drain check: every process of the engine's unit killed and the unit started
+    again, so that no turn of the check is left running and the checks after it find the engine."""
+    systemctl("kill", "--signal=SIGKILL", ENGINE)
+    systemctl("reset-failed", ENGINE)
+    systemctl("start", ENGINE)
+
+
+def engine_drain(
+    qb: FakeQb, values: dict[str, str | int | bool], dirs: dict[str, Path], paseka: Path,
+    config: Path,
+) -> str:
+    """A `systemctl --user stop` of the engine while a turn of DRAIN_SESSION runs a `terminal`
+    call drains it as ADR-0170 says, and the engine started again is healthy."""
+    unit = show(ENGINE, "KillMode", "TimeoutStopUSec", "MainPID")
+    if unit["KillMode"] != "mixed":
+        raise Failure(f"{ENGINE} has KillMode={unit['KillMode']}, not mixed (ADR-0170 section 6)")
+    timeout = span_seconds(unit["TimeoutStopUSec"])
+    gate = dirs["state"] / "engine" / "work" / "drain"
+    gate.mkdir(parents=True)
+    calls, go = gate / "calls.txt", gate / "go"
+    # Only the call's output holds `tool finished`.
+    command = (f"echo started >> {calls}; while [ ! -e {go} ]; do sleep 0.05; done; "
+               f"echo finished >> {calls}; printf 'tool %s\\n' finished")
+    qb.replies = [
+        turn_stream({"type": "tool_call", "tool_call": {
+            "id": "call-drain", "name": "terminal", "input": {"command": command}}}, "tool_use", 1),
+        turn_stream({"type": "text_delta", "text": QB_TEXT}, "end", 1),
+    ]
+    # Any further model call ends at once.
+    qb.answer = True
+    try:
+        return drained(values, (calls, go), timeout, unit["MainPID"], paseka, config)
+    except (Failure, OSError, subprocess.SubprocessError, KeyError):
+        go.touch()
+        engine_back()
+        raise
+    finally:
+        go.touch()
+        qb.replies = []
+        qb.answer = False
+
+
+def drained(
+    values: dict[str, str | int | bool], gate: tuple[Path, Path], timeout: float, pid: str,
+    paseka: Path, config: Path,
+) -> str:
+    """The steps of ``engine_drain``: the turn and its `terminal` call that runs until ``gate``'s
+    file `go` exists, the stop, the call let go, the end of the unit, the journal and the start."""
+    socket_path = str(values["engine.c6_socket"])
+    calls, go = gate
+    submitted, _ = call(socket_path, "submit_turn",
+                        {"session": DRAIN_SESSION, "prompt": "drain probe"})
+    if not submitted["accepted"]:
+        raise Failure(f"submit_turn refused: {submitted}")
+    turn = submitted["turn"]
+    try:
+        poll(f"the terminal call of turn {turn}", TURN_TIMEOUT,
+             lambda: [True] if calls.exists() and calls.read_text() == "started\n" else [])
+    except Failure as e:
+        report = call(socket_path, "status", {"session": DRAIN_SESSION, "turn": turn})[0]
+        raise Failure(f"{e}: {report['turn']}") from None
+    group = cgroup_dir(pid)
+    tools = [p for p in cgroup_pids(group) if str(go) in command_line(p)]
+    if not tools:
+        raise Failure(f"no process of {group} runs the terminal call of turn {turn}")
+
+    cursor = journal_cursor()
+    stop = time.monotonic()
+    done = systemctl("stop", "--no-block", ENGINE)
+    if done.returncode != 0:
+        raise Failure(f"systemctl --user stop --no-block {ENGINE}: {done.stderr.strip()}")
+    stopping = poll("the engine's stopping line", JOURNAL_TIMEOUT, lambda: [
+        x for x in unit_lines_after(cursor, ENGINE) if x.startswith("paseka-engine: stopping: ")
+    ])[0]
+    if stopping != DRAIN_STOPPING:
+        raise Failure(f"the engine printed {stopping!r}, not {DRAIN_STOPPING!r}")
+    state = show(ENGINE, "ActiveState", "SubState")
+    if state != {"ActiveState": "deactivating", "SubState": "stop-sigterm"}:
+        raise Failure(f"{ENGINE} is {state} while it drains turn {turn}")
+    gone = [p for p in tools if not Path(f"/proc/{p}").exists()]
+    if gone:
+        raise Failure(f"the stop's SIGTERM ended the terminal call's processes {gone}")
+    try:
+        late, _ = call(socket_path, "submit_turn",
+                       {"session": f"{DRAIN_SESSION}-late", "prompt": "late"})
+    except Failure as e:
+        if DRAIN_REFUSED not in str(e):
+            raise
+    else:
+        raise Failure(f"submit_turn during the drain answered {late}")
+
+    release = time.monotonic()
+    go.touch()
+    events = read_turn(socket_path, DRAIN_SESSION, turn)
+    finals = [e["text"] for e in events if e["type"] == "final"]
+    if events[-1].get("outcome") != "completed" or finals[-1:] != [QB_TEXT]:
+        raise Failure(f"turn {turn} during the drain: {events}")
+
+    def ended() -> list[dict[str, str]]:
+        state = show(ENGINE, "ActiveState", "SubState", "Result", "ExecMainCode", "ExecMainStatus")
+        return [state] if state["ActiveState"] in ("inactive", "failed") else []
+
+    try:
+        end = poll(f"the end of {ENGINE}", DRAIN_TIMEOUT, ended)[0]
+    except Failure as e:
+        raise Failure(f"{e}: {show(ENGINE, 'ActiveState', 'SubState')}; journal: "
+                      f"{unit_lines_after(cursor, ENGINE)[-15:]}") from None
+    took, after_release = time.monotonic() - stop, time.monotonic() - release
+    # ExecMainCode 1 is CLD_EXITED: the engine exited rather than died of a signal.
+    if (end["ActiveState"], end["Result"], end["ExecMainCode"], end["ExecMainStatus"]) != \
+            ("inactive", "success", "1", "0") or took >= timeout:
+        raise Failure(f"{ENGINE} ended {end} {took:.1f} s after the stop, TimeoutStopSec "
+                      f"{timeout:.0f} s; journal: {unit_lines_after(cursor, ENGINE)[-15:]}")
+    stopped = poll("the engine's stopped line", JOURNAL_TIMEOUT, lambda: [
+        x for x in unit_lines_after(cursor, ENGINE) if x.startswith("paseka-engine: stopped")
+    ])
+    lines = unit_lines_after(cursor, ENGINE)
+    killed = [x for x in lines if x.startswith(f"{ENGINE}: ") and any(w in x for w in KILL_WORDS)]
+    if stopped != ["paseka-engine: stopped"] or killed:
+        raise Failure(f"stopped lines {stopped}, the manager's {killed}")
+    left = [p for p in tools if Path(f"/proc/{p}").exists()] + cgroup_pids(group)
+    if left:
+        raise Failure(f"processes {left} are left after the stop of {ENGINE}")
+    if calls.read_text() != "started\nfinished\n":
+        raise Failure(f"the terminal call wrote {calls.read_text()!r}")
+
+    kept, messages = journaled_turn(values, DRAIN_SESSION)
+    results = [b.get("content", "") for m in messages if m["role"] == "user"
+               for b in m["content"] if b["type"] == "tool_result"]
+    answers = [b["text"] for m in messages if m["role"] == "assistant"
+               for b in m["content"] if b["type"] == "text"]
+    if not any("tool finished" in r for r in results) or answers[-1:] != [QB_TEXT]:
+        raise Failure(f"the journal's turn {kept}: {messages}")
+
+    done = systemctl("start", ENGINE)
+    if done.returncode != 0:
+        raise Failure(f"systemctl --user start {ENGINE}: {done.stderr.strip()}")
+    again = running(ENGINE, START_TIMEOUT)
+
+    def answered() -> list[dict]:
+        try:
+            return [call(socket_path, "status", {"session": DRAIN_SESSION})[0]]
+        except (Failure, OSError):
+            return []
+
+    status = poll("C6 status after the start", START_TIMEOUT, answered)[0]
+    last = status.get("last_turn") or {}
+    if status["running"] or (last.get("turn"), last.get("state")) != (kept, "ended"):
+        raise Failure(f"after the start the session reads {status}, not the ended turn {kept}")
+    status_up(paseka, config)
+    return (
+        f"KillMode mixed, TimeoutStopUSec {timeout:.0f} s; turn {turn} ran its terminal call "
+        f"(pids {tools}) when the stop came: {stopping!r}, the unit deactivating stop-sigterm, "
+        f"the call still running, a new turn refused {DRAIN_REFUSED!r}; "
+        f"the call let go: the turn ended completed and was read to its end; the unit inactive "
+        f"{took:.1f} s after the stop ({after_release:.1f} s after the release), Result success, "
+        f"exit 0, {stopped[0]!r}, no timeout, kill or remaining line, cgroup empty; the journal "
+        f"keeps turn {kept} with the call's output and the answer; started again as pid {again}: "
+        f"C6 last turn {kept} ended, paseka status exit 0"
     )
 
 
@@ -2089,6 +2347,11 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         if mode == "default" and "paseka-tg.service" in started:
             passed &= notices.check(
                 ends, "fatal exit of paseka-tg.service", lambda: restart(api, paseka, config),
+            )
+        if mode == "default" and len(started) == len(UNITS):
+            passed &= notices.check(
+                ends, "stop of paseka-engine.service during a turn: drained",
+                lambda: engine_drain(fake_qb, values, dirs, paseka, config),
             )
         if mode == "sandbox" and len(started) == len(UNITS):
             passed &= notices.check(
