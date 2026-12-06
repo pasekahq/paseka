@@ -41,7 +41,7 @@ def world(tmp_path):
     cards = tmp_path / 'cards'
     cards.mkdir()
     db = tmp_path / 'hive.db'
-    conn = store.connect(db, owner_actor='owner')
+    conn = store.connect(db)
 
     def card(cid, state='done', finished=OLD, wait=None, cls='system', visible=0, result=None, report=None,
              mkdir=True):
@@ -313,17 +313,6 @@ def test_batches_are_index_ranges(world):
     for sql in (rotation.CARDS_SQL, rotation.SERIES_SQL):
         plan = ' | '.join(r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql, (0, 1, 0, '', 10)))
         assert 'cards_finished' in plan and not re.search(r'SCAN cards( \||$)', plan) and 'TEMP B-TREE' not in plan, plan
-
-
-def test_a_store_without_the_index_still_gives_the_batch(world):
-    w = world
-    quiet = w['card']('h_quiet', cls='series_run', finished=DAY_OLD, report='RESULT: done')
-    w['conn'].execute('DROP INDEX cards_finished')
-    res = rotate(w, apply=False)
-    assert paths(res['workspaces_removed']) == {quiet} and quiet.exists()
-    res = rotate(w)
-    assert paths(res['workspaces_removed']) == {quiet} and not quiet.exists()
-    assert w['conn'].execute("SELECT 1 FROM sqlite_master WHERE name='cards_finished'").fetchone()
 
 
 def test_cli_prints_the_summary(world, capsys, monkeypatch):

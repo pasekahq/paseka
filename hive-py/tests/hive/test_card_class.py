@@ -1,4 +1,3 @@
-import json
 import sqlite3
 
 import pytest
@@ -43,21 +42,3 @@ def test_series_and_payload(tmp_path):
     assert payload['owner_visible'] is True
     with pytest.raises(api.CardError):
         create(conn, kind='recurring', every=60, max_runs=2, card_class='owner_task')
-
-
-def test_old_db_migration_is_idempotent(tmp_path):
-    path = tmp_path / 'old.db'
-    conn = sqlite3.connect(path)
-    conn.executescript(store.SCHEMA)
-    for cid, source, creator, kind in [('owner', 'msg:1', 'secretary', 'task'), ('cron', 'odd', 'secretary', 'recurring'), ('unknown', 'odd', 'secretary', 'task')]:
-        conn.execute('INSERT INTO cards(id,title,goal,acceptance,step,source,created_by,kind,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', (cid, cid, 'g', 'true', 1, source, creator, kind, 'done', 1, 1))
-    conn.commit()
-    conn.close()
-    conn = store.connect(path, owner_actor='owner')
-    assert api.get(conn, 'owner')['card_class'] == 'owner_task'
-    assert conn.execute("SELECT card_class FROM cards WHERE id='cron'").fetchone()[0] == 'series_run'
-    assert not conn.execute("SELECT owner_visible FROM cards WHERE id='cron'").fetchone()[0]
-    assert json.loads(conn.execute("SELECT data FROM events WHERE card_id='unknown'").fetchone()[0])['ambiguous']
-    conn.close()
-    conn = store.connect(path)
-    assert conn.execute("SELECT COUNT(*) FROM events WHERE kind='class_migrated'").fetchone()[0] == 3

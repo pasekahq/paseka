@@ -172,12 +172,8 @@ queues the card for a new worker round with a `process_ended` event; its feedbac
 the processes, when the run exited, when they were seen ended, and the last 20 lines of
 the head's last message. That round spends no `max_rounds`, takes no backoff, and the
 stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
-exited and still has its unit, stops the unit and with it the processes. A card waiting on the
-leftovers of a run whose report has a `RESULT:` first line (parked so by an older dispatcher)
-goes to its gate in the same round on the next tick when that run exited 0, its unit stopped
-if they still run; after another exit only the unit is stopped, and the card wakes as above
-once they end. The popen launcher has no unit, so its heads' processes are neither waited on
-nor stopped.
+exited and still has its unit, stops the unit and with it the processes. The popen launcher
+has no unit, so its heads' processes are neither waited on nor stopped.
 
 A script run's exit code is its result. Exit 0 moves the card to `check`, where
 the acceptance command, if any, decides. Exit 75 (EX_TEMPFAIL) defers it: the card
@@ -280,6 +276,6 @@ A systemd head or script runs in `hive-heads.slice` at the idle IO class and nic
 when claimed on the urgent lane, in `hive-urgent.slice` with `CPUWeight=1000` and the
 best-effort IO class at level 0; both slices and their caps ship in `deploy/systemd`
 (ADR-0103). `[resources] head_io_read_iops` and `head_io_write_iops` with `head_io_device`
-cap each head's unit (`IOReadIOPSMax`, `IOWriteIOPSMax`). A config that still names
-`urgent_reserve`, `urgent_max_step`, `head_io_read_max` or `head_io_write_max` loads without
-it and with one stderr line naming the key.
+cap each head's unit (`IOReadIOPSMax`, `IOWriteIOPSMax`). A config that names
+`urgent_reserve`, `urgent_max_step`, `head_io_read_max` or `head_io_write_max`, which the hive no
+longer reads, is refused naming the key (`store.REMOVED_KEYS`).

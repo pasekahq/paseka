@@ -179,16 +179,6 @@ def test_full_report_identity_and_tail_through_runner(env, identical):
     assert payload['report_excerpt'].endswith(second[-REPORT_TAIL_LIMIT:])
 
 
-def test_legacy_report_prefix_does_not_prove_identity(env):
-    _, conn, d = env
-    cid = create(conn)
-    report_run(conn, cid, 1, 'same prefix')
-    r = report_run(conn, cid, 2, 'same prefix')
-    conn.execute('UPDATE runs SET report_sha256=NULL WHERE card_id=?', (cid,))
-    r = conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
-    assert not d.repeated_report(row(conn, cid), r)
-
-
 @pytest.mark.parametrize('policy', ['recheck', 'series', 'conditional'])
 def test_scheduled_wait_is_not_a_loop(env, policy):
     cfg, conn, d = env

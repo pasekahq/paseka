@@ -8,7 +8,7 @@ def main():
     config, db, card_id, version, mode = sys.argv[1:]
     cfg = store.load_config(config)
     cfg['db'] = db
-    conn = store.connect(db, owner_actor=cfg['owner_actor'])
+    conn = store.connect(db)
     try:
         card = None
         try:

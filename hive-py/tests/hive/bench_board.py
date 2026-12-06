@@ -4,7 +4,7 @@ time of the old full-scan query against api.BOARD_CARDS on a synthetic store.
     python hive-py/tests/hive/bench_board.py [--cards 20000] [--series 0.95] [--body 3000] [--dir DIR]
 
 Each query runs on a fresh connection, so SQLite's own page cache starts empty; the OS page cache stays warm, which
-rchar does not see. The card_class column comes after the long text columns, as on a store migrated to card_class.
+rchar does not see. The card_class column comes after the long text columns, as in store.SCHEMA.
 """
 import argparse
 import random

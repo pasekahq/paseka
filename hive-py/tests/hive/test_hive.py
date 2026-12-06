@@ -263,35 +263,6 @@ def test_judge_acceptance_contract_rejects_non_text_criteria(env, criteria):
                    acceptance_kind='judge', judge_criteria=criteria)
 
 
-def test_connect_migrates_legacy_card_acceptance_contract(tmp_path):
-    db = tmp_path / 'legacy.db'
-    conn = sqlite3.connect(db)
-    conn.execute("""CREATE TABLE cards(
-        id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'task', lane TEXT NOT NULL DEFAULT 'task',
-        title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
-        step INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, task_type TEXT NOT NULL DEFAULT 'general',
-        source TEXT NOT NULL, created_by TEXT NOT NULL, idem_key TEXT UNIQUE, priority INTEGER NOT NULL DEFAULT 0,
-        not_before REAL, state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0,
-        workdir TEXT, block_reason TEXT, result TEXT, feedback TEXT, created_at REAL NOT NULL,
-        updated_at REAL NOT NULL, finished_at REAL)""")
-    conn.execute("""INSERT INTO cards(id,kind,lane,title,goal,acceptance,step,source,created_by,state,created_at,updated_at)
-                    VALUES('legacy','task','task','old card','g','true',1,'s','secretary','created',1,1)""")
-    conn.commit()
-    conn.close()
-    migrated = store.connect(db, owner_actor='owner')
-    card = api.get(migrated, 'legacy')
-    assert card['acceptance_kind'] == 'command'
-    assert card['judge_criteria'] is None
-    assert card['deny_tools'] == []
-    assert card['recheck_policy'] is None
-    assert card['recheck_state'] is None
-    assert card['blocked_by'] == [] and card['block_reasons'] == []
-    dependent = api.create(migrated, title='new', goal='g', acceptance='true', step=1, source='system:test',
-                           created_by='secretary', blocked_by=['legacy'])[0]
-    reopened = store.connect(db, owner_actor='owner')
-    assert api.get(reopened, dependent)['blocked_by'] == [{'id': 'legacy', 'state': 'created'}]
-
-
 def test_recheck_policy_round_trips_with_initial_due_state(env, monkeypatch):
     _, conn, d = env
     monkeypatch.setattr(api.time, 'time', lambda: 1000)
@@ -640,25 +611,16 @@ def test_successful_worker_clears_provider_cooldown(env):
     assert store.meta_get(conn, 'provider_cooldown:claude')[0] is None
 
 
-def test_existing_run_table_keeps_history_and_one_active_claim(env):
-    cfg, conn, _ = env
-    cid = mk(conn, '[ok] existing database')
-    conn.execute('DROP TABLE runs')
-    conn.execute("""CREATE TABLE runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, round INTEGER NOT NULL,
-        role TEXT NOT NULL, vendor TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL,
-        step INTEGER NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL,
-        started_at REAL NOT NULL, UNIQUE(card_id, round, role))""")
-    conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
-                    VALUES(?,1,'worker','claude','model','medium',1,'prompt','exited',?)""", (cid, time.time()))
-    conn.close()
-    migrated = store.connect(cfg['db'])
-    migrated.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
-                        VALUES(?,1,'worker','codex','model','medium',1,'prompt','starting',?)""", (cid, time.time()))
-    assert [r['vendor'] for r in api.get(migrated, cid)['runs']] == ['claude', 'codex']
+def test_run_table_keeps_history_and_one_active_claim(env):
+    _, conn, _ = env
+    cid = mk(conn, '[ok] one active claim')
+    for vendor, status in (('claude', 'exited'), ('codex', 'starting')):
+        conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
+                        VALUES(?,1,'worker',?,'model','medium',1,'prompt',?,?)""", (cid, vendor, status, time.time()))
+    assert [r['vendor'] for r in api.get(conn, cid)['runs']] == ['claude', 'codex']
     with pytest.raises(sqlite3.IntegrityError):
-        migrated.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
-                            VALUES(?,1,'worker','claude','model','medium',1,'prompt','starting',?)""", (cid, time.time()))
+        conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
+                        VALUES(?,1,'worker','claude','model','medium',1,'prompt','starting',?)""", (cid, time.time()))
 
 
 def test_ordinary_gate_failure_consumes_next_round(env):
@@ -1263,7 +1225,6 @@ def test_hold_and_release(env):
     assert not api.release(conn, cid)  # only created cards
 
 
-
 # ── blocked-by dependencies ─────────────────────────────────────────────────
 
 def settle(conn, cid, state, reason=None):
@@ -1712,35 +1673,6 @@ def test_steer_of_epic_rejects_without_event(env, monkeypatch, capsys):
     assert 'hive: steer rejected' in capsys.readouterr().err
     assert counts(conn) == before and api.get(conn, epic)['steers'] == []
 
-
-def test_legacy_links_without_parents_open_unchanged(tmp_path):
-    db = tmp_path / 'legacy.db'
-    current = store.connect(tmp_path / 'scratch.db')
-    cards_sql = current.execute("SELECT sql FROM sqlite_master WHERE name='cards'").fetchone()[0]
-    current.close()
-    conn = sqlite3.connect(db)
-    conn.execute(cards_sql)
-    conn.execute("""CREATE TABLE links(card_id TEXT NOT NULL REFERENCES cards(id), kind TEXT NOT NULL,
-                    target_id TEXT NOT NULL REFERENCES cards(id), created_at REAL NOT NULL,
-                    PRIMARY KEY(card_id, kind, target_id))""")
-    for cid, state, wait in (('old_done', 'done', None), ('old_wait', 'blocked', 'dependency'), ('old_new', 'created', None)):
-        conn.execute("""INSERT INTO cards(id,title,goal,acceptance,step,source,created_by,state,wait_reason,created_at,updated_at)
-                        VALUES(?,?,'g','true',1,'s','secretary',?,?,1,1)""", (cid, cid, state, wait))
-    conn.execute("INSERT INTO links(card_id,kind,target_id,created_at) VALUES('old_wait','blocked_by','old_new',1)")
-    conn.commit()
-    conn.close()
-    migrated = store.connect(db, owner_actor='owner')
-    for cid, state in (('old_done', 'done'), ('old_wait', 'blocked'), ('old_new', 'created')):
-        card = api.get(migrated, cid)
-        assert (card['kind'], card['state'], card['parent'], card['children'], card['progress']) == ('task', state, None, [], None)
-    assert api.get(migrated, 'old_wait')['blocked_by'] == [{'id': 'old_new', 'state': 'created'}]
-    assert {r['parent'] for r in api.listing(migrated)} == {None}
-    epic = mk_epic(migrated, '[ok] new epic')
-    assert api.add_child(migrated, 'old_new', epic, optional=True)
-    assert api.get(store.connect(db, owner_actor='owner'), 'old_new')['parent'] == {'id': epic, 'state': 'blocked', 'optional': True}
-
-
-# ── steer ───────────────────────────────────────────────────────────────────
 
 def hive_cli(monkeypatch, cfg, *argv):
     import importlib.util
@@ -3028,37 +2960,6 @@ def test_configured_executor_the_dispatcher_cannot_run_is_refused(env, monkeypat
     assert conn.execute('SELECT count(*) FROM events').fetchone()[0] == events
     assert api.get(conn, cid)['assignee'] is None
 
-def test_legacy_cards_migrate_without_assignment_and_launch_as_before(env, tmp_path):
-    cfg, _, _ = env
-    db = tmp_path / 'legacy-assign.db'
-    conn = sqlite3.connect(db)
-    conn.execute("""CREATE TABLE cards(
-        id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'task', lane TEXT NOT NULL DEFAULT 'task',
-        title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
-        step INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, task_type TEXT NOT NULL DEFAULT 'general',
-        source TEXT NOT NULL, created_by TEXT NOT NULL, idem_key TEXT UNIQUE, priority INTEGER NOT NULL DEFAULT 0,
-        not_before REAL, state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0,
-        workdir TEXT, block_reason TEXT, wait_reason TEXT, result TEXT, feedback TEXT, created_at REAL NOT NULL,
-        updated_at REAL NOT NULL, finished_at REAL)""")
-    conn.execute("""INSERT INTO cards(id,kind,lane,title,goal,acceptance,step,source,created_by,state,created_at,updated_at)
-                    VALUES('legacy','task','task','[ok] old card','g','true',1,'s','secretary','created',1,1)""")
-    conn.commit()
-    conn.close()
-    migrated = store.connect(db, owner_actor='owner')
-    card = api.get(migrated, 'legacy')
-    assert (card['assignee'], card['on_unavailable'], card['executor_wait']) == (None, 'wait', None)
-    assert api.listing(migrated)[0]['assignee'] is None
-    d = dispatcher.Dispatcher(dict(cfg, db=str(db)), migrated, limits_fetcher=lambda c: {})
-    record_spawns(d)
-    d.advance()
-    d.launch()
-    legacy = api.get(migrated, 'legacy')
-    assert legacy['state'] == 'running' and len(workers(legacy)) == 1
-    assert 'assignee_fallback' not in kinds(migrated, 'legacy') and 'executor_wait' not in kinds(migrated, 'legacy')
-
-
-# ── model pin ──────────────────────────────────────────────────────────────
-
 @pytest.mark.parametrize('pin, reason', [
     ({'effort': 'medium'}, '--effort requires --model'),
     ({'model': 'missing'}, 'unknown model'),
@@ -3259,28 +3160,6 @@ def test_model_pin_recurring_instance_copies_resolved_pin(env):
         'codex', 'gpt-6-astra', 'high', 'fallback')
     assert (workers(instance)[0]['model'], workers(instance)[0]['effort']) == ('gpt-6-astra', 'high')
 
-
-def test_model_pin_migration_preserves_existing_assignment(env, tmp_path):
-    cfg, _, _ = env
-    db = tmp_path / 'legacy-model.db'
-    legacy = store.connect(db, owner_actor='owner')
-    cid = mk(legacy, '[ok] legacy assignment', assignee='codex', executors=EXECUTORS)
-    legacy.execute('ALTER TABLE cards DROP COLUMN model')
-    legacy.execute('ALTER TABLE cards DROP COLUMN effort')
-    legacy.close()
-    migrated = store.connect(db, owner_actor='owner')
-    card = api.get(migrated, cid)
-    assert (card['assignee'], card['model'], card['effort']) == ('codex', None, None)
-    assert api.listing(migrated)[0]['model'] is None
-    d = dispatcher.Dispatcher(cfg, migrated, limits_fetcher=lambda c: {})
-    record_spawns(d)
-    d.advance()
-    d.launch()
-    run = workers(api.get(migrated, cid))[0]
-    assert (run['model'], run['effort']) == ('gpt-6-luna', 'medium')
-
-
-# ── recurring series ────────────────────────────────────────────────────────
 
 def panel_card(conn, cfg, **kw):
     cid, _ = api.create(conn, title='[ok] independent work', goal='answer the same brief',
@@ -3830,34 +3709,6 @@ def test_panel_failure_budget_exhaustion_blocks_once(env, monkeypatch):
     assert len(card['outbox']) == 1 and 'panel luna' in card['block_reason']
 
 
-def test_panel_additive_migration_preserves_plain_active_run(env, tmp_path):
-    cfg, conn, d = env
-    cid = mk(conn, '[ok] plain')
-    d.spawn = lambda rid, wd: None
-    d.tick()
-    conn.close()
-    legacy = sqlite3.connect(cfg['db'])
-    legacy.execute('DROP INDEX runs_member_active_claim')
-    legacy.execute('ALTER TABLE cards DROP COLUMN panel')
-    legacy.execute('ALTER TABLE runs DROP COLUMN member')
-    legacy.execute('ALTER TABLE runs DROP COLUMN report_file')
-    legacy.execute("CREATE UNIQUE INDEX runs_active_claim ON runs(card_id,round,role) WHERE status IN ('starting','running')")
-    legacy.commit()
-    legacy.close()
-    migrated = store.connect(cfg['db'])
-    card = api.get(migrated, cid)
-    assert card['panel'] is None and len(card['runs']) == 1
-    restarted = dispatcher.Dispatcher(cfg, migrated, limits_fetcher=lambda c: {})
-    restarted.spawn = lambda rid, wd: None
-    restarted.tick()
-    assert len(api.get(migrated, cid)['runs']) == 1
-    panel = panel_card(migrated, cfg)
-    cfg['concurrency'] = 3
-    restarted.tick()
-    assert [r['member'] for r in api.get(migrated, panel)['runs']] == ['sonnet', 'luna']
-    migrated.close()
-
-
 def mk_series(conn, title='[ok] periodic', **kw):
     cid, _ = api.create(conn, title=title, goal='make out.txt', acceptance='test -s out.txt', step=1,
                         source='system:test', created_by='secretary', kind='recurring', **kw)
@@ -4218,38 +4069,6 @@ def test_due_recheck_creates_no_instance_or_work(env, monkeypatch, tmp_path):
     assert card['state'] == 'done' and card['round'] == 1 and card['runs'] == [] and card['instances'] is None
 
 
-def test_legacy_cards_migrate_without_series_and_keep_recheck(env, tmp_path, monkeypatch):
-    _, _, d = env
-    db = tmp_path / 'legacy-series.db'
-    conn = sqlite3.connect(db)
-    conn.execute("""CREATE TABLE cards(
-        id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'task', lane TEXT NOT NULL DEFAULT 'task',
-        title TEXT NOT NULL, goal TEXT NOT NULL, acceptance TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
-        step INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 0, task_type TEXT NOT NULL DEFAULT 'general',
-        source TEXT NOT NULL, created_by TEXT NOT NULL, idem_key TEXT UNIQUE, priority INTEGER NOT NULL DEFAULT 0,
-        not_before REAL, recheck_every REAL, recheck_until REAL, recheck_max INTEGER, recheck_due REAL,
-        recheck_attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
-        version INTEGER NOT NULL DEFAULT 0, workdir TEXT, block_reason TEXT, wait_reason TEXT, result TEXT,
-        feedback TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL)""")
-    conn.execute("""INSERT INTO cards(id,title,goal,acceptance,step,source,created_by,state,round,recheck_every,
-                    recheck_max,recheck_due,recheck_attempts,created_at,updated_at)
-                    VALUES('legacy','old','g','true',1,'s','secretary','done',1,60,3,1060,1,1,1)""")
-    conn.commit()
-    conn.close()
-    migrated = store.connect(db, owner_actor='owner')
-    card = api.get(migrated, 'legacy')
-    assert (card['kind'], card['state'], card['round']) == ('task', 'done', 1)
-    assert card['recheck_policy'] == {'every': 60.0, 'until': None, 'max': 3}
-    assert card['recheck_state'] == {'due': 1060.0, 'attempts': 1}
-    assert (card['schedule'], card['instances'], card['series']) == (None, None, None)
-    assert api.listing(migrated)[0]['series'] is None
-    monkeypatch.setattr(api.time, 'time', lambda: 1000.0)
-    sid = mk_series(migrated, every=60, max_runs=1)
-    assert api.get(store.connect(db, owner_actor='owner'), sid)['schedule']['next_start'] == 1000.0
-
-
-# ── external executor dots ─────────────────────────────────────────────────
-
 class Clock:
     """Real time plus a test-controlled offset, so polling intervals elapse without sleeping."""
     def __init__(self):
@@ -4398,7 +4217,6 @@ def test_dots_gate_failure_starts_a_new_round_then_blocks(env):
     assert card['state'] == 'blocked' and len(sends) == 2 and len(card['gates']) == 1
     assert 'loop_stopped' in kinds(conn, cid)
     assert 'Previous round failed' in sends[1] and 'Previous round failed' not in sends[0]
-
 
 
 @pytest.mark.parametrize('same', [False, True])

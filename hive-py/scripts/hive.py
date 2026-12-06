@@ -8,7 +8,7 @@
                  [--model ID [--effort E]] [--executor NAME [--on-unavailable wait|fallback]]
                  [--every DURATION | --cron EXPR [--tz IANA] [--misfire skip|latest] [--start-window HH:MM-HH:MM]]
                  [--max-runs N] [--until TIMESTAMP] [--overlap skip|queue]
-                 [--script PATH [--script-timeout SECONDS]] [--deliver telegram|owner-inbox|local] [--tag TAG]
+                 [--script PATH [--script-timeout SECONDS]] [--deliver owner-inbox|local] [--tag TAG]
                  [--reminder TEXT] [--urgent] [--via NAME] [--wait SECONDS] [--json]
   hive.py list [--state S ...] [--class C] [--parent EPIC] [--followup-of CARD] [--creator ACTOR]
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
@@ -25,8 +25,8 @@
                  relative to it, or @out/NAME for a results file the card's goal names
   hive.py reader            the hive read only for one long-lived client (the dashboard's paseka-api): JSON lines of
                  board and card requests on stdin, one answer line each on stdout, until stdin ends (hive/reader.py)
-  hive.py migrate           bring the store's schema up to date and exit; deploy/install.sh runs it with the new
-                 release's code before it switches to it (ADR-0158)
+  hive.py migrate           make the store, or check that it holds this release's schema, and exit; deploy/install.sh
+                 runs it with the new release's code before it switches to it (ADR-0158)
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
@@ -287,7 +287,9 @@ def main(argv=None):
     c.add_argument('--start-window', help='cron script: local HH:MM-HH:MM, inclusive start, exclusive end; requires misfire skip')
     c.add_argument('--script', help='script file to execute without a model (shell/python or executable)')
     c.add_argument('--script-timeout', type=float, help='script timeout in seconds (default 300)')
-    c.add_argument('--deliver', choices=('telegram', 'owner-inbox', 'local'), help='result destination (default owner-inbox)')
+    # `telegram` is the spelling of owner-inbox that v0.1.0-alpha.9 still showed; a script written for it keeps working.
+    c.add_argument('--deliver', choices=('owner-inbox', 'local', 'telegram'), metavar='owner-inbox|local',
+                   help='result destination (default owner-inbox)')
     cadence.add_argument('--every', type=parse_duration,
                    help='positive Ns, Nm, Nh, or Nd interval: a recurring card creating one instance per period')
     c.add_argument('--max-runs', type=int, help='with --every/--cron: maximum number of instances')
@@ -332,7 +334,7 @@ def main(argv=None):
     fl.add_argument('--offset', type=int, default=0)
     fl.add_argument('--limit', type=int, default=inspect.FILE_CHARS)
     sub.add_parser('reader', help='the hive read only for one long-lived client: JSON lines on stdin and stdout')
-    sub.add_parser('migrate', help="bring the store's schema up to date and exit (the installer runs it, ADR-0158)")
+    sub.add_parser('migrate', help="make the store or check its schema, and exit (the installer runs it, ADR-0158)")
     rl = sub.add_parser('release', help='lift the not_before hold of a created card (its trigger happened)')
     rl.add_argument('card')
     rl.add_argument('--by', default='secretary')
@@ -443,15 +445,18 @@ def main(argv=None):
     if a.cmd == 'cancel' and a.by not in cancellers:
         ap.error(f"argument --by: invalid choice: {a.by!r} (choose from {', '.join(map(repr, cancellers))})")
     if a.cmd == 'reader':
-        # Read only, before the writer's connect: no schema check or migration on a long-lived read path.
+        # Read only, before the writer's connect: a long-lived read path writes nothing.
         from hive import reader
         return reader.serve(cfg)
     # A CLI write waits busy_timeout (30 s) per attempt; ride out a stuck writer before failing.
-    conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2,
-                         owner_actor=cfg['owner_actor'])
+    try:
+        conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2)
+    except store.OldStore as e:
+        print(f'hive: {e}', file=sys.stderr)
+        return 1
 
     if a.cmd == 'migrate':
-        # store.connect above applied every additive migration of this release; nothing else to do.
+        # store.connect above made the store or checked that it holds this release's schema; nothing else to do.
         print(f"migrated {cfg['db']}: the store has the schema of this release")
         return 0
     if a.cmd == 'cancel':

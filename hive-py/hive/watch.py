@@ -449,14 +449,14 @@ def main(argv=None):
     card_id = os.environ.get('HIVE_CARD')
     cfg = store.load_config()
     if a.action == 'check':
-        conn = store.connect(a.db, owner_actor=cfg['owner_actor'])
+        conn = store.connect(a.db)
         try:
             print('delivery:', check(load(a.config, cfg['owner_tz']), conn, card_id, Path.cwd()))
         except (CheckError, wg.GateError) as e:
             print(f'watch check failed: {e}')
             return 1
         return 0
-    conn = store.connect(cfg['db'], owner_actor=cfg['owner_actor'])
+    conn = store.connect(cfg['db'])
     try:
         print(json.dumps(tick(load(a.config, cfg['owner_tz']), cfg, conn, card_id, Path.cwd()), ensure_ascii=False))
     except Exception as e:

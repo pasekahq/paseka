@@ -91,7 +91,7 @@ class Dispatcher:
         self.cfg = cfg
         self.cgroup_root = cgroup_root
         self.proc_root = proc_root
-        self.conn = conn or store.connect(cfg['db'], owner_actor=cfg['owner_actor'])
+        self.conn = conn or store.connect(cfg['db'])
         self.limits_fetcher = limits_fetcher
         self.launcher = launcher or cfg.get('launcher', 'systemd')
         self._adapter = None
@@ -751,8 +751,7 @@ class Dispatcher:
                                      AND round<? AND member IS ? ORDER BY id DESC LIMIT 1""",
                                   (c['id'], r['round'], r['member'])).fetchone()
         report = api.fresh_report(self.conn, r['id'])
-        # Legacy runs have only a possibly truncated prefix. Never infer full
-        # equality from it; new runners atomically save the full-text digest.
+        # Only the full-text digest the runner saves with the report proves two reports equal.
         if (prior and report and r['report_sha256']
                 and r['report_sha256'] == prior['report_sha256']
                 and api.fresh_report(self.conn, prior['id'])):
@@ -1346,15 +1345,7 @@ class Dispatcher:
         n = 0
         for c in self.conn.execute('SELECT * FROM cards WHERE state=? AND wait_reason=?', ('blocked', api.WAIT_PROCESS)).fetchall():
             r, processes = self.process_wait(c['id'])
-            found = liveness.leftovers(r, self.cgroup_root, self.proc_root)
-            if not self.handed_off(r) and r['exit_code'] == 0:
-                n += self.gate_after_stop(c, r, found)
-                continue
-            if found and not self.handed_off(r) and not self.stop_queued(r):
-                error = self.stop_unit(r)  # its exit takes a free round once they end, as after any wait
-                with store.tx(self.conn):
-                    self.record_stop(c, r, found, error)
-            if found:
+            if liveness.leftovers(r, self.cgroup_root, self.proc_root):
                 continue
             now = self.clock()
             with store.tx(self.conn):
@@ -1363,18 +1354,6 @@ class Dispatcher:
                     store.event(self.conn, c['id'], 'process_ended', {'run': r['id'], 'round': c['round'], 'at': now})
                     n += 1
         return n
-
-    def gate_after_stop(self, c, r, found):
-        """A card that waits on the leftovers of a head that wrote its result and exited 0 (parked so before the gate
-        decided on them): stop the run's unit, if they still run, and hand the card to its gate in the same round.
-        1 when the card moved."""
-        error = self.stop_unit(r) if found else None
-        with store.tx(self.conn):
-            if not store.cas_card(self.conn, c, 'check', wait_reason=None, block_reason=None):
-                return 0
-            if found:
-                self.record_stop(c, r, found, error)
-        return 1
 
     def process_context(self, r, processes, now):
         """What the next worker learns when the processes its predecessor left running have ended."""
@@ -1449,7 +1428,7 @@ class Dispatcher:
 
     def stop_for_steers(self):
         """Give live runners time to acknowledge input, then restart unavailable/unresponsive heads.
-        Legacy one-shot runners have no input channel. Repeated stops recover lost signals.
+        A one-shot run (its vendor's live_input off) has no input channel. Repeated stops recover lost signals.
         A `turn` card's running turn takes its steers through the engine client instead (steer_turn), never stopped."""
         n = 0
         for r in self.conn.execute("""SELECT r.*, c.card_class FROM runs r JOIN cards c ON c.id=r.card_id
@@ -1589,13 +1568,12 @@ class Dispatcher:
                 store.event(self.conn, None, 'cooldown_cleared', data, actor=actor)
         return data
 
-    def cancel(self, card_id, reason='', actor='secretary', migrate=False, expected_version=None, steward_check=False, keep_card=None, keep_version=None):
+    def cancel(self, card_id, reason='', actor='secretary', expected_version=None, steward_check=False, keep_card=None, keep_version=None):
         """Cancel under the dispatch lock, then stop and wait for every head.
 
         Persist first so a crash cannot reopen the card. A retry or next tick
         completes any interrupted stop. Existing instances of a series run on.
         Failed blocked cards can be closed with a non-blank reason; done stays final.
-        `migrate` is reserved for an audited legacy cancellation migration.
         """
         owner = self.cfg['owner_actor']
         if actor not in (owner, 'secretary', 'steward'):
@@ -2619,16 +2597,14 @@ class Dispatcher:
             try:
                 card = self.conn.execute('SELECT * FROM cards WHERE id=?', (o['card_id'],)).fetchone()
                 destination = card['deliver'] if card is not None else 'owner-inbox'
-                # Background results are secretary input.
-                # Apply at publication as well as creation, including old outbox rows
-                # and watch gates which still carry the legacy destination.
+                # Background results are secretary input: a watch child that watch.check routed to `telegram`
+                # goes to the owner inbox too.
                 if destination == 'telegram':
                     destination = 'owner-inbox'
                 payload = json.loads(o['payload'])
                 if (o['kind'].startswith(('provider_', 'reminder_', 'watchdog_')) or payload.get('loop_stopped')
                         or payload.get('state') == 'missed' or payload.get('disputed') or payload.get('owner_question')):
                     destination = 'owner-inbox'  # global provider episodes keep their existing inbox contract
-                # Pending pre-deploy rows obey the same explicit metadata contract.
                 result = payload.get('result', {})
                 if (destination == 'owner-inbox' and card is not None
                         and card['card_class'] == 'series_run' and not card['owner_visible']
