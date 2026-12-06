@@ -150,6 +150,8 @@ PO instead of inventing one.
 
 - Rust edition 2024, MSRV 1.89; `unsafe` denied; errors are values (no `unwrap()` outside tests).
 - Synchronous code; daemons sleep until I/O or the nearest deadline (0 wake-ups when idle).
-- Until v0.1.0, no upgrade paths, migrations or compatibility shims (ADR-0173): an old store, file
-  or config key is refused with one clear error naming it; installs are fresh.
+- Compatibility baseline: v0.1.0-alpha.9 (ADR-0173). What it writes (stores, journals, config,
+  plugin schemas, the hive's database, the model asset, qb's config, bootstrap's records) keeps
+  working, rerunning the bootstrap from `main` upgrades it in place, and a later format change
+  comes with a migration from the alpha.9 shape. Shims for installs before alpha.9 may be cut.
 - Docs, code and commits in English (hard rule 9). Commits in imperative mood; one logical change; green CI before merge.

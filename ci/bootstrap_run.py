@@ -63,8 +63,7 @@ Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, 
 and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serves at the paths of
 ``ecosystem.lock``; a fake OAuth token endpoint on loopback port 443 is the login's token_url and
 a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
-qb download refused before any write, and so a qb older than the pin at ``/usr/local/bin/qb``,
-left as it was; profile ``full`` on a PATH without ``restic`` asking a
+qb download refused before any write; profile ``full`` on a PATH without ``restic`` asking a
 recording ``apt-get`` for exactly ``restic`` and refused with one line when it fails, naming the
 ``universe`` component and ``add-apt-repository universe`` when apt cannot locate ``restic`` or has
 no installation candidate for it, and with both tools calling no ``apt-get`` before the missing
@@ -1646,31 +1645,6 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the refused run wrote {left}")
         return f"a corrupted qb download: {message!r}; no account, qb file, group or record made"
 
-    def older_qb() -> str:
-        """A qb older than the pin at /usr/local/bin/qb, as an install of an older release
-        leaves it, refused before any write and left as it was: installs before v0.1.0 are
-        fresh."""
-        fake = '#!/bin/sh\necho "qb 0.0.1"\n'
-        if sudo("sh", "-c", 'cat > "$1" && chmod 0755 "$1"', "sh", str(QB_BIN),
-                stdin=fake.encode()).returncode != 0:
-            raise Failure(f"cannot put an older qb at {QB_BIN}")
-        try:
-            done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--tag", TAG, *github, *answers)
-            message = refused(done, "qb", str(QB_BIN), "0.0.1", f"older than {version}")
-            kept = QB_BIN.read_text(encoding="utf-8") == fake
-        finally:
-            sudo("rm", "-f", str(QB_BIN))
-        try:
-            pwd.getpwnam(ACCOUNT)
-        except KeyError:
-            pass
-        else:
-            raise Failure("the refused run created the account")
-        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
-        if left or not kept:
-            raise Failure(f"the refused run wrote {left} or replaced the older qb")
-        return f"a qb 0.0.1 at {QB_BIN}: {message!r}; it stays, no account, qb file, group or record made"
-
     def apt_full(install: str, *provided: str, args: tuple[str, ...],
                  profile: tuple[str, ...] = ("--profile", "full"),
                  source: tuple[str, ...] = ("--release-dir", str(release)),
@@ -2353,7 +2327,6 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     try:
         results = [notices.check(qb_fold, "root without --user", no_user),
                    notices.check(qb_fold, "corrupted qb download", corrupted_qb),
-                   notices.check(qb_fold, "qb older than the pin refused", older_qb),
                    notices.check(qb_fold, "backup packages", backup_packages)]
         made = notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)
         results.append(made)

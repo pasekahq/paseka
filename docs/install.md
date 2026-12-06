@@ -83,16 +83,16 @@ account in its own user manager, the token handed over in a file only the accoun
 refuses, before writing anything, a symbolic link or a file of another owner among the account's
 `~/.config`, `~/.config/paseka`, `paseka.toml` and token file. It also sets qb up in qb's own
 formats at the pin of `ecosystem.lock` (ADR-0114 section 2): `/usr/local/bin/qb` from the pinned
-release artifact after its sha256 check (a qb of that version or higher is kept and named, an
-older one refused; a mismatched download is refused before any write), the group `qb-clients` with the account in it,
+release artifact after its sha256 check (a qb of that version or higher is kept and named; a
+mismatched download is refused before any write), the group `qb-clients` with the account in it,
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
 two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
 the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. A
-rerun keeps `gateway.toml`, and `qbd.toml` unless the gateway's bearer changed. With a terminal
-it then runs `qb login`
+rerun keeps `gateway.toml`, and `qbd.toml` unless the gateway's bearer changed, so an earlier
+install keeps its routes. With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). When the credential exists
 it skips the login and says so.
@@ -296,19 +296,17 @@ to 2 minutes while `paseka status` reads a turn of the owner's session running o
 so, then restarts it all the same; the engine itself lets a running turn end at a stop
 ([systemd user units](systemd.md), ADR-0170).
 
-## Reruns and newer releases
+## Upgrade and rollback
 
-The install run again, the root command above (or, as the account, the command without `--user`)
-with Enter at each question or with the same flags, keeps `paseka.toml`, the token, `hive.toml`
-and every state directory, changes only what differs and restarts the units it enabled when
-anything changed; with the same release it changes nothing. Until v0.1.0 releases carry no
-upgrade path (ADR-0173): no migration, no reader of an older format. A newer release refuses a
-store, file or config key it does not read with one error naming it; install fresh then:
-`--uninstall`, remove what the error names (it keeps `paseka.toml`, the token and the state), and
-run the install again. An older release over a newer one is no rollback either: it may refuse
-what the newer one wrote. Without the bootstrap script, `deploy/install.sh <release-dir>` from a
-checkout of the release installs the files the same way and prints the `systemctl --user`
-commands to run.
+An upgrade is the install again: the root command above (or, as the account, the command without
+`--user`) with Enter at each question, or with the same flags. It installs the newest release,
+or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
+state directory, and restarts the units it enabled when anything changed. Installing an older tag
+is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
+the release does the same for the files, and prints the `systemctl --user` commands to run.
+An upgrade starts from v0.1.0-alpha.9 or a later release, whose files every later release keeps
+reading (ADR-0173). An install of an earlier pre-release is not supported: remove it with
+`--uninstall` and install again.
 
 ## Hive
 

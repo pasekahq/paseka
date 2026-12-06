@@ -86,10 +86,9 @@
 # as flags and the token in a file only NAME reads. Before any write it refuses a symbolic link or
 # a file of another owner among NAME's ~/.config, ~/.config/paseka, paseka.toml and token file.
 # Root mode also sets qb up: the qb of the pin in ecosystem.lock beside deploy/ at
-# /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there (an
-# older one is refused before any write); the group qb-clients with NAME in it; qbd.socket and
-# qbd.service from qb's source archive at the pin and /etc/qb/qbd.toml from qb/qbd.toml.in,
-# refusing a qbd.toml it did not write; as NAME,
+# /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there; the
+# group qb-clients with NAME in it; qbd.socket and qbd.service from qb's source archive at the pin
+# and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
 # the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
 # drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
@@ -1464,9 +1463,9 @@ version_of() {
 }
 
 # Checks, writing only into $work, what the qb part of root mode needs: the pin of ecosystem.lock
-# beside $deploy; $qb_have, the version of /usr/local/bin/qb, refused below the pin's; $qb_new,
-# the pin's binary checked against its sha256 when no qb is there; $qb_units, the units of qb's
-# source archive at the pin; no qbd.toml but this script's; and --qb-token-url.
+# beside $deploy; $qb_have, the version of /usr/local/bin/qb; $qb_new, the pin's binary checked
+# against its sha256 when no qb of the pin's version or higher is there; $qb_units, the units of
+# qb's source archive at the pin; no qbd.toml but this script's; and --qb-token-url.
 qb_check_step() {
   need curl curl
   lock=$deploy/../ecosystem.lock
@@ -1501,9 +1500,8 @@ qb_check_step() {
     said=$("$qb_bin" --version 2>&1 < /dev/null) || fail qb "$qb_bin --version: $said"
     qb_have=$(printf '%s\n' "$said" | awk 'NR == 1 && $1 == "qb" { print $2 }')
     version_of "$qb_bin --version" "$qb_have"
-    at_least "$qb_have" "$qb_version" ||
-      fail qb "$qb_bin is qb $qb_have, older than $qb_version of the pin, and installs before v0.1.0 are fresh: remove it, or uninstall the install that put it there, then run again; nothing was written"
-  else
+  fi
+  if [ -z "$qb_have" ] || ! at_least "$qb_have" "$qb_version"; then
     url=$(on_github "$qb_artifact")
     fetch "$url" "$work/qb" qb
     got=$(sha256sum < "$work/qb" 2>&1) || fail qb "$got"
@@ -1535,9 +1533,13 @@ qb_system_step() {
       fail qb "$reason"
     }
     qb_changed=1
-    rqb=1
-    save_root_record
-    echo "installed qb $qb_version at $qb_bin"
+    if [ -n "$qb_have" ]; then
+      echo "replaced qb $qb_have at $qb_bin with $qb_version of the pin"
+    else
+      rqb=1
+      save_root_record
+      echo "installed qb $qb_version at $qb_bin"
+    fi
   else
     echo "kept qb $qb_have at $qb_bin; the pin is $qb_version"
   fi
