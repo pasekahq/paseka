@@ -33,11 +33,12 @@ url = "http://127.0.0.1:8741/mcp"
 env_file = "@STATE@/plugins/mcp.env"
 
 [engine.compression]
-route = "main"
+route = "compact"
 
 # The context window of each route alias, of which compaction's threshold is a share: the
-# gateway's routes name a role, not a model, so the engine cannot take the window from the model
-# they pin. 1000000 is the window of claude-opus-5-5, the model the role of /etc/qb/qbd.toml runs.
+# gateway's routes name a step of a role, not a model, so the engine cannot take the window from
+# the gateway. 1000000 is the window of claude-opus-5-5, which the role of /etc/qb/qbd.toml runs
+# on route main, and of claude-sonnet-5-5, which it runs on routes compact and small.
 [engine.routes.main]
 context_length = 1000000
 

@@ -195,6 +195,8 @@ mod tests {
     #[test]
     fn the_longest_contained_key_names_the_window() {
         for (model, want) in [
+            ("claude-opus-5-5", Some(1_000_000)),
+            ("claude-sonnet-5-5", Some(1_000_000)),
             ("claude-opus-4-8", Some(1_000_000)),
             ("claude-opus-4.8-20261001", Some(1_000_000)),
             ("Claude-Haiku-4-5", Some(200_000)),

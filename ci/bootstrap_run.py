@@ -62,7 +62,9 @@ the account's own ``bootstrap.record`` of profile minimal no ``apt-get`` call, b
 missing token file; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
 gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account,
-and the account's engine logging a window for every route; the account's
+the account's engine logging a window for every route, and its gateway's ladder running route
+``main`` on ``claude-opus-5-5`` and ``compact`` and ``small`` on ``claude-sonnet-5-5``, with
+compaction on ``compact``; the account's
 ``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
 and in a login shell of the account without ``XDG_RUNTIME_DIR`` (as ``su - <account>`` leaves it)
 every line ``ok`` with exit 0, then, in that shell, with the credential moved away and no turn sent
@@ -167,9 +169,11 @@ FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-bac
 # The start of the one line naming the units a run left out, each with what it lacks.
 LEFT_OUT = "left out until what each lacks is there, then rerun bootstrap.sh: "
 SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
-# The route aliases of the gateway and the context window paseka.toml gives each: the one of
-# claude-opus-5-5, the model deploy/qb/qbd.toml.in pins (crates/engine/src/window.rs).
+# The route aliases of the gateway, the model the role of deploy/qb/qbd.toml.in runs on the step
+# of each (never one below Sonnet), and the context window paseka.toml gives each: the one of
+# both models (crates/engine/src/window.rs).
 ROUTES = ("main", "compact", "small")
+MODELS = {"main": "claude-opus-5-5", "compact": "claude-sonnet-5-5", "small": "claude-sonnet-5-5"}
 WINDOW = 1000000
 # What install.sh no longer prints as lines of their own: its one info line and the one line of
 # the units left out say it.
@@ -198,6 +202,7 @@ QB_BIN = Path("/usr/local/bin/qb")
 QB_ETC = Path("/etc/qb")
 QB_GROUP = "qb-clients"
 QB_LOGIN = "anthropic-1"
+QB_ROLE = "paseka"
 QBD_UNITS = ("qbd.socket", "qbd.service")
 VENDOR = ("127.0.0.1", 443)
 QB_CODE = "SyntheticSignInCode"
@@ -1244,6 +1249,24 @@ print(raw.split(b"\\r\\n", 1)[0].decode(errors="replace"), raw[-300:].decode(err
 """
 
 
+# The C4G ladder of the role argv[2] on the gateway socket argv[1]: prints the answer's status
+# line, then its JSON body.
+LADDER = """
+import socket, sys
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.settimeout(30)
+    conn.connect(sys.argv[1])
+    conn.sendall((f"GET /v1/model/ladder?role={sys.argv[2]} HTTP/1.1\\r\\nHost: localhost\\r\\n"
+                  "Connection: close\\r\\n\\r\\n").encode())
+    raw = b""
+    while chunk := conn.recv(65536):
+        raw += chunk
+head, _, body = raw.partition(b"\\r\\n\\r\\n")
+print(head.split(b"\\r\\n", 1)[0].decode(errors="replace"))
+print(body.decode(errors="replace"))
+"""
+
+
 def run_root(release: Path, work: Path, qb: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -1518,7 +1541,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def windows() -> str:
         """The account's engine logs at its start a window for every route: paseka.toml gives
-        main, compact and small one, as the gateway's routes pin no model."""
+        main, compact and small one each, as the gateway's routes pin no model."""
         uid, _ = account()
         found: list[str] = []
         for _ in range(20):
@@ -1529,12 +1552,39 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             if found:
                 break
             time.sleep(0.5)
-        want = f"main {WINDOW} (setting)"
-        if not found or want not in found[-1] or \
+        want = [f"{alias} {WINDOW} (setting)" for alias in ROUTES]
+        if not found or not all(w in found[-1] for w in want) or \
                 not found[-1].endswith("; every route has a window"):
-            raise Failure(f"no windows line of the engine naming {want!r} with a window for every "
+            raise Failure(f"no windows line of the engine naming {want} with a window for every "
                           f"route: {found[-3:]}")
         return found[-1]
+
+    def models() -> str:
+        """The account's gateway runs each route on its model of ``MODELS``: its C4G ladder of
+        the role names main on the step of claude-opus-5-5 and compact and small on the cheaper
+        step of claude-sonnet-5-5; and compaction runs on route compact."""
+        uid, home = account()
+        done = as_account("python3", "-I", "-c", LADDER, f"/run/user/{uid}/qb-gateway/gateway.sock",
+                          QB_ROLE)
+        status, _, body = done.stdout.partition("\n")
+        try:
+            steps = json.loads(body).get("steps", [])
+        except (ValueError, AttributeError):
+            steps = []
+        found = {route: (step.get("difficulty"), [c.get("model") for c in step.get("candidates", [])])
+                 for step in steps for route in step.get("routes", [])}
+        if status.split()[1:2] != ["200"] or \
+                {alias: models for alias, (_, models) in found.items()} != \
+                {alias: [model] for alias, model in MODELS.items()}:
+            raise Failure(f"the gateway's ladder of role {QB_ROLE} answered {status!r} with the "
+                          f"routes (step, models) {found}, not {MODELS}: {done.stderr.strip()[-300:]}")
+        engine = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]
+        route = engine.get("compression", {}).get("route")
+        if route != "compact":
+            raise Failure(f"paseka.toml runs compaction on route {route!r}, not compact")
+        return ("the gateway's ladder of role " + QB_ROLE + ": "
+                + ", ".join(f"{a} on step {found[a][0]} {MODELS[a]}" for a in ROUTES)
+                + "; compaction on route compact")
 
     def account_files() -> str:
         made = sudo("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", ACCOUNT)
@@ -1982,6 +2032,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if made and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
             results += [
                 notices.check(qb_fold, "the engine's window of every route", windows),
+                notices.check(qb_fold, "the gateway's model of every route", models),
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
