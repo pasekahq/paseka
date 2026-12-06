@@ -362,7 +362,6 @@ default_route = "<ROUTE_MAIN>"
 service_unit = "paseka-engine.service"
 main_channel = "telegram"
 soul_file = "<STATE_HOME>/paseka/engine/brain/SOUL.md"
-index_file = "<STATE_HOME>/paseka/engine/brain/INDEX.md"
 memory_file = "<STATE_HOME>/paseka/engine/brain/memories/MEMORY.md"
 user_file = "<STATE_HOME>/paseka/engine/brain/memories/USER.md"
 skills_dir = "<STATE_HOME>/paseka/engine/brain/skills"
@@ -414,7 +413,6 @@ socket = "<QB_GATEWAY_SOCKET>"
 journal = "<SMOKE_DIR>/a/journal.sqlite3"
 terminal_output = "<SMOKE_DIR>/a/terminal-output"
 soul_file = "<SMOKE_DIR>/brain/SOUL.md"
-index_file = "<SMOKE_DIR>/brain/INDEX.md"
 memory_file = "<SMOKE_DIR>/brain/memories/MEMORY.md"
 user_file = "<SMOKE_DIR>/brain/memories/USER.md"
 skills_dir = "<SMOKE_DIR>/brain/skills"
@@ -1271,7 +1269,6 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.empty_response_guard.enabled` | `PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED` | Two empty replies in a row with zero output tokens from one route end the empty-reply retries early; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 | `engine.service_unit` | `PASEKA_ENGINE_SERVICE_UNIT` | The systemd service unit running the engine, with or without `.service`; `terminal` refuses a command that would restart, stop or kill it. Unset: under systemd (`INVOCATION_ID` set) the unit is the last `.service` component of the engine's cgroup path, and the engine refuses to start when there is none; outside systemd the guard is off. |
 | `engine.soul_file` | `PASEKA_ENGINE_SOUL_FILE` | SOUL.md, the identity that opens the system prompt. A missing or blank file fails the turn. |
-| `engine.index_file` | `PASEKA_ENGINE_INDEX_FILE` | Deprecated and ignored: INDEX.md of the knowledge base, which the system prompt no longer names; accepted so that an older file still starts. |
 | `engine.memory_file` | `PASEKA_ENGINE_MEMORY_FILE` | MEMORY.md, rendered as the MEMORY block and written by the `memory` tool under the sibling lock file `MEMORY.md.lock`; absent means no block. |
 | `engine.user_file` | `PASEKA_ENGINE_USER_FILE` | USER.md, rendered as the USER PROFILE block and written by the `memory` tool (target `user`) under `USER.md.lock`; absent means no block. |
 | `engine.memory_char_limit` | `PASEKA_ENGINE_MEMORY_CHAR_LIMIT` | Char limit of the MEMORY store: the `memory` tool refuses a write past it, and the MEMORY block header shows it; a larger file is rendered in full at 100%. Default 2200. |

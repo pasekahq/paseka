@@ -249,9 +249,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   embedder idles as before. The hints go into
   `reconcile_hint`, the row becomes `hinted`, and a fact alone in its entity leaves the queue.
   The worker never decides anything and never writes a digest item; there is no cosine
-  threshold of any model. `garden.edge.reconcile_min_cosine` is read and ignored with one
-  stderr line. The selection eval `tests/reconcile_eval.rs` runs the frozen synthetic set of
-  `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and `--check`s it).
+  threshold of any model. The selection eval `tests/reconcile_eval.rs` runs the frozen
+  synthetic set of `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and
+  `--check`s it).
 - The night's judge (ADR-0096) runs in `paseka-engine night`, never here: `judge` is the
   garden's side. `reconcile_take` gives the due lexical hints, then reads the `hinted` facts
   with their current hints.

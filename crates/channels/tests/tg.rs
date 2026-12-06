@@ -206,20 +206,6 @@ fn an_unknown_telegram_key_stops_it_with_the_decoders_line() {
 }
 
 #[test]
-fn an_stt_env_file_left_in_the_config_stops_it_naming_the_stash_entry() {
-    let (code, err, config) = refused("stt-env-file", "stt_env_file = \"/synthetic/stt.env\"\n");
-    assert_eq!(code, Some(1));
-    assert_eq!(
-        err,
-        format!(
-            "paseka-tg: config {} line 12: telegram.stt_env_file is not read, its key lives in the \
-             stash: delete the line and send the bot /secret GROQ_API_KEY with the key\n",
-            config.display()
-        )
-    );
-}
-
-#[test]
 fn an_unknown_key_of_a_section_it_does_not_read_stops_it_too() {
     let (code, err, config) = refused("unknown-qb", "\n[qb]\nport = 8080\n");
     assert_eq!(code, Some(1));

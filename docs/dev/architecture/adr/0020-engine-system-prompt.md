@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
+Amended by: ADR-0172 (section 6: `engine.index_file` leaves C9, a file holding it is refused as an unknown key)
 
 ## Context
 

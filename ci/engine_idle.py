@@ -36,7 +36,6 @@ SETTING_ENVS = (
     "PASEKA_ENGINE_TERMINAL_OUTPUT",
     "PASEKA_ENGINE_SERVICE_UNIT",
     "PASEKA_ENGINE_SOUL_FILE",
-    "PASEKA_ENGINE_INDEX_FILE",
     "PASEKA_ENGINE_MEMORY_FILE",
     "PASEKA_ENGINE_USER_FILE",
     "PASEKA_ENGINE_MEMORY_CHAR_LIMIT",
@@ -235,7 +234,7 @@ def write_config(work: Path, gateway: Path, skills_dir: Path) -> Path:
         f'[qb]\nsocket = "{gateway}"\n\n[engine]\njournal = "{work / "state/journal.sqlite3"}"\n'
         f'terminal_output = "{work / "state/terminal-output"}"\n'
         'service_unit = "paseka-engine.service"\n'
-        f'soul_file = "{files / "SOUL.md"}"\nindex_file = "{files / "INDEX.md"}"\n'
+        f'soul_file = "{files / "SOUL.md"}"\n'
         f'memory_file = "{files / "MEMORY.md"}"\nuser_file = "{files / "USER.md"}"\n'
         f'skills_dir = "{skills_dir}"\n'
         # The index is off by default; on, the run measures the largest prompt the engine builds.

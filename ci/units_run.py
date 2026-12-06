@@ -396,7 +396,6 @@ def settings(
         "engine.terminal_output": str(engine / "terminal"),
         "engine.web_store": str(engine / "web"),
         "engine.soul_file": str(dirs["config"] / "SOUL.md"),
-        "engine.index_file": str(dirs["config"] / "INDEX.md"),
         "engine.memory_file": str(engine / "brain/MEMORY.md"),
         "engine.user_file": str(engine / "brain/USER.md"),
         "engine.skills_dir": str(engine / "skills"),

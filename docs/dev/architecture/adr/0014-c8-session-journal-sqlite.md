@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-17
 Affects: contract:C8, dep:rusqlite
-Amended by: ADR-0108 (WAL instead of the rollback journal; one read-write connection per process, every other read-only; the schema check once at start).
+Amended by: ADR-0108 (WAL instead of the rollback journal; one read-write connection per process, every other read-only; the schema check once at start), ADR-0172 (no migration: a file of another schema version is refused naming it).
 
 ## Context
 

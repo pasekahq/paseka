@@ -28,7 +28,6 @@ use std::time::Duration;
 use helper_bin::embed;
 use paseka_contracts::BUILD_VERSION;
 use paseka_garden::api::ApiConfig;
-use paseka_garden::edge::EdgeConfig;
 use paseka_garden::embed::{ONNX_FILE, TOKENIZER_FILE};
 use paseka_garden::miss::{self, ProducerKey};
 use paseka_garden::model::{
@@ -920,14 +919,6 @@ fn the_recheck_schedule_is_read_from_the_config() {
 }
 
 #[test]
-fn the_old_reconcile_threshold_is_read_and_ignored() {
-    let scratch = Scratch::new();
-    let config = scratch.config_with("[garden.edge]\nreconcile_min_cosine = \"0.5\"\n");
-    let edge = Settings::read(Some(&config)).unwrap().api.edge;
-    assert_eq!(edge, EdgeConfig::default());
-}
-
-#[test]
 fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_their_ttl() {
     let scratch = Scratch::new();
     let config = scratch.config_with("[garden.ttl]\nlaw = 86400\n");
@@ -1207,29 +1198,6 @@ fn bad_pointer_threshold_stops_the_start_with_one_line_naming_the_key() {
     ] {
         refuses_start(&scratch, &format!("[garden.api]\n{extra}\n"), key);
     }
-}
-
-/// The key of the cosine rule is accepted for one release whatever its value, with one stderr
-/// line, and the daemon starts (ADR-0096 section 7).
-#[test]
-fn the_old_reconcile_threshold_starts_the_daemon_with_one_stderr_line() {
-    let scratch = Scratch::new();
-    let config = scratch.config_with("[garden.edge]\nreconcile_min_cosine = \"1.5\"\n");
-    let Started::Ready(mut daemon) = launch(&config) else {
-        panic!("daemon did not start");
-    };
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
-    let mut stderr = String::new();
-    daemon
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut stderr)
-        .unwrap();
-    let line = "garden: garden.edge.reconcile_min_cosine is no longer read (ADR-0096); remove it";
-    assert_eq!(stderr.lines().filter(|l| *l == line).count(), 1, "{stderr}");
 }
 
 #[test]

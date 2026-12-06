@@ -175,7 +175,7 @@ fn the_engine_registers_and_calls_the_five_hive_tools() {
         &config,
         format!(
             "[qb]\nsocket = \"{socket}\"\n\n[engine]\njournal = \"{journal}\"\nterminal_output = \"{spill}\"\n\
-             soul_file = \"{brain}/SOUL.md\"\nindex_file = \"{brain}/INDEX.md\"\nmemory_file = \"{brain}/MEMORY.md\"\n\
+             soul_file = \"{brain}/SOUL.md\"\nmemory_file = \"{brain}/MEMORY.md\"\n\
              user_file = \"{brain}/USER.md\"\nskills_dir = \"{brain}/skills\"\nmax_steps = 8\nmcp_servers = \"hive\"\n\n\
              [engine.mcp.hive]\nurl = \"{url}\"\nenv_file = \"{env}\"\ntimeout = 60\nconnect_timeout = 10\n",
             socket = socket.display(),

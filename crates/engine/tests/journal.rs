@@ -17,10 +17,9 @@ use fake_gateway::{
 use paseka_engine::agent::{
     Agent, Compacted, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, Outcome, Step, Template,
 };
-use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::detached::Start;
-use paseka_engine::journal::marks::{Marking, Target};
+use paseka_engine::journal::marks::Target;
 use paseka_engine::journal::raw::Window;
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
 use paseka_engine::journal::{Error, Home, Journal, SCHEMA_VERSION, Turn};
@@ -31,7 +30,7 @@ use paseka_engine::wire::c4g::{
     Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
 };
 use paseka_engine::wire::c8::{
-    DetachedOutcome, InboxDelivery, InboxDeliveryDelivery, Mark, MessageOrigin, Session,
+    DetachedOutcome, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session,
 };
 use serde_json::json;
 
@@ -421,23 +420,42 @@ fn an_append_of_a_turn_that_is_not_the_next_is_refused() {
     assert_eq!(journal.messages(id).unwrap().len(), 2);
 }
 
+/// A file an earlier or a later release wrote is refused naming the file and what to do, and is
+/// left as it was: no journal is converted.
 #[test]
-fn a_file_of_another_schema_version_is_refused() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    drop(Journal::open(&path).unwrap());
-    let newer = SCHEMA_VERSION + 1;
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(&format!("PRAGMA user_version={newer}"))
-        .unwrap();
+fn a_file_of_another_schema_version_is_refused_naming_it_and_left_alone() {
+    for other in [1, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+        let dir = Scratch::new();
+        let path = db(&dir);
+        drop(Journal::open(&path).unwrap());
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version={other}"))
+            .unwrap();
 
-    assert!(matches!(Journal::open(&path), Err(Error::SchemaVersion(v)) if v == newer));
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, newer);
+        let err = Journal::open(&path).unwrap_err();
+        assert!(
+            matches!(&err, Error::SchemaVersion(p, v) if *p == path && *v == other),
+            "{err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "journal {} has schema version {other}, this engine reads only \
+                 {SCHEMA_VERSION}: remove the file or reinstall",
+                path.display()
+            )
+        );
+        assert!(matches!(
+            Journal::open_read_only(&path),
+            Err(Error::SchemaVersion(_, v)) if v == other
+        ));
+        let version: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, other);
+    }
 }
 
 #[test]
@@ -464,64 +482,6 @@ fn the_default_route_survives_a_reopen_and_a_new_session_and_none_clears_it() {
         Journal::open(&path).unwrap().default_route(SLOW).unwrap(),
         None
     );
-}
-
-#[test]
-fn a_version_8_file_migrates_without_a_default_route_and_keeps_its_sessions() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    journal.store_route(KEY, "deep", SLOW).unwrap();
-    drop(journal);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE detached; DROP TABLE jobs; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=8;")
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(journal.default_route(SLOW).unwrap(), None);
-    assert_eq!(journal.route(KEY, SLOW).unwrap().as_deref(), Some("deep"));
-    journal.store_default_route(Some("opus"), SLOW).unwrap();
-    drop(journal);
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(
-        Journal::open(&path)
-            .unwrap()
-            .default_route(SLOW)
-            .unwrap()
-            .as_deref(),
-        Some("opus")
-    );
-}
-
-#[test]
-fn a_version_9_file_migrates_with_no_jobs_and_keeps_its_routes() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    journal.store_route(KEY, "deep", SLOW).unwrap();
-    drop(journal);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE detached; DROP TABLE jobs; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=9;")
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(journal.route(KEY, SLOW).unwrap().as_deref(), Some("deep"));
-    assert!(!journal.has_ended_jobs().unwrap());
-    journal.start_job("1-1", "terminal", 1.5, SLOW).unwrap();
-    assert_eq!(journal.lose_jobs(2.5).unwrap(), 1);
-    let ended = journal.ended_jobs(16, SLOW).unwrap();
-    assert_eq!(
-        (ended.len(), ended[0].id.as_str(), ended[0].ended),
-        (1, "1-1", Some(2.5))
-    );
-    assert_eq!(journal.confirm_jobs(&["1-1".to_owned()], SLOW).unwrap(), 1);
-    assert!(!journal.has_ended_jobs().unwrap());
 }
 
 #[test]
@@ -637,31 +597,6 @@ fn a_home_never_rehomed_writes_what_the_journal_writes() {
     };
 
     assert_eq!(write("home.sqlite3", true), write("journal.sqlite3", false));
-}
-
-#[test]
-fn a_version_10_file_migrates_with_no_background_session_and_its_key_current() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    let owner = journal.session(KEY).unwrap().id;
-    append_text_turn(&mut journal, owner, "first", "one");
-    drop(journal);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE detached; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=10;")
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    let session = journal.session(KEY).unwrap();
-    assert_eq!(
-        (session.id, session.parent, session.detached_turn),
-        (owner, None, None)
-    );
-    let start = journal.next_turn(owner).unwrap();
-    let child = journal.background_session(start, "s1-t2").unwrap();
-    assert_eq!(child.parent, Some(owner));
-    assert_eq!(journal.session(KEY).unwrap().id, owner);
 }
 
 #[test]
@@ -1205,114 +1140,6 @@ fn a_compaction_to_an_empty_set_is_refused_and_the_session_stays_unchanged() {
     assert_eq!(journal.messages(id).unwrap(), [user("Summary.")]);
 }
 
-#[test]
-fn a_version_2_file_opens_with_every_message_live() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT);
-CREATE INDEX sessions_key ON sessions (key, id);
-CREATE TABLE messages (
-  session INTEGER NOT NULL REFERENCES sessions (id), seq INTEGER NOT NULL,
-  turn INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY (session, seq)) WITHOUT ROWID;
-CREATE TABLE steps (
-  session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
-  step INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, route TEXT, usage TEXT,
-  PRIMARY KEY (session, turn, step)) WITHOUT ROWID;
-INSERT INTO sessions (key, system_prompt) VALUES ('main', 'You are a test.');
-INSERT INTO messages VALUES (1, 0, 1, '{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]}');
-INSERT INTO messages VALUES (1, 1, 1, '{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"noted\"}]}');
-INSERT INTO steps VALUES (1, 1, 0, 's1-t1-0', NULL, NULL);
-PRAGMA user_version=2;",
-        )
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(
-        journal.session(KEY).unwrap().system_prompt.as_deref(),
-        Some("You are a test.")
-    );
-    assert_eq!(
-        journal.messages(1).unwrap(),
-        [user("earlier"), assistant("noted")]
-    );
-    assert_eq!(
-        records(&journal, 1),
-        [
-            (0, 1, true, false, user("earlier")),
-            (1, 1, true, false, assistant("noted")),
-        ]
-    );
-    journal.compact(1, &[user("Summary.")], AT).unwrap();
-    assert_eq!(journal.messages(1).unwrap(), [user("Summary.")]);
-    drop(journal);
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-}
-
-#[test]
-fn a_version_3_file_opens_with_its_rows_and_no_route_and_stores_one() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT);
-CREATE INDEX sessions_key ON sessions (key, id);
-CREATE TABLE messages (
-  session INTEGER NOT NULL REFERENCES sessions (id), seq INTEGER NOT NULL,
-  turn INTEGER NOT NULL, message TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-  compacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, seq)) WITHOUT ROWID;
-CREATE INDEX messages_live ON messages (session, active, seq);
-CREATE TABLE steps (
-  session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
-  step INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, route TEXT, usage TEXT,
-  PRIMARY KEY (session, turn, step)) WITHOUT ROWID;
-INSERT INTO sessions (key, system_prompt) VALUES ('main', 'You are a test.');
-INSERT INTO messages VALUES (1, 0, 1, '{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]}', 0, 1);
-INSERT INTO messages VALUES (1, 1, 1, '{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Summary.\"}]}', 1, 0);
-INSERT INTO steps VALUES (1, 1, 0, 's1-t1-0', NULL, NULL);
-PRAGMA user_version=3;",
-        )
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(
-        journal.session(KEY).unwrap(),
-        Session {
-            id: 1,
-            key: KEY.to_owned(),
-            system_prompt: Some("You are a test.".to_owned()),
-            route: None,
-            parent: None,
-            detached_turn: None,
-        }
-    );
-    assert_eq!(
-        records(&journal, 1),
-        [
-            (0, 1, false, true, user("earlier")),
-            (1, 1, true, false, user("Summary.")),
-        ]
-    );
-    assert_eq!(journal.steps(1).unwrap().len(), 1);
-    assert_eq!(journal.next_turn(1).unwrap().number, 2);
-    journal.store_route(KEY, "deep", SLOW).unwrap();
-    drop(journal);
-    let journal = Journal::open(&path).unwrap();
-    assert_eq!(journal.route(KEY, SLOW).unwrap().as_deref(), Some("deep"));
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-}
-
 /// The record of inbox event `event_id` at `attempt` naming `turn`, without a delivery.
 fn accepted(event_id: &str, attempt: u64, turn: &str) -> InboxDelivery {
     InboxDelivery {
@@ -1321,52 +1148,6 @@ fn accepted(event_id: &str, attempt: u64, turn: &str) -> InboxDelivery {
         turn: turn.to_owned(),
         delivery: None,
     }
-}
-
-#[test]
-fn a_version_4_file_opens_with_its_rows_and_no_delivery_record_and_stores_one() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE sessions (
-  id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT);
-CREATE INDEX sessions_key ON sessions (key, id);
-CREATE TABLE messages (
-  session INTEGER NOT NULL REFERENCES sessions (id), seq INTEGER NOT NULL,
-  turn INTEGER NOT NULL, message TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-  compacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, seq)) WITHOUT ROWID;
-CREATE INDEX messages_live ON messages (session, active, seq);
-CREATE TABLE steps (
-  session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
-  step INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, route TEXT, usage TEXT,
-  PRIMARY KEY (session, turn, step)) WITHOUT ROWID;
-INSERT INTO sessions (key, system_prompt, route) VALUES ('main', 'You are a test.', 'deep');
-INSERT INTO messages VALUES (1, 0, 1, '{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]}', 1, 0);
-INSERT INTO steps VALUES (1, 1, 0, 's1-t1-0', NULL, NULL);
-PRAGMA user_version=4;",
-        )
-        .unwrap();
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(journal.route(KEY, SLOW).unwrap().as_deref(), Some("deep"));
-    assert_eq!(records(&journal, 1), [(0, 1, true, false, user("earlier"))]);
-    assert_eq!(journal.next_turn(1).unwrap().number, 2);
-    assert_eq!(journal.delivery("hive:h_1:done", SLOW).unwrap(), None);
-    let record = accepted("hive:h_1:done", 1, "1700000000000000-1");
-    journal.record_delivery(&record, SLOW).unwrap();
-    drop(journal);
-    let journal = Journal::open(&path).unwrap();
-    assert_eq!(
-        journal.delivery("hive:h_1:done", SLOW).unwrap(),
-        Some(record)
-    );
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
 }
 
 #[test]
@@ -1474,38 +1255,6 @@ fn a_turn_after_a_compaction_sends_the_same_bytes_after_a_restart_and_no_archive
     assert!(body.messages.iter().all(|m| !archived.contains(m)));
 }
 
-/// The version 5 schema with `rows` (session, seq, turn, message, active) in sessions 1 and 2.
-fn version_5_file(path: &Path, rows: &[(i64, i64, i64, &str, bool)]) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE sessions (
-  id INTEGER PRIMARY KEY, key TEXT NOT NULL, system_prompt TEXT, route TEXT);
-CREATE INDEX sessions_key ON sessions (key, id);
-CREATE TABLE messages (
-  session INTEGER NOT NULL REFERENCES sessions (id), seq INTEGER NOT NULL,
-  turn INTEGER NOT NULL, message TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-  compacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session, seq)) WITHOUT ROWID;
-CREATE INDEX messages_live ON messages (session, active, seq);
-CREATE TABLE steps (
-  session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
-  step INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, route TEXT, usage TEXT,
-  PRIMARY KEY (session, turn, step)) WITHOUT ROWID;
-CREATE TABLE deliveries (
-  event_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, turn TEXT NOT NULL,
-  delivery TEXT) WITHOUT ROWID;
-INSERT INTO sessions (key) VALUES ('main'), ('side');
-PRAGMA user_version=5;",
-    )
-    .unwrap();
-    for (session, seq, turn, message, active) in rows {
-        conn.execute(
-            "INSERT INTO messages VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![session, seq, turn, message, active, !active],
-        )
-        .unwrap();
-    }
-}
-
 fn json(message: &Message) -> String {
     serde_json::to_string(message).unwrap()
 }
@@ -1518,98 +1267,6 @@ fn numbering(journal: &Journal, session: u64) -> Vec<(u64, u64, Option<u64>, Mes
         .into_iter()
         .map(|r| (r.seq, r.n.unwrap(), r.at, r.origin.unwrap()))
         .collect()
-}
-
-#[test]
-fn a_compacted_version_5_file_migrates_its_summary_head_and_tail_as_compaction() {
-    use MessageOrigin::{Compaction, Turn};
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let summary = user(&format!("{SUMMARY_PREFIX}\nThe plan was read."));
-    let (head, tail) = (json(&user("Read the plan.")), json(&assistant("Done.")));
-    version_5_file(
-        &path,
-        &[
-            (1, 0, 1, &head, false),
-            (1, 1, 1, &json(&assistant("Reading.")), false),
-            (1, 2, 2, &json(&user("Summarize it.")), false),
-            (1, 3, 2, &tail, false),
-            (1, 4, 2, &head, true),
-            (1, 5, 2, &json(&summary), true),
-            (1, 6, 2, &tail, true),
-            (1, 7, 3, &json(&user("Next?")), true),
-            (1, 8, 3, &json(&assistant("Sure.")), true),
-            (2, 0, 1, &tail, true),
-            (2, 1, 1, &json(&user("Summarize it.")), true),
-        ],
-    );
-
-    let journal = Journal::open(&path).unwrap();
-    assert_eq!(
-        numbering(&journal, 1),
-        [
-            (0, 1, None, Turn),
-            (1, 2, None, Turn),
-            (2, 3, None, Turn),
-            (3, 4, None, Turn),
-            (4, 5, None, Compaction),
-            (5, 6, None, Compaction),
-            (6, 7, None, Compaction),
-            (7, 8, None, Turn),
-            (8, 9, None, Turn),
-        ]
-    );
-    assert_eq!(
-        numbering(&journal, 2),
-        [(0, 10, None, Turn), (1, 11, None, Turn)]
-    );
-    assert_eq!(
-        journal.messages(1).unwrap(),
-        [
-            user("Read the plan."),
-            summary,
-            assistant("Done."),
-            user("Next?"),
-            assistant("Sure.")
-        ]
-    );
-    drop(journal);
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(numbering(&Journal::open(&path).unwrap(), 2)[1].1, 11);
-}
-
-#[test]
-fn a_version_5_file_that_fails_its_migration_keeps_its_version_and_rows() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let rows = [
-        (1, 0, 1, json(&user("Hello.")), true),
-        (1, 1, 1, r#"{"role":"user"}"#.to_owned(), true),
-    ];
-    let borrowed: Vec<_> = rows
-        .iter()
-        .map(|(s, q, t, m, a)| (*s, *q, *t, m.as_str(), *a))
-        .collect();
-    version_5_file(&path, &borrowed);
-
-    assert!(matches!(Journal::open(&path), Err(Error::Json(_))));
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 5);
-    let stored: Vec<String> = conn
-        .prepare("SELECT message FROM messages ORDER BY seq")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(stored, [rows[0].3.clone(), rows[1].3.clone()]);
 }
 
 #[test]
@@ -1938,173 +1595,6 @@ fn compaction_rows_are_never_found_and_archived_turn_rows_are() {
     assert_eq!(turn_rows, [1, 2, 3, 4, 7]);
     assert_eq!(sorted_ns(&journal, &find("alpha")), turn_rows);
     assert_eq!(journal.search(&find("summary")).unwrap(), []);
-}
-
-/// Turns `path`, a journal of this version, into one of version 6: no history index, no marks.
-fn downgrade_to_version_6(path: &Path) {
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .execute_batch("DROP TABLE detached; DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; DROP TABLE messages_fts; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=6;")
-        .unwrap();
-}
-
-#[test]
-fn a_version_6_file_migrates_with_its_turn_rows_indexed() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    let id = journal.session(KEY).unwrap().id;
-    let other = journal.new_session("side").unwrap().id;
-    append_tool_turn(
-        &mut journal,
-        id,
-        ("Check the crate.", "warning: unused import", "One warning."),
-        AT,
-    );
-    journal
-        .compact(id, &[user("Summary: one warning.")], AT + 1)
-        .unwrap();
-    append_text_turn(&mut journal, other, "Any warning elsewhere?", "None.");
-    let before: Vec<Hit> = journal.search(&find("warning")).unwrap();
-    drop(journal);
-    downgrade_to_version_6(&path);
-
-    let journal = Journal::open(&path).unwrap();
-    assert_eq!(journal.search(&find("warning")).unwrap(), before);
-    assert_eq!(sorted_ns(&journal, &find("warning")), [3, 4, 6]);
-    assert_eq!(
-        sorted_ns(
-            &journal,
-            &Search {
-                roles: &[MessageRole::Tool],
-                ..find("terminal")
-            }
-        ),
-        [3]
-    );
-    drop(journal);
-    let version: i64 = rusqlite::Connection::open(&path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
-}
-
-#[test]
-fn a_version_6_file_that_fails_its_migration_keeps_its_version_and_has_no_index() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    let id = journal.session(KEY).unwrap().id;
-    append_text_turn(&mut journal, id, "Hello.", "Hi.");
-    drop(journal);
-    downgrade_to_version_6(&path);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute(
-        "INSERT INTO messages (session, seq, turn, message, n, origin) VALUES (1, 2, 2, '{\"role\":\"user\"}', 3, 'turn')",
-        [],
-    )
-    .unwrap();
-    drop(conn);
-
-    assert!(matches!(Journal::open(&path), Err(Error::Json(_))));
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 6);
-    let (tables, messages): (i64, i64) = conn
-        .query_row(
-            "SELECT (SELECT count(*) FROM sqlite_master WHERE name LIKE 'messages_fts%'), (SELECT count(*) FROM messages)",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((tables, messages), (0, 3));
-}
-
-/// Turns `path`, a journal of this version, into one of version 7: no marks.
-fn downgrade_to_version_7(path: &Path) {
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE detached; DROP TABLE jobs; DROP TABLE marks; DROP TABLE settings; ALTER TABLE sessions DROP COLUMN parent; ALTER TABLE sessions DROP COLUMN detached_turn; PRAGMA user_version=7;",
-        )
-        .unwrap();
-}
-
-fn version(path: &Path) -> i64 {
-    rusqlite::Connection::open(path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap()
-}
-
-#[test]
-fn a_version_7_file_migrates_with_no_mark_and_its_messages_found_then_marks() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    let id = journal.session(KEY).unwrap().id;
-    append_text_turn(&mut journal, id, "Seedlings by the fence.", "Fine.");
-    drop(journal);
-    downgrade_to_version_7(&path);
-
-    let mut journal = Journal::open(&path).unwrap();
-    assert_eq!(version(&path), SCHEMA_VERSION);
-    assert_eq!(journal.marks(1).unwrap(), []);
-    assert_eq!(sorted_ns(&journal, &find("fence")), [1]);
-    let by = journal.next_turn(id).unwrap();
-    let marking = journal
-        .mark(&[Target::Message(1)], "Withdrawn.", by, AT + 1)
-        .unwrap();
-    assert_eq!(
-        marking,
-        Marking {
-            marked: 1,
-            already: 0
-        }
-    );
-    assert_eq!(journal.search(&find("fence")).unwrap(), []);
-    assert_eq!(
-        journal.marks(1).unwrap(),
-        [Mark {
-            id: 1,
-            n: 1,
-            at: unix(AT + 1),
-            reason: "Withdrawn.".into(),
-            provenance: format!("s{id}-t2"),
-            lifted_at: None,
-            lifted_provenance: None,
-        }]
-    );
-}
-
-#[test]
-fn a_version_7_file_that_fails_its_migration_keeps_its_version_and_rows() {
-    let dir = Scratch::new();
-    let path = db(&dir);
-    let mut journal = Journal::open(&path).unwrap();
-    let id = journal.session(KEY).unwrap().id;
-    append_text_turn(&mut journal, id, "Seedlings by the fence.", "Fine.");
-    drop(journal);
-    downgrade_to_version_7(&path);
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch("CREATE INDEX marks_live ON messages (n);")
-        .unwrap();
-
-    assert!(matches!(Journal::open(&path), Err(Error::Sqlite(_))));
-    assert_eq!(version(&path), 7);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let (marks, messages): (i64, i64) = conn
-        .query_row(
-            "SELECT (SELECT count(*) FROM sqlite_master WHERE name = 'marks'), (SELECT count(*) FROM messages)",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!((marks, messages), (0, 2));
 }
 
 #[test]

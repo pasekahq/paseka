@@ -119,7 +119,7 @@ fn write_config(dir: &Scratch, bot: &FakeBotApi) -> PathBuf {
     let text = format!(
         "[qb]\nsocket = \"{gateway}\"\n\n\
          [engine]\njournal = \"{journal}\"\nterminal_output = \"{terminal}\"\n\
-         soul_file = \"{brain}/SOUL.md\"\nindex_file = \"{brain}/INDEX.md\"\n\
+         soul_file = \"{brain}/SOUL.md\"\n\
          memory_file = \"{brain}/MEMORY.md\"\nuser_file = \"{brain}/USER.md\"\n\
          skills_dir = \"{brain}/skills\"\nc6_socket = \"{c6}\"\n\
          owner_session = \"{OWNER_SESSION}\"\ndefault_route = \"main\"\n\n\

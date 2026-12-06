@@ -229,10 +229,10 @@ fn read_only_reads_during_an_open_write_transaction() {
     assert!(reader.has_session("pending", Duration::ZERO).unwrap());
 }
 
-/// A read-only open never creates or migrates: a missing file and a file without the schema
-/// are errors, and the file is left as it was.
+/// A read-only open never creates: a missing file and a file without the schema are errors, and
+/// the file is left as it was.
 #[test]
-fn read_only_open_neither_creates_nor_migrates() {
+fn read_only_open_never_creates() {
     let dir = Scratch::new();
     let missing = dir.path("missing.sqlite3");
     assert!(matches!(
@@ -248,7 +248,7 @@ fn read_only_open_neither_creates_nor_migrates() {
         .unwrap();
     assert!(matches!(
         Journal::open_read_only(&empty),
-        Err(Error::SchemaVersion(0))
+        Err(Error::SchemaVersion(_, 0))
     ));
     assert_eq!(pragma(&empty, "user_version"), "0");
     assert_eq!(pragma(&empty, "journal_mode"), "delete");

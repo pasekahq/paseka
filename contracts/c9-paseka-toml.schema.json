@@ -109,10 +109,6 @@
           "enum": ["ru", "en"],
           "description": "The install language the owner installer `deploy/bootstrap.sh` asked for, in which the binaries reading it answer their own fixed texts; default `en`."
         },
-        "index_file": {
-          "type": "string",
-          "description": "Deprecated and ignored: INDEX.md of the knowledge base, which the system prompt no longer points to (ADR-0020 section 6). Nothing reads it; accepted so that a file an earlier install wrote still starts."
-        },
         "memory_file": {
           "type": "string",
           "description": "MEMORY.md of the system prompt."
@@ -504,10 +500,6 @@
             "min_confidence": {
               "type": ["integer", "string"],
               "description": "Least proposer confidence the edge accepts on its own, a decimal; default `\"0.6\"`."
-            },
-            "reconcile_min_cosine": {
-              "type": ["integer", "string"],
-              "description": "No longer read (ADR-0096): the daemon accepts it with one stderr line and ignores it; removed in the next release. Embeddings only pick the earlier facts a model judges at night."
             }
           }
         },

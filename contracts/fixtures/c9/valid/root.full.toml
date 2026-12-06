@@ -23,7 +23,6 @@ hardline_malformed_mode = "block"
 service_unit = "example-engine.service"
 soul_file = "/srv/example/brain/SOUL.md"
 language = "en"
-index_file = "/srv/example/brain/INDEX.md"
 memory_file = "/srv/example/brain/MEMORY.md"
 user_file = "/srv/example/brain/USER.md"
 memory_char_limit = 2200
@@ -142,7 +141,6 @@ second_level = "none"
 
 [garden.edge]
 min_confidence = "0.6"
-reconcile_min_cosine = 1
 
 [garden.api]
 search_k = 5

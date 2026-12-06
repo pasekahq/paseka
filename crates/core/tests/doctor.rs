@@ -313,38 +313,6 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
 }
 
 #[test]
-fn a_connector_env_file_left_in_the_config_fails_naming_the_line_to_delete_and_the_stash_entry() {
-    for (section, key, secret) in [
-        ("engine", "web_env_file", "EXA_API_KEY"),
-        ("telegram", "stt_env_file", "GROQ_API_KEY"),
-    ] {
-        let dir = Scratch::new();
-        let config = dir.0.join("paseka.toml");
-        fs::write(
-            &config,
-            format!("[{section}]\n{key} = \"/synthetic/old.env\"\n"),
-        )
-        .expect("config");
-
-        let (code, stdout) = doctor_on(&dir.0, &config, None);
-
-        assert_eq!(code, Some(1));
-        let refusal = format!(
-            "config {} line 2: {section}.{key} is not read, its key lives in the stash: delete \
-             the line and send the bot /secret {secret} with the key",
-            config.display()
-        );
-        assert!(
-            stdout
-                .lines()
-                .any(|line| line
-                    == format!("FAIL sockets: {refusal}, fix paseka.toml or pass --config")),
-            "{stdout}"
-        );
-    }
-}
-
-#[test]
 fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_key() {
     tg_beside(Path::new(INBOX));
     let dir = Scratch::new();

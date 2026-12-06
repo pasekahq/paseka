@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Error, Journal};
 
-/// The table, created with the schema and by the migration to version 10.
+/// The table, created with the schema.
 pub(super) const SCHEMA: &str = "CREATE TABLE jobs (
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, tool TEXT NOT NULL, started REAL NOT NULL,
   ended REAL, outcome TEXT CHECK (outcome IN ('ok', 'error', 'lost')), output TEXT);";
