@@ -12,15 +12,18 @@ table, ADR-0136), and runs ``PASEKA doctor --config`` four times: all ok with ex
 line naming route ``main`` ready and the login's credential present; the credential file moved
 away while the gateway still reads route ``main`` ``ready``, as on a fresh install before
 ``qb login`` (ADR-0121), which must give exactly the ``qb`` FAIL line saying the model is not
-connected and naming ``qb login`` and exit 1; the gateway answering route ``main``
-``unavailable``, as after a turn without the credential, which must give exactly the ``qb`` FAIL
-line naming ``qb login`` and exit 1; then with the system engine ``inactive``, the fake gateway stopped (its
-socket file left, nobody listening) and ``getMe`` answered 401, which must give exactly the
-``units`` (naming the system engine and its ``journalctl -u``), ``sockets`` (``qb.socket``
-refused), ``qb`` and ``bot`` FAIL lines and exit 1. Every run's ``hive`` line is ``ok``: no hive and no
-``hive.toml`` under the scratch HOME (ADR-0158); every run ends with one line per connector of
-``CONNECTORS``, the registry's names in its order, each ``ok`` and not connected: no stash under
-the scratch HOME (ADR-0159). The token must appear in no output.
+connected and naming the sign-in by URL and code (``--qb-code-file -`` of the root record's copy
+of the install) first and ``qb login`` for a terminal last, and exit 1; the gateway answering route
+``main`` ``unavailable``, as after a turn without the credential, which must give exactly the
+``qb`` FAIL line naming both the same way and exit 1; then with the system engine ``inactive``,
+the fake gateway stopped (its socket file left, nobody listening) and ``getMe`` answered 401,
+which must give exactly the ``units`` (naming the system engine and its ``journalctl -u``),
+``sockets`` (``qb.socket`` refused), ``qb`` and ``bot`` FAIL lines and exit 1. Every run's ``hive``
+line is ``ok``: no hive and no ``hive.toml`` under the scratch HOME (ADR-0158); every run ends
+with one line per connector of
+``CONNECTORS``, the registry's names in its order, each ``ok`` and not connected, with what it
+adds and how to connect it: no stash under the scratch HOME (ADR-0159). The token must appear in
+no output.
 """
 
 from __future__ import annotations
@@ -38,18 +41,36 @@ from annotations import annotate
 from status_run import ANSWERS, Failure, serve
 
 TOKEN = "123456:synthetic-doctor-token"
+STEPS = " (the steps are on the dashboard's Settings -> Connectors)"
 # The connector registry `paseka_stash::connectors::CONNECTORS` in its order: name, the line of
-# its check on an empty stash.
+# its check on an empty stash, then what it adds and how to connect it.
 CONNECTORS = {
-    "garmin": "not connected: no GARMIN_API_KEY in the stash",
-    "exa": "not connected: no EXA_API_KEY in the stash",
-    "groq": "not connected: no GROQ_API_KEY in the stash",
-    "github": "not connected: no GITHUB_TOKEN in the stash",
-    "cloudflare": "not connected: no CLOUDFLARE_API_TOKEN in the stash",
+    "garmin": "not connected: no GARMIN_API_KEY in the stash; adds steps, workouts, weigh-ins and "
+              "nights from Garmin Connect: turn the plugin on with paseka plugin enable garmin and "
+              "send the bot /secret with the name GARMIN_API_KEY and a Personal API key from "
+              "Garmin Connect (Settings -> Personal API)",
+    "exa": "not connected: no EXA_API_KEY in the stash; adds web search and page reading for the "
+           "agent (web_search, web_extract): send the bot /secret with the name EXA_API_KEY and a "
+           "key from https://exa.ai",
+    "groq": "not connected: no GROQ_API_KEY in the stash; adds speech to text of voice messages: "
+            "send the bot /secret with the name GROQ_API_KEY and a Groq API key",
+    "github": "not connected: no GITHUB_TOKEN in the stash; adds GitHub for the agent, within the "
+              "token's rights: send the bot /secret with the name GITHUB_TOKEN and a personal "
+              "access token" + STEPS,
+    "cloudflare": "not connected: no CLOUDFLARE_API_TOKEN in the stash; adds Cloudflare for the "
+                  "agent, within the token's rights, and R2 backups: send the bot /secret with the "
+                  "name CLOUDFLARE_API_TOKEN and an API token" + STEPS,
     "google": "not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot /secret "
               "GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client from Google "
-              "Cloud Console",
+              "Cloud Console; adds Gmail, Calendar, Drive, Sheets, Docs, Contacts and Tasks for "
+              "the agent" + STEPS,
 }
+# The qb FAIL line's sign-in: by URL and code through the root record's copy of the install first,
+# then the command for a terminal of the account, which ends the line.
+QB_CODE = "sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -"
+QB_TERMINAL = ("run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml "
+               "anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload "
+               "qb-gateway.service; stty echo")
 CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", *CONNECTORS]
 NOT_CONNECTED = [f"ok {name}: {line}" for name, line in CONNECTORS.items()]
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
@@ -112,6 +133,13 @@ class BotApi(BaseHTTPRequestHandler):
 
     def log_message(self, *args: object) -> None:
         pass
+
+
+def signs_in(line: str) -> bool:
+    """Whether a qb FAIL line names the sign-in by URL and code before the terminal command,
+    which ends it."""
+    return line.endswith(QB_TERMINAL) and "by URL and code: run the install again as root" in line \
+        and 0 <= line.find(QB_CODE) < line.find(QB_TERMINAL)
 
 
 def check_of(line: str) -> str:
@@ -231,7 +259,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
                 ", route main ready vendor-a/model-a, but the model is not connected: login " \
                 f"anthropic-1 has no credential at {credential} (qb login not done)" not in failed[0] or \
-                "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
+                not signs_in(failed[0]):
             raise Failure(f"the run with route main ready and no credential exited {code} with "
                           f"{failed}")
         green.append("")
@@ -247,8 +275,7 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
             ANSWERS["qb"]["GET /v1/model/routes"] = routes
         failed = [line for line in unsigned if line.startswith("FAIL ")]
         if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
-                "route main is unavailable" not in failed[0] or \
-                "qb login --config $HOME/.config/qb/gateway.toml" not in failed[0]:
+                "route main is unavailable" not in failed[0] or not signs_in(failed[0]):
             raise Failure(f"the run with route main unavailable exited {code} with {failed}")
         green.append("")
         green.extend(unsigned)

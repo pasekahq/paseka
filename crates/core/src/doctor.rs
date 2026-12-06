@@ -9,7 +9,8 @@
 //! checks that a login of the gateway config `deploy/bootstrap.sh` writes has its credential
 //! file (ADR-0121); the hive check compares the build identity of the hive release
 //! `deploy/install.sh` made current with these binaries' own (ADR-0158); each connector of the
-//! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159).
+//! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
+//! that is not connected also what it adds and how the owner connects it.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -664,10 +665,20 @@ fn listening(path: &Path) -> Result<(), String> {
 }
 
 /// The todo that signs in the qb gateway's login `deploy/bootstrap.sh` sets up and reloads the
-/// gateway, ending with the command for a shell of the account: it hides the pasted code as
-/// bootstrap does and supplies the runtime directory `su - <account>` leaves unset.
-pub const QB_LOGIN: &str = "sign the gateway in (another login of gateway.toml by its name in \
-    place of anthropic-1), run as this account: stty -echo; qb login --config \
+/// gateway. First by URL and code, as an agent without a terminal does (ADR-0114): the install run
+/// again as root starts the login and prints its URL, and the root record's copy of the install
+/// takes the code#state with `--qb-code-file -`, in the words of the install's own line. Then, for
+/// a terminal, the command for a shell of the account, which hides the pasted code as bootstrap
+/// does and supplies the runtime directory `su - <account>` leaves unset; it ends the todo, so
+/// the text after `run as this account: ` pastes as it is.
+pub const QB_LOGIN: &str = "sign the gateway in by URL and code: run the install again as root, \
+    sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account \
+    (it signs in only a login without a credential file, so move a rejected one away first); \
+    without a terminal it prints a URL: open it in a browser on any device, sign in with the \
+    Claude account of the subscription and within 30 minutes pipe the code#state the page shows \
+    into this command as root: sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> \
+    --qb-code-file -; or, at a terminal (another login of gateway.toml by its name in place of \
+    anthropic-1), run as this account: stty -echo; qb login --config \
     $HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl \
     --user reload qb-gateway.service; stty echo";
 
@@ -1115,13 +1126,104 @@ pub fn send_todo(connector: &Connector) -> String {
     )
 }
 
-/// The line of `connector` named by its name: `ok` when it passed or is not connected, else a
-/// failure with the todo of [`classify`].
+/// The line of `connector` named by its name: `ok` when it passed, `ok` with what it adds and how
+/// the owner connects it ([`offer`]) when it is not connected, else a failure with the todo of
+/// [`classify`].
 #[must_use]
 pub fn connector(connector: &Connector, checked: &Checked) -> Line {
     match classify(connector, checked) {
-        Verdict::NotConnected | Verdict::Connected => Line::ok(connector.name, checked.line()),
+        Verdict::Connected => Line::ok(connector.name, checked.line()),
+        Verdict::NotConnected => Line::ok(
+            connector.name,
+            &format!("{}; {}", checked.line(), offer(connector)),
+        ),
         Verdict::Failing(todo) => Line::fail(connector.name, checked.line(), &todo),
+    }
+}
+
+/// What a header connector of the registry adds, for its line while it is not connected.
+struct Offer {
+    /// The connector's name.
+    name: &'static str,
+    /// What it adds, in the owner's words.
+    adds: &'static str,
+    /// The step before the /secret, with its trailing " and "; empty for none.
+    first: &'static str,
+    /// The credential the owner sends with /secret.
+    credential: &'static str,
+}
+
+/// The offer of each header connector of the registry; one missing here adds its title and takes
+/// its key.
+const OFFERS: [Offer; 5] = [
+    Offer {
+        name: "garmin",
+        adds: "steps, workouts, weigh-ins and nights from Garmin Connect",
+        first: "turn the plugin on with paseka plugin enable garmin and ",
+        credential: "a Personal API key from Garmin Connect (Settings -> Personal API)",
+    },
+    Offer {
+        name: "exa",
+        adds: "web search and page reading for the agent (web_search, web_extract)",
+        first: "",
+        credential: "a key from https://exa.ai",
+    },
+    Offer {
+        name: "groq",
+        adds: "speech to text of voice messages",
+        first: "",
+        credential: "a Groq API key",
+    },
+    Offer {
+        name: "github",
+        adds: "GitHub for the agent, within the token's rights",
+        first: "",
+        credential: "a personal access token",
+    },
+    Offer {
+        name: "cloudflare",
+        adds: "Cloudflare for the agent, within the token's rights, and R2 backups",
+        first: "",
+        credential: "an API token",
+    },
+];
+
+/// What `connector` adds and how the owner connects it, for its line while it is not connected:
+/// a header connector's /secret with the credential to send, an OAuth connector's services (the
+/// line of its check already says what to send or where to consent), and for an entry with a
+/// guide where its steps are.
+fn offer(connector: &Connector) -> String {
+    let steps = if connector.guide.is_some() {
+        " (the steps are on the dashboard's Settings -> Connectors)"
+    } else {
+        ""
+    };
+    match &connector.check {
+        Check::OAuth(oauth) => {
+            let services: Vec<&str> = oauth.services.iter().map(|s| s.title_en).collect();
+            format!("adds {} for the agent{steps}", listing(&services))
+        }
+        Check::Header(_) => {
+            let (adds, first, credential) = OFFERS
+                .iter()
+                .find(|o| o.name == connector.name)
+                .map_or((connector.title_en, "", "its key"), |o| {
+                    (o.adds, o.first, o.credential)
+                });
+            format!(
+                "adds {adds}: {first}send the bot /secret with the name {} and {credential}{steps}",
+                connector.secret()
+            )
+        }
+    }
+}
+
+/// `items` as an English list: `a`, `a and b`, `a, b and c`.
+fn listing(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
