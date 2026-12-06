@@ -1392,6 +1392,20 @@ save_root_record() {
   put "$work/root.record" "$rrecord" 0600
 }
 
+# Reloads the system manager, failing the step $1; called only after this script wrote, replaced or
+# removed a system unit file of its own, so a run that changes none never reloads. It runs while
+# the installing agent's sshd runs, and this script never touches ssh's units. systemd 255 (Ubuntu
+# 24.04) loses a running service's state only when a reload turns a name it had loaded as a unit
+# of its own into an alias of that service (systemd issues 14141 and 38817, fixed in v261); when
+# the service's main process then exits, service_sigchld_event() meets a state it does not expect
+# and PID 1 freezes. The hardening role met that when `systemctl enable ssh.service` linked the
+# alias sshd.service, which cloud-init's units load. The units this script installs (qbd's, the
+# engine's system unit and its qb proxy) are new names without Alias=, and their enable and
+# disable, which reload as well, add or remove only .wants links.
+system_reload() {
+  reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail "$1" "systemctl daemon-reload: $reason"
+}
+
 # Starts the account's user manager and checks its runtime directory.
 manager() {
   reason=$(systemctl start "user@$uid.service" 2>&1 < /dev/null) ||
@@ -1659,7 +1673,7 @@ qbd_step() {
     fi
   done
   if [ "$reload" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+    system_reload qbd
     calls="$calls${calls:+; }daemon-reload"
   fi
   if ! systemctl is-enabled --quiet qbd.socket < /dev/null; then
@@ -1866,7 +1880,7 @@ qb_system_uninstall() {
     fi
   fi
   if [ "$removed" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+    system_reload qbd
   fi
   if [ "$rgroup" -eq 1 ] && getent group "$qb_group" > /dev/null; then
     reason=$(groupdel "$qb_group" 2>&1 < /dev/null) || fail qb "groupdel $qb_group: $reason"
@@ -1928,7 +1942,7 @@ root_uninstall() {
     fi
   fi
   if [ "$removed" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
+    system_reload system
   fi
   manager
   qb_account_uninstall
@@ -2112,7 +2126,7 @@ root_main() {
     save_root_record
     if grep -q -e '^installed ' -e '^replaced ' "$work/system.out"; then
       system_changed=1
-      reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
+      system_reload system
       calls="$calls${calls:+; }daemon-reload"
     fi
     set -- --profile minimal --system-engine

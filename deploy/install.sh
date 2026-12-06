@@ -34,8 +34,7 @@
 # KEY=VALUE lines of FILE; a drop-in with a placeholder neither fills is skipped with one line, and
 # 40-owner-full-access.conf is written only with --owner-full-access. It removes nothing, so a
 # foreign file of the drop-in directory stays, and a run without --sandbox names each drop-in of
-# the sandbox still in place; one that finds drop-ins 10 to 40 without 05 (a host installed
-# before ADR-0117) fails before any write, naming them.
+# the sandbox still in place.
 # The first keeps the record $HOME/.local/bin/paseka-install.record: the release's identity (the
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
 # rename after the last binary is in place, when a binary was written or no record exists. Before
@@ -356,19 +355,6 @@ system_install() {
   dropdir=$unitdir/paseka-engine.service.d
   optional=40-owner-full-access.conf
   changed=0
-  # Drop-ins 10 to 40 build on 05 (the bind of the paseka sockets under 40's tmpfs, for one): a
-  # host installed before ADR-0117 has them without 05, and a unit without the sandbox under them
-  # would be neither the sandbox nor a plain process. The owner chooses before anything is written.
-  if [ "$sandbox" -eq 0 ] && [ ! -e "$dropdir/05-sandbox.conf" ]; then
-    orphans=""
-    for template in "$source"/paseka-engine.service.d/*.conf; do
-      name=${template##*/}
-      if [ -e "$dropdir/$name" ]; then orphans="$orphans${orphans:+ }$name"; fi
-    done
-    if [ -n "$orphans" ]; then
-      fail system "$dropdir holds $orphans of the engine's sandbox without 05-sandbox.conf, which they build on (ADR-0117): run again with --sandbox (and --params, --owner-full-access as before) to keep the sandbox, or remove them to run the engine without it (docs/dev/runbooks/mvp-pilot-cutover.md part 6.3); nothing was written"
-    fi
-  fi
   reason=$(mkdir -p "$unitdir" 2>&1) || fail system "$reason"
   if [ "$sandbox" -eq 1 ]; then
     reason=$(mkdir -p "$dropdir" 2>&1) || fail system "$reason"

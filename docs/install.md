@@ -177,8 +177,6 @@ the plugin host `paseka-plugins`, with every plugin off until the owner turns it
 dashboard `paseka-api` (`paseka plugin enable nutrition`, [plugins](plugins.md); `paseka-api
 login`, [dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
 Telegram Desktop, not Telegram Web ([secrets](secrets.md)).
-A host whose install still runs under the core's old names (ADR-0113) moves to these names by
-[docs/dev/runbooks/host-migration-to-paseka.md](dev/runbooks/host-migration-to-paseka.md).
 
 After the install and `systemctl --user enable --now` of the units (see
 [systemd user units](systemd.md)), `paseka doctor [--config PATH]` checks the host in one
@@ -306,6 +304,9 @@ or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.
 state directory, and restarts the units it enabled when anything changed. Installing an older tag
 is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
 the release does the same for the files, and prints the `systemctl --user` commands to run.
+An upgrade starts from v0.1.0-alpha.9 or a later release, whose files every later release keeps
+reading (ADR-0173). An install of an earlier pre-release is not supported: remove it with
+`--uninstall` and install again.
 
 ## Hive
 

@@ -260,7 +260,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `the bot token is not of the form <digits>:<letters, digits, _ or ->` | The token file's first line holds quotes, spaces or something else besides the token. |
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
-| `the garden searches by words only: ...` or `the release <tag> has no paseka-garden-e5-small.paseka-infer, the garden's model` | The release was tagged before releases carried the model (the first to carry it is the one after v0.1.0-alpha.8): the garden works, by words only. Once a newer release is out, the upgrade command below downloads the model and turns the vector search on. |
+| `the garden searches by words only: ...` | The run had no model to install (a `--release-dir` run without `--model`) or the installed one failed the release's check: the garden works, by words only. The command of step 3.3, which downloads the release by tag, installs the model and turns the vector search on. |
 | `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
 | `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
 | `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
@@ -276,4 +276,6 @@ To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --us
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
 other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
 with no other flag: it installs the newest release and keeps every answer, the config and the
-data; `--tag <tag>` with an older tag rolls back.
+data; `--tag <tag>` with an older tag rolls back. This works on an install of v0.1.0-alpha.9 or
+later. An install of an earlier pre-release is not supported: remove it with
+`sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --uninstall` and run step 3.3 again.

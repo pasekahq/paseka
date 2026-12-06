@@ -6,6 +6,7 @@ Affects: deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/install_run.
 Amends: ADR-0042 section 8 (the user unit's hardening), ADR-0069 section 2 (the system unit's
 sandbox), ADR-0073 (root only through `paseka-priv`), ADR-0111 (the system unit's drop-ins),
 ADR-0114 (`--profile system`)
+Amended by: ADR-0173 (section 3 and the CI of section 5: `--system` no longer refuses drop-ins 10 to 40 without 05, which only a host installed before this record has)
 
 ## Context
 
