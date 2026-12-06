@@ -15,7 +15,7 @@ naming exactly the unit files it installed new, the units of profile full enable
 needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
 naming ``restic`` and its ``apt-get install``; connectors, hive tools, hive watchdog and
 replication), the night timer among the enabled ones by the ``[night]`` of the template,
-``paseka.toml`` without ``index_file`` and with the context window of each route, the model asset
+``paseka.toml`` with the context window of each route, the model asset
 downloaded, checked against its line, installed 0600 under ``~/.local/share``, recorded and
 ``[garden.embedder]`` enabled on it, the installed ``paseka-garden`` on that ``paseka.toml``
 answering C7 ``health`` with the dense side ready, a ``SOUL.md`` of
@@ -41,8 +41,8 @@ for the missing age key, the units enabled together once the key exists, disable
 replication is off again, left out naming the version of a ``litestream`` printing v0.2.0, and
 ``litestream`` removed by the uninstall, in another HOME profile minimal requesting no model,
 profile full refusing a model asset of other bytes than its line with one line and nothing
-written, a release without the asset leaving the garden lexical with one line, ``--model FILE``
-installed after its ``FILE.sha256`` and recorded, and an uninstall removing it,
+written, ``--model FILE`` installed after its ``FILE.sha256`` and recorded, and an uninstall
+removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
@@ -159,10 +159,9 @@ ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
 # The garden's model asset of a release (ADR-0171), the fake GitHub's a tiny model the released
-# helper converts at run time; a release whose asset does not match its line, and one without it.
+# helper converts at run time, and a release whose asset does not match its line.
 MODEL_ASSET = "paseka-garden-e5-small.paseka-infer"
 BAD_MODEL_TAG = "v0.3.0"
-NO_MODEL_TAG = "v0.0.1"
 # Where profile full installs the model, under HOME.
 MODEL = ".local/share/paseka/garden/e5-small/model.paseka-infer"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
@@ -467,14 +466,13 @@ def quiet(done: subprocess.CompletedProcess[str], bindir: Path) -> str:
 
 
 def expect_config(toml: Path, statedir: Path, full: bool) -> str:
-    """``paseka.toml`` without ``index_file``, with the window of each route and, for profile
-    full only, the tables [memory], [garden] and [night] of the template."""
+    """``paseka.toml`` with the window of each route and, for profile full only, the tables
+    [memory], [garden] and [night] of the template."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
-    if "index_file" in engine or windows != dict.fromkeys(ROUTES, WINDOW):
-        raise Failure(f"paseka.toml has engine.index_file or the windows {windows}, not "
-                      f"{WINDOW} for each of {ROUTES}")
+    if windows != dict.fromkeys(ROUTES, WINDOW):
+        raise Failure(f"paseka.toml has the windows {windows}, not {WINDOW} for each of {ROUTES}")
     night = config.get("night")
     want = {"route": "small", "state": f"{statedir}/night", "sources": "dialogue",
             "max_usd": "1.0"}
@@ -484,7 +482,7 @@ def expect_config(toml: Path, statedir: Path, full: bool) -> str:
                       f"not {want}")
     if not full and tables:
         raise Failure(f"paseka.toml of profile minimal has {sorted(tables)}")
-    return (f"no index_file, context_length {WINDOW} on {', '.join(ROUTES)}"
+    return (f"context_length {WINDOW} on {', '.join(ROUTES)}"
             + (f", [night] {want}" if full else ", no table of profile full"))
 
 
@@ -614,8 +612,6 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
         f"{REPO}/releases/download/{BAD_MODEL_TAG}/{ASSET}.sha256": line,
         model_path(BAD_MODEL_TAG): bytes(bad_model),
         model_path(BAD_MODEL_TAG, ".sha256"): model_line,
-        f"{REPO}/releases/download/{NO_MODEL_TAG}/{ASSET}": archive,
-        f"{REPO}/releases/download/{NO_MODEL_TAG}/{ASSET}.sha256": line,
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": source_archive(),
         LITESTREAM_PATH: litestream_tarball(),
     }
@@ -740,9 +736,8 @@ def run(release: Path, work: Path) -> bool:
 
     def model_sources() -> str:
         """Profile minimal downloads no model; profile full refuses a model asset that does not
-        match its .sha256 line before any write, stays lexical with one line on a release
-        without the asset, installs --model FILE checked against FILE.sha256 beside it, and an
-        uninstall removes the model."""
+        match its .sha256 line before any write, installs --model FILE checked against
+        FILE.sha256 beside it, and an uninstall removes the model."""
         other = work / "home-model"
         other.mkdir()
         model = other / MODEL
@@ -760,18 +755,12 @@ def run(release: Path, work: Path) -> bool:
                 or model_path(BAD_MODEL_TAG) not in Fake.seen):
             raise Failure(f"the refused model: calls {new_calls(calls)}, changed "
                           f"{changed(before, snapshot(other))}")
-        done = bootstrap(other, ("--tag", NO_MODEL_TAG, "--profile", "full", *answers))
-        ok(done)
-        lexical = [x for x in done.stdout.splitlines()
-                   if x.startswith("the garden searches by words only: no model in ")]
-        if len(lexical) != 1 or f"the release {NO_MODEL_TAG} has no {MODEL_ASSET}" not in done.stdout:
-            raise Failure(f"a release without the model: {done.stdout[-1500:]}")
-        absent = expect_embedder(other, None)
         handed = work / "handed"
         handed.mkdir()
         (handed / MODEL_ASSET).write_bytes(Fake.routes[model_path(TAG)])
         (handed / f"{MODEL_ASSET}.sha256").write_bytes(Fake.routes[model_path(TAG, ".sha256")])
-        done = bootstrap(other, ("--release-dir", str(release), "--model", str(handed / MODEL_ASSET)))
+        done = bootstrap(other, ("--release-dir", str(release), "--profile", "full", "--model",
+                                 str(handed / MODEL_ASSET)))
         ok(done)
         given = expect_embedder(other, Fake.routes[model_path(TAG)])
         record = (other / ".config/paseka/bootstrap.record").read_text(encoding="utf-8")
@@ -782,9 +771,8 @@ def run(release: Path, work: Path) -> bool:
         if model.exists() or f"removed {model}" not in done.stdout:
             raise Failure(f"the uninstall left {model} or did not name it")
         return (f"--profile minimal: no model request, {minimal}; profile full with a model "
-                f"asset of other bytes: {bad!r}, nothing written; a release without it: "
-                f"{lexical[0]!r}, {absent}; --model FILE: {given}, recorded; the uninstall "
-                "removed it")
+                f"asset of other bytes: {bad!r}, nothing written; --model FILE: {given}, "
+                "recorded; the uninstall removed it")
 
     def without_root() -> str:
         empty = work / "home-refused"

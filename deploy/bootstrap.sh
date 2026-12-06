@@ -30,19 +30,18 @@
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
 # under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and, when none exists
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
-# and language (a one-line one when the deploy files of an older release lack it). A rerun keeps
-# every section and key of the current paseka.toml, rewrites only the keys of the answers and adds
-# the template's keys it lacks; a paseka.toml of other bytes is kept as paseka.toml.bak.<UTC time>
-# before it is replaced. It then enables and starts the units of the profile with systemctl
-# --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
-# disables those of another profile, and keeps the profile, what it enabled and the unit files and
-# drop-ins it installed new in bootstrap.record beside paseka.toml. Before it restarts the engine
-# it waits up to 2 minutes while `paseka status` reads a turn of the owner session running or
-# queued, saying so, then restarts it all the same. Profile full leaves out each unit whose needs
-# are not met, all in one line naming each such unit (those of one reason together) and what it
-# lacks, and enables it on the first run that finds them: paseka-backup.timer needs restic and
-# sqlite3 on PATH (the line names the apt-get command), paseka-connectors.service and
-# paseka-hive-mcp.service the keys their daemons require in paseka.toml, paseka-night.timer a
+# and language. A rerun keeps every section and key of the current paseka.toml, rewrites only the
+# keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
+# as paseka.toml.bak.<UTC time> before it is replaced. It then enables and starts the units of the
+# profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
+# token changed, disables those of another profile, and keeps the profile, what it enabled and the
+# unit files and drop-ins it installed new in bootstrap.record beside paseka.toml. Before it
+# restarts the engine it waits up to 2 minutes while `paseka status` reads a turn of the owner
+# session running or queued, saying so, then restarts it all the same. Profile full leaves out each
+# unit whose needs are not met, all in one line naming each such unit (those of one reason
+# together) and what it lacks, and enables it on the first run that finds them: paseka-backup.timer
+# needs restic and sqlite3 on PATH (the line names the apt-get command), paseka-connectors.service
+# and paseka-hive-mcp.service the keys their daemons require in paseka.toml, paseka-night.timer a
 # [night] table there (the template of profile full has one) and
 # paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it, and
 # paseka-backup-replicate.service with paseka-backup-replica-watch.timer and
@@ -62,9 +61,9 @@
 # paseka-garden-embed verify must pass it; it then goes to
 # ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/garden/e5-small/model.paseka-infer (mode 0600,
 # recorded like the unit files), and paseka.toml gets [garden.embedder] enabled on that directory,
-# so the garden searches by meaning as well as by words. Without either source (--release-dir, or
-# a release without the asset) a model already there that verify passes keeps the embedder; else
-# the garden stays lexical and one line says so. Profile minimal downloads no model.
+# so the garden searches by meaning as well as by words. Without either source (--release-dir
+# without --model) a model already there that verify passes keeps the embedder; else the garden
+# stays lexical and one line says so. Profile minimal downloads no model.
 # The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
@@ -357,18 +356,6 @@ fetch() {
   reason=$(curl -fsSL --retry 2 -o "$2" "$1" 2>&1 < /dev/null) || fail "$3" "cannot fetch $1: $reason"
 }
 
-# Downloads $1 into the file $2 as fetch does, but returns 1 without it when the server answers
-# 404 (a release without that asset).
-fetch_found() {
-  code=$(curl -sSL --retry 2 -o "$2" -w '%{http_code}' "$1" 2> "$work/curl.err" < /dev/null) ||
-    fail "$3" "cannot fetch $1: $(cat "$work/curl.err")"
-  case "$code" in
-    200) return 0 ;;
-    404) rm -f "$2"; return 1 ;;
-  esac
-  fail "$3" "cannot fetch $1: HTTP $code"
-}
-
 # Sets $want to the sha256 of the sha256sum line in the file $1, which must name the file $2;
 # fails the step model otherwise.
 model_line() {
@@ -384,20 +371,15 @@ model_line() {
   [ "$named" = "$2" ] || fail model "$2.sha256 names $named, not $2"
 }
 
-# Whether the template has the embedder's lines, which a release before ADR-0171 lacks.
-embedder_template() {
-  grep -q '^#embedder' "$deploy/paseka.toml.in"
-}
-
 # Profile full: sets $embedder to embedder once the garden's model is checked and the release's
 # helper verifies it, else to empty with one line saying why; a new model waits in $staged for
 # model_put. The model comes from --model FILE, checked against FILE.sha256 beside it, else from
 # the release downloaded by tag: its asset's .sha256 line, and the asset only when $model lacks
-# those bytes. A file that does not match its line fails the run before any write; a release
-# without the asset, or no source, leaves the model in place to verify.
+# those bytes. A file that does not match its line fails the run before any write; no source
+# leaves the model in place to verify.
 model_step() {
   embedder="" staged=""
-  if [ "$profile" != full ] || ! embedder_template; then return 0; fi
+  if [ "$profile" != full ]; then return 0; fi
   helper=$release/paseka-garden-embed
   if [ -n "$model_from" ]; then
     { [ -f "$model_from" ] && [ -f "$model_from.sha256" ]; } ||
@@ -409,20 +391,17 @@ model_step() {
     staged=$model_from
   elif [ -n "$base" ]; then
     mkdir "$work/model"
-    if fetch_found "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model; then
-      model_line "$work/model/$model_asset.sha256" "$model_asset"
-      got=""
-      if [ -f "$model" ]; then got=$(sha256sum < "$model" 2> /dev/null) || got=""; fi
-      if [ "${got%% *}" != "$want" ]; then
-        fetch "$base/$model_asset" "$work/model/$model_asset" model
-        got=$(sha256sum < "$work/model/$model_asset" 2>&1) || fail model "$got"
-        [ "${got%% *}" = "$want" ] ||
-          fail model "$model_asset of $tag does not match its .sha256; nothing was installed"
-        echo "checked $model_asset of $tag against its .sha256"
-        staged=$work/model/$model_asset
-      fi
-    else
-      echo "the release $tag has no $model_asset, the garden's model"
+    fetch "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model
+    model_line "$work/model/$model_asset.sha256" "$model_asset"
+    got=""
+    if [ -f "$model" ]; then got=$(sha256sum < "$model" 2> /dev/null) || got=""; fi
+    if [ "${got%% *}" != "$want" ]; then
+      fetch "$base/$model_asset" "$work/model/$model_asset" model
+      got=$(sha256sum < "$work/model/$model_asset" 2>&1) || fail model "$got"
+      [ "${got%% *}" = "$want" ] ||
+        fail model "$model_asset of $tag does not match its .sha256; nothing was installed"
+      echo "checked $model_asset of $tag against its .sha256"
+      staged=$work/model/$model_asset
     fi
   fi
   mfile=${staged:-$model}
@@ -460,7 +439,7 @@ model_put() {
 # $work/model for the account install as model_step would, unless the account's model has the
 # bytes of the asset's .sha256 line; --model FILE is copied there instead. Sets $model_from.
 root_model_step() {
-  if [ "$profile" != full ] || ! embedder_template; then
+  if [ "$profile" != full ]; then
     model_from=""
     return 0
   fi
@@ -474,7 +453,7 @@ root_model_step() {
   fi
   [ -n "$base" ] || return 0
   mkdir "$work/model"
-  fetch_found "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model || return 0
+  fetch "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model
   model_line "$work/model/$model_asset.sha256" "$model_asset"
   if [ -n "$home" ]; then
     got=$(as_account sha256sum "$home/.local/share/paseka/garden/e5-small/model.paseka-infer" 2> /dev/null) || got=""
@@ -498,8 +477,8 @@ has() {
 
 # Before a restart of the engine: waits up to $turn_wait seconds while `paseka status`, the command
 # $@, reads the owner session running a turn or holding one in its queue, so the restart does not
-# cut the turn short. An engine that does not answer counts as idle. The engine has no drain, so a
-# turn it starts after the last look still meets the restart.
+# cut the turn short. An engine that does not answer counts as idle. A second guard: the engine's
+# stop drains a turn it starts after the last look (ADR-0170).
 turn_end() {
   waited=0
   while :; do
@@ -735,16 +714,15 @@ merge() {
   ' "$1" "$2" "$2"
 }
 
-# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files
-# and drop-ins in $files. It never writes $bindir/paseka-backup, which read_record accepts: the
-# install record holds that binary.
+# Writes bootstrap.record: the profile, the engine mode, the units in $enabled and the unit files,
+# drop-ins, litestream and garden model in $files.
 save_record() {
   {
     echo "profile $profile"
     if [ "$engine" = system ]; then echo "engine system"; fi
     for unit in $enabled; do echo "enabled $unit"; done
     printf '%s' "$files" | while IFS= read -r file; do
-      [ -z "$file" ] || [ "$file" = "$bindir/paseka-backup" ] || echo "file $file"
+      [ -z "$file" ] || echo "file $file"
     done
   } > "$work/record" || fail record "cannot write $work/record"
   put "$work/record" "$own" 0600
@@ -773,7 +751,7 @@ read_record() {
           */*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
-      "file $bindir/paseka-backup" | "file $bindir/litestream" | "file $model") files="$files${line#file }$nl" ;;
+      "file $bindir/litestream" | "file $model") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -1153,12 +1131,8 @@ account_main() {
   if [ "$wrote" -eq 1 ]; then changed=1; echo "wrote $tokenfile"; else echo "unchanged $tokenfile"; fi
   soulfile=$statedir/engine/brain/SOUL.md
   if [ ! -e "$soulfile" ]; then
-    if [ -f "$deploy/SOUL.md.in" ]; then
-      fill "$deploy/SOUL.md.in" "" BOT_NAME="$name" LANGUAGE="$language_name" > "$work/soul" ||
-        fail write "cannot fill $deploy/SOUL.md.in"
-    else
-      echo "You are $name, the owner's personal assistant. Answer in $language_name unless the owner writes in another language." > "$work/soul"
-    fi
+    fill "$deploy/SOUL.md.in" "" BOT_NAME="$name" LANGUAGE="$language_name" > "$work/soul" ||
+      fail write "cannot fill $deploy/SOUL.md.in"
     put "$work/soul" "$soulfile" 0600
     changed=1
     echo "wrote $soulfile"

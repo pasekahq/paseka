@@ -271,10 +271,9 @@ write. Once the release's `paseka-garden-embed verify` passes it, it goes to
 `~/.local/share/paseka/garden/e5-small/model.paseka-infer` and `paseka.toml` gets
 `[garden.embedder]`, so the garden searches by meaning as well as by words, and the run says
 `the garden searches by meaning and words: ...`. Root mode downloads the asset and hands it to
-the account install as `--model FILE`; profile `minimal` downloads no model. Only releases tagged
-after ADR-0171 carry the asset. A release without it, or a `--release-dir` run, keeps an installed
-model that verifies; without one the garden searches by words only, and one line says so, until
-an upgrade to a release with the asset. In root mode `full` installs the packages `restic`
+the account install as `--model FILE`; profile `minimal` downloads no model. A `--release-dir` run
+without `--model` keeps an installed model that verifies; without one the garden searches by words
+only, and one line says so. In root mode `full` installs the packages `restic`
 and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` component, which
 `add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
 units it leaves out go in one line, `left out until what each lacks is there, then rerun
