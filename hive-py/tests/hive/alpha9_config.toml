@@ -1,5 +1,6 @@
-# The keys and values of hive-py/config.example.toml at v0.1.0-alpha.9, its comment lines dropped: a config written
-# from that release's template, which every later release loads (tests/hive/test_store_config.py).
+# The keys and values of hive-py/config.example.toml at v0.1.0-alpha.9, its comment lines dropped and its one Russian
+# word escaped: a config written from that release's template, which every later release loads
+# (tests/hive/test_store_config.py).
 db = "/srv/hive/data/hive.db"
 workspaces = "/srv/hive/data/cards"
 delivery = "drop"                        # adapter that hands events to the secretary: "drop" or "paseka"; only its keys below are read
@@ -140,7 +141,7 @@ timeout_s = 3600           # a sent job unanswered this long fails the round; fa
 max_parallel = 2           # runs in starting/running at once
 daily_sends = 20           # sends per local day
 cooldown_s = 3600          # no send after exit 3
-refuse_task_types = ["код", "code"]
+refuse_task_types = ["\u043a\u043e\u0434", "code"]
 [executors.engine]
 command = ["/srv/hive/bin/paseka-engine", "turn", "--config", "/srv/hive/account/.config/paseka/paseka.toml"]
 poll_s = 15
