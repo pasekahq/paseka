@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-19
 Affects: crates/core, crates/engine, crates/channels, crates/runtime-adapters, contract:C6
-Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn, the due time of an orphaned `processing` row, the delivery time scale), ADR-0052 (the files of an inbox answer are parts of its delivery).
+Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn, the due time of an orphaned `processing` row, the delivery time scale), ADR-0052 (the files of an inbox answer are parts of its delivery), ADR-0169 (a claimed `garden_miss` is settled `silent` without an `inject`).
 
 ## Context
 

@@ -993,6 +993,35 @@ fn ack_settles_by_outcome_and_keeps_available_unless_deferred() {
 }
 
 #[test]
+fn settle_without_turn_closes_only_the_leased_row_holding_the_lease_as_silent() {
+    let scratch = Scratch::new();
+    let mut inbox = open_test_inbox(&scratch);
+    let id = publish_at(&mut inbox, "no-turn", NOW);
+    let row = claim(&mut inbox, NOW + 10.0, LEASE_TTL);
+    let before = stored(&inbox, &id);
+    let stale = "0123456789abcdef0123456789abcdef";
+    assert!(!inbox.settle_without_turn(&id, stale).expect("settle"));
+    assert_eq!(stored(&inbox, &id), before);
+    assert!(inbox.settle_without_turn(&id, lease(&row)).expect("settle"));
+    let mut expected = before;
+    expected.status = "done".to_owned();
+    expected.outcome = Some("silent".to_owned());
+    assert_eq!(stored(&inbox, &id), expected);
+    assert!(!inbox.settle_without_turn(&id, lease(&row)).expect("again"));
+    assert_eq!(inbox.claim(NOW + 1000.0, LEASE_TTL).expect("claim"), None);
+
+    let started = publish_at(&mut inbox, "started", NOW);
+    let row = processing(&mut inbox, NOW + 20.0, LEASE_TTL);
+    let before = stored(&inbox, &started);
+    assert!(
+        !inbox
+            .settle_without_turn(&started, lease(&row))
+            .expect("settle")
+    );
+    assert_eq!(stored(&inbox, &started), before);
+}
+
+#[test]
 fn ack_refuses_an_outcome_outside_c1_before_any_check() {
     let scratch = Scratch::new();
     let mut inbox = open_test_inbox(&scratch);

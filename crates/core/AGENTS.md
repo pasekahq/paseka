@@ -36,6 +36,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `inbox:uncertain:<id>` (`deliver::uncertain_event_id`), never for such an event itself; the
   agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
   `--uncertain-handoff off` is for the delivery kill test only.
+- The delivery loop takes no turn for a `garden_miss` (`deliver::takes_turn`): after the busy check
+  and the claim it settles the row `done` `silent` with `Inbox::settle_without_turn`, never
+  calling `inject` (ADR-0169).
 - `prompt::model_text` builds an event's prompt byte for byte as the reference does for `weekly` and every task kind;
   an event whose id has `deliver::UNCERTAIN_EVENT_PREFIX` gets the policy of the handoff of an `uncertain` event
   (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
