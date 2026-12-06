@@ -1,0 +1,23 @@
+# cargo-nextest settings. CI job `test` runs `cargo nextest run --profile ci`; a plain
+# `cargo nextest run` uses the default profile. Each test runs in a process of its own, so a
+# process-wide lock in a test file serializes nothing: such tests get a test group here.
+
+[test-groups]
+# The qb cases of crates/engine/tests/qb_contract.rs each bind the fake vendor's port 443; their
+# `VENDOR_PORT` mutex serializes them only within one process.
+qb-vendor-port = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "package(paseka-engine) & binary(qb_contract) & test(/^qb_/)"
+test-group = "qb-vendor-port"
+
+[profile.ci]
+# Run every test and report all failures, not only the first.
+fail-fast = false
+# A flaky test fails the check; it is never retried into a pass.
+retries = 0
+# Name a test still running after 30 s; end one that hangs after 5 minutes.
+slow-timeout = { period = "30s", terminate-after = 10 }
+# A failure's output where it happens and again in the summary, which also lists the slow tests.
+failure-output = "immediate-final"
+final-status-level = "slow"
