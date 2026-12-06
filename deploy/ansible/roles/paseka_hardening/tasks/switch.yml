@@ -44,7 +44,8 @@
 
     # One command, so the socket (Ubuntu's default) is never stopped without the service coming
     # back: ssh.socket is disabled first (its RequiredBy= link would keep a masked socket in
-    # front of ssh.service), then masked so a package upgrade cannot turn it on again.
+    # front of ssh.service), then masked so a package upgrade cannot turn it on again. Stop and
+    # start rather than restart, so that a stray sshd on the port is ended in between.
     - name: Restart ssh.service on the new sshd, ssh.socket off
       ansible.builtin.shell: |
         set -e
@@ -54,7 +55,9 @@
           systemctl mask ssh.socket
         fi
         systemctl enable ssh.service
-        systemctl restart ssh.service
+        systemctl stop ssh.service
+        {{ _ph_free_port | indent(8) }}
+        systemctl start ssh.service
       changed_when: true
 
     - name: Wait for the port
@@ -154,6 +157,10 @@
           when: _ph_live_known.path is defined
 
   rescue:
+    - name: Remember why the switch failed
+      ansible.builtin.set_fact:
+        _ph_switch_error: "{{ (ansible_failed_result.msg | default('')) ~ ' ' ~ (ansible_failed_result.stderr | default('')) }}"
+
     - name: Put the previous sshd back
       ansible.builtin.shell: |
         set -e
@@ -165,23 +172,47 @@
           rm -f {{ _ph_dropin | quote }}
         fi
         systemctl daemon-reload
+        systemctl stop ssh.service
         if [ {{ _ph_socket_state | quote }} = enabled ]; then
-          systemctl stop ssh.service
+          {{ _ph_free_port | indent(10) }}
           systemctl unmask ssh.socket
           systemctl enable --now ssh.socket
           systemctl start ssh.service
         else
           [ {{ _ph_socket_state | quote }} = masked ] || [ {{ _ph_socket_state | quote }} = absent ] || systemctl unmask ssh.socket
-          systemctl restart ssh.service
+          {{ _ph_free_port | indent(10) }}
+          systemctl start ssh.service
         fi
       changed_when: true
+      failed_when: false
+      register: _ph_rollback
+
+    - name: Look for a listener on the ssh port
+      ansible.builtin.shell: |
+        for i in $(seq 1 30); do
+          if ss -Hltn "sport = :{{ paseka_hardening_ssh_port | int }}" | grep -q .; then exit 0; fi
+          sleep 1
+        done
+        exit 1
+      changed_when: false
+      failed_when: false
+      register: _ph_rollback_port
+
+    - name: Stop when the rollback left no sshd
+      ansible.builtin.fail:
+        msg: >-
+          ROLLBACK FAILED, NOTHING LISTENS ON PORT {{ paseka_hardening_ssh_port }}: the new sshd did
+          not pass its check ({{ _ph_switch_error | trim }}) and the previous sshd did not come back
+          ({{ (_ph_rollback.stderr | default('')) | trim }}). Open sessions still work: look at
+          systemctl status ssh.service ssh.socket there, or use the provider's console.
+      when: _ph_rollback_port.rc != 0
 
     - name: Stop
       ansible.builtin.fail:
         msg: >-
           ROLLED BACK: the new sshd did not pass its check after the switch
-          ({{ ansible_failed_result.msg | default('') }} {{ ansible_failed_result.stderr | default('') }}).
-          The previous sshd settings and units are back.
+          ({{ _ph_switch_error | trim }}). The previous sshd settings and units are back{{
+          '' if _ph_rollback.rc == 0 else ', with errors: ' ~ ((_ph_rollback.stderr | default('')) | trim) }}.
 
 - name: Forget the previous files
   ansible.builtin.file:

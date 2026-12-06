@@ -26,6 +26,16 @@
     path: "{{ _ph_probe_dir }}/ok"
     state: absent
 
+# Again here: with Ubuntu's socket activation it exists only while ssh.service runs, and a
+# restart since the candidate's check removed it.
+- name: Make sure sshd's privilege separation directory exists for the probe
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Write the probe config (the candidate on the probe port, with a fixed command)
   ansible.builtin.template:
     src: sshd_config.j2

@@ -58,13 +58,42 @@ prints its fingerprint.
 ## Run it
 
 You need an account on the server that may use sudo (the playbook turns root logins off), and
-ansible-core 2.17 or newer on your computer (CI uses the version in
-`deploy/ansible/requirements.lock`).
+ansible-core 2.17 or newer on your computer. The version CI uses, from the lock beside this file,
+into a venv (the commands here run in `deploy/ansible`):
+
+```sh
+python3 -m venv ~/.venvs/paseka-ansible
+~/.venvs/paseka-ansible/bin/pip install --require-hashes --no-deps -r requirements.lock
+```
+
+A fresh VPS usually has only root. Make the admin account as root first; it logs in with the key
+only, so give it sudo without a password (or set a password and run the playbook with `-K`):
+
+```sh
+adduser --disabled-password --gecos "" admin
+usermod -aG sudo admin
+echo 'admin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-admin && chmod 0440 /etc/sudoers.d/90-admin
+```
+
+The first run may then connect as root and name the admin account; every later run connects as
+the admin account:
 
 ```sh
 cp inventory.example.ini inventory.ini   # fill in the address and account
 ansible-playbook -i inventory.ini hardening.yml
+# first run as root on a fresh VPS:
+ansible-playbook -i inventory.ini hardening.yml -e ansible_user=root -e paseka_hardening_admin_user=admin
 ```
+
+### apt during the run
+
+A fresh host's own apt jobs restart services, `ssh.service` among them, at their first chance:
+`apt-daily` and unattended-upgrades fire soon after the first boot, and needrestart restarts what
+an upgrade touched. So right after the preflight the run stops apt's timers (they start again at
+its end, also after a failure), waits for a job already running (`paseka_hardening_apt_wait`),
+installs the pending upgrades itself and holds needrestart for the whole run. When the upgrade
+asks for a reboot and sshd does not run the role's settings yet, as on the first run on a fresh
+host, the run reboots the host once and goes on; later runs only say that a reboot is pending.
 
 The first run may connect with your current (classic) key; it authorizes the post-quantum key's
 `.pub`. Every later run connects with the post-quantum key:
@@ -106,6 +135,9 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
 | `paseka_hardening_fail2ban_ignoreip` | `[]` | addresses fail2ban never bans |
 | `paseka_hardening_openssh_source` | `auto` | `distro` or `backport` |
 | `paseka_hardening_auto_reboot` | `false` | reboot after updates that need it, at `_auto_reboot_time` |
+| `paseka_hardening_upgrade` | `true` | install the pending upgrades before any change |
+| `paseka_hardening_reboot_if_required` | `true` | reboot once when they need it, only before sshd first switches |
+| `paseka_hardening_apt_wait` | `1800` | seconds to wait for an apt job that already runs |
 | `paseka_hardening_firewall`, `_fail2ban`, `_auto_updates` | `true` | turn a part off |
 
 ## What it changes on the server

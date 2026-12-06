@@ -66,6 +66,15 @@ paseka_hardening_fail2ban_findtime: 10m
 paseka_hardening_fail2ban_bantime: 1h
 paseka_hardening_fail2ban_ignoreip: []
 
+# apt during the run (tasks/apt.yml): apt's timers are stopped until the end, and a job of
+# apt-daily or unattended-upgrades already running is waited for up to this many seconds.
+paseka_hardening_apt_wait: 1800
+# Install the upgrades already pending (apt dist-upgrade) before any change, needrestart held.
+paseka_hardening_upgrade: true
+# Reboot once when that upgrade asks for it (/run/reboot-required), only while sshd is not the
+# role's yet (the first run on a fresh host) and never in a container; otherwise the run says so.
+paseka_hardening_reboot_if_required: true
+
 # Automatic security updates (unattended-upgrades with the distribution's security origins).
 paseka_hardening_auto_updates: true
 paseka_hardening_auto_reboot: false
