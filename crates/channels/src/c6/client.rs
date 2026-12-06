@@ -67,25 +67,39 @@ impl fmt::Display for Error {
     }
 }
 
-/// How the C6 error message of a call the engine refuses while it drains starts: its
-/// `serve::STOPPING`, answered with code `internal` to a call that would start a turn
-/// (ADR-0170 section 2).
+/// How the C6 error message of the draining engine starts: its `serve::STOPPING` and
+/// `serve::HANDED_BACK`, answered with code `internal` (ADR-0170, amendment of 2026-12-06).
 pub const STOPPING: &str = "the engine is stopping";
 
 impl Error {
-    /// Whether the call found no engine to take it: no socket, a refused connection or one
-    /// closed before any byte of the answer ([`Error::Unreachable`]), as while the engine is
-    /// stopped or not listening yet, or the drain's refusal ([`STOPPING`]). No running engine
-    /// took the call, so it may be made again once the engine is back.
-    pub fn engine_away(&self) -> bool {
+    /// Whether the engine answered that it drains at a stop and took nothing (ADR-0170): the C6
+    /// error `stopping`, or `internal` with a message that starts with [`STOPPING`]. To a call
+    /// that would start a turn this is its refusal; to `turn_events` it hands back a queued turn
+    /// that never ran and never will.
+    pub fn stopping(&self) -> bool {
         match self {
-            Self::Unreachable(_) => true,
+            Self::Remote {
+                code: ErrorCode::Stopping,
+                ..
+            } => true,
+            // Compatibility with v0.1.0-alpha.9: its engine, and the engine of this release so
+            // that an alpha.9 channel still holds the turn, answer the drain with code
+            // `internal` and this text; the code `stopping` replaces it once alpha.9 is no
+            // longer supported.
             Self::Remote {
                 code: ErrorCode::Internal,
                 message,
             } => message.starts_with(STOPPING),
             _ => false,
         }
+    }
+
+    /// Whether the call found no engine to take it: no socket, a refused connection or one
+    /// closed before any byte of the answer ([`Error::Unreachable`]), as while the engine is
+    /// stopped or not listening yet, or the drain's refusal ([`Error::stopping`]). No running
+    /// engine took the call, so it may be made again once the engine is back.
+    pub fn engine_away(&self) -> bool {
+        matches!(self, Self::Unreachable(_)) || self.stopping()
     }
 }
 
@@ -263,7 +277,9 @@ impl Client {
     ///
     /// # Errors
     /// [`Error`]; a page whose turn or event numbers do not follow the request, or whose
-    /// events lack the payload of their type, is [`Error::Malformed`].
+    /// events lack the payload of their type, is [`Error::Malformed`]. A queued turn the
+    /// draining engine handed back unstarted is [`Error::stopping`]: it never runs, and its
+    /// caller submits it again once the engine is back.
     pub fn turn_events(
         &self,
         request: &TurnEventsRequest,

@@ -133,6 +133,7 @@ its code.
 | `not_found` | 404 | A method other than `POST`, or a path other than `/v1/<name>` of a C6 method the adapter serves (`inject`, `is_idle`, `status`); `submit_turn`, `turn_events`, `interrupt`, `set_route`, `inbox_turns` and `report_delivery` included |
 | `too_large` | 413 | Head over 8,192 bytes or body over 524,288 bytes |
 | `internal` | 500 | The runtime or the adapter failed |
+| `stopping` | 503 | Never from an adapter: reserved for the engine `paseka-engine` draining at a stop, to calls an adapter answers `404 not_found` (ADR-0170) |
 
 - `message` is a short diagnostic for logs. It MUST NOT echo the prompt or the lease.
 - A busy runtime is not an error: `inject` answers `200` with `accepted: false` (section 5.2).
@@ -316,7 +317,7 @@ the 15 s delay of step 5:
 | `Timeout` | Unknown; a turn may have started | `renew` and replay `inject` with the same `attempt`; the replay answers the recorded turn |
 | `Malformed`, `Invalid` | Unknown; the adapter broke the wire (an adapter defect) | `renew` and replay `inject` with the same `attempt` |
 | `Remote` `internal` | Refused; no turn started | `retry` |
-| `Remote` `bad_request`, `forbidden`, `not_found`, `too_large` | Refused; no turn started (an adapter or deployment fault) | `retry` |
+| `Remote` `bad_request`, `forbidden`, `not_found`, `too_large`, `stopping` | Refused; no turn started (an adapter or deployment fault) | `retry` |
 
 Every failed `inject` writes the one fixed stderr line of ADR-0036 section 1, which names no
 error class; a replay runs on the next 2 s tick. The client never retries a call itself. The

@@ -86,6 +86,15 @@ fn json_of(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("fixture is JSON")
 }
 
+/// The status line fixed for an `Error` code (ADR-0008; `stopping`: ADR-0170).
+fn status_line(code: &Value) -> &'static str {
+    match code.as_str() {
+        Some("not_found") => "404 Not Found",
+        Some("stopping") => "503 Service Unavailable",
+        other => panic!("no status line for the Error code {other:?}"),
+    }
+}
+
 /// Compact JSON with keys sorted at every level.
 fn canonical(value: &Value) -> Vec<u8> {
     fn sorted(value: &Value) -> Value {
@@ -192,11 +201,14 @@ fn each_invalid_response_fixture_is_refused_as_invalid() {
 #[test]
 fn an_error_answer_carries_its_code() {
     for (name, bytes) in fixtures("valid", "Error") {
-        let (out, _) = exchange(response("404 Not Found", &bytes), Client::is_idle);
+        let want: Value = json_of(&bytes);
+        let (out, _) = exchange(
+            response(status_line(&want["code"]), &bytes),
+            Client::is_idle,
+        );
         let Err(Error::Remote { code, message }) = out else {
             panic!("{name}: {out:?}");
         };
-        let want: Value = json_of(&bytes);
         assert_eq!(json!(code.as_str()), want["code"], "{name}");
         assert_eq!(json!(message), want["message"], "{name}");
     }

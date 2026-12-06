@@ -22,11 +22,13 @@
     },
     {
       "name": "submit_turn",
+      "description": "A runtime that drains at a stop starts no turn and answers the drain's error (`ErrorCode`, ADR-0170).",
       "input": "#/$defs/SubmitTurnRequest",
       "output": "#/$defs/SubmitTurnResponse"
     },
     {
       "name": "turn_events",
+      "description": "A queued turn that a draining runtime handed back unstarted, as its session's running turn ended, answers the drain's error (`ErrorCode`): it never runs, and its caller submits it again once the runtime is back (ADR-0170, amendment of 2026-12-06).",
       "input": "#/$defs/TurnEventsRequest",
       "output": "#/$defs/TurnEventsPage"
     },
@@ -53,13 +55,13 @@
     },
     {
       "name": "rerun_detached",
-      "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn it never detached is `not_found`; one that runs, that ended other than `interrupted` (a `lost` one among them: it never runs again), or that it holds only in its journal is `bad_request`.",
+      "description": "Runs a detached turn that an `interrupt` stopped again, under the same id, as a new turn of its background session, and answers it `running` (ADR-0140 section 3). A turn it never detached is `not_found`; one that runs, that ended other than `interrupted` (a `lost` one among them: it never runs again), or that it holds only in its journal is `bad_request`. A runtime that drains at a stop answers the drain's error (`ErrorCode`, ADR-0170).",
       "input": "#/$defs/DetachedTurnRequest",
       "output": "#/$defs/DetachedTurn"
     },
     {
       "name": "answer_detached",
-      "description": "Runs one more turn of a detached turn that has ended, under the same id, as a new turn of its background session whose input is the owner's answer `text`, and answers it `running` (ADR-0140 section 11): the answer to the question its card asked, whose end is the card's result. A turn it never detached is `not_found`; one that runs, one that ended `lost` (it never runs again) or one it holds only in its journal is `bad_request`.",
+      "description": "Runs one more turn of a detached turn that has ended, under the same id, as a new turn of its background session whose input is the owner's answer `text`, and answers it `running` (ADR-0140 section 11): the answer to the question its card asked, whose end is the card's result. A turn it never detached is `not_found`; one that runs, one that ended `lost` (it never runs again) or one it holds only in its journal is `bad_request`. A runtime that drains at a stop answers the drain's error (`ErrorCode`, ADR-0170).",
       "input": "#/$defs/AnswerDetachedRequest",
       "output": "#/$defs/DetachedTurn"
     },
@@ -198,13 +200,14 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; the HTTP status of each is fixed in ADR-0008.",
+      "description": "Error class; the HTTP status of each is fixed in ADR-0008, 503 for `stopping`. The drain's error is `stopping`, or `internal` with a message that starts with `the engine is stopping`, which a client takes the same way: the runtime drains at a stop and took nothing (ADR-0170, amendment of 2026-12-06), to a call that would start a turn or to `turn_events` of a queued turn it handed back unstarted; the caller makes the call again, or submits that turn again, once the runtime is back. The engine answers the drain with `internal` while v0.1.0-alpha.9, whose C6 clients do not parse `stopping`, is supported.",
       "enum": [
         "bad_request",
         "forbidden",
         "not_found",
         "too_large",
-        "internal"
+        "internal",
+        "stopping"
       ]
     },
     "InjectRequest": {

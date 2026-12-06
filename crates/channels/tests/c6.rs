@@ -489,6 +489,20 @@ fn a_refused_alias_shows_the_engines_message() {
 
 /// The engine's C6 error message for a turn refused while it drains (ADR-0170 section 2).
 const STOPPING: &str = "the engine is stopping; send it again once the engine is back";
+/// Its message for the events of a queued turn it handed back unstarted.
+const HANDED_BACK: &str =
+    "the engine is stopping and handed this queued turn back unstarted; submit it again";
+
+/// The draining engine's refusal of a turn: code `internal` and [`STOPPING`], as in
+/// v0.1.0-alpha.9.
+fn refused() -> Answer {
+    error(500, "internal", STOPPING)
+}
+
+/// The `turn_events` answer of a queued turn the draining engine handed back unstarted.
+fn handed_back() -> Answer {
+    error(500, "internal", HANDED_BACK)
+}
 
 /// A hold of at most `max` jobs, each for at most `wait`, tried again every 20 ms.
 fn quick_hold(wait: Duration, max: usize) -> Hold {
@@ -563,8 +577,8 @@ fn a_turn_the_draining_engine_refuses_is_submitted_again_and_answered_once() {
     let engine = FakeC6::start_with(
         &h.socket.0,
         vec![
-            ("submit_turn", error(500, "internal", STOPPING)),
-            ("submit_turn", error(500, "internal", STOPPING)),
+            ("submit_turn", refused()),
+            ("submit_turn", refused()),
             ("submit_turn", accepted(0)),
             ("turn_events", answered("t-0", "done")),
         ],
@@ -573,6 +587,157 @@ fn a_turn_the_draining_engine_refuses_is_submitted_again_and_answered_once() {
     h.bot.wait_sent(1);
     assert_eq!(h.finish(), [sent(7, "done")]);
     assert_eq!(prompts(&engine), ["hello", "hello", "hello"]);
+    assert_eq!(cursors(&engine), [("t-0".to_owned(), 0)]);
+}
+
+#[test]
+fn a_queued_turn_the_draining_engine_hands_back_is_submitted_again_and_answered_once() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
+    script_sends(&h.bot, 2);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", accepted(0)),
+            ("submit_turn", accepted(1)),
+            ("turn_events", answered("t-0", "one")),
+            ("turn_events", handed_back()),
+            ("submit_turn", refused()),
+            ("submit_turn", accepted(2)),
+            ("turn_events", answered("t-2", "two")),
+        ],
+    );
+    h.turn(7, "first", None);
+    h.turn(8, "second", None);
+    h.bot.wait_sent(2);
+    assert_eq!(h.finish(), [sent(7, "one"), sent(8, "two")]);
+    assert_eq!(prompts(&engine), ["first", "second", "second", "second"]);
+    assert_eq!(
+        cursors(&engine),
+        [
+            ("t-0".to_owned(), 0),
+            ("t-1".to_owned(), 0),
+            ("t-2".to_owned(), 0)
+        ]
+    );
+}
+
+#[test]
+fn the_code_stopping_holds_a_refused_turn_and_hands_back_a_queued_one_as_the_text_does() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
+    script_sends(&h.bot, 1);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", error(503, "stopping", "draining")),
+            ("submit_turn", accepted(0)),
+            ("turn_events", error(503, "stopping", "handed back")),
+            ("submit_turn", accepted(1)),
+            ("turn_events", answered("t-1", "done")),
+        ],
+    );
+    h.turn(7, "hello", None);
+    h.bot.wait_sent(1);
+    assert_eq!(h.finish(), [sent(7, "done")]);
+    assert_eq!(prompts(&engine), ["hello", "hello", "hello"]);
+    assert_eq!(
+        cursors(&engine),
+        [("t-0".to_owned(), 0), ("t-1".to_owned(), 0)]
+    );
+}
+
+#[test]
+fn a_handed_back_turn_goes_to_the_engine_before_a_later_held_one() {
+    // The first retry comes long after the hand-back.
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        Hold {
+            wait: Duration::from_secs(30),
+            max: 20,
+            retry: Duration::from_secs(1),
+        },
+    );
+    script_sends(&h.bot, 3);
+    let first_read = Gate::new();
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("submit_turn", accepted(0)),
+            ("submit_turn", accepted(1)),
+            ("submit_turn", refused()),
+            ("submit_turn", accepted(2)),
+            ("submit_turn", accepted(3)),
+            ("turn_events", Answer::Held(first_read.clone())),
+            ("turn_events", handed_back()),
+            ("turn_events", answered("t-2", "two")),
+            ("turn_events", answered("t-3", "three")),
+        ],
+    );
+    h.turn(7, "first", None);
+    h.turn(8, "second", None);
+    h.turn(9, "third", None);
+    // Three submissions, the third refused and held, and the read of the first turn.
+    engine.wait_for(4);
+    first_read.open(answered("t-0", "one"));
+    h.bot.wait_sent(3);
+    assert_eq!(
+        h.finish(),
+        [sent(7, "one"), sent(8, "two"), sent(9, "three")]
+    );
+    assert_eq!(
+        prompts(&engine),
+        ["first", "second", "third", "second", "third"]
+    );
+}
+
+#[test]
+fn a_turn_handed_back_after_new_starts_the_new_session_when_submitted_again() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_secs(30), 20),
+    );
+    script_sends(&h.bot, 2);
+    let engine = FakeC6::start_with(
+        &h.socket.0,
+        vec![
+            ("status", status(false, 0, true)),
+            ("submit_turn", accepted(0)),
+            ("turn_events", handed_back()),
+            ("submit_turn", accepted(1)),
+            ("turn_events", answered("t-1", "hi")),
+        ],
+    );
+    h.command(7, Command::New);
+    h.turn(8, "hello", None);
+    h.bot.wait_sent(2);
+    let shown = h.finish();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert!(shown.contains(&sent(8, "hi")), "{shown:?}");
+    let turns = bodies(&engine, "submit_turn");
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(turns.iter().all(|t| t["new"] == json!(true)), "{turns:?}");
+}
+
+#[test]
+fn a_handed_back_turn_the_engine_never_takes_again_gets_the_restarting_reply_once() {
+    let mut h = Harness::holding(
+        Duration::from_secs(2),
+        quick_hold(Duration::from_millis(200), 20),
+    );
+    script_sends(&h.bot, 1);
+    let mut scripts = vec![("submit_turn", accepted(0)), ("turn_events", handed_back())];
+    scripts.extend((0..100).map(|_| ("submit_turn", refused())));
+    let engine = FakeC6::start_with(&h.socket.0, scripts);
+    h.turn(7, "hello", None);
+    h.bot.wait_sent(1);
+    assert_eq!(h.finish(), [sent(7, en(FailureReply::EngineRestarting))]);
+    let submitted = prompts(&engine);
+    assert!(submitted.len() >= 2, "{submitted:?}");
     assert_eq!(cursors(&engine), [("t-0".to_owned(), 0)]);
 }
 
