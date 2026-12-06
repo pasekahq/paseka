@@ -121,3 +121,48 @@ accepting or polling:
 - The `turn_events` reader takes the `TurnId` of `submit_turn` to deliver a turn's texts and
   drives the typing indicator around it.
 - C6 0.4.0 carries no attachments: a photo-only turn's prompt is its image notes (section 8).
+
+## Amendment of 2026-12-06: the engine thread holds work while the engine is away
+
+Date: 2026-12-06
+
+Section 5 answered every failed call at once, so a message sent while the engine restarted (an
+upgrade, `systemctl restart`, a crash restart) or drained at a stop (ADR-0170 section 2) got the
+engine-unreachable notice, though the engine was back within seconds. This amendment is the
+follow-up ADR-0170 names under its consequences and replaces its sentences on the channel's
+engine-failure text there; the reference keeps follow-ups across a gateway restart in queue mode
+(`gateway/run.py` `_queue_during_drain_enabled`), and this is that behaviour for a channel in its
+own process.
+
+- **Away, not failed.** A call finds the engine away (`c6::Error::engine_away`) when the socket is
+  missing, the connection is refused or closed before any byte of the answer
+  (`Error::Unreachable`), or the engine answers code `internal` with a message starting `the engine
+  is stopping` (its `serve::STOPPING`). No running engine took such a call, so it may be made again.
+  A timeout, a wrong peer uid, a malformed answer, any other C6 error, a full queue and every
+  failure of an accepted turn stay section 5's failures with their replies.
+- **Hold.** A turn or command whose call finds the engine away is held by the `engine` thread,
+  and so is every later one while any is held: they keep arrival order and nothing goes to the
+  owner. The oldest is tried again every second; once the engine takes it, the next ones follow
+  in order, so each reaches the engine once. A voice turn's transcripts are echoed when it arrives,
+  not on each attempt.
+- **Bounds** (`tg::Hold::DEFAULT`). A job is held at most 180 s from its arrival: the engine
+  units' `TimeoutStopSec`, which covers the longest drain (150 s), and the restart 2 s after it.
+  At most 20 jobs are held; a job that finds them all taken is answered at once. A job past either
+  bound gets one reply instead of the engine-unreachable notice: `FailureReply::EngineRestarting`,
+  `` ⏳ The paseka engine is restarting or unavailable, so this message did not reach it. Send it
+  again in a minute; if this repeats, run `paseka doctor` on the server. `` for `en`, its Russian in
+  the locale file `crates/channels/src/tg/restarting.ru.txt` for `ru`.
+- **The channel's own stop.** Held work lives in memory only. At a stop the `engine` thread tries
+  the held jobs once more and answers the rest with the same reply at once, without waiting for
+  the engine. Their updates' offset is confirmed as before (ADR-0032), so a restarted channel
+  neither loses them unanswered nor submits them a second time. Holding them across the restart
+  instead would mean not confirming their updates, which replays the other updates of the batch
+  (stash requests, notices) on the next start. A channel killed while it holds work loses it, as
+  it loses any queued job.
+- **Logs.** One stderr line when a job is held (with the error of the refused call), when a held
+  job is handed to the engine (with how long it waited) and when one is given up (with why); each
+  names the job by its message and chat, never by its text.
+- Tests: `crates/channels/tests/c6.rs` (an engine away and back gets the held turns and a command
+  once each in order; the drain's refusal is submitted again; the wait and the cap give the
+  restarting reply; a stop answers a held turn at once in the install language; a timeout, an
+  error answer and a full queue keep the engine-unreachable notice).

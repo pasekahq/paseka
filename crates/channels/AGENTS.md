@@ -56,4 +56,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   answer and the event from the locale files `tg/r2.en.txt` and `tg/r2.ru.txt`; deleting the token
   deletes the entry. Tests: `tests/stash.rs`, `tests/r2.rs`.
 - `uds` is the one client of the modules' Unix-socket HTTP wire; the C1 and C6 clients build on it.
+- A turn or command whose C6 call finds the engine away (`c6::Error::engine_away`: no socket, a
+  refused or closed connection, the drain's `the engine is stopping`) is held by `tg::Link`'s
+  `engine` thread in arrival order and handed over once the engine is back, within `tg::Hold`;
+  past it, or at the channel's stop, it gets `FailureReply::EngineRestarting` (ADR-0033, amendment
+  of 2026-12-06). Every other failure keeps its reply. The log names a held job by message and
+  chat, never by its text.
 - Check: `python3 -m ci.broad_check` from the repository root.

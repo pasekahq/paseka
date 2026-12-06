@@ -67,6 +67,28 @@ impl fmt::Display for Error {
     }
 }
 
+/// How the C6 error message of a call the engine refuses while it drains starts: its
+/// `serve::STOPPING`, answered with code `internal` to a call that would start a turn
+/// (ADR-0170 section 2).
+pub const STOPPING: &str = "the engine is stopping";
+
+impl Error {
+    /// Whether the call found no engine to take it: no socket, a refused connection or one
+    /// closed before any byte of the answer ([`Error::Unreachable`]), as while the engine is
+    /// stopped or not listening yet, or the drain's refusal ([`STOPPING`]). No running engine
+    /// took the call, so it may be made again once the engine is back.
+    pub fn engine_away(&self) -> bool {
+        match self {
+            Self::Unreachable(_) => true,
+            Self::Remote {
+                code: ErrorCode::Internal,
+                message,
+            } => message.starts_with(STOPPING),
+            _ => false,
+        }
+    }
+}
+
 impl From<Fault> for Error {
     fn from(fault: Fault) -> Self {
         match fault {

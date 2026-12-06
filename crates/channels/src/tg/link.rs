@@ -3,15 +3,17 @@
 //! straight to the owner; turns and commands go to the engine on a thread of their own, which
 //! echoes a turn's voice transcripts to the owner before submitting it, whose replies and
 //! failures reach the owner through the [`Outbox`], and every accepted turn is read to its end
-//! by its chat's reader.
+//! by its chat's reader. While the engine is away (draining at a stop, restarting, not up yet)
+//! that thread holds the turns and commands in arrival order and hands them over once it is
+//! back, within the bounds of a [`Hold`] (ADR-0033, amendment of 2026-12-06).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::process;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
@@ -35,6 +37,36 @@ pub struct Counts {
     pub notices: u64,
 }
 
+/// How the engine thread holds the owner's turns and commands while the engine cannot take
+/// them ([`c6::Error::engine_away`]): it drains at a stop (ADR-0170), restarts or is not
+/// listening yet. The held ones go to the engine in arrival order once it takes the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hold {
+    /// Longest wait of a job from its arrival at the engine thread; then it gets
+    /// [`FailureReply::EngineRestarting`].
+    pub wait: Duration,
+    /// Most jobs held at once; a job that finds them all taken gets that reply at once.
+    pub max: usize,
+    /// Pause between two attempts of the oldest held job.
+    pub retry: Duration,
+}
+
+impl Hold {
+    /// 180 s, the engine units' `TimeoutStopSec`: the longest drain (150 s), the restart 2 s
+    /// after it and the start; 20 jobs; an attempt a second.
+    pub const DEFAULT: Self = Self {
+        wait: Duration::from_secs(180),
+        max: 20,
+        retry: Duration::from_secs(1),
+    };
+}
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 enum Job {
     Turn(Turn),
     Command {
@@ -42,6 +74,40 @@ enum Job {
         message_id: i64,
         command: Command,
     },
+}
+
+impl Job {
+    fn chat_id(&self) -> i64 {
+        match self {
+            Self::Turn(turn) => turn.chat_id,
+            Self::Command { chat_id, .. } => *chat_id,
+        }
+    }
+
+    /// The message a reply to the job replies to.
+    fn reply_to(&self) -> Option<i64> {
+        match self {
+            Self::Turn(turn) => turn.message_id,
+            Self::Command { message_id, .. } => Some(*message_id),
+        }
+    }
+
+    /// How a log line names the job: never by its text.
+    fn label(&self) -> String {
+        match self {
+            Self::Turn(Turn {
+                chat_id,
+                message_id: Some(id),
+                ..
+            }) => format!("the turn of message {id} of chat {chat_id}"),
+            Self::Turn(turn) => format!("an internal turn of chat {}", turn.chat_id),
+            Self::Command {
+                chat_id,
+                message_id,
+                ..
+            } => format!("the command of message {message_id} of chat {chat_id}"),
+        }
+    }
 }
 
 /// Hands turns and commands to the `engine` thread, which makes the C6 calls in order, so the
@@ -56,9 +122,9 @@ pub struct Link {
 }
 
 impl Link {
-    /// Starts the engine thread over `client`; replies and notices go out through `outbox`,
-    /// with the dates of `/status` in `zone` and the failure replies in `language`, and voice
-    /// transcripts are echoed when `echo_transcripts` holds.
+    /// Starts the engine thread over `client` with [`Hold::DEFAULT`]; replies and notices go
+    /// out through `outbox`, with the dates of `/status` in `zone` and the failure replies in
+    /// `language`, and voice transcripts are echoed when `echo_transcripts` holds.
     ///
     /// # Errors
     /// The thread could not be spawned.
@@ -68,6 +134,28 @@ impl Link {
         zone: Zone,
         language: Language,
         echo_transcripts: bool,
+    ) -> io::Result<Self> {
+        Self::start_holding(
+            client,
+            outbox,
+            zone,
+            language,
+            echo_transcripts,
+            Hold::DEFAULT,
+        )
+    }
+
+    /// [`Self::start`] whose engine thread holds work for an engine away by `hold`.
+    ///
+    /// # Errors
+    /// The thread could not be spawned.
+    pub fn start_holding(
+        client: c6::Client,
+        outbox: Outbox,
+        zone: Zone,
+        language: Language,
+        echo_transcripts: bool,
+        hold: Hold,
     ) -> io::Result<Self> {
         let (jobs, inbox) = mpsc::channel();
         let worker = Worker {
@@ -79,7 +167,11 @@ impl Link {
             outbox: outbox.clone(),
             zone,
             engine_failed: FailureReply::EngineUnreachable.text(language),
+            restarting: FailureReply::EngineRestarting.text(language),
             echo_transcripts,
+            hold,
+            held: VecDeque::new(),
+            next_try: Instant::now(),
         };
         let worker = spawn_vital("engine", move || worker.run(&inbox))?;
         Ok(Self {
@@ -106,7 +198,8 @@ impl Link {
     }
 
     /// Waits until every queued turn and command has been handed to the engine, then stops
-    /// reading the turns at once.
+    /// reading the turns at once. A job still held for an engine that is away gets
+    /// [`FailureReply::EngineRestarting`] at once: the stop does not wait for the engine.
     ///
     /// # Errors
     /// [`Closed`] when the engine thread ended abnormally.
@@ -212,7 +305,13 @@ struct Worker {
     outbox: Outbox,
     zone: Zone,
     engine_failed: &'static str,
+    restarting: &'static str,
     echo_transcripts: bool,
+    hold: Hold,
+    /// The jobs waiting for the engine in arrival order, each with when it arrived.
+    held: VecDeque<(Job, Instant)>,
+    /// When the oldest held job is tried again.
+    next_try: Instant,
 }
 
 /// The session of each chat that sent work, on one client.
@@ -231,36 +330,150 @@ impl Sessions {
 
 impl Worker {
     fn run(mut self, inbox: &Receiver<Job>) {
-        for job in inbox {
-            match job {
-                Job::Turn(turn) => self.turn(&turn),
-                Job::Command {
-                    chat_id,
-                    message_id,
-                    command,
-                } => self.command(chat_id, message_id, &command),
+        loop {
+            let received = if self.held.is_empty() {
+                inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                inbox.recv_timeout(self.next_try.saturating_duration_since(Instant::now()))
+            };
+            match received {
+                Ok(job) => self.arrive(job),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
+            // Due also while jobs keep arriving.
+            if !self.held.is_empty() && Instant::now() >= self.next_try {
+                self.retry();
+            }
+        }
+        // The stop: what the engine takes now goes, the rest is answered.
+        self.hand_over();
+        for (job, since) in std::mem::take(&mut self.held) {
+            let why = format!(
+                "held {} s, the channel is stopping",
+                since.elapsed().as_secs()
+            );
+            self.give_up(&job, &why);
         }
         self.followers.stop();
     }
 
-    fn turn(&mut self, turn: &Turn) {
-        if self.echo_transcripts {
-            for transcript in &turn.transcripts {
-                if let Err(e) = self
-                    .outbox
-                    .echo(turn.chat_id, format!("🎙️ \"{transcript}\""))
-                {
-                    eprintln!("paseka-tg: echo to chat {} dropped: {e}", turn.chat_id);
-                }
+    /// Takes `job` off the queue: echoes a turn's transcripts, then runs it, or holds it behind
+    /// the held ones.
+    fn arrive(&mut self, job: Job) {
+        if let Job::Turn(turn) = &job {
+            self.echo(turn);
+        }
+        let since = Instant::now();
+        if !self.held.is_empty() {
+            self.hold(job, since, None);
+            return;
+        }
+        if let Err(away) = self.attempt(&job) {
+            self.next_try = Instant::now() + self.hold.retry;
+            self.hold(job, since, Some(&away));
+        }
+    }
+
+    /// Holds `job`, which arrived at `since`, behind the held ones, or answers it when they
+    /// are at the cap; `away` is the refusal of its own attempt, if it had one.
+    fn hold(&mut self, job: Job, since: Instant, away: Option<&c6::Error>) {
+        let held = self.held.len();
+        if held >= self.hold.max {
+            self.give_up(&job, &format!("{held} already held"));
+            return;
+        }
+        match away {
+            Some(e) => eprintln!(
+                "paseka-tg: the engine cannot take {} yet ({e}); held, {} waiting",
+                job.label(),
+                held + 1
+            ),
+            None => eprintln!(
+                "paseka-tg: {} held behind {held} waiting for the engine",
+                job.label()
+            ),
+        }
+        self.held.push_back((job, since));
+    }
+
+    /// Hands the held jobs to the engine, then answers those held longer than the wait.
+    fn retry(&mut self) {
+        self.hand_over();
+        let now = Instant::now();
+        let wait = self.hold.wait;
+        let expired = self
+            .held
+            .iter()
+            .take_while(|(_, since)| now.saturating_duration_since(*since) >= wait)
+            .count();
+        let expired: Vec<_> = self.held.drain(..expired).collect();
+        for (job, since) in expired {
+            let why = format!(
+                "held {} s, the engine is still away",
+                now.saturating_duration_since(since).as_secs()
+            );
+            self.give_up(&job, &why);
+        }
+        self.next_try = now + self.hold.retry;
+    }
+
+    /// Runs the held jobs oldest first until the engine is away for one.
+    fn hand_over(&mut self) {
+        while let Some((job, since)) = self.held.pop_front() {
+            if self.attempt(&job).is_err() {
+                self.held.push_front((job, since));
+                return;
+            }
+            eprintln!(
+                "paseka-tg: held {} handed to the engine after {} s",
+                job.label(),
+                since.elapsed().as_secs()
+            );
+        }
+    }
+
+    /// Answers `job` with the restarting reply instead of handing it over, for `why`.
+    fn give_up(&self, job: &Job, why: &str) {
+        eprintln!("paseka-tg: {} given up: {why}", job.label());
+        deliver(&self.outbox, job.chat_id(), job.reply_to(), self.restarting);
+    }
+
+    /// Runs `job` on the engine: `Ok` once the engine took it or its failure was answered;
+    /// the error of a call the engine was away for, with nothing sent to the owner.
+    fn attempt(&mut self, job: &Job) -> Result<(), c6::Error> {
+        match job {
+            Job::Turn(turn) => self.turn(turn),
+            Job::Command {
+                chat_id,
+                message_id,
+                command,
+            } => self.command(*chat_id, *message_id, command),
+        }
+    }
+
+    fn echo(&self, turn: &Turn) {
+        if !self.echo_transcripts {
+            return;
+        }
+        for transcript in &turn.transcripts {
+            if let Err(e) = self
+                .outbox
+                .echo(turn.chat_id, format!("🎙️ \"{transcript}\""))
+            {
+                eprintln!("paseka-tg: echo to chat {} dropped: {e}", turn.chat_id);
             }
         }
+    }
+
+    fn turn(&mut self, turn: &Turn) -> Result<(), c6::Error> {
         let session = self.sessions.of(turn.chat_id);
         let accepted = session.submit_turn(turn);
         let failure = session.take_failure();
         let followed = match accepted {
             Ok(id) => self.followers.follow(turn.chat_id, turn.message_id, id),
             Err(e) => {
+                let failure = unless_away(failure)?;
                 failed(turn.chat_id, &e.message, failure.as_ref());
                 deliver(
                     &self.outbox,
@@ -268,7 +481,7 @@ impl Worker {
                     turn.message_id,
                     self.engine_failed,
                 );
-                return;
+                return Ok(());
             }
         };
         if let Err(e) = followed {
@@ -283,14 +496,20 @@ impl Worker {
                 self.engine_failed,
             );
         }
+        Ok(())
     }
 
     /// Runs `command`; an engine C6 error is the reply only for `/model <alias>`, as the
     /// reference shows a failed switch.
-    fn command(&mut self, chat_id: i64, message_id: i64, command: &Command) {
+    fn command(
+        &mut self,
+        chat_id: i64,
+        message_id: i64,
+        command: &Command,
+    ) -> Result<(), c6::Error> {
         let session = self.sessions.of(chat_id);
         let reply = run_command(session, command, &self.zone);
-        let failure = session.take_failure();
+        let failure = unless_away(session.take_failure())?;
         let text = match (reply, &failure) {
             (Ok(text), None | Some(c6::Error::Remote { .. })) => text,
             (Ok(_), Some(e)) => {
@@ -303,6 +522,15 @@ impl Worker {
             }
         };
         deliver(&self.outbox, chat_id, Some(message_id), text);
+        Ok(())
+    }
+}
+
+/// `failure` as it is, or its error when the engine was away for the call.
+fn unless_away(failure: Option<c6::Error>) -> Result<Option<c6::Error>, c6::Error> {
+    match failure {
+        Some(e) if e.engine_away() => Err(e),
+        other => Ok(other),
     }
 }
 

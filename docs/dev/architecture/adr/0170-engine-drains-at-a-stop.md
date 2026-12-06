@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-12-06
 Affects: crates/engine, deploy/systemd
 Amends: ADR-0029 (section 3, `serve` registers no handler), ADR-0028 (section 8, the rows on the queue across a restart and on the signals of `serve`), ADR-0042 (sections 6 and 7, the engine's stop)
+Amended by: ADR-0033 (amendment of 2026-12-06: the channel holds an owner message refused during the drain and submits it once the engine is back, instead of the engine-failure text)
 Relates to: ADR-0037 (windows 3 and 5: a turn cut by an engine restart ends `uncertain`), ADR-0036 (the delivery loop and its tick), ADR-0140 (section 3, a detached turn the engine stopped with it), ADR-0102 (background jobs), ADR-0114 (`deploy/bootstrap.sh` waits for the owner's turn before it restarts the engine)
 
 ## Context

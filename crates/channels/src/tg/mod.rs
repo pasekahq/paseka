@@ -22,7 +22,7 @@ pub use guest_gate::{
     Failure, GATE_TIMEOUT, GateWorker, GuestGate, GuestGateConfig, Route, Verdict, route,
 };
 pub use inbox::Inbox;
-pub use link::{Counts, Link, spawn_vital};
+pub use link::{Counts, Hold, Link, spawn_vital};
 pub use outbound::{Closed, Outbound, Outbox};
 pub use provider::FailureReply;
 pub use sent::SentTexts;
