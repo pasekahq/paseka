@@ -172,7 +172,6 @@ pub fn call(
         "activity_sleep_log" => crate::sleep::log(conn, ctx, host, &parse(args)?),
         "activity_sleep_correct" => crate::sleep::correct(ctx, host, &parse(args)?),
         "activity_sleep" => crate::sleep::report(ctx, host, &parse(args)?).map(Done::only),
-        crate::weight::EXPORT_TOOL => crate::weight::export(conn, &parse(args)?).map(Done::only),
         crate::source::DATA_TOOL => Err(invalid(format!(
             "{} is called by the host with a data event",
             crate::source::DATA_TOOL

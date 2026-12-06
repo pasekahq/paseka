@@ -113,6 +113,10 @@ fn run(
                     message: "the store is not migrated; enable the plugin again".to_owned(),
                 });
             }
+            store::current(&conn).map_err(|message| Fail {
+                code: RefusalCode::Unavailable,
+                message,
+            })?;
             let args = request.args.clone().unwrap_or_default();
             let host = request.may_call.then_some(host);
             let done = tools::call(&mut conn, &ctx, host, tool, &args)?;

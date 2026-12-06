@@ -4,7 +4,7 @@
 //! after the first sync with its preview, its import once, a refused key in the status, and the
 //! C12 records of `data.steps_day` and `data.workout` from a sync, an import and a replay; the
 //! weigh-ins (ADR-0165): on by default, read with the sync's days, every one with the history or
-//! once after an upgrade of an imported history, sent as `data.weight`, off by the setting, and
+//! once after a history imported without them, sent as `data.weight`, off by the setting, and
 //! a failed weigh-in request stopping nothing; the nights (ADR-0167 section 10): one request per
 //! date while `sleep` is subscribed, sent as `data.sleep`, the history read once, a gap filled and
 //! the stored nights replayed. Fictional data only.
@@ -789,11 +789,11 @@ fn weigh_ins_are_on_by_default_and_a_sync_sends_its_days_once() {
 }
 
 #[test]
-fn an_upgraded_garmin_with_its_history_imported_reads_every_weigh_in_once() {
-    let s = store("weigh-upgrade");
+fn after_a_history_imported_from_files_a_sync_reads_every_weigh_in_once() {
+    let s = store("weigh-files");
     let g = scripted();
     ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
-    // The history imported before weigh-ins existed (here from files, without the network).
+    // The history imported from files, without the network and without weigh-ins.
     let files = call(
         &g,
         &s,
@@ -1082,41 +1082,6 @@ fn a_fetching_run_without_the_subscribed_list_is_refused() {
     }
     assert_eq!(g.borrow().seen, Vec::<String>::new());
     ok(&call_on(&g, &s, "garmin_status", json!({}), None, 0));
-}
-
-#[test]
-fn an_upgraded_store_keeps_what_each_type_fetched_and_read() {
-    let s = store("sub-upgrade");
-    let g = scripted();
-    // The store as the first four migrations left it after a sync of 2026-11-29 and the history's
-    // import with every weigh-in.
-    let conn = paseka_plugin_garmin::store::open(&s.0).unwrap();
-    for (n, path) in paseka_plugin_garmin::store::migrations(PathBuf::from(package()).as_path())
-        .unwrap()
-        .into_iter()
-        .filter(|(n, _)| *n <= 4)
-    {
-        conn.execute_batch(&std::fs::read_to_string(path).unwrap())
-            .unwrap();
-        conn.execute_batch(&format!("PRAGMA user_version = {n}"))
-            .unwrap();
-    }
-    conn.execute(
-        "UPDATE sync SET last_ok_at = ?1, history = 'imported', weight_history = 'imported'",
-        [parse_date("2026-11-29").unwrap() * 86_400 + 43_200],
-    )
-    .unwrap();
-    drop(conn);
-    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
-    ok(&call(&g, &s, "garmin_sync", json!({}), true));
-    assert_eq!(
-        requests(&g),
-        [
-            steps("2026-11-28", "2026-11-30"),
-            activities("2026-11-27", "2026-11-30"),
-            "GET /weight-service/weight/range/2026-11-27/2026-11-30?includeAll=true".to_owned()
-        ]
-    );
 }
 
 /// Epoch milliseconds of the local time `YYYY-MM-DD HH:MM` at the UTC offset `offset` (seconds).

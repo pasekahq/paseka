@@ -6,15 +6,13 @@
 //!   `activity:hand:<id>` with the owner's words, after asking `data_query` for the same weight by
 //!   hand within the hour; whether it joins a scale's weigh-in is the layer's rule, not this one's;
 //! - `activity_weight_correct` calls `data_correct`;
-//! - `activity_weight` reads with `data_query`: the day's weight is the day's last record by time;
-//! - `activity_weight_export` answers the weigh-ins of the store's own tables (`weigh_in`,
-//!   `weigh_in_source`, `weigh_in_revision`) as the layer's import pages.
+//! - `activity_weight` reads with `data_query`: the day's weight is the day's last record by time.
 //!
 //! A weigh-in is not a kind: it has no day's sum, no goal and no place in the week's matrix.
 
 use std::fmt::Write as _;
 
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -24,16 +22,12 @@ use crate::layer::{CORRECT, HAND, QUERY, given, source_label};
 use crate::tools::{Calls, Ctx, Done, Fail, internal, invalid, not_found};
 use crate::{amount, layer, time};
 
-/// The tool the host calls to move the store's weigh-ins into the layer.
-pub const EXPORT_TOOL: &str = "activity_weight_export";
 /// How near in time the same weight by hand is a duplicate.
 pub const DUPLICATE_SECONDS: i64 = 3_600;
 /// The days `activity_weight` shows by default.
 pub const DEFAULT_DAYS: i64 = 90;
 /// The most days `activity_weight` shows.
 pub const MAX_DAYS: i64 = 366;
-/// The most weigh-ins one export page holds.
-pub const EXPORT_PAGE: usize = 100;
 /// The lightest and heaviest weight taken, grams.
 const MIN_GRAMS: i64 = 1_000;
 const MAX_GRAMS: i64 = 500_000;
@@ -43,13 +37,6 @@ const MAX_LISTED: usize = 60;
 const CHANGE_DAYS: i64 = 30;
 /// The first day a read of the whole history starts from.
 const EPOCH: &str = "1970-01-01";
-/// The store's revision reasons a source caused, by the layer's cause.
-const SOURCE_ADDED: [&str; 2] = [
-    "a second source of the same weigh-in",
-    "the owner logged the same weigh-in by hand",
-];
-const SOURCE_CHANGED: &str = "the source sent it again changed";
-const PRIMARY_CHANGED: &str = "the primary source changed";
 
 /// One live path of a weigh-in as the layer delivered it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -556,255 +543,4 @@ pub fn report(ctx: &Ctx, host: &mut Calls<'_>, args: &ReportArgs) -> Result<Valu
         "records": records,
         "count": count,
     }))
-}
-
-// ---------------------------------------------------------------------------------------------
-// The move into the layer
-
-/// The arguments of `activity_weight_export` (C12 `DataImport`).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExportArgs {
-    /// The type to move: only `weight`.
-    r#type: String,
-    /// The `next` of the page before.
-    #[serde(default)]
-    after: Option<String>,
-}
-
-/// A weigh-in as the store's tables keep it.
-struct Stored {
-    id: i64,
-    grams: i64,
-    at: i64,
-    local_at: String,
-    fixed: bool,
-    deleted: bool,
-}
-
-/// A path as `weigh_in_source` keeps it.
-struct StoredPath {
-    source_ref: String,
-    source: String,
-    origin: String,
-    grams: i64,
-    at: i64,
-    local_at: String,
-    source_type: Option<String>,
-    words: Option<String>,
-    seen_at: i64,
-}
-
-/// The UTC offset, whole minutes, of Unix time `at` whose local time `local_at` is written to the
-/// minute.
-fn offset_of(at: i64, local_at: &str) -> Result<i64, Fail> {
-    let local = time::parse_local(local_at)
-        .ok_or_else(|| internal(format!("a stored local time {local_at:?} is malformed")))?;
-    Ok(-(at - local).div_euclid(60) * 60)
-}
-
-/// The cause of a stored revision with `reason`; the last revision of a deleted weigh-in is its
-/// deletion.
-fn cause_of(reason: &str, deletion: bool) -> &'static str {
-    if SOURCE_ADDED.contains(&reason) {
-        "source_added"
-    } else if reason == SOURCE_CHANGED {
-        "source_changed"
-    } else if reason == PRIMARY_CHANGED {
-        "primary_changed"
-    } else if deletion {
-        "owner_deleted"
-    } else {
-        "owner_corrected"
-    }
-}
-
-/// The layer's `source_ref` of a stored path: the owner's `hand:<id>` is `activity:hand:<id>`.
-fn layer_ref(source_ref: &str) -> String {
-    if source_ref.starts_with("hand:") {
-        format!("activity:{source_ref}")
-    } else {
-        source_ref.to_owned()
-    }
-}
-
-/// The delivered record of a stored path in the type's form.
-fn delivered(p: &StoredPath) -> Result<Value, Fail> {
-    let mut d = json!({
-        "source_ref": layer_ref(&p.source_ref),
-        "at": time::rfc3339(p.at, offset_of(p.at, &p.local_at)?),
-        "at_local": p.local_at,
-        "day": p.local_at.get(..10).unwrap_or_default(),
-        "weight_g": p.grams,
-    });
-    let source_type = if p.source == HAND {
-        Some(&p.origin)
-    } else {
-        p.source_type.as_ref()
-    };
-    if let Some(t) = source_type {
-        d["source_type"] = json!(t);
-    }
-    if let Some(words) = &p.words {
-        d["words"] = json!(words);
-    }
-    Ok(d)
-}
-
-/// The previous version a stored revision keeps, in the layer's form.
-fn previous_of(id: i64, revision: i64, text: &str) -> Result<Value, Fail> {
-    let bad = || internal(format!("weigh-in {id}: revision {revision} is malformed"));
-    let p: Value = serde_json::from_str(text).map_err(|_| bad())?;
-    let at = p["at"].as_i64().ok_or_else(bad)?;
-    let local_at = p["local_at"].as_str().ok_or_else(bad)?;
-    Ok(json!({
-        "at": time::rfc3339(at, offset_of(at, local_at)?),
-        "at_local": local_at,
-        "day": p["day"].as_str().ok_or_else(bad)?,
-        "value": {"weight_g": p["grams"].as_i64().ok_or_else(bad)?},
-        "corrected": p["fixed"].as_bool().ok_or_else(bad)?,
-        "deleted": null,
-        "revision": revision,
-    }))
-}
-
-/// One weigh-in of the store as an import record: its shown time and value, every path and
-/// every revision.
-fn export_record(conn: &Connection, w: &Stored) -> Result<Value, Fail> {
-    let paths: Vec<StoredPath> = {
-        let mut stmt = conn.prepare(
-            "SELECT source_ref, source, origin, grams, at, local_at, source_type, words, seen_at
-             FROM weigh_in_source WHERE weigh_in_id = ?1 ORDER BY rowid",
-        )?;
-        let rows = stmt.query_map(params![w.id], |r| {
-            Ok(StoredPath {
-                source_ref: r.get(0)?,
-                source: r.get(1)?,
-                origin: r.get(2)?,
-                grams: r.get(3)?,
-                at: r.get(4)?,
-                local_at: r.get(5)?,
-                source_type: r.get(6)?,
-                words: r.get(7)?,
-                seen_at: r.get(8)?,
-            })
-        })?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let revisions: Vec<(i64, i64, String, String)> = {
-        let mut stmt = conn.prepare(
-            "SELECT revision, at, reason, previous FROM weigh_in_revision
-             WHERE weigh_in_id = ?1 ORDER BY revision",
-        )?;
-        let rows = stmt.query_map(params![w.id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let mut value = json!({"weight_g": w.grams});
-    let shown = paths
-        .iter()
-        .filter(|p| (p.grams, p.at, p.local_at.as_str()) == (w.grams, w.at, w.local_at.as_str()))
-        .min_by_key(|p| p.source == HAND);
-    if !w.fixed
-        && let Some(p) = shown
-        && let Some(t) = delivered(p)?.get("source_type")
-    {
-        value["source_type"] = t.clone();
-    }
-    let sources = paths
-        .iter()
-        .map(|p| {
-            Ok(json!({
-                "source": p.source,
-                "source_ref": layer_ref(&p.source_ref),
-                "delivered": delivered(p)?,
-                "first_seen": p.seen_at,
-                "last_seen": p.seen_at,
-                "removed": false,
-            }))
-        })
-        .collect::<Result<Vec<_>, Fail>>()?;
-    let last = revisions.len();
-    let revisions = revisions
-        .iter()
-        .enumerate()
-        .map(|(i, (revision, at, reason, previous))| {
-            let cause = cause_of(reason, w.deleted && i + 1 == last);
-            let mut r = json!({
-                "at": at,
-                "cause": cause,
-                "previous": previous_of(w.id, *revision, previous)?,
-            });
-            if cause.starts_with("owner_") {
-                r["reason"] = json!(reason);
-            }
-            Ok(r)
-        })
-        .collect::<Result<Vec<_>, Fail>>()?;
-    let mut record = json!({
-        "at": time::rfc3339(w.at, offset_of(w.at, &w.local_at)?),
-        "at_local": w.local_at,
-        "value": value,
-        "corrected": w.fixed,
-        "sources": sources,
-        "revisions": revisions,
-    });
-    if w.deleted {
-        record["deleted"] = json!("owner");
-    }
-    Ok(record)
-}
-
-/// `activity_weight_export`: one page (C12 `DataImportPage`) of the store's weigh-ins, live and
-/// deleted, by id after `after`, each with every path and every revision; hand refs `hand:<id>`
-/// become `activity:hand:<id>`.
-///
-/// # Errors
-/// A type other than `weight`, a malformed `after`, a malformed stored row, a store error.
-pub fn export(conn: &Connection, args: &ExportArgs) -> Result<Value, Fail> {
-    if args.r#type != "weight" {
-        return Err(invalid(format!(
-            "{EXPORT_TOOL} moves weight, not {}",
-            args.r#type
-        )));
-    }
-    let after = args
-        .after
-        .as_deref()
-        .map(|a| {
-            a.parse::<i64>()
-                .map_err(|_| invalid("after is the next of the page before"))
-        })
-        .transpose()?
-        .unwrap_or(0);
-    let stored: Vec<Stored> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id, grams, at, local_at, fixed, deleted FROM weigh_in
-             WHERE id > ?1 ORDER BY id LIMIT {}",
-            EXPORT_PAGE + 1
-        ))?;
-        let rows = stmt.query_map(params![after], |r| {
-            Ok(Stored {
-                id: r.get(0)?,
-                grams: r.get(1)?,
-                at: r.get(2)?,
-                local_at: r.get(3)?,
-                fixed: r.get(4)?,
-                deleted: r.get(5)?,
-            })
-        })?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let more = stored.len() > EXPORT_PAGE;
-    let page = &stored[..stored.len().min(EXPORT_PAGE)];
-    let records = page
-        .iter()
-        .map(|w| export_record(conn, w))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut answer = json!({"records": records});
-    if more && let Some(last) = page.last() {
-        answer["next"] = json!(last.id.to_string());
-    }
-    Ok(answer)
 }

@@ -22,7 +22,7 @@ use serde_json::{Map, Value, json};
 
 use super::core_settings::{
     EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
-    REMOVED_TONE, set_values,
+    set_values,
 };
 use super::{DEADLINE, Host, answer, is_day, lock, parse_hhmm, refusal};
 use crate::plugins::manifest::Package;
@@ -317,9 +317,9 @@ impl Host {
 
     /// Asks `package`'s `[goals]` tool for the logical day of now and stores its answer; a
     /// failure keeps the old row and is one audit line. A package without `[goals]`, or off,
-    /// loses its row. The first refresh of an enabled package after it was off, or never seen on
-    /// (a host upgraded to this rule), keeps the logical day as the one it was turned on; an
-    /// enable of a package that is on keeps the day it has.
+    /// loses its row. The first refresh of an enabled package after it was off, or never seen
+    /// before, keeps the logical day as the one it was turned on; an enable of a package that is
+    /// on keeps the day it has.
     pub fn refresh_goals(&self, package: &Package) {
         let name = package.name();
         let turned_on = format!("{TURNED_ON}{name}");
@@ -455,7 +455,6 @@ impl Host {
             offer: Some(GoalOffer {
                 id,
                 lang: if lang == "ru" { Lang::Ru } else { Lang::En },
-                tone: None,
                 items,
             }),
             none: None,
@@ -507,15 +506,6 @@ impl Host {
             None | Some(Value::Null) => {}
             Some(Value::Object(set)) => {
                 for (key, value) in set {
-                    if key == REMOVED_TONE {
-                        return Err(refusal(
-                            RefusalCode::NotFound,
-                            format!(
-                                "{key} was removed: the goal line speaks in your usual voice; \
-                                 keep the owner's wish about how it sounds in memory"
-                            ),
-                        ));
-                    }
                     if !GOAL_KEYS.contains(&key.as_str()) {
                         return Err(refusal(
                             RefusalCode::NotFound,

@@ -10,6 +10,15 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   that a file an earlier release wrote still started, are removed. A `paseka.toml` that holds
   either is refused with `unknown key <key>`; delete the line.
 
+## C12 0.5.0
+- Breaking (ADR-0175, the owner's directive of 2026-12-06: pre-alpha, zero users, no upgrade
+  paths): the move of a package's own records into the core's data layer is removed with the
+  hold that ordered it. `Writes.import` and its definitions `DataImport`, `DataImportPage`,
+  `DataImportRecord`, `DataImportSource`, `DataImportRevision`, `DataDeletion` and `DataCause`
+  are gone; `data_query` and `data_correct` are no longer refused `unavailable` for a type held
+  for an import. `GoalOffer.tone` and `GoalTone`, deprecated since 0.1.7, are gone. Every manifest
+  moves to `contract = "0.5.0"`.
+
 ## C6 0.23.0
 - `ErrorCode` value `stopping` (additive, ADR-0170, amendment of 2026-12-06), status 503: the
   runtime drains at a stop and took nothing, to a call that would start a turn or to

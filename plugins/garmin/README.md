@@ -51,11 +51,12 @@ Garmin's daily sleep has no nap list: `napTimeSeconds`, a total without an inter
 garmin writes no nap. A night Garmin scores again is sent again; the layer keeps it as a revision of
 Garmin's path.
 
-- `plugin.toml`: the manifest (C12 0.4.0): `rights.network` (one host), `rights.secrets`, the
+- `plugin.toml`: the manifest (C12 0.5.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`,
   `weight` and `sleep`.
 - `locale.json`: the Russian of the texts the program builds that are not in the manifest.
-- `schema/`: the store's migrations and the tools' schemas.
+- `schema/`: the store's migrations (a store older than v0.1.0-alpha.9's is refused) and the
+  tools' schemas.
 - `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync
   and its error, the key's expiry note, and the history's question ("Waiting for you").
 - `evals/`: the scenarios.

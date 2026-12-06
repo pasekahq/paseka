@@ -6,9 +6,7 @@
 //! `CallResult` added to `answers` there, or none without that file), `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
 //! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
-//! `args.events`, `fake_refuse` with a refusal, and `fake_import` by adding its args to `imports`
-//! in its store and answering page `args.after` (0 when absent) of the array `import.json` there,
-//! with `next` while more follow, or a refusal for a page that is not an object.
+//! `args.events`, and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -43,13 +41,6 @@ fn main() -> ExitCode {
     };
     if let Some(response) = answered {
         return match writeln!(out, "{response}").and_then(|()| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
-        };
-    }
-    if (request["op"].as_str(), tool) == (Some("call"), "fake_import") {
-        let response = import_page(&request);
-        return match response.and_then(|r| writeln!(out, "{r}").and_then(|()| out.flush())) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),
         };
@@ -145,35 +136,6 @@ fn relay(
         writeln!(kept, "{answer}")?;
     }
     Ok(answer)
-}
-
-/// The response of `fake_import`, after its args are added to `imports`.
-fn import_page(request: &Value) -> io::Result<Value> {
-    let store = Path::new(request["store"].as_str().unwrap_or_default());
-    let mut log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(store.join("imports"))?;
-    writeln!(log, "{}", request["args"])?;
-    let pages: Value = serde_json::from_str(&std::fs::read_to_string(store.join("import.json"))?)?;
-    let index = request["args"]["after"]
-        .as_str()
-        .map_or(Ok(0), str::parse::<usize>)
-        .map_err(io::Error::other)?;
-    let count = pages.as_array().map_or(0, Vec::len);
-    Ok(match &pages[index] {
-        Value::Object(page) => {
-            let mut page = page.clone();
-            if index + 1 < count {
-                page.insert("next".to_owned(), json!((index + 1).to_string()));
-            }
-            json!({"type": "response", "ok": true, "result": page})
-        }
-        _ => json!({
-            "type": "response", "ok": false,
-            "refusal": {"code": "unavailable", "message": "the fake's page is missing"},
-        }),
-    })
 }
 
 /// The answer of `fake_context`: the request's fields a test reads back.

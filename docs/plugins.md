@@ -73,7 +73,7 @@ in the plugin's entry, `type_hints`: readers of the core type do not see it.
 
 At install and at every enable the host refuses, with one line naming what is wrong, a package
 whose type is neither a core type nor `x.<author>.<type>`, that names a type twice in one table,
-whose `tool`, `replay` or `import` is not its own tool, that misses a required `tool` or `replay`,
+whose `tool` or `replay` is not its own tool, that misses a required `tool` or `replay`,
 that introduces a type without `author`, of another author or introduced by another installed
 package, whose schema file is missing or not of the flat form, or that declares an `[[event]]` or
 `[[on]]` in the namespace `data`.
@@ -96,8 +96,6 @@ with its records, whoever wrote them, whether it has a store, its registry rows 
 The paths it wrote into core types and other packages' types stay. A token of another state (a
 record filed since, another package in its place) is refused as stale and removes nothing. A
 removal cut short is finished by `plugin_remove` again while the package directory remains.
-Removing an importer that has not done its import ends the hold of the type: its writers' replays
-are called and its held records are filed.
 
 ## Nutrition (food and КБЖУ)
 

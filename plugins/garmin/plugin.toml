@@ -5,7 +5,7 @@
 # `<key>_ru` are one text per language.
 name = "garmin"
 version = "0.5.0"
-contract = "0.4.0"
+contract = "0.5.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"

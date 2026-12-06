@@ -1,7 +1,6 @@
 //! The core data layer (ADR-0167 sections 1 to 4, 7 and 10): typed records in
 //! `<plugins.state>/data.sqlite`, each with every path it came by and the revisions of what it
-//! shows, and the pages a package's import moves in. Only the process holding `host.lock` opens
-//! it; [`rule`] holds each type's merge rule.
+//! shows. Only the process holding `host.lock` opens it; [`rule`] holds each type's merge rule.
 
 mod rule;
 
@@ -18,12 +17,13 @@ pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserTyp
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
 
-/// The schema version this host writes into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: usize = 2;
+/// The schema version this host writes into `PRAGMA user_version`, the one of v0.1.0-alpha.9; a
+/// file of another version is refused (ADR-0175).
+pub const SCHEMA_VERSION: i64 = 2;
 
-/// The schema's migrations in order; migration `i` brings `user_version` to `i + 1`.
-const MIGRATIONS: [&str; SCHEMA_VERSION] = [
-    "
+/// The schema a new file is created with, the one v0.1.0-alpha.9 left after its migrations. A
+/// `mark` of kind `import` is an import of v0.1.0-alpha.9 that this host no longer runs.
+const SCHEMA: &str = "
 CREATE TABLE record (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,
@@ -70,23 +70,11 @@ CREATE TABLE revision (
 CREATE TABLE mark (
   package TEXT NOT NULL,
   type TEXT NOT NULL,
-  at INTEGER NOT NULL,
-  PRIMARY KEY (package, type)
-);
-",
-    "
-CREATE TABLE mark_of_kind (
-  package TEXT NOT NULL,
-  type TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('replay', 'import')),
   at INTEGER NOT NULL,
   PRIMARY KEY (package, type, kind)
 );
-INSERT INTO mark_of_kind (package, type, kind, at) SELECT package, type, 'replay', at FROM mark;
-DROP TABLE mark;
-ALTER TABLE mark_of_kind RENAME TO mark;
-",
-];
+";
 
 /// The most records one query answers.
 pub const MAX_LIMIT: usize = 500;
@@ -143,7 +131,7 @@ pub enum Cause {
     OwnerCorrected,
     /// The owner deleted it.
     OwnerDeleted,
-    /// A package's import moved it into the layer.
+    /// The import of v0.1.0-alpha.9 moved it into the layer; read, never written now.
     Imported,
 }
 
@@ -173,24 +161,6 @@ impl Cause {
         ]
         .into_iter()
         .find(|c| c.as_str() == text)
-    }
-}
-
-/// A package's one-time step for a type, kept in `mark`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
-    /// The writer's first replay of the type (ADR-0167 section 8).
-    Replay,
-    /// The package's import of the type (ADR-0167 section 10).
-    Import,
-}
-
-impl Mark {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Replay => "replay",
-            Self::Import => "import",
-        }
     }
 }
 
@@ -549,164 +519,6 @@ pub fn check(ty: Type, writer: &str, record: &Value) -> Result<(), String> {
     })
 }
 
-/// The time fields of a record: an instant's or an interval's.
-const TIME_KEYS: [&str; 6] = ["at", "at_local", "start", "start_local", "end", "end_local"];
-
-/// One path of an imported record: its parts, what it gave, its writer and when it was seen.
-struct ImportedPath<'a> {
-    incoming: Incoming<'a>,
-    shown: Shown,
-    writer: &'a str,
-    seen: (i64, i64),
-    removed: bool,
-}
-
-/// One kept previous version of an imported record.
-struct ImportedRevision<'a> {
-    at: i64,
-    cause: Cause,
-    source_ref: Option<&'a str>,
-    reason: Option<&'a str>,
-    previous: &'a Value,
-}
-
-/// One record of an import page in the layer's own form.
-struct Imported<'a> {
-    shown: Shown,
-    corrected: bool,
-    deleted: Option<Deleted>,
-    paths: Vec<ImportedPath<'a>>,
-    revisions: Vec<ImportedRevision<'a>>,
-}
-
-/// Record `n` of an import page of `ty`; the error names a field and never a value.
-fn imported<'a>(ty: Type<'_>, n: usize, record: &'a Value) -> Result<Imported<'a>, Error> {
-    let invalid = |why: &str| Error::Invalid(format!("imported record {n}: {why}"));
-    let record = record
-        .as_object()
-        .ok_or_else(|| invalid("it is not an object"))?;
-    let mut fields = record
-        .get("value")
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid("value is not an object"))?
-        .clone();
-    for key in TIME_KEYS {
-        if let Some(v) = record.get(key) {
-            fields.insert(key.to_owned(), v.clone());
-        }
-    }
-    let shown = rule::parse(ty, &fields).map_err(|why| invalid(&why))?;
-    let corrected = record
-        .get("corrected")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| invalid("corrected is not true or false"))?;
-    let deleted = match record.get("deleted") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_str()
-                .and_then(Deleted::parse)
-                .ok_or_else(|| invalid("deleted is not source or owner"))?,
-        ),
-    };
-    let array = |key: &str| {
-        record
-            .get(key)
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid(&format!("{key} is not an array")))
-    };
-    let paths = array("sources")?
-        .iter()
-        .map(|p| imported_path(ty, p))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|why| invalid(&why))?;
-    if paths.is_empty() {
-        return Err(invalid("sources is empty"));
-    }
-    let revisions = array("revisions")?
-        .iter()
-        .map(imported_revision)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|why| invalid(&why))?;
-    Ok(Imported {
-        shown,
-        corrected,
-        deleted,
-        paths,
-        revisions,
-    })
-}
-
-/// Unix seconds of `key` in `object`.
-fn seconds(object: &Map<String, Value>, key: &str) -> Option<i64> {
-    object.get(key).and_then(Value::as_i64).filter(|s| *s >= 0)
-}
-
-/// One path of an imported record: its delivered record read as [`Layer::file`] reads it, with
-/// its `source_ref` and `source` as given.
-fn imported_path<'a>(ty: Type<'_>, path: &'a Value) -> Result<ImportedPath<'a>, String> {
-    let path = path.as_object().ok_or("a path is not an object")?;
-    let text = |key: &str| {
-        path.get(key)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("a path's {key} is not text"))
-    };
-    let source_ref = text("source_ref")?;
-    let writer = source_ref.split(':').next().unwrap_or_default();
-    let delivered = path
-        .get("delivered")
-        .ok_or_else(|| format!("{source_ref}: the path has no delivered record"))?;
-    let mut incoming = incoming(ty, writer, delivered).map_err(|e| e.to_string())?;
-    if incoming.source_ref != source_ref {
-        return Err(format!(
-            "{source_ref}: the delivered record has another source_ref"
-        ));
-    }
-    if text("source")? != incoming.source {
-        return Err(format!("{source_ref}: source is not {}", incoming.source));
-    }
-    let shown = incoming
-        .shown
-        .take()
-        .ok_or_else(|| format!("{source_ref}: the delivered record has no time and value"))?;
-    let seen = |key: &str| {
-        seconds(path, key).ok_or_else(|| format!("{source_ref}: {key} is not Unix seconds"))
-    };
-    Ok(ImportedPath {
-        seen: (seen("first_seen")?, seen("last_seen")?),
-        removed: path
-            .get("removed")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| format!("{source_ref}: removed is not true or false"))?,
-        incoming,
-        shown,
-        writer,
-    })
-}
-
-/// One revision of an imported record as given.
-fn imported_revision(revision: &Value) -> Result<ImportedRevision<'_>, String> {
-    let r = revision.as_object().ok_or("a revision is not an object")?;
-    let text = |key: &str| match r.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(format!("a revision's {key} is not text")),
-    };
-    Ok(ImportedRevision {
-        at: seconds(r, "at").ok_or("a revision's at is not Unix seconds")?,
-        cause: r
-            .get("cause")
-            .and_then(Value::as_str)
-            .and_then(Cause::parse)
-            .ok_or("a revision's cause is not one of the layer")?,
-        source_ref: text("source_ref")?,
-        reason: text("reason")?,
-        previous: r
-            .get("previous")
-            .filter(|p| p.is_object())
-            .ok_or("a revision's previous is not an object")?,
-    })
-}
-
 /// The open layer.
 #[derive(Debug)]
 pub struct Layer {
@@ -861,17 +673,8 @@ impl Cx<'_> {
             .map(|(_, id)| id))
     }
 
-    /// Links the path `p` of `writer` showing `shown` to record `id`, first and last seen at
-    /// `seen`.
-    fn link(
-        &self,
-        id: i64,
-        p: &Incoming<'_>,
-        shown: &Shown,
-        writer: &str,
-        seen: (i64, i64),
-        removed: bool,
-    ) -> Result<(), Error> {
+    /// Links the path `p` of `writer` showing `shown` to record `id`, first and last seen now.
+    fn link(&self, id: i64, p: &Incoming<'_>, shown: &Shown, writer: &str) -> Result<(), Error> {
         let mut values = vec![
             Sql::Text(self.ty.as_str().to_owned()),
             Sql::Text(p.source_ref.to_owned()),
@@ -883,16 +686,15 @@ impl Cx<'_> {
         values.extend(time_values(&shown.time));
         values.extend([
             Sql::Text(Value::Object(shown.value.clone()).to_string()),
-            Sql::Integer(seen.0),
-            Sql::Integer(seen.1),
-            Sql::Integer(i64::from(removed)),
+            Sql::Integer(self.now),
+            Sql::Integer(self.now),
         ]);
         self.tx.execute(
             &format!(
                 "INSERT INTO source (type, source_ref, record_id, writer, source, delivered,
                                      {TIME_COLUMNS}, value, first_seen, last_seen, removed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                         ?17, ?18, ?19)"
+                         ?17, ?18, 0)"
             ),
             params_from_iter(values),
         )?;
@@ -966,127 +768,63 @@ impl Cx<'_> {
 
     /// A new path: it joins a record by the type's rule, or makes a record of its own.
     fn add(&self, writer: &str, p: &Incoming<'_>, shown: &Shown) -> Result<i64, Error> {
-        let seen = (self.now, self.now);
         if let Some(id) = self.target(p.source, shown)? {
-            self.link(id, p, shown, writer, seen, false)?;
+            self.link(id, p, shown, writer)?;
             let row = self.record(id)?;
             self.refresh(&row, Cause::SourceAdded, Some(p.source_ref))?;
             return Ok(id);
         }
-        let id = self.insert(shown, false, 1, None)?;
-        self.link(id, p, shown, writer, seen, false)?;
+        let id = self.insert(shown)?;
+        self.link(id, p, shown, writer)?;
         Ok(id)
     }
 
-    /// A new record showing `shown` at `revision`; answers its id.
-    fn insert(
-        &self,
-        shown: &Shown,
-        corrected: bool,
-        revision: i64,
-        deleted: Option<Deleted>,
-    ) -> Result<i64, Error> {
+    /// A new record showing `shown`, never changed; answers its id.
+    fn insert(&self, shown: &Shown) -> Result<i64, Error> {
         let day = rule::day(&shown.time, self.day_start).map_err(Error::Invalid)?;
         let mut values = vec![Sql::Text(self.ty.as_str().to_owned())];
         values.extend(time_values(&shown.time));
         values.extend([
             Sql::Text(day),
             Sql::Text(Value::Object(shown.value.clone()).to_string()),
-            Sql::Integer(i64::from(corrected)),
-            Sql::Integer(revision),
-            deleted.map_or(Sql::Null, |d| Sql::Text(d.as_str().to_owned())),
             Sql::Integer(self.now),
         ]);
         self.tx.execute(
             &format!(
                 "INSERT INTO record (type, {TIME_COLUMNS}, day, value, corrected, revision, deleted,
                                      created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, 1, NULL, ?13)"
             ),
             params_from_iter(values),
         )?;
         Ok(self.tx.last_insert_rowid())
     }
-
-    /// Files one imported record whole with its paths, its revisions and one more `imported`;
-    /// skips it when the layer already holds its paths. Answers the record it filed.
-    fn import(&self, r: &Imported<'_>) -> Result<Option<i64>, Error> {
-        let mut held = Vec::new();
-        for p in &r.paths {
-            let known = self
-                .tx
-                .query_row(
-                    "SELECT 1 FROM source WHERE type = ?1 AND source_ref = ?2",
-                    params![self.ty.as_str(), p.incoming.source_ref],
-                    |_| Ok(()),
-                )
-                .optional()?;
-            if known.is_some() {
-                held.push(p.incoming.source_ref);
-            }
-        }
-        if held.len() == r.paths.len() {
-            return Ok(None);
-        }
-        // Nothing else of a held type is filed, so a held path came from an earlier page of the
-        // same import, which filed its record whole.
-        if let Some(first) = held.first() {
-            return Err(Error::Invalid(format!(
-                "{first}: the layer holds this path of an imported record but not the others"
-            )));
-        }
-        let revision = i64::try_from(r.revisions.len())
-            .map_err(|_| Error::Invalid("an imported record has too many revisions".to_owned()))?
-            + 1;
-        let id = self.insert(&r.shown, r.corrected, revision, r.deleted)?;
-        for p in &r.paths {
-            self.link(id, &p.incoming, &p.shown, p.writer, p.seen, p.removed)?;
-        }
-        for (n, v) in (1_i64..).zip(&r.revisions) {
-            self.tx.execute(
-                "INSERT INTO revision (record_id, revision, at, cause, source_ref, reason, previous)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    n,
-                    v.at,
-                    v.cause.as_str(),
-                    v.source_ref,
-                    v.reason,
-                    v.previous.to_string()
-                ],
-            )?;
-        }
-        self.revise(&self.record(id)?, Cause::Imported, None, None)?;
-        Ok(Some(id))
-    }
 }
 
 impl Layer {
-    /// Opens (creating) the layer's store at `path` and brings its schema to
-    /// [`SCHEMA_VERSION`]; `day_start` is `engine.day_start` in minutes after midnight.
+    /// Opens the layer's store at `path`, creating a new file with [`SCHEMA_VERSION`];
+    /// `day_start` is `engine.day_start` in minutes after midnight.
     ///
     /// # Errors
-    /// The file cannot be opened, its schema is newer than this host's, or a migration fails.
+    /// The file cannot be opened or created, or its schema version is another (a file of an
+    /// earlier release is refused, never upgraded: ADR-0175).
     pub fn open(path: &Path, day_start: u32) -> Result<Self, Error> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(PRAGMAS)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let version = usize::try_from(version)
-            .ok()
-            .filter(|v| *v <= SCHEMA_VERSION)
-            .ok_or_else(|| {
-                Error::Store(format!(
-                    "data.sqlite: schema version {version} is not one this host knows \
-                     (at most {SCHEMA_VERSION})"
-                ))
-            })?;
-        for (done, migration) in (1..).zip(MIGRATIONS).skip(version) {
+        if version == 0 {
             let tx = conn.transaction()?;
-            tx.execute_batch(migration)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {done}"))?;
+            tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             tx.commit()?;
+        } else if version != SCHEMA_VERSION {
+            return Err(Error::Store(format!(
+                "{}: schema version {version}, this host's is {SCHEMA_VERSION}: a file of \
+                 another release is not upgraded; remove it (the plugins' data layer starts \
+                 empty) or reinstall",
+                path.display()
+            )));
         }
         Ok(Self {
             conn,
@@ -1120,37 +858,6 @@ impl Layer {
                 && !filed.changed.contains(&id)
             {
                 filed.changed.push(id);
-            }
-        }
-        tx.commit()?;
-        Ok(filed)
-    }
-
-    /// Files one page of a package's import of `ty` in one transaction: each record with its
-    /// paths and revisions as given and one more revision `imported`. A record whose paths the
-    /// layer already holds is skipped whole. Answers the ids filed.
-    ///
-    /// # Errors
-    /// A malformed record, or one whose paths the layer holds only in part, refuses the page; a
-    /// store error.
-    pub fn import(&mut self, ty: Type, records: &[Value], now: i64) -> Result<Vec<i64>, Error> {
-        let records = records
-            .iter()
-            .enumerate()
-            .map(|(n, r)| imported(ty, n, r))
-            .collect::<Result<Vec<_>, _>>()?;
-        let tx = self.conn.transaction()?;
-        let cx = Cx {
-            tx: &tx,
-            ty,
-            setting: None,
-            now,
-            day_start: self.day_start,
-        };
-        let mut filed = Vec::new();
-        for r in &records {
-            if let Some(id) = cx.import(r)? {
-                filed.push(id);
             }
         }
         tx.commit()?;
@@ -1314,31 +1021,31 @@ impl Layer {
         Ok(Page { records, next })
     }
 
-    /// Whether `package`'s one-time step `mark` of `ty` is done.
+    /// Whether `package`'s one-time replay of `ty` (ADR-0167 section 8) is done.
     ///
     /// # Errors
     /// A store error.
-    pub fn marked(&self, package: &str, ty: Type, mark: Mark) -> Result<bool, Error> {
+    pub fn marked(&self, package: &str, ty: Type) -> Result<bool, Error> {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM mark WHERE package = ?1 AND type = ?2 AND kind = ?3",
-                params![package, ty.as_str(), mark.as_str()],
+                "SELECT 1 FROM mark WHERE package = ?1 AND type = ?2 AND kind = 'replay'",
+                params![package, ty.as_str()],
                 |_| Ok(()),
             )
             .optional()?
             .is_some())
     }
 
-    /// Marks `package`'s one-time step `mark` of `ty` done at `now`; marking it again keeps the
+    /// Marks `package`'s one-time replay of `ty` done at `now`; marking it again keeps the
     /// first.
     ///
     /// # Errors
     /// A store error.
-    pub fn mark(&mut self, package: &str, ty: Type, mark: Mark, now: i64) -> Result<(), Error> {
+    pub fn mark(&mut self, package: &str, ty: Type, now: i64) -> Result<(), Error> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO mark (package, type, kind, at) VALUES (?1, ?2, ?3, ?4)",
-            params![package, ty.as_str(), mark.as_str(), now],
+            "INSERT OR IGNORE INTO mark (package, type, kind, at) VALUES (?1, ?2, 'replay', ?3)",
+            params![package, ty.as_str(), now],
         )?;
         Ok(())
     }

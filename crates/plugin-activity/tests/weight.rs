@@ -3,8 +3,7 @@
 //! writes its `Call` lines and its response on stdout. By hand, the duplicate within the hour is
 //! asked of `data_query` and the entry goes out as one `data.weight` record with a new hand id;
 //! a correction or a deletion is a `data_correct`; the view reads the layer page by page, the
-//! day's weight its last record by time; a run that may not call refuses; the export pages the
-//! store's own weigh-ins in the layer's form with every path and revision. Weight is not a kind.
+//! day's weight its last record by time; a run that may not call refuses. Weight is not a kind.
 //! Fictional data.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
@@ -137,25 +136,6 @@ impl Store {
         }
     }
 
-    /// A store migrated up to `0007-weight.sql`, the schema before weight moved to the layer.
-    fn before_the_move(tag: &str) -> Self {
-        let store = Self::bare(tag);
-        let old = store.dir.join("package-0007");
-        std::fs::create_dir_all(old.join("schema")).unwrap();
-        for entry in std::fs::read_dir(package().join("schema")).unwrap() {
-            let entry = entry.unwrap();
-            let name = entry.file_name().into_string().unwrap();
-            if entry.path().extension().is_some_and(|e| e == "sql")
-                && name.as_str() <= "0007-weight.sql"
-            {
-                std::fs::copy(entry.path(), old.join("schema").join(&name)).unwrap();
-            }
-        }
-        store.migrate(&old);
-        assert_eq!(store.count("PRAGMA user_version"), 7);
-        store
-    }
-
     fn migrate(&self, package: &Path) {
         let mut request = self.request(Op::Migrate, None, json!({}), true);
         request.package = package.display().to_string();
@@ -193,11 +173,7 @@ impl Store {
             store: self.dir.display().to_string(),
             settings: self.settings.clone(),
             dated: None,
-            face: if tool == Some("activity_weight_export") {
-                RequestFace::Host
-            } else {
-                RequestFace::Agent
-            },
+            face: RequestFace::Agent,
             event: None,
             on_behalf_of: None,
             may_call,
@@ -362,20 +338,15 @@ fn a_weigh_in_by_hand_asks_for_a_duplicate_and_sends_one_record() {
         assert_eq!(run.calls, Vec::<Value>::new());
     }
     // A refusal of the host is the tool's.
-    let held = s.call(
+    let refused = s.call(
         "activity_weight_log",
         json!({"weight_kg": 79}),
-        &[refusal(
-            "data_query",
-            "unavailable",
-            "data_query: weight is being moved",
-        )],
+        &[refusal("data_query", "unavailable", "the host is busy")],
     );
-    assert_eq!(held.refused(), RefusalCode::Unavailable);
+    assert_eq!(refused.refused(), RefusalCode::Unavailable);
     // Weight is not a kind.
     assert_eq!(s.count("SELECT count(*) FROM kind"), 0);
     assert_eq!(s.count("SELECT count(*) FROM entry"), 0);
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in"), 0);
 }
 
 #[test]
@@ -655,269 +626,4 @@ fn a_correction_and_a_deletion_go_to_data_correct() {
         &[page(&[], None)],
     );
     assert_eq!(unknown.refused(), RefusalCode::NotFound);
-}
-
-/// UTC+3: Unix seconds of local `YYYY-MM-DD HH:MM:SS` and its local minute.
-fn msk(local: &str) -> (i64, String) {
-    let day = time::parse_date(&local[..10]).unwrap();
-    let secs = time::parse_hhmm(&local[11..16]).unwrap() + local[17..19].parse::<i64>().unwrap();
-    (day * 86_400 + secs - 3 * 3_600, local[..16].to_owned())
-}
-
-/// A stored weigh-in of the 0.3.0 tables with its paths `(source_ref, source, origin, grams,
-/// local time, source_type, words)` and revisions `(reason, previous grams)`.
-#[allow(clippy::type_complexity)]
-fn stored(
-    conn: &rusqlite::Connection,
-    id: i64,
-    shown: (i64, &str),
-    fixed: bool,
-    deleted: bool,
-    paths: &[(&str, &str, &str, i64, &str, Option<&str>, Option<&str>)],
-    revisions: &[(&str, i64)],
-) {
-    let (at, local_at) = msk(shown.1);
-    let revision = i64::try_from(revisions.len()).unwrap() + 1;
-    conn.execute(
-        "INSERT INTO weigh_in (id, grams, at, local_at, day, fixed, created_at, revision, deleted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        rusqlite::params![
-            id,
-            shown.0,
-            at,
-            local_at,
-            &local_at[..10],
-            fixed,
-            at,
-            revision,
-            deleted
-        ],
-    )
-    .unwrap();
-    for (source_ref, source, origin, grams, local, kind, words) in paths {
-        let (at, local_at) = msk(local);
-        conn.execute(
-            "INSERT INTO weigh_in_source (source_ref, weigh_in_id, source, origin, grams, at,
-                                          local_at, source_type, words, seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            rusqlite::params![
-                source_ref, id, source, origin, grams, at, local_at, kind, words, at
-            ],
-        )
-        .unwrap();
-    }
-    for (n, (reason, grams)) in (1_i64..).zip(revisions) {
-        let previous = json!({"grams": grams, "at": at, "local_at": local_at,
-                              "day": &local_at[..10], "fixed": false});
-        conn.execute(
-            "INSERT INTO weigh_in_revision (weigh_in_id, revision, at, reason, previous)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, n, at + n * 60, reason, previous.to_string()],
-        )
-        .unwrap();
-    }
-}
-
-#[test]
-fn the_export_pages_the_stored_weigh_ins_in_the_layers_form() {
-    let s = Store::before_the_move("export");
-    let conn = s.sql();
-    for id in 1..=103 {
-        let day = time::date(time::parse_date("2025-09-01").unwrap() + id);
-        stored(
-            &conn,
-            id,
-            (80_000, &format!("{day} 07:00:00")),
-            false,
-            false,
-            &[(
-                &format!("garmin:weight:{id}"),
-                "garmin",
-                "source:garmin",
-                80_000,
-                &format!("{day} 07:00:00"),
-                Some("index_scale"),
-                None,
-            )],
-            &[],
-        );
-    }
-    // Joined: Garmin's grams shown, the hand entry with its words, joined later.
-    stored(
-        &conn,
-        104,
-        (78_450, "2026-01-14 07:52:30"),
-        false,
-        false,
-        &[
-            (
-                "garmin:weight:7001",
-                "garmin",
-                "source:garmin",
-                78_450,
-                "2026-01-14 07:52:30",
-                Some("index_scale"),
-                None,
-            ),
-            (
-                "hand:104",
-                "hand",
-                "web",
-                78_400,
-                "2026-01-14 08:30:00",
-                None,
-                Some("утром 78,4"),
-            ),
-        ],
-        &[("the owner logged the same weigh-in by hand", 78_400)],
-    );
-    // Corrected by the owner after Garmin sent it again and a second source joined.
-    stored(
-        &conn,
-        105,
-        (78_000, "2026-01-13 07:40:00"),
-        true,
-        false,
-        &[(
-            "garmin:weight:7000",
-            "garmin",
-            "source:garmin",
-            78_460,
-            "2026-01-13 07:40:00",
-            Some("index_scale"),
-            None,
-        )],
-        &[
-            ("the source sent it again changed", 78_450),
-            ("a second source of the same weigh-in", 78_460),
-            ("the primary source changed", 78_460),
-            ("весы врут на 460 г", 78_460),
-        ],
-    );
-    // By hand, deleted by the owner.
-    stored(
-        &conn,
-        106,
-        (79_100, "2026-01-12 21:00:00"),
-        false,
-        true,
-        &[(
-            "hand:106",
-            "hand",
-            "chat",
-            79_100,
-            "2026-01-12 21:00:00",
-            None,
-            None,
-        )],
-        &[("записал дважды", 79_100)],
-    );
-    drop(conn);
-    s.migrate(&package());
-
-    let first = s.call("activity_weight_export", json!({"type": "weight"}), &[]);
-    assert_eq!(first.calls, Vec::<Value>::new());
-    let page1 = first.ok();
-    assert_eq!(page1["records"].as_array().unwrap().len(), 100);
-    assert_eq!(page1["next"], json!("100"));
-    let second = s.call(
-        "activity_weight_export",
-        json!({"type": "weight", "after": "100"}),
-        &[],
-    );
-    let page2 = second.ok();
-    assert_eq!(page2.get("next"), None);
-    let rest = page2["records"].as_array().unwrap();
-    assert_eq!(rest.len(), 6);
-
-    let plain = &page1["records"][0];
-    assert_eq!(
-        plain,
-        &json!({
-            "at": "2025-09-02T07:00:00+03:00", "at_local": "2025-09-02 07:00",
-            "value": {"weight_g": 80_000, "source_type": "index_scale"}, "corrected": false,
-            "sources": [{
-                "source": "garmin", "source_ref": "garmin:weight:1",
-                "delivered": {"source_ref": "garmin:weight:1", "at": "2025-09-02T07:00:00+03:00",
-                              "at_local": "2025-09-02 07:00", "day": "2025-09-02",
-                              "weight_g": 80_000, "source_type": "index_scale"},
-                "first_seen": msk("2025-09-02 07:00:00").0, "last_seen": msk("2025-09-02 07:00:00").0,
-                "removed": false
-            }],
-            "revisions": []
-        })
-    );
-    let joined = &rest[3];
-    assert_eq!(joined["at"], json!("2026-01-14T07:52:30+03:00"));
-    assert_eq!(
-        joined["value"],
-        json!({"weight_g": 78_450, "source_type": "index_scale"})
-    );
-    let hand = &joined["sources"][1];
-    assert_eq!(
-        (&hand["source"], &hand["source_ref"]),
-        (&json!("hand"), &json!("activity:hand:104"))
-    );
-    assert_eq!(
-        hand["delivered"],
-        json!({"source_ref": "activity:hand:104", "at": "2026-01-14T08:30:00+03:00",
-               "at_local": "2026-01-14 08:30", "day": "2026-01-14", "weight_g": 78_400,
-               "source_type": "web", "words": "утром 78,4"})
-    );
-    assert_eq!(
-        joined["revisions"],
-        json!([{"at": msk("2026-01-14 07:52:30").0 + 60, "cause": "source_added",
-                "previous": {"at": "2026-01-14T07:52:30+03:00", "at_local": "2026-01-14 07:52",
-                             "day": "2026-01-14", "value": {"weight_g": 78_400},
-                             "corrected": false, "deleted": null, "revision": 1}}])
-    );
-    let corrected = &rest[4];
-    assert_eq!(corrected["corrected"], json!(true));
-    assert_eq!(corrected["value"], json!({"weight_g": 78_000}));
-    let causes: Vec<(&Value, Option<&Value>)> = corrected["revisions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| (&r["cause"], r.get("reason")))
-        .collect();
-    assert_eq!(
-        causes,
-        [
-            (&json!("source_changed"), None),
-            (&json!("source_added"), None),
-            (&json!("primary_changed"), None),
-            (
-                &json!("owner_corrected"),
-                Some(&json!("весы врут на 460 г"))
-            ),
-        ]
-    );
-    let deleted = &rest[5];
-    assert_eq!(deleted["deleted"], json!("owner"));
-    assert_eq!(
-        deleted["sources"][0]["source_ref"],
-        json!("activity:hand:106")
-    );
-    assert_eq!(deleted["revisions"][0]["cause"], json!("owner_deleted"));
-    assert_eq!(deleted["revisions"][0]["reason"], json!("записал дважды"));
-    // Another type is refused.
-    assert_eq!(
-        s.call("activity_weight_export", json!({"type": "meal"}), &[])
-            .refused(),
-        RefusalCode::Invalid
-    );
-    // A new entry by hand gets an id after every stored one.
-    let logged = s.call(
-        "activity_weight_log",
-        json!({"weight_kg": 78, "force": true}),
-        &[],
-    );
-    assert_eq!(
-        logged.records_sent()[0]["source_ref"],
-        json!("activity:hand:107")
-    );
-    // The tables of the weigh-ins kept before stay as they were.
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in"), 106);
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in_source"), 107);
-    assert_eq!(s.count("SELECT count(*) FROM weigh_in_revision"), 6);
 }

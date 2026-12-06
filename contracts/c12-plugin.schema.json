@@ -632,11 +632,7 @@
         },
         "replay": {
           "$ref": "#/$defs/ToolName",
-          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; required for a connector and for a type routed to its readers. The host calls it with face `host` and args `type` (and optionally `from`, a `Day`). For a routed type: when a reader of the type is turned on, or the writer is turned on while one is. For a type the layer keeps: when the type gains its first enabled reader, and once on the package's first run as its writer. While the type is held for an import (`import`), a replay of it waits; when the hold lifts, each enabled writer's replay of the type is called."
-        },
-        "import": {
-          "$ref": "#/$defs/ToolName",
-          "description": "Its tool that answers its own records of the type in the layer's form (`DataImportPage`), so the host moves them into the core's data layer (ADR-0167 section 10); only for a type the layer keeps. The host calls it with face `host` and `DataImport` inside the package's enable, after its migration and before the package is marked enabled, page by page until a page has no `next`, then marks the import done. While an installed package that was enabled before has not done its import of a type, the type is held: no record of it is filed, its writers' replays wait and `data_query` of it is refused `unavailable`. A package never enabled before has nothing to import and is marked without a call."
+          "description": "Its tool that sends its stored records of the type again as `data.<type>` events; required for a connector and for a type routed to its readers. The host calls it with face `host` and args `type` (and optionally `from`, a `Day`). For a routed type: when a reader of the type is turned on, or the writer is turned on while one is. For a type the layer keeps: when the type gains its first enabled reader, and once on the package's first run as its writer."
         }
       }
     },
@@ -1291,7 +1287,7 @@
     },
     "DataQuery": {
       "type": "object",
-      "description": "The arguments of the host's tool `data_query` (ADR-0167 section 6), a `Call` open to a package whose `[[reads]]` has the type, for a type the core's data layer keeps: `from` and `to` together, or `ids`. The host answers `DataQueryResult` from the layer and runs no program; while the type is held for an import (`Writes.import`) it refuses with `unavailable`.",
+      "description": "The arguments of the host's tool `data_query` (ADR-0167 section 6), a `Call` open to a package whose `[[reads]]` has the type, for a type the core's data layer keeps: `from` and `to` together, or `ids`. The host answers `DataQueryResult` from the layer and runs no program.",
       "required": [
         "type",
         "limit"
@@ -1360,7 +1356,7 @@
     },
     "DataCorrect": {
       "type": "object",
-      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight`, `sleep` and user types: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, an unknown `id`, and while the type is held for an import (`unavailable`).",
+      "description": "The arguments of the host's tool `data_correct` (ADR-0167 section 7), a `Call` open to a package whose `[[writes]]` has the type, in a run of face `agent` or `client`, for `weight`, `sleep` and user types: the owner's correction of a record's shown time or value, or with `delete` its deletion, always with the owner's `reason`. A corrected record shows the owner's value over every later delivery; a deleted one is never revived by them. The host answers the record after the change (`DataRecord`) from the layer and runs no program; it refuses a type the layer does not correct, another caller or face, a stale `revision`, an empty `reason`, and an unknown `id`.",
       "required": [
         "type",
         "id",
@@ -1458,212 +1454,6 @@
           "maxItems": 100
         }
       }
-    },
-    "DataImport": {
-      "type": "object",
-      "description": "The arguments of a package's `import` tool (`Writes.import`), called by the host with face `host`.",
-      "required": [
-        "type"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/DataType"
-        },
-        "after": {
-          "type": "string",
-          "description": "The `next` of the page before; absent for the first page.",
-          "minLength": 1,
-          "maxLength": 200
-        }
-      }
-    },
-    "DataImportPage": {
-      "type": "object",
-      "description": "The answer of a package's `import` tool: one page of its records in the layer's own form. The host files a page in one layer transaction; a record whose paths the layer already holds is skipped whole, so an import begun again after a failure or a crash files no record twice. Each filed record keeps its paths and its revisions as given and gets one more revision with cause `imported`.",
-      "required": [
-        "records"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "records": {
-          "type": "array",
-          "description": "The records.",
-          "items": {
-            "$ref": "#/$defs/DataImportRecord"
-          },
-          "maxItems": 100
-        },
-        "next": {
-          "type": "string",
-          "description": "The `after` of the next page, present while more follow.",
-          "minLength": 1,
-          "maxLength": 200
-        }
-      }
-    },
-    "DataImportRecord": {
-      "type": "object",
-      "description": "One record of a `DataImportPage` as the layer keeps it: its shown time and value, whether the owner corrected or anyone deleted it, every path it came by and its revisions. An instant has `at` and `at_local`; an interval has `start`, `start_local`, `end` and `end_local`.",
-      "required": [
-        "value",
-        "corrected",
-        "sources",
-        "revisions"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "at": {
-          "type": "string",
-          "description": "The shown instant, RFC 3339 with its offset.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
-        },
-        "at_local": {
-          "type": "string",
-          "description": "The instant's local time `YYYY-MM-DD HH:MM`.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
-        },
-        "start": {
-          "type": "string",
-          "description": "The shown interval's start, RFC 3339 with its offset.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
-        },
-        "start_local": {
-          "type": "string",
-          "description": "The start's local time `YYYY-MM-DD HH:MM`.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
-        },
-        "end": {
-          "type": "string",
-          "description": "The shown interval's end, RFC 3339 with its offset.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$"
-        },
-        "end_local": {
-          "type": "string",
-          "description": "The end's local time `YYYY-MM-DD HH:MM`.",
-          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$"
-        },
-        "value": {
-          "type": "object",
-          "description": "The shown value: the type's value fields."
-        },
-        "corrected": {
-          "type": "boolean",
-          "description": "The owner corrected it: no later delivery changes what it shows."
-        },
-        "deleted": {
-          "$ref": "#/$defs/DataDeletion"
-        },
-        "sources": {
-          "type": "array",
-          "description": "Every path it came by, in the order they were linked.",
-          "items": {
-            "$ref": "#/$defs/DataImportSource"
-          },
-          "minItems": 1
-        },
-        "revisions": {
-          "type": "array",
-          "description": "Its previous versions, oldest first.",
-          "items": {
-            "$ref": "#/$defs/DataImportRevision"
-          }
-        }
-      }
-    },
-    "DataDeletion": {
-      "type": "string",
-      "description": "Who deleted a record: its sources (it comes back when a path is delivered again) or the owner (it never does). Absent for a live record.",
-      "enum": [
-        "source",
-        "owner"
-      ]
-    },
-    "DataImportSource": {
-      "type": "object",
-      "description": "One path of a `DataImportRecord`: a writer's record as last delivered, kept when its source removed it. Its writer is the first part of its `source_ref`.",
-      "required": [
-        "source",
-        "source_ref",
-        "delivered",
-        "first_seen",
-        "last_seen",
-        "removed"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "source": {
-          "type": "string",
-          "description": "The writing package's name, or `hand` for the owner's own entry (a `source_ref` whose `<what>` is `hand`).",
-          "minLength": 1
-        },
-        "source_ref": {
-          "$ref": "#/$defs/SourceRef"
-        },
-        "delivered": {
-          "type": "object",
-          "description": "The record of the type exactly as last delivered, with its `source_ref`, time and value."
-        },
-        "first_seen": {
-          "type": "integer",
-          "description": "When it was first delivered, Unix seconds.",
-          "minimum": 0
-        },
-        "last_seen": {
-          "type": "integer",
-          "description": "When it was last delivered, Unix seconds.",
-          "minimum": 0
-        },
-        "removed": {
-          "type": "boolean",
-          "description": "Its source sent `deleted`."
-        }
-      }
-    },
-    "DataImportRevision": {
-      "type": "object",
-      "description": "One previous version of a `DataImportRecord`, kept before a change of its shown time or value or its deletion.",
-      "required": [
-        "at",
-        "cause",
-        "previous"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "at": {
-          "type": "integer",
-          "description": "When it changed, Unix seconds.",
-          "minimum": 0
-        },
-        "cause": {
-          "$ref": "#/$defs/DataCause"
-        },
-        "reason": {
-          "type": "string",
-          "description": "The owner's reason, when the owner changed it.",
-          "minLength": 1
-        },
-        "source_ref": {
-          "$ref": "#/$defs/SourceRef"
-        },
-        "previous": {
-          "type": "object",
-          "description": "The version before the change."
-        }
-      }
-    },
-    "DataCause": {
-      "type": "string",
-      "description": "Why a record's shown time or value changed or it was deleted (ADR-0167 section 3): a new path joined (`source_added`), a path was delivered again with other values (`source_changed`), a path's source sent `deleted` (`source_removed`), the primary source changed (`primary_changed`), the owner corrected (`owner_corrected`) or deleted it (`owner_deleted`), or it was moved into the layer by an import (`imported`).",
-      "enum": [
-        "source_added",
-        "source_changed",
-        "source_removed",
-        "primary_changed",
-        "owner_corrected",
-        "owner_deleted",
-        "imported"
-      ]
     },
     "Manifest": {
       "type": "object",
@@ -2533,15 +2323,6 @@
         }
       }
     },
-    "GoalTone": {
-      "type": "string",
-      "description": "Deprecated (ADR-0143, amendment of the tone): the removed core setting `goal_nudges_tone`. A host never sends it; a reader ignores it. The goal line speaks in the agent's usual voice.",
-      "enum": [
-        "soft",
-        "straight",
-        "harsh"
-      ]
-    },
     "GoalOfferItem": {
       "type": "object",
       "description": "One gap of an offer, with the plugin's own numbers.",
@@ -2605,9 +2386,6 @@
         },
         "lang": {
           "$ref": "#/$defs/Lang"
-        },
-        "tone": {
-          "$ref": "#/$defs/GoalTone"
         },
         "items": {
           "type": "array",

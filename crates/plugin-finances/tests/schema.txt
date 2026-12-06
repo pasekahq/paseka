@@ -1,0 +1,13 @@
+user_version 2
+index sqlite_autoindex_category_1 on category: -
+index sqlite_autoindex_rate_1 on rate: -
+index sqlite_autoindex_salary_ask_1 on salary_ask: -
+index txn_day on txn: CREATE INDEX txn_day ON txn(day)
+index txn_item_txn on txn_item: CREATE INDEX txn_item_txn ON txn_item(txn_id)
+table category on category: CREATE TABLE category(id INTEGER PRIMARY KEY,key TEXT NOT NULL UNIQUE,name TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN('expense','income')),aliases TEXT NOT NULL DEFAULT '[]',position INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,origin TEXT NOT NULL,created_at INTEGER NOT NULL)
+table rate on rate: CREATE TABLE rate(day TEXT NOT NULL,currency TEXT NOT NULL,per_eur TEXT NOT NULL,source TEXT NOT NULL,stored_at INTEGER NOT NULL,PRIMARY KEY(day,currency))
+table salary_ask on salary_ask: CREATE TABLE salary_ask(month TEXT PRIMARY KEY,asks INTEGER NOT NULL CHECK(asks > 0),waiting_id INTEGER REFERENCES waiting(id),first_at INTEGER NOT NULL,last_at INTEGER NOT NULL)
+table txn on txn: CREATE TABLE txn(id INTEGER PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN('expense','income','deposit','deposit_back','debt','debt_back','transfer')),direction TEXT CHECK(direction IN('borrowed','lent')),amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),currency TEXT NOT NULL,at INTEGER NOT NULL,local_at TEXT NOT NULL,day TEXT NOT NULL,category_id INTEGER REFERENCES category(id),counterparty TEXT,what TEXT,words TEXT NOT NULL,origin TEXT NOT NULL,source_ref TEXT,photo_ref TEXT,created_at INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0)
+table txn_item on txn_item: CREATE TABLE txn_item(id INTEGER PRIMARY KEY,txn_id INTEGER NOT NULL REFERENCES txn(id),position INTEGER NOT NULL,name TEXT NOT NULL,quantity TEXT,amount_minor INTEGER)
+table txn_revision on txn_revision: CREATE TABLE txn_revision(id INTEGER PRIMARY KEY,txn_id INTEGER NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT NOT NULL)
+table waiting on waiting: CREATE TABLE waiting(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,question TEXT NOT NULL,options TEXT NOT NULL DEFAULT '[]',draft TEXT,txn_id INTEGER,answer TEXT,answered_at INTEGER)

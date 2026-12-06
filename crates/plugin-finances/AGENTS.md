@@ -18,9 +18,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The salary (`src/payday.rs`, ADR-0150) is asked three times a month at most and only while not
   logged; its question holds a draft without an amount, and only the owner's answer completes it.
 - The store changes only by a new migration in `plugins/finances/schema/NNNN-<slug>.sql`, applied
-  forward on `migrate`; never edit an applied one. The tools' input schemas live in
-  `plugins/finances/schema/tools.json`; the argument types here deny unknown fields and must
-  match it.
+  forward on `migrate`; never edit an applied one. The store of a version above 0 and below
+  `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh
+  store and opens one built from v0.1.0-alpha.9's migrations in `tests/alpha9/schema` (ADR-0175).
+  The tools' input schemas live in `plugins/finances/schema/tools.json`; the argument types here
+  deny unknown fields and must match it.
 - The package is data: nothing of `plugins/finances/` is compiled in; migrations and the seed are
   read from the package directory of the request.
 - Fictional data only in tests, seeds and evals. Amounts, words and counterparties never leave

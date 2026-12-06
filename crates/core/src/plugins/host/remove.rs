@@ -135,7 +135,7 @@ impl Host {
     }
 
     /// Removes `package` in three steps (the layer, the registry, its files) and answers what
-    /// it removed; when that lifts a hold, calls the replays due and wakes the delivery loop.
+    /// it removed.
     fn remove(
         &self,
         package: &Package,
@@ -144,7 +144,6 @@ impl Host {
         mut answer: PluginRemoval,
     ) -> Result<PluginRemoval, Refusal> {
         let name = package.name();
-        let held = self.held().map_err(internal)?;
         let records = lock(&self.layer)
             .remove(name, types)
             .map_err(|e| internal(e.to_string()))?;
@@ -154,21 +153,10 @@ impl Host {
         answer.registry = lock(&self.registry)
             .remove(owner, now(), |rows| audit_line(&answer, rows))
             .map_err(internal)?;
-        // The registry row was the hold of an import this package had not done.
-        let still = self.held().map_err(internal)?;
-        let files = self
-            .remove_skills(name)
+        self.remove_skills(name)
             .and_then(|()| remove_dir(&self.store_dir(name)))
-            .and_then(|()| remove_dir(&package.dir));
-        let lifted: Vec<&String> = held.iter().filter(|ty| !still.contains(ty)).collect();
-        for ty in &lifted {
-            self.replay_lifted(ty, self.settings.lang);
-        }
-        if !lifted.is_empty() {
-            // The held deliveries of the lifted types are due now.
-            self.notify();
-        }
-        files.map_err(internal)?;
+            .and_then(|()| remove_dir(&package.dir))
+            .map_err(internal)?;
         answer.removed = true;
         Ok(answer)
     }

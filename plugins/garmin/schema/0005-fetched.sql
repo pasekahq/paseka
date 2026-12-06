@@ -7,15 +7,6 @@ CREATE TABLE fetched (
   history_read INTEGER NOT NULL CHECK (history_read IN (0, 1))
 );
 
--- A store that synced fetched steps and workouts on every sync and read their history with the
--- owner's import; `weight_history` marked the weigh-ins' history read.
-INSERT INTO fetched (type, last_day, history_read)
-  SELECT 'steps_day', date(last_ok_at, 'unixepoch'), history IS 'imported'
-  FROM sync WHERE id = 1 AND last_ok_at IS NOT NULL;
-INSERT INTO fetched (type, last_day, history_read)
-  SELECT 'workout', date(last_ok_at, 'unixepoch'), history IS 'imported'
-  FROM sync WHERE id = 1 AND last_ok_at IS NOT NULL;
-INSERT INTO fetched (type, last_day, history_read)
-  SELECT 'weight', date(last_ok_at, 'unixepoch'), 1
-  FROM sync WHERE id = 1 AND last_ok_at IS NOT NULL AND weight_history IS NOT NULL;
+-- `fetched` replaces the `weight_history` of 0004. What a store older than v0.1.0-alpha.9 fetched
+-- is not carried over: such a store is refused (ADR-0175).
 ALTER TABLE sync DROP COLUMN weight_history;
