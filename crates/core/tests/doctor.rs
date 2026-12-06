@@ -546,35 +546,30 @@ fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_tod
 
 #[test]
 fn every_connector_not_connected_says_what_it_adds_and_how_to_connect_it() {
+    // The messages name only the connector: its line holds stash names, which a scanner reads as
+    // secrets.
     for connector in connectors::CONNECTORS {
+        let name = connector.name;
         let none = format!("not connected: no {} in the stash", connector.secret());
         let line = doctor::connector(connector, &Checked::NotConnected(none.clone()));
-        assert!(line.ok, "{}", line.text);
+        assert!(line.ok, "{name}");
         let offer = line
             .text
-            .strip_prefix(&format!("ok {}: {none}; adds ", connector.name))
-            .unwrap_or_else(|| panic!("no offer after the check's line: {}", line.text));
+            .strip_prefix(&format!("ok {name}: {none}; adds "))
+            .expect(name);
         // A header connector without its own offer would add only its title and take its key.
         assert!(
             !offer.starts_with(&format!("{}: ", connector.title_en)),
-            "{}",
-            line.text
+            "{name}"
         );
         if let connectors::Check::Header(_) = connector.check {
-            assert!(
-                offer.contains(&format!(
-                    "send the bot /secret with the name {}",
-                    connector.secret()
-                )),
-                "{}",
-                line.text
-            );
+            let send = format!("send the bot /secret with the name {}", connector.secret());
+            assert!(offer.contains(&send), "{name}");
         }
         assert_eq!(
             offer.ends_with("(the steps are on the dashboard's Settings -> Connectors)"),
             connector.guide.is_some(),
-            "{}",
-            line.text
+            "{name}"
         );
     }
 }
