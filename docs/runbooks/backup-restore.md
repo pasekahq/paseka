@@ -1,6 +1,6 @@
 # Runbook: the backup and its restore
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the deployment
 host, as the account that runs the paseka units. It sets up the nightly backup `paseka-backup`
 (ADR-0118), checks it, keeps a snapshot for good, and restores the latest or a chosen snapshot over
 the live state. Every step names its command, what it must show, and how to roll it back. A step

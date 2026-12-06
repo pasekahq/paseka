@@ -1,6 +1,6 @@
 # Runbook: the archive daemon and the import of the old runtime's history
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the deployment
 host, as the account that runs the paseka units. It sets up `paseka-memory serve` under its user unit
 (ADR-0070), fills the archive with the history of the runtime paseka replaces through
 `paseka-memory import`, checks it over C10, and restarts the engine so its tools `archive_search`

@@ -1,6 +1,6 @@
 # Runbook: restore paseka on a fresh host from the R2 backup
 
-A manual procedure, never run in CI and never run by an agent. The owner runs it to move an install
+A procedure run on a live host, never in CI. The owner, or an agent on the owner's behalf, runs it to move an install
 to a new host, or to bring it back after the old host is lost, from the old host's backup in its R2
 bucket: the nightly restic snapshots of `paseka-backup` (ADR-0118) and the Litestream replicas of
 the replicated databases (ADR-0118 section 16), both in the bucket of the stash entry
