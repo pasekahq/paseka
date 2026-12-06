@@ -72,6 +72,16 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full socket = "@RUNTIME@/garden.sock"
 #full producer_key_file = "@STATE@/inbox/producer.key"
 #full core_file = "@STATE@/garden/core.md"
+#embedder
+#embedder # The garden's embedder (ADR-0171): deploy/bootstrap.sh writes this table only once the
+#embedder # e5-small model of the release is in model_dir and verified; the garden then searches by
+#embedder # meaning as well as by words. The released helper ignores ort_library, which the garden
+#embedder # requires while the embedder is on (docs/dev/runbooks/garden-service.md step 5).
+#embedder [garden.embedder]
+#embedder enabled = true
+#embedder helper = "@BIN@/paseka-garden-embed"
+#embedder model_dir = "@MODEL_DIR@"
+#embedder ort_library = "@DATA@/garden/onnxruntime/libonnxruntime.so"
 #full
 #full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
 #full # and the dialogue the archive pulls from the engine into the garden's facts, on route small,

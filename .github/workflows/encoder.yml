@@ -7,6 +7,7 @@ name: Encoder
 # cases) from this repository's release asset, both checked by SHA-256 (ci/encoder_model.py).
 # Then on x86_64, native aarch64 and (main and dispatch only) Apple silicon: the golden int8
 # test, tokenizer parity, and every kernel's probe vectors byte for byte against the reference.
+# Job `model` also builds the release asset of the garden's model (ci/encoder_asset.py, ADR-0171).
 # Light enough for pull requests into main that touch the engine or the garden; not a required
 # check (path-filtered).
 
@@ -87,6 +88,17 @@ jobs:
         with:
           name: encoder-e5
           path: encoder-e5/
+          retention-days: 1
+          if-no-files-found: error
+      # ADR-0171: the garden's model as release.yml attaches it to a tag's release, the weight
+      # file and its sha256 line, built by the same script from the model above and checked as
+      # downloaded (the content digest the pinned one); a one-day artifact.
+      - name: Garden model release asset and its sha256 line
+        run: python3 ci/encoder_asset.py encoder-e5 "$RUNNER_TEMP/garden-model"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paseka-garden-e5-small
+          path: ${{ runner.temp }}/garden-model/
           retention-days: 1
           if-no-files-found: error
 

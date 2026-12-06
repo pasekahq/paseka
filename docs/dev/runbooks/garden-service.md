@@ -146,10 +146,18 @@ Roll back: `systemctl --user disable --now paseka-garden.service`; the store sta
 
 ## 5. Add the embedder
 
+`deploy/bootstrap.sh` with profile full does this step itself (ADR-0171): it downloads the
+release's asset `paseka-garden-e5-small.paseka-infer`, checks it against its `.sha256` line and
+with the helper's `verify`, puts it in `<DATA_HOME>/paseka/garden/e5-small` and enables
+`[garden.embedder]` there. On such a host check only `health` as at the end of 5.2. The steps
+below are for a host without it, or a release without the asset.
+
 The model runs only in the helper `paseka-garden-embed`, which the daemon starts as its child inside
 the unit. The release's helper is a static binary with the encoder engine (ADR-0104): it reads the
-engine's weight file `model.paseka-infer` in `<MODEL_DIR>`, which the release does not ship. Put it
-under `<DATA_HOME>/paseka/garden/`, which the unit reads. A host whose garden already runs the
+engine's weight file `model.paseka-infer` in `<MODEL_DIR>`. A release from ADR-0171 on carries it
+as the asset above (download it beside its `.sha256` line, `sha256sum -c` the line, and put it in
+`<MODEL_DIR>` as `model.paseka-infer`); otherwise 5.1 converts it. Put it under
+`<DATA_HOME>/paseka/garden/`, which the unit reads. A host whose garden already runs the
 earlier ONNX helper takes the same steps, in this order: the weight file first, with the helper
 from `<RELEASE_DIR>`, then the helper and the config.
 

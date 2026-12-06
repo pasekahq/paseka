@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The build, its rebuild comparison and the assets of ci/release_assets.sh, with read access only.
+  # The build, its rebuild comparison, the assets of ci/release_assets.sh and the garden model asset
+  # of ci/encoder_asset.py, with read access only.
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -70,6 +71,14 @@ jobs:
           fi
       - name: Release assets, unpacked and verified as downloaded
         run: ci/release_assets.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/assets"
+      # ADR-0171: the garden's e5-small model, the pinned checkpoint from Hugging Face converted by
+      # the released helper to the pinned content digest, beside the archive with its sha256 line;
+      # workflow encoder.yml builds and checks it with the same script on every change of the
+      # encoder.
+      - name: Garden model asset, converted and verified as downloaded
+        run: >-
+          python3 ci/encoder_asset.py "$RUNNER_TEMP/encoder-e5" "$RUNNER_TEMP/assets"
+          "$RUNNER_TEMP/release/paseka-garden-embed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paseka-release-assets
@@ -96,7 +105,8 @@ jobs:
           IDENTITY: ${{ needs.build.outputs.identity }}
         run: |
           archive=paseka-x86_64-unknown-linux-musl.tar.gz
-          sha256sum -c "$archive.sha256"
+          model=paseka-garden-e5-small.paseka-infer
+          sha256sum -c "$archive.sha256" "$model.sha256"
           prerelease=()
           case "$TAG" in
             *-*) prerelease=(--prerelease) ;;
@@ -110,9 +120,15 @@ jobs:
             echo '```'
             tar -xzOf "$archive" SHA256SUMS
             echo '```'
+            echo
+            echo "\`$model\` is the garden's embedder model, intfloat/multilingual-e5-small"
+            echo "(MIT, Copyright (c) Microsoft Corporation) converted by paseka-garden-embed;"
+            echo "deploy/bootstrap.sh installs it with profile full. Its notice:"
+            echo "THIRD_PARTY_NOTICES.md#e5-small at this tag. $(cat "$model.sha256")"
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
-            --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" "$archive" "$archive.sha256"
+            --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" "$archive" "$archive.sha256" \
+            "$model" "$model.sha256"
 
   # ADR-0120: keyless sigstore build provenance of the published assets, after `publish`, so that a
   # failure here never stops the release. Attests the bytes job `build` made and `publish` published,
@@ -131,15 +147,19 @@ jobs:
         with:
           name: paseka-release-assets
           path: assets
-      - name: The archive matches its sha256 line
+      - name: The archive and the model match their sha256 lines
         working-directory: assets
-        run: sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+        run: >-
+          sha256sum -c paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+          paseka-garden-e5-small.paseka-infer.sha256
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             assets/paseka-x86_64-unknown-linux-musl.tar.gz
             assets/paseka-x86_64-unknown-linux-musl.tar.gz.sha256
+            assets/paseka-garden-e5-small.paseka-infer
+            assets/paseka-garden-e5-small.paseka-infer.sha256
       - name: Add the provenance bundle to the release
         env:
           GH_TOKEN: ${{ github.token }}
