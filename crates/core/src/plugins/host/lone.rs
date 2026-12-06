@@ -164,7 +164,7 @@ impl Host {
             &ledger,
             self.paused(&day),
             self.summary_at(now),
-            &self.goal_states(&day),
+            &self.nudgeable_states(&day),
         );
         let items = match decided {
             Ok(items) => items,

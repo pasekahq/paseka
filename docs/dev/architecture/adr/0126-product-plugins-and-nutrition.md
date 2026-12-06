@@ -600,3 +600,9 @@ tool, is refused by the host.
 - **A port of the reference agent's plugins**: Hermes plugins are in-process hooks on the agent
   loop (ADR-0016), a different thing; there is nothing to port for product plugins, so this
   record is a design, not a deviation.
+
+## Amendment of 2026-12-06: no default targets
+
+Section 11.4 gave WHO defaults for free sugar, saturated fat and fibre. They are removed: no target
+has a default, and the owner sets each one, as for energy and protein. ADR-0143's amendment of
+2026-12-06 says why: on a fresh install the defaults became goal nudges about targets nobody set.

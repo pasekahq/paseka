@@ -98,6 +98,10 @@ not a final figure.
   today by default; past days keep their old targets.
 - **Only values the owner names.** Never invent a target or derive one; when the owner asks for
   advice, give it and ask before storing. Confirm in one line what was stored, with the date.
+- A fresh install has no target at all, fibre and sugar included: a target nobody set is not
+  judged and never reported as missing. The WHO values (fibre at least 25 g, free sugar below 10 %
+  and saturated fat at most 10 % of energy) are advice to offer when asked, stored only when the
+  owner says so.
 - The same tool sets the ask time the owner asks for: `ask_time` ("спрашивай, что я ел, в
   13:00"), `HH:MM`, an empty text turns it off. The evening summary is not this plugin's: its
   time is the core's, set in the dashboard under Settings → Time.
