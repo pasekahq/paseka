@@ -12,8 +12,8 @@
 # paseka-qb-proxy.service and, with --sandbox, the drop-ins of paseka-engine.service.d/ (part 6.3
 # of docs/dev/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the
 # same name from starting beside it.
-# Restart and limits are the user unit's (deploy/systemd/paseka-engine.service). The other paseka
-# units stay user units: they reach this one over its socket.
+# Restart, stop and limits are the user unit's (deploy/systemd/paseka-engine.service). The other
+# paseka units stay user units: they reach this one over its socket.
 [Unit]
 Description=paseka engine (system unit of <PASEKA_USER>)
 StartLimitIntervalSec=0
@@ -39,6 +39,9 @@ RestartMaxDelaySec=60s
 # A refused config exits 2: no restart fixes it.
 RestartPreventExitStatus=2
 OOMPolicy=continue
+# The drain of a stop, as in the user unit (ADR-0170).
+KillMode=mixed
+TimeoutStopSec=180s
 # "-": ExecStartPre runs before the directory exists, and in the home then.
 WorkingDirectory=-<PASEKA_HOME>/.local/state/paseka/engine/work
 # The limits stay with or without the sandbox: a sudo child runs in this cgroup too.
