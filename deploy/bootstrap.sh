@@ -60,7 +60,7 @@
 # the archive matches the pinned sha256, recorded like the unit files. In any profile, while
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
-# it enables and restarts; install.sh has migrated the hive's store before that.
+# it enables and restarts; install.sh has checked the hive's store before that.
 # Profile full also installs the garden's embedder model (ADR-0171): with a release downloaded by
 # tag, its asset paseka-garden-e5-small.paseka-infer after the asset's .sha256 line, downloaded
 # only when the installed model lacks those bytes, or with --model FILE that file after FILE.sha256

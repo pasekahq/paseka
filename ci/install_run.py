@@ -43,7 +43,7 @@ The hive (ADR-0158): every install puts the release's ``hive-py/`` files, but it
 ``~/.local/share/paseka/hive/releases/<identity>/`` with their modes, a venv there that imports the
 pinned wheel, ``current`` pointing at it and ``~/.local/bin/paseka-hive`` linked to
 ``current/bin/paseka-hive``, whose ``--version`` names the identity. With a ``hive.toml`` the install
-migrates its store before any binary; an upgrade to a second release points ``current`` at it and
+runs the hive's ``migrate`` on its store before any binary; a second release points ``current`` at it and
 ``previous`` at the first, a third removes the first, and the first installed again (a rollback)
 points ``current`` back at it, keeps the store and removes the release neither link names; a
 ``hive.toml`` the new release refuses fails the install with one ``hive`` line, its release neither

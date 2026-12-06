@@ -54,7 +54,7 @@ refused with one line naming ``--release-dir``, an uninstall removing the binari
 ``paseka-backup`` among them, through the install record, and the units and keeping the
 configuration, the token file, the state and a slice that was there before, with a ``hive.toml``
 and ``--profile minimal`` a ``paseka.toml`` without the tables of profile full and the hive's units
-enabled after its store is migrated and an uninstall removing the hive's releases
+enabled after its store is checked and an uninstall removing the hive's releases
 and keeping ``hive.toml`` (ADR-0158), and a second uninstall
 doing nothing.
 
