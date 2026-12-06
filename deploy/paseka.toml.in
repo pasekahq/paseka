@@ -19,7 +19,6 @@ main_channel = "telegram"
 bot_name = "@BOT_NAME@"
 language = "@INSTALL_LANG@"
 soul_file = "@STATE@/engine/brain/SOUL.md"
-index_file = "@STATE@/engine/brain/INDEX.md"
 memory_file = "@STATE@/engine/brain/memories/MEMORY.md"
 user_file = "@STATE@/engine/brain/memories/USER.md"
 skills_dir = "@STATE@/engine/brain/skills"
@@ -35,6 +34,18 @@ env_file = "@STATE@/plugins/mcp.env"
 
 [engine.compression]
 route = "main"
+
+# The context window of each route alias, of which compaction's threshold is a share: the
+# gateway's routes name a role, not a model, so the engine cannot take the window from the model
+# they pin. 1000000 is the window of claude-opus-5-5, the model the role of /etc/qb/qbd.toml runs.
+[engine.routes.main]
+context_length = 1000000
+
+[engine.routes.compact]
+context_length = 1000000
+
+[engine.routes.small]
+context_length = 1000000
 
 [qb]
 socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
@@ -60,3 +71,18 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full socket = "@RUNTIME@/garden.sock"
 #full producer_key_file = "@STATE@/inbox/producer.key"
 #full core_file = "@STATE@/garden/core.md"
+#full
+#full # The night gardener (paseka-engine night, run by paseka-night.timer, ADR-0078) sorts the seedbed
+#full # and the dialogue the archive pulls from the engine into the garden's facts, on route small,
+#full # within max_usd a night (docs/dev/runbooks/night-gardener.md). The prices are USD per million
+#full # tokens of the route's model; a subscription login bills no tokens, so there max_usd is only a
+#full # notional cap on how much one night does.
+#full [night]
+#full route = "small"
+#full state = "@STATE@/night"
+#full max_usd = "1.0"
+#full price_input = "1.0"
+#full price_output = "5.0"
+#full price_cache_read = "0.1"
+#full price_cache_write = "1.25"
+#full sources = "dialogue"

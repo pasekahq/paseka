@@ -21,7 +21,8 @@
 # keep the sandbox (or its user namespace) on. The class slices
 # hive-heads, hive-urgent and background get their caps appended (ADR-0103): CPUQuota a share of
 # the CPUs (nproc), and the IOPS caps shares of the [host.io] table of paseka.toml, without which
-# they get none; it says so, and whether the user manager has the io controller. Before it
+# they get none. One info line says so, and whether the user manager lacks the io controller the
+# caps need, then, as its last part, whether the engine's user unit runs in its sandbox. Before it
 # replaces a slice of other bytes, it prints one line naming each Key=value of the installed file
 # that the new one lacks; it writes and removes no drop-in of a slice. The second
 # puts the files of connectors/NAME into DIR/NAME: connector.json with mode 0644, the others 0755.
@@ -39,7 +40,9 @@
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
 # rename after the last binary is in place, when a binary was written or no record exists. Before
 # copying a binary, the first and third name every installed binary whose sha256 is neither the
-# record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3).
+# record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3); without a record
+# they say in one line that they cannot, unless no paseka binary is there either: then the first
+# says it is a first install and the third nothing.
 # A file already in place with the same bytes is left as it is, and one with other bytes is
 # replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
@@ -109,7 +112,13 @@ sum_of() {
 outside() {
   recorded=""
   if [ ! -e "$record" ]; then
-    echo "no install record $record: binaries replaced outside install.sh cannot be named"
+    for bin in $bins; do
+      if [ -e "$bindir/$bin" ]; then
+        echo "no install record $record: binaries replaced outside install.sh cannot be named"
+        return 0
+      fi
+    done
+    if [ "$verify_mode" -eq 0 ]; then echo "first install into $bindir"; fi
     return 0
   fi
   { [ -f "$record" ] && [ -r "$record" ]; } || fail record "cannot read $record"
@@ -804,34 +813,41 @@ for slice in $slices; do
   place "$made" "$unitdir/$slice" 0644 || { rm -f "$made"; fail slices "$reason"; }
   rm -f "$made"
 done
-if [ -z "$device" ]; then
-  echo "no [host.io] in $config/paseka/paseka.toml: the class slices have no IOPS caps until it names the device and its read and write IOPS and this script runs again (docs/runbooks/io-classes.md)"
-fi
-uid=$(id -u)
-controllers="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
-if [ ! -r "$controllers" ]; then
-  echo "cannot read $controllers: whether the user manager has the io controller is unknown, and without it the IOPS caps take no effect (docs/runbooks/io-classes.md)"
-else
-  case " $(cat "$controllers") " in
-    *" io "*) ;;
-    *) echo "the user manager has no io controller ($controllers): the IOPS caps take no effect until io is delegated to user@.service (docs/runbooks/io-classes.md)" ;;
-  esac
-fi
-
 if [ ! -f "$config/paseka/paseka.toml" ]; then
   echo "write $config/paseka/paseka.toml before the first start (see docs/paseka.example.toml)"
 fi
-if [ "$sandbox" -eq 1 ]; then
-  echo "the engine's user unit runs in its sandbox $dropdir/05-sandbox.conf: its tools cannot use sudo (ADR-0117)"
-elif [ "$kept_sandbox" -eq 1 ]; then
-  echo "the engine's user unit keeps the sandbox drop-ins named above until they are removed (ADR-0117)"
+# What a standard host gives the class slices and the engine, in one line: none of it stops the
+# install. The part on the engine's user unit comes last, where bootstrap.sh cuts it off beside
+# the system unit.
+uid=$(id -u)
+controllers="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
+controller=""
+if [ ! -r "$controllers" ]; then
+  controller="cannot read $controllers to tell whether the user manager has the io controller they need"
 else
-  echo "the engine's user unit runs without a sandbox: its tools may use sudo where this account has it; --sandbox adds the sandbox drop-in (ADR-0117)"
+  case " $(cat "$controllers") " in
+    *" io "*) ;;
+    *) controller="the user manager has no io controller, which they need until io is delegated to user@.service" ;;
+  esac
+fi
+io=""
+if [ -z "$device" ]; then
+  io="no IOPS caps on the class slices: no [host.io] in $config/paseka/paseka.toml, which names the device and its read and write IOPS${controller:+, and $controller} (docs/runbooks/io-classes.md); "
+elif [ -n "$controller" ]; then
+  io="the IOPS caps of [host.io] may take no effect: $controller (docs/runbooks/io-classes.md); "
+fi
+if [ "$sandbox" -eq 1 ]; then
+  echo "info: ${io}the engine's user unit runs in its sandbox $dropdir/05-sandbox.conf: its tools cannot use sudo (ADR-0117)"
+elif [ "$kept_sandbox" -eq 1 ]; then
+  echo "info: ${io}the engine's user unit keeps the sandbox drop-ins named above until they are removed (ADR-0117)"
+else
+  echo "info: ${io}the engine's user unit runs without a sandbox: its tools may use sudo where this account has it, and --sandbox adds one (ADR-0117)"
 fi
 cat <<EOF
 next, as this account:
   systemctl --user daemon-reload
   systemctl --user enable --now paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service paseka-uncertain.timer
+  $bindir/paseka status  # on an upgrade, before the restart: wait while its session line reads running
   systemctl --user restart paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service  # on an upgrade
   $bindir/paseka status
 the product plugins in $plugindir are off until turned on, for example (ADR-0129):
