@@ -12,6 +12,7 @@ mod garden;
 pub(crate) mod glob;
 mod memory;
 mod model;
+pub mod plugins;
 mod prompts;
 mod react;
 mod read;

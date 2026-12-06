@@ -37,6 +37,7 @@ use paseka_engine::policy::{
 };
 use paseka_engine::prompt::core::{Core, Offered};
 use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
+use paseka_engine::prompt::plugins as plugins_prompt;
 use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{
     self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
@@ -46,6 +47,7 @@ use paseka_engine::serve::{
     Runner, TurnCard,
 };
 use paseka_engine::skills::Skills;
+use paseka_engine::tools::plugins::{self, PluginHost};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{
     DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit,
@@ -946,6 +948,10 @@ fn journaled(
         seeds,
     )
     .map_err(|e| fail(&e))?;
+    let plugin_host = plugin_host(config, &servers);
+    if let Some(host) = &plugin_host {
+        plugins::register(&mut tools, host, origin).map_err(|e| fail(&e))?;
+    }
     let ids = next
         .request_ids()
         .map_err(|e| fail(&format!("request ids: {e}")))?;
@@ -966,12 +972,14 @@ fn journaled(
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
     // Its last read: the memory of the connection is free before the turn's requests are built.
     drop(journal);
+    let catalog = plugin_catalog(plugin_host.as_ref(), origin);
     let system = system_prompt(
         &writer,
         &session,
         !history.is_empty(),
         (&brain, &zone, config),
         (&cwd, &db),
+        catalog.as_deref(),
     )
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
@@ -1058,6 +1066,45 @@ fn journaled(
         report_nudge(client, &offer.id, used, trace.as_ref());
     }
     Ok(outcome)
+}
+
+/// The plugin host the agent turns plugins on and off through (ADR-0129, amendment of
+/// 2026-12-06): `plugins.socket`, only when the turn also reaches the host's MCP server
+/// [`plugins::SERVER`], so that a plugin turned on brings its tools; none otherwise. A setting
+/// that cannot be used is one stderr line and none.
+fn plugin_host(config: &Config, servers: &[Server]) -> Option<PluginHost> {
+    if !servers.iter().any(|server| server.name == plugins::SERVER) {
+        return None;
+    }
+    match config.path(config::PLUGINS_SOCKET, env(config::PLUGINS_SOCKET.env)) {
+        Ok(socket) => Some(PluginHost::new(socket)),
+        Err(config::Error::Missing(_)) => None,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr().lock(), "paseka-engine: plugins: {e}");
+            None
+        }
+    }
+}
+
+/// The catalog of the plugins to offer for the system prompt (ADR-0129, amendment of
+/// 2026-12-06): read from `host` within [`plugins::CATALOG_DEADLINE`] for a top-level owner
+/// turn, empty without a host; `None` keeps the catalog the prompt has, for any other turn and
+/// when the host failed or was late (one stderr line).
+fn plugin_catalog(host: Option<&PluginHost>, origin: Origin) -> Option<String> {
+    let Some(host) = host else {
+        return Some(String::new());
+    };
+    if origin != Origin::TopLevelOwner {
+        return None;
+    }
+    match host.entries(plugins::CATALOG_DEADLINE) {
+        Ok(entries) => Some(plugins_prompt::catalog(&entries)),
+        Err(e) => {
+            let text = format!("paseka-engine: plugins catalog: {e}; the prompt keeps its catalog");
+            let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
+            None
+        }
+    }
 }
 
 /// The goal-nudge offer of a top-level owner turn (ADR-0143 section 5): C12 `goals_context` on
@@ -1821,21 +1868,28 @@ fn web(config: &Config, stash_dir: Option<&Path>) -> Result<Option<Web>, config:
 }
 
 /// The stored system prompt of `session`, or one built now with the core's texts in force in the
-/// prompts store beside the journal `db`, with the core profile block of the garden's file
-/// `config` names, read now, in place of the one it has; stored with the session when it
-/// changed.
+/// prompts store beside the journal `db`, with the plugins' `catalog` in place of the one it has
+/// (kept when `None`) and the core profile block of the garden's file `config` names, read now,
+/// in place of the one it has; stored with the session when it changed.
 fn system_prompt(
     writer: &Writer,
     session: &Session,
     has_history: bool,
     (brain, zone, config): (&Brain, &Zone, &Config),
     (cwd, db): (&Path, &Path),
+    catalog: Option<&str>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let core = core_block(config)?;
     let stored = prompt::restore(session.system_prompt.as_deref(), has_history, cwd);
     let base = match stored {
         Some(stored) => stored.to_owned(),
         None => build_prompt(brain, zone, cwd, (config, db))?,
+    };
+    let base = match catalog {
+        Some(catalog) => {
+            plugins_prompt::with_catalog(&garden_prompt::with_core_block(&base, ""), catalog)
+        }
+        None => base,
     };
     let system = garden_prompt::with_core_block(&base, &core);
     if stored != Some(system.as_str()) {

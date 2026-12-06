@@ -2860,6 +2860,10 @@
           "items": {
             "$ref": "#/$defs/TypeHint"
           }
+        },
+        "declined": {
+          "type": "boolean",
+          "description": "True when the owner turned it off or declined the agent's offer to turn it on: a `toggle` with `enabled` false from any client, the agent's `plugin_disable` among them, records it, and a `toggle` with `enabled` true clears it. The agent does not offer a declined plugin again (ADR-0129, amendment of 2026-12-06); absent when not declined."
         }
       }
     },

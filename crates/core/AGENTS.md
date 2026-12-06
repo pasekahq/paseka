@@ -86,7 +86,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   processes through the `flock` of `<connectors.state>/<name>/lock`, at most four at once.
 - `paseka-plugins` (module `plugins`, ADR-0129) is the one writer of `<plugins.state>/host.sqlite`
   (an exclusive `flock` of `host.lock`; the console's `list`, `enable` and `disable` go over the
-  client socket while the daemon runs). It runs a plugin's program only through its launcher
+  client socket while the daemon runs, as the agent's `plugin_enable` and `plugin_disable` do). A
+  `toggle` off records the owner's no to a plugin under `core_state` `declined:<plugin>`, also for
+  one that is already off, and on removes it; C12 `PluginEntry.declined` shows it, and the agent
+  does not offer a declined plugin (ADR-0129, amendment of 2026-12-06). It runs a plugin's program only through its launcher
   `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules
   (`connectors::confine`): the store directory writable, the program file executable, the package
   readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on

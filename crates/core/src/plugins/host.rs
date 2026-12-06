@@ -43,6 +43,9 @@ use paseka_civil::{Zone, civil_from_days};
 
 /// The `core_state` key of the last day `core.day_closed` was emitted for.
 const LAST_CLOSED: &str = "last_closed_day";
+/// The prefix of the `core_state` key `declined:<plugin>`, the time the owner turned the plugin
+/// off or declined the agent's offer of it (ADR-0129, amendment of 2026-12-06).
+const DECLINED: &str = "declined:";
 /// The host's own `agent` tool: an enabled plugin's settings, read and set as the owner asks in
 /// the chat (ADR-0129 section 6, amendment of 2026-11-30).
 pub const SETTINGS_TOOL: &str = "plugin_settings";
@@ -266,6 +269,14 @@ impl Host {
         lock(&self.registry).enabled(name).unwrap_or(false)
     }
 
+    /// Whether the owner turned `name` off or declined the agent's offer of it since it was last
+    /// on; a registry error counts as not declined.
+    pub fn declined(&self, name: &str) -> bool {
+        lock(&self.registry)
+            .state(&format!("{DECLINED}{name}"))
+            .is_ok_and(|at| at.is_some())
+    }
+
     /// The store directory of `name`.
     pub fn store_dir(&self, name: &str) -> PathBuf {
         self.settings.state.join(name)
@@ -314,6 +325,7 @@ impl Host {
             reads: package.reads().iter().map(|r| r.r#type.clone()).collect(),
             writes: package.writes().iter().map(|w| w.r#type.clone()).collect(),
             type_hints: Some(type_hints(package)).filter(|hints| !hints.is_empty()),
+            declined: self.declined(&m.name).then_some(true),
         }
     }
 
@@ -979,10 +991,16 @@ impl Host {
             self.notify();
         }
         self.refresh_goals(&package);
+        if let Err(e) = lock(&self.registry).drop_state(&format!("{DECLINED}{name}")) {
+            eprintln!("paseka-plugins: {e}");
+        }
         Ok(self.entry(&package, lang))
     }
 
-    /// Turns `name` off and answers its entry in `lang`; its store is kept.
+    /// Turns `name` off and answers its entry in `lang`; its store is kept. The plugin counts as
+    /// declined until it is turned on again, also when it was already off: the owner said no to
+    /// the agent's offer of it, so the agent does not offer it again (ADR-0129, amendment of
+    /// 2026-12-06).
     ///
     /// # Errors
     /// The package is missing, or the registry failed.
@@ -1003,6 +1021,12 @@ impl Host {
             let payload = json!({ "plugin": name }).to_string();
             self.emit("core", "core.plugin_disabled", None, &payload, now())
                 .map_err(internal)?;
+        }
+        if !self.declined(name) {
+            lock(&self.registry)
+                .set_state(&format!("{DECLINED}{name}"), &now().to_string())
+                .map_err(internal)?;
+            self.audit(name, "declined: the agent does not offer it");
         }
         Ok(self.entry(&package, lang))
     }

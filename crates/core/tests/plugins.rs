@@ -1,7 +1,8 @@
 //! The plugins' host with the real `paseka-plugin-nutrition` and the scripted
 //! `paseka-plugin-fake` (ADR-0129): enable migrates, seeds and copies the skills; the agent's and
 //! the client's faces give the same totals; off hides the tools, answers `off` and keeps the
-//! data; on again shows it; the day starts at `engine.day_start`; `core.day_closed` delivered
+//! data; on again shows it; off records a declined offer until on (ADR-0129, amendment of
+//! 2026-12-06); the day starts at `engine.day_start`; `core.day_closed` delivered
 //! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The
 //! evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
@@ -20,6 +21,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ use paseka_contracts::generated::c12::{
 use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
-use paseka_core::plugins::{Host, Settings, client};
+use paseka_core::plugins::{Host, Settings, client, mcp};
 use paseka_core::serve;
 use serde_json::{Map, Value, json};
 
@@ -320,6 +322,78 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     );
     let view = host.view("nutrition", ViewKind::Card).unwrap();
     assert!(view.components.len() <= 4);
+}
+
+/// The agent's `plugin_enable` and `plugin_disable` are the console's `toggle` on the client
+/// socket (ADR-0129, amendment of 2026-12-06): on lists the plugin's tools on the MCP face at
+/// once, off records the owner's no in `PluginEntry.declined`, also for a plugin that was never
+/// on, and on clears it.
+#[test]
+fn toggle_lists_the_tools_at_once_and_off_records_a_declined_offer_until_on() {
+    let (_scratch, settings) = install("declined");
+    let host = Arc::new(Host::open(settings).unwrap());
+    let face = mcp::Server::new(Arc::clone(&host), "token".to_owned());
+    let listed = || -> Vec<String> {
+        face.list()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let toggle = |name: &str, on: bool| -> PluginEntry {
+        let mut asked = request(ClientOp::Toggle, Some(name));
+        asked.enabled = Some(on);
+        let answer = client::handle(&host, &asked);
+        assert!(answer.ok, "{answer:?}");
+        serde_json::from_value(answer.result.unwrap()).unwrap()
+    };
+    let states = || -> Vec<(String, bool, Option<bool>)> {
+        host.entries("en")
+            .into_iter()
+            .map(|e| (e.name, e.enabled, e.declined))
+            .collect()
+    };
+    let declines = || {
+        host.audit_lines("nutrition")
+            .iter()
+            .filter(|(_, what)| what.starts_with("declined"))
+            .count()
+    };
+
+    // A fresh install: every plugin off, none declined, no plugin tool on the agent's face.
+    assert_eq!(
+        states(),
+        [
+            ("fake".to_owned(), false, None),
+            ("nutrition".to_owned(), false, None)
+        ]
+    );
+    assert!(!listed().iter().any(|n| n.starts_with("nutrition_")));
+
+    // The owner says no to nutrition: off on a plugin that is off records it, once.
+    let no = toggle("nutrition", false);
+    assert_eq!((no.enabled, no.declined), (false, Some(true)));
+    toggle("nutrition", false);
+    assert_eq!(declines(), 1);
+    assert_eq!(
+        serde_json::to_value(&no).unwrap()["declined"],
+        json!(true),
+        "the client socket shows it"
+    );
+
+    // The owner changes his mind: on clears it and the tools are listed at once.
+    let on = toggle("nutrition", true);
+    assert_eq!((on.enabled, on.declined), (true, None));
+    assert!(listed().contains(&"nutrition_log".to_owned()));
+    assert!(serde_json::to_value(&on).unwrap().get("declined").is_none());
+
+    // Off again: the tools leave and the plugin is declined again; the fake is untouched.
+    let off = toggle("nutrition", false);
+    assert_eq!((off.enabled, off.declined), (false, Some(true)));
+    assert!(!listed().contains(&"nutrition_log".to_owned()));
+    assert_eq!(declines(), 2);
+    assert_eq!(states()[0], ("fake".to_owned(), false, None));
 }
 
 #[test]

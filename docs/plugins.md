@@ -13,7 +13,10 @@ paseka plugin disable nutrition    # the data is kept
 ```
 
 The same switch is on the dashboard, in Settings → Plugins, where each plugin also has its own page
-with its settings; the search field at the top finds any of them. The keys of the host are the
+with its settings; the search field at the top finds any of them. The bot has it too: it mentions
+the plugins that are off once while you get acquainted, and again when you ask for something one
+of them does, and turns one on when you say yes in the chat. A plugin you say no to, or turn off
+anywhere, is not offered again until you turn it on. The keys of the host are the
 `[plugins]` table of [`paseka.example.toml`](paseka.example.toml).
 
 ## Data types between packages
