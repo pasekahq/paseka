@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-17
 Affects: crates/runtime-adapters, dep:serde_json, dep:rustix, contract:C6
+Amended by: ADR-0170 (amendment of 2026-12-06: the code `stopping` of a draining runtime, status 503)
 
 ## Context
 

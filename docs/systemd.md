@@ -63,8 +63,9 @@ A stop or restart of `paseka-engine.service` lets the engine drain (ADR-0170): i
 turn, lets a running one end within 120 s (interrupting an attached turn still running then), waits
 up to 15 s for the channel and the inbox to take each ended turn's answer and exits 0. An inbox
 event that arrives meanwhile stays in the inbox for the restarted engine, and `paseka-tg` holds a
-message to the bot and hands it to the engine once it is back; a message held longer than 180 s is
-answered that the engine is restarting. SIGTERM goes to the engine alone (`KillMode=mixed`), so
+message to the bot, and one the engine had queued behind a running turn and hands back unstarted,
+and hands it to the engine once it is back; a message held longer than 180 s is answered that the
+engine is restarting. SIGTERM goes to the engine alone (`KillMode=mixed`), so
 a running turn's commands go on until then, and `TimeoutStopSec=180s` covers the drain; idle, the
 engine stops at once.
 

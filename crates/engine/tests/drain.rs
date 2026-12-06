@@ -1,10 +1,11 @@
 //! The drain of `paseka-engine serve` at a stop (ADR-0170). Through the built binary and its C6
-//! socket, its turns on the fake gateway: SIGTERM during a turn lets it end, keeps its outcome
-//! and exits 0 within the bound, SIGTERM or SIGINT while idle exits at once, and an inbox event
-//! offered during the drain is refused, so it stays with the inbox, and runs once after the
-//! restart. Through `paseka_engine::serve::Server` on socketpairs: the bound interrupts an
-//! attached turn, and the drain waits for an ended turn's last event to be read and for an
-//! inbox turn's delivery to be read by `status`.
+//! socket, its turns on the fake gateway: SIGTERM during a turn lets it end, keeps its outcome,
+//! hands the turn queued behind it back unstarted with `stopping` to its held reader and exits 0
+//! within the bound, SIGTERM or SIGINT while idle exits at once, and an inbox event offered
+//! during the drain is refused, so it stays with the inbox, and runs once after the restart.
+//! Through `paseka_engine::serve::Server` on socketpairs: the bound interrupts an attached turn,
+//! and the drain waits for an ended turn's last event to be read, for an inbox turn's delivery
+//! to be read by `status` and for the hand-back of a queued turn to be read.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,11 +16,12 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use c6_wire::{
     OWNER, config, connect, ended, events_request, hold_inbox, inject, is_idle, open_inbox, parse,
-    post, prompt, read_inbox, read_page, report, report_delivery, request, setup, start,
+    post, prompt, read_inbox, read_page, report, report_delivery, request, setup, start, submit,
     turn_events, until_ended,
 };
 use fake_gateway::{Answer, FakeGateway, Scratch, route, stop, text, text_step, turns, usage};
@@ -30,7 +32,8 @@ use paseka_contracts::generated::c6::{
 };
 use paseka_engine::journal::{Journal, Writer};
 use paseka_engine::serve::{
-    Detach, Drain, Drained, Ending, Input, READ_TIMEOUT, RETRY_AFTER_S, Runner, STOPPING, Server,
+    Detach, Drain, Drained, Ending, HANDED_BACK, Input, READ_TIMEOUT, RETRY_AFTER_S, Runner,
+    STOPPING, Server,
 };
 use paseka_engine::tools::Interrupt;
 use rustix::process::Signal;
@@ -77,10 +80,19 @@ fn journaled(dir: &Scratch, session: u64) -> Vec<String> {
         .collect()
 }
 
-/// The C6 error of a refused call.
-fn refusal(response: &c6_wire::Response) -> WireError {
-    assert_eq!(response.status, 500, "{}", response.head);
-    serde_json::from_slice(&response.body).unwrap()
+/// The C6 error `stopping` of a call the draining engine refused, with its message.
+fn refusal(response: &c6_wire::Response) -> String {
+    assert_eq!(response.status, 503, "{}", response.head);
+    assert!(
+        response
+            .head
+            .starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "{}",
+        response.head
+    );
+    let error: WireError = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(error.code, ErrorCode::Stopping, "{}", error.message);
+    error.message
 }
 
 #[test]
@@ -89,24 +101,28 @@ fn sigterm_during_a_turn_lets_it_end_keeps_its_outcome_and_exits_0_within_the_bo
     let s = engine.socket.clone();
     let turn = prompt(&s, "chat", "the question");
     assert!(fake.wait_hanging("s1-t1-"));
-    // The channel follows the turn past its `start`.
+    let queued = submit(
+        &s,
+        &json!({"session": "chat", "prompt": "the next question"}),
+    );
+    assert_eq!((queued.accepted, queued.position), (true, Some(1)));
+    let queued = queued.turn.unwrap();
+    // A reader waits for the queued turn; the channel follows the running one past its `start`.
+    let waiting = connect(&s, &events_request("chat", &queued, 0));
     let follow = connect(&s, &events_request("chat", &turn, 1));
 
     engine.signal(Signal::TERM);
     assert_eq!(
         engine.stderr_starting("paseka-engine: stopping: "),
         "paseka-engine: stopping: 1 attached and 0 detached turns may run to their end within \
-         120 s; 0 queued turns do not start\n"
+         120 s; 1 queued turns are handed back unstarted\n"
     );
     let refused = refusal(&post(
         &s,
         "submit_turn",
         &json!({"session": "other", "prompt": "a new turn"}),
     ));
-    assert_eq!(
-        (refused.code, refused.message.as_str()),
-        (ErrorCode::Internal, STOPPING)
-    );
+    assert_eq!(refused, STOPPING);
     assert_eq!(
         engine.exit_within(Duration::from_millis(300)),
         None,
@@ -128,15 +144,30 @@ fn sigterm_during_a_turn_lets_it_end_keeps_its_outcome_and_exits_0_within_the_bo
         ]
     );
     assert_eq!(page.events[1].outcome, Some(TurnOutcome::Completed));
+    // The queued turn did not start once the running one ended: its reader gets it back.
+    let mut answer = Vec::new();
+    let mut waiting = waiting;
+    waiting.read_to_end(&mut answer).unwrap();
+    assert_eq!(refusal(&parse(&answer)), HANDED_BACK);
+    assert_eq!(
+        engine.stderr_starting("paseka-engine: queued turn "),
+        format!(
+            "paseka-engine: queued turn {queued} handed back unstarted: the engine is stopping\n"
+        )
+    );
     let status = engine
         .exit_within(EXIT)
-        .expect("exits once the turn was read");
+        .expect("exits once the turn and the hand-back were read");
     assert_eq!(status.code(), Some(0));
     assert_eq!(
         engine.stderr_starting("paseka-engine: stopped"),
         "paseka-engine: stopped\n"
     );
-    assert_eq!(turns(&fake).len(), 1, "the refused turn never ran");
+    assert_eq!(
+        turns(&fake).len(),
+        1,
+        "neither the refused nor the handed-back turn ran"
+    );
     assert_eq!(
         journaled(&dir, 1),
         ["user: the question", "assistant: the answer"]
@@ -168,7 +199,7 @@ fn sigterm_or_sigint_while_idle_exits_0_at_once() {
         assert_eq!(
             engine.stderr_starting("paseka-engine: stopping: "),
             "paseka-engine: stopping: 0 attached and 0 detached turns may run to their end \
-             within 120 s; 0 queued turns do not start\n"
+             within 120 s; 0 queued turns are handed back unstarted\n"
         );
         assert_eq!(
             engine.stderr_starting("paseka-engine: stopped"),
@@ -262,6 +293,23 @@ struct Instantly;
 
 impl Runner for Instantly {
     fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
+        ending(TurnOutcome::Completed)
+    }
+}
+
+/// Runs each turn until `release` is set, then ends it completed; `ran` counts the turns it ran.
+#[derive(Default)]
+struct Gated {
+    release: AtomicBool,
+    ran: AtomicUsize,
+}
+
+impl Runner for Gated {
+    fn run(&self, _: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
+        self.ran.fetch_add(1, Ordering::SeqCst);
+        while !self.release.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         ending(TurnOutcome::Completed)
     }
 }
@@ -376,7 +424,10 @@ fn an_attached_turn_still_running_at_the_bound_is_interrupted_and_ends_before_th
         &json!({"session": "chat", "prompt": "after the stop"}),
     ))
     .unwrap();
-    assert_eq!(refused.message, STOPPING);
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (ErrorCode::Stopping, STOPPING)
+    );
 }
 
 #[test]
@@ -421,6 +472,99 @@ fn the_drain_waits_for_an_ended_turns_last_event_to_be_read() {
             read.elapsed()
         );
     });
+}
+
+/// Waits at most 10 s until `server` drains: a call that would start a turn is refused with
+/// `stopping` rather than looked up.
+fn until_draining(server: &Server) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let answer: WireError = serde_json::from_slice(&call(
+            server,
+            "rerun_detached",
+            &json!({"turn": "no-such-turn"}),
+        ))
+        .unwrap();
+        if answer.code == ErrorCode::Stopping {
+            return;
+        }
+        assert_eq!(answer.code, ErrorCode::NotFound, "{}", answer.message);
+        assert!(Instant::now() < deadline, "the server does not drain");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_queued_turn_is_handed_back_unstarted_and_the_drain_waits_for_the_hand_back_to_be_read() {
+    let dir = Scratch::new();
+    let runner = Arc::new(Gated::default());
+    let server = server_with(&dir, Arc::clone(&runner) as Arc<dyn Runner>);
+    let running = submitted(&server, "chat", "first");
+    let queued = submitted(&server, "chat", "second");
+    let drain = Drain {
+        bound: Duration::from_secs(10),
+        unwind: Duration::from_secs(1),
+        handoff: Duration::from_secs(10),
+        linger: Duration::ZERO,
+    };
+    let stopper = server.stopper();
+    std::thread::scope(|scope| {
+        let draining = scope.spawn(|| stopper.drain(&drain));
+        until_draining(&server);
+        runner.release.store(true, Ordering::SeqCst);
+        until_ended(&running, || report_of(&server, "chat", &running));
+        let page: TurnEventsPage = serde_json::from_slice(&call(
+            &server,
+            "turn_events",
+            &json!({"session": "chat", "turn": running, "after": 0}),
+        ))
+        .unwrap();
+        assert_eq!(
+            page.events.last().map(|e| e.r#type),
+            Some(TurnEventType::End)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !draining.is_finished(),
+            "the hand-back of the queued turn is not read"
+        );
+
+        let answer = parse(&serve_pair(
+            &server,
+            &request(
+                "turn_events",
+                json!({"session": "chat", "turn": queued, "after": 0})
+                    .to_string()
+                    .as_bytes(),
+            ),
+        ));
+        assert_eq!(answer.status, 503, "{}", answer.head);
+        let handed: WireError = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(
+            (handed.code, handed.message.as_str()),
+            (ErrorCode::Stopping, HANDED_BACK)
+        );
+        let read = Instant::now();
+        assert_eq!(
+            draining.join().unwrap(),
+            Drained {
+                interrupted: 0,
+                cut: 0
+            }
+        );
+        assert!(
+            read.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            read.elapsed()
+        );
+    });
+    assert_eq!(
+        runner.ran.load(Ordering::SeqCst),
+        1,
+        "the handed-back turn never ran"
+    );
+    let report = report_of(&server, "chat", &queued);
+    assert_eq!(report.state, TurnState::Unknown, "{report:?}");
 }
 
 #[test]

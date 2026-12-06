@@ -41,6 +41,18 @@ impl ChatSession {
         }
     }
 
+    /// Whether the next accepted turn starts a new session of the key: `/new` ran since the
+    /// last one.
+    pub fn starts_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    /// Makes the next accepted turn start a new session of the key, as `/new` does: the turn
+    /// whose submission started one was handed back unstarted, so it never did.
+    pub fn start_fresh(&mut self) {
+        self.fresh = true;
+    }
+
     /// The C6 failure of the last failed call since the previous take, if any.
     pub fn take_failure(&mut self) -> Option<Error> {
         self.failure.take()

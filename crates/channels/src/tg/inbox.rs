@@ -200,7 +200,9 @@ impl Holder {
         });
         match read {
             Read::Stopped => return false,
-            Read::Lost => return true,
+            // The engine starts an inbox turn at once and never queues one, so it never hands
+            // one back.
+            Read::Lost | Read::HandedBack => return true,
             Read::Done => {}
         }
         let Some(outcome) = outcome else {

@@ -1,20 +1,24 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The readers of submitted turns (ADR-0034): one `follow` thread per chat reads each turn's
 //! C6 `turn_events` in the order the turns were accepted and renders them through the
-//! [`Outbox`].
+//! [`Outbox`]. A queued turn the draining engine hands back unstarted goes back to the engine
+//! thread, which holds it and submits it again (ADR-0033, amendment of 2026-12-06).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c6::{TurnEventsRequest, TurnOutcome, TurnState};
 
+use super::link::Back;
 use super::outbound::{Closed, Outbox};
 use super::provider::{self, FailureReply};
 use crate::c6::{self, Event, session_key};
+use crate::ingress::Turn;
 use crate::render::is_intentional_silence;
 use crate::uds::Cancel;
 
@@ -38,10 +42,28 @@ const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
 /// The class of a gateway whose route has no usable login.
 const AUTH_CLASSES: &[&str] = &["auth"];
 
-/// A turn the engine accepted; its answers reply to `reply_to`.
+/// A turn as the engine thread submitted it, which it takes again when the engine hands the
+/// turn back unstarted.
+pub(super) struct Submitted {
+    /// The owner's turn; its answers reply to its message.
+    pub(super) turn: Turn,
+    /// Whether the submission started a new session of the key (`/new` ran before it).
+    pub(super) fresh: bool,
+    /// When the turn first reached the engine thread: held work keeps this order.
+    pub(super) arrived: Instant,
+}
+
+/// A turn the engine accepted as `id`.
 struct Followed {
-    turn: String,
-    reply_to: Option<i64>,
+    id: String,
+    submitted: Submitted,
+}
+
+impl Followed {
+    /// The message its answers reply to.
+    fn reply_to(&self) -> Option<i64> {
+        self.submitted.turn.message_id
+    }
 }
 
 /// The `follow` thread of each chat that submitted a turn.
@@ -49,6 +71,7 @@ pub(super) struct Followers {
     client: c6::Client,
     outbox: Outbox,
     language: Language,
+    back: Back,
     chats: HashMap<i64, Reader>,
 }
 
@@ -60,27 +83,23 @@ struct Reader {
 
 impl Followers {
     /// Readers over `client` that render through `outbox` with the failure replies in
-    /// `language`.
-    pub(super) fn new(client: c6::Client, outbox: Outbox, language: Language) -> Self {
+    /// `language` and hand a turn the engine handed back to the engine thread through `back`.
+    pub(super) fn new(client: c6::Client, outbox: Outbox, language: Language, back: Back) -> Self {
         Self {
             client,
             outbox,
             language,
+            back,
             chats: HashMap::new(),
         }
     }
 
-    /// Queues the accepted `turn` of `chat_id` for the chat's reader; its answers reply to
-    /// `reply_to`.
+    /// Queues `submitted`, which the engine accepted as turn `id`, for its chat's reader.
     ///
     /// # Errors
     /// The chat's reader thread could not be spawned.
-    pub(super) fn follow(
-        &mut self,
-        chat_id: i64,
-        reply_to: Option<i64>,
-        turn: String,
-    ) -> io::Result<()> {
+    pub(super) fn follow(&mut self, id: String, submitted: Submitted) -> io::Result<()> {
+        let chat_id = submitted.turn.chat_id;
         let reader = match self.chats.entry(chat_id) {
             Entry::Occupied(reader) => reader.into_mut(),
             Entry::Vacant(slot) => {
@@ -91,6 +110,7 @@ impl Followers {
                     outbox: self.outbox.clone(),
                     cancel: cancel.clone(),
                     language: self.language,
+                    back: self.back.clone(),
                     chat_id,
                 };
                 let thread = thread::Builder::new()
@@ -104,7 +124,7 @@ impl Followers {
             }
         };
         // A reader ends early only when the delivery threads are gone: nothing could be shown.
-        let _ = reader.turns.send(Followed { turn, reply_to });
+        let _ = reader.turns.send(Followed { id, submitted });
         Ok(())
     }
 
@@ -128,6 +148,7 @@ struct Follow {
     outbox: Outbox,
     cancel: Cancel,
     language: Language,
+    back: Back,
     chat_id: i64,
 }
 
@@ -137,6 +158,8 @@ pub(super) enum Read {
     Done,
     /// The engine went away or the turn is gone from it.
     Lost,
+    /// The draining engine handed the queued turn back unstarted ([`c6::Error::stopping`]).
+    HandedBack,
     /// The reader was cancelled or the delivery threads are gone.
     Stopped,
 }
@@ -151,14 +174,16 @@ impl Follow {
             } else {
                 Ok(())
             };
+            let stopped = matches!(read, Read::Stopped);
             let noticed = match read {
                 Read::Lost => self.reply(
-                    followed.reply_to,
+                    followed.reply_to(),
                     FailureReply::EngineUnreachable.text(self.language),
                 ),
+                Read::HandedBack => self.hand_back(followed),
                 Read::Done | Read::Stopped => Ok(()),
             };
-            if matches!(read, Read::Stopped) || ended.and(noticed).is_err() {
+            if stopped || ended.and(noticed).is_err() {
                 return;
             }
         }
@@ -171,9 +196,25 @@ impl Follow {
             &self.client,
             &self.cancel,
             self.chat_id,
-            &followed.turn,
-            |event| self.render(event, followed.reply_to, typing),
+            &followed.id,
+            |event| self.render(event, followed.reply_to(), typing),
         )
+    }
+
+    /// Hands `followed`, which the engine handed back unstarted, to the engine thread, which
+    /// holds it and submits it again; once that thread takes no more work, at the channel's
+    /// stop, the owner gets the restarting reply instead.
+    fn hand_back(&self, followed: Followed) -> Result<(), Closed> {
+        let reply_to = followed.reply_to();
+        if self.back.send(followed.submitted) {
+            return Ok(());
+        }
+        eprintln!(
+            "paseka-tg: turn {} of chat {} handed back by the engine given up: the channel is \
+             stopping",
+            followed.id, self.chat_id
+        );
+        self.reply(reply_to, FailureReply::EngineRestarting.text(self.language))
     }
 
     /// Shows one event to the owner; true when it ends the turn.
@@ -266,6 +307,7 @@ pub(super) fn read_turn(
             // ADR-0031 section 2: a caller that bounds its wait calls again.
             Err(c6::Error::Timeout) => continue,
             Err(c6::Error::Cancelled) => return Read::Stopped,
+            Err(e) if e.stopping() => return Read::HandedBack,
             Err(e) => {
                 eprintln!("paseka-tg: reading turn {turn} of chat {chat_id} failed: {e}");
                 return Read::Lost;

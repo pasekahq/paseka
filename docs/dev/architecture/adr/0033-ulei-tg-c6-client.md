@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-19
 Affects: crates/channels, dep:rustix
+Amended by: the amendments of 2026-12-06 below (the engine thread holds work while the engine is away; the drain's code `stopping` and the turns it hands back)
 
 ## Context
 
@@ -166,3 +167,33 @@ own process.
   once each in order; the drain's refusal is submitted again; the wait and the cap give the
   restarting reply; a stop answers a held turn at once in the install language; a timeout, an
   error answer and a full queue keep the engine-unreachable notice).
+
+## Amendment of 2026-12-06: the drain's code `stopping` and the turns it hands back
+
+Date: 2026-12-06
+
+The first amendment of this date told the drain's refusal by the start of its message, and a turn
+the engine had queued before its drain was lost with the process. ADR-0170's amendment of
+2026-12-06 gives the refusal its own C6 code, `stopping` (C6 0.23.0), and hands such a queued
+turn back unstarted. Pre-alpha, no engine answers the old form (the owner's directive of
+2026-12-06), so the channel keeps no fallback for it.
+
+- **The code, not the text.** `c6::Error::engine_away` is `Error::Unreachable` or the code
+  `stopping` (`c6::Error::stopping`); the message prefix `the engine is stopping` and its constant
+  are gone. An `internal` error is a failure whatever its message says.
+- **A handed-back turn is held.** A chat's reader whose `turn_events` answers `stopping`
+  (`follow::Read::HandedBack`) got back a turn the engine accepted and queued but never started.
+  It shows the owner nothing and gives the turn back to the `engine` thread through `link::Back`,
+  a weak handle of that thread's queue, so the readers never keep the thread from its stop. The
+  thread holds it as `Job::HandedBack`: among the held jobs in the order the turn first arrived,
+  its wait of `Hold::wait` counted from the hand-back, within the same cap, without a second echo
+  of its transcripts, and submitted again with `new` when its first submission carried it (the
+  turn after `/new`). Once the link is finished, at the channel's stop, the reader gives the
+  owner the restarting reply instead.
+- **Exactly once.** Only `stopping` gives a turn back. A cut connection, a timeout or `unknown`
+  while a turn is read still gives the engine-unreachable text, because that turn may have run.
+  The engine never runs a turn it handed back, so the second submission is its only run.
+- Tests: `crates/channels/tests/c6.rs` (a handed-back turn is submitted again and answered once;
+  it goes to the engine before a turn held after it; it keeps `new` after `/new`; held past the
+  wait it gets the restarting reply once; an `internal` error with the drain's old message is a
+  failure, and the drain's refusal now carries `stopping`).

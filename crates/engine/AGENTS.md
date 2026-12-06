@@ -179,12 +179,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   report that came, stored or refused, ends the offers (ADR-0135).
 - The drain at a stop (`serve::Stopper::drain`, ADR-0170) is an owner-designed fix, not a port:
   the first SIGTERM or SIGINT of `serve` (thread `signals`) starts it, and from then no turn
-  starts (`submit_turn`, `rerun_detached` and `answer_detached` answer `serve::STOPPING`, `inject`
-  is refused as busy before any delivery record, a queued turn stays queued); the running turns
-  go on until `Drain::bound`, then the attached ones are interrupted; each turn that ended less
-  than `Drain::handoff` ago is waited for until its last event was read by a `turn_events` page
-  or, for an inbox turn, its delivery by a `status`; then the server stops serving and the
-  process exits 0 holding the journal's writer. The units' `KillMode=mixed` and
+  starts (`submit_turn`, `rerun_detached` and `answer_detached` answer the C6 error `stopping`
+  with `serve::STOPPING`, `inject` is refused as busy before any delivery record, and a
+  session's queued turns are handed back unstarted once its running turn ends or is detached:
+  `turn_events` of each answers `stopping` with `serve::HANDED_BACK`, and the caller submits it
+  again after the start); the running turns go on until `Drain::bound`, then the attached ones
+  are interrupted; each turn that ended less than `Drain::handoff` ago is waited for until its
+  last event was read by a `turn_events` page or, for an inbox turn, its delivery by a `status`,
+  and each turn handed back less than `Drain::handoff` ago until its `stopping` was written; then
+  the server stops serving and the process exits 0 holding the journal's writer. The units' `KillMode=mixed` and
   `TimeoutStopSec=` cover the drain. Tests: `tests/drain.rs`.
 - Talk to other modules only through `paseka-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

@@ -66,8 +66,9 @@ without its mount namespace is a notice quoting the journal, and a fatal exit of
 (exit 1 on a revoked token) must be restarted. Then a ``systemctl --user stop`` of
 ``paseka-engine`` while a turn of a session of its own runs a ``terminal`` call must drain it
 (ADR-0170): the unit has ``KillMode=mixed``, the engine prints its stopping line, refuses a new
-turn and keeps the call's process running; once the call is let go the turn ends ``completed``
-and is read to its end, and the unit ends ``inactive`` within its ``TimeoutStopSec``
+turn with the C6 error ``stopping`` and keeps the call's process running; once the call is let go
+the turn ends ``completed`` and is read to its end, the session's turn queued behind it is handed
+back unstarted with ``stopping``, and the unit ends ``inactive`` within its ``TimeoutStopSec``
 with ``Result=success`` and exit 0, the stopped line without a cut turn, no line of the manager on
 a timeout, a killed or a remaining process, and no process left in its cgroup; the engine's
 journal holds the call's output and the answer, and started again the engine reads that turn back
@@ -210,13 +211,14 @@ DROPINS = (
 GATEWAY_SESSION = "units-gateway"
 # The session of the turn a stop of the engine drains (ADR-0170), apart from the owner's.
 DRAIN_SESSION = "units-drain"
-# The engine's line at the start of that drain.
+# The engine's line at the start of that drain, with the session's second turn queued.
 DRAIN_STOPPING = (
     "paseka-engine: stopping: 1 attached and 0 detached turns may run to their end within 120 s; "
-    "0 queued turns do not start"
+    "1 queued turns are handed back unstarted"
 )
-# serve::STOPPING, the C6 error of a turn submitted during the drain.
-DRAIN_REFUSED = "the engine is stopping; send it again once the engine is back"
+# The status line of the C6 error `stopping` (C6 0.23.0, ADR-0170): a turn submitted during the
+# drain, and the events of the queued turn the drain handed back unstarted.
+DRAIN_REFUSED = "HTTP/1.1 503 Service Unavailable"
 # From the turn's release to the unit's end: the turn ends at once, then the drain lingers for the
 # connection being served at most 5 s. Far below the unit's TimeoutStopSec.
 DRAIN_TIMEOUT = 30.0
@@ -840,6 +842,20 @@ def journaled_turn(values: dict[str, str | int | bool], session: str) -> tuple[s
             [json.loads(message) for sid, number, message in rows if (sid, number) == last])
 
 
+def stopping(failure: Failure, op: str) -> str:
+    """The message of ``failure``, a refused ``op`` that `call` raised, when it is the C6 error
+    `stopping` with its status; anything else is a Failure."""
+    head = f"{op}: {DRAIN_REFUSED} "
+    text = str(failure)
+    try:
+        error = json.loads(text[len(head):]) if text.startswith(head) else {}
+    except ValueError:
+        error = {}
+    if error.get("code") != "stopping":
+        raise Failure(f"{op} during the drain: {text}, not the C6 error stopping")
+    return str(error.get("message"))
+
+
 def engine_back() -> None:
     """After a failed drain check: every process of the engine's unit killed and the unit started
     again, so that no turn of the check is left running and the checks after it find the engine."""
@@ -906,17 +922,20 @@ def drained(
     tools = [p for p in cgroup_pids(group) if str(go) in command_line(p)]
     if not tools:
         raise Failure(f"no process of {group} runs the terminal call of turn {turn}")
+    queued, _ = call(socket_path, "submit_turn", {"session": DRAIN_SESSION, "prompt": "queued"})
+    if not queued["accepted"] or queued.get("position") != 1:
+        raise Failure(f"the second turn of {DRAIN_SESSION} was not queued: {queued}")
 
     cursor = journal_cursor()
     stop = time.monotonic()
     done = systemctl("stop", "--no-block", ENGINE)
     if done.returncode != 0:
         raise Failure(f"systemctl --user stop --no-block {ENGINE}: {done.stderr.strip()}")
-    stopping = poll("the engine's stopping line", JOURNAL_TIMEOUT, lambda: [
+    stopping_line = poll("the engine's stopping line", JOURNAL_TIMEOUT, lambda: [
         x for x in unit_lines_after(cursor, ENGINE) if x.startswith("paseka-engine: stopping: ")
     ])[0]
-    if stopping != DRAIN_STOPPING:
-        raise Failure(f"the engine printed {stopping!r}, not {DRAIN_STOPPING!r}")
+    if stopping_line != DRAIN_STOPPING:
+        raise Failure(f"the engine printed {stopping_line!r}, not {DRAIN_STOPPING!r}")
     state = show(ENGINE, "ActiveState", "SubState")
     if state != {"ActiveState": "deactivating", "SubState": "stop-sigterm"}:
         raise Failure(f"{ENGINE} is {state} while it drains turn {turn}")
@@ -927,8 +946,7 @@ def drained(
         late, _ = call(socket_path, "submit_turn",
                        {"session": f"{DRAIN_SESSION}-late", "prompt": "late"})
     except Failure as e:
-        if DRAIN_REFUSED not in str(e):
-            raise
+        refused = stopping(e, "submit_turn")
     else:
         raise Failure(f"submit_turn during the drain answered {late}")
 
@@ -938,6 +956,14 @@ def drained(
     finals = [e["text"] for e in events if e["type"] == "final"]
     if events[-1].get("outcome") != "completed" or finals[-1:] != [QB_TEXT]:
         raise Failure(f"turn {turn} during the drain: {events}")
+    # The queued turn did not start once the first ended: its reader gets it back to resubmit.
+    try:
+        page, _ = call(socket_path, "turn_events",
+                       {"session": DRAIN_SESSION, "turn": queued["turn"], "after": 0}, TURN_TIMEOUT)
+    except Failure as e:
+        handed = stopping(e, "turn_events")
+    else:
+        raise Failure(f"the queued turn {queued['turn']} during the drain answered {page}")
 
     def ended() -> list[dict[str, str]]:
         state = show(ENGINE, "ActiveState", "SubState", "Result", "ExecMainCode", "ExecMainStatus")
@@ -993,9 +1019,10 @@ def drained(
     status_up(paseka, config)
     return (
         f"KillMode mixed, TimeoutStopUSec {timeout:.0f} s; turn {turn} ran its terminal call "
-        f"(pids {tools}) when the stop came: {stopping!r}, the unit deactivating stop-sigterm, "
-        f"the call still running, a new turn refused {DRAIN_REFUSED!r}; "
-        f"the call let go: the turn ended completed and was read to its end; the unit inactive "
+        f"(pids {tools}) when the stop came: {stopping_line!r}, the unit deactivating "
+        f"stop-sigterm, the call still running, a new turn refused with C6 stopping ({refused!r}); "
+        f"the call let go: the turn ended completed and was read to its end, the queued turn "
+        f"{queued['turn']} handed back with stopping ({handed!r}); the unit inactive "
         f"{took:.1f} s after the stop ({after_release:.1f} s after the release), Result success, "
         f"exit 0, {stopped[0]!r}, no timeout, kill or remaining line, cgroup empty; the journal "
         f"keeps turn {kept} with the call's output and the answer; started again as pid {again}: "

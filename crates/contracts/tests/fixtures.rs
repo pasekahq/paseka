@@ -291,6 +291,8 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::DraftBugReportRequest>("c6/valid/DraftBugReportRequest.minimal.json");
     roundtrip::<c::Empty>("c6/valid/Empty.none.json");
     roundtrip::<c::Error>("c6/valid/Error.not_found.json");
+    roundtrip::<c::Error>("c6/valid/Error.stopping.json");
+    roundtrip::<c::ErrorCode>("c6/valid/ErrorCode.stopping.json");
     roundtrip::<c::ErrorCode>("c6/valid/ErrorCode.too_large.json");
     roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.busy.json");
     roundtrip::<c::IdleStatus>("c6/valid/IdleStatus.channel_busy.json");

@@ -476,7 +476,7 @@ pub(crate) fn is_route_alias(text: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-/// HTTP status of each C6 `ErrorCode` (ADR-0008).
+/// HTTP status of each C6 `ErrorCode` (ADR-0008; `stopping`: ADR-0170).
 pub(crate) fn status_of(code: ErrorCode) -> u16 {
     match code {
         ErrorCode::BadRequest => 400,
@@ -484,6 +484,7 @@ pub(crate) fn status_of(code: ErrorCode) -> u16 {
         ErrorCode::NotFound => 404,
         ErrorCode::TooLarge => 413,
         ErrorCode::Internal => 500,
+        ErrorCode::Stopping => 503,
     }
 }
 

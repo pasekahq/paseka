@@ -5,13 +5,15 @@
 //! failures reach the owner through the [`Outbox`], and every accepted turn is read to its end
 //! by its chat's reader. While the engine is away (draining at a stop, restarting, not up yet)
 //! that thread holds the turns and commands in arrival order and hands them over once it is
-//! back, within the bounds of a [`Hold`] (ADR-0033, amendment of 2026-12-06).
+//! back, within the bounds of a [`Hold`] (ADR-0033, amendment of 2026-12-06), and so it does
+//! with a queued turn the draining engine hands back unstarted.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::process;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,7 +21,7 @@ use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 
 use super::channel::Dispatch;
-use super::follow::Followers;
+use super::follow::{Followers, Submitted};
 use super::outbound::{Closed, Outbox};
 use super::provider::FailureReply;
 use super::stash::Stash;
@@ -39,11 +41,13 @@ pub struct Counts {
 
 /// How the engine thread holds the owner's turns and commands while the engine cannot take
 /// them ([`c6::Error::engine_away`]): it drains at a stop (ADR-0170), restarts or is not
-/// listening yet. The held ones go to the engine in arrival order once it takes the oldest.
+/// listening yet. The held ones go to the engine in arrival order once it takes the oldest. A
+/// queued turn the draining engine handed back unstarted is held the same way, in its arrival
+/// order, its wait counted from the hand-back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hold {
-    /// Longest wait of a job from its arrival at the engine thread; then it gets
-    /// [`FailureReply::EngineRestarting`].
+    /// Longest wait of a job from its arrival at the engine thread, or from the engine's
+    /// hand-back of a queued turn; then it gets [`FailureReply::EngineRestarting`].
     pub wait: Duration,
     /// Most jobs held at once; a job that finds them all taken gets that reply at once.
     pub max: usize,
@@ -74,12 +78,15 @@ enum Job {
         message_id: i64,
         command: Command,
     },
+    /// A turn the engine accepted, queued and handed back unstarted as it drained (ADR-0170):
+    /// a chat's reader hands it back to be held and submitted again, without a second echo.
+    HandedBack(Submitted),
 }
 
 impl Job {
     fn chat_id(&self) -> i64 {
         match self {
-            Self::Turn(turn) => turn.chat_id,
+            Self::Turn(turn) | Self::HandedBack(Submitted { turn, .. }) => turn.chat_id,
             Self::Command { chat_id, .. } => *chat_id,
         }
     }
@@ -87,7 +94,7 @@ impl Job {
     /// The message a reply to the job replies to.
     fn reply_to(&self) -> Option<i64> {
         match self {
-            Self::Turn(turn) => turn.message_id,
+            Self::Turn(turn) | Self::HandedBack(Submitted { turn, .. }) => turn.message_id,
             Self::Command { message_id, .. } => Some(*message_id),
         }
     }
@@ -95,12 +102,10 @@ impl Job {
     /// How a log line names the job: never by its text.
     fn label(&self) -> String {
         match self {
-            Self::Turn(Turn {
-                chat_id,
-                message_id: Some(id),
-                ..
-            }) => format!("the turn of message {id} of chat {chat_id}"),
-            Self::Turn(turn) => format!("an internal turn of chat {}", turn.chat_id),
+            Self::Turn(turn) | Self::HandedBack(Submitted { turn, .. }) => match turn.message_id {
+                Some(id) => format!("the turn of message {id} of chat {}", turn.chat_id),
+                None => format!("an internal turn of chat {}", turn.chat_id),
+            },
             Self::Command {
                 chat_id,
                 message_id,
@@ -110,10 +115,37 @@ impl Job {
     }
 }
 
+/// The way of a chat's reader back to the engine thread, for a turn the engine handed back
+/// unstarted; it reaches nothing once the [`Link`] is finished, so it never keeps the engine
+/// thread from its stop.
+#[derive(Clone)]
+pub(super) struct Back(Weak<mpsc::Sender<Job>>);
+
+impl Back {
+    /// Queues `submitted` for the engine thread to hold and submit again; false once the link
+    /// is finished.
+    pub(super) fn send(&self, submitted: Submitted) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|jobs| jobs.send(Job::HandedBack(submitted)).is_ok())
+    }
+}
+
+/// A job the engine thread holds for an engine that is away.
+struct Waiting {
+    job: Job,
+    /// When it first reached the engine thread: the held jobs keep this order.
+    arrived: Instant,
+    /// When its wait began: its arrival, or the engine's hand-back of a queued turn.
+    since: Instant,
+}
+
 /// Hands turns and commands to the `engine` thread, which makes the C6 calls in order, so the
 /// loop thread never waits for the engine.
 pub struct Link {
-    jobs: mpsc::Sender<Job>,
+    /// The engine thread's queue; the chats' readers hold it only weakly ([`Back`]), so its
+    /// drop at [`Link::finish`] ends that thread.
+    jobs: Arc<mpsc::Sender<Job>>,
     worker: JoinHandle<()>,
     outbox: Outbox,
     counts: Counts,
@@ -158,8 +190,10 @@ impl Link {
         hold: Hold,
     ) -> io::Result<Self> {
         let (jobs, inbox) = mpsc::channel();
+        let jobs = Arc::new(jobs);
+        let back = Back(Arc::downgrade(&jobs));
         let worker = Worker {
-            followers: Followers::new(client.clone(), outbox.clone(), language),
+            followers: Followers::new(client.clone(), outbox.clone(), language, back),
             sessions: Sessions {
                 client,
                 chats: HashMap::new(),
@@ -308,8 +342,8 @@ struct Worker {
     restarting: &'static str,
     echo_transcripts: bool,
     hold: Hold,
-    /// The jobs waiting for the engine in arrival order, each with when it arrived.
-    held: VecDeque<(Job, Instant)>,
+    /// The jobs waiting for the engine in arrival order.
+    held: VecDeque<Waiting>,
     /// When the oldest held job is tried again.
     next_try: Instant,
 }
@@ -348,53 +382,89 @@ impl Worker {
         }
         // The stop: what the engine takes now goes, the rest is answered.
         self.hand_over();
-        for (job, since) in std::mem::take(&mut self.held) {
+        for waiting in std::mem::take(&mut self.held) {
             let why = format!(
                 "held {} s, the channel is stopping",
-                since.elapsed().as_secs()
+                waiting.since.elapsed().as_secs()
             );
-            self.give_up(&job, &why);
+            self.give_up(&waiting.job, &why);
         }
         self.followers.stop();
     }
 
     /// Takes `job` off the queue: echoes a turn's transcripts, then runs it, or holds it behind
-    /// the held ones.
+    /// the held ones; a turn the engine handed back is held among them in its arrival order.
     fn arrive(&mut self, job: Job) {
-        if let Job::Turn(turn) = &job {
-            self.echo(turn);
-        }
-        let since = Instant::now();
-        if !self.held.is_empty() {
-            self.hold(job, since, None);
+        let now = Instant::now();
+        let arrived = match &job {
+            Job::HandedBack(submitted) => submitted.arrived,
+            Job::Turn(turn) => {
+                self.echo(turn);
+                now
+            }
+            Job::Command { .. } => now,
+        };
+        let waiting = Waiting {
+            job,
+            arrived,
+            since: now,
+        };
+        if let Job::HandedBack(_) = waiting.job {
+            self.take_back(waiting);
             return;
         }
-        if let Err(away) = self.attempt(&job) {
+        if !self.held.is_empty() {
+            self.hold(waiting, None);
+            return;
+        }
+        if let Err(away) = self.attempt(&waiting) {
             self.next_try = Instant::now() + self.hold.retry;
-            self.hold(job, since, Some(&away));
+            self.hold(waiting, Some(&away));
         }
     }
 
-    /// Holds `job`, which arrived at `since`, behind the held ones, or answers it when they
-    /// are at the cap; `away` is the refusal of its own attempt, if it had one.
-    fn hold(&mut self, job: Job, since: Instant, away: Option<&c6::Error>) {
+    /// Holds `waiting` behind the held ones, or answers it when they are at the cap; `away` is
+    /// the refusal of its own attempt, if it had one.
+    fn hold(&mut self, waiting: Waiting, away: Option<&c6::Error>) {
         let held = self.held.len();
         if held >= self.hold.max {
-            self.give_up(&job, &format!("{held} already held"));
+            self.give_up(&waiting.job, &format!("{held} already held"));
             return;
         }
         match away {
             Some(e) => eprintln!(
                 "paseka-tg: the engine cannot take {} yet ({e}); held, {} waiting",
-                job.label(),
+                waiting.job.label(),
                 held + 1
             ),
             None => eprintln!(
                 "paseka-tg: {} held behind {held} waiting for the engine",
-                job.label()
+                waiting.job.label()
             ),
         }
-        self.held.push_back((job, since));
+        self.held.push_back(waiting);
+    }
+
+    /// Holds `waiting`, a turn the engine handed back unstarted, among the held jobs in
+    /// arrival order, its wait counted from the hand-back; answers it when they are at the cap.
+    /// The engine is draining, so its next attempt waits for the retry.
+    fn take_back(&mut self, waiting: Waiting) {
+        let held = self.held.len();
+        if held >= self.hold.max {
+            let why = format!("handed back by the engine, {held} already held");
+            self.give_up(&waiting.job, &why);
+            return;
+        }
+        eprintln!(
+            "paseka-tg: the engine handed {} back unstarted; held, {} waiting",
+            waiting.job.label(),
+            held + 1
+        );
+        if self.held.is_empty() {
+            self.next_try = waiting.since + self.hold.retry;
+        }
+        let at = self.held.partition_point(|w| w.arrived <= waiting.arrived);
+        self.held.insert(at, waiting);
     }
 
     /// Hands the held jobs to the engine, then answers those held longer than the wait.
@@ -402,33 +472,31 @@ impl Worker {
         self.hand_over();
         let now = Instant::now();
         let wait = self.hold.wait;
-        let expired = self
-            .held
-            .iter()
-            .take_while(|(_, since)| now.saturating_duration_since(*since) >= wait)
-            .count();
-        let expired: Vec<_> = self.held.drain(..expired).collect();
-        for (job, since) in expired {
+        let (expired, held): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|w| now.saturating_duration_since(w.since) >= wait);
+        self.held = held;
+        for waiting in expired {
             let why = format!(
                 "held {} s, the engine is still away",
-                now.saturating_duration_since(since).as_secs()
+                now.saturating_duration_since(waiting.since).as_secs()
             );
-            self.give_up(&job, &why);
+            self.give_up(&waiting.job, &why);
         }
         self.next_try = now + self.hold.retry;
     }
 
     /// Runs the held jobs oldest first until the engine is away for one.
     fn hand_over(&mut self) {
-        while let Some((job, since)) = self.held.pop_front() {
-            if self.attempt(&job).is_err() {
-                self.held.push_front((job, since));
+        while let Some(waiting) = self.held.pop_front() {
+            if self.attempt(&waiting).is_err() {
+                self.held.push_front(waiting);
                 return;
             }
             eprintln!(
                 "paseka-tg: held {} handed to the engine after {} s",
-                job.label(),
-                since.elapsed().as_secs()
+                waiting.job.label(),
+                waiting.since.elapsed().as_secs()
             );
         }
     }
@@ -439,11 +507,15 @@ impl Worker {
         deliver(&self.outbox, job.chat_id(), job.reply_to(), self.restarting);
     }
 
-    /// Runs `job` on the engine: `Ok` once the engine took it or its failure was answered;
-    /// the error of a call the engine was away for, with nothing sent to the owner.
-    fn attempt(&mut self, job: &Job) -> Result<(), c6::Error> {
-        match job {
-            Job::Turn(turn) => self.turn(turn),
+    /// Runs the job of `waiting` on the engine: `Ok` once the engine took it or its failure
+    /// was answered; the error of a call the engine was away for, with nothing sent to the
+    /// owner.
+    fn attempt(&mut self, waiting: &Waiting) -> Result<(), c6::Error> {
+        match &waiting.job {
+            Job::Turn(turn) => self.turn(turn, false, waiting.arrived),
+            Job::HandedBack(submitted) => {
+                self.turn(&submitted.turn, submitted.fresh, waiting.arrived)
+            }
             Job::Command {
                 chat_id,
                 message_id,
@@ -466,12 +538,25 @@ impl Worker {
         }
     }
 
-    fn turn(&mut self, turn: &Turn) -> Result<(), c6::Error> {
+    /// Submits `turn`, which first arrived at `arrived`, and has its chat's reader follow it;
+    /// with `fresh` it starts a new session of the key, as its first submission did.
+    fn turn(&mut self, turn: &Turn, fresh: bool, arrived: Instant) -> Result<(), c6::Error> {
         let session = self.sessions.of(turn.chat_id);
+        if fresh {
+            session.start_fresh();
+        }
+        let fresh = session.starts_fresh();
         let accepted = session.submit_turn(turn);
         let failure = session.take_failure();
         let followed = match accepted {
-            Ok(id) => self.followers.follow(turn.chat_id, turn.message_id, id),
+            Ok(id) => {
+                let submitted = Submitted {
+                    turn: turn.clone(),
+                    fresh,
+                    arrived,
+                };
+                self.followers.follow(id, submitted)
+            }
             Err(e) => {
                 let failure = unless_away(failure)?;
                 failed(turn.chat_id, &e.message, failure.as_ref());
