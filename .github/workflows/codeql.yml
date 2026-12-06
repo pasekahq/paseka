@@ -1,0 +1,98 @@
+# CodeQL code scanning in advanced setup; it replaced the repository's default setup.
+# A pull request or a push to main analyses only the languages whose files it changes. A change
+# that does not touch Rust skips the Rust analysis (about ten minutes).
+# The weekly run, a manual run and a change to this file analyse every language.
+# The categories (/language:<name>) match the default setup's, so the existing alerts carry over.
+# Not a required status check.
+name: codeql
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+# A newer push to a pull request cancels the run for its older head. A push to main, the weekly run
+# and a manual run each get a group of their own, so a later run never cancels an analysis of main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  languages:
+    name: languages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the repository
+    outputs:
+      languages: ${{ steps.pick.outputs.languages }}
+    steps:
+      # Two commits: the pull request's merge commit and its base, or a push to main and its parent.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Pick the languages the change touches
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          all='["actions","javascript-typescript","python","rust"]'
+          case "$EVENT" in
+            pull_request | push) ;;
+            *) echo "languages=$all" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "languages=$all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed.txt"
+          if grep -qx '.github/workflows/codeql.yml' "$RUNNER_TEMP/changed.txt"; then
+            echo "languages=$all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          actions='' js='' python='' rust=''
+          while IFS= read -r f; do
+            case "$f" in
+              .github/*) actions=1 ;;
+            esac
+            case "$f" in
+              *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock | .cargo/*) rust=1 ;;
+              *.py) python=1 ;;
+              *.js | *.mjs | *.cjs | *.ts | *.tsx) js=1 ;;
+            esac
+          done < "$RUNNER_TEMP/changed.txt"
+          json=$(jq -nc --arg a "$actions" --arg j "$js" --arg p "$python" --arg r "$rust" \
+            '[["actions",$a],["javascript-typescript",$j],["python",$p],["rust",$r]]
+             | map(select(.[1] != "") | .[0])')
+          echo "languages=$json" >> "$GITHUB_OUTPUT"
+          echo "languages: $json"
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: languages
+    if: needs.languages.outputs.languages != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the repository
+      security-events: write # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(needs.languages.outputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: /language:${{ matrix.language }}

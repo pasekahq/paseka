@@ -71,6 +71,9 @@ Gitleaks scans the history of the commit under check, not the other branches.
 A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
 zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of
 verified false positives in `.github/actionlint.yaml`); path-filtered, so not a required check.
+Workflow `codeql.yml` runs CodeQL in advanced setup (the repository's default setup is off). It
+analyses only the languages a change touches, so a change without Rust skips the Rust analysis.
+Weekly and on demand it analyses every language. It is not a required check.
 A pull request that changes only documentation (the allowlist of `ci/ci_selection.py`) runs
 only `changes`, `gitleaks`, `architecture`, `review` and `dco`; the skipped jobs report success.
 Release builds use fat LTO: one cargo build at a time on shared hosts, under `nice`.
