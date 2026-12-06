@@ -46,7 +46,7 @@ impl<'w> Encoder<'w> {
     /// the tokenizer from its tensors.
     ///
     /// # Errors
-    /// [`Error::Config`] if the header's format (a file of an older format included: convert the
+    /// [`Error::Config`] if the header's format (another format of the family: convert the
     /// model again), config, pooling, prefixes or block size is missing or bad, [`Error::Weights`] if a tensor or the tokenizer
     /// section is missing, or a shape or the tokenizer's size disagrees with the config.
     pub fn from_file(file: &'w WeightFile) -> Result<Self> {
@@ -609,20 +609,16 @@ mod tests {
             let e = convert::convert(&ckpt, &zero, &opts, Vec::new()).unwrap_err();
             assert!(e.to_string().contains(&format!("{key} is 0")), "{e}");
         }
-        // A file of a format before the tokenizer section or the prefixes is refused with its
-        // reason, and so is a header without one of the prefixes.
+        // A file of another format of the family is refused with "convert the model again",
+        // and a header without one of the prefixes with its reason.
         let good_file = WeightFile::read(convert_tiny(&good, 4).as_slice()).unwrap();
-        for old in [
-            "ulei-infer/bert-int8/1",
-            "ulei-infer/bert-int8/2",
-            "ulei-infer/bert-int8/3",
-        ] {
+        for other in ["ulei-infer/bert-int8/3", "ulei-infer/bert-int8/5"] {
             let mut meta = good_file.meta().clone();
-            meta["format"] = serde_json::json!(old);
+            meta["format"] = serde_json::json!(other);
             let mut out = Vec::new();
             crate::weights::file::write(&mut out, &meta, &[]).unwrap();
-            let old = WeightFile::read(out.as_slice()).unwrap();
-            let e = Encoder::from_file(&old).unwrap_err();
+            let refused = WeightFile::read(out.as_slice()).unwrap();
+            let e = Encoder::from_file(&refused).unwrap_err();
             assert!(e.to_string().ends_with("convert the model again"), "{e}");
         }
         let mut meta = good_file.meta().clone();

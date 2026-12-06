@@ -28,9 +28,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`Sensitivity::Secret`) and stays out of the index and of search.
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
-- `store` owns the SQLite schema (ADR-0044): a schema change is a new entry at the end of
-  `MIGRATIONS`, never an edit of an applied one; the pending entries run in one transaction.
-  Secret facts never reach `fact_fts` or `fact_vectors`.
+- `store` owns the SQLite schema (ADR-0044): one `SCHEMA`, created whole in an empty database in
+  one transaction. A store of another `SCHEMA_VERSION` is refused at open, never upgraded (no
+  upgrade path before the first release), so a schema change edits `SCHEMA` and bumps the
+  version. Secret facts never reach `fact_fts` or `fact_vectors`.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to

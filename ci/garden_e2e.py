@@ -2,12 +2,11 @@
 musl daemon and helper on the real e5-small weight file, driven over C7 like ci/garden_run.py.
 
 usage:
-  garden_e2e.py run --bin DIR --e5 FILE --other FILE [--bge FILE] --texts JSONL --fixtures DIR
+  garden_e2e.py run --bin DIR --e5 FILE --other FILE [--bge FILE] --texts JSONL
                     --work DIR --out DIR [--runner ci|machine] [--seed N] NAME...
-  garden_e2e.py fixture --old-bin DIR --onnx-model DIR --ort LIB --texts JSONL --out DIR [--facts N]
 
 NAME: index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace, replace_model,
-unusable_while_running, start_states, upgrade, disk_full, memory_pressure, or all. Each writes OUT/NAME.json with every
+unusable_while_running, start_states, disk_full, memory_pressure, or all. Each writes OUT/NAME.json with every
 check (value, limit, pass); exit 1 if any scenario fails. ``--runner ci`` (the `assurance`
 workflow) makes the latency checks informational: a shared runner's timing is not the 1 GB
 machine's, which the BitLaunch run measures. ``disk_full`` mounts a loop device and
@@ -17,9 +16,8 @@ BIN holds paseka-garden and paseka-garden-embed (static musl, native). --e5 is t
 file (ci/encoder_model.py), --other a second weight file of another digest and width (the CI tiny
 model of ci/garden_encoder.py, or bge-m3) for replace_model, --bge (optional) bge-m3 for
 memory_pressure. The corpus is built from --texts (the reference pack's synthetic texts) by
-garden_e2e_lib.build: 6 000 one-line passages, deterministic. ``fixture`` makes the upgrade
-fixture: a store of the previous release (OLD_BIN: its musl daemon and its ONNX helper) with
---facts facts embedded by the ONNX backend on ONNX_MODEL (ci/garden_onnx.py's tiny model).
+garden_e2e_lib.build: 6 000 one-line passages, deterministic. Every scenario starts on a fresh
+store.
 
 Exactness. Vectors are checked byte for byte: after a scenario an independent helper process on
 a sound copy of the model embeds every stored passage (entity name, ": ", fact text; the helper
@@ -58,7 +56,7 @@ QUIET_S = 2              # worker::QUIET
 
 class Ctx:
     def __init__(self, a):
-        self.work, self.out, self.fixtures = a.work.resolve(), a.out.resolve(), a.fixtures.resolve()
+        self.work, self.out = a.work.resolve(), a.out.resolve()
         # A scenario writes its side files (recall rows, samples) before its result.
         self.out.mkdir(parents=True, exist_ok=True)
         self.seed = a.seed
@@ -106,11 +104,10 @@ def fill(res: C.Result, d: C.Daemon, rows: list[dict]) -> None:
               {"not_seeded": bad, **outcomes}, "all accepted")
 
 
-def counts(root: Path, model_prefix: str | None = None) -> tuple[int, int]:
+def counts(root: Path) -> tuple[int, int]:
     db = C.store_copy(root, root / "probe.sqlite3")
     facts = len(C.store_facts(db))
-    sql = "SELECT count(*) FROM fact_vectors" + (" WHERE model LIKE ?" if model_prefix else "")
-    vecs = C.q(db, sql, *( [model_prefix + "%"] if model_prefix else []))[0][0]
+    vecs = C.q(db, "SELECT count(*) FROM fact_vectors")[0][0]
     return facts, vecs
 
 
@@ -157,14 +154,14 @@ class Load(threading.Thread):
         return [x["ms"] for x in self.rows if x["op"] == op and not x["err"] and (cls is None or x["class"] == cls)]
 
 
-def wait_indexed(root: Path, timeout: float, d: C.Daemon, model_prefix: str | None = "paseka-infer") -> float | None:
-    """Seconds until every fact has a vector of the engine's model (`model_prefix`; vectors of
-    an older backend left in an upgraded store do not count), None on timeout."""
+def wait_indexed(root: Path, timeout: float, d: C.Daemon) -> float | None:
+    """Seconds until every fact has a vector (a fresh store holds those of the helper's one
+    model), None on timeout."""
     t0 = time.time()
     while time.time() - t0 < timeout:
         if not d.alive():
             return None
-        f, v = counts(root, model_prefix)
+        f, v = counts(root)
         if f and v >= f:
             return time.time() - t0
         time.sleep(10)
@@ -409,7 +406,7 @@ def index_query_1s(ctx: Ctx) -> C.Result:
         procs0 = (time.time(), os.times(), thread_ticks(d.proc.pid), thread_ticks(hp))
         progress, took = [], None
         while time.time() - t0 < 3600 and d.alive():
-            f, v = counts(d.root, "paseka-infer")
+            f, v = counts(d.root)
             progress.append([round(time.time() - t0, 1), v])
             if f and v >= f:
                 took = time.time() - t0
@@ -890,40 +887,6 @@ def start_states(ctx: Ctx) -> C.Result:
     return res
 
 
-def upgrade(ctx: Ctx) -> C.Result:
-    """A store of the previous release (schema 15) with ONNX-backend vectors, opened by the new
-    daemon with the native helper: migrations 16 and 17, identity change, re-embedding completes,
-    search answers throughout, every final vector exact."""
-    res = C.Result("upgrade")
-    for fx in ("upgrade-onnx",):
-        src = ctx.fixtures / fx / "store"
-        if not src.exists():
-            res.note(f"{fx}: fixture missing, skipped")
-            continue
-        md = ctx.model_dir(f"upgrade_{fx}")
-        before = C.integrity(src / "garden.sqlite3")
-        old_models = C.q(src / "garden.sqlite3", "SELECT model, dim, count(*) FROM fact_vectors GROUP BY model, dim")
-        d = new_daemon(ctx, f"upgrade_{fx}", md, {"verify_interval": 3600}, store_from=src)
-        d.start()
-        try:
-            load = Load(d, ctx.queries, every=2.5, seed=ctx.seed + 6)
-            load.start()
-            took = wait_indexed(d.root, 3600, d)
-            load.stop_.set()
-            load.join()
-            res.check(f"{fx}: re-embedding completes", took is not None, took, 3600)
-            res.check(f"{fx}: every query answered throughout", not [x for x in load.rows if x["err"]],
-                      len([x for x in load.rows if x["err"]]), 0)
-        finally:
-            d.stop()
-        after = C.integrity(d.root / "store" / "garden.sqlite3")
-        res.check(f"{fx}: schema 15 -> 17", before["user_version"] == 15 and after["user_version"] == 17,
-                  [before["user_version"], after["user_version"]], "15 -> 17")
-        res.metrics[fx] = {"old_models": old_models,
-                           "reference": reference_check(res, ctx, d.root, E5, label=f"{fx}: ")}
-    return res
-
-
 def disk_full(ctx: Ctx) -> C.Result:
     """The store on a 256 MiB ext4 that fills up during indexing and during a check: no crash,
     reads keep working, writes fail as values, everything completes once space is back."""
@@ -1032,53 +995,14 @@ def memory_pressure(ctx: Ctx) -> C.Result:
 
 
 ALL = ["index_query", "index_query_1s", "helper_kills", "daemon_kills", "corrupt_inplace", "truncate_inplace",
-       "replace_model", "unusable_while_running", "start_states", "upgrade", "disk_full",
-       "memory_pressure"]
-
-
-def fixture(a) -> int:
-    """The upgrade fixture: the previous release's daemon with its ONNX helper fills a store."""
-    a.out = a.out.resolve()
-    root = a.out / "store-root"
-    C.rm_tree(root)
-    cfg = C.write_config(root, {"enabled": True, "helper": str(a.old_bin / "paseka-garden-embed"),
-                                "model_dir": str(a.onnx_model), "ort_library": str(a.ort),
-                                "threads": 2, "load_timeout": 300})
-    d = C.Daemon(a.old_bin / "paseka-garden", root, cfg)
-    d.start(ready_timeout=300)
-    texts = [json.loads(l) for l in open(a.texts, encoding="utf-8")]
-    passages, _ = C.build(texts, 6000, 20261126)
-    try:
-        for p in passages[:a.facts]:
-            answer = C.propose(d.sock, p["entity"], p["text"])
-            # The old release still refuses secret-looking texts; this one does not.
-            if answer.get("status") != "seeded" and answer.get("reason") != "secret_value":
-                raise C.Failure(f"propose: {answer}")
-        C.night(d.sock)
-        deadline = time.time() + 1800
-        while time.time() < deadline:
-            db = C.store_copy(root, root / "probe.sqlite3")
-            if C.q(db, "SELECT count(*) FROM fact_vectors")[0][0] >= len(C.store_facts(db)) > 0:
-                break
-            time.sleep(5)
-        else:
-            raise C.Failure("the old daemon did not embed every fact in 1800 s")
-    finally:
-        d.stop()
-    db = root / "store" / "garden.sqlite3"
-    info = {"user_version": C.q(db, "PRAGMA user_version")[0][0], "facts": len(C.store_facts(db)),
-            "models": C.q(db, "SELECT model, dim, count(*) FROM fact_vectors GROUP BY model, dim")}
-    shutil.copytree(root / "store", a.out / "upgrade-onnx" / "store", dirs_exist_ok=True)
-    (a.out / "upgrade-onnx" / "FIXTURE.json").write_text(json.dumps(info, indent=1))
-    print(f"::notice title=garden e2e fixture::{info}")
-    return 0
+       "replace_model", "unusable_while_running", "start_states", "disk_full", "memory_pressure"]
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    for k in ("bin", "e5", "other", "texts", "fixtures", "work", "out"):
+    for k in ("bin", "e5", "other", "texts", "work", "out"):
         r.add_argument("--" + k, type=Path, required=True)
     r.add_argument("--bge", type=Path)
     r.add_argument("--runner", choices=("ci", "machine"), default="ci")
@@ -1088,13 +1012,7 @@ def main() -> int:
     r.add_argument("--no-reference", action="store_true",
                    help="index_query_1s only: skip the byte check of every vector (paid machine time)")
     r.add_argument("names", nargs="+")
-    f = sub.add_parser("fixture")
-    for k in ("old_bin", "onnx_model", "ort", "texts", "out"):
-        f.add_argument("--" + k.replace("_", "-"), dest=k, type=Path, required=True)
-    f.add_argument("--facts", type=int, default=300)
     a = ap.parse_args()
-    if a.cmd == "fixture":
-        return fixture(a)
     ctx = Ctx(a)
     names = ALL if a.names == ["all"] else a.names
     status = 0

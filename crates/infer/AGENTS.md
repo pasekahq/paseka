@@ -44,7 +44,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
     1 MiB, 64-byte aligned blobs; format in the module docs) private and read-only and hands out slices into
     the mapping, checked once at open for range and alignment and the file's length against
     the preamble's (a malformed, truncated or longer file is an `Error::Corrupt`, never a
-    panic; an older version an `Error::Weights` with "convert the model again"); the content
+    panic; any other version an `Error::Weights` with "convert the model again"); the content
     digest is the SHA-256 of the whole file with the digest's own bytes read as zeros
     (`file::canonical`), which the caller computes (this crate has no SHA-256) and puts in with
     `file::seal`; `WeightFile::digest` hands it out unchecked, and nothing at open reads the
@@ -116,10 +116,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   section 9); the forward pass itself stays on the calling thread.
 - `bert::Encoder::from_file` binds the tokenizer and the prefixes with the weights;
   `Encoder::embed_text` takes the text as the model gets it, prefix included: the caller puts
-  `Encoder::prefixes` of its input's kind before it (e5's `query: ` / `passage: `). A file of an
-  older format (`ulei-infer/bert-int8/1` without the tokenizer section, `/2` without the
-  prefixes, `/3` without the content digest) is refused with "convert the model again"; a weight file of another model family
-  with its own reason.
+  `Encoder::prefixes` of its input's kind before it (e5's `query: ` / `passage: `). A file of
+  another format of the family (`meta.format` other than `bert::convert::FORMAT`) is refused
+  with "convert the model again"; a weight file of another model family with its own reason.
 - Every numeric change is checked against the golden dumps of ADR-0087 E0: `tests/golden.rs`,
   run with `--features bert` (or `--all-features`), `PASEKA_INFER_GOLDEN_DIR` (the model's dump
   directory with `manifest.json`) and `PASEKA_INFER_MODEL_DIR` (the checkpoint with `config.json`

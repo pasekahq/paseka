@@ -6,7 +6,6 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use paseka_garden::edge::{Edge, EdgeConfig};
 use paseka_garden::model::{
     Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, Hardness, PlaceAttrs, Polarity,
     PreferenceAttrs, Provenance, Sensitivity, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
@@ -29,39 +28,6 @@ fn entity(id: &str, kind: EntityKind, name: &str, aliases: &[&str]) -> Entity {
         aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
         domain: None,
         attrs: Attrs::None,
-    }
-}
-
-/// The tables of the last migration, the places bed: a test that turns a current store into
-/// one of an older version drops them first.
-const BED_TABLES: [&str; 8] = [
-    "bed_dup_pair",
-    "bed_recheck",
-    "bed_profile",
-    "bed_verdict",
-    "bed_attr_history",
-    "bed_attr",
-    "bed_entity",
-    "attr_policy",
-];
-
-/// Takes a store back to schema 16: the night judge's tables and queue state go.
-fn drop_judge(s: &Store) {
-    s.conn()
-        .execute_batch(
-            "DROP TABLE reconcile_hint;
-             DROP TABLE reconcile_judged;
-             DROP TABLE reconcile_judgement;
-             DROP TABLE reconcile_kept;
-             DROP TABLE reconcile_stats;
-             ALTER TABLE reconcile_queue DROP COLUMN state;",
-        )
-        .unwrap();
-}
-
-fn drop_bed(s: &Store) {
-    for t in BED_TABLES {
-        s.conn().execute_batch(&format!("DROP TABLE {t};")).unwrap();
     }
 }
 
@@ -174,7 +140,7 @@ fn file_store_bounds_its_memory() {
 }
 
 #[test]
-fn file_store_migrates_once_and_reopens() {
+fn file_store_is_created_once_and_reopens() {
     let dir = TempDir::new("reopen");
     let path = dir.0.join("garden.db");
     {
@@ -208,89 +174,12 @@ fn file_store_migrates_once_and_reopens() {
 }
 
 #[test]
-fn version_10_store_refills_its_lexical_index_with_stems_and_transliteration() {
-    let dir = TempDir::new("v10");
-    let path = dir.0.join("garden.db");
-    {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity(
-            "p-orsa",
-            EntityKind::Person,
-            "Орса Линд",
-            &["Орсик"],
-        ))
-        .unwrap();
-        s.insert_fact(&fact("f1", "p-orsa", "Орса ходит к стоматологу.", 0, NOW))
-            .unwrap();
-        s.insert_fact(&Fact {
-            sensitivity: Sensitivity::Secret {
-                vault_ref: "vault:orsa/card".into(),
-            },
-            ..fact("s1", "p-orsa", "Карта Орсы лежит в сейфе.", 0, NOW)
-        })
-        .unwrap();
-        // The index of a version 10 store: text and names only.
-        drop_judge(&s);
-        drop_bed(&s);
-        s.conn()
-            .execute_batch(
-                "DROP TABLE fact_fts;
-                 CREATE VIRTUAL TABLE fact_fts USING fts5(text, names, content = '',
-                     contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2',
-                     prefix = '2 3 4');
-                 INSERT INTO fact_fts (rowid, text, names)
-                     SELECT seq, text, 'Орса Линд Орсик' FROM facts WHERE id = 'f1';
-                 ALTER TABLE edge_proposal DROP COLUMN seed;
-                 DROP TABLE forget_queue;
-                 DROP TABLE seed_marks;
-                 DROP TABLE seedbed;
-                 ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 10;",
-            )
+fn a_failed_check_drops_the_vectors_computed_since_the_last_passed_one() {
+    let mut s = store();
+    for id in ["f1", "f2", "f3", "f4"] {
+        s.insert_fact(&fact(id, "p-mira", &format!("Mira fact {id}."), 0, NOW))
             .unwrap();
     }
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    for q in ["стоматологи", "orsa", "Orsik", "Линда"] {
-        assert_eq!(
-            hit_ids(&s.lexical(q, 5, NOW, NOW, true).unwrap()),
-            ["f1"],
-            "{q}"
-        );
-    }
-    for q in ["сейф", "karta", "sejf"] {
-        assert_eq!(s.lexical(q, 5, NOW, NOW, true).unwrap(), [], "{q}");
-    }
-}
-
-#[test]
-fn version_15_store_keeps_its_vectors_as_computed_before_any_check_and_a_failed_check_drops_only_later_ones()
- {
-    let dir = TempDir::new("v15");
-    let path = dir.0.join("garden.db");
-    {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
-            .unwrap();
-        for id in ["f1", "f2", "f3", "f4"] {
-            s.insert_fact(&fact(id, "p-mira", &format!("Mira fact {id}."), 0, NOW))
-                .unwrap();
-        }
-        s.put_vector(&FactId("f1".into()), "m", &[1.0, 0.0], NOW)
-            .unwrap();
-        // A version 15 store: no time on its vectors, no checks.
-        drop_judge(&s);
-        s.conn()
-            .execute_batch(
-                "ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 15;",
-            )
-            .unwrap();
-    }
-    let mut s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
     let times = |s: &Store| -> Vec<(String, i64)> {
         s.conn()
             .prepare(
@@ -303,22 +192,19 @@ fn version_15_store_keeps_its_vectors_as_computed_before_any_check_and_a_failed_
             .collect::<Result<_, _>>()
             .unwrap()
     };
-    assert_eq!(
-        times(&s),
-        [("f1".to_owned(), 0)],
-        "trusted: before any check"
-    );
     assert_eq!(s.model_checks().unwrap(), ModelChecks::default());
 
-    // Computed after the migration, with no check passed yet: a failed check drops it, not f1.
+    // With no check passed yet, a failed check drops every vector.
+    s.put_vector(&FactId("f1".into()), "m", &[1.0, 0.0], NOW)
+        .unwrap();
     s.put_vector(&FactId("f2".into()), "m", &[0.0, 1.0], NOW + 10)
         .unwrap();
     assert_eq!(
         s.model_check_failed("model file corrupted: x", NOW + 20)
             .unwrap(),
-        1
+        2
     );
-    assert_eq!(times(&s), [("f1".to_owned(), 0)]);
+    assert_eq!(times(&s), []);
     assert_eq!(
         s.model_checks().unwrap(),
         ModelChecks {
@@ -336,6 +222,8 @@ fn version_15_store_keeps_its_vectors_as_computed_before_any_check_and_a_failed_
             failed: None,
         }
     );
+    s.put_vector(&FactId("f1".into()), "m", &[1.0, 0.0], NOW + 50)
+        .unwrap();
     s.put_vector(&FactId("f2".into()), "m", &[0.0, 1.0], NOW + 99)
         .unwrap();
     s.put_vector(&FactId("f3".into()), "m", &[0.0, 1.0], NOW + 100)
@@ -349,7 +237,7 @@ fn version_15_store_keeps_its_vectors_as_computed_before_any_check_and_a_failed_
     );
     assert_eq!(
         times(&s),
-        [("f1".to_owned(), 0), ("f2".to_owned(), NOW + 99)]
+        [("f1".to_owned(), NOW + 50), ("f2".to_owned(), NOW + 99)]
     );
     assert_eq!(
         s.missing_vectors("m")
@@ -369,99 +257,34 @@ fn version_15_store_keeps_its_vectors_as_computed_before_any_check_and_a_failed_
 }
 
 #[test]
-fn version_16_store_withdraws_only_the_open_contradictions_the_cosine_rule_wrote() {
-    let dir = TempDir::new("v16");
-    let path = dir.0.join("garden.db");
-    let candidate = |text: &str| {
-        serde_json::json!({"fact": text, "entity": "p-mira", "source_ref": "msg:1"}).to_string()
-    };
-    {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
-            .unwrap();
-        for id in ["f1", "f2", "f3"] {
-            s.insert_fact(&fact(id, "p-mira", &format!("Mira fact {id}."), 0, NOW))
-                .unwrap();
-        }
-        drop_judge(&s);
-        s.conn()
-            .execute(
-                "INSERT INTO edge_proposal
-                     (id, status, reason, candidate, conflicts_with, fact_id, created_at,
-                      resolved_at)
-                 VALUES (1, 'queued', 'contradiction', ?1, 'f1', 'f2', ?4, NULL),
-                        (2, 'queued', 'contradiction', ?2, 'f1', NULL, ?4, NULL),
-                        (3, 'queued', 'low_confidence', ?3, NULL, NULL, ?4, NULL),
-                        (4, 'accepted', 'contradiction', NULL, 'f1', 'f3', ?4, ?4);
-                 ",
-                rusqlite::params![
-                    candidate("Mira fact f2."),
-                    candidate("Mira lives in Sample Town."),
-                    candidate("Mira may like tea."),
-                    NOW
-                ],
-            )
-            .unwrap();
-        s.conn()
-            .execute_batch(
-                "INSERT INTO reconcile_queue (fact, candidate) VALUES ('f3', '{}');
-                 PRAGMA user_version = 16;",
-            )
-            .unwrap();
-    }
-    let mut s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    let rows: Vec<(i64, String)> = s
-        .conn()
-        .prepare("SELECT id, status FROM edge_proposal ORDER BY id")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(
-        rows,
-        [
-            (1, "withdrawn".to_owned()),
-            (2, "queued".to_owned()),
-            (3, "queued".to_owned()),
-            (4, "accepted".to_owned())
-        ]
-    );
-    let state: String = s
-        .conn()
-        .query_row(
-            "SELECT state FROM reconcile_queue WHERE fact = 'f3'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "waiting", "a queued fact waits for its hints");
-    for id in ["f1", "f2", "f3"] {
-        let f = s.fact(&FactId(id.into())).unwrap().unwrap();
-        assert_eq!(f.superseded_at, None, "{id} is left as it was");
-    }
-    let digest = Edge::new(&mut s, EdgeConfig::default()).digest(10).unwrap();
-    assert_eq!(
-        digest
-            .iter()
-            .map(|i| i.proposal_id.as_str())
-            .collect::<Vec<_>>(),
-        ["p2", "p3"],
-        "the attribute contradiction and the doubt stay, the withdrawn item is gone"
-    );
-}
-
-#[test]
-fn newer_schema_is_refused() {
-    let dir = TempDir::new("newer");
+fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
+    let dir = TempDir::new("version");
     let path = dir.0.join("garden.db");
     drop(Store::open(&path).unwrap());
-    {
-        let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch("PRAGMA user_version = 99").unwrap();
+    let version = || -> i64 {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    for (found, says) in [
+        (
+            16,
+            "schema version 16 is older than 17, and no build upgrades a store before the \
+             first release: remove the store or reinstall",
+        ),
+        (
+            99,
+            "schema version 99 is newer than 17: run the build that wrote it",
+        ),
+    ] {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version = {found}"))
+            .unwrap();
+        assert_eq!(invalid(Store::open(&path)), says);
+        assert_eq!(version(), found);
     }
-    assert!(matches!(Store::open(&path), Err(StoreError::Invalid(_))));
 }
 
 #[test]
@@ -742,70 +565,6 @@ fn an_expiry_pass_leaves_history_copies_current_and_out_of_rechecks() {
         ]
     );
     assert_eq!(s.mark_expired(NOW + 400 * DAY).unwrap(), []);
-}
-
-#[test]
-fn version_4_store_drops_the_expiry_of_its_history_copies_only() {
-    let dir = TempDir::new("v4");
-    let path = dir.0.join("garden.db");
-    let copies = {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
-            .unwrap();
-        s.insert_fact(&expiring_address()).unwrap();
-        let copies = s
-            .supersede_by(
-                &FactId("a1".into()),
-                NOW + DAY,
-                &FactId("a2".into()),
-                &[(0, Some(NOW)), (NOW + 5 * DAY, None)],
-            )
-            .unwrap();
-        s.insert_fact(&Fact {
-            valid_to: Some(NOW - DAY),
-            expires_at: Some(NOW + 50 * DAY),
-            ..fact("p1", "p-mira", "Mira sang in a choir.", 0, NOW)
-        })
-        .unwrap();
-        // The copies as written before history dropped its expiry, in a version 4 store.
-        drop_judge(&s);
-        drop_bed(&s);
-        s.conn()
-            .execute_batch(&format!(
-                "UPDATE facts SET expires_at = {} WHERE id = '{}';
-                 DROP TABLE maintenance;
-                 ALTER TABLE miss_outbox DROP COLUMN query;
-                 ALTER TABLE edge_proposal DROP COLUMN entity_candidates;
-                 DROP TABLE reconcile_queue;
-                 DROP TABLE passage_failures;
-                 ALTER TABLE edge_proposal DROP COLUMN seed;
-                 DROP TABLE forget_queue;
-                 DROP TABLE seed_marks;
-                 DROP TABLE seedbed;
-                 ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 4;",
-                NOW + 100 * DAY,
-                copies[0].0
-            ))
-            .unwrap();
-        copies
-    };
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    let expiry = |id: &str| s.fact(&FactId(id.into())).unwrap().unwrap().expires_at;
-    assert_eq!(expiry(&copies[0].0), None, "the history copy");
-    assert_eq!(
-        expiry(&copies[1].0),
-        Some(NOW + 100 * DAY),
-        "the live slice"
-    );
-    assert_eq!(expiry("a1"), Some(NOW + 100 * DAY), "the closed original");
-    assert_eq!(
-        expiry("p1"),
-        Some(NOW + 50 * DAY),
-        "a past fact, not a copy"
-    );
 }
 
 #[test]
@@ -1452,39 +1211,6 @@ fn hostile_fts_input_is_plain_text() {
 }
 
 #[test]
-fn version_1_store_migrates_and_renormalises_names() {
-    let dir = TempDir::new("v1");
-    let path = dir.0.join("garden.db");
-    {
-        let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch(
-            "CREATE TABLE entities (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
-                 name_norm TEXT NOT NULL, domain TEXT, attrs TEXT) STRICT;
-             CREATE TABLE entity_aliases (entity TEXT NOT NULL REFERENCES entities(id),
-                 ord INTEGER NOT NULL, alias TEXT NOT NULL, alias_norm TEXT NOT NULL,
-                 PRIMARY KEY (entity, ord)) STRICT;
-             INSERT INTO entities VALUES ('p-mira', 'person', 'Mira  Velde', 'mira  velde',
-                 NULL, NULL);
-             INSERT INTO entity_aliases VALUES ('p-mira', 0, 'МИРКА  Вельде', 'МИРКА  Вельде');
-             CREATE TABLE facts (seq INTEGER PRIMARY KEY, entity TEXT NOT NULL,
-                 text TEXT NOT NULL, sensitivity TEXT NOT NULL, source_ref TEXT NOT NULL, observed_at INTEGER NOT NULL, valid_to INTEGER,
-                 recorded_at INTEGER NOT NULL, superseded_at INTEGER, expires_at INTEGER);
-             CREATE TABLE fact_vectors (model TEXT NOT NULL, fact INTEGER NOT NULL,
-                 dim INTEGER NOT NULL, v BLOB NOT NULL, PRIMARY KEY (model, fact)) STRICT;
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    for name in ["mira velde", " мирка\tвельде "] {
-        let found = s.find_entities(name).unwrap();
-        assert_eq!(found.len(), 1, "{name}");
-        assert_eq!(found[0].id.0, "p-mira");
-    }
-}
-
-#[test]
 fn a_failed_inner_unit_rolls_back_only_its_own_writes() {
     let mut s = Store::open_in_memory().unwrap();
     let out: Result<(), StoreError> = s.atomically(|s| {
@@ -1505,42 +1231,6 @@ fn a_failed_inner_unit_rolls_back_only_its_own_writes() {
     });
     assert!(failed.is_err());
     assert!(s.entity(&EntityId("p-oto".into())).unwrap().is_none());
-}
-
-#[test]
-fn version_2_store_drops_proposal_rows_without_an_outcome() {
-    let dir = TempDir::new("v2");
-    let path = dir.0.join("garden.db");
-    {
-        let c = rusqlite::Connection::open(&path).unwrap();
-        c.execute_batch(
-            "CREATE TABLE edge_proposal (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 status TEXT NOT NULL, reason TEXT, candidate TEXT, conflicts_with TEXT,
-                 fact_id TEXT, source_ref TEXT, created_at INTEGER NOT NULL,
-                 resolved_at INTEGER);
-             INSERT INTO edge_proposal (status, fact_id, created_at) VALUES
-                 ('accepted', 'f1', 100), ('pending', NULL, 110), ('duplicate', 'f1', 120),
-                 ('failed', NULL, 130), ('queued', NULL, 140), ('rejected', NULL, 150);
-             CREATE TABLE facts (seq INTEGER PRIMARY KEY, entity TEXT NOT NULL,
-                 text TEXT NOT NULL, sensitivity TEXT NOT NULL, source_ref TEXT NOT NULL, observed_at INTEGER NOT NULL, valid_to INTEGER,
-                 recorded_at INTEGER NOT NULL, superseded_at INTEGER, expires_at INTEGER);
-             CREATE TABLE fact_vectors (model TEXT NOT NULL, fact INTEGER NOT NULL,
-                 dim INTEGER NOT NULL, v BLOB NOT NULL, PRIMARY KEY (model, fact)) STRICT;
-             PRAGMA user_version = 2;",
-        )
-        .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    let kept: Vec<String> = s
-        .conn()
-        .prepare("SELECT status FROM edge_proposal ORDER BY id")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(kept, ["accepted", "duplicate", "queued", "rejected"]);
 }
 
 #[test]
@@ -2513,56 +2203,6 @@ fn clearing_a_forget_row_drops_the_recheck_of_its_fact() {
     assert_eq!(s.rechecks(10).unwrap(), []);
 }
 
-#[test]
-fn version_12_store_gains_the_seedbed() {
-    let dir = TempDir::new("v12");
-    let path = dir.0.join("garden.db");
-    {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
-            .unwrap();
-        s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
-            .unwrap();
-        drop_judge(&s);
-        drop_bed(&s);
-        s.conn()
-            .execute_batch(
-                "INSERT INTO edge_proposal (status, fact_id, created_at)
-                     VALUES ('accepted', 'f1', 100);
-                 ALTER TABLE edge_proposal DROP COLUMN seed;
-                 DROP TABLE forget_queue;
-                 DROP TABLE seed_marks;
-                 DROP TABLE seedbed;
-                 ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 12;",
-            )
-            .unwrap();
-    }
-    let mut s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    let seed: Option<i64> = s
-        .conn()
-        .query_row("SELECT seed FROM edge_proposal", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(seed, None);
-    let seq = s
-        .write_seed(
-            &candidate("Mira tunes her cello.", c7::SourceKind::Owner),
-            None,
-            None,
-            NOW,
-        )
-        .unwrap();
-    let hits = s.lexical("cello", 5, NOW, NOW, false).unwrap();
-    assert_eq!(hits.len(), 2, "{hits:?}");
-    assert!(hits.iter().any(|(h, _)| *h == Indexed::Seed(seq)));
-    assert!(
-        hits.iter()
-            .any(|(h, _)| *h == Indexed::Fact(FactId("f1".into())))
-    );
-}
-
 /// The TTL table of type `place` (ADR-0080 section 3) as `(key, form, ttl_days, on_stale)`.
 const PLACE_POLICY: [(&str, &str, Option<i64>, &str); 14] = [
     ("address", "text", Some(365), "show"),
@@ -2605,124 +2245,4 @@ fn expected_place_policy() -> Vec<(String, String, Option<i64>, String)> {
 fn a_fresh_store_holds_the_ttl_policy_of_places() {
     let s = Store::open_in_memory().unwrap();
     assert_eq!(place_policy(&s), expected_place_policy());
-}
-
-#[test]
-fn version_14_store_gains_the_places_bed_and_its_policy() {
-    let dir = TempDir::new("v14");
-    let path = dir.0.join("garden.db");
-    {
-        let mut s = Store::open(&path).unwrap();
-        s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
-            .unwrap();
-        s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
-            .unwrap();
-        drop_judge(&s);
-        drop_bed(&s);
-        s.conn()
-            .execute_batch(
-                "ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 14;",
-            )
-            .unwrap();
-    }
-    let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    assert_eq!(place_policy(&s), expected_place_policy());
-    for t in BED_TABLES {
-        let made: i64 = s
-            .conn()
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [t],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(made, 1, "{t}");
-    }
-    assert_eq!(
-        s.fact(&FactId("f1".into())).unwrap().unwrap().text,
-        "Mira plays the cello."
-    );
-}
-
-#[test]
-fn version_13_store_gains_forget_marks_and_queue() {
-    let dir = TempDir::new("v13");
-    let path = dir.0.join("garden.db");
-    let seq;
-    {
-        let mut s = Store::open(&path).unwrap();
-        seq = s
-            .write_seed(
-                &candidate("Mira tunes her cello.", c7::SourceKind::Owner),
-                None,
-                None,
-                NOW,
-            )
-            .unwrap();
-        drop_judge(&s);
-        drop_bed(&s);
-        s.conn()
-            .execute_batch(
-                "DROP TABLE forget_queue;
-                 DROP TABLE seed_marks;
-                 ALTER TABLE fact_vectors DROP COLUMN computed_at;
-                 DROP TABLE model_checks;
-                 PRAGMA user_version = 13;",
-            )
-            .unwrap();
-    }
-    let mut s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
-    assert!(!s.seed_forgotten(seq).unwrap());
-    let changed = s
-        .forget(
-            &[ForgetRef::Seed(seq)],
-            "Not for the garden.",
-            "s3-t12",
-            NOW + 1,
-        )
-        .unwrap();
-    assert_eq!((changed[0].marks, changed[0].queue), (1, 0));
-    assert!(s.seed_forgotten(seq).unwrap());
-    assert_eq!(s.unprocessed_seeds(NOW + 5, 10).unwrap(), []);
-}
-
-#[test]
-fn a_failed_migration_leaves_the_store_unchanged() {
-    let dir = TempDir::new("failed");
-    let path = dir.0.join("garden.db");
-    {
-        let s = Store::open(&path).unwrap();
-        // A version 10 store whose `edge_proposal` already has the column the seedbed's
-        // migration adds, so its last step fails.
-        drop_judge(&s);
-        s.conn()
-            .execute_batch(
-                "DROP TABLE fact_fts;
-                 CREATE VIRTUAL TABLE fact_fts USING fts5(text, names, content = '',
-                     contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2',
-                     prefix = '2 3 4');
-                 DROP TABLE forget_queue;
-                 DROP TABLE seed_marks;
-                 DROP TABLE seedbed;
-                 DROP TABLE pins;
-                 PRAGMA user_version = 10;",
-            )
-            .unwrap();
-    }
-    assert!(matches!(Store::open(&path), Err(StoreError::Sqlite(_))));
-    let c = rusqlite::Connection::open(&path).unwrap();
-    let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-    assert_eq!(count("PRAGMA user_version"), 10);
-    assert_eq!(
-        count("SELECT count(*) FROM sqlite_master WHERE name IN ('seedbed', 'pins')"),
-        0
-    );
-    assert_eq!(
-        count("SELECT count(*) FROM pragma_table_info('fact_fts')"),
-        2
-    );
 }

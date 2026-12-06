@@ -35,8 +35,8 @@ pub const MAX_FOREST_IDS: usize = 100;
 const MAX_LABEL: usize = 128;
 const MAX_PROVENANCE: usize = 64;
 
-/// What version 5 adds to version 4: the forest's records, their links to archive entries, the
-/// supersession of a record by a newer one of its session, its FTS5 text and its forget marks.
+/// The forest's tables, created with the archive's: the records, their links to archive entries,
+/// the supersession of a record by a newer one of its session, its FTS5 text and its forget marks.
 /// `forest.row` aliases the rowid, given once by `AUTOINCREMENT`, so `VACUUM` cannot renumber it
 /// under the `forest_fts` rowids.
 pub(super) const FOREST: &str = "

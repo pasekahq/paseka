@@ -5,10 +5,9 @@ name: Assurance
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
-# corrupted, truncated and replaced weight files, upgrade from an ONNX-backend store, disk full,
-# memory limit); and, on request only, bge-m3. Nightly Rust (NIGHTLY below, pinned) is used only
-# by the fuzz, sanitizer and Miri jobs; the product and every test in the workspace build on
-# stable and the MSRV.
+# corrupted, truncated and replaced weight files, disk full, memory limit); and, on request only,
+# bge-m3. Nightly Rust (NIGHTLY below, pinned) is used only by the fuzz, sanitizer and Miri jobs;
+# the product and every test in the workspace build on stable and the MSRV.
 
 on:
   workflow_dispatch:
@@ -46,10 +45,8 @@ env:
   CARGO_MUTANTS_VERSION: 27.1.0
   CARGO_FUZZ_VERSION: 0.13.2
   # The garden before the encoder work (the main it is based on): its diff to HEAD under
-  # crates/garden/src is what the garden's mutants mutate, and its release is the upgrade source.
+  # crates/garden/src is what the garden's mutants mutate.
   GARDEN_BASE: 4b195c889a93c42a803f8b81b8a1425906810530
-  ORT_VERSION: 1.28.0
-  ORT_NUPKG_SHA256: 769d1d3ea8ab6cd69f737c9dd4d4462aa4ad0ccfa106eaf506efc40d7bead5db
 
 jobs:
   model:
@@ -502,9 +499,8 @@ jobs:
 
   # ------------------------------------------------------------------ garden end to end
 
-  # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a),
-  # the previous release's daemon and ONNX helper with the upgrade fixture they write, and the
-  # CI tiny encoder model as the "other" model of replace_model.
+  # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a)
+  # and the CI tiny encoder model as the "other" model of replace_model.
   e2e-build:
     if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
     needs: model
@@ -514,20 +510,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.GARDEN_BASE }}
-          path: old
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            old -> target
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: encoder-e5
@@ -545,30 +532,14 @@ jobs:
           path: out/bin/
           retention-days: 30
           if-no-files-found: error
-      - name: The previous release and its ONNX helper
+      - name: The other model
         run: |
-          (cd old && cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl)
-          (cd old && cargo build --release --locked -p paseka-garden --features onnx --bin paseka-garden-embed --target x86_64-unknown-linux-gnu)
-          mkdir -p old-bin && cp old/target/x86_64-unknown-linux-musl/release/paseka-garden old/target/x86_64-unknown-linux-gnu/release/paseka-garden-embed old-bin/
-      - name: ONNX Runtime (pinned, checksum-verified)
-        run: |
-          curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/ort.nupkg" \
-            "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ORT_VERSION}/microsoft.ml.onnxruntime.${ORT_VERSION}.nupkg"
-          echo "${ORT_NUPKG_SHA256}  $RUNNER_TEMP/ort.nupkg" | sha256sum -c -
-          unzip -j "$RUNNER_TEMP/ort.nupkg" runtimes/linux-x64/native/libonnxruntime.so -d "$RUNNER_TEMP/ort"
-      - name: Upgrade fixture and the other model
-        run: |
-          python3 old/ci/garden_onnx.py model "$RUNNER_TEMP/onnx-tiny"
-          python3 ci/garden_e2e.py fixture --old-bin old-bin --onnx-model "$RUNNER_TEMP/onnx-tiny" \
-            --ort "$RUNNER_TEMP/ort/libonnxruntime.so" --texts encoder-e5/ref/texts/synthetic-664.jsonl --out out/fixtures
           python3 ci/garden_encoder.py model "$RUNNER_TEMP/tiny-encoder" "$PWD/out/bin/paseka-garden-embed"
           mkdir -p out/other && cp "$RUNNER_TEMP/tiny-encoder/model/model.paseka-infer" out/other/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: garden-e2e-inputs
-          path: |
-            out/fixtures/
-            out/other/
+          path: out/other/
           retention-days: 3
           if-no-files-found: error
 
@@ -582,8 +553,7 @@ jobs:
       max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         scenario: [index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace,
-                   replace_model, unusable_while_running, start_states, upgrade, disk_full,
-                   memory_pressure]
+                   replace_model, unusable_while_running, start_states, disk_full, memory_pressure]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -607,7 +577,7 @@ jobs:
           chmod +x bin/*
           sudo -E python3 ci/garden_e2e.py run --bin bin --e5 encoder-e5/model/model.paseka-infer \
             --other inputs/other/model.paseka-infer --texts encoder-e5/ref/texts/synthetic-664.jsonl \
-            --fixtures inputs/fixtures --work "$RUNNER_TEMP/work" --out results --runner ci \
+            --work "$RUNNER_TEMP/work" --out results --runner ci \
             ${{ matrix.scenario }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

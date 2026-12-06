@@ -18,11 +18,8 @@ is released with the others and runs under the user unit `deploy/systemd/paseka-
 `memory.archive` is one SQLite file in WAL mode, created 0600 in a directory created 0700, opened
 only by the daemon and by `delete`. An existing file or directory that another uid owns or that
 grants any permission to group or others is refused at open, so neither the daemon nor `delete`
-starts on it. A file of schema version 1 gains the table `skipped` at open, a file of
-version 1 or 2 the tables `uploads`, `parts` and `chunked` (version 3, ADR-0076), and a file of
-version 1 to 3 the table `entry_seq` (version 4, ADR-0078), its entries numbered in the order
-`read` lists them, by `put_at` then by row, and a file of version 1 to 4 the forest's tables
-(version 5, ADR-0079); no stored row is rewritten.
+starts on it. A new file gets every table below at once, schema version 5; a file of another
+version is refused at open, as no build upgrades an archive before the first release.
 
 | Table | Holds |
 |---|---|

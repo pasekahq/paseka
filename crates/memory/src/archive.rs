@@ -29,7 +29,9 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
-/// `PRAGMA user_version` of the schema this code writes.
+/// `PRAGMA user_version` of the one schema this code creates and reads, [`SCHEMA`] with the
+/// forest's tables. A file of any other version is refused: no build upgrades an archive before
+/// the first release.
 pub const SCHEMA_VERSION: i64 = 5;
 
 /// Longest `external_id` in UTF-8 bytes.
@@ -82,7 +84,13 @@ const PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; \
     PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE; \
     PRAGMA foreign_keys = ON;";
 
-// `blobs.row` aliases the rowid so `VACUUM` cannot renumber it under the `item_fts` rowids.
+/// The archive's tables but the forest's (`forest::FOREST`), created with them in one
+/// transaction in a new file. `blobs.row` aliases the rowid so `VACUUM` cannot renumber it under
+/// the `item_fts` rowids. `parts.owner` is the `uploads.row` the part came in, kept by `chunked`
+/// once the item is stored; `AUTOINCREMENT` never gives a row number twice, so it never names
+/// two uploads. `entry_seq` gives every entry its `seq` by `AUTOINCREMENT`, so never twice: a
+/// trigger numbers each new entry in the transaction that inserts it, and another drops the
+/// number of a deleted entry.
 const SCHEMA: &str = "
 CREATE TABLE blobs (
   row INTEGER PRIMARY KEY,
@@ -121,10 +129,6 @@ CREATE TRIGGER deletions_immutable BEFORE UPDATE ON deletions
   BEGIN SELECT RAISE(ABORT, 'the audit is never changed'); END;
 CREATE TRIGGER deletions_kept BEFORE DELETE ON deletions
   BEGIN SELECT RAISE(ABORT, 'the audit is never removed'); END;
-";
-
-/// What version 2 adds to version 1.
-const SKIPPED: &str = "
 CREATE TABLE skipped (
   row INTEGER PRIMARY KEY,
   source TEXT NOT NULL,
@@ -137,12 +141,6 @@ CREATE TRIGGER skipped_immutable BEFORE UPDATE ON skipped
   BEGIN SELECT RAISE(ABORT, 'skipped references are immutable'); END;
 CREATE TRIGGER skipped_kept BEFORE DELETE ON skipped
   BEGIN SELECT RAISE(ABORT, 'skipped references are never removed'); END;
-";
-
-/// What version 3 adds to version 2: uploads, their parts, and the stored items made of parts.
-/// `parts.owner` is the `uploads.row` the part came in, kept by `chunked` once the item is
-/// stored; `AUTOINCREMENT` never gives a row number twice, so it never names two uploads.
-const CHUNKS: &str = "
 CREATE TABLE uploads (
   row INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL,
@@ -173,13 +171,6 @@ CREATE TRIGGER parts_immutable BEFORE UPDATE ON parts
   BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
 CREATE TRIGGER chunked_immutable BEFORE UPDATE ON chunked
   BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
-";
-
-/// What version 4 adds to version 3: the `seq` of every entry, given by `AUTOINCREMENT` and so
-/// never twice. The entries stored before are numbered in the order `read` lists them; a trigger
-/// numbers each new entry in the transaction that inserts it, and another drops the number of a
-/// deleted entry.
-const SEQ: &str = "
 CREATE TABLE entry_seq (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   source TEXT NOT NULL,
@@ -188,8 +179,6 @@ CREATE TABLE entry_seq (
 CREATE INDEX entry_seq_source ON entry_seq (source, seq);
 CREATE TRIGGER entry_seq_immutable BEFORE UPDATE ON entry_seq
   BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
-INSERT INTO entry_seq (source, external_id)
-  SELECT source, external_id FROM entries ORDER BY put_at, rowid;
 CREATE TRIGGER entries_seq AFTER INSERT ON entries
   BEGIN INSERT INTO entry_seq (source, external_id) VALUES (new.source, new.external_id); END;
 CREATE TRIGGER entries_seq_gone AFTER DELETE ON entries
@@ -332,7 +321,7 @@ pub enum Error {
     },
     /// A stored body does not give back the bytes of its id.
     Corrupt(String),
-    /// The file has a schema version this code does not know.
+    /// The file has another schema version than [`SCHEMA_VERSION`].
     SchemaVersion(i64),
     /// The file or its directory belongs to another user.
     ForeignOwner {
@@ -389,7 +378,15 @@ impl fmt::Display for Error {
                 )
             }
             Self::Corrupt(why) => write!(f, "corrupt item: {why}"),
-            Self::SchemaVersion(v) => write!(f, "archive schema version {v} is not supported"),
+            Self::SchemaVersion(v) if *v > 0 && *v < SCHEMA_VERSION => write!(
+                f,
+                "archive schema version {v} is older than {SCHEMA_VERSION}, and no build \
+                 upgrades an archive before the first release: remove the file or reinstall"
+            ),
+            Self::SchemaVersion(v) => write!(
+                f,
+                "archive schema version {v} is not {SCHEMA_VERSION}, the one this build reads"
+            ),
             Self::ForeignOwner { path, uid } => write!(
                 f,
                 "{} belongs to uid {uid}, it must belong to the daemon's uid",
@@ -430,12 +427,13 @@ pub struct Archive {
 
 impl Archive {
     /// Opens the archive at `path` for `uid`, creating a missing directory 0700, a missing file
-    /// 0600 and its schema, and upgrading a file of version 1 to 4; the file runs in WAL mode. A
-    /// directory or file that another uid owns or other users can reach is refused.
+    /// 0600 and its schema; the file runs in WAL mode. A directory or file that another uid owns
+    /// or other users can reach is refused, and so is a file of another schema version than
+    /// [`SCHEMA_VERSION`].
     ///
     /// # Errors
     /// [`Error::Io`], [`Error::ForeignOwner`], [`Error::OpenMode`], [`Error::SchemaVersion`] for
-    /// a file of an unknown version, or [`Error::Sqlite`].
+    /// a file of another version, or [`Error::Sqlite`].
     pub fn open(path: &Path, uid: u32) -> Result<Self, Error> {
         let dir = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -466,20 +464,8 @@ impl Archive {
         conn.execute_batch(PRAGMAS)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
-            // Each step adds tables and never rewrites a row.
-            found @ 0..=4 => {
-                if found == 0 {
-                    tx.execute_batch(SCHEMA)?;
-                }
-                if found <= 1 {
-                    tx.execute_batch(SKIPPED)?;
-                }
-                if found <= 2 {
-                    tx.execute_batch(CHUNKS)?;
-                }
-                if found <= 3 {
-                    tx.execute_batch(SEQ)?;
-                }
+            0 => {
+                tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(forest::FOREST)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }

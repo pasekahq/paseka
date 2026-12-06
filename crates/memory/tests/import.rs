@@ -325,12 +325,13 @@ fn count(scratch: &Scratch, table: &str) -> i64 {
 }
 
 #[test]
-fn five_mib_originals_go_in_parts_from_bytes_path_and_bytes_b64_and_read_back_whole() {
+fn originals_over_the_body_cap_go_in_parts_from_bytes_path_and_bytes_b64_and_read_back_whole() {
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
     let socket = scratch.socket();
-    let from_file = noise(5 * 1024 * 1024 + 3, 3);
-    let from_line = noise(5 * 1024 * 1024 + 1, 5);
+    // Four whole parts and a short fifth one each, the second spooled to a temporary file.
+    let from_file = noise(2 * 1024 * 1024 + 3, 3);
+    let from_line = noise(2 * 1024 * 1024 + 1, 5);
     let (file_id, line_id) = (sha(&from_file), sha(&from_line));
     let path = scratch.0.join("library-manual.bin");
     fs::write(&path, &from_file).unwrap();
@@ -387,7 +388,7 @@ fn five_mib_originals_go_in_parts_from_bytes_path_and_bytes_b64_and_read_back_wh
         .unwrap();
     assert!(deleted.status.success(), "{}", stderr(&deleted));
     assert_eq!(items(&socket), 2);
-    assert_eq!(count(&scratch, "parts"), parts - 11);
+    assert_eq!(count(&scratch, "parts"), parts - 5);
     assert_eq!(count(&scratch, "chunked"), 2);
 }
 
