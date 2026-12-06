@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-06
 Affects: none
 Amends: ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05)
-Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 (section 5, the hive's migrations), ADR-0113 (the move from the old names), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut before alpha.9)
+Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 (section 5, the hive's migrations), ADR-0113 (the move from the old names), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut before alpha.9), ADR-0175 (the plugins' paths from before alpha.9)
 
 ## Context
 
@@ -28,9 +28,11 @@ Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 
    later release: the stores and journals, `paseka.toml` and the other config files, the plugins'
    schemas and data, the hive's database and `hive.toml`, the garden's model asset, qb's binary
    and config, and the bootstrap's records.
-3. **Rerunning the bootstrap from `main`, or of a later tag, upgrades an alpha.9 install in
-   place**, keeping its config, credentials, data and qb (an older qb than a new pin is replaced,
-   ADR-0114).
+3. **Rerunning the install command upgrades an alpha.9 install in place**, keeping its config,
+   credentials, data and qb (an older qb than a new pin is replaced, ADR-0114). The command runs
+   the `bootstrap.sh` of the release it installs (ADR-0114, amended 2026-12-06), so the script of
+   every later release upgrades alpha.9, and a change of `main`'s script reaches an install with
+   the next tag.
 4. **A later format change comes with a real migration** from the alpha.9 shape and from every
    release after it, tested on a fixture of that shape. Removing or renaming a contract field
    stays a breaking change with a major bump and an ADR (AGENTS.md hard rule 3).
