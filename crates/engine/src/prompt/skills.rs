@@ -19,7 +19,7 @@ of loading \u{2014} it is always better to have context you don't need than to m
 steps, pitfalls, or established workflows. Skills contain specialized knowledge \u{2014} API \
 endpoints, tool-specific commands, and proven workflows that outperform general-purpose \
 approaches. Load the skill even if you think you could handle the task with basic tools like \
-web_search or terminal. Skills also encode the user's preferred approach, conventions, and \
+{basic_tools}. Skills also encode the user's preferred approach, conventions, and \
 quality standards for tasks like code review, planning, and testing \u{2014} load them even for \
 tasks you already know how to do, because the skill defines how it should be done here.\n\
 After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing \
@@ -31,8 +31,14 @@ const TAIL: &str = "\n</available_skills>\n\
 \n\
 Only proceed without loading a skill if genuinely none are relevant to the task.";
 
-/// The index of `skills`; empty when the directory is absent or shows no skill.
-pub(super) fn index(skills: &Skills) -> String {
+/// The basic tools [`HEAD`] names when the session offers `web_search`.
+const WITH_WEB: &str = "web_search or terminal";
+/// The basic tool [`HEAD`] names without `web_search`: a text about a tool comes with its tool.
+const WITHOUT_WEB: &str = "terminal";
+
+/// The index of `skills`, naming `web_search` only when `web` is offered; empty when the
+/// directory is absent or shows no skill.
+pub(super) fn index(skills: &Skills, web: bool) -> String {
     let dir = &skills.dir;
     if !dir.exists() {
         return String::new();
@@ -101,7 +107,8 @@ pub(super) fn index(skills: &Skills) -> String {
             }
         }
     }
-    format!("{HEAD}{}{TAIL}", lines.join("\n"))
+    let head = HEAD.replace("{basic_tools}", if web { WITH_WEB } else { WITHOUT_WEB });
+    format!("{head}{}{TAIL}", lines.join("\n"))
 }
 
 /// The frontmatter and index description of a skill file shown on this platform; a file

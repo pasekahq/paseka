@@ -127,10 +127,12 @@ constants:
   `source_text` (the packet's `payload`). Separators are `, ` and `: `; strings are escaped by
   ADR-0007 section 5 rule 1.
 
-The mentions of `owner-channel-etiquette` and `tg-react.sh` stay as text; that skill and that
-script are not ported. A 65,536-byte payload of control characters makes a prompt of about
-395 KB and an `InjectRequest` body of about 460 KB, inside the 512 KiB C6 body limit; the body
-therefore carries the prompt instead of the payload (section 8).
+The mention of `owner-channel-etiquette` stays as text; that skill is not ported. The reaction
+sentence names the engine's `react_to_message` tool (ADR-0088) where the reference names its
+helper `tg-react.sh`, which is not ported either (amendment of 2026-12-06: the text named a
+script the agent does not have). A 65,536-byte payload of control characters makes a prompt of
+about 395 KB and an `InjectRequest` body of about 460 KB, inside the 512 KiB C6 body limit; the
+body therefore carries the prompt instead of the payload (section 8).
 
 ### 5. The injected turn in the engine
 

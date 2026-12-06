@@ -684,28 +684,42 @@ fn the_owner_call_budget_stops_an_attached_call_and_lets_a_detached_one_end() {
 
 #[test]
 fn the_marks_of_a_detached_turn_and_of_the_next_owner_turn_keep_their_own_provenance() {
-    let (fake, dir, engine, _hive) = engine(
-        vec![
-            Answer::Held(vec![
-                route(),
-                call(
-                    "f1",
-                    "forget",
-                    json!({"refs": ["c8:1"], "reason": "Withdrawn."}),
-                ),
-                stop(StopReason::ToolUse),
-            ]),
-            tool_step(vec![call(
-                "f2",
+    let fake = FakeGateway::start(vec![
+        Answer::Held(vec![
+            route(),
+            call(
+                "f1",
                 "forget",
-                json!({"refs": ["c8:2"], "reason": "Withdrawn too."}),
-            )]),
-            text_step("Forgotten."),
-            text_step("Done."),
-        ],
-        "",
-        |journal| converse(journal, &[("Seedlings by the fence.", "Fine.")]),
+                json!({"refs": ["c8:1"], "reason": "Withdrawn."}),
+            ),
+            stop(StopReason::ToolUse),
+        ]),
+        tool_step(vec![call(
+            "f2",
+            "forget",
+            json!({"refs": ["c8:2"], "reason": "Withdrawn too."}),
+        )]),
+        text_step("Forgotten."),
+        text_step("Done."),
+    ]);
+    let hive = hive();
+    let dir = Scratch::new();
+    converse(
+        &mut Journal::open(&dir.path("journal.sqlite3")).unwrap(),
+        &[("Seedlings by the fence.", "Fine.")],
     );
+    let path = settings(&dir, &fake, Some(&hive), &after());
+    // `forget` is offered only with a store beyond the journal: an archive socket nobody serves,
+    // which marks of journal refs never call.
+    let mut text = fs::read_to_string(&path).unwrap();
+    writeln!(
+        text,
+        "\n[memory]\nsocket = \"{}\"",
+        dir.path("memory.sock").display()
+    )
+    .unwrap();
+    fs::write(&path, text).unwrap();
+    let engine = start(&dir.0, &path);
     let s = &engine.socket;
 
     let detached = owner(s, "Forget the fence.");

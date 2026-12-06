@@ -1,8 +1,8 @@
 //! The system prompt: the whole render of a synthetic brain, skills directory and repository
-//! against its golden file, the core tier with its overrides and its token ceiling, the skills
-//! index switched on and without a directory, the bot name line, the memory blocks over their
-//! limits, the cut of a long SOUL.md, the zone of the `Conversation started` line and the reuse of
-//! a stored prompt.
+//! against its golden file, the core tier with its overrides and its token ceiling, the texts
+//! about an optional tool only with that tool, the skills index switched on and without a
+//! directory, the bot name line, the memory blocks over their limits, the cut of a long SOUL.md,
+//! the zone of the `Conversation started` line and the reuse of a stored prompt.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -16,7 +16,7 @@ use paseka_civil::Zone;
 use paseka_contracts::config::Language;
 use paseka_engine::compress::estimate_tokens_rough;
 use paseka_engine::config::Config;
-use paseka_engine::prompt::core::{Core, Kind};
+use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, Kind, Offered};
 use paseka_engine::prompt::{self, Brain, CONTEXT_FILE_MAX_CHARS, Error, Host};
 use paseka_engine::skills::Skills;
 
@@ -26,6 +26,11 @@ const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture
 const WINTER: i64 = 1_767_268_800;
 /// Wednesday, 2026-07-01 12:00:00 UTC.
 const SUMMER: i64 = 1_782_907_200;
+/// Every optional tool the prompt can name: the web tools and the hive.
+const ALL: Offered = Offered {
+    web: true,
+    hive: true,
+};
 
 /// A `TZif` file of zone `name` under `dir` without transitions: one local time type of
 /// `offset` and `abbrev`, then the POSIX rule `footer`.
@@ -61,8 +66,8 @@ fn central_european_zone(dir: &Path, name: &str) {
 }
 
 /// The fixture brain, skills and repository copied into a scratch root with a git repository
-/// at `repo`, the skill `pruning` disabled, the skills index off, the shipped core without a task
-/// board, and the zone `Fixture/Capital`.
+/// at `repo`, the skill `pruning` disabled, the skills index off, every optional tool offered, the
+/// shipped core without a task board, and the zone `Fixture/Capital`.
 struct Setup {
     root: Scratch,
     brain: Brain,
@@ -87,7 +92,6 @@ fn setup() -> Setup {
     let brain = Brain {
         soul: root.path("brain").join("SOUL.md"),
         name: None,
-        index: root.path("brain").join("INDEX.md"),
         memory: root.path("brain").join("memories").join("MEMORY.md"),
         user: root.path("brain").join("memories").join("USER.md"),
         memory_char_limit: prompt::DEFAULT_MEMORY_CHAR_LIMIT,
@@ -97,7 +101,8 @@ fn setup() -> Setup {
             disabled: vec!["pruning".to_owned()],
         },
         skills_index: false,
-        core: Core::defaults(None, Language::En),
+        web: true,
+        core: Core::defaults(None, ALL, Language::En),
     };
     let host = Host {
         system: "Linux (6.1.0-fixture)".to_owned(),
@@ -319,7 +324,9 @@ fn the_skills_index_switched_on_sits_between_the_context_and_the_memory_block() 
 fn the_shipped_core_holds_three_safeguards_and_three_meta_skills_by_id() {
     let dir = Scratch::new();
     let core = core_of(&dir, "", &|_| None).unwrap();
-    assert_eq!(core, Core::defaults(None, Language::En));
+    let mut shipped = Core::defaults(None, Offered::default(), Language::En);
+    shipped.items.retain(|item| item.id != BACKGROUND_WORK);
+    assert_eq!(core, shipped);
     let ids = |kind: Kind| -> Vec<&str> {
         core.items
             .iter()
@@ -354,7 +361,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
     );
     let core = core_of(&dir, &text, &|_| None).unwrap();
     let rendered = core.render();
-    let safeguards = Core::defaults(None, Language::En).items;
+    let safeguards = Core::defaults(None, Offered::default(), Language::En).items;
     assert_eq!(
         rendered,
         format!(
@@ -370,7 +377,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
     let built = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     let soul = fs::read_to_string(&s.brain.soul).unwrap();
     assert!(built.starts_with(&format!(
-        "{}\n\n{rendered}\n\nKnowledge base index: ",
+        "{}\n\n{rendered}\n\n# Finishing the job\n",
         soul.trim()
     )));
 
@@ -386,7 +393,6 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "no_irreversible_deletion",
             "task_delegation",
             "task_completion",
-            "background_work",
             "parallel_tool_calls",
             "memory_guidance",
             "goal_nudges"
@@ -406,7 +412,7 @@ fn a_kind_with_every_item_disabled_leaves_its_heading_out() {
     s.brain.core = Core { items: Vec::new() };
     let built = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     let soul = fs::read_to_string(&s.brain.soul).unwrap();
-    assert!(built.starts_with(&format!("{}\n\nKnowledge base index: ", soul.trim())));
+    assert!(built.starts_with(&format!("{}\n\nHost: ", soul.trim())));
 }
 
 #[test]
@@ -454,13 +460,14 @@ fn an_unknown_core_id_or_a_bad_override_file_is_an_error_naming_its_key() {
 
 #[test]
 fn the_core_tier_fits_its_token_ceiling() {
-    let shipped = estimate_tokens_rough(&Core::defaults(None, Language::En).render());
+    let shipped = estimate_tokens_rough(&Core::defaults(None, ALL, Language::En).render());
     let soul = fs::read_to_string(Path::new(FIXTURE).join("brain/SOUL.md")).unwrap();
     let full = format!(
         "{}\n\n{}",
         soul.trim(),
         Core::defaults(
             Some(Path::new("/srv/fixture/brain/task-board.md")),
+            ALL,
             Language::En
         )
         .render()
@@ -475,4 +482,64 @@ fn the_core_tier_fits_its_token_ceiling() {
         shipped <= CORE_TOKEN_CEILING,
         "{shipped} > {CORE_TOKEN_CEILING}"
     );
+}
+
+/// The settings that offer the web tools and the hive: `engine.web_helper` and an MCP server
+/// named `hive`.
+const OFFERING: &str = "[engine]\nweb_helper = \"/srv/fixture/bin/paseka-web\"\n\
+                        mcp_servers = \"hive\"\n\n[engine.mcp.hive]\n\
+                        url = \"http://127.0.0.1:9/mcp\"\n";
+
+#[test]
+fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
+    let dir = Scratch::new();
+    let bare = core_of(&dir, "", &|_| None).unwrap();
+    let offering = core_of(&dir, OFFERING, &|_| None).unwrap();
+    assert_eq!(
+        offering,
+        Core::defaults(None, ALL, Language::En),
+        "the settings offer every optional tool"
+    );
+    assert!(
+        bare.text("search")
+            .unwrap()
+            .contains(" skill_view before you start. Use the retrieval tools of your MCP servers ")
+    );
+    assert!(offering.text("search").unwrap().contains(
+        "Use web_search and the retrieval tools of your MCP servers when you have them."
+    ));
+    assert_eq!(bare.text(BACKGROUND_WORK), None);
+    let ru = core_of(&dir, "[engine]\nlanguage = \"ru\"\n", &|_| None).unwrap();
+    assert_eq!(ru.text(BACKGROUND_WORK), None);
+
+    let mut s = setup();
+    s.brain.skills_index = true;
+    s.brain.core = bare;
+    s.brain.web = false;
+    let without = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
+    for absent in [
+        "web_search",
+        "hive_create",
+        "# Long and background work",
+        "Knowledge base index",
+        "skill tool",
+    ] {
+        assert!(!without.contains(absent), "{absent}: {without}");
+    }
+    assert!(without.contains("handle the task with basic tools like terminal. Skills also"));
+
+    s.brain.core = offering;
+    s.brain.web = true;
+    let with = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
+    for present in [
+        "Use web_search and the retrieval tools of your MCP servers",
+        "basic tools like web_search or terminal.",
+        "# Long and background work\nA clearly big task: create a hive card for it at once with \
+         hive_create",
+    ] {
+        assert!(with.contains(present), "{present}: {with}");
+    }
+    // No configuration has a tool that writes a skill or a file the prompt points to as an index.
+    assert!(!with.contains("skill tool"), "{with}");
+    assert!(!with.contains("Knowledge base index"), "{with}");
 }

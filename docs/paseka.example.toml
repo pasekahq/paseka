@@ -29,6 +29,8 @@ soul_file = "/srv/example/brain/SOUL.md"
 bot_name = "Example"
 # The install language, ru or en, of the fixed texts the binaries answer themselves; default en.
 language = "en"
+# Deprecated and ignored: the system prompt no longer points to an INDEX.md. Accepted so that a
+# file an earlier install wrote still starts.
 index_file = "/srv/example/brain/INDEX.md"
 memory_file = "/srv/example/brain/MEMORY.md"
 user_file = "/srv/example/brain/USER.md"

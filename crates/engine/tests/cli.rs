@@ -29,8 +29,36 @@ const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 
 /// The binary in `cwd` with no inherited engine settings; with neither `--config` nor
 /// `PASEKA_CONFIG` it looks for `cwd/paseka/paseka.toml`.
-/// The built-in tools every turn advertises after the five file and shell tools, in order.
-const LATER_TOOLS: [&str; 10] = [
+/// The built-in tools a turn without the garden and the archive advertises after the five file
+/// and shell tools, in order: no `forget`, `archive_search` or `archive_read`, which only have the
+/// journal then, and `session_search` serves it.
+const LATER_TOOLS: [&str; 7] = [
+    "skills_list",
+    "skill_view",
+    "memory",
+    "secrets_list",
+    "session_search",
+    "set_model",
+    "core_prompt_propose",
+];
+
+/// [`LATER_TOOLS`] of a turn with the garden and without the archive: `forget` and
+/// `archive_search` after `session_search`, no `archive_read`.
+const GARDEN_LATER_TOOLS: [&str; 9] = [
+    "skills_list",
+    "skill_view",
+    "memory",
+    "secrets_list",
+    "session_search",
+    "forget",
+    "archive_search",
+    "set_model",
+    "core_prompt_propose",
+];
+
+/// [`LATER_TOOLS`] of a turn with the archive: `forget`, `archive_search` and `archive_read`
+/// after `session_search`.
+const ARCHIVE_LATER_TOOLS: [&str; 10] = [
     "skills_list",
     "skill_view",
     "memory",
@@ -63,7 +91,6 @@ fn engine(cwd: &Path) -> Command {
         .env_remove("PASEKA_ENGINE_EMPTY_RESPONSE_GUARD_ENABLED")
         .env_remove("PASEKA_ENGINE_SERVICE_UNIT")
         .env_remove("PASEKA_ENGINE_SOUL_FILE")
-        .env_remove("PASEKA_ENGINE_INDEX_FILE")
         .env_remove("PASEKA_ENGINE_MEMORY_FILE")
         .env_remove("PASEKA_ENGINE_USER_FILE")
         .env_remove("PASEKA_ENGINE_MEMORY_CHAR_LIMIT")
@@ -132,10 +159,9 @@ fn config_text(socket: &Path, journal: &Path, dir: &Path) -> String {
     )
 }
 
-/// Synthetic SOUL.md, MEMORY.md and USER.md written to `dir/brain`, the INDEX.md path the
-/// prompt names and the skills directory; `(key in [engine], environment variable, path)` of
-/// each.
-fn brain(dir: &Path) -> [(&'static str, &'static str, PathBuf); 5] {
+/// Synthetic SOUL.md, MEMORY.md and USER.md written to `dir/brain` and the skills directory;
+/// `(key in [engine], environment variable, path)` of each.
+fn brain(dir: &Path) -> [(&'static str, &'static str, PathBuf); 4] {
     let brain = dir.join("brain");
     fs::create_dir_all(&brain).unwrap();
     fs::write(brain.join("SOUL.md"), "You are the test assistant.\n").unwrap();
@@ -146,11 +172,6 @@ fn brain(dir: &Path) -> [(&'static str, &'static str, PathBuf); 5] {
             "soul_file",
             "PASEKA_ENGINE_SOUL_FILE",
             brain.join("SOUL.md"),
-        ),
-        (
-            "index_file",
-            "PASEKA_ENGINE_INDEX_FILE",
-            brain.join("INDEX.md"),
         ),
         (
             "memory_file",
@@ -1048,7 +1069,15 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
     let fake = FakeGateway::start(vec![text_step("one"), text_step("two"), text_step("three")]);
     let dir = Scratch::new();
     let db = dir.0.join("journal.sqlite3");
-    let config = write_config(&dir.0, &config_text(fake.socket(), &db, &dir.0));
+    // `engine.index_file` of an earlier install is still accepted and ignored.
+    let config = write_config(
+        &dir.0,
+        &format!(
+            "{}index_file = \"{}\"\n",
+            config_text(fake.socket(), &db, &dir.0),
+            dir.0.join("brain/INDEX.md").display()
+        ),
+    );
     let run = |prompt: &str, new: bool| {
         let mut args = run_args("chat", prompt);
         if new {
@@ -1087,10 +1116,8 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
 
     let sent = systems(&fake);
     assert!(sent[0].starts_with("You are the test assistant.\n\n# Safeguards\n"));
-    assert!(sent[0].contains(&format!(
-        "Say so instead.\n\nKnowledge base index: {}. ",
-        dir.0.join("brain/INDEX.md").display()
-    )));
+    assert!(sent[0].contains("Say so instead.\n\n# Finishing the job\n"));
+    assert!(!sent[0].contains("INDEX.md"));
     assert!(sent[0].contains(
         "]\n══════════════════════════════════════════════\nNotes live in the test brain.\n\n"
     ));
@@ -1395,6 +1422,8 @@ fn archive_search_asks_the_memory_socket_of_the_config_when_garden_forest_and_hi
         result.contains("\"garden_error\": \"the garden is not configured"),
         "{result}"
     );
+    // The archive brings `forget`, `archive_search` and `archive_read`; no garden, no garden tools.
+    assert_eq!(tool_names(&fake)[5..], ARCHIVE_LATER_TOOLS);
     let sent: Vec<(String, Value)> = archive
         .requests()
         .iter()
@@ -1529,9 +1558,9 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     );
 
     let tools = tool_names(&fake);
-    assert_eq!(tools[5..15], LATER_TOOLS);
+    assert_eq!(tools[5..14], GARDEN_LATER_TOOLS);
     assert_eq!(
-        tools[15..],
+        tools[14..],
         ["garden_search", "garden_review", "garden_propose"]
     );
 }
@@ -2500,7 +2529,7 @@ fn by_default_the_prompt_carries_the_core_and_neither_the_skills_index_nor_a_rem
     let core = system
         .strip_prefix("You are the test assistant.\n\n# Safeguards\n")
         .unwrap();
-    let (core, _) = core.split_once("\n\nKnowledge base index: ").unwrap();
+    let (core, _) = core.split_once("\n\n# Finishing the job\n").unwrap();
     assert_eq!(core.lines().filter(|l| l.starts_with("Never ")).count(), 3);
     assert!(core.ends_with(&format!(
         "Task delegation: to file a task or hand one out, read {} with read_file. It gives the \
@@ -2635,9 +2664,9 @@ fn the_next_turn_repeats_the_system_text_tools_and_stored_history_of_the_last_by
         .into_iter()
         .map(|t| t.name)
         .collect();
-    assert_eq!(tools[5..15], LATER_TOOLS);
+    assert_eq!(tools[5..12], LATER_TOOLS);
     assert_eq!(
-        tools[15..],
+        tools[12..],
         [
             "mcp__notes__lookup",
             "mcp__notes__append",

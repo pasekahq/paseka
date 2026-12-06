@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fake_gateway::Scratch;
 use paseka_contracts::config::Language;
 use paseka_engine::prompt::Brain;
-use paseka_engine::prompt::core::Core;
+use paseka_engine::prompt::core::{Core, Offered};
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::{Context, Interrupt, Memory, Output, Registry};
 use rustix::fs::{FlockOperation, flock};
@@ -38,7 +38,6 @@ impl Stores {
         let brain = Brain {
             soul: dir.path("SOUL.md"),
             name: None,
-            index: dir.path("INDEX.md"),
             memory: dir.path("memories/MEMORY.md"),
             user: dir.path("memories/USER.md"),
             memory_char_limit: memory_limit,
@@ -48,7 +47,8 @@ impl Stores {
                 disabled: Vec::new(),
             },
             skills_index: false,
-            core: Core::defaults(None, Language::En),
+            web: false,
+            core: Core::defaults(None, Offered::default(), Language::En),
         };
         fs::create_dir_all(dir.path("memories")).unwrap();
         fs::write(&brain.memory, memory).unwrap();

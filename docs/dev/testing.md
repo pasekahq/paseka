@@ -87,7 +87,7 @@ To add or change a contract fixture:
 |---|---|---|
 | `crates/channels/tests/fixtures/ingress/` | `ingress.rs`, each file by name | Hand-written synthetic Bot API updates. |
 | `crates/channels/tests/fixtures/render/` | `render_golden.rs`, the whole directory (`NAME.md` with `NAME.out`, `cases.txt`, `splits.txt`; at least 15 pairs) | Outputs of the reference agent's renderer, see the README there. |
-| `crates/core/tests/fixtures/model_text.json` | `model_text.rs` | Printed under CPython for synthetic rows. |
+| `crates/core/tests/fixtures/model_text.json` | `model_text.rs` | Printed under CPython for synthetic rows; the reaction sentence then edited to name `react_to_message` (ADR-0036 section 4). |
 | `crates/engine/tests/fixtures/prompt/` | `prompt.rs` (copies `brain/` and `repo/` into a scratch root, compares `golden.txt` and `skills-index.txt`) | Hand-maintained golden; `<ROOT>` stands for the scratch root. |
 | `crates/engine/tests/fixtures/skills/` | `skills.rs`, the whole tree copied into a scratch root | Synthetic skills. |
 | `crates/engine/tests/fixtures/judge-prompt.txt` | `night.rs` | Hand-maintained golden of the judge's prompt. |

@@ -1,5 +1,5 @@
 //! The core tier of the system prompt: the safeguards and the meta-skills, shipped as data with
-//! ids, and the three guidance texts that follow the index pointer. `[engine.core.<id>]` replaces
+//! ids, and the guidance texts that follow them. `[engine.core.<id>]` replaces
 //! the text of a safeguard or meta-skill with a file or disables it. What this module gives is the
 //! seed; the texts in force come from the store of [`super::store`] (ADR-0138).
 
@@ -18,8 +18,8 @@ pub enum Kind {
     Safeguard,
     /// How the agent finds what the prompt does not hold.
     MetaSkill,
-    /// A guidance text of the stable tier after the index pointer (ADR-0020 section 1); it has no
-    /// `engine.core` settings.
+    /// A guidance text of the stable tier after the safeguards and meta-skills (ADR-0020 section
+    /// 1); it has no `engine.core` settings.
     Guidance,
 }
 
@@ -36,8 +36,11 @@ pub struct Item {
 
 /// The id of the meta-skill whose default text points to [`config::TASK_BOARD_FILE`].
 const TASK_DELEGATION: &str = "task_delegation";
+/// The id of the meta-skill whose default text names `web_search` only when it is offered.
+const SEARCH: &str = "search";
 
-/// The shipped items in prompt order; the task-delegation text is set by [`Core::defaults`].
+/// The shipped items in prompt order; the search and task-delegation texts are set by
+/// [`Core::defaults`].
 const DEFAULTS: [(&str, Kind, &str); 6] = [
     (
         "no_unasked_messages",
@@ -58,16 +61,7 @@ const DEFAULTS: [(&str, Kind, &str); 6] = [
          is a routine the owner has already agreed to, such as the weekly compaction of \
          correspondence.",
     ),
-    (
-        "search",
-        Kind::MetaSkill,
-        "Search and retrieval: what this prompt does not hold, facts about the owner, notes, \
-         preferences, skills and tools, you find yourself. Find files and text with search_files \
-         and read them with read_file. List the skills with skills_list and load the one a task \
-         needs with skill_view before you start. Use web_search and the retrieval tools of your \
-         MCP servers when you have them. Look things up before you answer from memory or ask the \
-         owner.",
-    ),
+    (SEARCH, Kind::MetaSkill, ""),
     (
         "terminal_and_files",
         Kind::MetaSkill,
@@ -77,6 +71,48 @@ const DEFAULTS: [(&str, Kind, &str); 6] = [
     ),
     (TASK_DELEGATION, Kind::MetaSkill, ""),
 ];
+
+/// The search meta-skill; `{web}` is [`WEB_TOOLS`] when the web tools are offered, else empty.
+const SEARCH_TEXT: &str = "Search and retrieval: what this prompt does not hold, facts about the \
+    owner, notes, preferences, skills and tools, you find yourself. Find files and text with \
+    search_files and read them with read_file. List the skills with skills_list and load the one a \
+    task needs with skill_view before you start. Use {web}the retrieval tools of your MCP servers \
+    when you have them. Look things up before you answer from memory or ask the owner.";
+
+/// The words of [`SEARCH_TEXT`] that name the web tools.
+const WEB_TOOLS: &str = "web_search and ";
+
+/// The optional tools a seed names only when the engine offers them (ADR-0020 section 2: a text
+/// about a tool comes with its tool).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offered {
+    /// `web_search` and `web_extract`, offered with [`config::WEB_HELPER`].
+    pub web: bool,
+    /// The hive's tools, `hive_create` among them, offered with an MCP server named
+    /// [`crate::hive::SERVER`] in [`config::MCP_SERVERS`].
+    pub hive: bool,
+}
+
+impl Offered {
+    /// What the settings of `config` offer.
+    ///
+    /// # Errors
+    /// The error of reading [`config::WEB_HELPER`].
+    pub fn from_settings(
+        config: &Config,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, config::Error> {
+        Ok(Self {
+            web: config
+                .text(config::WEB_HELPER, env(config::WEB_HELPER.env))?
+                .is_some(),
+            hive: config
+                .names(config::MCP_SERVERS, env(config::MCP_SERVERS.env))
+                .iter()
+                .any(|name| name == crate::hive::SERVER),
+        })
+    }
+}
 
 /// The id of the guidance on finishing the job with real results.
 pub const TASK_COMPLETION: &str = "task_completion";
@@ -88,7 +124,8 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
 /// The guidance texts in prompt order; the background-work and memory texts are set by
-/// [`Core::defaults`] in the install language. The
+/// [`Core::defaults`] in the install language. The background-work text reaches the system
+/// prompt only when the hive is offered ([`Core::seeds`]); the
 /// last one never reaches the system prompt: it frames the `<goals-today>` block of an owner turn
 /// with an offer (ADR-0143 section 6).
 const GUIDANCE: [(&str, &str); 5] = [
@@ -195,9 +232,9 @@ pub struct Core {
 
 impl Core {
     /// Every shipped item with its default text; the task-delegation text points to `task_board`
-    /// or says that no task board is configured, and the background-work and memory texts are in
-    /// `language`.
-    pub fn defaults(task_board: Option<&Path>, language: Language) -> Self {
+    /// or says that no task board is configured, the search text names `web_search` only when
+    /// `offered` has the web tools, and the background-work and memory texts are in `language`.
+    pub fn defaults(task_board: Option<&Path>, offered: Offered, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
             .map(|&(id, kind, text)| Item {
@@ -208,6 +245,9 @@ impl Core {
                         TASK_BOARD.replace("{task_board_file}", &path.display().to_string())
                     }
                     (TASK_DELEGATION, None) => NO_TASK_BOARD.to_owned(),
+                    (SEARCH, _) => {
+                        SEARCH_TEXT.replace("{web}", if offered.web { WEB_TOOLS } else { "" })
+                    }
                     _ => text.to_owned(),
                 },
             })
@@ -244,9 +284,9 @@ impl Core {
             .map(|item| item.text.as_str())
     }
 
-    /// The defaults under the settings of `config`: [`config::TASK_BOARD_FILE`] and
-    /// `engine.language`, then for each id [`config::CORE_ENABLED`] and [`config::CORE_FILE`],
-    /// whose stripped text replaces it.
+    /// The defaults under the settings of `config`: [`config::TASK_BOARD_FILE`], the tools it
+    /// offers ([`Offered::from_settings`]) and `engine.language`, then for each id
+    /// [`config::CORE_ENABLED`] and [`config::CORE_FILE`], whose stripped text replaces it.
     ///
     /// # Errors
     /// Those of [`Core::seeds`].
@@ -262,13 +302,15 @@ impl Core {
     }
 
     /// Every shipped item, in prompt order, with its seed under the settings of `config` and
-    /// whether it is enabled; a disabled item keeps its shipped text and its file is not read.
+    /// whether it is enabled; a disabled item keeps its shipped text and its file is not read. A
+    /// guidance text is enabled, but for the background-work text without the hive: it is the
+    /// flow of the hive's cards, and without the hive no turn detaches (ADR-0140 section 8).
     ///
     /// # Errors
     /// [`config::Error::UnknownItem`] for a key or section of an id that is not shipped,
     /// [`config::Error::Item`] for an empty setting or a blank file, and
-    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text, and the error
-    /// of [`Config::language`].
+    /// [`config::Error::ItemUnreadable`] for a file that is not readable UTF-8 text, and the errors
+    /// of [`Offered::from_settings`] and [`Config::language`].
     pub fn seeds(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
@@ -281,11 +323,13 @@ impl Core {
                 Err(config::Error::Missing(_)) => None,
                 Err(e) => return Err(e),
             };
+        let offered = Offered::from_settings(config, env)?;
         let language = config.language()?;
         let mut items = Vec::new();
-        for mut item in Self::defaults(task_board.as_deref(), language).items {
+        for mut item in Self::defaults(task_board.as_deref(), offered, language).items {
             if item.kind == Kind::Guidance {
-                items.push((item, true));
+                let enabled = item.id != BACKGROUND_WORK || offered.hive;
+                items.push((item, enabled));
                 continue;
             }
             if !config.item_switch(config::CORE_ENABLED, item.id, env, true) {

@@ -60,7 +60,9 @@ in doubt and the calls are independent, batch them.";
 
 /// Guidance that comes with the `memory` tool: what goes to the garden and what to the memory
 /// stores, and how to phrase a memory entry; the English seed of `core::MEMORY_GUIDANCE`
-/// (ADR-0161: facts the owner asks to remember go to the garden, not to MEMORY.md).
+/// (ADR-0161: facts the owner asks to remember go to the garden, not to MEMORY.md). The
+/// reference's sentence that saves a new way of doing something with the skill tool is left out:
+/// the engine has no tool that writes a skill (ADR-0020 section 2).
 const MEMORY_GUIDANCE: &str = "You have two places to remember things across sessions.\n\
 Facts about the owner's life go to the garden: about him, the people around him, his affairs, \
 work, money, documents, places, events and dates. When the owner asks you to remember such a \
@@ -77,8 +79,7 @@ prevents the owner from having to correct or remind you again.\n\
 Do NOT save task progress, session outcomes, completed-work logs, or temporary TODO state; use \
 session_search to recall those from past transcripts. Do not record PR numbers, issue numbers, \
 commit SHAs, 'fixed bug X', 'submitted PR Y', 'Phase N done', file counts, or any artifact that \
-will be stale in 7 days. If you've discovered a new way to do something, solved a problem that \
-could be necessary later, save it as a skill with the skill tool.\n\
+will be stale in 7 days.\n\
 Write memory entries as declarative facts, not instructions to yourself. 'User prefers concise \
 responses' ✓ — 'Always respond concisely' ✗. 'Project uses pytest with xdist' ✓ — 'Run tests \
 with pytest -n 4' ✗. Imperative phrasing gets re-read as a directive in later sessions and can \
@@ -149,8 +150,6 @@ pub struct Brain {
     pub soul: PathBuf,
     /// The assistant's name, stated after SOUL.md when set.
     pub name: Option<String>,
-    /// INDEX.md of the knowledge base, named by the prompt and not read.
-    pub index: PathBuf,
     /// MEMORY.md, the agent's notes.
     pub memory: PathBuf,
     /// USER.md, the profile of the user.
@@ -163,6 +162,8 @@ pub struct Brain {
     pub skills: Skills,
     /// Whether the volatile tier carries the skills index.
     pub skills_index: bool,
+    /// Whether the session offers `web_search`, which the skills index then names.
+    pub web: bool,
     /// The safeguards and meta-skills that follow SOUL.md.
     pub core: Core,
 }
@@ -207,7 +208,6 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
         context::soul(&brain.soul)?,
         brain.name.as_deref().map_or_else(String::new, name_line),
         brain.core.render(),
-        index_pointer(&brain.index),
         guidance(&brain.core, self::core::TASK_COMPLETION),
         guidance(&brain.core, self::core::BACKGROUND_WORK),
         guidance(&brain.core, self::core::PARALLEL_TOOL_CALLS),
@@ -218,7 +218,7 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
     // The skills index leads this tier: a changed index re-reads only the tail of a cached
     // prefix.
     let skills_index = if brain.skills_index {
-        skills::index(&brain.skills)
+        skills::index(&brain.skills, brain.web)
     } else {
         String::new()
     };
@@ -273,13 +273,6 @@ fn guidance(core: &Core, id: &str) -> String {
 
 fn name_line(name: &str) -> String {
     format!("Your name is {name}.")
-}
-
-fn index_pointer(index: &Path) -> String {
-    format!(
-        "Knowledge base index: {}. Read it with the read_file tool to find the notes a task needs.",
-        index.display()
-    )
 }
 
 fn environment(host: &Host) -> String {

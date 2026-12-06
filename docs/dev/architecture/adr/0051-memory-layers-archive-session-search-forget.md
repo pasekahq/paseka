@@ -316,7 +316,10 @@ carry `s<session>-t<turn>` until the append of that turn, in its transaction, ad
 turn's first input message, its prompt.
 
 The handle. An engine tool `forget` with `refs`, `query`, `reason` and `undo`, advertised in every
-turn so the tool list stays the same across turns:
+turn so the tool list stays the same across turns (since 2026-12-06 only by an engine with
+`garden.socket` or `memory.socket` set, as `archive_search`; `archive_read` only with
+`memory.socket`: with the journal alone `session_search` serves it, and the model never meets a
+tool that can only answer that its store is not configured):
 - `query` (with the optional `session_id`, `since`, `until` of section 4, which narrow the
   history side only; a `session_id` with leading zeros is refused) marks nothing and answers at
   most 20 candidate refs by rank from the history index, each with its session, time, role and
