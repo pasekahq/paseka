@@ -1,6 +1,6 @@
 # Runbook: the garden as a user unit
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the deployment
 host, as the account that runs the paseka units. It sets up `paseka-garden serve` under its user unit
 (ADR-0075), checks it over C7, adds the embedder, moves a garden that runs under a hand-made unit
 to the shipped one, restarts the engine so it sees the garden's socket, and checks that a turn

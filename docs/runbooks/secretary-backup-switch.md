@@ -1,6 +1,6 @@
 # Runbook: the secretary's backup onto `paseka-backup`
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the host of the
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the host of the
 secretary, as the account that runs its backup and the paseka user units, with root only where a
 step says so. It moves the secretary's restic backup (`backup_restic.py`, run by the user unit
 `secretary-restic-backup.service` and its timer) onto `paseka-backup` (ADR-0118), so that the same

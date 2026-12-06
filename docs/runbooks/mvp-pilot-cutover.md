@@ -1,6 +1,6 @@
 # Runbook: MVP pilot, cutover and rollback
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the deployment
 host. It has seven parts, in this order:
 
 1. Pilot: paseka beside the old runtime, on a test bot and an inbox root of its own, for 7 days.

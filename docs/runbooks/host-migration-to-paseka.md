@@ -1,6 +1,6 @@
 # Runbook: migrate an install from the old names `ulei` to `paseka`
 
-A manual procedure, never run in CI and never run by an agent. The owner runs it once on a host
+A procedure run on a live host, never in CI. The owner, or an agent on the owner's behalf, runs it once on a host
 whose install still runs under the old names (ADR-0113): binaries `ulei*`, config
 `~/.config/ulei/ulei.toml`, state `~/.local/state/ulei`, units `ulei-*` and `ulei.slice`. The new
 binaries read none of the old names, so the host moves in one window: stop the old units, copy

@@ -1,7 +1,6 @@
 # Runbook: IO and CPU classes of the paseka units and Hive heads
 
-A manual procedure, never run in CI and never run by an agent on its own: the owner, or the
-secretary on the owner's word, runs it on the deployment host as the account that runs the paseka
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's word, runs it on the deployment host as the account that runs the paseka
 units. It puts the class slices of ADR-0103 in force: it delegates the io controller to the user
 manager if it is missing, gives `paseka.toml` the disk's values, installs the slices, removes the
 drop-ins that would override them, and checks the caps the kernel applies. Section 1 is

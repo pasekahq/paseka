@@ -1,6 +1,6 @@
 # Runbook: the night gardener
 
-A manual procedure, never run in CI and never run by an agent: the owner runs it on the deployment
+A procedure run on a live host, never in CI: the owner, or an agent on the owner's behalf, runs it on the deployment
 host, as the account that runs the paseka units. It sets up `paseka-engine night` (ADR-0078) under
 its timer, checks a dry run first, makes the first full pass over an imported history within a
 budget, and reads the run report and the digest. Every step names its command, what it must show,
