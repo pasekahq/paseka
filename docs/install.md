@@ -335,37 +335,13 @@ paseka-hive board
 
 On an upgrade, `install.sh` stages the new release's hive and venv before it writes any binary,
 and runs that release's `paseka-hive migrate` on `hive.toml`. The migrate checks the config with
-the new code and brings the store's schema up to date; the migrations are additive, so the running
-dispatcher and an older release keep working on the store. A config the new release refuses fails
-the install with one `install.sh: hive: ...` line before any file in use changes. Then it points
-`current` at the new release, `previous` at the old one, and the bootstrap script restarts
-`paseka-hive.service`. Installing the older release again is the rollback. `paseka doctor`'s `hive`
-line says which release runs. Clients of the hive name the command, not a path into a release:
+the new code, makes the store when there is none and otherwise checks that it has the new release's
+schema. Before its first release paseka keeps no upgrade path: the hive has no migrations, and a
+store whose schema another release made is refused naming the file, which you remove to start a new
+store. A refused config or store fails the install with one `install.sh: hive: ...` line before any
+file in use changes. Then it points `current` at the new release, `previous` at the old one, and the
+bootstrap script restarts `paseka-hive.service`. Installing the older release again is the rollback
+of the hive while both releases have the same store schema. `paseka doctor`'s `hive` line says which
+release runs. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.
-
-### Moving a hive that runs from a git checkout
-
-A host whose hive runs from a checkout of `hive-py/`, with a venv and units of its own, moves once,
-in a quiet window:
-
-1. Install a release that holds the hive (`deploy/bootstrap.sh` or `deploy/install.sh`). Nothing
-   running changes: the new units are installed but not enabled, and without `hive.toml` nothing is
-   migrated.
-2. Make the hive's config `~/.config/paseka/hive.toml`. Move it there, or link the existing file:
-   `ln -s <the config> ~/.config/paseka/hive.toml`. The store stays where its `db` key says.
-3. In that config, replace every path into the checkout or its venv with `paseka-hive`
-   (`card_show_command`); the texts the config names stay where they are. Do the same for
-   `hive_command` in `paseka.toml` (and any other config of `paseka-hive-mcp` or `paseka-api`) and
-   for `HIVE_CLI` in `hive-watchdog.env`.
-4. Check the config and migrate the store with the release's code:
-   `HIVE_CONFIG=~/.config/paseka/hive.toml paseka-hive migrate`.
-5. Stop and disable the old units (dispatcher, steward and rotation, and their timers), then
-   enable the new ones as above, or rerun the bootstrap command. Running heads live in their own
-   transient units and keep running.
-6. Check: `systemctl --user status paseka-hive.service`, `paseka-hive board`, `paseka doctor`,
-   then restart the units that call the hive (`paseka-hive-mcp.service`, `paseka-api.service`).
-
-To go back: disable the new units, enable the old ones and restore the three settings; the store
-needs nothing, because the migration is additive. Remove the checkout and its venv once the new
-units have run for a while.

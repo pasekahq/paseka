@@ -1,4 +1,4 @@
-"""Cron timezone/DST, cursor atomicity, downtime, bounds and legacy intervals."""
+"""Cron timezone/DST, cursor atomicity, downtime, bounds and invalid options."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 

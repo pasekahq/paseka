@@ -63,16 +63,15 @@ def test_cancel_failed_blocked_with_reason_and_audit(env, actor):
     assert cid in {r['id'] for r in api.listing(conn, ['cancelled'])}
 
 
-def test_cancel_final_done_and_migrate(env):
+def test_cancel_final_done_and_failed_blocked(env):
     _, conn, d = env
     done = mk(conn, '[ok] done')
     conn.execute("UPDATE cards SET state='done' WHERE id=?", (done,))
-    for migrate in (False, True):
-        with pytest.raises(api.CardError, match='already final'):
-            d.cancel(done, 'obsolete', migrate=migrate)
-    cid = mk(conn, '[ok] legacy failed')
+    with pytest.raises(api.CardError, match='already final'):
+        d.cancel(done, 'obsolete')
+    cid = mk(conn, '[ok] failed')
     conn.execute("UPDATE cards SET state='blocked' WHERE id=?", (cid,))
-    assert d.cancel(cid, 'legacy owner cancellation', 'owner', migrate=True)
+    assert d.cancel(cid, 'owner cancellation', 'owner')
     with pytest.raises(api.CardError, match='unknown card'):
         d.cancel('h_missing')
 
@@ -176,22 +175,15 @@ def test_cancel_crash_recovery(env, monkeypatch):
     assert kinds(conn, cid).count('cancelled') == 1
 
 
-def test_cancel_cli_and_legacy_candidates(env, monkeypatch, capsys):
-    cfg, conn, d = env
+def test_cancel_cli(env, monkeypatch, capsys):
+    cfg, conn, _ = env
     from scripts import hive as cli
-    from scripts.hive_migrate_cancellations import candidates
     cid = mk(conn, '[ok] cli cancellation')
     monkeypatch.setenv('HIVE_DB', cfg['db'])
     assert cli.main(['cancel', cid, '--reason', 'test card no longer needed', '--by', 'owner']) == 0
     assert cli.main(['cancel', cid]) == 0
     assert 'already cancelled' in capsys.readouterr().out
     assert api.get(conn, cid)['state'] == 'cancelled'
-    legacy = mk(conn, '[ok] legacy')
-    conn.execute("UPDATE cards SET state='blocked',block_reason=? WHERE id=?",
-                 (json.dumps({'kind':'cancelled', 'by':'owner', 'note':'owner stopped'}), legacy))
-    assert candidates(conn, cfg['owner_actor']) == {legacy: ('owner stopped', 'owner')}
-    d.cancel(legacy, 'owner stopped', 'owner', migrate=True)
-    assert candidates(conn, cfg['owner_actor']) == {}
 
 
 def test_cancel_invalidates_unclaimed_runner(env):

@@ -40,7 +40,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import stat
 import subprocess
 import sys
@@ -95,21 +94,6 @@ def save_state(path, data):
     os.replace(tmp, path)
 
 
-def open_db(db, apply):
-    """A read-only connection; with apply, the rotation's index is made first when the store lacks it."""
-    if apply:
-        conn = sqlite3.connect(str(db), timeout=30)
-        try:
-            conn.executescript(store.ROTATION_INDEXES)
-        except sqlite3.Error as exc:
-            print(f'rotation: index not made: {exc}', file=sys.stderr)
-        finally:
-            conn.close()
-    conn = sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True, timeout=30)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
 CARDS_SQL = (f'SELECT id, {KEY} AS k FROM cards INDEXED BY cards_finished WHERE {KEY} >= ? AND {KEY} < ? AND ({KEY} > ? OR id > ?) '
              f'AND {FINAL} ORDER BY {KEY}, id LIMIT ?')
 SERIES_SQL = (f'SELECT id, {KEY} AS k FROM cards INDEXED BY cards_finished WHERE {KEY} >= ? AND {KEY} < ? AND ({KEY} > ? OR id > ?) '
@@ -120,13 +104,7 @@ SERIES_SQL = (f'SELECT id, {KEY} AS k FROM cards INDEXED BY cards_finished WHERE
 def batch(conn, sql, cursor, cutoff, limit):
     """[(card_id, finish)] after cursor and before cutoff, in finish order: a range of the index cards_finished."""
     k, cid = cursor
-    try:
-        rows = conn.execute(sql, (k, cutoff, k, cid, limit)).fetchall()
-    except sqlite3.OperationalError as exc:
-        if 'no such index' not in str(exc):
-            raise
-        # A store the hive has not opened since the index came (a dry run makes none): the same rows, slower.
-        rows = conn.execute(sql.replace(' INDEXED BY cards_finished', ''), (k, cutoff, k, cid, limit)).fetchall()
+    rows = conn.execute(sql, (k, cutoff, k, cid, limit)).fetchall()
     return [(r['id'], r['k']) for r in rows]
 
 
@@ -408,7 +386,7 @@ def rotate(db, cards_dir, log, tz, min_age_hours=MIN_AGE_HOURS, apply=False, now
     state = Path(state) if state else state_path(log)
     cursors = {'cards': list(START), 'series_runs': list(START)} if reset_cursor else load_state(state)
     before = free_bytes(root)
-    conn = open_db(db, apply)
+    conn = store.connect_readonly(db)
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(log, 'a', encoding='utf-8') as out:

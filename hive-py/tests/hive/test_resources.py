@@ -181,19 +181,15 @@ def test_head_io_caps_config_is_checked(env, bad):
 @pytest.mark.parametrize('table, line', [('admission', 'urgent_reserve = 1'), ('admission', 'urgent_max_step = 2'),
                                          ('resources', 'head_io_read_max = "20M"'),
                                          ('resources', 'head_io_write_max = "10M"')])
-def test_config_with_an_obsolete_key_loads_with_one_warning_naming_it(env, tmp_path, capsys, table, line):
+def test_config_with_a_removed_key_is_refused_naming_the_file_and_the_key(env, tmp_path, table, line):
     cfg, _, _ = env
     old = tmp_path / 'old.toml'
     text = Path(cfg['_path']).read_text()
     old.write_text(text.replace(f'[{table}]\n', f'[{table}]\n{line}\n') if f'[{table}]\n' in text
                    else f'{text}\n[{table}]\n{line}\n')
-    capsys.readouterr()
-    loaded = store.load_config(old)
-    store.load_config(old)
     key = line.split()[0]
-    assert key not in loaded[table]
-    warnings = capsys.readouterr().err.splitlines()
-    assert len(warnings) == 1 and f'{table}.{key}' in warnings[0] and 'obsolete' in warnings[0]
+    with pytest.raises(ValueError, match=f'^config {old}: {table}.{key} is no longer read; remove it '):
+        store.load_config(old)
 
 
 REAL_SAMPLE = resources.sample

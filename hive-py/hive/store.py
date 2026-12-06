@@ -17,7 +17,7 @@ import tomllib
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import delivery
+from . import classification, delivery
 
 BUSY_TIMEOUT_S = 30
 
@@ -31,13 +31,12 @@ EXECUTOR_COUNTS = ('max_parallel', 'daily_sends')
 # The external executor of a turn card's run (hive/api.py TURN): no send, so no admission counts.
 ENGINE = 'engine'
 ADMISSION_DEFAULTS = {'urgent_floor_mb': 768}
-# Keys the hive no longer reads: a config naming one loads without it, with one stderr line per process and key.
-OBSOLETE_KEYS = {('admission', 'urgent_reserve'): 'urgent cards take a head slot up to concurrency plus the urgent headroom',
-                 ('admission', 'urgent_max_step'): 'only a card created with --urgent is urgent, at any step',
-                 ('resources', 'head_io_read_max'): 'use resources.head_io_read_iops',
-                 ('resources', 'head_io_write_max'): 'use resources.head_io_write_iops'}
+# Keys the hive no longer reads: a config naming one is refused with the key and what replaced it.
+REMOVED_KEYS = {('admission', 'urgent_reserve'): 'urgent cards take a head slot up to concurrency plus the urgent headroom',
+                ('admission', 'urgent_max_step'): 'only a card created with --urgent is urgent, at any step',
+                ('resources', 'head_io_read_max'): 'use resources.head_io_read_iops',
+                ('resources', 'head_io_write_max'): 'use resources.head_io_write_iops'}
 HEAD_IO_IOPS = ('head_io_read_iops', 'head_io_write_iops')
-_warned = set()
 # Deployment values without a default: a config that lacks one is refused with the key's name.
 REQUIRED_KEYS = ('owner_actor', 'owner_tz', 'delivery', 'results_dir', 'card_show_command',
                  'head_env', 'gate_env', 'script_env', 'script_env_file', 'steward_dir', 'rotation_log', 'texts',
@@ -49,21 +48,11 @@ TEXTS = ('workspace_context', 'report_request', 'series_news_note', 'result_note
          'steward_prompt', 'steward_alert')
 ENV_TABLES = ('head_env', 'gate_env', 'script_env')
 
-RUNS_TABLE = """CREATE TABLE IF NOT EXISTS runs(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  card_id TEXT NOT NULL REFERENCES cards(id),
-  round INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('worker','reviewer')),
-  vendor TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL,
-  step INTEGER NOT NULL, task_type TEXT, prompt TEXT NOT NULL,
-  status TEXT NOT NULL, handled INTEGER NOT NULL DEFAULT 0,
-  pid INTEGER, unit TEXT, run_dir TEXT,
-  started_at REAL NOT NULL, heartbeat_at REAL, ended_at REAL, duration_s REAL,
-  exit_code INTEGER, outcome TEXT, verdict TEXT,
-  tokens_in INTEGER, tokens_out INTEGER, tokens_json TEXT,
-  report TEXT, report_sha256 TEXT, report_tail TEXT, error TEXT, provider_failure TEXT, member TEXT, report_file TEXT, job TEXT);
-"""
-
-SCHEMA = """
+# The store's one schema (ADR-0068). connect() writes it into a new file and opens only a file that holds exactly it:
+# paseka keeps no upgrade path before its first release (the owner's directive, hive-py/AGENTS.md), so a store any
+# other release made, older or newer, is refused naming its file. Changing a statement here changes the schema of new
+# stores, and every existing store is refused until it is removed.
+TABLES = f"""
 CREATE TABLE IF NOT EXISTS cards(
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL DEFAULT 'task',
@@ -94,7 +83,12 @@ CREATE TABLE IF NOT EXISTS cards(
   state TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
   version INTEGER NOT NULL DEFAULT 0,
   workdir TEXT, block_reason TEXT, wait_reason TEXT, result TEXT, feedback TEXT,
-  created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL);
+  created_at REAL NOT NULL, updated_at REAL NOT NULL, finished_at REAL, gate_timeout REAL, series_cron TEXT, \
+series_tz TEXT, series_due REAL, series_misfire TEXT, series_start_window TEXT, eligible_from REAL, eligible_until REAL, \
+script TEXT, script_timeout REAL, deliver TEXT NOT NULL DEFAULT 'owner-inbox', retry_at REAL, \
+retry_streak INTEGER NOT NULL DEFAULT 0, card_class TEXT NOT NULL DEFAULT 'system' {classification.CHECK}, \
+owner_visible INTEGER NOT NULL DEFAULT 0 CHECK(owner_visible IN (0,1)), tag TEXT, reminder TEXT, \
+urgent INTEGER NOT NULL DEFAULT 0, via TEXT);
 CREATE INDEX IF NOT EXISTS cards_state ON cards(lane, state, priority, created_at);
 CREATE TABLE IF NOT EXISTS gates(
   id INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, round INTEGER NOT NULL,
@@ -117,10 +111,30 @@ CREATE TABLE IF NOT EXISTS gate_jobs(
   card_id TEXT NOT NULL, version INTEGER NOT NULL, mode TEXT NOT NULL, started_at REAL NOT NULL,
   PRIMARY KEY(card_id, version, mode));
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  card_id TEXT NOT NULL REFERENCES cards(id),
+  round INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('worker','reviewer')),
+  vendor TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL,
+  step INTEGER NOT NULL, task_type TEXT, prompt TEXT NOT NULL,
+  status TEXT NOT NULL, handled INTEGER NOT NULL DEFAULT 0,
+  pid INTEGER, unit TEXT, run_dir TEXT,
+  started_at REAL NOT NULL, heartbeat_at REAL, ended_at REAL, duration_s REAL,
+  exit_code INTEGER, outcome TEXT, verdict TEXT,
+  tokens_in INTEGER, tokens_out INTEGER, tokens_json TEXT,
+  report TEXT, report_sha256 TEXT, report_tail TEXT, error TEXT, provider_failure TEXT, member TEXT, report_file TEXT, job TEXT);
+"""
+
+# One active claim per card, round, role and panel member; one reviewer run per card and round.
+CLAIM_INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS runs_member_active_claim ON runs(card_id, round, role, COALESCE(member, ''))
+                    WHERE status IN ('starting','running');
+CREATE UNIQUE INDEX IF NOT EXISTS runs_reviewer_claim ON runs(card_id, round, role)
+                    WHERE role='reviewer';
 """
 
 # Every dispatcher tick (10 s) reads these. Without them each tick scanned runs, cards, outbox and the
-# overflow pages of every series instance (~100 MB of page reads, ~1 s CPU). Additive; DROP INDEX reverts.
+# overflow pages of every series instance (~100 MB of page reads, ~1 s CPU).
 TICK_INDEXES = """
 CREATE INDEX IF NOT EXISTS cards_by_state ON cards(state, kind);
 CREATE INDEX IF NOT EXISTS cards_recheck_due ON cards(state, recheck_due) WHERE recheck_due IS NOT NULL;
@@ -133,7 +147,7 @@ CREATE INDEX IF NOT EXISTS events_steer_stop ON events(id) WHERE kind='steer_sto
 """
 
 # The board (api.BOARD_CARDS) finds its cards through these, so a once-a-minute reader does not walk the overflow
-# pages of every series run. After the classification migration, which adds card_class. Additive; DROP INDEX reverts.
+# pages of every series run.
 BOARD_INDEXES = """
 CREATE INDEX IF NOT EXISTS cards_board ON cards(card_class, kind, id);
 CREATE INDEX IF NOT EXISTS links_followup ON links(card_id) WHERE kind='followup';
@@ -141,30 +155,24 @@ CREATE INDEX IF NOT EXISTS links_followup ON links(card_id) WHERE kind='followup
 
 # The worktree rotation (scripts/hive_worktree_rotation.py) walks final cards in finish order from a cursor through this
 # index, so each run reads its batch by key instead of the rows (and overflow pages) of every final card. The finish
-# time is the board's: finished_at, else updated_at. Additive; DROP INDEX reverts.
+# time is the board's: finished_at, else updated_at.
 ROTATION_INDEXES = """
 CREATE INDEX IF NOT EXISTS cards_finished ON cards(COALESCE(finished_at, updated_at), id, state, wait_reason, card_class, owner_visible);
 """
 
 # A card's outbox rows (inspect.deliveries, Dispatcher's per-card lookups) by key: without it every `inspect` scanned
-# the whole outbox (~37 MB of a 259 MB store, seconds under I/O load). Additive; DROP INDEX reverts.
+# the whole outbox (~37 MB of a 259 MB store, seconds under I/O load).
 OUTBOX_INDEXES = """
 CREATE INDEX IF NOT EXISTS outbox_card ON outbox(card_id, created_at);
 """
 
-# One row per reminder card that fell due (ADR-0100); the dispatcher reads the open ones every tick. Additive.
+# One row per reminder card that fell due (ADR-0100); the dispatcher reads the open ones every tick.
 REMINDERS = """
 CREATE TABLE IF NOT EXISTS reminders(card_id TEXT PRIMARY KEY REFERENCES cards(id), state TEXT NOT NULL CHECK(state IN ('due', 'claimed', 'delivered', 'withdrawn', 'failed')), due_at REAL NOT NULL, claimed_at REAL, claimed_by TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL, error TEXT, sent_by TEXT, sent_text TEXT, receipt TEXT, sent_at REAL, reason TEXT, updated_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS reminders_open ON reminders(state) WHERE state IN ('due', 'claimed');
 """
 
-SERIES_COLUMNS = {'gate_timeout': 'REAL', 'series_every': 'REAL', 'series_max': 'INTEGER', 'series_until': 'REAL', 'series_overlap': 'TEXT',
-                  'series_stopped': 'REAL', 'series_next': 'INTEGER', 'series_skipped': 'INTEGER',
-                  'series_period': 'INTEGER', 'series_cron': 'TEXT', 'series_tz': 'TEXT', 'series_due': 'REAL',
-                  'series_misfire': 'TEXT', 'series_start_window': 'TEXT',
-                  'eligible_from': 'REAL', 'eligible_until': 'REAL', 'script': 'TEXT', 'script_timeout': 'REAL',
-                  'deliver': "TEXT NOT NULL DEFAULT 'owner-inbox'",
-                  'retry_at': 'REAL', 'retry_streak': 'INTEGER NOT NULL DEFAULT 0'}
+SCHEMA = TABLES + CLAIM_INDEXES + TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS
 
 
 def load_config(path=None):
@@ -183,7 +191,7 @@ def load_config(path=None):
         check_executor(name, ec)
     if 'retry_backoff' in cfg:
         check_retry_backoff(cfg['retry_backoff'])
-    drop_obsolete(cfg, path)
+    refuse_removed(cfg, path)
     cfg['admission'] = {**ADMISSION_DEFAULTS, **cfg.get('admission', {})}
     check_admission(cfg['admission'])
     from . import wait_nudge, watchdog
@@ -200,15 +208,11 @@ def step_timeout(cfg, step):
     return cfg['timeouts'].get(step, 3600)
 
 
-def drop_obsolete(cfg, path):
-    """Remove each key of OBSOLETE_KEYS from cfg, naming it on stderr once per process and config file."""
-    for (table, key), instead in OBSOLETE_KEYS.items():
-        if key not in cfg.get(table, {}):
-            continue
-        del cfg[table][key]
-        if (str(path), table, key) not in _warned:
-            _warned.add((str(path), table, key))
-            print(f'hive: config {path}: {table}.{key} is obsolete and ignored; {instead}', file=sys.stderr, flush=True)
+def refuse_removed(cfg, path):
+    """Refuse a config naming a key of REMOVED_KEYS, with the file, the key and what replaced it."""
+    for (table, key), instead in REMOVED_KEYS.items():
+        if key in cfg.get(table, {}):
+            raise ValueError(f'config {path}: {table}.{key} is no longer read; remove it ({instead})')
 
 
 def missing(key):
@@ -388,11 +392,46 @@ class Connection(sqlite3.Connection):
     begin_retries = 0
 
 
-def connect(db_path, begin_retries=0, owner_actor=None):
+class ForeignStore(ValueError):
+    """A store whose schema is not this release's SCHEMA."""
+
+
+def schema_rows(conn):
+    """{name: (type, table, sql)} of the store's schema objects, but the statistics tables of ANALYZE."""
+    return {r[1]: (r[0], r[2], r[3]) for r in conn.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_stat%'")}
+
+
+_schema = None
+
+
+def schema():
+    """schema_rows of a store made from SCHEMA, made once per process in memory."""
+    global _schema
+    if _schema is None:
+        mem = sqlite3.connect(':memory:')
+        mem.executescript(SCHEMA)
+        _schema = schema_rows(mem)
+        mem.close()
+    return _schema
+
+
+def check_schema(conn, db_path):
+    """Refuse, naming the file and the objects that differ, a store whose schema is not exactly SCHEMA's."""
+    have, want = schema_rows(conn), schema()
+    differ = sorted(name for name in have.keys() | want.keys() if have.get(name) != want.get(name))
+    if differ:
+        shown = ', '.join(differ[:5]) + (f' and {len(differ) - 5} more' if len(differ) > 5 else '')
+        raise ForeignStore(f'store {db_path} has the schema of another release (it differs in {shown}); a release '
+                           f'opens only a store of its own schema: remove the file, with its -wal and -shm files, '
+                           f'and the hive makes a new store')
+
+
+def connect(db_path, begin_retries=0):
     """WAL connection with a 30 s busy timeout. begin_retries: extra BEGIN IMMEDIATE attempts after a
     busy timeout (nothing is written when BEGIN fails, so a retry is safe). The CLI passes 2; the
-    dispatcher keeps 0 and simply retries on its next tick. owner_actor (config `owner_actor`) classifies
-    the cards of a store older than card_class and is required when it has any."""
+    dispatcher keeps 0 and simply retries on its next tick. A new or empty file gets SCHEMA in one
+    transaction; any other store must hold exactly SCHEMA, else ForeignStore."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
     conn.begin_retries = begin_retries
@@ -401,90 +440,25 @@ def connect(db_path, begin_retries=0, owner_actor=None):
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA foreign_keys=ON')
     conn.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}')
-    conn.executescript(SCHEMA + RUNS_TABLE)
-    card_columns = {r['name'] for r in conn.execute('PRAGMA table_info(cards)')}
-    if 'acceptance_kind' not in card_columns:
-        conn.execute("ALTER TABLE cards ADD COLUMN acceptance_kind TEXT NOT NULL DEFAULT 'command'")
-    if 'judge_criteria' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN judge_criteria TEXT')
-    if 'deny_tools' not in card_columns:
-        conn.execute("ALTER TABLE cards ADD COLUMN deny_tools TEXT NOT NULL DEFAULT '[]'")
-    if 'recheck_every' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN recheck_every REAL')
-    if 'recheck_until' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN recheck_until REAL')
-    if 'recheck_max' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN recheck_max INTEGER')
-    if 'recheck_due' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN recheck_due REAL')
-    if 'recheck_attempts' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN recheck_attempts INTEGER NOT NULL DEFAULT 0')
-    if 'wait_reason' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN wait_reason TEXT')
-    if 'assignee' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN assignee TEXT')
-    if 'executor' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN executor TEXT')
-    if 'model' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN model TEXT')
-    if 'effort' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN effort TEXT')
-    if 'panel' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN panel TEXT')
-    if 'on_unavailable' not in card_columns:
-        conn.execute("ALTER TABLE cards ADD COLUMN on_unavailable TEXT NOT NULL DEFAULT 'wait'")
-    if 'executor_wait' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN executor_wait TEXT')
-    for name, decl in SERIES_COLUMNS.items():
-        if name not in card_columns:
-            conn.execute(f'ALTER TABLE cards ADD COLUMN {name} {decl}')
-    if 'optional' not in {r['name'] for r in conn.execute('PRAGMA table_info(links)')}:
-        conn.execute('ALTER TABLE links ADD COLUMN optional INTEGER NOT NULL DEFAULT 0')
-    from .classification import migrate, widen
-    migrate(conn, owner_actor)
-    widen(conn)
-    if 'tag' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN tag TEXT')
-    if 'reminder' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN reminder TEXT')
-    if 'urgent' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0')
-    if 'via' not in card_columns:
-        conn.execute('ALTER TABLE cards ADD COLUMN via TEXT')
-    indexes = conn.execute('PRAGMA index_list(runs)').fetchall()
-    old_unique = any(i['origin'] == 'u' and
-                     [c['name'] for c in conn.execute(f"PRAGMA index_info({i['name']})")] == ['card_id', 'round', 'role']
-                     for i in indexes)
-    columns = [r['name'] for r in conn.execute('PRAGMA table_info(runs)')]
-    if old_unique:
+    if not schema_rows(conn):
         with tx(conn):
-            conn.execute(RUNS_TABLE.replace('runs(', 'runs_new(', 1))
-            names = ','.join(columns)
-            conn.execute(f'INSERT INTO runs_new({names}) SELECT {names} FROM runs')
-            conn.execute('DROP TABLE runs')
-            conn.execute('ALTER TABLE runs_new RENAME TO runs')
-    elif 'provider_failure' not in columns:
-        conn.execute('ALTER TABLE runs ADD COLUMN provider_failure TEXT')
-    run_columns = {r['name'] for r in conn.execute('PRAGMA table_info(runs)')}
-    for name in ('member', 'report_file', 'job', 'report_sha256', 'report_tail'):
-        if name not in run_columns:
-            conn.execute(f'ALTER TABLE runs ADD COLUMN {name} TEXT')
-    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS runs_member_active_claim ON runs(card_id, round, role, COALESCE(member, ''))
-                    WHERE status IN ('starting','running')""")
-    conn.execute('DROP INDEX IF EXISTS runs_active_claim')
-    conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS runs_reviewer_claim ON runs(card_id, round, role)
-                    WHERE role='reviewer'""")
-    conn.executescript(TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS)
+            # Under the write lock: a second process that opened the same new file waits here, then finds the schema.
+            if not schema_rows(conn):
+                for statement in SCHEMA.split(';'):
+                    if statement.strip():
+                        conn.execute(statement)
+    check_schema(conn, db_path)
     return conn
 
 
 def connect_readonly(db_path):
-    """A read-only connection for a long-lived reader (`hive.py reader`, the dashboard's): no schema check, no
-    migration, nothing written; the store must exist and be migrated by the hive. One per thread."""
+    """A read-only connection for a long-lived reader (`hive.py reader`, the dashboard's, the worktree rotation):
+    nothing written; the store must exist and hold this release's schema (check_schema). One per thread."""
     uri = Path(db_path).resolve().as_uri() + '?mode=ro'
     conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
     conn.row_factory = sqlite3.Row
     conn.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}')
+    check_schema(conn, db_path)
     return conn
 
 
@@ -667,7 +641,7 @@ def live_failure(conn, run_id):
 
 
 def run_live_input(run):
-    """The immutable launch job is authoritative, including for pre-upgrade runners."""
+    """Whether the run's head has a live input channel: its immutable launch job says."""
     try:
         return bool(json.loads((Path(run['run_dir']) / 'job.json').read_text()).get('live_input'))
     except (OSError, ValueError, TypeError):

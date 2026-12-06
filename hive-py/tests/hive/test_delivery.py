@@ -7,7 +7,7 @@ from test_hive import env, hive_cli  # noqa: F401
 from hive import api, store
 
 
-def finished_card(conn, destination='telegram', stdout='', state='done', script=None):
+def finished_card(conn, destination='owner-inbox', stdout='', state='done', script=None):
     cid = api.create(conn, title='synthetic', goal='check', acceptance='true', step=1,
                      source='system:test', created_by='secretary', deliver=destination, script=script)[0]
     with store.tx(conn):
@@ -18,14 +18,14 @@ def finished_card(conn, destination='telegram', stdout='', state='done', script=
     return cid
 
 
-def test_legacy_telegram_result_reaches_inbox_with_full_text(env, tmp_path, monkeypatch):
+def test_watch_telegram_result_reaches_inbox_with_full_text(env, tmp_path, monkeypatch):
     _, conn, d = env
     script = tmp_path / 'job.sh'
     script.write_text('exit 0')
     text = 'full collector result ' * 200
     cid = finished_card(conn, stdout=text, script=str(script))
     conn.execute("INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at,report) VALUES(?,1,'reviewer','fake','','',1,'','exited',1,'PASS reviewer')", (cid,))
-    # Old pending rows and watch gates may bypass api.create normalization.
+    # watch.check routes a watch child with news to `telegram`; it is published to the owner inbox too.
     conn.execute("UPDATE cards SET deliver='telegram' WHERE id=?", (cid,))
     conn.commit()
     with store.tx(conn):
@@ -50,9 +50,11 @@ def test_long_result_text_is_bounded(env):
     assert payload['text_truncated'] is True
 
 
-def test_legacy_api_normalizes_and_local_stays_local(env, monkeypatch):
+def test_create_takes_owner_inbox_or_local_and_local_stays_local(env, monkeypatch):
     _, conn, d = env
-    cid = finished_card(conn)
+    with pytest.raises(api.CardError, match='deliver must be owner-inbox or local'):
+        finished_card(conn, destination='telegram')
+    cid = finished_card(conn, destination=None)
     assert conn.execute('SELECT deliver FROM cards WHERE id=?', (cid,)).fetchone()[0] == 'owner-inbox'
     local = finished_card(conn, destination='local')
     with store.tx(conn):

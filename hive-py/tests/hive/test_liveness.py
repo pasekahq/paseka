@@ -499,26 +499,6 @@ def test_failed_exit_waits_only_when_the_head_handed_off(world, report, waits):
     assert len(kinds_of(card, 'process_stopped')) == (0 if waits else 1)
 
 
-def test_card_parked_on_the_browser_of_a_head_with_a_result_goes_to_its_gate(world):
-    """A card an earlier dispatcher parked on what a head that wrote its result left running: the next tick stops the
-    unit and the card's gate closes it in the same round."""
-    _, conn, d, _ = world
-    cid = mk(conn, '[ok] parked by an earlier dispatcher')
-    d.tick()
-    run = leave(conn, d, claim(conn, d, cid), BROWSER, code=1)
-    d.tick()
-    assert api.get(conn, cid)['wait_reason'] == 'process'
-    conn.execute("UPDATE runs SET exit_code=0, report='RESULT: done — found it.' WHERE id=?", (run['id'],))
-    wrote_result(conn, cid)
-    d.tick()
-    card = api.get(conn, cid)
-    assert d.stopped == [run['unit']]
-    assert kinds_of(card, 'process_stopped') == [
-        {'run': run['id'], 'round': 1, 'gate_passed': None, 'processes': browser_processes()}]
-    assert (card['state'], card['round'], card['block_reason']) == ('done', 1, None)
-    assert [o['event_id'] for o in card['outbox']] == [f'hive:{cid}:done']
-
-
 @pytest.mark.parametrize('report,handed_off', [
     ('RESULT: done — found it.', False), ('**RESULT: done**', False), ('﻿result: partial', False),
     ('# RESULT: needs-owner', False), (HANDOFF, True), ('', True), ('RESULT: running in the background', True),
@@ -596,32 +576,3 @@ def test_cancel_before_the_gate_stops_the_leftovers_of_the_last_worker(world):
     assert api.get(conn, cid)['state'] == 'check' and stopped == []
     assert d.cancel(cid, 'not needed') is True
     assert stopped == [run['unit']]
-
-
-def test_parked_card_whose_result_head_left_processes_that_ended_goes_to_its_gate(world):
-    _, conn, d, _ = world
-    cid = mk(conn, '[ok] parked, and the browser is gone by now')
-    d.tick()
-    run = leave(conn, d, claim(conn, d, cid), BROWSER, code=1)
-    d.tick()
-    conn.execute("UPDATE runs SET exit_code=0, report='RESULT: done' WHERE id=?", (run['id'],))
-    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {})
-    wrote_result(conn, cid)
-    d.tick()
-    card = api.get(conn, cid)
-    assert (card['state'], card['round']) == ('done', 1) and d.stopped == [] and kinds_of(card, 'process_ended') == []
-
-
-def test_parked_card_whose_head_exited_non_zero_with_a_result_gets_a_free_round(world):
-    _, conn, d, _ = world
-    cid = mk(conn, '[ok] parked after a failed exit')
-    d.tick()
-    run = leave(conn, d, claim(conn, d, cid), BROWSER, code=1)
-    d.tick()
-    conn.execute("UPDATE runs SET report='RESULT: partial' WHERE id=?", (run['id'],))
-    d.tick()
-    assert d.stopped == [run['unit']] and api.get(conn, cid)['wait_reason'] == 'process'
-    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {})
-    d.tick()
-    card = api.get(conn, cid)
-    assert (card['state'], card['round']) == ('running', 2) and len(kinds_of(card, 'process_ended')) == 1

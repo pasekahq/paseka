@@ -12,7 +12,7 @@ takes its steers and nudges through the engine client (Turn cards, below).
   --replay-user-messages`; input UUIDs correlate with replayed user messages.
   Queued input stays in the same process and session. Only a matching replay records
   `steer_live`; stdin remains open while queued input is outstanding.
-- Neither a pipe write nor a heartbeat proves receipt. Protocol refusal, EOF, a legacy run without a live
+- Neither a pipe write nor a heartbeat proves receipt. Protocol refusal, EOF, a one-shot run without a live
   channel, a run still `starting`, or a steer the runner has not taken within `live_steer_grace_s` (default
   90 seconds, `LIVE_STEER_GRACE_S`) uses stop/handoff; for Codex, so does a missing `turn/steer` answer.
   `steer_restart` records why.
@@ -22,9 +22,8 @@ takes its steers and nudges through the engine client (Turn cards, below).
   vendor, session): the CLI of the same process and session holds it. Past the grace the dispatcher does not
   stop such a run; it waits for the replay (`steer_live`). A head that exits without replaying hands the
   steer to the next round, as a live failure does.
-- Set `live_input = false` in a vendor section to use legacy one-shot runs. Existing
-  active runs retain their original transport and fall back when steered. No schema
-  migration or termination of other running cards is needed when deploying.
+- Set `live_input = false` in a vendor section for one-shot runs: a steer then stops the head and hands off to
+  the next round.
 
 `hive.py show CARD` and the JSON API expose `pending-live`, `queued-live`, `delivered-live`, or
 `restarted` during delivery. The final report must still quote every clarification;
@@ -73,8 +72,8 @@ true, a hung process) while nothing in the hive notices. The dispatcher's insura
 - The runner hands each `wait_nudge` of its run to the head once, over the live channel, as a user message
   (Claude) or `turn/steer` (Codex), and journals `wait_nudge_live` on the vendor's acknowledgement or
   `wait_nudge_failed` when it is refused. A nudge is not a steer: the report need not quote it, an unacknowledged
-  nudge holds no exit, disables no channel and brings no stop or restart. A run without a live channel (legacy
-  one-shot, or a runner started before this change) gets the journal event only.
+  nudge holds no exit, disables no channel and brings no stop or restart. A run without a live channel (one-shot,
+  `live_input = false`) gets the journal event only.
 - A Claude head receives the message when its running tool call returns, within the same turn, or at once when its
   turn has ended while a background task runs; a Codex head through `turn/steer` during its turn.
 - A running `turn`, which has no unit to read, is nudged on its own running time in its place (`Dispatcher.nudge_turns`):

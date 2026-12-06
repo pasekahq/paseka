@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import liveness, store
-from .classification import CLASSES, legacy_class
+from .classification import CLASSES, source_class
 
 KINDS = {'task': 'task', 'epic': 'epic', 'recurring': 'recurring'}   # kind -> lane. Only 'task' launches heads.
 ACCEPTANCE_KINDS = ('command', 'judge')
@@ -400,10 +400,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
             parse_start_window(start_window)
         except ValueError as e:
             raise CardError(str(e)) from e
-    if deliver == 'telegram':
-        deliver = 'owner-inbox'  # legacy CLI spelling, secretary decides visibility
-    if deliver not in (None, 'telegram', 'owner-inbox', 'local'):
-        raise CardError('deliver must be telegram, owner-inbox or local')
+    if deliver not in (None, 'owner-inbox', 'local'):
+        raise CardError('deliver must be owner-inbox or local')
     if script is not None:
         script = str(Path(script).expanduser().resolve())
         if not Path(script).is_file():
@@ -487,7 +485,7 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
         if owner_visible is None:
             owner_visible = bool(ancestor['owner_visible'])
     if card_class is None:
-        card_class = legacy_class(source, series=kind == 'recurring')
+        card_class = source_class(source, series=kind == 'recurring')
     if card_class not in CLASSES:
         raise CardError('card_class required: use --kind owner_task|series_run|system|followup; unknown source')
     if kind == 'recurring' and card_class != 'series_run':
@@ -921,7 +919,7 @@ def steer_deliveries(conn, card_id):
     (in an active worker's initial prompt), acknowledged (a worker report quotes
     it verbatim in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
     (the card closed before any worker got it). `method` retains delivered-live/restarted after the
-    report acknowledges it; `reason` explains a fallback. Old events need no migration. A `turn` card's run takes its
+    report acknowledges it; `reason` explains a fallback. A `turn` card's run takes its
     steers through the engine client: queued-live once the engine accepted one, and that run got it once it ended."""
     card = conn.execute('SELECT state, round, wait_reason, card_class FROM cards WHERE id=?', (card_id,)).fetchone()
     turn = card['card_class'] == TURN

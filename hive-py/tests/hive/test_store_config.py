@@ -1,90 +1,83 @@
-"""Live formats a release keeps for the one before it (ADR-0068 section 5): the store schema and the config key set."""
-import json
+"""The store's one schema (store.SCHEMA: made in a new file, refused in a store of any other schema) and the config
+checks at load."""
+import importlib.util
 import re
 import sqlite3
-import tomllib
+import threading
 from pathlib import Path
 
 import pytest
-from hive import classification, delivery, store
+from hive import delivery, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
-TOML_TYPES = {str: 'string', int: 'integer', float: 'float', bool: 'boolean', list: 'array'}
-# Columns added to the cards table of base_schema.json, appended by the add-column path.
-ADDED_CARD_COLUMNS = ', tag TEXT, reminder TEXT, urgent INTEGER NOT NULL DEFAULT 0, via TEXT'
-# Indexes added through CREATE INDEX IF NOT EXISTS: the board's
-# (store.BOARD_INDEXES), the worktree rotation's (store.ROTATION_INDEXES) and a card's outbox rows (store.OUTBOX_INDEXES).
-ADDED_INDEXES = [['index', 'cards_board', 'cards', 'CREATE INDEX cards_board ON cards(card_class, kind, id)'],
-                  ['index', 'cards_finished', 'cards', 'CREATE INDEX cards_finished ON cards(COALESCE(finished_at, '
-                   'updated_at), id, state, wait_reason, card_class, owner_visible)'],
-                  ['index', 'links_followup', 'links', "CREATE INDEX links_followup ON links(card_id) WHERE kind='followup'"],
-                  ['index', 'outbox_card', 'outbox', 'CREATE INDEX outbox_card ON outbox(card_id, created_at)']]
-# The reminders' table and its index (ADR-0100, store.REMINDERS), added through CREATE ... IF NOT EXISTS.
-ADDED_TABLES = [
-    ['table', 'reminders', 'reminders', "CREATE TABLE reminders(card_id TEXT PRIMARY KEY REFERENCES cards(id), state TEXT "
-     "NOT NULL CHECK(state IN ('due', 'claimed', 'delivered', 'withdrawn', 'failed')), due_at REAL NOT NULL, claimed_at "
-     "REAL, claimed_by TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at REAL, error TEXT, sent_by TEXT, sent_text "
-     "TEXT, receipt TEXT, sent_at REAL, reason TEXT, updated_at REAL NOT NULL)"],
-    ['index', 'sqlite_autoindex_reminders_1', 'reminders', None],
-    ['index', 'reminders_open', 'reminders', "CREATE INDEX reminders_open ON reminders(state) WHERE state IN ('due', 'claimed')"]]
-
-
-def flat(table, prefix=''):
-    """{dotted key: TOML type} of every value in a parsed TOML table."""
-    out = {}
-    for key, value in table.items():
-        if isinstance(value, dict):
-            out.update(flat(value, f'{prefix}{key}.'))
-        else:
-            out[f'{prefix}{key}'] = TOML_TYPES[type(value)]
-    return out
 
 
 def schema(path):
     conn = sqlite3.connect(path)
-    rows = [list(r) for r in conn.execute('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name')]
+    rows = sorted(tuple(r) for r in conn.execute('SELECT type, name, tbl_name, sql FROM sqlite_master'))
     conn.close()
     return rows
 
 
-def added_cards(sql):
-    """The base cards table with ADDED_CARD_COLUMNS and its card_class CHECK taking the class `turn` too."""
-    return sql.replace(classification.NARROW_CHECK, classification.CHECK)[:-1] + ADDED_CARD_COLUMNS + ')'
+def test_a_new_store_gets_the_schema_and_a_second_connect_changes_nothing(tmp_path):
+    db = tmp_path / 'hive.db'
+    store.connect(db).close()
+    made = schema(db)
+    assert {name: (kind, table, sql) for kind, name, table, sql in made} == store.schema()
+    store.connect(db).close()
+    assert schema(db) == made
 
 
-def base_schema_with_additions():
-    """base_schema.json, an older store's schema, with its cards table extended by added_cards, ADDED_INDEXES and
-    ADDED_TABLES only."""
-    return sorted([[kind, name, table, added_cards(sql) if (kind, name) == ('table', 'cards') else sql]
-                   for kind, name, table, sql in json.loads((HERE / 'base_schema.json').read_text())]
-                  + ADDED_INDEXES + ADDED_TABLES,
-                  key=lambda r: (r[0], r[1]))
+def test_connections_opening_one_new_file_at_once_make_one_schema(tmp_path):
+    db = tmp_path / 'hive.db'
+    errors = []
+
+    def open_it():
+        try:
+            store.connect(db).close()
+        except Exception as e:  # noqa: BLE001 - the test reports every failure of either opener
+            errors.append(e)
+    openers = [threading.Thread(target=open_it) for _ in range(4)]
+    for t in openers:
+        t.start()
+    for t in openers:
+        t.join()
+    assert errors == []
+    store.connect(db).close()
 
 
-def test_fresh_store_has_the_base_schema_with_additions_only(tmp_path):
-    store.connect(tmp_path / 'hive.db').close()
-    assert schema(tmp_path / 'hive.db') == base_schema_with_additions()
-
-
-def test_base_store_gains_the_additions_on_connect(tmp_path):
-    conn = sqlite3.connect(tmp_path / 'hive.db')
-    rows = json.loads((HERE / 'base_schema.json').read_text())
-    for kind, name, _, sql in sorted(rows, key=lambda r: r[0] != 'table'):
-        if sql is not None and name != 'sqlite_sequence':
-            conn.execute(sql)
+def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
+    db = tmp_path / 'hive.db'
+    conn = store.connect(db)
+    conn.execute('ANALYZE')
     conn.close()
-    store.connect(tmp_path / 'hive.db', owner_actor='owner').close()
-    assert schema(tmp_path / 'hive.db') == base_schema_with_additions()
+    store.connect(db).close()
+    store.connect_readonly(db).close()
 
 
-def test_config_with_every_base_key_and_the_new_keys_loads():
-    """Every key of base_config_keys.json that is not in store.OBSOLETE_KEYS keeps its TOML type."""
-    base = json.loads((HERE / 'base_config_keys.json').read_text())
-    current = {k: v for k, v in base.items() if tuple(k.split('.', 1)) not in store.OBSOLETE_KEYS}
-    with EXAMPLE.open('rb') as f:
-        keys = flat(tomllib.load(f))
-    assert {k: keys.get(k) for k in current} == current
+@pytest.mark.parametrize('change,named', [
+    ('ALTER TABLE cards DROP COLUMN via', 'cards'),
+    ('DROP INDEX cards_board', 'cards_board'),
+    ('DROP TABLE reminders', 'reminders, reminders_open, sqlite_autoindex_reminders_1'),
+    ('CREATE INDEX extra ON cards(title)', 'extra'),
+])
+def test_a_store_of_another_schema_is_refused_naming_the_file_and_left_as_it_is(tmp_path, change, named):
+    db = tmp_path / 'hive.db'
+    store.connect(db).close()
+    conn = sqlite3.connect(db)
+    conn.execute(change)
+    conn.commit()
+    conn.close()
+    before = schema(db)
+    for connect in (store.connect, store.connect_readonly):
+        with pytest.raises(store.ForeignStore, match=f'^store {re.escape(str(db))} has the schema of another release '
+                                                     fr'\(it differs in {re.escape(named)}\); .*remove the file'):
+            connect(db)
+    assert schema(db) == before
+
+
+def test_config_example_loads_with_every_required_key():
     cfg = store.load_config(EXAMPLE)
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
 
@@ -210,23 +203,32 @@ def test_config_is_required(monkeypatch):
         store.load_config()
 
 
-def test_migrate_command_brings_a_base_store_to_this_schema(tmp_path, monkeypatch, capsys):
+def cli(name):
+    spec = importlib.util.spec_from_file_location(name, HERE.parents[1] / 'scripts' / 'hive.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_migrate_command_makes_the_store_and_refuses_one_of_another_schema(tmp_path, monkeypatch, capsys):
     """`hive.py migrate`, which deploy/install.sh runs with a new release's code before it switches to it
-    (ADR-0158): a store of base_schema.json gains this release's columns, indexes and tables, and a second run
-    changes nothing."""
-    import importlib.util
+    (ADR-0158): it makes a new store, a second run changes nothing, and a store of another schema is refused with one
+    stderr line naming it and left as it is."""
     db = tmp_path / 'hive.db'
-    conn = sqlite3.connect(db)
-    for kind, name, _, sql in sorted(json.loads((HERE / 'base_schema.json').read_text()), key=lambda r: r[0] != 'table'):
-        if sql is not None and name != 'sqlite_sequence':
-            conn.execute(sql)
-    conn.close()
     monkeypatch.setenv('HIVE_CONFIG', str(example_with(tmp_path, 'drop')))
     monkeypatch.setenv('HIVE_DB', str(db))
-    spec = importlib.util.spec_from_file_location('hive_cli_migrate', HERE.parents[1] / 'scripts' / 'hive.py')
-    cli = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cli)
+    migrate = cli('hive_cli_migrate')
     for _ in range(2):
-        assert cli.main(['migrate']) == 0
+        assert migrate.main(['migrate']) == 0
         assert capsys.readouterr().out == f'migrated {db}: the store has the schema of this release\n'
-        assert schema(db) == base_schema_with_additions()
+    made = schema(db)
+    conn = sqlite3.connect(db)
+    conn.execute('ALTER TABLE cards DROP COLUMN via')
+    conn.commit()
+    conn.close()
+    before = schema(db)
+    assert migrate.main(['migrate']) == 1
+    out, err = capsys.readouterr()
+    assert out == '' and len(err.splitlines()) == 1
+    assert err.startswith(f'hive: store {db} has the schema of another release (it differs in cards); ')
+    assert schema(db) == before != made

@@ -1,6 +1,5 @@
 """Occurrence-bound admission with synthetic clocks and an intercepted script launcher."""
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -293,21 +292,3 @@ def test_cli_configuration_and_inspection(night, monkeypatch, capsys):
     assert hive_cli(monkeypatch, cfg, 'show', cid) == 0
     output = capsys.readouterr().out
     assert '03:00-05:00 (Europe/Athens)' in output and 'misfire: skip' in output
-
-
-def test_additive_migration_keeps_legacy_jobs_unrestricted(tmp_path):
-    path = tmp_path / 'legacy.db'
-    old = sqlite3.connect(path)
-    old.executescript(store.SCHEMA + store.RUNS_TABLE)
-    old.execute("""INSERT INTO cards(id,title,goal,acceptance,step,source,created_by,state,created_at,updated_at)
-                   VALUES('legacy','legacy','check','true',1,'system:test','secretary','queued',1,1)""")
-    old.commit()
-    old.close()
-    migrated = store.connect(path, owner_actor='owner')
-    try:
-        child = api.get(migrated, 'legacy')
-        assert child['state'] == 'queued'
-        assert child['series_start_window'] is None
-        assert child['eligible_from'] is None and child['eligible_until'] is None
-    finally:
-        migrated.close()
