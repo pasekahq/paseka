@@ -259,7 +259,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `the bot token is not of the form <digits>:<letters, digits, _ or ->` | The token file's first line holds quotes, spaces or something else besides the token. |
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
-| `the garden searches by words only: ...` or `the release <tag> has no paseka-garden-e5-small.paseka-infer, the garden's model` | The release predates the model asset: the garden works, by words only. Once a newer release is out, the upgrade command below downloads the model and turns the vector search on. |
+| `the garden searches by words only: ...` or `the release <tag> has no paseka-garden-e5-small.paseka-infer, the garden's model` | The release was tagged before releases carried the model (the first to carry it is the one after v0.1.0-alpha.8): the garden works, by words only. Once a newer release is out, the upgrade command below downloads the model and turns the vector search on. |
 | `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
 | `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
 | `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
@@ -267,7 +267,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `FAIL units: ...` naming a unit that is not active | `sudo su - paseka -c 'journalctl --user -u <unit> -n 50'` shows why. Once that is fixed, `sudo su - paseka -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart <unit>'`. |
 | The bot is silent | Check `paseka doctor`. The bot answers only the id given as `--owner-id`: a wrong id needs the install run again with the right one. The person may be writing to another bot. |
 | `getUpdates` answers `409 Conflict`, or shows no message | paseka's channel already reads the updates: ask the person to use @userinfobot. No message: they have not written to the bot yet. |
-| A rerun of the install ends a turn of the bot unfinished | The install restarts the engine; it waits up to two minutes for the owner's turn first. Run it again while the bot is idle. |
+| During a rerun or an upgrade the bot answers a message with its failure text | The install restarts the engine, which first lets a running turn end (up to two minutes) and takes no new message meanwhile. Send the message again once it is back; run upgrades while the bot is idle. |
 | The `/secret` form does not open or does nothing | It is Telegram Web, or the link is older than 15 minutes or used. Send `/secret` again and open it on a phone or in Telegram Desktop. |
 | The dashboard link does not load | No tunnel on the computer whose browser opens it, or the link is older than ten minutes or used: run `paseka-api login` again. |
 

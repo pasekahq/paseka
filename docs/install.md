@@ -270,9 +270,11 @@ after `FILE.sha256` beside it; a file that does not match its line fails the run
 write. Once the release's `paseka-garden-embed verify` passes it, it goes to
 `~/.local/share/paseka/garden/e5-small/model.paseka-infer` and `paseka.toml` gets
 `[garden.embedder]`, so the garden searches by meaning as well as by words, and the run says
-`the garden searches by meaning and words: ...`. A release without the asset, or a
-`--release-dir` run, keeps an installed model that verifies; without one the garden searches by
-words only, and one line says so. In root mode `full` installs the packages `restic`
+`the garden searches by meaning and words: ...`. Root mode downloads the asset and hands it to
+the account install as `--model FILE`; profile `minimal` downloads no model. Only releases tagged
+after ADR-0171 carry the asset. A release without it, or a `--release-dir` run, keeps an installed
+model that verifies; without one the garden searches by words only, and one line says so, until
+an upgrade to a release with the asset. In root mode `full` installs the packages `restic`
 and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` component, which
 `add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
 units it leaves out go in one line, `left out until what each lacks is there, then rerun
@@ -291,7 +293,8 @@ the run says `first install into <dir>`, prints one `info:` line on the IOPS cap
 sandbox, and ends naming the CLI by its full path, `the CLI is <home>/.local/bin/paseka: ...`,
 which a shell without `~/.local/bin` on `PATH` needs. Before it restarts the engine, it waits up
 to 2 minutes while `paseka status` reads a turn of the owner's session running or queued, saying
-so, then restarts it all the same.
+so, then restarts it all the same; the engine itself lets a running turn end at a stop
+([systemd user units](systemd.md), ADR-0170).
 
 ## Upgrade and rollback
 
