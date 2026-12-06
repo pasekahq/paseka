@@ -33,7 +33,7 @@ the same way:
 
 | Tier | Parts in order |
 |---|---|
-| stable | SOUL.md; the safeguards and meta-skills of the core (ADR-0054); the index pointer of section 3; `TASK_COMPLETION_GUIDANCE`; `PARALLEL_TOOL_CALL_GUIDANCE`; `MEMORY_GUIDANCE`, which comes with the `memory` tool and, since ADR-0161, sends facts the owner asks to remember to the garden; the local host block of `build_environment_hints` (`Host:`, `User home directory:`, `Current working directory:`) |
+| stable | SOUL.md; the safeguards and meta-skills of the core (ADR-0054); `TASK_COMPLETION_GUIDANCE`; `PARALLEL_TOOL_CALL_GUIDANCE`; `MEMORY_GUIDANCE`, which comes with the `memory` tool and, since ADR-0161, sends facts the owner asks to remember to the garden; the local host block of `build_environment_hints` (`Host:`, `User home directory:`, `Current working directory:`) |
 | context | the project context of the working directory: the AGENTS.md chain from the git root down, else CLAUDE.md, else the cursor rules, under `# Project Context`, each source cut at 20,000 chars to its 70 % head and 20 % tail around the reference marker |
 | volatile | the skills index of section 4 when it is switched on, the MEMORY block, the USER PROFILE block, the `Conversation started:` line with the date in the zone of section 3, the IANA name, the abbreviation and the UTC offset |
 
@@ -52,6 +52,7 @@ their environment variables are listed in `docs/dev/runbooks/engine-live-smoke.m
 | The default identity when SOUL.md is absent or blank | `agent/prompt_builder.py` `DEFAULT_AGENT_IDENTITY`; `agent/system_prompt.py` | It names the reference product, which the engine is not. A missing or blank SOUL.md fails the turn with an error naming the file. |
 | The help guidance about the reference product and its documentation | `agent/prompt_builder.py` `HERMES_AGENT_HELP_GUIDANCE` | Same reason; the engine carries no such skill or documentation. |
 | Guidance of tools the engine does not have: session search, skill management, kanban, computer use | `agent/prompt_builder.py` `SESSION_SEARCH_GUIDANCE`, `SKILLS_GUIDANCE`, `KANBAN_GUIDANCE`, `computer_use_guidance` | The reference adds each only with its tool; each comes with its tool here. |
+| The sentence of `MEMORY_GUIDANCE` that saves a new way of doing something as a skill with the skill tool | `agent/prompt_builder.py` `MEMORY_GUIDANCE` | The engine has no tool that writes a skill (`skill_manage`); the sentence comes with it, as in section 4. |
 | The user-profile guidance in place of the memory guidance | `agent/prompt_builder.py` `USER_PROFILE_GUIDANCE`; `agent/system_prompt.py` | The reference sends it when the MEMORY store is switched off and the USER store on; the engine has no store switches (ADR-0016 section 13). |
 | The mid-turn steering note | `agent/prompt_builder.py` `STEER_CHANNEL_NOTE` | Steering belongs to the C6 server; the note comes with it. Its text also names the reference product. |
 | The subscription prompt | `agent/prompt_builder.py` `build_nous_subscription_prompt` | Provider-specific; providers live in qb (ADR-0009). |
@@ -76,7 +77,6 @@ their environment variables are listed in `docs/dev/runbooks/engine-live-smoke.m
 
 | Behaviour | Upstream | Why |
 |---|---|---|
-| The pointer `Knowledge base index: <path>. Read it with the read_file tool to find the notes a task needs.` after SOUL.md, for `engine.index_file`; the file is not read | none | The owner's definition of done asks the prompt to point to INDEX.md of the brain at a configured path. The reference has no such part: the deployment writes the pointer into its SOUL.md. |
 | SOUL.md, MEMORY.md and USER.md come from three configured paths | `agent/prompt_builder.py` `load_soul_md`; `tools/memory_tool.py` `get_memory_dir` | The reference reads `SOUL.md` and `memories/` of its profile home; the deployment keeps the brain files in different directories, and explicit paths need no links. |
 | A brain or context file that exists but is not readable UTF-8 text fails the turn with an error naming it | `agent/prompt_builder.py` `load_soul_md`, `_load_agents_md`, `_load_claude_md`, `_load_cursorrules`; `tools/memory_tool.py` `_read_file` | The reference skips such a context file and reads such a memory file as empty, with a debug log line. The prompt is frozen for the session, so the notes would be missing from every turn of it, and the engine has no log for the line. A directory where a context file is looked up is skipped, as there. |
 | The zone of the `Conversation started:` line: `engine.timezone`, read from the first of `/usr/share/zoneinfo`, `/usr/lib/zoneinfo`, `/usr/share/lib/zoneinfo` and `/etc/zoneinfo` holding it; unset, the zone file `/etc/localtime`, UTC without it. An unknown or malformed zone fails the turn | `hermes_time.py` `get_timezone`, `now`; Python `zoneinfo` | The setting is the reference's `timezone`. The reference reads local time through libc, which honours `TZ`; the engine reads the zone file. It logs a warning for a bad zone and uses local time; the engine has no log, and a wrong date would stay in the prompt for the whole session. |
@@ -126,6 +126,18 @@ previous turn's input.
 |---|---|---|
 | The setting is `engine.prompt_cache` with `auto_1h`, `auto` and `off`, default `auto_1h`; an unknown value refuses the start | `agent/agent_init.py` (`prompt_caching.cache_ttl`: `5m` by default, `1h`, a disabling spelling, any other value kept at `5m` silently) | The owner's deployment sets `1h`, the qb tier `auto_1h` names it; models go through qb (ADR-0009), whose C4G names the modes. A silent fallback would hide a typo for the life of the deployment. |
 | The breakpoints are placed by qb, not by the engine | `agent/prompt_caching.py` | qb owns the provider request (ADR-0009); its placement covers the system and tools prefix and the latest messages, as the reference's layout does. |
+
+### 6. Amendment of 2026-12-06: no index pointer, and a text about a tool only with the tool
+
+- The pointer to the INDEX.md of `engine.index_file` is gone from the stable tier, as in the
+  reference: the garden, the archive and the skills tools find what an index listed. Nothing
+  reads the key; C9 keeps it, so a `paseka.toml` an earlier install wrote still starts.
+- A text the engine ships that names an optional tool names it only when the session offers it,
+  as the reference adds a guidance only with its tool: the search meta-skill (ADR-0054) and the
+  skills index name `web_search` only with `engine.web_helper`, and the background-work flow
+  (ADR-0140 section 8) reaches the prompt only with an MCP server `hive`. The offered tools come
+  from the settings when the prompt is built (`prompt::core::Offered`), so the stored prompt of
+  a session and its tool list agree.
 
 ## Consequences
 

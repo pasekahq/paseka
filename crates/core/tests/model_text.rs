@@ -1,5 +1,6 @@
 //! The model text of a claimed row against golden vectors that the reference expression
-//! printed under `CPython` for synthetic rows (`tests/fixtures/model_text.json`).
+//! printed under `CPython` for synthetic rows (`tests/fixtures/model_text.json`), its reaction
+//! sentence then naming the `react_to_message` tool in place of the reference's helper script.
 
 use std::fs;
 use std::path::Path;
@@ -192,4 +193,28 @@ fn the_lone_goal_nudge_is_one_short_message_or_silence() {
     // No tone setting (ADR-0143, amendment of the tone): the payload names none.
     assert!(!nudge.contains("`tone`"), "{nudge}");
     assert!(!nudge.contains("harsh"), "{nudge}");
+}
+
+#[test]
+fn every_kind_reacts_only_through_the_react_to_message_tool() {
+    for kind in [
+        "weekly",
+        "task_result",
+        "reminder_due",
+        "reminder_fallback",
+        "job_result",
+        "evening_summary",
+        "goal_nudge",
+    ] {
+        let text = text_of(kind);
+        assert!(
+            text.contains(
+                "An emoji reaction is allowed only to the verified original owner request, using \
+                 the react_to_message tool; never to an event or a guessed message id."
+            ),
+            "{kind}: {text}"
+        );
+        // The reference's helper script is not ported (ADR-0036 section 4).
+        assert!(!text.contains("tg-react"), "{kind}: {text}");
+    }
 }

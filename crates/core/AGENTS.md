@@ -39,7 +39,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The delivery loop takes no turn for a `garden_miss` (`deliver::takes_turn`): after the busy check
   and the claim it settles the row `done` `silent` with `Inbox::settle_without_turn`, never
   calling `inject` (ADR-0169).
-- `prompt::model_text` builds an event's prompt byte for byte as the reference does for `weekly` and every task kind;
+- `prompt::model_text` builds an event's prompt byte for byte as the reference does for `weekly` and every task kind,
+  but for the reaction sentence, which names the engine's `react_to_message` tool (ADR-0036 section 4);
   an event whose id has `deliver::UNCERTAIN_EVENT_PREFIX` gets the policy of the handoff of an `uncertain` event
   (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send

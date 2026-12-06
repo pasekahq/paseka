@@ -81,7 +81,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
-  `src/prompt/background_work.ru.md`), and `memory_guidance`, also in the install language (the
+  `src/prompt/background_work.ru.md`, enabled only with an MCP server `hive`; a seed names an
+  optional tool only when `prompt::core::Offered` has it, ADR-0020 section 6), and `memory_guidance`, also in the install language (the
   Russian one in `src/prompt/memory_guidance.ru.md`), which sends facts the owner asks to remember
   to the garden through `garden_propose` and keeps MEMORY.md and USER.md for short working
   agreements (ADR-0161); the texts in force live in `prompts.sqlite3` beside the journal, its

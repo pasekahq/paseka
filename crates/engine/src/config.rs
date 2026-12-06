@@ -240,7 +240,9 @@ pub const BOT_NAME: Setting = Setting {
     env: "PASEKA_ENGINE_BOT_NAME",
 };
 
-/// INDEX.md of the knowledge base, which the system prompt points to.
+/// Deprecated and ignored: INDEX.md of the knowledge base, which the system prompt pointed to
+/// before the garden, the archive and the skills tools replaced it. Nothing reads it; C9 keeps
+/// the key, so a `paseka.toml` that still sets it, such as one an earlier install wrote, starts.
 pub const INDEX_FILE: Setting = Setting {
     key: "engine.index_file",
     env: "PASEKA_ENGINE_INDEX_FILE",

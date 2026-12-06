@@ -2,21 +2,25 @@
 //! `paseka-engine run` on the fake gateway: the seed in force gives the prompt the code built
 //! before, an owner edit reaches the next new session only, an agent's proposal made with
 //! `core_prompt_propose` stays out until the owner confirms it, a new seed keeps an owner
-//! edit and flags it, the background-work flow and the memory guidance follow `engine.language`,
-//! and the memory guidance sends facts the owner asks to remember to the garden (ADR-0161).
+//! edit and flags it, the background-work flow follows `engine.language` and comes only with the
+//! hive, and the memory guidance follows `engine.language`, sends facts the owner asks to remember
+//! to the garden (ADR-0161) and names no tool that writes a skill.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod c6_wire;
 mod fake_gateway;
+mod fake_mcp;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
+use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::config::Language;
-use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE};
+use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE, Offered};
 use paseka_engine::prompt::store::{self, Seed, Store};
 use paseka_engine::wire::c6::{
     CorePromptHistory, CorePromptKind, CorePrompts, PromptAuthor, PromptStatus,
@@ -48,12 +52,11 @@ fn config(fake: &FakeGateway, dir: &Path, extra: &str) -> PathBuf {
     fs::write(brain.join("USER.md"), "The tester prefers short answers.\n").unwrap();
     let text = format!(
         "[qb]\nsocket = \"{}\"\n\n[engine]\njournal = \"{}\"\nsoul_file = \"{}\"\n\
-         index_file = \"{}\"\nmemory_file = \"{}\"\nuser_file = \"{}\"\nskills_dir = \"{}\"\n\
+         memory_file = \"{}\"\nuser_file = \"{}\"\nskills_dir = \"{}\"\n\
          max_steps = 8\nterminal_output = \"{}\"\n{extra}",
         fake.socket().display(),
         dir.join("journal.sqlite3").display(),
         brain.join("SOUL.md").display(),
-        brain.join("INDEX.md").display(),
         brain.join("MEMORY.md").display(),
         brain.join("USER.md").display(),
         brain.join("skills").display(),
@@ -104,19 +107,23 @@ fn fixed(prompt: &str) -> &str {
         .unwrap_or(prompt)
 }
 
-/// The seeds the engine computes for a config without `engine.core` settings.
+/// The seeds the engine computes for a config without `engine.core` settings, the web tools
+/// and the hive: the background-work flow is left out of the prompt.
 fn shipped() -> Vec<Seed> {
     Seed::of(
-        Core::defaults(None, Language::En)
+        Core::defaults(None, Offered::default(), Language::En)
             .items
             .into_iter()
-            .map(|item| (item, true))
+            .map(|item| {
+                let enabled = item.id != BACKGROUND_WORK;
+                (item, enabled)
+            })
             .collect(),
     )
 }
 
 fn shipped_text(id: &str) -> String {
-    Core::defaults(None, Language::En)
+    Core::defaults(None, Offered::default(), Language::En)
         .text(id)
         .unwrap()
         .to_owned()
@@ -143,8 +150,10 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let search = shipped_text("search");
     let first = systems(&fake).remove(0);
     for id in Core::ids() {
-        // The goal nudges' texts frame an owner turn's `<goals-today>` block, never the prompt.
-        let in_prompt = !paseka_engine::prompt::core::TURN_ONLY.contains(&id);
+        // The goal nudges' texts frame an owner turn's `<goals-today>` block, never the prompt,
+        // and the background-work flow comes only with the hive, which this config lacks.
+        let in_prompt =
+            !paseka_engine::prompt::core::TURN_ONLY.contains(&id) && id != BACKGROUND_WORK;
         assert_eq!(
             first.contains(&shipped_text(id)),
             in_prompt,
@@ -352,18 +361,44 @@ fn the_c6_methods_list_edit_decide_and_restore_the_core_prompts() {
 
 /// `serve` on a fake gateway with `script` and `engine.language` set to `language`.
 fn serve_in(language: &str, script: Vec<Answer>) -> (FakeGateway, Scratch, c6_wire::Engine) {
+    serve_with(language, None, script)
+}
+
+/// `serve` on a fake gateway with `script`, `engine.language` set to `language` and `hive` as its
+/// MCP server `hive` when given.
+fn serve_with(
+    language: &str,
+    hive: Option<&FakeMcp>,
+    script: Vec<Answer>,
+) -> (FakeGateway, Scratch, c6_wire::Engine) {
     let fake = FakeGateway::start(script);
     let dir = Scratch::new();
     let config = c6_wire::config(&dir.0, fake.socket(), &dir.path("c6.sock"));
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(&config, format!("{text}language = \"{language}\"\n")).unwrap();
+    let mut text = fs::read_to_string(&config).unwrap();
+    writeln!(text, "language = \"{language}\"").unwrap();
+    if let Some(hive) = hive {
+        writeln!(
+            text,
+            "mcp_servers = \"hive\"\n\n[engine.mcp.hive]\nurl = \"{}\"",
+            hive.url()
+        )
+        .unwrap();
+    }
+    fs::write(&config, text).unwrap();
     let engine = c6_wire::start(&dir.0, &config);
     (fake, dir, engine)
 }
 
+/// A hive that lists no tools.
+fn hive() -> FakeMcp {
+    let mut spec = Spec::new(Vec::new());
+    spec.capabilities = json!({"tools": {}});
+    FakeMcp::start(spec)
+}
+
 /// The shipped background-work flow in `language`.
 fn flow(language: Language) -> String {
-    Core::defaults(None, language)
+    Core::defaults(None, Offered::default(), language)
         .text(BACKGROUND_WORK)
         .unwrap()
         .to_owned()
@@ -379,13 +414,39 @@ fn an_owner_turn_carries_the_background_work_flow_in_the_install_language() {
         ("en", Language::En, Language::Ru),
         ("ru", Language::Ru, Language::En),
     ] {
-        let (fake, _dir, engine) = serve_in(name, vec![text_step("Done.")]);
+        let hive = hive();
+        let (fake, _dir, engine) = serve_with(name, Some(&hive), vec![text_step("Done.")]);
         let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Count the stars.");
         c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
         let system = systems(&fake).remove(0);
         assert!(system.contains(&flow(language)), "{name}: {system}");
         assert!(!system.contains(&flow(other)), "{name}: {system}");
         assert_eq!(cyrillic(&flow(language)), language == Language::Ru);
+    }
+}
+
+#[test]
+fn without_the_hive_the_prompt_names_no_hive_card_and_lists_the_flow_as_off() {
+    for (name, language) in [("en", Language::En), ("ru", Language::Ru)] {
+        let (fake, _dir, engine) = serve_in(name, vec![text_step("Done.")]);
+        let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Count the stars.");
+        c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
+        let system = systems(&fake).remove(0);
+        assert!(!system.contains(&flow(language)), "{name}: {system}");
+        assert!(!system.contains("hive_create"), "{name}: {system}");
+        let list: CorePrompts = serde_json::from_slice(c6_wire::ok(&c6_wire::post(
+            &engine.socket,
+            "core_prompts",
+            &json!({}),
+        )))
+        .unwrap();
+        let listed = list
+            .prompts
+            .iter()
+            .find(|p| p.id == BACKGROUND_WORK)
+            .unwrap();
+        assert!(!listed.enabled, "{name}");
+        assert_eq!(listed.text, flow(language), "{name}");
     }
 }
 
@@ -428,7 +489,7 @@ fn the_background_work_prompt_is_listed_edited_and_restored_to_the_install_langu
 
 /// The shipped memory guidance in `language`.
 fn memory_guidance(language: Language) -> String {
-    Core::defaults(None, language)
+    Core::defaults(None, Offered::default(), language)
         .text(MEMORY_GUIDANCE)
         .unwrap()
         .to_owned()
@@ -461,6 +522,8 @@ fn the_memory_guidance_sends_remembered_facts_to_the_garden_in_both_languages() 
         !en.contains("Save durable facts using the memory tool"),
         "{en}"
     );
+    // The engine has no tool that writes a skill, so neither text sends the model to one.
+    assert!(!en.contains("skill tool"), "{en}");
     let ru = memory_guidance(Language::Ru);
     assert!(cyrillic(&ru));
     assert!(
@@ -468,6 +531,7 @@ fn the_memory_guidance_sends_remembered_facts_to_the_garden_in_both_languages() 
         "{ru}"
     );
     assert!(ru.contains("MEMORY.md") && ru.contains("USER.md"), "{ru}");
+    assert!(!ru.contains("skill"), "{ru}");
     // The garden comes before the memory stores, and the memory tool only after both.
     let garden = ru.find("garden_propose").unwrap();
     assert!(garden < ru.find("MEMORY.md").unwrap(), "{ru}");
@@ -502,7 +566,7 @@ fn a_host_on_the_old_memory_seed_gets_the_new_one_and_an_owner_edit_stays() {
         }
         seeds
     };
-    let core = Core::defaults(None, Language::En);
+    let core = Core::defaults(None, Offered::default(), Language::En);
     let dir = Scratch::new();
 
     let mut untouched = Store::open(&dir.path("untouched.sqlite3")).unwrap();

@@ -35,7 +35,7 @@ use paseka_engine::policy::{
     NoAskGuard, Origin, OwnerUrgent, Policy, Sender, StateDbGuard, TextTemplate, ToolGuardrails,
     TurnReminder,
 };
-use paseka_engine::prompt::core::Core;
+use paseka_engine::prompt::core::{Core, Offered};
 use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
 use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{
@@ -1418,6 +1418,7 @@ fn answer(outcome: &Outcome) -> Finish {
 }
 
 /// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.
+/// `engine.index_file` is not read: the prompt no longer points to an INDEX.md (ADR-0020).
 fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
     let path = |setting: config::Setting| config.path(setting, env(setting.env));
     let count =
@@ -1425,7 +1426,6 @@ fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
     let brain = Brain {
         soul: path(config::SOUL_FILE)?,
         name: config.text(config::BOT_NAME, env(config::BOT_NAME.env))?,
-        index: path(config::INDEX_FILE)?,
         memory: path(config::MEMORY_FILE)?,
         user: path(config::USER_FILE)?,
         memory_char_limit: count(config::MEMORY_CHAR_LIMIT, DEFAULT_MEMORY_CHAR_LIMIT)?,
@@ -1435,6 +1435,7 @@ fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
             disabled: config.names(config::DISABLED_SKILLS, env(config::DISABLED_SKILLS.env)),
         },
         skills_index: config.switch(config::SKILLS_INDEX, env(config::SKILLS_INDEX.env), false),
+        web: Offered::from_settings(config, &env)?.web,
         core: Core::from_settings(config, &env)?,
     };
     let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
@@ -1520,12 +1521,14 @@ fn journaled_prompt(run: &Run) -> String {
     }
 }
 
-/// Registers `session_search`, `forget`, `archive_search` and `archive_read` over the journal
-/// file `db` and `stores` for turn `turn` of `run`, whose prompt has `origin`, then `set_model`
-/// over the gateway at `socket` with the run's default route `default`, then
-/// `core_prompt_propose` over the prompts store beside `db` with the core's `seeds`, then
-/// `react_to_message` when the run records reactions, then `garden_search` and `garden_propose`
-/// when the garden is configured.
+/// Registers `session_search` over the journal file `db` for turn `turn` of `run`, whose prompt
+/// has `origin`, then `forget` and `archive_search` over it and `stores` when the garden or the
+/// archive is configured and `archive_read` when the archive is, then `set_model` over the gateway
+/// at `socket` with the run's default route `default`, then `core_prompt_propose` over the prompts
+/// store beside `db` with the core's `seeds`, then `react_to_message` when the run records
+/// reactions, then `garden_search` and `garden_propose` when the garden is configured. A tool is
+/// offered only with a store it serves beyond the journal, which `session_search` covers, so the
+/// model never meets a tool that can only answer that its store is not configured.
 fn journal_tools(
     tools: &mut Registry,
     db: &Path,
@@ -1536,20 +1539,24 @@ fn journal_tools(
     seeds: Vec<Seed>,
 ) -> Result<(), DuplicateTool> {
     tools.register(Box::new(SessionSearch::new(db.to_path_buf(), turn.session)))?;
-    tools.register(Box::new(Forget::new(
-        db.to_path_buf(),
-        stores.garden.clone(),
-        stores.archive.clone(),
-        turn,
-        origin,
-    )))?;
-    tools.register(Box::new(ArchiveSearch::new(
-        db.to_path_buf(),
-        turn.session,
-        stores.garden.clone(),
-        stores.archive.clone(),
-    )))?;
-    tools.register(Box::new(ArchiveRead::new(stores.archive)))?;
+    if stores.garden.is_some() || stores.archive.is_some() {
+        tools.register(Box::new(Forget::new(
+            db.to_path_buf(),
+            stores.garden.clone(),
+            stores.archive.clone(),
+            turn,
+            origin,
+        )))?;
+        tools.register(Box::new(ArchiveSearch::new(
+            db.to_path_buf(),
+            turn.session,
+            stores.garden.clone(),
+            stores.archive.clone(),
+        )))?;
+    }
+    if let Some(archive) = stores.archive {
+        tools.register(Box::new(ArchiveRead::new(Some(archive))))?;
+    }
     tools.register(Box::new(set_model(db, run, socket, default, origin)))?;
     tools.register(Box::new(CorePromptPropose::new(
         prompt_store::beside(db),

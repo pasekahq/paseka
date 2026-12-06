@@ -263,6 +263,9 @@ turn's request names the server, and its schemas join the request from the step 
 - The text is the core prompt `background_work`, a guidance text of the core prompt store
   (ADR-0138) whose seed the engine ships in both install languages and takes in `engine.language`;
   the owner edits it as any core prompt.
+- The text reaches the prompt only when the engine has an MCP server `hive` (amendment of
+  2026-12-06): without it the card cannot be registered, so no turn detaches and the flow would
+  name a `hive_create` the model does not have. The store then lists the prompt as not enabled.
 
 ### 9. Contracts
 
