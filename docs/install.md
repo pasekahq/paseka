@@ -89,11 +89,28 @@ the route `main` that `paseka.toml` names, the qbd bearer and the credential dir
 0700) and qb's user unit `qb-gateway.service`, enabled. With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). When the credential exists
-it skips the login and says so. Without a terminal, or when `qb login` fails because the paste
-was skipped or wrong, the install still ends with its summary line and exit 0, after one warning
-line that the model is not signed in and the command to paste as root later: it runs `qb login`
-as the account with the account's `XDG_RUNTIME_DIR`, which `su - <account>` leaves unset, and
-reloads the account's `qb-gateway.service`. A `/etc/qb/qbd.toml` it did not write is refused: it
+it skips the login and says so.
+
+Without a terminal, as when an agent runs the install over ssh, the sign-in takes two steps and
+nobody needs a shell on the host. The install starts `qb login` as the account in the transient
+unit `paseka-qb-login-<account>.service`, which waits 30 minutes for the code, and ends with its
+summary line and exit 0 after one line that the model is not signed in, naming the command that
+finishes the sign-in, and the authorize URL on a line of its own. The owner opens the URL on any
+device, signs in with the Claude account of the subscription and hands back the `code#state` the
+page shows; the agent pipes it into that command as root:
+
+```sh
+printf '%s\n' '<code#state>' | sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -
+```
+
+It hands the code to the waiting login (`--qb-code-file FILE` reads it from the first line of a
+file instead), waits for qb to write the credential, reloads the account's `qb-gateway.service`
+and prints qb's own lines, never the code; a wrong or late code exits 1 with qb's reason. Running
+the install again starts a new login with a new URL. When that unit cannot start, or `qb login`
+fails on a terminal because the paste was skipped or wrong, the install still ends with its
+summary line and exit 0, after one warning line that the model is not signed in and the command
+to paste as root later: it runs `qb login` as the account with the account's `XDG_RUNTIME_DIR`,
+which `su - <account>` leaves unset, and reloads the account's `qb-gateway.service`. A `/etc/qb/qbd.toml` it did not write is refused: it
 sets qbd up only where there is none.
 
 The default profile runs the engine in its user unit without a sandbox (ADR-0117): its tools read

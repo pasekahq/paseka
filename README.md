@@ -37,6 +37,12 @@ Telegram bot token and id, and starts the services.
   from `~/.local/share/paseka/hive/current/config.example.toml`, and run the command again.
 - **Check:** as the account, `~/.local/bin/paseka doctor` prints one `ok` or `FAIL` line per
   check, with what to do for each `FAIL`; exit 0 means everything is up.
+- **Install through an agent:** an agent can run both steps over ssh for you, without a terminal.
+  It passes the answers as flags (`--token-file <file> --owner-id <id>`, optionally `--lang` and
+  `--bot-name`). The install then prints a sign-in URL for the model: open it, sign in with your
+  Claude subscription and give the agent the `code#state` the page shows, which it pipes into
+  `sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -` within 30
+  minutes. You never need a shell on the server.
 
 Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
 
