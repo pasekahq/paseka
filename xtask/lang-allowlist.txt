@@ -86,7 +86,7 @@ input  hive-py/tests/hive/test_steward.py
 # into a locale file (issues of the clean-up, ADR-0155 section 4).
 debt   README.md 1
 debt   THIRD_PARTY_NOTICES.md 1
-debt   ci/bootstrap_run.py 8
+debt   ci/bootstrap_run.py 7
 debt   ci/encoder_golden.py 4
 debt   ci/garden_run.py 11
 debt   ci/judge_eval.py 2
@@ -149,7 +149,7 @@ debt   crates/plugin-garmin/src/garmin.rs 2
 debt   crates/plugin-garmin/src/tools.rs 30
 debt   crates/plugin-nutrition/src/tools.rs 22
 debt   crates/stash/src/lib.rs 2
-debt   deploy/bootstrap.sh 8
+debt   deploy/bootstrap.sh 7
 debt   docs/dev/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
 debt   docs/dev/architecture/adr/0033-*-tg-c6-client.md 2
 debt   docs/dev/architecture/adr/0034-*-tg-turn-readers.md 2

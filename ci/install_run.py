@@ -7,8 +7,9 @@ files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``syste
 among them, and every unit land in place with their modes and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
 written but the install record, which holds the release's identity, the install time and every
 binary's sha256; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
-and that a corrupted binary is refused before any copy. A run without a record says in one line
-that it cannot name replaced binaries; with one, ``--verify`` (writing nothing) and the install
+and that a corrupted binary is refused before any copy. A first run, without a record or a
+binary, says so in one line, and one without a record over a binary says in one line that it
+cannot name replaced binaries; with a record, ``--verify`` (writing nothing) and the install
 name exactly a binary overwritten by other bytes before any copy, the install writes a new
 record, and a failed install leaves the record as it was. The class slices carry their CPUWeight
 and CPUQuota, and the IOPS caps of a synthetic ``[host.io]`` of ``paseka.toml`` (none without it, which the output says), and a malformed
@@ -19,7 +20,8 @@ run naming none; with ``--connector test --dir DIR``, that exactly the test conn
 refused by both forms before any copy, and an unknown name is refused. ``--verify`` accepts the
 release, naming every binary, and refuses it, writing nothing, with any one of those binaries
 removed from its files or from SHA256SUMS: the check ``ci/release.sh`` runs on its output.
-The engine's user unit gets no drop-in by default and the output says it runs without a sandbox;
+Every install prints one ``info:`` line, the only line on the IOPS caps, the io controller and
+the engine's sandbox. The engine's user unit gets no drop-in by default and the output says it runs without a sandbox;
 ``--sandbox`` adds only its ``05-sandbox.conf``, and a later run without it names and keeps 05 and
 ``10-deny-secrets.conf``; ``--sandbox`` with ``--verify`` or ``--connector`` is a usage error
 (ADR-0117). Neither engine unit sets an option that stops ``sudo`` (``NoNewPrivileges``, one that
@@ -102,6 +104,11 @@ HOST_IO = f'[host.io]\ndevice = "{DEVICE}"  # synthetic\nread_iops = 300\nwrite_
 NO_HOST_IO = "no [host.io] in"
 RECORD = "paseka-install.record"
 NO_RECORD = "binaries replaced outside install.sh cannot be named"
+FIRST = "first install into "
+# The one line on the IOPS caps, the io controller and the engine's sandbox, and its phrases,
+# which no other line holds.
+INFO = "info: "
+INFO_PHRASES = (NO_HOST_IO, "io controller", "the engine's user unit ")
 OUTSIDE = "binaries replaced outside install.sh since it installed "
 CONNECTOR = "test"
 CONNECTOR_FILES = {"connector.json": 0o644, "paseka-connector-test": 0o755}
@@ -347,6 +354,18 @@ def expect_slices(units: Path, host_io: bool) -> str:
     return "; ".join(found)
 
 
+def expect_info(done: subprocess.CompletedProcess) -> str:
+    """The one ``info:`` line of an install, the only line holding one of ``INFO_PHRASES``."""
+    lines = done.stdout.splitlines()
+    info = [line for line in lines if line.startswith(INFO)]
+    stray = [line for line in lines
+             if not line.startswith(INFO) and any(phrase in line for phrase in INFO_PHRASES)]
+    if len(info) != 1 or stray:
+        raise Failure(f"want one line starting {INFO!r} and no other naming {INFO_PHRASES}, got "
+                      f"{info} and {stray}")
+    return info[0]
+
+
 def expect_io_controller(done: subprocess.CompletedProcess) -> str:
     """The output names a missing io controller of the user manager, or that it cannot tell."""
     uid = os.getuid()
@@ -451,6 +470,7 @@ def expect_installed(
         if path.stat().st_mode & 0o7777 != mode:
             raise Failure(f"{path} has mode {path.stat().st_mode & 0o7777:o}, not {mode:o}")
     host_io = config is not None and "[host.io]" in config.read_text(encoding="utf-8")
+    expect_info(done)
     if (NO_HOST_IO in done.stdout) == host_io:
         raise Failure(f"the output {'names' if host_io else 'does not name'} {NO_HOST_IO!r}")
     caps = expect_slices(units, host_io)
@@ -673,15 +693,33 @@ def run(release: Path, work: Path) -> bool:
         done = installer.run(release, home)
         caps = expect_installed(release, home, home / ".config/systemd/user", done)
         record = expect_record(release, home, since)
-        said = [line for line in done.stdout.splitlines() if NO_RECORD in line]
-        if len(said) != 1 or OUTSIDE in done.stdout:
-            raise Failure(f"without a record, not one line saying {NO_RECORD!r}: {said}")
+        said = [line for line in done.stdout.splitlines() if line.startswith(FIRST)]
+        if said != [f"{FIRST}{home / '.local/bin'}"] or NO_RECORD in done.stdout or \
+                OUTSIDE in done.stdout:
+            raise Failure(f"a first install says {said}, not only one line {FIRST!r}, or names "
+                          f"replaced binaries: {done.stdout[-1500:]}")
         return (f"{len(BINS)} binaries ({', '.join(BINS)}) with "
                 f"mode 0755 and the record {RECORD} in ~/.local/bin, the "
                 f"{len(UNITS)} units ({', '.join(UNITS)}) unchanged and the {len(SLICES)} class "
                 "slices with mode 0644 in ~/.config/systemd/user, no connector, not the root "
                 f"helper paseka-priv and no other file; without paseka.toml, no IOPS caps: {caps}; "
-                f"the record holds {record}; without a previous record: {said[0]!r}")
+                f"the record holds {record}; a first install: {said[0]!r}, {expect_info(done)!r}")
+
+    def no_record() -> str:
+        """Without a record over a binary already there, the install and --verify each say once
+        that they cannot name replaced binaries, and neither calls it a first install."""
+        other = work / "home-no-record"
+        (other / ".local/bin").mkdir(parents=True)
+        (other / ".local/bin" / BINS[0]).write_bytes(b"synthetic binary of no record\n")
+        lines = []
+        for args in (("--verify",), ()):
+            done = installer.run(release, other, args=args)
+            said = [line for line in done.stdout.splitlines() if NO_RECORD in line]
+            if done.returncode != 0 or len(said) != 1 or FIRST in done.stdout:
+                raise Failure(f"{' '.join(args) or 'the install'}: exit {done.returncode}, want one "
+                              f"line saying {NO_RECORD!r} and none {FIRST!r}: {done.stdout[-1500:]}")
+            lines.append(said[0])
+        return f"a binary without a record: --verify and the install each say {lines[0]!r}"
 
     outside_home = work / "home-outside"
     outside_home.mkdir()
@@ -1205,6 +1243,7 @@ def run(release: Path, work: Path) -> bool:
 
     results = [
         check("install", install),
+        check("install without a record over a binary", no_record),
         check("install class slices from [host.io]", host_io),
         check("install malformed [host.io]", host_io_malformed),
         check("install names the keys a replaced slice drops", slice_dropped),

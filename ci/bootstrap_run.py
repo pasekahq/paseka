@@ -8,31 +8,40 @@ for GitHub and its API.
 Mode ``account`` runs the script as the current account with a recording ``systemctl`` on a PATH
 without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. It checks
 ``--user`` and ``--profile system`` refused without root, a fresh install from the newest release
-with the script read from a pipe, its ``bootstrap.record`` naming exactly the unit files it
-installed new, a piped run from a directory holding a decoy ``install.sh``, ``paseka.toml.in`` and
+with the script read from a pipe and no ``--profile`` giving profile full: its ``bootstrap.record``
+naming exactly the unit files it installed new, the units of profile full enabled but those whose
+needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
+naming ``restic`` and its ``apt-get install``; connectors, hive tools, hive watchdog and
+replication), the night timer among the enabled ones by the ``[night]`` of the template,
+``paseka.toml`` without ``index_file`` and with the context window of each route, a ``SOUL.md`` of
+the template with the bot's name and language, the plugins' host enabled with every plugin off,
+one line saying it is a first install, one info line instead of the lines on ``[host.io]``, the io
+controller and the engine's sandbox, no line of one left-out unit and the CLI named by its full
+path; a piped run from a directory holding a decoy ``install.sh``, ``paseka.toml.in`` and
 ``systemd/`` still taking the tag's source archive, an idempotent second run from
 ``--release-dir``, a changed bot name and ``--lang ru`` rewriting only ``paseka.toml`` beside its
-backup, a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a
-terminal and offering it at the language prompt on a pseudo-terminal, both changing nothing, the full
-profile enabling the rest of the units but ``paseka-backup.timer``, with one line naming ``restic``
-and its ``apt-get install``, and the four units whose configuration a fresh install lacks
-(connectors, hive tools, night gardener, hive watchdog), with one line each naming what it lacks, a
-``[night]`` added to ``paseka.toml`` making a rerun enable the night timer alone, an uninstall of such
-an install in another HOME, a rerun with a fake ``restic`` enabling the backup timer, in another
-HOME profile full with replication off downloading no Litestream and skipping
+backup and restarting the engine only after a fake engine's owner session stops running its turn,
+a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
+and offering it at the language prompt on a pseudo-terminal, both changing nothing,
+``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
+minimal and ``--profile full`` enabling them again, ``HIVE_CLI`` written to ``hive-watchdog.env``
+making a rerun enable the watchdog timer alone, an uninstall of a profile full install in another
+HOME, a rerun with a fake ``restic`` enabling the backup timer, in another
+HOME profile full with replication off downloading no Litestream and leaving out
 ``paseka-backup-replicate.service`` with its watch and check timers, with ``[replication] enabled =
 true`` an asset of other bytes than the pin of ``deploy/litestream.toml`` refused with one line and
 nothing installed, the pinned one (which the fake GitHub serves at its path) installed as
-``litestream`` 0755 and recorded while the three units are skipped naming ``paseka-backup init``
+``litestream`` 0755 and recorded while the three units are left out naming ``paseka-backup init``
 for the missing age key, the units enabled together once the key exists, disabled together when
-replication is off again, skipped naming the version of a ``litestream`` printing v0.2.0, and
+replication is off again, left out naming the version of a ``litestream`` printing v0.2.0, and
 ``litestream`` removed by the uninstall,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
 ``paseka-backup`` among them, through the install record, and the units and keeping the
 configuration, the token file, the state and a slice that was there before, with a ``hive.toml``
-the hive's units enabled after its store is migrated and an uninstall removing the hive's releases
+and ``--profile minimal`` a ``paseka.toml`` without the tables of profile full and the hive's units
+enabled after its store is migrated and an uninstall removing the hive's releases
 and keeping ``hive.toml`` (ADR-0158), and a second uninstall
 doing nothing.
 
@@ -48,9 +57,12 @@ no installation candidate for it, and with both tools calling no ``apt-get`` bef
 token file is refused, none writing anything;
 then on a throwaway account the test creates with a ``paseka.toml`` naming the fake Bot API, a
 symbolic link and a root-owned ``paseka.toml`` refused
-before any write; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
+before any write; without ``--profile`` profile full asking ``apt-get`` for ``restic``, and with
+the account's own ``bootstrap.record`` of profile minimal no ``apt-get`` call, both stopping at the
+missing token file; profile ``minimal`` with ``--lang ru`` and no ``--bot-name`` on a pseudo-terminal,
 Enter at the name prompt giving ``bot_name`` the language's default and ``language`` ``ru``, installing qb, qbd and the
-gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account; the account's
+gateway, its ``qb login`` taking a scripted paste and writing the credential 0600 of the account,
+and the account's engine logging a window for every route; the account's
 ``paseka doctor`` printing ``ok qb`` with route ``main`` ready and the login's credential present,
 and in a login shell of the account without ``XDG_RUNTIME_DIR`` (as ``su - <account>`` leaves it)
 every line ``ok`` with exit 0, then, in that shell, with the credential moved away and no turn sent
@@ -71,7 +83,8 @@ an idempotent rerun skipping the login; profile ``full`` over that install refus
 ``... is not on PATH after apt-get install ...`` line and nothing written when its ``apt-get
 install`` exits 0 without ``restic``, and with one that puts fake ``restic`` and ``sqlite3`` on
 the PATH printing the ``installed the Ubuntu packages ...`` line and enabling
-``paseka-backup.timer``; an uninstall removing
+``paseka-backup.timer`` and the night timer, the plugins' host active with every plugin off; an
+uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
 naming profile ``minimal`` or the engine's user unit, ``bot_name`` the name ``--bot-name`` passes,
@@ -101,6 +114,7 @@ import pwd
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -117,6 +131,8 @@ from inbox_load import Failure
 from litestream_pin import GITHUB_PATH as LITESTREAM_PATH
 from litestream_pin import tarball as litestream_tarball
 from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
+from status_run import Failure as RequestCut
+from status_run import read_target
 from tg_idle import TOKEN as BOT_TOKEN
 from tg_idle import FakeBotApi
 
@@ -140,12 +156,28 @@ REPLICATE = "paseka-backup-replicate.service"
 REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
                      "paseka-backup-replica-check.timer")
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
-# The units of profile full left out until the configuration their daemons read exists.
-NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", "paseka-night.timer",
-                "paseka-hive-watchdog.timer", *REPLICATION_UNITS)
+WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
+# The units of profile full left out until the configuration their daemons read exists; the
+# night timer is not among them, the template's [night] being its configuration.
+NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", WATCHDOG_TIMER,
+                *REPLICATION_UNITS)
 NIGHT_TIMER = "paseka-night.timer"
 # The units a fresh profile full enables beside the minimal ones on a PATH without restic.
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
+# The start of the one line naming the units a run left out, each with what it lacks.
+LEFT_OUT = "left out until what each lacks is there, then rerun bootstrap.sh: "
+SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
+# The route aliases of the gateway and the context window paseka.toml gives each: the one of
+# claude-opus-5-5, the model deploy/qb/qbd.toml.in pins (crates/engine/src/window.rs).
+ROUTES = ("main", "compact", "small")
+WINDOW = 1000000
+# What install.sh no longer prints as lines of their own: its one info line and the one line of
+# the units left out say it.
+NOISE = ("binaries replaced outside install.sh cannot be named", "no [host.io] in",
+         "io controller", "the engine's user unit ")
+FIRST = "first install into "
+# What the bootstrap prints while it waits for the owner's turn before restarting the engine.
+WAITING = "the engine runs a turn of the owner: waiting up to 120 s for it to end"
 UNIT_FILES = tuple(sorted(p.name for p in UNIT_DIR.iterdir() if p.is_file()))
 PRESENT_SLICE = "hive.slice"
 # The hive's units, enabled in any profile while hive.toml exists (ADR-0158).
@@ -176,8 +208,10 @@ RU_NAME = "Ботик"
 # The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
 BACKUP_TOOLS = ("restic", "sqlite3")
 BACKUP_TIMER = "paseka-backup.timer"
-# The units the account test's HOME has enabled once [night] and restic are there.
-FULL_ENABLED = (*MINIMAL, *FULL_READY, NIGHT_TIMER, BACKUP_TIMER)
+# The units the account test's HOME has enabled once HIVE_CLI and restic are there.
+FULL_ENABLED = (*MINIMAL, *FULL_READY, WATCHDOG_TIMER, BACKUP_TIMER)
+# The services among them, which a change restarts.
+FULL_SERVICES = tuple(u for u in FULL_ENABLED if u.endswith(".service"))
 # What no output of a run may hold, by kind.
 SECRETS = {"bot token": TOKEN.split(":")[1]}
 
@@ -336,27 +370,156 @@ def refused(done: subprocess.CompletedProcess[str], *words: str) -> str:
     return lines[0]
 
 
+def left_out(done: subprocess.CompletedProcess[str]) -> dict[str, str]:
+    """What each unit the one line of left-out units names lacks, empty without the line; a
+    Failure for two such lines or a line of one left-out unit, which that line replaces."""
+    lines = done.stdout.splitlines()
+    folded = [x for x in lines if x.startswith(LEFT_OUT)]
+    single = [x for x in lines if x.startswith("skipped paseka-")]
+    if len(folded) > 1 or single:
+        raise Failure(f"want at most one line starting {LEFT_OUT!r} and none of a single unit, "
+                      f"got {folded + single}")
+    reasons: dict[str, str] = {}
+    if not folded:
+        return reasons
+    for n, group in enumerate(folded[0].removeprefix(LEFT_OUT).split(". paseka-")):
+        units, colon, reason = (group if n == 0 else "paseka-" + group).partition(": ")
+        if not colon or not reason:
+            raise Failure(f"a group of {folded[0]!r} names no reason: {group!r}")
+        for unit in units.split(", "):
+            reasons[unit] = reason
+    return reasons
+
+
+def together(done: subprocess.CompletedProcess[str], units: tuple[str, ...]) -> str:
+    """The one reason the line of left-out units gives ``units``, which it names together."""
+    reasons = left_out(done)
+    named = {reasons.get(u) for u in units}
+    line = next(x for x in done.stdout.splitlines() if x.startswith(LEFT_OUT)) if reasons else ""
+    if len(named) != 1 or None in named or f"{', '.join(units)}: " not in line:
+        raise Failure(f"want {units} left out together with one reason, got {reasons}")
+    return named.pop() or ""
+
+
 def skipped(done: subprocess.CompletedProcess[str], *commands: str) -> str:
-    """The one stdout line naming the backup timer, the missing ``commands`` and their apt-get
-    install."""
-    lines = [line for line in done.stdout.splitlines() if BACKUP_TIMER in line and "apt-get" in line]
+    """What the line of left-out units says the backup timer lacks: the missing ``commands`` and
+    their apt-get install."""
+    reason = left_out(done).get(BACKUP_TIMER, "")
     install = "apt-get install " + " ".join(commands)
     others = [c for c in BACKUP_TOOLS if c not in commands]
-    if (len(lines) != 1 or install not in lines[0] or not all(c in lines[0] for c in commands)
-            or any(c in lines[0] for c in others)):
-        raise Failure(f"want one line naming {BACKUP_TIMER}, {commands} and {install!r}, got {lines}")
-    return lines[0]
+    if (install not in reason or not all(c in reason for c in commands)
+            or any(c in reason for c in others)):
+        raise Failure(f"want {BACKUP_TIMER} left out naming {commands} and {install!r}, got "
+                      f"{reason!r}")
+    return reason
 
 
-def unconfigured(done: subprocess.CompletedProcess[str], units: tuple[str, ...]) -> list[str]:
-    """The stdout lines saying a run left out ``units`` for lack of configuration: one per unit,
-    and none for another unit of ``NEEDS_CONFIG``."""
-    lines = [x for x in done.stdout.splitlines() if x.startswith("skipped ") and BACKUP_TIMER not in x]
-    named = sorted(x.split()[1].rstrip(":") for x in lines)
-    if named != sorted(units) or not all(" lacks " in x or " has no " in x or "no HIVE_CLI " in x
-                                         for x in lines):
-        raise Failure(f"want one line naming each of {units} and what it lacks, got {lines}")
-    return lines
+def unconfigured(done: subprocess.CompletedProcess[str], units: tuple[str, ...]) -> dict[str, str]:
+    """What the line of left-out units says each of ``units`` lacks, which it names as the units
+    left out for lack of configuration, and no other."""
+    reasons = {u: r for u, r in left_out(done).items() if u != BACKUP_TIMER}
+    if sorted(reasons) != sorted(units) or not all(
+            " lacks " in r or " has no " in r or "no HIVE_CLI " in r for r in reasons.values()):
+        raise Failure(f"want each of {units} left out with what it lacks, got {reasons}")
+    return reasons
+
+
+def quiet(done: subprocess.CompletedProcess[str], bindir: Path) -> str:
+    """The info line of a first install, which says it is one in one line, has one line of the
+    units it left out and no line of ``NOISE`` of its own, and names the CLI by its path."""
+    lines = done.stdout.splitlines()
+    first = [x for x in lines if x.startswith(FIRST)]
+    info = [x for x in lines if x.startswith("info: ")]
+    noisy = [x for x in lines if not x.startswith("info: ") and any(n in x for n in NOISE)]
+    left_out(done)
+    cli = f"the CLI is {bindir}/paseka: "
+    if first != [f"{FIRST}{bindir}"] or len(info) != 1 or noisy or not any(
+            x.startswith(cli) for x in lines):
+        raise Failure(f"want one line {FIRST!r}, one info line, the CLI line {cli!r} and no line "
+                      f"of {NOISE}, got {first}, {info}, {noisy}: {done.stdout[-1500:]}")
+    return info[0]
+
+
+def expect_config(toml: Path, statedir: Path, full: bool) -> str:
+    """``paseka.toml`` without ``index_file``, with the window of each route and, for profile
+    full only, the tables [memory], [garden] and [night] of the template."""
+    config = tomllib.loads(toml.read_text(encoding="utf-8"))
+    engine = config.get("engine", {})
+    windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
+    if "index_file" in engine or windows != dict.fromkeys(ROUTES, WINDOW):
+        raise Failure(f"paseka.toml has engine.index_file or the windows {windows}, not "
+                      f"{WINDOW} for each of {ROUTES}")
+    night = config.get("night")
+    want = {"route": "small", "state": f"{statedir}/night", "sources": "dialogue",
+            "max_usd": "1.0"}
+    tables = {"memory", "garden", "night"} & config.keys()
+    if full and (night is None or {k: night.get(k) for k in want} != want or len(tables) != 3):
+        raise Failure(f"paseka.toml of profile full has {sorted(tables)} and [night] {night}, "
+                      f"not {want}")
+    if not full and tables:
+        raise Failure(f"paseka.toml of profile minimal has {sorted(tables)}")
+    return (f"no index_file, context_length {WINDOW} on {', '.join(ROUTES)}"
+            + (f", [night] {want}" if full else ", no table of profile full"))
+
+
+def expect_soul(statedir: Path, name: str, language: str) -> str:
+    """``SOUL.md`` of mode 0600 with the bytes of the template filled with ``name`` and
+    ``language``."""
+    soul = statedir / "engine/brain/SOUL.md"
+    want = SOUL_TEMPLATE.read_text(encoding="utf-8").replace("@BOT_NAME@", name).replace(
+        "@LANGUAGE@", language)
+    if not soul.is_file() or soul.read_text(encoding="utf-8") != want or mode(soul) != 0o600:
+        raise Failure(f"{soul} is not the template {SOUL_TEMPLATE.name} for {name} in {language} "
+                      "with mode 0600")
+    return f"SOUL.md the template's {len(want.splitlines())} lines for {name} in {language}"
+
+
+def plugins_off(listing: subprocess.CompletedProcess[str]) -> str:
+    """The plugins ``paseka plugin list`` names, each off."""
+    lines = listing.stdout.splitlines()
+    states = {x.split()[0]: x.split()[2] for x in lines if len(x.split()) >= 3}
+    if listing.returncode != 0 or not states or set(states.values()) != {"off"}:
+        raise Failure(f"paseka plugin list: exit {listing.returncode}, want every plugin off: "
+                      f"{lines} {listing.stderr.strip()}")
+    return f"plugins {', '.join(sorted(states))} all off"
+
+
+class BusyEngine:
+    """A C6 engine on the Unix socket ``path`` whose owner session ``session`` runs a turn for
+    the first ``busy`` status calls and idles after; ``calls`` counts the status calls."""
+
+    def __init__(self, path: Path, session: str, busy: int) -> None:
+        self.session, self.busy, self.calls = session, busy, 0
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.listener.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with conn:
+                try:
+                    target = read_target(conn)
+                except (RequestCut, OSError):
+                    continue
+                running = self.calls < self.busy
+                if target == "POST /v1/status":
+                    self.calls += 1
+                    answer: dict = {"session": self.session, "running": running, "since": 1.0,
+                                    "queue_depth": 0, "route": "main"}
+                else:
+                    answer = {"idle": not running, "since": 1.0, "channel": True}
+                body = json.dumps(answer).encode()
+                conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                             + body)
+
+    def close(self) -> None:
+        self.listener.close()
 
 
 def mode(path: Path) -> int:
@@ -442,23 +605,35 @@ def run(release: Path, work: Path) -> bool:
                 f'root = "{statedir}/inbox"', f'socket = "{bootstrap.runtime}/paseka/inbox.sock"'}
         if not want <= lines:
             raise Failure(f"paseka.toml lacks {sorted(want - lines)}")
-        if "[memory]" in lines or any("@" in x for x in lines if not x.startswith("#")):
-            raise Failure("paseka.toml of the minimal profile has [memory] or a placeholder")
-        for path in (statedir / "engine/brain/SOUL.md", statedir / "inbox/ENABLED"):
-            if not path.is_file():
-                raise Failure(f"no {path}")
-        want_calls = ["--user daemon-reload", "--user enable --now " + " ".join(MINIMAL)]
+        if any("@" in x for x in lines if not x.startswith("#")):
+            raise Failure("paseka.toml keeps a placeholder")
+        config = expect_config(toml, statedir, full=True)
+        soul = expect_soul(statedir, "Buzz", "English")
+        if not (statedir / "inbox/ENABLED").is_file():
+            raise Failure(f"no {statedir / 'inbox/ENABLED'}")
+        if "profile full" not in (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines():
+            raise Failure("bootstrap.record of a fresh install without --profile names no profile full")
+        want_calls = ["--user daemon-reload", "--user enable --now " + " ".join((*MINIMAL, *FULL_READY))]
         if bootstrap.calls() != want_calls:
             raise Failure(f"systemctl calls {bootstrap.calls()}, want {want_calls}")
+        backup = skipped(done, "restic")
+        lacking = unconfigured(done, NEEDS_CONFIG)
+        info = quiet(done, bindir)
         source = f"{REPO}/archive/refs/tags/{TAG}.tar.gz"
         if f"/repos{REPO}/releases?per_page=1" not in Fake.seen or source not in Fake.seen:
             raise Failure(f"the fake GitHub saw {Fake.seen}")
         if f"checked {ASSET} of {TAG} against its .sha256" not in done.stdout:
             raise Failure("the output does not say the archive was checked")
-        return (f"from a pipe, newest release {TAG} and deploy/ from its source archive: "
-                f"{len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, bootstrap.record naming "
-                f"the {len(new_units)} it installed new, paseka.toml and the token file 0600 with bot "
-                f"Buzz and owner {OWNER}; systemctl: {want_calls}")
+        listing = decoded(subprocess.run(
+            [str(bindir / "paseka"), "plugin", "list", "--config", str(toml)],
+            env=bootstrap.environ(home, None), capture_output=True, check=False, timeout=60))
+        plugins = plugins_off(listing)
+        return (f"from a pipe without --profile, newest release {TAG} and deploy/ from its source "
+                f"archive: profile full, {len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, "
+                f"bootstrap.record naming the {len(new_units)} it installed new, paseka.toml and the "
+                f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {soul}; systemctl: "
+                f"{want_calls}, paseka-plugins.service among them with {plugins}; left out: "
+                f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)}, in one line; {info!r}")
 
     def without_root() -> str:
         empty = work / "home-refused"
@@ -517,8 +692,7 @@ def run(release: Path, work: Path) -> bool:
         made = sorted(set(confdir.glob("paseka.toml.bak.*")) - backups)
         if len(made) != 1 or made[0].read_text(encoding="utf-8") != edited:
             raise Failure(f"want one new backup with the owner's file, got {made}")
-        services = [u for u in FULL_ENABLED if u.endswith(".service")]
-        restart = ["--user restart " + " ".join(services)]
+        restart = ["--user restart " + " ".join(FULL_SERVICES)]
         if new_calls(calls) != restart:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {restart}")
         return ("[connectors], telegram.poll_timeout and inbox.deliver = false of the owner kept by a "
@@ -536,11 +710,27 @@ def run(release: Path, work: Path) -> bool:
         return "--release-dir with the same answers: no file written, no systemctl call, says so"
 
     def renamed() -> str:
+        """--lang ru and another bot name rewrite only paseka.toml, and the restart they make
+        waits until the owner session of a fake engine at engine.c6_socket stops running its
+        turn."""
         before, calls = snapshot(home), len(bootstrap.calls())
         previous = toml.read_bytes()
-        done = bootstrap(home, ("--tag", TAG, "--lang", "ru", "--bot-name", "Ботик",
-                                "--token-file", str(bootstrap.token_file), "--owner-id", OWNER))
+        c6 = bootstrap.runtime / "paseka/c6.sock"
+        c6.parent.mkdir(exist_ok=True)
+        engine = BusyEngine(c6, f"agent:main:telegram:dm:{OWNER}", busy=2)
+        try:
+            done = bootstrap(home, ("--tag", TAG, "--lang", "ru", "--bot-name", "Ботик",
+                                    "--token-file", str(bootstrap.token_file), "--owner-id", OWNER))
+        finally:
+            engine.close()
+            c6.unlink(missing_ok=True)
         ok(done)
+        lines = done.stdout.splitlines()
+        waited = [x for x in lines if x.startswith(WAITING)]
+        ended = [x for x in lines if x.startswith("the owner's turn ended after ")]
+        if len(waited) != 1 or len(ended) != 1 or engine.calls != 3:
+            raise Failure(f"want one line {WAITING!r} and one saying the turn ended after the "
+                          f"engine's 3 status calls, got {waited}, {ended} after {engine.calls}")
         backups = sorted(confdir.glob("paseka.toml.bak.*"))
         if len(backups) != 1 or backups[0].read_bytes() != previous or mode(backups[0]) != 0o600:
             raise Failure(f"want one backup of mode 0600 with the previous bytes, got {backups}")
@@ -550,11 +740,13 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"the run changed {diff}")
         if not {'bot_name = "Ботик"', 'language = "ru"'} <= config_lines():
             raise Failure("paseka.toml does not name the bot Ботик with the language ru")
-        want = ["--user restart " + " ".join(MINIMAL)]
+        want = ["--user restart " + " ".join(u for u in (*MINIMAL, *FULL_READY)
+                                             if u.endswith(".service"))]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return (f"--tag {TAG}, --lang ru over the stored en, bot Ботик: only paseka.toml rewritten "
-                f"with language ru, the previous kept as {rel}; {want}")
+                f"with language ru, the previous kept as {rel}; {want} after {waited[0]!r} and "
+                f"{ended[0]!r}")
 
     def language_kept() -> str:
         """A rerun without --lang under an English LANG takes the stored ru: without a terminal
@@ -589,33 +781,51 @@ def run(release: Path, work: Path) -> bool:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
 
-    def full() -> str:
+    def minimal_kept() -> str:
+        """--profile minimal disables the units of profile full, a rerun without --profile keeps
+        the recorded minimal, and --profile full enables them again."""
+        calls = len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release), "--profile", "minimal"))
+        ok(done)
+        down = ["--user disable --now " + " ".join(FULL_READY)]
+        record = (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
+        if new_calls(calls) != down or recorded(home) != list(MINIMAL) or \
+                "profile minimal" not in record or left_out(done):
+            raise Failure(f"--profile minimal: calls {new_calls(calls)}, want {down}; recorded "
+                          f"{recorded(home)}; record {record}; {done.stdout[-800:]}")
+        before, calls = snapshot(home), len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)))
+        ok(done)
+        kept = "nothing changed: the release, paseka.toml, the token file and the units of profile minimal"
+        if kept not in done.stdout or new_calls(calls) or changed(before, snapshot(home)):
+            raise Failure(f"a rerun without --profile over minimal changed "
+                          f"{changed(before, snapshot(home))}, called {new_calls(calls)}: "
+                          f"{done.stdout[-800:]}")
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), "--profile", "full"))
         ok(done)
-        lines = config_lines()
-        if not {"[memory]", "[garden]", 'bot_name = "Ботик"', f'owner_ids = "{OWNER}"'} <= lines:
-            raise Failure("paseka.toml of the full profile lacks [memory], [garden] or the answers")
+        up = ["--user enable --now " + " ".join(FULL_READY)]
+        if new_calls(calls) != up or recorded(home) != [*MINIMAL, *FULL_READY]:
+            raise Failure(f"--profile full: calls {new_calls(calls)}, want {up}; recorded "
+                          f"{recorded(home)}")
         line = skipped(done, "restic")
         lacking = unconfigured(done, NEEDS_CONFIG)
-        want = ["--user enable --now " + " ".join(FULL_READY), "--user restart " + " ".join(MINIMAL)]
-        if new_calls(calls) != want or recorded(home) != [*MINIMAL, *FULL_READY]:
-            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; recorded {recorded(home)}")
-        return (f"--profile full without answers keeps them and adds [memory] and [garden]; without "
-                f"restic {want}, {line!r} and {lacking}")
+        return (f"--profile minimal: {down}; a rerun without --profile keeps minimal, nothing "
+                f"changed; --profile full: {up}, without restic {line!r} and {sorted(lacking)}")
 
     def configured() -> str:
-        """A [night] the owner adds to paseka.toml makes the next run enable the night timer alone."""
-        with toml.open("a", encoding="utf-8") as config:
-            config.write('\n[night]\nmax_usd = "0.5"\n')
+        """HIVE_CLI written to hive-watchdog.env makes the next run enable the watchdog timer
+        alone."""
+        (confdir / "hive-watchdog.env").write_text("HIVE_CLI=/srv/paseka-check/paseka-hive\n",
+                                                   encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
         ok(done)
-        lacking = unconfigured(done, tuple(u for u in NEEDS_CONFIG if u != NIGHT_TIMER))
-        want = [f"--user enable --now {NIGHT_TIMER}"]
-        if new_calls(calls) != want or recorded(home) != [*MINIMAL, *FULL_READY, NIGHT_TIMER]:
+        lacking = unconfigured(done, tuple(u for u in NEEDS_CONFIG if u != WATCHDOG_TIMER))
+        want = [f"--user enable --now {WATCHDOG_TIMER}"]
+        if new_calls(calls) != want or recorded(home) != [*MINIMAL, *FULL_READY, WATCHDOG_TIMER]:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; recorded {recorded(home)}")
-        return f"with [night] added: {want}; still {lacking}"
+        return f"with HIVE_CLI in hive-watchdog.env: {want}; still {sorted(lacking)}"
 
     def full_uninstall() -> str:
         other = work / "home-no-restic"
@@ -638,11 +848,13 @@ def run(release: Path, work: Path) -> bool:
         (other / ".config/paseka").mkdir(parents=True)
         config = hive_config(release, other / ".config/paseka/hive.toml")
         calls = len(bootstrap.calls())
-        done = bootstrap(other, ("--release-dir", str(release), *answers))
+        done = bootstrap(other, ("--release-dir", str(release), "--profile", "minimal", *answers))
         ok(done)
         enable = "--user enable --now " + " ".join((*MINIMAL, *HIVE_UNITS))
         if enable not in new_calls(calls):
             raise Failure(f"with hive.toml the calls {new_calls(calls)} lack {enable!r}")
+        minimal = expect_config(other / ".config/paseka/paseka.toml",
+                                other / ".local/state/paseka", full=False)
         migrated = [line for line in done.stdout.splitlines() if line.startswith("migrated ")]
         if len(migrated) != 1 or not (other / ".config/paseka/data/hive.db").is_file():
             raise Failure(f"with hive.toml not one migrate line and its store: {done.stdout[-800:]}")
@@ -655,8 +867,9 @@ def run(release: Path, work: Path) -> bool:
         left = [str(p) for p in (other / HIVE_LINK, other / HIVE) if p.exists() or p.is_symlink()]
         if left or not config.is_file() or f"kept {config}" not in done.stdout:
             raise Failure(f"the uninstall left {left} or did not keep and name {config}")
-        return (f"with hive.toml: {enable!r} and {migrated[0]!r}; --uninstall disables them, removes "
-                "the hive's releases and paseka-hive and keeps hive.toml and its store")
+        return (f"--profile minimal with hive.toml: {minimal}; {enable!r} and {migrated[0]!r}; "
+                "--uninstall disables them, removes the hive's releases and paseka-hive and keeps "
+                "hive.toml and its store")
 
     def backup_tools() -> str:
         bootstrap.provide("restic")
@@ -671,12 +884,12 @@ def run(release: Path, work: Path) -> bool:
         return f"a rerun with restic and sqlite3 on PATH: {want}, recorded"
 
     def replication() -> str:
-        """Profile full with replication off downloads no Litestream and skips the replicate
+        """Profile full with replication off downloads no Litestream and leaves out the replicate
         unit with its watch and check timers; on, an asset of other bytes is refused with nothing
         installed, without the age key litestream is installed 0755 and recorded and the units
-        skipped naming init, with the key the units are enabled; off again disables them, on with
-        a litestream printing v0.2.0 skips them naming its version, and an uninstall removes
-        litestream."""
+        left out naming init, with the key the units are enabled; off again disables them, on
+        with a litestream printing v0.2.0 leaves them out naming its version, and an uninstall
+        removes litestream."""
         other = work / "home-replication"
         other.mkdir()
         litestream = other / ".local/bin/litestream"
@@ -684,18 +897,9 @@ def run(release: Path, work: Path) -> bool:
         key = other / ".local/share/paseka-backup/age-identity"
         rerun = ("--release-dir", str(release))
 
-        def replicate_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
-            return [x for x in done.stdout.splitlines() if x.startswith(f"skipped {REPLICATE}: ")]
-
-        def skipped_together(done: subprocess.CompletedProcess[str]) -> list[str]:
-            """The one skipped line of each replication unit, all with the same reason."""
-            lines = [x for x in done.stdout.splitlines()
-                     if x.startswith(tuple(f"skipped {u}: " for u in REPLICATION_UNITS))]
-            reasons = {x.split(": ", 1)[1] for x in lines}
-            if len(lines) != len(REPLICATION_UNITS) or len(reasons) != 1:
-                raise Failure(f"want one skipped line per unit of {REPLICATION_UNITS} with one "
-                              f"reason, got {lines}")
-            return lines
+        def skipped_together(done: subprocess.CompletedProcess[str]) -> str:
+            """What the line of left-out units says the replication units lack, together."""
+            return together(done, REPLICATION_UNITS)
 
         def downloads() -> int:
             return Fake.seen.count(LITESTREAM_PATH)
@@ -708,9 +912,8 @@ def run(release: Path, work: Path) -> bool:
 
         done = bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers))
         ok(done)
-        skipped_together(done)
-        off = replicate_lines(done)
-        if (len(off) != 1 or "[replication]" not in off[0] or downloads() or litestream.exists()
+        off = skipped_together(done)
+        if ("[replication]" not in off or downloads() or litestream.exists()
                 or REPLICATE in recorded(other)):
             raise Failure(f"replication off: {off}, {downloads()} downloads, litestream "
                           f"{litestream.exists()}, recorded {recorded(other)}")
@@ -730,10 +933,9 @@ def run(release: Path, work: Path) -> bool:
                           f"{new_calls(calls)}")
         done = bootstrap(other, rerun)
         ok(done)
-        skipped_together(done)
-        keyless = replicate_lines(done)
+        keyless = skipped_together(done)
         record = (other / ".config/paseka/bootstrap.record").read_text(encoding="utf-8")
-        if (len(keyless) != 1 or "paseka-backup init" not in keyless[0]
+        if ("paseka-backup init" not in keyless
                 or not litestream.is_file() or mode(litestream) != 0o755
                 or f"file {litestream}" not in record.splitlines()
                 or REPLICATE in recorded(other)):
@@ -769,15 +971,15 @@ def run(release: Path, work: Path) -> bool:
         ok(done)
         old = skipped_together(done)
         if (new_calls(calls) or f"{litestream} is Litestream v0.2.0, not 0.3.14 or a later 0.3"
-                not in old[0]):
+                not in old):
             raise Failure(f"a litestream of v0.2.0: calls {new_calls(calls)}, lines {old}")
         done = bootstrap(other, ("--uninstall",))
         ok(done)
         if litestream.exists() or f"removed {litestream}" not in done.stdout:
             raise Failure(f"the uninstall left {litestream} or did not name it")
-        return (f"off: {off[0]!r}, no download; a corrupted asset: {mismatch!r}; on without the "
-                f"key: litestream 0755 recorded, {keyless[0]!r}; with the key {enable}; off again "
-                f"{disable}; v0.2.0: {old[0]!r}; the uninstall removed litestream")
+        return (f"off: {off!r}, no download; a corrupted asset: {mismatch!r}; on without the "
+                f"key: litestream 0755 recorded, {keyless!r}; with the key {enable}; off again "
+                f"{disable}; v0.2.0: {old!r}; the uninstall removed litestream")
 
     def sandboxed() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
@@ -798,8 +1000,7 @@ def run(release: Path, work: Path) -> bool:
         want_diff = sorted(str(p.relative_to(home)) for p in (dropin, confdir / "bootstrap.record"))
         if diff != want_diff:
             raise Failure(f"the run changed {diff}, not {want_diff}")
-        services = [u for u in FULL_ENABLED if u.endswith(".service")]
-        want = ["--user daemon-reload", "--user restart " + " ".join(services)]
+        want = ["--user daemon-reload", "--user restart " + " ".join(FULL_SERVICES)]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return (f"--system-engine --sandbox refused with the usage; --sandbox adds only {dropin.name}, "
@@ -870,7 +1071,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
             check("bootstrap rerun offers the stored language", language_kept),
-            check("bootstrap full profile", full),
+            check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile enables a unit once it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
@@ -1182,12 +1383,13 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the refused run wrote {left}")
         return f"a corrupted qb download: {message!r}; no account, qb file, group or record made"
 
-    def apt_full(install: str, *provided: str,
-                 args: tuple[str, ...]) -> tuple[subprocess.CompletedProcess[str], Path]:
-        """``bootstrap.sh --user ACCOUNT --profile full ARGS`` as root on a PATH the account can
-        read, without restic and sqlite3 but ``provided`` and what ``packages`` holds, and the log
-        of its ``apt-get``, which records each call and runs the shell text ``install`` for
-        ``apt-get install``."""
+    def apt_full(install: str, *provided: str, args: tuple[str, ...],
+                 profile: tuple[str, ...] = ("--profile", "full"),
+                 ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        """``bootstrap.sh --user ACCOUNT PROFILE ARGS`` (by default ``--profile full``) as root on
+        a PATH the account can read, without restic and sqlite3 but ``provided`` and what
+        ``packages`` holds, and the log of its ``apt-get``, which records each call and runs the
+        shell text ``install`` for ``apt-get install``."""
         tools = Path(tempfile.mkdtemp(prefix="apt-", dir=shared))
         tools.chmod(0o755)
         (tools / "apt-get").write_text(
@@ -1200,7 +1402,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         log = tools / "apt-get.log"
         log.touch()
         done = sudo("env", f"PATH={tools}:{packages}:{farm}", "sh", str(SCRIPT), "--user", ACCOUNT,
-                    "--profile", "full", "--release-dir", str(release), *github, *args)
+                    *profile, "--release-dir", str(release), *github, *args)
         return done, log
 
     def apt_calls(log: Path) -> list[str]:
@@ -1262,11 +1464,77 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if line not in done.stdout.splitlines() or timer() != "enabled":
             raise Failure(f"the output lacks {line!r} or {BACKUP_TIMER} is {timer()}: "
                           f"{done.stdout[-1500:]}")
-        if any(x.startswith(f"skipped {BACKUP_TIMER}") for x in done.stdout.splitlines()):
-            raise Failure(f"the account install skipped {BACKUP_TIMER}: {done.stdout[-1500:]}")
+        if BACKUP_TIMER in left_out(done):
+            raise Failure(f"the account install left out {BACKUP_TIMER}: {done.stdout[-1500:]}")
+        night = as_account("systemctl", "--user", "is-enabled", NIGHT_TIMER).stdout.strip()
+        if night != "enabled":
+            raise Failure(f"{NIGHT_TIMER} of profile full is {night}")
+        host, plugins = "", ""
+        for _ in range(20):
+            host = as_account("systemctl", "--user", "is-active", "paseka-plugins.service").stdout.strip()
+            listing = as_account(f"{home}/.local/bin/paseka", "plugin", "list")
+            if host == "active" and listing.returncode == 0:
+                plugins = plugins_off(listing)
+                break
+            time.sleep(0.5)
+        if not plugins:
+            raise Failure(f"paseka-plugins.service is {host!r}, paseka plugin list: "
+                          f"{listing.stdout.strip()} {listing.stderr.strip()}")
         return (f"apt-get install leaving restic absent: {message!r}, nothing written, "
-                f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r} and "
-                f"{BACKUP_TIMER} enabled for {ACCOUNT} in {home}")
+                f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
+                f"{BACKUP_TIMER} and {NIGHT_TIMER} enabled for {ACCOUNT} in {home}, "
+                f"paseka-plugins.service active with {plugins}")
+
+    def default_profile() -> str:
+        """Without --profile root takes profile full for an account without a record of its own,
+        asking apt-get for restic, and the profile minimal the account's own bootstrap.record
+        names, calling no apt-get; both stop at the missing token file, writing nothing."""
+        _, home = account()
+        absent = ("--lang", "en", "--token-file", str(work / "no-token"), "--owner-id", OWNER)
+        failed, log = apt_full("exit 100", "sqlite3", args=absent, profile=())
+        message = refused(failed, "packages", "apt-get install", "restic")
+        want = ["noninteractive update", "noninteractive install -y --no-install-recommends restic"]
+        if apt_calls(log) != want:
+            raise Failure(f"without --profile apt-get calls {apt_calls(log)}, want {want}")
+        record = f"{home}/.config/paseka/bootstrap.record"
+        seed = work / "bootstrap.record"
+        seed.write_text("profile minimal\n", encoding="utf-8")
+        if sudo("install", "-o", ACCOUNT, "-g", ACCOUNT, "-m", "0600", str(seed),
+                record).returncode != 0:
+            raise Failure(f"sudo install {record} failed")
+        try:
+            kept, log = apt_full("exit 100", "sqlite3", args=absent, profile=())
+            stopped = refused(kept, "answers", "token file")
+            if apt_calls(log):
+                raise Failure(f"with the account's record of profile minimal apt-get was called: "
+                              f"{apt_calls(log)}")
+        finally:
+            sudo("rm", "-f", record)
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"a refused run wrote {left}")
+        return (f"without --profile: profile full, apt-get {want}, then {message!r}; with the "
+                f"account's bootstrap.record of profile minimal no apt-get call, then {stopped!r}")
+
+    def windows() -> str:
+        """The account's engine logs at its start a window for every route: paseka.toml gives
+        main, compact and small one, as the gateway's routes pin no model."""
+        uid, _ = account()
+        found: list[str] = []
+        for _ in range(20):
+            done = sudo("journalctl", "--no-pager", "-o", "cat", f"_UID={uid}",
+                        "_SYSTEMD_USER_UNIT=paseka-engine.service", "+",
+                        "USER_UNIT=paseka-engine.service")
+            found = [x for x in done.stdout.splitlines() if x.startswith("paseka-engine windows:")]
+            if found:
+                break
+            time.sleep(0.5)
+        want = f"main {WINDOW} (setting)"
+        if not found or want not in found[-1] or \
+                not found[-1].endswith("; every route has a window"):
+            raise Failure(f"no windows line of the engine naming {want!r} with a window for every "
+                          f"route: {found[-3:]}")
+        return found[-1]
 
     def account_files() -> str:
         made = sudo("useradd", "--create-home", "--user-group", "--shell", "/bin/bash", ACCOUNT)
@@ -1705,10 +1973,15 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     try:
         results = [notices.check(qb_fold, "root without --user", no_user),
                    notices.check(qb_fold, "corrupted qb download", corrupted_qb),
-                   notices.check(qb_fold, "backup packages", backup_packages),
-                   notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)]
-        if results[-1] and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
+                   notices.check(qb_fold, "backup packages", backup_packages)]
+        made = notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)
+        results.append(made)
+        if made:
+            results.append(notices.check(qb_fold, "profile full by default, the account's kept",
+                                         default_profile))
+        if made and notices.check(qb_fold, "qb, qbd, the gateway and qb login", qb_minimal):
             results += [
+                notices.check(qb_fold, "the engine's window of every route", windows),
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),

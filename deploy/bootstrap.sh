@@ -1,12 +1,12 @@
 #!/bin/sh
 # Installs paseka for an account in one command (ADR-0114).
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
-#   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine | --sandbox]
+#   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]
 #     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL]
 #     [--github-api URL]
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
-#   deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--sandbox [--deny PATH]...
+#   deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox [--deny PATH]...
 #     [--owner-full-access]] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
 #   deploy/bootstrap.sh --user NAME --qb-code-file FILE|-
@@ -23,19 +23,27 @@
 # the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
 # and name. Without a terminal it takes the current values and the language's defaults, and fails
 # naming the flag of an answer it lacks.
+# The profile is full on a fresh install, else the one bootstrap.record names, so a rerun never
+# changes it unasked; --profile minimal installs only the units of the engine, the inbox, the
+# channel, the plugins' host and the dashboard. Either way every plugin stays off until the owner
+# turns it on.
 # The account install writes paseka.toml from paseka.toml.in and the token file, both mode 0600,
-# under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and a SOUL.md in the
-# language when none exists under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka. A rerun keeps
+# under ${XDG_CONFIG_HOME:-$HOME/.config}/paseka, and the brain directories and, when none exists
+# under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
+# and language (a one-line one when the deploy files of an older release lack it). A rerun keeps
 # every section and key of the current paseka.toml, rewrites only the keys of the answers and adds
 # the template's keys it lacks; a paseka.toml of other bytes is kept as paseka.toml.bak.<UTC time>
 # before it is replaced. It then enables and starts the units of the profile with systemctl
 # --user, restarts the enabled ones when a binary, a unit, paseka.toml or the token changed,
 # disables those of another profile, and keeps the profile, what it enabled and the unit files and
-# drop-ins it installed new in bootstrap.record beside paseka.toml. Profile full leaves out each
-# unit whose needs are not met, in one line naming the unit and what it lacks, and enables it on the
-# first run that finds them: paseka-backup.timer needs restic and sqlite3 on PATH (the line names
-# the apt-get command), paseka-connectors.service and paseka-hive-mcp.service the keys their
-# daemons require in paseka.toml, paseka-night.timer a [night] table there and
+# drop-ins it installed new in bootstrap.record beside paseka.toml. Before it restarts the engine
+# it waits up to 2 minutes while `paseka status` reads a turn of the owner session running or
+# queued, saying so, then restarts it all the same. Profile full leaves out each unit whose needs
+# are not met, all in one line naming each such unit (those of one reason together) and what it
+# lacks, and enables it on the first run that finds them: paseka-backup.timer needs restic and
+# sqlite3 on PATH (the line names the apt-get command), paseka-connectors.service and
+# paseka-hive-mcp.service the keys their daemons require in paseka.toml, paseka-night.timer a
+# [night] table there (the template of profile full has one) and
 # paseka-hive-watchdog.timer HIVE_CLI in hive-watchdog.env beside it, and
 # paseka-backup-replicate.service with paseka-backup-replica-watch.timer and
 # paseka-backup-replica-check.timer [replication] enabled = true in backup.toml beside it, the age
@@ -55,7 +63,8 @@
 # docs/runbooks/backup-restore.md; with profile minimal its output names profile system, the one
 # root installs, and no line of install.sh on the user unit. A run that changes nothing calls no
 # systemctl and says so. It never prints the token. Without a qb gateway socket it says that root
-# mode sets qb up.
+# mode sets qb up. It ends naming the CLI by its full path, which a shell without ~/.local/bin on
+# PATH (a non-login one) needs.
 # As root, --user NAME creates the account with its home or takes an existing one, turns its linger
 # on, starts user@<uid>.service and runs this account install as NAME in that manager, its answers
 # as flags and the token in a file only NAME reads. Before any write it refuses a symbolic link or
@@ -80,7 +89,9 @@
 # and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
 # --sandbox its sandbox drop-ins too, with a parameter file of --deny (PASEKA_HOST_DENY) and
 # --owner-full-access, runs the account install with --system-engine, then enables the system
-# engine, or restarts it on a change. The root record
+# engine, or restarts it on a change after the same wait for the owner's turn. Without --profile
+# root takes the profile of its record, else the one of NAME's own bootstrap.record, read as NAME,
+# else full. The root record
 # /var/lib/paseka/bootstrap.NAME.record keeps the profile, whether it turned linger on and the
 # system and qb files, group and membership it made new; the copy bootstrap.NAME.sh beside it runs
 # the account uninstall. With profile full, after the checks of NAME's files and before the
@@ -121,6 +132,8 @@ qb_group=qb-clients
 qb_login=anthropic-1
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
+# How long, in seconds, a restart of the engine waits for the owner's turn to end.
+turn_wait=120
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -128,14 +141,15 @@ fail() {
 }
 
 usage() {
-  echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile minimal|full] [--system-engine | --sandbox]" >&2
+  echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]" >&2
   echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
-  echo "  as root: deploy/bootstrap.sh --user NAME [--profile minimal|full|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
+  echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
   echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
   echo "         [--qb-token-url URL] [the account flags but --system-engine]" >&2
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
   echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
+  echo "  --profile: full on a fresh install, else the recorded one" >&2
   exit 2
 }
 
@@ -333,6 +347,35 @@ has() {
     *" $1 "*) return 0 ;;
   esac
   return 1
+}
+
+# Before a restart of the engine: waits up to $turn_wait seconds while `paseka status`, the command
+# $@, reads the owner session running a turn or holding one in its queue, so the restart does not
+# cut the turn short. An engine that does not answer counts as idle. The engine has no drain, so a
+# turn it starts after the last look still meets the restart.
+turn_end() {
+  waited=0
+  while :; do
+    busy=$("$@" 2> /dev/null < /dev/null | awk '
+      $1 == "session:" && $4 == "since" {
+        queue = $0
+        sub(/^.*, queue /, "", queue)
+        sub(/,.*$/, "", queue)
+        if ($3 == "running" || queue + 0 > 0) print "busy"
+        exit
+      }') || busy=""
+    [ "$busy" = busy ] || break
+    if [ "$waited" -ge "$turn_wait" ]; then
+      echo "the owner's turn still runs after $turn_wait s: the engine restarts now and that turn ends unfinished"
+      return 0
+    fi
+    if [ "$waited" -eq 0 ]; then
+      echo "the engine runs a turn of the owner: waiting up to $turn_wait s for it to end before the engine restarts"
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  if [ "$waited" -gt 0 ]; then echo "the owner's turn ended after $waited s; the engine restarts"; fi
 }
 
 # The string value of the first line `$1 = "..."` of paseka.toml, empty without one.
@@ -766,14 +809,14 @@ answers_step() {
       ask_keep=" (Enter оставит текущий)"
       ask_owner="Ваш id пользователя Telegram (цифры)"
       ask_name="Имя бота"
-      soul="Ты личный ассистент владельца. Отвечай по-русски, если владелец не пишет на другом языке." ;;
+      language_name=Russian ;;
     en)
       default_name="Buzz"
       ask_token="Telegram bot token from @BotFather"
       ask_keep=" (Enter keeps the current one)"
       ask_owner="Your Telegram user id (digits)"
       ask_name="Bot name"
-      soul="You are the owner's personal assistant. Answer in English unless the owner writes in another language." ;;
+      language_name=English ;;
     *) fail answers "the language must be ru or en, got $lang" ;;
   esac
 
@@ -913,7 +956,7 @@ account_main() {
   printf '%s\n' "$verified"
 
   read_record
-  if [ -z "$profile" ]; then profile=${recorded_profile:-minimal}; fi
+  if [ -z "$profile" ]; then profile=${recorded_profile:-full}; fi
   engine=$recorded_engine
   if [ "$system_engine" -eq 1 ]; then engine=system; fi
   if [ "$engine" = system ] && [ ! -f "$system_unit" ]; then
@@ -956,7 +999,12 @@ account_main() {
   if [ "$wrote" -eq 1 ]; then changed=1; echo "wrote $tokenfile"; else echo "unchanged $tokenfile"; fi
   soulfile=$statedir/engine/brain/SOUL.md
   if [ ! -e "$soulfile" ]; then
-    printf '%s\n' "$soul" > "$work/soul"
+    if [ -f "$deploy/SOUL.md.in" ]; then
+      fill "$deploy/SOUL.md.in" "" BOT_NAME="$name" LANGUAGE="$language_name" > "$work/soul" ||
+        fail write "cannot fill $deploy/SOUL.md.in"
+    else
+      echo "You are $name, the owner's personal assistant. Answer in $language_name unless the owner writes in another language." > "$work/soul"
+    fi
     put "$work/soul" "$soulfile" 0600
     changed=1
     echo "wrote $soulfile"
@@ -975,9 +1023,11 @@ account_main() {
     fail install "deploy/install.sh failed on $release"
   fi
   # install.sh ends with the systemctl steps for an operator, which this script runs itself, and
-  # its line on the engine's user unit, which the system unit replaces, would mislead.
+  # the part of its info line on the engine's user unit, which the system unit replaces, would
+  # mislead.
   if [ "$engine" = system ]; then
-    sed -e '/^next, as this account:$/,$d' -e "/^the engine's user unit /d" "$work/install.out"
+    sed -e '/^next, as this account:$/,$d' -e "/^info: the engine's user unit /d" \
+      -e "s/; the engine's user unit .*\$//" "$work/install.out"
   else
     sed '/^next, as this account:$/,$d' "$work/install.out"
   fi
@@ -1014,15 +1064,21 @@ account_main() {
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
   if has paseka-backup-replicate.service "$units"; then litestream_step; fi
-  ready=""
+  # The units left out go in one line, each with what it lacks; units of one reason share it.
+  ready="" left="" group="" reason_of=""
   for unit in $units; do
     unit_lacks "$unit"
-    if [ -n "$lacks" ]; then
-      echo "skipped $unit: $lacks, then rerun bootstrap.sh"
-    else
+    if [ -z "$lacks" ]; then
       ready="$ready${ready:+ }$unit"
+    elif [ "$lacks" = "$reason_of" ]; then
+      group="$group, $unit"
+    else
+      if [ -n "$group" ]; then left="$left${left:+. }$group: $reason_of"; fi
+      group=$unit reason_of=$lacks
     fi
   done
+  if [ -n "$group" ]; then left="$left${left:+. }$group: $reason_of"; fi
+  if [ -n "$left" ]; then echo "left out until what each lacks is there, then rerun bootstrap.sh: $left"; fi
   units=$ready
   extra="" fresh="" again=""
   for unit in $recorded; do
@@ -1064,6 +1120,7 @@ account_main() {
     calls="$calls${calls:+; }enabled and started $fresh"
   fi
   if [ -n "$again" ] && { [ "$installed" -eq 1 ] || [ "$config_changed" -eq 1 ] || [ "$token_changed" -eq 1 ]; }; then
+    if has paseka-engine.service "$again"; then turn_end "$bindir/paseka" status --config "$toml"; fi
     # shellcheck disable=SC2086 # unit names hold no space
     reason=$(systemctl --user restart $again 2>&1 < /dev/null) || fail units "systemctl --user restart $again: $reason"
     calls="$calls${calls:+; }restarted $again"
@@ -1084,6 +1141,7 @@ account_main() {
   else
     echo "no qb gateway at $runtime/qb-gateway/gateway.sock: root mode (bootstrap.sh --user $(id -un) as root) installs qb, qbd and the gateway with route main"
   fi
+  echo "the CLI is $bindir/paseka: a shell without $bindir on PATH, such as a non-login one, runs it by that path, as $bindir/paseka doctor"
 }
 
 # Runs $@ as $user in its user manager's environment, from /, with no terminal input.
@@ -1737,6 +1795,19 @@ root_uninstall() {
   echo "uninstalled for $user: the account, its home and its kept files above stay"
 }
 
+# The profile of root mode without --profile and a root record: the one the account's own
+# bootstrap.record names, read as the account, so root keeps an account install's profile; else
+# full, the profile of a fresh install.
+account_profile() {
+  said=""
+  if [ -n "$home" ]; then
+    # shellcheck disable=SC2016 # an awk program
+    said=$(as_account awk '$1 == "profile" && ($2 == "minimal" || $2 == "full") { print $2; exit }' \
+      "$home/.config/paseka/bootstrap.record" 2> /dev/null) || said=""
+  fi
+  echo "${said:-full}"
+}
+
 # The install for the account $user, run as root.
 root_main() {
   case "$user" in
@@ -1777,7 +1848,7 @@ root_main() {
   fi
 
   read_root_record
-  if [ -z "$profile" ]; then profile=${rprofile:-minimal}; fi
+  if [ -z "$profile" ]; then profile=${rprofile:-$(account_profile)}; fi
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
@@ -1906,6 +1977,7 @@ root_main() {
         fail system "systemctl enable --now paseka-engine.service: $reason"
       calls="$calls${calls:+; }enabled and started paseka-engine.service"
     elif [ "$system_changed" -eq 1 ] || ! grep -q '^nothing changed: ' "$work/account.out"; then
+      turn_end as_account "$home/.local/bin/paseka" status --config "$home/.config/paseka/paseka.toml"
       reason=$( { systemctl stop paseka-qb-proxy.service &&
         systemctl restart paseka-qb-proxy.socket paseka-engine.service; } 2>&1 < /dev/null) ||
         fail system "systemctl restart paseka-qb-proxy.socket paseka-engine.service: $reason"
