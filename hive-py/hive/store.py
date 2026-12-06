@@ -48,10 +48,12 @@ TEXTS = ('workspace_context', 'report_request', 'series_news_note', 'result_note
          'steward_prompt', 'steward_alert')
 ENV_TABLES = ('head_env', 'gate_env', 'script_env')
 
-# The store's one schema (ADR-0068). connect() writes it into a new file and opens only a file that holds exactly it:
-# paseka keeps no upgrade path before its first release (the owner's directive, hive-py/AGENTS.md), so a store any
-# other release made, older or newer, is refused naming its file. Changing a statement here changes the schema of new
-# stores, and every existing store is refused until it is removed.
+# The store's schema (ADR-0068). connect() writes it into a new file and opens a store that holds all of it: one made
+# by OLDEST_STORE_RELEASE or a later release. It changes only additively: a new table, index or column, which connect()
+# must then add to an existing store too, so a store of OLDEST_STORE_RELEASE keeps opening and the previous release of
+# a rollback runs on a newer one. A store older than OLDEST_STORE_RELEASE lacks part of it and is refused naming its
+# file (OldStore).
+OLDEST_STORE_RELEASE = 'v0.1.0-alpha.9'
 TABLES = f"""
 CREATE TABLE IF NOT EXISTS cards(
   id TEXT PRIMARY KEY,
@@ -392,46 +394,72 @@ class Connection(sqlite3.Connection):
     begin_retries = 0
 
 
-class ForeignStore(ValueError):
-    """A store whose schema is not this release's SCHEMA."""
+class OldStore(ValueError):
+    """A store older than OLDEST_STORE_RELEASE: it lacks part of SCHEMA."""
 
 
-def schema_rows(conn):
-    """{name: (type, table, sql)} of the store's schema objects, but the statistics tables of ANALYZE."""
-    return {r[1]: (r[0], r[2], r[3]) for r in conn.execute(
-        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_stat%'")}
+def tables_and_indexes(conn):
+    """{name: type} of the store's tables and indexes."""
+    return dict(conn.execute("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'index')").fetchall())
+
+
+def columns(conn, table):
+    return [r[1] for r in conn.execute(f'PRAGMA table_info({table})')]
 
 
 _schema = None
 
 
 def schema():
-    """schema_rows of a store made from SCHEMA, made once per process in memory."""
+    """({table: [column]}, [index]) of a store made from SCHEMA, in the order SCHEMA makes them, but the indexes of
+    UNIQUE and PRIMARY KEY constraints, which belong to their table; made once per process in memory."""
     global _schema
     if _schema is None:
         mem = sqlite3.connect(':memory:')
         mem.executescript(SCHEMA)
-        _schema = schema_rows(mem)
+        objects = mem.execute('SELECT name, type FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid').fetchall()
+        _schema = ({name: columns(mem, name) for name, kind in objects if kind == 'table'},
+                   [name for name, kind in objects if kind == 'index'])
         mem.close()
     return _schema
 
 
+def lacking(conn):
+    """The parts of SCHEMA the store lacks: tables, `table.column`s, indexes, and the card_class CHECK that takes every
+    class of classification.CLASSES. Whatever the store holds beyond SCHEMA (a newer release's additions, the
+    statistics of ANALYZE) is no lack."""
+    have = tables_and_indexes(conn)
+    tables, indexes = schema()
+    lack = []
+    for table, want in tables.items():
+        if have.get(table) != 'table':
+            lack.append(table)
+            continue
+        got = set(columns(conn, table))
+        lack += [f'{table}.{column}' for column in want if column not in got]
+    lack += [index for index in indexes if have.get(index) != 'index']
+    if have.get('cards') == 'table':
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cards'").fetchone()[0]
+        if classification.CHECK not in sql:
+            lack.append(f'cards.card_class {classification.CHECK}')
+    return lack
+
+
 def check_schema(conn, db_path):
-    """Refuse, naming the file and the objects that differ, a store whose schema is not exactly SCHEMA's."""
-    have, want = schema_rows(conn), schema()
-    differ = sorted(name for name in have.keys() | want.keys() if have.get(name) != want.get(name))
-    if differ:
-        shown = ', '.join(differ[:5]) + (f' and {len(differ) - 5} more' if len(differ) > 5 else '')
-        raise ForeignStore(f'store {db_path} has the schema of another release (it differs in {shown}); a release '
-                           f'opens only a store of its own schema: remove the file, with its -wal and -shm files, '
-                           f'and the hive makes a new store')
+    """Refuse, naming the file and what it lacks, a store that lacks part of SCHEMA (lacking)."""
+    lack = lacking(conn)
+    if lack:
+        shown = ', '.join(lack[:5]) + (f' and {len(lack) - 5} more' if len(lack) > 5 else '')
+        raise OldStore(f'store {db_path} is older than {OLDEST_STORE_RELEASE} (it lacks {shown}): open it once with '
+                       f"{OLDEST_STORE_RELEASE}'s paseka-hive migrate, which brings it up to that release, or remove "
+                       f'the file, with its -wal and -shm files, and the hive makes a new store')
 
 
 def connect(db_path, begin_retries=0):
     """WAL connection with a 30 s busy timeout. begin_retries: extra BEGIN IMMEDIATE attempts after a
     busy timeout (nothing is written when BEGIN fails, so a retry is safe). The CLI passes 2; the
     dispatcher keeps 0 and simply retries on its next tick. A new or empty file gets SCHEMA in one
-    transaction; any other store must hold exactly SCHEMA, else ForeignStore."""
+    transaction; any other store must hold all of SCHEMA, else OldStore (check_schema)."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
     conn.begin_retries = begin_retries
@@ -440,10 +468,10 @@ def connect(db_path, begin_retries=0):
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA foreign_keys=ON')
     conn.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}')
-    if not schema_rows(conn):
+    if not tables_and_indexes(conn):
         with tx(conn):
             # Under the write lock: a second process that opened the same new file waits here, then finds the schema.
-            if not schema_rows(conn):
+            if not tables_and_indexes(conn):
                 for statement in SCHEMA.split(';'):
                     if statement.strip():
                         conn.execute(statement)
@@ -453,7 +481,7 @@ def connect(db_path, begin_retries=0):
 
 def connect_readonly(db_path):
     """A read-only connection for a long-lived reader (`hive.py reader`, the dashboard's, the worktree rotation):
-    nothing written; the store must exist and hold this release's schema (check_schema). One per thread."""
+    nothing written; the store must exist and hold all of this release's schema (check_schema). One per thread."""
     uri = Path(db_path).resolve().as_uri() + '?mode=ro'
     conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
     conn.row_factory = sqlite3.Row

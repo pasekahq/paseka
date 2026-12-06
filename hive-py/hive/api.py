@@ -400,6 +400,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
             parse_start_window(start_window)
         except ValueError as e:
             raise CardError(str(e)) from e
+    if deliver == 'telegram':
+        deliver = 'owner-inbox'  # the spelling v0.1.0-alpha.9's CLI still showed; the secretary decides visibility
     if deliver not in (None, 'owner-inbox', 'local'):
         raise CardError('deliver must be owner-inbox or local')
     if script is not None:

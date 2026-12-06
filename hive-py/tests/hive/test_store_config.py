@@ -1,16 +1,21 @@
-"""The store's one schema (store.SCHEMA: made in a new file, refused in a store of any other schema) and the config
-checks at load."""
+"""The store's schema (store.SCHEMA: made in a new file; a store of v0.1.0-alpha.9 or a later release opens, an older
+one is refused) and the config checks at load."""
 import importlib.util
+import json
 import re
 import sqlite3
 import threading
 from pathlib import Path
 
 import pytest
-from hive import delivery, store
+from hive import api, classification, delivery, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
+# A store v0.1.0-alpha.9's code wrote: its schema, and nine cards that release's api.create made (one recurring card
+# stopped), with their events and links; its times are moved to synthetic ones.
+ALPHA9_STORE = json.loads((HERE / 'alpha9_store.json').read_text())
+NARROW_CHECK = "CHECK(card_class IN ('owner_task','series_run','system','followup'))"
 
 
 def schema(path):
@@ -20,11 +25,29 @@ def schema(path):
     return rows
 
 
+def alpha9_store(path, *changes, replace=('', '')):
+    """A file holding ALPHA9_STORE, its schema with replace[0] replaced by replace[1], then the SQL `changes`."""
+    conn = sqlite3.connect(path)
+    for sql in ALPHA9_STORE['schema']:
+        conn.execute(sql.replace(*replace) if replace[0] else sql)
+    for table, rows in ALPHA9_STORE['rows'].items():
+        names = rows['columns']
+        conn.executemany(f"INSERT INTO {table}({','.join(names)}) VALUES({','.join('?' * len(names))})", rows['rows'])
+    for sql in changes:
+        conn.execute(sql)
+    conn.commit()
+    conn.close()
+    return path
+
+
 def test_a_new_store_gets_the_schema_and_a_second_connect_changes_nothing(tmp_path):
-    db = tmp_path / 'hive.db'
+    db, mem = tmp_path / 'hive.db', tmp_path / 'schema.db'
     store.connect(db).close()
+    conn = sqlite3.connect(mem)
+    conn.executescript(store.SCHEMA)
+    conn.close()
     made = schema(db)
-    assert {name: (kind, table, sql) for kind, name, table, sql in made} == store.schema()
+    assert made == schema(mem)
     store.connect(db).close()
     assert schema(db) == made
 
@@ -56,29 +79,64 @@ def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
     store.connect_readonly(db).close()
 
 
-@pytest.mark.parametrize('change,named', [
-    ('ALTER TABLE cards DROP COLUMN via', 'cards'),
-    ('DROP INDEX cards_board', 'cards_board'),
-    ('DROP TABLE reminders', 'reminders, reminders_open, sqlite_autoindex_reminders_1'),
-    ('CREATE INDEX extra ON cards(title)', 'extra'),
-])
-def test_a_store_of_another_schema_is_refused_naming_the_file_and_left_as_it_is(tmp_path, change, named):
-    db = tmp_path / 'hive.db'
-    store.connect(db).close()
-    conn = sqlite3.connect(db)
-    conn.execute(change)
-    conn.commit()
+def test_a_store_of_alpha9_opens_unchanged_and_its_cards_read_and_take_new_ones(tmp_path):
+    db = alpha9_store(tmp_path / 'hive.db')
+    before = schema(db)
+    store.connect_readonly(db).close()
+    conn = store.connect(db)
+    assert schema(db) == before
+    cards = ALPHA9_STORE['cards']
+    assert {c['id'] for c in api.listing(conn)} == set(cards.values())
+    assert all(api.get(conn, cid)['id'] == cid for cid in cards.values())
+    board = api.board(conn, 2_000_000_000.0)
+    assert {e['id'] for column in board['columns'].values() for e in column} >= {cards['task'], cards['blocked']}
+    child, _ = api.create(conn, title='Part two', goal='The second part', acceptance='true', step=1, source='msg:5',
+                          created_by='secretary', parent=cards['epic'], blocked_by=[cards['child']], tag='ops')
+    assert api.get(conn, child)['card_class'] == api.get(conn, cards['child'])['card_class']
     conn.close()
+
+
+@pytest.mark.parametrize('changes', [
+    # Columns in another order: an older store that v0.1.0-alpha.9 brought up to its schema by adding them.
+    ('ALTER TABLE cards DROP COLUMN tag', 'ALTER TABLE cards ADD COLUMN tag TEXT'),
+    # What a newer release adds, before a rollback to this one, and what nothing in the hive reads.
+    ('ALTER TABLE cards ADD COLUMN extra TEXT', 'CREATE INDEX cards_extra ON cards(title)', 'CREATE TABLE extra(x)'),
+])
+def test_a_store_holding_the_schema_in_another_order_or_with_more_opens_as_it_is(tmp_path, changes):
+    db = alpha9_store(tmp_path / 'hive.db', *changes)
+    before = schema(db)
+    store.connect_readonly(db).close()
+    store.connect(db).close()
+    assert schema(db) == before
+
+
+@pytest.mark.parametrize('changes,replace,named', [
+    (['ALTER TABLE cards DROP COLUMN via'], ('', ''), 'cards.via'),
+    (['DROP INDEX cards_board'], ('', ''), 'cards_board'),
+    (['DROP TABLE reminders'], ('', ''), 'reminders, reminders_open'),
+    ([], (classification.CHECK, NARROW_CHECK), f'cards.card_class {classification.CHECK}'),
+])
+def test_a_store_older_than_alpha9_is_refused_naming_the_file_and_left_as_it_is(tmp_path, changes, replace, named):
+    db = alpha9_store(tmp_path / 'hive.db', *changes, replace=replace)
     before = schema(db)
     for connect in (store.connect, store.connect_readonly):
-        with pytest.raises(store.ForeignStore, match=f'^store {re.escape(str(db))} has the schema of another release '
-                                                     fr'\(it differs in {re.escape(named)}\); .*remove the file'):
+        with pytest.raises(store.OldStore, match=f'^store {re.escape(str(db))} is older than v0.1.0-alpha.9 '
+                                                 fr'\(it lacks {re.escape(named)}\): .*remove the file'):
             connect(db)
     assert schema(db) == before
 
 
 def test_config_example_loads_with_every_required_key():
     cfg = store.load_config(EXAMPLE)
+    assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
+
+
+def test_a_config_from_the_alpha9_template_loads(tmp_path):
+    """alpha9_config.toml holds the keys and values of v0.1.0-alpha.9's config.example.toml, which its bootstrap tells
+    the owner to write hive.toml from: a later release loads it, so no key of it is required anew or refused."""
+    config = tmp_path / 'config.toml'
+    config.write_text((HERE / 'alpha9_config.toml').read_text().replace('"texts/', f'"{EXAMPLE.parent}/texts/'))
+    cfg = store.load_config(config)
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
 
 
@@ -210,25 +268,25 @@ def cli(name):
     return module
 
 
-def test_migrate_command_makes_the_store_and_refuses_one_of_another_schema(tmp_path, monkeypatch, capsys):
+def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_older_one(tmp_path, monkeypatch, capsys):
     """`hive.py migrate`, which deploy/install.sh runs with a new release's code before it switches to it
-    (ADR-0158): it makes a new store, a second run changes nothing, and a store of another schema is refused with one
-    stderr line naming it and left as it is."""
-    db = tmp_path / 'hive.db'
+    (ADR-0158): it makes a new store and a second run changes nothing; a store of v0.1.0-alpha.9 passes as it is; an
+    older store is refused with one stderr line naming it and left as it is."""
     monkeypatch.setenv('HIVE_CONFIG', str(example_with(tmp_path, 'drop')))
-    monkeypatch.setenv('HIVE_DB', str(db))
     migrate = cli('hive_cli_migrate')
-    for _ in range(2):
+    new, alpha9, old = tmp_path / 'new.db', tmp_path / 'alpha9.db', tmp_path / 'old.db'
+    alpha9_store(alpha9)
+    alpha9_store(old, 'ALTER TABLE cards DROP COLUMN via')
+    for db in (new, new, alpha9):
+        monkeypatch.setenv('HIVE_DB', str(db))
+        before = schema(db) if db.exists() else None
         assert migrate.main(['migrate']) == 0
         assert capsys.readouterr().out == f'migrated {db}: the store has the schema of this release\n'
-    made = schema(db)
-    conn = sqlite3.connect(db)
-    conn.execute('ALTER TABLE cards DROP COLUMN via')
-    conn.commit()
-    conn.close()
-    before = schema(db)
+        assert before in (None, schema(db))
+    monkeypatch.setenv('HIVE_DB', str(old))
+    before = schema(old)
     assert migrate.main(['migrate']) == 1
     out, err = capsys.readouterr()
     assert out == '' and len(err.splitlines()) == 1
-    assert err.startswith(f'hive: store {db} has the schema of another release (it differs in cards); ')
-    assert schema(db) == before != made
+    assert err.startswith(f'hive: store {old} is older than v0.1.0-alpha.9 (it lacks cards.via): ')
+    assert schema(old) == before

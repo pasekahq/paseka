@@ -1,0 +1,175 @@
+# The keys and values of hive-py/config.example.toml at v0.1.0-alpha.9, its comment lines dropped: a config written
+# from that release's template, which every later release loads (tests/hive/test_store_config.py).
+db = "/srv/hive/data/hive.db"
+workspaces = "/srv/hive/data/cards"
+delivery = "drop"                        # adapter that hands events to the secretary: "drop" or "paseka"; only its keys below are read
+inbox = "/srv/hive/data/owner-inbox"     # drop: directory the owner-inbox library opens
+inbox_library = "/srv/hive/inbox-library" # drop: directory holding the owner-inbox library module `inbox`
+inbox_socket = "/srv/hive/run/paseka-inbox.sock"             # paseka: the owner inbox's C1 socket (`inbox.socket` of paseka.toml)
+inbox_producer_key_file = "/srv/hive/keys/hive-producer.key" # paseka: the 32-byte C1 producer key, open to no group or other user
+results_dir = "/srv/hive/data/out"        # result files; the placeholder gate reads their first lines
+owner_actor = "owner"                     # created_by / --by of the owner
+owner_tz = "UTC"                          # IANA zone of local days, cron defaults and steward hours
+card_show_command = "HIVE_CONFIG=/srv/hive/config.toml python3 /srv/hive/hive-py/scripts/hive.py show"
+script_env_file = "/srv/hive/agent/.env"  # literal assignments added to a script run's environment
+steward_dir = "/srv/hive/data/steward"    # hive_steward.py --output default
+rotation_log = "/srv/hive/data/reports/worktree-rotation.jsonl"  # hive_worktree_rotation.py --log default
+gateway_socket = "/srv/hive/run/qb-gateway.sock"  # the qb gateway (C4G) the judge and the steward send turns to
+concurrency = 5
+script_concurrency = 3
+script_defer_s = 900       # a script that exits 75 is queued again this many seconds later
+script_defer_max = 6       # deferrals of one card before the next exit 75 blocks it
+review_same_vendor_fallback = true
+max_rounds = 1000000
+heartbeat_stale_s = 120    # a run this long (at least 120 s) past its step timeout is killed -> timeout
+spawn_grace_s = 90         # 'starting' run with no process after this long -> crashed
+gate_timeout_s = 300
+held_long_s = 259200       # observer alert after a created hold exceeds three days
+pick_window = 12           # recent runs considered by the weighted head pick
+launcher = "systemd"       # "systemd" (systemd-run --user, survives dispatcher restarts) | "popen"
+[head_env]
+LIBRARY_PATH = "/srv/hive/library"
+HIVE_CONFIG = "/srv/hive/config.toml"
+[gate_env]
+HOME = "/srv/hive/account"
+PATH = "/srv/hive/account/.local/bin:/usr/local/bin:/usr/bin:/bin"
+LIBRARY_PATH = "/srv/hive/library"
+HIVE_CONFIG = "/srv/hive/config.toml"
+[script_env]
+HOME = "/srv/hive/account"
+PATH = "/srv/hive/account/.local/bin:/usr/local/bin:/usr/bin:/bin"
+AGENT_HOME = "/srv/hive/agent"
+HIVE_CONFIG = "/srv/hive/config.toml"
+[texts]
+workspace_context = "texts/workspace-context.md.sample"
+report_request = "texts/report-request.txt.sample"
+series_news_note = "texts/series-news-note.txt.sample"
+result_note = "texts/result-note.txt.sample"
+missed_note = "texts/missed-note.txt.sample"
+steward_prompt = "texts/steward-prompt.txt.sample"
+steward_alert = "texts/steward-alert.txt.sample"
+[judge]
+max_tokens = 2048
+timeout_s = 300
+retry_s = 300
+routes = { 1 = "judge-light", 2 = "judge-light", 3 = "judge-standard", 4 = "judge-deep", 5 = "judge-deep" }
+[steward]
+route = "steward"
+max_tokens = 4096
+timeout_s = 900
+[reminders]
+tg_binary = "/srv/hive/bin/paseka-tg"
+tg_config = "/srv/hive/paseka.toml"
+unclaimed_s = 180
+claim_silence_s = 300
+retry_s = 60
+max_attempts = 20
+notify_timeout_s = 120
+[watchdog]
+stall_s = 900              # cards that may launch waited this long, while the dispatcher has not ticked or no head started
+qb_usage_pct = 90          # a provider at or above this share of its weekly qb limit (heads.weekly_left)
+qb_providers = ["claude"]  # the providers of the owner loop's routes; absent = every provider qb reports
+superseded_runs = 3        # the last N ended instances of a series were each superseded
+escalation_age_s = 1800    # an unread escalation this old
+escalations_command = ["/srv/hive/bin/escalations", "--json"]
+journal_command = ["journalctl", "--user"]  # appended: --unit=UNIT --since=@T --output=json --no-pager --quiet
+bridge_unit = "example-bridge.service"      # the MCP bridge's unit; absent = no bridge check
+bridge_pattern = "token refresh refused"    # a regular expression searched in each journal line's MESSAGE
+bridge_window_s = 600      # journal lines this recent count
+nudge_repeats = 3          # this many wait_nudge events in a row on one card and pid
+command_timeout_s = 30     # one run of escalations_command or journal_command
+lock_wait_s = 150          # wait this long for the dispatcher's lock before the fallback sends without it
+finished_wait_s = 600      # a head still waits on a PR or workflow run that finished this long ago
+gh_command = ["gh"]        # reads those PRs and runs: `pr view N --json ...`, `run view N --json ...`
+[watchdog.cooldown_s]
+queue_stalled = 3600
+vendor_cooldown = 3600
+qb_limit = 21600
+series_superseded = 86400
+escalation_unread = 86400
+bridge_token_refused = 3600
+vendor_auth = 3600
+wait_on_finished = 3600
+[retry_backoff]
+base_s = 300
+max_s = 3600
+[timeouts]
+1 = 1200
+2 = 1800
+3 = 3600
+4 = 7200
+5 = 10800
+[ladder.5]
+claude = { model = "claude-large", effort = "high" }
+codex  = { model = "codex-large",  effort = "high" }
+[ladder.4]
+claude = { model = "claude-large", effort = "high" }
+codex  = { model = "codex-large",  effort = "high" }
+[ladder.3]
+claude = { model = "claude-large", effort = "medium" }
+codex  = { model = "codex-large",  effort = "medium" }
+[ladder.2]
+claude = { model = "claude-small", effort = "high" }
+codex  = { model = "codex-large",  effort = "medium" }
+[ladder.1]
+claude = { model = "claude-small", effort = "medium" }
+codex  = { model = "codex-small",  effort = "medium" }
+[vendors.claude]
+disabled = false
+weight = 1.0
+daily_runs = 0             # optional daily ceiling on head launches per local day; 0 or no key = off (the default). The weekly limit under [budget] is the usual guard
+binary = ["/srv/hive/bin/claude", "claude"]
+home = "/srv/hive/account"
+tag_launcher = true
+[vendors.codex]
+disabled = true
+weight = 1.0
+binary = ["/srv/hive/bin/codex", "codex"]
+home = "/srv/hive/account"
+tag_launcher = false
+[via.paid_key]
+vendor = "claude"
+env = { ANTHROPIC_BASE_URL = "http://127.0.0.1:18790", ANTHROPIC_DEFAULT_HAIKU_MODEL = "paid-small", ANTHROPIC_SMALL_FAST_MODEL = "paid-small", CLAUDE_CODE_SUBAGENT_MODEL = "paid-large", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1" }
+env_files = { ANTHROPIC_AUTH_TOKEN = "/srv/hive/account/.config/gateway/client-paid.token" }
+models = { "claude-large" = "paid-large", "claude-small" = "paid-small" }
+[executors.dots]
+command = ["python3", "/srv/hive/tools/dots.py"]
+poll_s = 60                # at most one `get` per run per interval
+call_timeout_s = 120       # one send/get subprocess; never a wait for the answer
+timeout_s = 3600           # a sent job unanswered this long fails the round; failed polls retry until then
+max_parallel = 2           # runs in starting/running at once
+daily_sends = 20           # sends per local day
+cooldown_s = 3600          # no send after exit 3
+refuse_task_types = ["код", "code"]
+[executors.engine]
+command = ["/srv/hive/bin/paseka-engine", "turn", "--config", "/srv/hive/account/.config/paseka/paseka.toml"]
+poll_s = 15
+call_timeout_s = 30
+timeout_s = 86400
+cooldown_s = 300           # opened by a `get` exit 3
+[budget]
+low_weekly_left_pct = 0    # below this only steps <= low_max_step run
+low_max_step = 2
+limits_ttl_s = 900
+limits_command = ["/srv/hive/bin/limits", "--label", "hive", "--json"]
+limits_home = "/srv/hive/account"   # HOME of limits_command
+[admission]
+urgent_sources = ["cron:000000000001", "cron:000000000002"]  # and their :conditional children
+urgent_floor_mb = 768      # an urgent start needs MemAvailable - starting x per_run_mb at or above this
+[head_wait_nudge]
+interval_s = 1200
+text = "You have been waiting for a command for {minutes} minutes: {command}\nAre you sure it has not hung? Check its state and result; stop it if needed and go on."
+[resources]
+enabled = true
+max_local_runs = 5         # all heads + scripts + detached acceptance checks together, urgent runs aside
+priority_sources = ["cron:backup"] # and its conditional children before ordinary cron
+reserve_mb = 1024
+per_run_mb = 512           # budget each new run before its RSS is visible
+disk = "/srv/hive"         # the free-space floor samples this path's filesystem
+psi_cgroups = ["user.slice/app.slice/gateway.service", "user.slice/app.slice/hive-dispatcher.service"]
+protected_io_some_pct = 10
+io_some_pct = 70           # /proc/pressure/io avg10; new work pauses above either PSI limit
+io_full_pct = 50
+iowait_pct = 45            # delta of /proc/stat across dispatcher ticks; an emergency stop only
+cooldown_s = 60            # require a quiet minute before admitting again
+min_free_mb = 1536

@@ -25,7 +25,7 @@
                  relative to it, or @out/NAME for a results file the card's goal names
   hive.py reader            the hive read only for one long-lived client (the dashboard's paseka-api): JSON lines of
                  board and card requests on stdin, one answer line each on stdout, until stdin ends (hive/reader.py)
-  hive.py migrate           make the store, or check that it has this release's schema, and exit; deploy/install.sh
+  hive.py migrate           make the store, or check that it holds this release's schema, and exit; deploy/install.sh
                  runs it with the new release's code before it switches to it (ADR-0158)
   hive.py release CARD      lift a not_before hold (trigger happened)
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
@@ -287,7 +287,9 @@ def main(argv=None):
     c.add_argument('--start-window', help='cron script: local HH:MM-HH:MM, inclusive start, exclusive end; requires misfire skip')
     c.add_argument('--script', help='script file to execute without a model (shell/python or executable)')
     c.add_argument('--script-timeout', type=float, help='script timeout in seconds (default 300)')
-    c.add_argument('--deliver', choices=('owner-inbox', 'local'), help='result destination (default owner-inbox)')
+    # `telegram` is the spelling of owner-inbox that v0.1.0-alpha.9 still showed; a script written for it keeps working.
+    c.add_argument('--deliver', choices=('owner-inbox', 'local', 'telegram'), metavar='owner-inbox|local',
+                   help='result destination (default owner-inbox)')
     cadence.add_argument('--every', type=parse_duration,
                    help='positive Ns, Nm, Nh, or Nd interval: a recurring card creating one instance per period')
     c.add_argument('--max-runs', type=int, help='with --every/--cron: maximum number of instances')
@@ -449,12 +451,12 @@ def main(argv=None):
     # A CLI write waits busy_timeout (30 s) per attempt; ride out a stuck writer before failing.
     try:
         conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2)
-    except store.ForeignStore as e:
+    except store.OldStore as e:
         print(f'hive: {e}', file=sys.stderr)
         return 1
 
     if a.cmd == 'migrate':
-        # store.connect above made the store or checked that its schema is this release's; nothing else to do.
+        # store.connect above made the store or checked that it holds this release's schema; nothing else to do.
         print(f"migrated {cfg['db']}: the store has the schema of this release")
         return 0
     if a.cmd == 'cancel':

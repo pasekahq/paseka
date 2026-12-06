@@ -335,13 +335,13 @@ paseka-hive board
 
 On an upgrade, `install.sh` stages the new release's hive and venv before it writes any binary,
 and runs that release's `paseka-hive migrate` on `hive.toml`. The migrate checks the config with
-the new code, makes the store when there is none and otherwise checks that it has the new release's
-schema. Before its first release paseka keeps no upgrade path: the hive has no migrations, and a
-store whose schema another release made is refused naming the file, which you remove to start a new
-store. A refused config or store fails the install with one `install.sh: hive: ...` line before any
-file in use changes. Then it points `current` at the new release, `previous` at the old one, and the
-bootstrap script restarts `paseka-hive.service`. Installing the older release again is the rollback
-of the hive while both releases have the same store schema. `paseka doctor`'s `hive` line says which
-release runs. Clients of the hive name the command, not a path into a release:
+the new code, makes the store when there is none and otherwise checks that it holds the new
+release's schema. The store changes only additively, so the running dispatcher and an older release
+keep working on it. A store made before v0.1.0-alpha.9 is refused naming the file: run
+v0.1.0-alpha.9's `paseka-hive migrate` on it first, or remove it to start a new store. A refused
+config or store fails the install with one `install.sh: hive: ...` line before any file in use
+changes. Then it points `current` at the new release, `previous` at the old one, and the bootstrap
+script restarts `paseka-hive.service`. Installing the older release again is the rollback.
+`paseka doctor`'s `hive` line says which release runs. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.

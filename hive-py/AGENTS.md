@@ -24,11 +24,15 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
   names or dates in code, comments or tests; tests use synthetic values under their temporary
   directory. `cargo xtask arch` scans `**/*.py` and `**/*.toml` here for personal paths, the old
   runtime's name, model-vendor hosts and credential paths.
-- The store has one schema, `store.SCHEMA`, and no migrations: paseka keeps no upgrade path before its first release
-  (the owner's directive of 2026-12-06). `store.connect` writes the schema into a new file and refuses, naming the file,
-  a store whose schema is not exactly it (`store.ForeignStore`), whichever release made it; `store.connect_readonly`
-  refuses it too. A change of the schema makes every existing store refused until it is removed. A config key the hive
-  stops reading goes into `store.REMOVED_KEYS`, and a config naming it is refused with the key's name.
+- What v0.1.0-alpha.9 (`store.OLDEST_STORE_RELEASE`) and later releases write keeps working with every later one:
+  the hive's store, its config and its cards. The store changes only additively (ADR-0068 section 5): a new table,
+  index or column, which `store.connect` then adds to an existing store too, so the previous release of a rollback
+  (`hive/previous`, ADR-0158) runs on a store the newer one opened. `store.connect` writes `store.SCHEMA` into a new
+  file and refuses, naming the file and what it lacks, a store without all of it (`store.OldStore`): one older than
+  v0.1.0-alpha.9, which that release's `migrate` brings up to it; `store.connect_readonly` refuses it too. A config
+  written from v0.1.0-alpha.9's template loads (`tests/hive/alpha9_config.toml`): a key the hive stops reading is
+  ignored, and only a key no template since then holds goes into `store.REMOVED_KEYS`, whose config is refused with the
+  key's name. `create --deliver telegram`, the spelling of owner-inbox that v0.1.0-alpha.9's usage showed, stays.
 
 ## Layout
 
@@ -36,8 +40,8 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 |---|---|
 | `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
-| `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks its schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
-| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes. |
+| `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
+| `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
 | `config.example.toml` | Every config key with a synthetic value. |
 | `texts/` | Neutral samples (`<name>.sample`, each with a SAMPLE note on its first line) of the texts the config names under `[texts]`; a running hive reads its own files, not these. |
 

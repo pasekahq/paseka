@@ -51,16 +51,30 @@ def test_long_result_text_is_bounded(env):
 
 
 def test_create_takes_owner_inbox_or_local_and_local_stays_local(env, monkeypatch):
+    """No destination and `telegram`, the spelling v0.1.0-alpha.9's CLI showed, are owner-inbox."""
     _, conn, d = env
     with pytest.raises(api.CardError, match='deliver must be owner-inbox or local'):
-        finished_card(conn, destination='telegram')
-    cid = finished_card(conn, destination=None)
-    assert conn.execute('SELECT deliver FROM cards WHERE id=?', (cid,)).fetchone()[0] == 'owner-inbox'
+        finished_card(conn, destination='inbox')
+    for destination in (None, 'telegram'):
+        cid = finished_card(conn, destination=destination)
+        assert conn.execute('SELECT deliver FROM cards WHERE id=?', (cid,)).fetchone()[0] == 'owner-inbox'
     local = finished_card(conn, destination='local')
     with store.tx(conn):
         d.finish(conn.execute('SELECT * FROM cards WHERE id=?', (local,)).fetchone(), 'done', 'gate passed')
     monkeypatch.setattr(d, 'deliver', lambda *a: pytest.fail('local published'))
     assert d.publish() == 1
+
+
+def test_cli_takes_the_telegram_spelling_of_owner_inbox(env, monkeypatch, capsys):
+    """A script written for v0.1.0-alpha.9's CLI, whose usage showed `--deliver telegram`, keeps working; the usage
+    shows only owner-inbox and local."""
+    cfg, conn, _ = env
+    assert hive_cli(monkeypatch, cfg, 'create', '--title', 'collector', '--goal', 'check', '--acceptance', 'true',
+                    '--step', '1', '--source', 'system:test', '--created-by', 'secretary', '--deliver', 'telegram') == 0
+    assert conn.execute('SELECT deliver FROM cards').fetchone()[0] == 'owner-inbox'
+    with pytest.raises(SystemExit):
+        hive_cli(monkeypatch, cfg, 'create', '--help')
+    assert '--deliver owner-inbox|local' in capsys.readouterr().out
 
 
 def test_cli_flags_and_missing_agent_acceptance(env, tmp_path, monkeypatch):
