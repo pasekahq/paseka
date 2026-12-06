@@ -51,11 +51,11 @@
 # before any binary, into ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive/releases/<identity>/
 # with a venv of its own (python3 -m venv --without-pip, each pure-Python wheel unpacked after its
 # sha256 is found in the lock), and when ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml exists
-# runs `paseka-hive migrate` of that release on it, which checks the config and the store; a
-# refusal fails before any binary is written.
+# runs `paseka-hive migrate` of that release on it, which checks the config and brings the store's
+# schema up to date (additive, ADR-0068 section 5); a refusal fails before any binary is written.
 # After the units it points hive/current at that release and hive/previous at the one before,
-# removes the other releases and links $HOME/.local/bin/paseka-hive to current/bin/paseka-hive. It
-# never writes hive.toml nor the hive's store.
+# removes the other releases and links $HOME/.local/bin/paseka-hive to current/bin/paseka-hive. An
+# older release installed again is a rollback. It never writes hive.toml nor the hive's store.
 set -eu
 
 fail() {
@@ -833,8 +833,8 @@ cat <<EOF
 next, as this account:
   systemctl --user daemon-reload
   systemctl --user enable --now paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service paseka-uncertain.timer
-  $bindir/paseka status  # on a change, before the restart: wait while its session line reads running
-  systemctl --user restart paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service  # on a change
+  $bindir/paseka status  # on an upgrade, before the restart: wait while its session line reads running
+  systemctl --user restart paseka-plugins.service paseka-engine.service paseka-inbox.service paseka-tg.service  # on an upgrade
   $bindir/paseka status
 the product plugins in $plugindir are off until turned on, for example (ADR-0129):
   $bindir/paseka plugin enable nutrition
@@ -843,18 +843,18 @@ the root helper paseka-priv is not installed here: the owner installs it as root
 /usr/local/lib/paseka/ (docs/dev/runbooks/mvp-pilot-cutover.md part 5.2)
 the archive, once paseka.toml has [memory] (docs/dev/runbooks/memory-archive.md):
   systemctl --user enable --now paseka-memory.service
-  systemctl --user try-restart paseka-memory.service  # on a change
+  systemctl --user try-restart paseka-memory.service  # on an upgrade
 the connector runner, once paseka.toml has [connectors] and memory.socket serves C10:
   systemctl --user enable --now paseka-connectors.service
-  systemctl --user try-restart paseka-connectors.service  # on a change
+  systemctl --user try-restart paseka-connectors.service  # on an upgrade
 the hive tools for the engine, once paseka.toml has [hive_mcp] and a drop-in names the hive's root
 (docs/dev/runbooks/mvp-pilot-cutover.md):
   systemctl --user enable --now paseka-hive-mcp.service
-  systemctl --user try-restart paseka-hive-mcp.service  # on a change
+  systemctl --user try-restart paseka-hive-mcp.service  # on an upgrade
 the hive (ADR-0158), once $hive_config is the hive's config (from
-$hive_dir/current/config.example.toml); install.sh checks its store first:
+$hive_dir/current/config.example.toml); an upgrade's install.sh migrates its store first:
   systemctl --user enable --now paseka-hive.service paseka-hive-steward.timer paseka-hive-rotation.timer
-  systemctl --user try-restart paseka-hive.service  # on a change
+  systemctl --user try-restart paseka-hive.service  # on an upgrade
   $bindir/paseka-hive board
 the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive (HIVE_CLI=$bindir/paseka-hive,
 HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
@@ -863,14 +863,14 @@ HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
 the garden, once paseka.toml has [garden] (docs/dev/runbooks/garden-service.md); the embedder
 paseka-garden-embed also needs the weight file its convert writes, which this script does not install:
   systemctl --user enable --now paseka-garden.service
-  systemctl --user try-restart paseka-garden.service  # on a change
+  systemctl --user try-restart paseka-garden.service  # on an upgrade
 the night gardener, once paseka.toml has [night] and the garden runs; a dry run first
 (docs/dev/runbooks/night-gardener.md):
   PASEKA_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/paseka/night $bindir/paseka-engine night --dry-run
   systemctl --user enable --now paseka-night.timer
 the web dashboard on api.listen (default 127.0.0.1:8760; ADR-0130), then a one-time login link:
   systemctl --user enable --now paseka-api.service
-  systemctl --user try-restart paseka-api.service  # on a change
+  systemctl --user try-restart paseka-api.service  # on an upgrade
   $bindir/paseka-api login
 the nightly local backup into ~/.local/share/paseka-backup, once the package restic is installed
 (docs/runbooks/backup-restore.md):
@@ -878,5 +878,5 @@ the nightly local backup into ~/.local/share/paseka-backup, once the package res
 continuous replication, once backup.toml has [replication] enabled = true, paseka-backup init
 wrote the age key and Litestream v0.3.14 is in $bindir (docs/runbooks/backup-restore.md):
   systemctl --user enable --now paseka-backup-replicate.service paseka-backup-replica-watch.timer paseka-backup-replica-check.timer
-  systemctl --user try-restart paseka-backup-replicate.service  # on a change
+  systemctl --user try-restart paseka-backup-replicate.service  # on an upgrade
 EOF
