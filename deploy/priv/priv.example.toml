@@ -1,7 +1,7 @@
 # Policy of paseka-priv serve (ADR-0073), installed as /etc/paseka/priv.toml, root 0644 in a root 0755
 # directory: the daemon refuses to start when the file or its directory is not root's or is
 # writable by group or others. Fill <PASEKA_USER> and <PASEKA_UID> as for the engine's system unit
-# (docs/runbooks/mvp-pilot-cutover.md part 5.2); the daemon refuses a placeholder left.
+# (docs/dev/runbooks/mvp-pilot-cutover.md part 5.2); the daemon refuses a placeholder left.
 #
 # Each [[command]] runs exactly its argv, no shell, with PATH=/usr/sbin:/usr/bin:/sbin:/bin and
 # LANG=C.UTF-8 only, cwd /, stdin /dev/null. An `arg` list is the only values the one `{arg}` slot

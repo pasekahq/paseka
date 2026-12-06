@@ -7,15 +7,22 @@ Read this before changing anything. `README.md` is for humans; this file is for 
 `paseka` is the monorepo of an agent ecosystem: core (owner inbox, registry, config, MCP
 facade, CLI), hive (cards and heads), garden (facts and retrieval), memory (forest), runtime adapters,
 channels, glue to separate products and engine (own agent loop, models only through qb).
-**All code is Rust**, optimised for size, RSS, CPU, IO and cold start. Architecture: `docs/architecture/adr/`, generated map:
-`docs/architecture/module-map.md`, plan: `docs/roadmap.md`.
+**All code is Rust**, optimised for size, RSS, CPU, IO and cold start. Architecture: `docs/dev/architecture/adr/`, generated map:
+`docs/dev/architecture/module-map.md`, plan: `docs/dev/roadmap.md`.
 
 ## Layout
 
-The crates, their classes and the other trees: [`docs/modules.md`](docs/modules.md). The crate
-graph, contracts and pins: the generated [`docs/architecture/module-map.md`](docs/architecture/module-map.md).
-The ADRs by number: the generated [`docs/architecture/adr/INDEX.md`](docs/architecture/adr/INDEX.md).
+The crates, their classes and the other trees: [`docs/dev/modules.md`](docs/dev/modules.md). The crate
+graph, contracts and pins: the generated [`docs/dev/architecture/module-map.md`](docs/dev/architecture/module-map.md).
+The ADRs by number: the generated [`docs/dev/architecture/adr/INDEX.md`](docs/dev/architecture/adr/INDEX.md).
 Every crate and `hive-py/` has its own `AGENTS.md`; read it before changing that tree.
+
+Documentation is split by reader. `docs/` holds only what a person installing paseka needs:
+install and upgrade, CLI, dashboard, secrets, plugins, connectors, feedback, budgets, systemd
+units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
+IO classes, places import). Everything for development goes under `docs/dev/`: ADRs and
+architecture, contracts, development, testing, modules, roadmap, internal runbooks and specs.
+Put a new document by the same rule; the README's documentation section links only to `docs/`.
 
 ## Commands (all must pass before you push)
 
@@ -55,7 +62,7 @@ converted at run time (job `garden-encoder`, ADR-0087 E6), the workspace on aarc
 e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, path-filtered),
 and, on demand and weekly, mutation testing, fuzzing, ASan, TSan, Miri and the garden's
 end-to-end scenarios (workflow `assurance.yml`, nightly Rust only there; ADR-0087 E12a,
-`docs/architecture/encoder/assurance.md`),
+`docs/dev/architecture/encoder/assurance.md`),
 and the night's judge on a real Claude model (workflow `judge-eval.yml`, informational).
 A pushed tag `v*` on `main` runs workflow `release.yml`, which publishes the GitHub release
 (ADR-0112) with its build provenance (ADR-0120); nothing else triggers it.
@@ -76,7 +83,7 @@ The musl build compiles bundled SQLite and needs `x86_64-linux-musl-gcc` (packag
    `users` (ADR-0072); a library depends on no workspace crate. `cargo xtask arch` fails on
    anything else.
 2. **New crate, new or removed dependency, new pin or contract: write the ADR first**
-   (`docs/architecture/adr/NNNN-slug.md` with `Status:`, `Date:`, `Affects:` naming
+   (`docs/dev/architecture/adr/NNNN-slug.md` with `Status:`, `Date:`, `Affects:` naming
    `crates/<dir>`, `dep:<name>`, `lock:<product>` or `contract:<id>`), then run
    `cargo xtask adr-index`. A number held for an ADR not yet written is a file with
    `Status: reserved` and no decision.

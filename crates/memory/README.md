@@ -11,7 +11,7 @@ it as the daemon `paseka-memory serve`, removes from it by the owner's command
 `paseka-memory delete`, and fills it from a stream of items with `paseka-memory import`. The binary
 is released with the others and runs under the user unit `deploy/systemd/paseka-memory.service`
 (ADR-0070); setting it up and importing a former runtime's history:
-[`docs/runbooks/memory-archive.md`](../../docs/runbooks/memory-archive.md).
+[`docs/dev/runbooks/memory-archive.md`](../../docs/dev/runbooks/memory-archive.md).
 
 ## The archive file
 
@@ -142,7 +142,7 @@ it. A part sent again replaces its record; a later continuation of a session is 
 it. The engine's `archive_search` asks `forest_search` after the garden and before the history
 and the archive; its `forget` marks a record with `forest_forget` (ref `forest:<id>`). The
 archive's `delete` leaves the records; a hit shows only the links whose entries are still stored.
-How to check the forest after a night: `docs/runbooks/night-gardener.md`.
+How to check the forest after a night: `docs/dev/runbooks/night-gardener.md`.
 
 ## The owner's delete
 

@@ -26,7 +26,7 @@ Placeholders. Fill them on the hosts only; never write a value into this reposit
 
 | Placeholder | Meaning |
 |---|---|
-| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/dev/runbooks/mvp-pilot-cutover.md` 1.3. |
 | `<CONFIG_HOME>`, `<STATE_HOME>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`) and `$XDG_STATE_HOME` (default `$HOME/.local/state`) of the account. |
 | `<KEY>` | `password_file` of `[backup]` in `backup.toml`, default `~/.local/share/paseka-backup/password`: the restic password of every repository. |
 | `<AGE_KEY>` | The file `age-identity` beside `<KEY>`: the age identity of the replicas. |
@@ -138,7 +138,7 @@ systemctl --user stop paseka-backup.timer
 Skip the `backup.d` line when none was kept. Answer the bootstrap's questions as on the old host
 (language, bot token, owner id, bot name); its `paseka.toml` is replaced by the old one in step 5.
 Give it the old host's flags too: `--system-engine` when the old host's engine ran as the system
-unit (`docs/runbooks/mvp-pilot-cutover.md` 6.3, case (b)). The `bootstrap.record` it writes beside
+unit (`docs/dev/runbooks/mvp-pilot-cutover.md` 6.3, case (b)). The `bootstrap.record` it writes beside
 `paseka.toml` is the one step 7's rerun reads.
 
 Expected: the bootstrap installs restic and sqlite3 when missing, Litestream into `~/.local/bin`

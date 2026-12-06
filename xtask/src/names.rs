@@ -9,15 +9,15 @@ const OLD: &str = "ulei";
 
 /// Files kept byte for byte: the ADRs written under the old name and the rename's own ADR.
 const LAST_HISTORY_ADR: u32 = 112;
-const RENAME_ADR: &str = "docs/architecture/adr/0113-rename-ulei-to-paseka.md";
+const RENAME_ADR: &str = "docs/dev/architecture/adr/0113-rename-ulei-to-paseka.md";
 /// The ADR index, which lists those ADRs' titles and file names.
-const ADR_INDEX: &str = "docs/architecture/adr/INDEX.md";
+const ADR_INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
 /// The logs of ADR-0087, a history ADR, kept byte for byte beside it.
-const ENCODER_LOGS: &str = "docs/architecture/encoder/";
+const ENCODER_LOGS: &str = "docs/dev/architecture/encoder/";
 /// This file, which holds the allowlist and its test cases.
 const GUARD: &str = "xtask/src/names.rs";
 /// The migration runbook names the old install.
-const RUNBOOK: &str = "docs/runbooks/host-migration-to-paseka.md";
+const RUNBOOK: &str = "docs/dev/runbooks/host-migration-to-paseka.md";
 
 /// Text that may hold the old name in any file, with why.
 const ALLOWED_TEXT: &[(&str, &str)] = &[
@@ -96,7 +96,7 @@ fn allowed_file(rel: &str) -> bool {
     if [RENAME_ADR, GUARD, RUNBOOK, ADR_INDEX].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
         return true;
     }
-    rel.strip_prefix("docs/architecture/adr/")
+    rel.strip_prefix("docs/dev/architecture/adr/")
         .and_then(|name| name.get(..4))
         .and_then(|n| n.parse::<u32>().ok())
         .is_some_and(|n| (1..=LAST_HISTORY_ADR).contains(&n))
@@ -189,7 +189,7 @@ mod tests {
             "allowed",
             &[
                 (
-                    "docs/architecture/adr/0032-ulei-tg.md",
+                    "docs/dev/architecture/adr/0032-ulei-tg.md",
                     "# ADR-0032: ulei-tg\n",
                 ),
                 (RENAME_ADR, "| `ulei` | `paseka` |\n"),
@@ -198,7 +198,7 @@ mod tests {
                     "| [0032](0032-ulei-tg.md) | ulei-tg | accepted |\n",
                 ),
                 (
-                    "docs/architecture/encoder/milestones.md",
+                    "docs/dev/architecture/encoder/milestones.md",
                     "- the helper `ulei-garden-embed`\n",
                 ),
                 (

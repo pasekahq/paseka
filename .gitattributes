@@ -1,8 +1,8 @@
 contracts/CHANGELOG.md merge=union
 # Generated: `cargo xtask adr-index` rewrites it; a union merge keeps both sides' new rows and the
 # ADR gate names the command when the merged file differs from a fresh generation.
-docs/architecture/adr/INDEX.md merge=union linguist-generated
-docs/architecture/module-map.md linguist-generated
+docs/dev/architecture/adr/INDEX.md merge=union linguist-generated
+docs/dev/architecture/module-map.md linguist-generated
 crates/contracts/src/generated/** linguist-generated
 crates/contracts/tests/fixtures.rs linguist-generated
 Cargo.lock linguist-generated

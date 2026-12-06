@@ -56,7 +56,7 @@ filter and the writes limited to the table, is the drop-in
 [`paseka-engine.service.d/05-sandbox.conf`](../deploy/systemd/paseka-engine.service.d/05-sandbox.conf),
 which `deploy/install.sh --sandbox <release-dir>` (or `deploy/bootstrap.sh --sandbox`) adds; a run
 without `--sandbox` keeps an installed one and names it. With the sandbox root commands go through
-`paseka-priv` (`docs/runbooks/mvp-pilot-cutover.md` part 5). The engine's system unit has the same
+`paseka-priv` (`docs/dev/runbooks/mvp-pilot-cutover.md` part 5). The engine's system unit has the same
 option: `deploy/install.sh --system <account> [--sandbox ...]` (part 6.3).
 
 `paseka-connectors.service` starts each run as a transient unit of the same manager through
@@ -71,21 +71,21 @@ after the engine when both start, and without it too: a failed pull is no failur
 C10 `health` names it. Once `paseka.toml` has `[memory]`:
 `systemctl --user enable --now paseka-memory.service`, then restart the engine so its archive tools
 reach `memory.socket`. Setting it up and importing the old runtime's history:
-[docs/runbooks/memory-archive.md](runbooks/memory-archive.md).
+[docs/dev/runbooks/memory-archive.md](dev/runbooks/memory-archive.md).
 
 `paseka-garden.service` allows `AF_UNIX` only (its socket and the inbox's) and starts the embedder
 helper as its child, inside its limits. It starts without the embedder, its model and ONNX
 Runtime: `health` then answers `dense: off` and `search` is lexical. Once `paseka.toml` has
 `[garden]`: `systemctl --user enable --now paseka-garden.service`. Enabling it, adding the
 embedder and moving from a hand-made unit:
-[docs/runbooks/garden-service.md](runbooks/garden-service.md).
+[docs/dev/runbooks/garden-service.md](dev/runbooks/garden-service.md).
 
 `paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts the
 seedbed and the history of the archive sources `night.sources` into the garden through the model
 on `night.route`, within `night.max_usd` a run, and exits. It allows `AF_UNIX` only (the gateway,
 the garden and the archive) and has no `[Install]`; `paseka-night.timer` starts it each night. Once
 `paseka.toml` has `[night]`, after a dry run: `systemctl --user enable --now paseka-night.timer`.
-[docs/runbooks/night-gardener.md](runbooks/night-gardener.md).
+[docs/dev/runbooks/night-gardener.md](dev/runbooks/night-gardener.md).
 
 `paseka-uncertain.service` runs `paseka-tg uncertain` once: it asks the owner inbox over C1 for its
 `uncertain` events and tells the owner through the bot when one is new, every 24 h while any stay,
@@ -99,7 +99,7 @@ stall alerts through `paseka-tg notify`, checks the stall conditions of the hive
 and the hive's config come from `$XDG_CONFIG_HOME/paseka/hive-watchdog.env` (`HIVE_CLI`,
 `HIVE_CONFIG`), and a drop-in names the directory of the hive's store in `ReadWritePaths=`. It
 allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-watchdog.timer`
-starts it every 5 minutes: [docs/runbooks/mvp-pilot-cutover.md](runbooks/mvp-pilot-cutover.md)
+starts it every 5 minutes: [docs/dev/runbooks/mvp-pilot-cutover.md](dev/runbooks/mvp-pilot-cutover.md)
 part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hive`.
 
 `paseka-hive.service` is the hive's dispatcher, `paseka-hive daemon --interval 10` of the release

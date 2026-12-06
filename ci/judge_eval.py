@@ -13,7 +13,7 @@ fails and its cases are unscored.
 
 It calls a model, so it is never a required check: the workflow ``judge-eval.yml`` runs it with
 ``--claude`` on demand, weekly and on pull requests that touch the judge, when a Claude
-credential is set (``docs/runbooks/night-gardener.md`` section 6). Give it one endpoint:
+credential is set (``docs/dev/runbooks/night-gardener.md`` section 6). Give it one endpoint:
 
 - ``--gateway SOCKET --route ALIAS``: the qb gateway (C4G) the night uses; qb holds the keys.
 - ``--openai-url URL --model NAME``: any OpenAI-compatible chat completions endpoint, the key
@@ -53,7 +53,7 @@ and it prints, and writes as JSON to ``--out``:
 
 ``--save-raw DIR`` keeps the raw replies of every call with a malformed attempt or a dropped
 case, one JSON file per call. ``--gate`` exits 1 unless the run meets the provisional thresholds
-of ``GATE`` (``docs/runbooks/night-gardener.md`` section 6). ``--rescore FILE`` scores (and
+of ``GATE`` (``docs/dev/runbooks/night-gardener.md`` section 6). ``--rescore FILE`` scores (and
 gates) the per-case verdicts of an earlier ``--out`` file again under the current set and
 metrics, without a model. ``--summary-md FILE`` appends a compact Markdown table of the run (the
 scores, each gate threshold, cost and wall time) to FILE, e.g. ``$GITHUB_STEP_SUMMARY``.

@@ -20,7 +20,7 @@ use std::path::Path;
 use crate::util::{self, Errors, Res};
 
 pub const ALLOWLIST: &str = "xtask/lang-allowlist.txt";
-const ADR_DIR: &str = "docs/architecture/adr/";
+const ADR_DIR: &str = "docs/dev/architecture/adr/";
 const PLUGINS_DIR: &str = "plugins/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,7 +337,7 @@ mod tests {
                 ("web/i18n.js", WAITING),
                 ("crates/garden/tests/fixtures/a/b.md", WAITING),
                 (
-                    "docs/architecture/adr/0001-x.md",
+                    "docs/dev/architecture/adr/0001-x.md",
                     &format!("# ADR-0001: x\n\n> {WAITING}\n"),
                 ),
                 (

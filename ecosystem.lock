@@ -14,7 +14,7 @@ version = "0.3.0"
 # The release v0.3.0: `commit` is its tag's commit, `artifact` its static x86_64 musl binary and
 # `sha256` that binary's line of the release's SHA256SUMS. A host installs qb only from this
 # artifact after `sha256sum -c`, and never below the version it already runs
-# (docs/runbooks/engine-live-smoke.md step 2); CI's qb-contract job tests the same binary.
+# (docs/dev/runbooks/engine-live-smoke.md step 2); CI's qb-contract job tests the same binary.
 # C4 is transcribed from qb's crates/qb-proto; C4G is qb's docs/openapi-gateway.json byte for byte.
 commit = "b6c63342efa5265dbd214d45cca221a2ba3e8152"
 artifact = "https://github.com/pasekahq/quota-balancer/releases/download/v0.3.0/qb-x86_64-unknown-linux-musl"

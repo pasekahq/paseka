@@ -8,7 +8,7 @@ contracts, budgets.
 
 ## Before you start
 - Bugs and feature ideas: open an issue first. New crates, dependencies, pins or contract changes
-  need an ADR in `docs/architecture/adr/` before code (`cargo xtask adr` enforces it).
+  need an ADR in `docs/dev/architecture/adr/` before code (`cargo xtask adr` enforces it).
 - Security issues: never in public issues, see the
   [security policy](https://github.com/pasekahq/.github/blob/main/SECURITY.md).
 
@@ -17,7 +17,7 @@ contracts, budgets.
 python3 -m ci.broad_check     # fmt, clippy -D warnings, tests, cargo xtask check
 cargo deny check advisories bans licenses sources
 ```
-Running the tests locally, the fixtures and fakes, and the optional live tests: [docs/testing.md](docs/testing.md).
+Running the tests locally, the fixtures and fakes, and the optional live tests: [docs/dev/testing.md](docs/dev/testing.md).
 CI also runs gitleaks, MSRV, budgets, contract and kill tests. `main` is protected: every change
 lands through a pull request with green CI.
 

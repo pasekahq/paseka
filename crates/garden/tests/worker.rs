@@ -3059,7 +3059,7 @@ fn nice_of_threads(name: &str) -> Vec<i64> {
 }
 
 /// The worker's passages, matrix syncs and reconciliations give the CPU to the request path
-/// (`docs/architecture/encoder/assurance.md` section 10.1): the worker thread runs at the helper's
+/// (`docs/dev/architecture/encoder/assurance.md` section 10.1): the worker thread runs at the helper's
 /// indexing priority, `pipe::INDEX_NICE` above the daemon's.
 #[test]
 fn the_worker_thread_runs_at_the_indexing_priority() {
@@ -3094,7 +3094,7 @@ fn the_worker_thread_runs_at_the_indexing_priority() {
 /// A restart of the helper from the worker, whose priority is lowered, still starts the helper
 /// at the priority the daemon had when it made the supervisor: a process and threads inherit
 /// the nice value of the thread that creates them, and the helper's query lane must keep the
-/// daemon's (`docs/architecture/encoder/assurance.md` section 10.1).
+/// daemon's (`docs/dev/architecture/encoder/assurance.md` section 10.1).
 #[test]
 fn a_restart_from_a_lowered_thread_starts_the_helper_at_the_daemons_priority() {
     let scratch = Scratch::new();

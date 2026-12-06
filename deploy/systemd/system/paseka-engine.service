@@ -3,14 +3,14 @@
 # account has it (the owner's choice of ADR-0117). The sandbox is drop-in
 # paseka-engine.service.d/05-sandbox.conf, which deploy/install.sh --system writes only with
 # --sandbox; it is for a host whose user manager cannot create namespaces (part 6 of
-# docs/runbooks/mvp-pilot-cutover.md reads (b), for example Ubuntu 24.04 with
+# docs/dev/runbooks/mvp-pilot-cutover.md reads (b), for example Ubuntu 24.04 with
 # kernel.apparmor_restrict_unprivileged_userns=1): the system manager sets the namespace up as
 # root before it drops to <PASEKA_USER>, so every option of that drop-in applies.
 #
 # deploy/install.sh --system fills its placeholders for the account and installs it as
 # /etc/systemd/system/paseka-engine.service (root, 0644) with paseka-qb-proxy.socket,
 # paseka-qb-proxy.service and, with --sandbox, the drop-ins of paseka-engine.service.d/ (part 6.3
-# of docs/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the
+# of docs/dev/runbooks/mvp-pilot-cutover.md); system/user-engine-off.conf keeps the user unit of the
 # same name from starting beside it.
 # Restart and limits are the user unit's (deploy/systemd/paseka-engine.service). The other paseka
 # units stay user units: they reach this one over its socket.

@@ -1,4 +1,4 @@
-//! ADR gate (ADR-0001). Every ADR is `docs/architecture/adr/NNNN-slug.md`, its number held by no
+//! ADR gate (ADR-0001). Every ADR is `docs/dev/architecture/adr/NNNN-slug.md`, its number held by no
 //! other file there, with `# ADR-NNNN: `,
 //! `Status:`, `Date:` and `Affects:` lines. Against a base revision, a new crate, an added or
 //! removed dependency, a new or removed `ecosystem.lock` product or contract requires a new
@@ -12,8 +12,8 @@ use std::path::Path;
 
 use crate::util::{self, Errors, Res};
 
-const ADR_DIR: &str = "docs/architecture/adr";
-const INDEX: &str = "docs/architecture/adr/INDEX.md";
+const ADR_DIR: &str = "docs/dev/architecture/adr";
+const INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
 
 /// The index fields of one ADR file.
 struct Adr {
@@ -50,7 +50,7 @@ pub fn run(root: &Path, base: Option<&str>) -> Res {
             let affects = added_affects(root, base);
             for obj in needed.difference(&affects) {
                 errors.push(format!(
-                    "`{obj}` changed without an ADR: add docs/architecture/adr/NNNN-*.md with `Affects: {obj}`"
+                    "`{obj}` changed without an ADR: add docs/dev/architecture/adr/NNNN-*.md with `Affects: {obj}`"
                 ));
             }
         }
@@ -305,7 +305,7 @@ fn changed_objects(root: &Path, base: &str) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
-    /// A fresh root holding `docs/architecture/adr/` with the ADRs `names`, each well formed.
+    /// A fresh root holding `docs/dev/architecture/adr/` with the ADRs `names`, each well formed.
     fn adr_tree(tag: &str, names: &[&str]) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("xtask-adr-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

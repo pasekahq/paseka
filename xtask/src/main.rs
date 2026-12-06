@@ -3,13 +3,13 @@
 //! Commands:
 //! - `arch`                     crate-graph boundaries, source bans (ADR-0001) and the Python
 //!   tree's rules (ADR-0068)
-//! - `module-map [--check]`     write or verify docs/architecture/module-map.md
+//! - `module-map [--check]`     write or verify docs/dev/architecture/module-map.md
 //! - `gen-contracts [--check]`  write or verify Rust types generated from contracts/
 //! - `contracts [--base REV]`   metaschema, fixtures, index/CHANGELOG, generated code,
 //!   and (with a base) schema compatibility against REV
 //! - `adr [--base REV]`         ADR format, an up-to-date `INDEX.md`, and (with a base) "new
 //!   crate/dependency/pin/contract needs an ADR with a matching `Affects:` line"
-//! - `adr-index`                write docs/architecture/adr/INDEX.md
+//! - `adr-index`                write docs/dev/architecture/adr/INDEX.md
 //! - `units`                    every user service of deploy/systemd sets a class `Slice=`
 //! - `personal`                 no path fragment of the owner's host under deploy/
 //! - `names`                    no old name of the core outside its allowlist (ADR-0113)

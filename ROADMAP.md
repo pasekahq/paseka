@@ -2,7 +2,7 @@
 
 This is the public roadmap for outside contributors. It shows the stages from today's
 alpha to a beta and the open issues that move each stage forward. The detailed sprint
-plan of the maintainers (sprints U1–U5, pilot and cutover) is in [docs/roadmap.md](docs/roadmap.md).
+plan of the maintainers (sprints U1–U5, pilot and cutover) is in [docs/dev/roadmap.md](docs/dev/roadmap.md).
 
 All issues below have the `help wanted` label unless marked *needs decision*. Each issue says
 where to start, how to check your change locally and when it is done. To take one, see

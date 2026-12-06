@@ -103,7 +103,7 @@ jobs:
           esac
           {
             echo "The static x86_64-unknown-linux-musl release of \`$IDENTITY\`."
-            echo "Install: docs/runbooks/mvp-pilot-cutover.md part 1.3 at this tag."
+            echo "Install: docs/install.md at this tag."
             echo
             echo "SHA256SUMS of the unpacked $archive:"
             echo

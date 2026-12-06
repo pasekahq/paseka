@@ -1008,7 +1008,7 @@ fn new_version(expired: &Fact, candidate: &c7::ProposeRequest) -> c7::ProposeReq
 
 /// Starts `worker` on a thread of its own, woken by `wake`, at the priority of the helper's
 /// indexing lane ([`lower_this_thread`]), so its passages, vector writes, matrix syncs and
-/// reconciliations give the CPU to the request path (`docs/architecture/encoder/assurance.md`
+/// reconciliations give the CPU to the request path (`docs/dev/architecture/encoder/assurance.md`
 /// section 10.1); a refusal is one stderr line `garden: worker: priority: <error>` and the worker
 /// runs at the daemon's.
 ///

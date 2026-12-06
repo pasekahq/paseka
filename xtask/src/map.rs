@@ -1,4 +1,4 @@
-//! `docs/architecture/module-map.md`, generated from `cargo metadata`, `contracts/index.json`,
+//! `docs/dev/architecture/module-map.md`, generated from `cargo metadata`, `contracts/index.json`,
 //! `ecosystem.lock` and the Python tree's `module.toml` and `requirements.lock`. Never edited by hand; CI regenerates it and fails on a diff.
 
 use std::fmt::Write as _;
@@ -15,7 +15,7 @@ pub fn run(root: &Path, check: bool) -> Res {
     let mut errors = Errors::new();
     util::write_or_check(
         root,
-        &root.join("docs/architecture/module-map.md"),
+        &root.join("docs/dev/architecture/module-map.md"),
         &text,
         check,
         "module-map",

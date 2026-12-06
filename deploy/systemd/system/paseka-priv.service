@@ -4,7 +4,7 @@
 # 05-sandbox.conf, ADR-0117) keeps NoNewPrivileges and has no sudo; its terminal runs
 # `/usr/local/lib/paseka/paseka-priv run <id> [<arg>]` instead. Without the sandbox it uses sudo.
 #
-# Install as root (docs/runbooks/mvp-pilot-cutover.md part 5.2): the binary as
+# Install as root (docs/dev/runbooks/mvp-pilot-cutover.md part 5.2): the binary as
 # /usr/local/lib/paseka/paseka-priv (root 0755; never a file in the paseka account's home, which that
 # account could swap), the policy from deploy/priv/priv.example.toml as /etc/paseka/priv.toml (root
 # 0644 in a root 0755 directory), this file as /etc/systemd/system/paseka-priv.service (root 0644).

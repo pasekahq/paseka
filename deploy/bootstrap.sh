@@ -50,7 +50,7 @@
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
 # --system-engine, once root installed the engine's system unit, leaves the engine's user unit out
-# and installs the clients' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3 and
+# and installs the clients' drop-ins of docs/dev/runbooks/mvp-pilot-cutover.md part 6.3 and
 # docs/runbooks/backup-restore.md; with profile minimal its output names profile system, the one
 # root installs, and no line of install.sh on the user unit. A run that changes nothing calls no
 # systemctl and says so. It never prints the token. Without a qb gateway socket it says that root
@@ -296,7 +296,7 @@ unit_lacks() {
       set -- hive_mcp.listen hive_mcp.token_file hive_mcp.hive_command hive_mcp.hive_config ;;
     paseka-night.timer)
       toml_keys | grep -q -e '^\[night\]$' -e '^night\.' ||
-        lacks="$toml has no [night]; add it (docs/runbooks/night-gardener.md)"
+        lacks="$toml has no [night]; add it (docs/dev/runbooks/night-gardener.md)"
       return 0 ;;
     paseka-hive-watchdog.timer)
       grep -q '^[[:space:]]*HIVE_CLI=.' "$confdir/hive-watchdog.env" 2> /dev/null ||

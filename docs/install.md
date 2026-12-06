@@ -61,7 +61,7 @@ backup timer needs the packages `restic` and `sqlite3` (root mode installs them;
 Ubuntu's `universe` component, which `add-apt-repository universe` enables); the connector runner
 needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
 `docs/paseka.example.toml` in `paseka.toml`, the night gardener a `[night]` table there
-(`docs/runbooks/night-gardener.md`), and the hive watchdog `HIVE_CLI` in
+(`docs/dev/runbooks/night-gardener.md`), and the hive watchdog `HIVE_CLI` in
 `~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
 --profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
@@ -99,7 +99,7 @@ sets qbd up only where there is none.
 The default profile runs the engine in its user unit without a sandbox (ADR-0117): its tools read
 and write what the account can and use `sudo` where the account has it, on any host, a fresh
 Ubuntu 24.04 included. Pass `--profile system` only with `--sandbox` on a host whose user manager
-cannot create namespaces (case (b) of `docs/runbooks/mvp-pilot-cutover.md` part 6.1; on Ubuntu
+cannot create namespaces (case (b) of `docs/dev/runbooks/mvp-pilot-cutover.md` part 6.1; on Ubuntu
 24.04 `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` reading `1`): the sandbox does not
 apply in the user unit there and does in the system unit; without `--sandbox` the system unit
 protects nothing the user unit does not. `--profile system` installs instead the engine's system
@@ -114,7 +114,7 @@ the state, the qb credentials and a qb or qbd that was there before, and names t
 is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
-`<tag>` (`docs/runbooks/mvp-pilot-cutover.md` part 1.3):
+`<tag>` (`docs/dev/runbooks/mvp-pilot-cutover.md` part 1.3):
 
 ```sh
 gh release download <tag> --repo pasekahq/paseka --dir <download-dir>
@@ -140,9 +140,9 @@ binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` i
 `$XDG_CONFIG_HOME/systemd/user` (default `$HOME/.config/systemd/user`, mode 0644), and leaves a
 file with the same bytes as it is, so a second run changes nothing. It keeps the install record
 `$HOME/.local/bin/paseka-install.record` and, before it copies a binary, names the installed ones
-replaced outside it (`docs/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
+replaced outside it (`docs/dev/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
 not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
-`/usr/local/lib/paseka/` with its system unit and policy (`docs/runbooks/mvp-pilot-cutover.md`
+`/usr/local/lib/paseka/` with its system unit and policy (`docs/dev/runbooks/mvp-pilot-cutover.md`
 part 5.2, ADR-0073). It also installs the release's hive with its venv (see [Hive](#hive) below). It
 never writes `paseka.toml` or a secret and never calls `systemctl`; it prints the `systemctl --user`
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
@@ -155,7 +155,7 @@ both or neither) is optional, only for a host that already runs one. A fresh ins
 [dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
 Telegram Desktop, not Telegram Web ([secrets](secrets.md)).
 A host whose install still runs under the core's old names (ADR-0113) moves to these names by
-[docs/runbooks/host-migration-to-paseka.md](runbooks/host-migration-to-paseka.md).
+[docs/dev/runbooks/host-migration-to-paseka.md](dev/runbooks/host-migration-to-paseka.md).
 
 After the install and `systemctl --user enable --now` of the units (see
 [systemd user units](systemd.md)), `paseka doctor [--config PATH]` checks the host in one

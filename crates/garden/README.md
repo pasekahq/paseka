@@ -3,7 +3,7 @@
 The garden: typed facts about the owner's life with two time axes and provenance, the edge in front
 of it that decides what enters, and retrieval over it in three tiers. It speaks C7 to its callers
 and C1 (`garden_miss`) to the owner inbox. Decisions: ADR-0043 to ADR-0051 and ADR-0055 in
-[`docs/architecture/adr/`](../../docs/architecture/adr/); rules for coding agents:
+[`docs/dev/architecture/adr/`](../../docs/dev/architecture/adr/); rules for coding agents:
 [`AGENTS.md`](AGENTS.md).
 
 The model sees the garden through `paseka-engine` (ADR-0077): the core profile ends the system
@@ -168,7 +168,7 @@ serve` with the store and the core profile in `$XDG_STATE_HOME/paseka/garden/` a
 `$XDG_RUNTIME_DIR/paseka/`, `AF_UNIX` only, and starts the helper as its child within its
 `MemoryMax=3G` and `TasksMax=32`. It is restarted on a failure, not on exit 2. Setup, the
 embedder and the move from a hand-made unit:
-[`docs/runbooks/garden-service.md`](../../docs/runbooks/garden-service.md).
+[`docs/dev/runbooks/garden-service.md`](../../docs/dev/runbooks/garden-service.md).
 
 ## C7 over the socket
 
@@ -259,7 +259,7 @@ the repository or CI.
 ## The real gold set
 
 Retrieval on the owner's corpus and gold set runs only outside the repository: the owner's
-secretary agent follows [`docs/runbooks/garden-gold.md`](../../docs/runbooks/garden-gold.md) on
+secretary agent follows [`docs/dev/runbooks/garden-gold.md`](../../docs/dev/runbooks/garden-gold.md) on
 the owner's host after a merge and reports figures only. The procedure and the targets are
 ADR-0050.
 
