@@ -1,7 +1,9 @@
 """Test of ``deploy/bootstrap.sh`` on a release directory and a fake GitHub (ADR-0114).
 
 ``python3 ci/bootstrap_run.py account RELEASE_DIR WORKDIR`` packs RELEASE_DIR into the release
-assets with ``ci/release_assets.sh`` and serves them, a source archive of this checkout's
+assets with ``ci/release_assets.sh`` and serves them, the garden's model asset with its
+``.sha256`` line (the tiny model of ``ci/garden_encoder.py``, converted by the release's helper;
+ADR-0171), a source archive of this checkout's
 ``deploy/`` and ``ecosystem.lock``, the pinned Litestream asset and the releases listing from a loopback HTTP server that stands
 for GitHub and its API.
 
@@ -13,7 +15,10 @@ naming exactly the unit files it installed new, the units of profile full enable
 needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
 naming ``restic`` and its ``apt-get install``; connectors, hive tools, hive watchdog and
 replication), the night timer among the enabled ones by the ``[night]`` of the template,
-``paseka.toml`` without ``index_file`` and with the context window of each route, a ``SOUL.md`` of
+``paseka.toml`` without ``index_file`` and with the context window of each route, the model asset
+downloaded, checked against its line, installed 0600 under ``~/.local/share``, recorded and
+``[garden.embedder]`` enabled on it, the installed ``paseka-garden`` on that ``paseka.toml``
+answering C7 ``health`` with the dense side ready, a ``SOUL.md`` of
 the template with the bot's name and language, the plugins' host enabled with every plugin off,
 one line saying it is a first install, one info line instead of the lines on ``[host.io]``, the io
 controller and the engine's sandbox, no line of one left-out unit and the CLI named by its full
@@ -34,7 +39,10 @@ nothing installed, the pinned one (which the fake GitHub serves at its path) ins
 ``litestream`` 0755 and recorded while the three units are left out naming ``paseka-backup init``
 for the missing age key, the units enabled together once the key exists, disabled together when
 replication is off again, left out naming the version of a ``litestream`` printing v0.2.0, and
-``litestream`` removed by the uninstall,
+``litestream`` removed by the uninstall, in another HOME profile minimal requesting no model,
+profile full refusing a model asset of other bytes than its line with one line and nothing
+written, a release without the asset leaving the garden lexical with one line, ``--model FILE``
+installed after its ``FILE.sha256`` and recorded, and an uninstall removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
@@ -84,8 +92,11 @@ root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doct
 an idempotent rerun skipping the login; profile ``full`` over that install refused with the
 ``... is not on PATH after apt-get install ...`` line and nothing written when its ``apt-get
 install`` exits 0 without ``restic``, and with one that puts fake ``restic`` and ``sqlite3`` on
-the PATH printing the ``installed the Ubuntu packages ...`` line and enabling
-``paseka-backup.timer`` and the night timer, the plugins' host active with every plugin off; an
+the PATH, taking the release by tag, printing the ``installed the Ubuntu packages ...`` line and enabling
+``paseka-backup.timer`` and the night timer, the plugins' host active with every plugin off, the
+garden's model asset downloaded and checked by root and handed to the account install, installed
+there with ``[garden.embedder]`` and ``paseka-garden.service`` answering ``health`` with the dense
+side ready; an
 uninstall removing
 qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
 ``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
@@ -108,6 +119,7 @@ mode ``root`` folds its passed checks into two notices. Any failed check makes t
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import io
 import json
@@ -129,7 +141,9 @@ from typing import Callable
 
 from annotations import Notices, annotate
 from doctor_run import CHECKS as DOCTOR_CHECKS
-from inbox_load import Failure
+from garden_encoder import write_model as tiny_model
+from garden_run import spawn
+from inbox_load import Failure, call, stop
 from litestream_pin import GITHUB_PATH as LITESTREAM_PATH
 from litestream_pin import tarball as litestream_tarball
 from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
@@ -144,6 +158,13 @@ REPO = "/pasekahq/paseka"
 ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
+# The garden's model asset of a release (ADR-0171), the fake GitHub's a tiny model the released
+# helper converts at run time; a release whose asset does not match its line, and one without it.
+MODEL_ASSET = "paseka-garden-e5-small.paseka-infer"
+BAD_MODEL_TAG = "v0.3.0"
+NO_MODEL_TAG = "v0.0.1"
+# Where profile full installs the model, under HOME.
+MODEL = ".local/share/paseka/garden/e5-small/model.paseka-infer"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
 MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
@@ -479,6 +500,27 @@ def expect_soul(statedir: Path, name: str, language: str) -> str:
     return f"SOUL.md the template's {len(want.splitlines())} lines for {name} in {language}"
 
 
+def expect_embedder(home: Path, served: bytes | None) -> str:
+    """``paseka.toml`` under ``home`` with ``[garden.embedder]`` on the model directory and the
+    model of mode 0600 with the ``served`` bytes, or, for None, neither the table nor the model."""
+    toml = home / ".config/paseka/paseka.toml"
+    found = tomllib.loads(toml.read_text(encoding="utf-8")).get("garden", {}).get("embedder")
+    model = home / MODEL
+    if served is None:
+        if found is not None or model.parent.exists():
+            raise Failure(f"want no [garden.embedder] and no {model.parent}, got {found}, "
+                          f"{model.parent.exists()}")
+        return "no [garden.embedder], no model"
+    want = {"enabled": True, "helper": f"{home}/.local/bin/paseka-garden-embed",
+            "model_dir": str(model.parent),
+            "ort_library": f"{home}/.local/share/paseka/garden/onnxruntime/libonnxruntime.so"}
+    if found != want:
+        raise Failure(f"[garden.embedder] is {found}, not {want}")
+    if not model.is_file() or model.read_bytes() != served or mode(model) != 0o600:
+        raise Failure(f"{model} is not the served model with mode 0600")
+    return f"[garden.embedder] enabled on {model.parent}, the model there 0600"
+
+
 def plugins_off(listing: subprocess.CompletedProcess[str]) -> str:
     """The plugins ``paseka plugin list`` names, each off."""
     lines = listing.stdout.splitlines()
@@ -538,17 +580,42 @@ def changed(before: dict, after: dict) -> list[str]:
 RELEASES = f'[{{"tag_name": "{TAG}", "prerelease": true}}]'.encode()
 
 
+def model_path(tag: str, suffix: str = "") -> str:
+    """The fake GitHub's path of the model asset of ``tag``, or of its ``.sha256`` line."""
+    return f"{REPO}/releases/download/{tag}/{MODEL_ASSET}{suffix}"
+
+
+def tiny(release: Path, work: Path) -> tuple[bytes, bytes]:
+    """The tiny model of ``ci/garden_encoder.py``, converted by the release's helper, and its
+    ``.sha256`` line."""
+    tiny_model(work / "tiny-model", str(release / "paseka-garden-embed"))
+    model = (work / "tiny-model/model/model.paseka-infer").read_bytes()
+    return model, f"{hashlib.sha256(model).hexdigest()}  {MODEL_ASSET}\n".encode()
+
+
 def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    """The fake GitHub with the assets of ``release`` and this checkout's source archive."""
+    """The fake GitHub with the assets of ``release``, the tiny model as the garden's model asset
+    and this checkout's source archive."""
     archive, line = assets(release, work)
     corrupt = bytearray(archive)
     corrupt[len(corrupt) // 2] ^= 0xFF
+    model, model_line = tiny(release, work)
+    bad_model = bytearray(model)
+    bad_model[len(bad_model) // 2] ^= 0xFF
     Fake.routes = {
         f"/repos{REPO}/releases?per_page=1": RELEASES,
         f"{REPO}/releases/download/{TAG}/{ASSET}": archive,
         f"{REPO}/releases/download/{TAG}/{ASSET}.sha256": line,
+        model_path(TAG): model,
+        model_path(TAG, ".sha256"): model_line,
         f"{REPO}/releases/download/{CORRUPT_TAG}/{ASSET}": bytes(corrupt),
         f"{REPO}/releases/download/{CORRUPT_TAG}/{ASSET}.sha256": line,
+        f"{REPO}/releases/download/{BAD_MODEL_TAG}/{ASSET}": archive,
+        f"{REPO}/releases/download/{BAD_MODEL_TAG}/{ASSET}.sha256": line,
+        model_path(BAD_MODEL_TAG): bytes(bad_model),
+        model_path(BAD_MODEL_TAG, ".sha256"): model_line,
+        f"{REPO}/releases/download/{NO_MODEL_TAG}/{ASSET}": archive,
+        f"{REPO}/releases/download/{NO_MODEL_TAG}/{ASSET}.sha256": line,
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": source_archive(),
         LITESTREAM_PATH: litestream_tarball(),
     }
@@ -594,9 +661,9 @@ def run(release: Path, work: Path) -> bool:
                  (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
                  if line.startswith("file ")}
         new_units = {str(unitdir / u) for u in UNIT_FILES if u != PRESENT_SLICE}
-        if files != new_units:
+        if files != new_units | {str(home / MODEL)}:
             raise Failure(f"bootstrap.record names the files {sorted(files ^ new_units)} beside "
-                          "or without the units it installed new")
+                          "or without the units it installed new and the garden's model")
         if sandbox_dir.exists():
             raise Failure(f"{sandbox_dir} exists without --sandbox (ADR-0117)")
         for path in (toml, token):
@@ -629,6 +696,11 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"the fake GitHub saw {Fake.seen}")
         if f"checked {ASSET} of {TAG} against its .sha256" not in done.stdout:
             raise Failure("the output does not say the archive was checked")
+        embedder = expect_embedder(home, Fake.routes[model_path(TAG)])
+        if (f"checked {MODEL_ASSET} of {TAG} against its .sha256" not in done.stdout
+                or model_path(TAG) not in Fake.seen):
+            raise Failure("the model asset was not downloaded or the output does not say it was "
+                          "checked")
         listing = decoded(subprocess.run(
             [str(bindir / "paseka"), "plugin", "list", "--config", str(toml)],
             env=bootstrap.environ(home, None), capture_output=True, check=False, timeout=60))
@@ -636,9 +708,83 @@ def run(release: Path, work: Path) -> bool:
         return (f"from a pipe without --profile, newest release {TAG} and deploy/ from its source "
                 f"archive: profile full, {len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, "
                 f"bootstrap.record naming the {len(new_units)} it installed new, paseka.toml and the "
-                f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {soul}; systemctl: "
+                f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {embedder}; {soul}; systemctl: "
                 f"{want_calls}, paseka-plugins.service among them with {plugins}; left out: "
                 f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)}, in one line; {info!r}")
+
+    def vector() -> str:
+        """The installed paseka-garden on the fresh install's paseka.toml, as its unit starts
+        it, answers C7 health with the dense side ready on the release's model: it searches by
+        meaning as well as by words. The inbox, which writes the producer key, does not run here:
+        the check writes one and removes it and the garden's state afterwards."""
+        key = statedir / "inbox/producer.key"
+        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, bytes(range(32)))
+        finally:
+            os.close(fd)
+        sock = str(bootstrap.runtime / "paseka/garden.sock")
+        try:
+            daemon, ready = spawn(str(bindir / "paseka-garden"), toml, sock)
+            try:
+                health, _ = call(sock, "health", {})
+            finally:
+                stop(daemon)
+        finally:
+            key.unlink()
+            shutil.rmtree(statedir / "garden", ignore_errors=True)
+        if health.get("dense") != "ready":
+            raise Failure(f"health answered {health}")
+        return (f"paseka-garden serve on the fresh install's paseka.toml: health dense "
+                f"{health['dense']} {ready * 1000:.0f} ms after spawn")
+
+    def model_sources() -> str:
+        """Profile minimal downloads no model; profile full refuses a model asset that does not
+        match its .sha256 line before any write, stays lexical with one line on a release
+        without the asset, installs --model FILE checked against FILE.sha256 beside it, and an
+        uninstall removes the model."""
+        other = work / "home-model"
+        other.mkdir()
+        model = other / MODEL
+        seen = len(Fake.seen)
+        done = bootstrap(other, ("--tag", BAD_MODEL_TAG, "--profile", "minimal", *answers))
+        ok(done)
+        asked = [x for x in Fake.seen[seen:] if MODEL_ASSET in x]
+        if asked:
+            raise Failure(f"profile minimal fetched {asked}")
+        minimal = expect_embedder(other, None)
+        before, calls = snapshot(other), len(bootstrap.calls())
+        done = bootstrap(other, ("--tag", BAD_MODEL_TAG, "--profile", "full", *answers))
+        bad = refused(done, "model", MODEL_ASSET, ".sha256", "nothing was installed")
+        if (new_calls(calls) or changed(before, snapshot(other))
+                or model_path(BAD_MODEL_TAG) not in Fake.seen):
+            raise Failure(f"the refused model: calls {new_calls(calls)}, changed "
+                          f"{changed(before, snapshot(other))}")
+        done = bootstrap(other, ("--tag", NO_MODEL_TAG, "--profile", "full", *answers))
+        ok(done)
+        lexical = [x for x in done.stdout.splitlines()
+                   if x.startswith("the garden searches by words only: no model in ")]
+        if len(lexical) != 1 or f"the release {NO_MODEL_TAG} has no {MODEL_ASSET}" not in done.stdout:
+            raise Failure(f"a release without the model: {done.stdout[-1500:]}")
+        absent = expect_embedder(other, None)
+        handed = work / "handed"
+        handed.mkdir()
+        (handed / MODEL_ASSET).write_bytes(Fake.routes[model_path(TAG)])
+        (handed / f"{MODEL_ASSET}.sha256").write_bytes(Fake.routes[model_path(TAG, ".sha256")])
+        done = bootstrap(other, ("--release-dir", str(release), "--model", str(handed / MODEL_ASSET)))
+        ok(done)
+        given = expect_embedder(other, Fake.routes[model_path(TAG)])
+        record = (other / ".config/paseka/bootstrap.record").read_text(encoding="utf-8")
+        if f"installed {model}" not in done.stdout or f"file {model}" not in record.splitlines():
+            raise Failure(f"--model: no line installing {model} or no record of it: {done.stdout[-800:]}")
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        if model.exists() or f"removed {model}" not in done.stdout:
+            raise Failure(f"the uninstall left {model} or did not name it")
+        return (f"--profile minimal: no model request, {minimal}; profile full with a model "
+                f"asset of other bytes: {bad!r}, nothing written; a release without it: "
+                f"{lexical[0]!r}, {absent}; --model FILE: {given}, recorded; the uninstall "
+                "removed it")
 
     def without_root() -> str:
         empty = work / "home-refused"
@@ -1045,7 +1191,7 @@ def run(release: Path, work: Path) -> bool:
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
             left.append(str(sandbox_dir))
-        for path in (bindir / "paseka-install.record", confdir / "bootstrap.record"):
+        for path in (bindir / "paseka-install.record", confdir / "bootstrap.record", home / MODEL):
             if path.exists():
                 left.append(str(path))
         if left:
@@ -1055,7 +1201,7 @@ def run(release: Path, work: Path) -> bool:
         for path in (toml, token, statedir):
             if not path.exists() or f"kept {path}" not in done.stdout:
                 raise Failure(f"{path} is not kept and named")
-        return (f"{want}; binaries, units, the sandbox drop-in and both records removed; {PRESENT_SLICE} of before, "
+        return (f"{want}; binaries, units, the sandbox drop-in, the garden's model and both records removed; {PRESENT_SLICE} of before, "
                 "paseka.toml, the token file and the state directory kept and named")
 
     def uninstall_again() -> str:
@@ -1072,6 +1218,7 @@ def run(release: Path, work: Path) -> bool:
         results = [
             check("bootstrap without root", without_root),
             check("bootstrap fresh install", fresh),
+            check("bootstrap garden in vector mode on the release's model", vector),
             check("bootstrap piped beside decoys", decoy),
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
@@ -1081,6 +1228,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
             check("bootstrap replication", replication),
+            check("bootstrap garden model sources", model_sources),
             check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
@@ -1408,11 +1556,12 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def apt_full(install: str, *provided: str, args: tuple[str, ...],
                  profile: tuple[str, ...] = ("--profile", "full"),
+                 source: tuple[str, ...] = ("--release-dir", str(release)),
                  ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        """``bootstrap.sh --user ACCOUNT PROFILE ARGS`` (by default ``--profile full``) as root on
-        a PATH the account can read, without restic and sqlite3 but ``provided`` and what
-        ``packages`` holds, and the log of its ``apt-get``, which records each call and runs the
-        shell text ``install`` for ``apt-get install``."""
+        """``bootstrap.sh --user ACCOUNT PROFILE SOURCE ARGS`` (by default ``--profile full`` and
+        ``--release-dir``) as root on a PATH the account can read, without restic and sqlite3 but
+        ``provided`` and what ``packages`` holds, and the log of its ``apt-get``, which records
+        each call and runs the shell text ``install`` for ``apt-get install``."""
         tools = Path(tempfile.mkdtemp(prefix="apt-", dir=shared))
         tools.chmod(0o755)
         (tools / "apt-get").write_text(
@@ -1425,7 +1574,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         log = tools / "apt-get.log"
         log.touch()
         done = sudo("env", f"PATH={tools}:{packages}:{farm}", "sh", str(SCRIPT), "--user", ACCOUNT,
-                    *profile, "--release-dir", str(release), *github, *args)
+                    *profile, *source, *github, *args)
         return done, log
 
     def apt_calls(log: Path) -> list[str]:
@@ -1464,11 +1613,33 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"profile full without restic: apt-get {want}, its failure {message!r}, without "
                 f"a candidate {universe!r}; with both no apt-get call, then {both!r}; nothing written")
 
+    def garden_dense(uid: int) -> str:
+        """The account's paseka-garden.service answering C7 health with the dense side ready,
+        polled while the unit starts its helper."""
+        answer = ""
+        for _ in range(60):
+            done = as_account("curl", "-sS", "--unix-socket", f"/run/user/{uid}/paseka/garden.sock",
+                              "-X", "POST", "-H", "Content-Type: application/json", "-d", "{}",
+                              "http://localhost/v1/health")
+            answer = done.stdout.strip()
+            try:
+                dense = json.loads(answer).get("dense") if done.returncode == 0 else None
+            except ValueError:
+                dense = None
+            if dense == "ready":
+                return f"paseka-garden.service health dense ready: {answer}"
+            time.sleep(1)
+        raise Failure(f"paseka-garden.service health is not dense ready: {answer!r}; "
+                      f"{journal('paseka-garden.service (')}")
+
     def backup_installed() -> str:
         """Profile full as root over the minimal install: an apt-get install that leaves restic
         absent is refused before the account install, and one that puts restic and sqlite3 on PATH
-        lets the account install enable the backup timer."""
-        _, home = account()
+        lets the account install enable the backup timer. That run takes the release by tag:
+        root downloads its model asset, checks it against its line and hands it to the account
+        install, which installs it with [garden.embedder], so the account's garden answers with
+        the dense side ready (ADR-0171)."""
+        uid, home = account()
 
         def timer() -> str:
             return as_account("systemctl", "--user", "is-enabled", BACKUP_TIMER).stdout.strip()
@@ -1481,8 +1652,21 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the refused run changed {diff[:5]} or enabled {BACKUP_TIMER}")
         (packages / "sqlite3").unlink()
         put = " ".join(f"touch {packages}/{c}; chmod 0755 {packages}/{c};" for c in BACKUP_TOOLS)
-        done, _ = apt_full(put, args=())
+        done, _ = apt_full(put, args=(), source=("--tag", TAG))
         ok(done)
+        model = f"{home}/{MODEL}"
+        served = Fake.routes[model_path(TAG)]
+        summed = sudo("sha256sum", model).stdout.split(" ", 1)[0]
+        embedder = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml")).get(
+            "garden", {}).get("embedder", {})
+        if (f"checked {MODEL_ASSET} of {TAG} against its .sha256" not in done.stdout
+                or f"installed {model}" not in done.stdout
+                or summed != hashlib.sha256(served).hexdigest()
+                or embedder.get("enabled") is not True
+                or embedder.get("model_dir") != str(Path(model).parent)):
+            raise Failure(f"the model handed to the account: sha256 {summed}, [garden.embedder] "
+                          f"{embedder}: {done.stdout[-1500:]}")
+        dense = garden_dense(uid)
         line = f"installed the Ubuntu packages {' '.join(BACKUP_TOOLS)} for {BACKUP_TIMER}"
         if line not in done.stdout.splitlines() or timer() != "enabled":
             raise Failure(f"the output lacks {line!r} or {BACKUP_TIMER} is {timer()}: "
@@ -1506,7 +1690,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"apt-get install leaving restic absent: {message!r}, nothing written, "
                 f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
                 f"{BACKUP_TIMER} and {NIGHT_TIMER} enabled for {ACCOUNT} in {home}, "
-                f"paseka-plugins.service active with {plugins}")
+                f"paseka-plugins.service active with {plugins}; the model asset handed over "
+                f"and installed with [garden.embedder], {dense}")
 
     def default_profile() -> str:
         """Without --profile root takes profile full for an account without a record of its own,

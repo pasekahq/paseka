@@ -214,7 +214,8 @@ pointer_min_cosine = "0.3"
 pointer_min_lexical = "8.0"
 
 # The embedder, off by default: the daemon then answers lexical only, `health` `dense: off`.
-# `enabled = true` needs the helper and the model directory with the encoder engine's weight file
+# deploy/bootstrap.sh with profile full installs the release's e5-small model and writes this table
+# (ADR-0171). `enabled = true` needs the helper and the model directory with the encoder engine's weight file
 # `model.paseka-infer` in place (docs/dev/runbooks/garden-service.md step 5); a helper that does not get
 # ready stops the start (ADR-0047 section 2). The released helper ignores `ort_library` and
 # `threads`, which only a helper built with `onnx` reads. /srv/example/bin stands for

@@ -2,7 +2,7 @@
 # Installs paseka for an account in one command (ADR-0114).
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
 #   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]
-#     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL]
+#     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--model FILE] [--github URL]
 #     [--github-api URL]
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
@@ -55,6 +55,16 @@
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store before that.
+# Profile full also installs the garden's embedder model (ADR-0171): with a release downloaded by
+# tag, its asset paseka-garden-e5-small.paseka-infer after the asset's .sha256 line, downloaded
+# only when the installed model lacks those bytes, or with --model FILE that file after FILE.sha256
+# beside it; a file that does not match its line fails the run before any write. The release's
+# paseka-garden-embed verify must pass it; it then goes to
+# ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/garden/e5-small/model.paseka-infer (mode 0600,
+# recorded like the unit files), and paseka.toml gets [garden.embedder] enabled on that directory,
+# so the garden searches by meaning as well as by words. Without either source (--release-dir, or
+# a release without the asset) a model already there that verify passes keeps the embedder; else
+# the garden stays lexical and one line says so. Profile minimal downloads no model.
 # The engine's user unit runs without a sandbox, so its tools may use sudo where the account has
 # it (ADR-0117); --sandbox passes --sandbox to install.sh, which adds the sandbox drop-in
 # paseka-engine.service.d/05-sandbox.conf, recorded like the units.
@@ -97,9 +107,11 @@
 # the account uninstall. With profile full, after the checks of NAME's files and before the
 # questions, it installs with apt-get, non-interactive, the Ubuntu packages among restic and
 # sqlite3 whose command is not on PATH; when apt finds no candidate for one, its line names the
-# universe component and add-apt-repository universe.
+# universe component and add-apt-repository universe. With profile full and a release downloaded
+# by tag, root downloads its model asset after the questions as the account install would, unless
+# NAME's model has the bytes of the asset's .sha256 line, and hands it over as --model FILE.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
-# drop-ins and litestream, the binaries the install record names and that record, the hive's
+# drop-ins, litestream and garden model, the binaries the install record names and that record, the hive's
 # releases under ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and
 # keeps hive.toml, paseka.toml, the token file and the state directory, naming them. As root it
 # first disables and removes the system units of the root record and NAME's qb gateway files it
@@ -134,6 +146,9 @@ qb_login=anthropic-1
 qb_wait=1800
 # How long, in seconds, a restart of the engine waits for the owner's turn to end.
 turn_wait=120
+# The garden's embedder model of profile full (ADR-0171): a release asset beside the archive with
+# its .sha256 line, installed as the weight file of garden.embedder.model_dir.
+model_asset=paseka-garden-e5-small.paseka-infer
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -142,7 +157,8 @@ fail() {
 
 usage() {
   echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]" >&2
-  echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--github URL] [--github-api URL]" >&2
+  echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--model FILE]" >&2
+  echo "         [--github URL] [--github-api URL]" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
   echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
@@ -341,6 +357,137 @@ fetch() {
   reason=$(curl -fsSL --retry 2 -o "$2" "$1" 2>&1 < /dev/null) || fail "$3" "cannot fetch $1: $reason"
 }
 
+# Downloads $1 into the file $2 as fetch does, but returns 1 without it when the server answers
+# 404 (a release without that asset).
+fetch_found() {
+  code=$(curl -sSL --retry 2 -o "$2" -w '%{http_code}' "$1" 2> "$work/curl.err" < /dev/null) ||
+    fail "$3" "cannot fetch $1: $(cat "$work/curl.err")"
+  case "$code" in
+    200) return 0 ;;
+    404) rm -f "$2"; return 1 ;;
+  esac
+  fail "$3" "cannot fetch $1: HTTP $code"
+}
+
+# Sets $want to the sha256 of the sha256sum line in the file $1, which must name the file $2;
+# fails the step model otherwise.
+model_line() {
+  line=$(head -n 1 "$1")
+  want=${line%% *}
+  named=${line#"$want"}
+  named=${named#" "}
+  named=${named#[ *]}
+  case "$want" in
+    *[!0-9a-f]*) fail model "$2.sha256 is not a sha256 line: $line" ;;
+  esac
+  [ "${#want}" -eq 64 ] || fail model "$2.sha256 is not a sha256 line: $line"
+  [ "$named" = "$2" ] || fail model "$2.sha256 names $named, not $2"
+}
+
+# Whether the template has the embedder's lines, which a release before ADR-0171 lacks.
+embedder_template() {
+  grep -q '^#embedder' "$deploy/paseka.toml.in"
+}
+
+# Profile full: sets $embedder to embedder once the garden's model is checked and the release's
+# helper verifies it, else to empty with one line saying why; a new model waits in $staged for
+# model_put. The model comes from --model FILE, checked against FILE.sha256 beside it, else from
+# the release downloaded by tag: its asset's .sha256 line, and the asset only when $model lacks
+# those bytes. A file that does not match its line fails the run before any write; a release
+# without the asset, or no source, leaves the model in place to verify.
+model_step() {
+  embedder="" staged=""
+  if [ "$profile" != full ] || ! embedder_template; then return 0; fi
+  helper=$release/paseka-garden-embed
+  if [ -n "$model_from" ]; then
+    { [ -f "$model_from" ] && [ -f "$model_from.sha256" ]; } ||
+      fail model "--model $model_from needs that file and $model_from.sha256 beside it"
+    model_line "$model_from.sha256" "${model_from##*/}"
+    got=$(sha256sum < "$model_from" 2>&1) || fail model "$got"
+    [ "${got%% *}" = "$want" ] ||
+      fail model "$model_from does not match its .sha256; nothing was installed"
+    staged=$model_from
+  elif [ -n "$base" ]; then
+    mkdir "$work/model"
+    if fetch_found "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model; then
+      model_line "$work/model/$model_asset.sha256" "$model_asset"
+      got=""
+      if [ -f "$model" ]; then got=$(sha256sum < "$model" 2> /dev/null) || got=""; fi
+      if [ "${got%% *}" != "$want" ]; then
+        fetch "$base/$model_asset" "$work/model/$model_asset" model
+        got=$(sha256sum < "$work/model/$model_asset" 2>&1) || fail model "$got"
+        [ "${got%% *}" = "$want" ] ||
+          fail model "$model_asset of $tag does not match its .sha256; nothing was installed"
+        echo "checked $model_asset of $tag against its .sha256"
+        staged=$work/model/$model_asset
+      fi
+    else
+      echo "the release $tag has no $model_asset, the garden's model"
+    fi
+  fi
+  mfile=${staged:-$model}
+  if [ ! -f "$mfile" ]; then
+    echo "the garden searches by words only: no model in $modeldir; a run that downloads a release by tag installs its $model_asset"
+    return 0
+  fi
+  if ! said=$("$helper" verify "$mfile" 2>&1 < /dev/null); then
+    [ -z "$staged" ] || fail model "$helper verify refused $mfile: $said; nothing was installed"
+    echo "the garden searches by words only: $helper verify refused $model: $(printf '%s' "$said" | tr '\n' ' ')"
+    return 0
+  fi
+  embedder=embedder
+  echo "the garden searches by meaning and words: its model $model verified, ${said#*: }"
+}
+
+# Puts the model model_step checked in place by a rename (mode 0600), recorded for the uninstall;
+# sets $model_changed to 1 when it wrote.
+model_put() {
+  model_changed=0
+  [ -n "$embedder" ] || return 0
+  if [ -n "$staged" ]; then
+    reason=$(mkdir -p "$modeldir" 2>&1) || fail model "$reason"
+    put "$staged" "$model" 0600
+    if [ "$wrote" -eq 1 ]; then
+      model_changed=1
+      changed=1
+      echo "installed $model"
+    fi
+  fi
+  if ! listed "$model" "$files"; then files="$files$model$nl"; fi
+}
+
+# As root, profile full with a release downloaded by tag: fetches its model asset into
+# $work/model for the account install as model_step would, unless the account's model has the
+# bytes of the asset's .sha256 line; --model FILE is copied there instead. Sets $model_from.
+root_model_step() {
+  if [ "$profile" != full ] || ! embedder_template; then
+    model_from=""
+    return 0
+  fi
+  if [ -n "$model_from" ]; then
+    { [ -f "$model_from" ] && [ -f "$model_from.sha256" ]; } ||
+      fail model "--model $model_from needs that file and $model_from.sha256 beside it"
+    mkdir "$work/model"
+    reason=$(cp "$model_from" "$model_from.sha256" "$work/model/" 2>&1) || fail model "$reason"
+    model_from=$work/model/${model_from##*/}
+    return 0
+  fi
+  [ -n "$base" ] || return 0
+  mkdir "$work/model"
+  fetch_found "$base/$model_asset.sha256" "$work/model/$model_asset.sha256" model || return 0
+  model_line "$work/model/$model_asset.sha256" "$model_asset"
+  if [ -n "$home" ]; then
+    got=$(as_account sha256sum "$home/.local/share/paseka/garden/e5-small/model.paseka-infer" 2> /dev/null) || got=""
+    [ "${got%% *}" != "$want" ] || return 0
+  fi
+  fetch "$base/$model_asset" "$work/model/$model_asset" model
+  got=$(sha256sum < "$work/model/$model_asset" 2>&1) || fail model "$got"
+  [ "${got%% *}" = "$want" ] ||
+    fail model "$model_asset of $tag does not match its .sha256; nothing was installed"
+  echo "checked $model_asset of $tag against its .sha256"
+  model_from=$work/model/$model_asset
+}
+
 # Whether the words $2 hold the word $1.
 has() {
   case " $(printf '%s' "$2" | tr '\n' ' ') " in
@@ -446,11 +593,13 @@ fill() {
   ' "$template"
 }
 
-# paseka.toml.in with its placeholders filled and the lines of the full profile kept or dropped.
+# paseka.toml.in with its placeholders filled, the lines of the full profile kept or dropped and
+# those of the embedder kept only once model_step verified the model.
 render() {
-  fill "$deploy/paseka.toml.in" "$profile" STATE="$statedir" RUNTIME="$runtime/paseka" \
-    RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" INSTALL_LANG="$lang" \
-    TOKEN_FILE="$tokenfile"
+  fill "$deploy/paseka.toml.in" "$profile${embedder:+ $embedder}" STATE="$statedir" \
+    RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
+    INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
+    DATA="$data_home/paseka"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
@@ -624,7 +773,7 @@ read_record() {
           */*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
-      "file $bindir/paseka-backup" | "file $bindir/litestream") files="$files${line#file }$nl" ;;
+      "file $bindir/paseka-backup" | "file $bindir/litestream" | "file $model") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -915,9 +1064,12 @@ account_main() {
     *) state_home=$HOME/.local/state ;;
   esac
   case "${XDG_DATA_HOME:-}" in
-    /*) hivedir=$XDG_DATA_HOME/paseka/hive ;;
-    *) hivedir=$HOME/.local/share/paseka/hive ;;
+    /*) data_home=$XDG_DATA_HOME ;;
+    *) data_home=$HOME/.local/share ;;
   esac
+  hivedir=$data_home/paseka/hive
+  modeldir=$data_home/paseka/garden/e5-small
+  model=$modeldir/model.paseka-infer
   confdir=$config_home/paseka
   statedir=$state_home/paseka
   toml=$confdir/paseka.toml
@@ -963,6 +1115,7 @@ account_main() {
     fail engine "the engine's system unit $system_unit is missing; root installs it with bootstrap.sh --user ACCOUNT --profile system"
   fi
   answers_step
+  model_step
 
   render > "$work/rendered" || fail config "cannot fill $deploy/paseka.toml.in"
   if [ -s "$toml" ]; then
@@ -974,6 +1127,7 @@ account_main() {
   reason=$(mkdir -p "$confdir" "$statedir/engine/brain/memories" "$statedir/engine/brain/skills" \
     "$statedir/inbox" "$statedir/telegram/attachments" "$statedir/feedback" 2>&1) || fail write "$reason"
   changed=0
+  model_put
   backup=""
   if [ -f "$toml" ] && ! cmp -s "$work/paseka.toml" "$toml"; then
     stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail write "date failed"
@@ -1119,7 +1273,8 @@ account_main() {
     save_record
     calls="$calls${calls:+; }enabled and started $fresh"
   fi
-  if [ -n "$again" ] && { [ "$installed" -eq 1 ] || [ "$config_changed" -eq 1 ] || [ "$token_changed" -eq 1 ]; }; then
+  if [ -n "$again" ] && { [ "$installed" -eq 1 ] || [ "$config_changed" -eq 1 ] || [ "$token_changed" -eq 1 ] ||
+    [ "$model_changed" -eq 1 ]; }; then
     if has paseka-engine.service "$again"; then turn_end "$bindir/paseka" status --config "$toml"; fi
     # shellcheck disable=SC2086 # unit names hold no space
     reason=$(systemctl --user restart $again 2>&1 < /dev/null) || fail units "systemctl --user restart $again: $reason"
@@ -1878,6 +2033,7 @@ root_main() {
   fi
   if [ "$profile" = full ]; then packages_step; fi
   answers_step
+  root_model_step
 
   if [ -z "$home" ]; then
     reason=$(useradd --create-home --user-group --shell /bin/bash "$user" 2>&1 < /dev/null) ||
@@ -1909,7 +2065,8 @@ root_main() {
   acct=$(mktemp -d) || fail work "mktemp -d failed"
   reason=$( {
     cp -R "$deploy" "$acct/deploy" && cp -R "$release" "$acct/release" &&
-      printf '%s\n' "$token" > "$acct/token" && chown -R "$user:" "$acct"
+      printf '%s\n' "$token" > "$acct/token" &&
+      if [ -n "$model_from" ]; then mv "$work/model" "$acct/model"; fi && chown -R "$user:" "$acct"
   } 2>&1 ) || fail work "$reason"
   qb_account_step
   qbd_step
@@ -1960,6 +2117,7 @@ root_main() {
   else
     set -- --profile "$profile"
     if [ "$sandbox" -eq 1 ]; then set -- "$@" --sandbox; fi
+    if [ -n "$model_from" ]; then set -- "$@" --model "$acct/model/${model_from##*/}"; fi
   fi
 
   if ! as_account sh "$acct/deploy/bootstrap.sh" --release-dir "$acct/release" --lang "$lang" \
@@ -1993,7 +2151,7 @@ root_main() {
 # The whole run is one function, so a shell reading this script from a pipe runs nothing of a
 # truncated download.
 main() {
-  tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0
+  tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
   user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from=""
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
@@ -2006,6 +2164,7 @@ main() {
       --token-file) [ "$#" -ge 2 ] || usage; token_from=$2; shift 2 ;;
       --owner-id) [ "$#" -ge 2 ] || usage; owner=$2; shift 2 ;;
       --bot-name) [ "$#" -ge 2 ] || usage; name=$2; shift 2 ;;
+      --model) [ "$#" -ge 2 ] || usage; model_from=$2; shift 2 ;;
       --github) [ "$#" -ge 2 ] || usage; github=$2; shift 2 ;;
       --github-api) [ "$#" -ge 2 ] || usage; api=$2; shift 2 ;;
       --user) [ "$#" -ge 2 ] || usage; user=$2; shift 2 ;;
@@ -2020,10 +2179,10 @@ main() {
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
-  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url" ] ||
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from" ] ||
     [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;

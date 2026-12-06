@@ -1,7 +1,8 @@
 # Third-party notices
 
-`paseka` ports behaviour and algorithms from the projects below to Rust. Their licences require the
-copyright and permission notice to travel with substantial portions of their code.
+`paseka` ports behaviour and algorithms from the projects below to Rust, and its releases carry one
+model converted from another project's weights ([`e5-small`](#e5-small)). Their licences require the
+copyright and permission notice to travel with substantial portions of their code or weights.
 
 <a id="ref-agent"></a>
 
@@ -612,4 +613,50 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+```
+
+<a id="e5-small"></a>
+
+## multilingual-e5-small (notice id `e5-small`)
+
+- Upstream: https://huggingface.co/intfloat/multilingual-e5-small at revision
+  `614241f622f53c4eeff9890bdc4f31cfecc418b3` (the pin of `E5` in `ci/encoder_model.py`): the model
+  of "Multilingual E5 Text Embeddings: A Technical Report" (Wang et al., 2024), Microsoft.
+- Licence: MIT, as its model card declares (`license: mit`). The model's repository holds no
+  licence file; the text below carries the copyright line of https://github.com/microsoft/unilm,
+  the authors' repository the card names for the model.
+- The release asset `paseka-garden-e5-small.paseka-infer` (ADR-0171), which `deploy/bootstrap.sh`
+  installs with profile full, holds its weights and its tokenizer (`config.json`,
+  `model.safetensors` and `tokenizer.json` at that revision) converted by `paseka-garden-embed
+  convert` (ADR-0087 section 2).
+- Summary of the changes: the linear weights quantised to int8 with a per-output-channel scale and
+  the token embedding table to int8 with a per-row scale, its rows reordered by the token
+  frequencies of `ci/encoder-ref/miracl-ru-en-docs3.u32.gz`; the tokenizer's pieces and character
+  map, the `query: ` and `passage: ` prefixes and mean pooling of the card written into the
+  engine's weight file.
+
+### Licence text
+
+```
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
