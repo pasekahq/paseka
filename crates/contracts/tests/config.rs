@@ -358,25 +358,6 @@ fn a_key_outside_the_catalogue_is_refused() {
 }
 
 #[test]
-fn a_key_of_an_env_file_the_stash_replaced_names_its_stash_entry_and_not_the_value() {
-    for (section, key, secret) in [
-        ("engine", "web_env_file", "EXA_API_KEY"),
-        ("telegram", "stt_env_file", "GROQ_API_KEY"),
-    ] {
-        let (line, path) = refusal(&format!("[{section}]\n{key} = \"/synthetic/old.env\"\n"));
-        assert_eq!(
-            line,
-            format!(
-                "config {} line 2: {section}.{key} is not read, its key lives in the stash: \
-                 delete the line and send the bot /secret {secret} with the key",
-                path.display()
-            )
-        );
-        assert!(!line.contains("/synthetic/old.env"));
-    }
-}
-
-#[test]
 fn an_inline_telegram_token_is_an_unknown_key_without_its_value() {
     let secret = "123456:synthetic-secret-value";
     let (line, path) = refusal(&format!("[telegram]\ntoken = \"{secret}\"\n"));

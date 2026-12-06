@@ -15,7 +15,7 @@ pub mod marks;
 pub mod raw;
 pub mod search;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io;
@@ -38,8 +38,8 @@ use crate::agent::Outcome;
 use crate::compress;
 use crate::tools::random_hex;
 
-/// Schema version of the file, kept in `PRAGMA user_version`; files of versions 1 to 11 are
-/// migrated.
+/// Schema version of the file, kept in `PRAGMA user_version`; a file of any other version is
+/// refused.
 pub const SCHEMA_VERSION: i64 = 12;
 /// Longest session key, as the C4G `session_key`.
 pub const MAX_KEY_CHARS: usize = 128;
@@ -84,35 +84,15 @@ const DEFAULT_ROUTE: &str = "route";
 /// The prefix of the name of a session's proactive prune wait in `settings`, before its id.
 const PRUNE_REARM: &str = "prune_rearm.";
 const INDEX: &str = "INSERT INTO messages_fts (rowid, content, tool_name, tool_calls, role) VALUES (?1, ?2, ?3, ?4, ?5)";
-/// Version 1 to 2: sessions gain the stored system prompt, absent for the existing ones.
-const MIGRATE_1: &str =
-    "ALTER TABLE sessions ADD COLUMN system_prompt TEXT; PRAGMA user_version=2;";
-/// Version 2 to 3: messages gain the compaction flags, the existing ones live.
-const MIGRATE_2: &str = "ALTER TABLE messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE messages ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX messages_live ON messages (session, active, seq);
-PRAGMA user_version=3;";
-/// Version 3 to 4: sessions gain the stored route alias, absent for the existing ones.
-const MIGRATE_3: &str = "ALTER TABLE sessions ADD COLUMN route TEXT; PRAGMA user_version=4;";
-/// Version 4 to 5: the inbox delivery records, none for the existing file.
-const MIGRATE_4: &str = "CREATE TABLE deliveries (
-  event_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, turn TEXT NOT NULL,
-  delivery TEXT) WITHOUT ROWID;
-PRAGMA user_version=5;";
-/// Version 5 to 6, first half: the version 5 messages set aside for [`migrate_5`].
-const MIGRATE_5: &str = "ALTER TABLE messages RENAME TO messages5; DROP INDEX messages_live;";
-/// Version 10 to 11: sessions gain the background session's parent and detached turn, absent for
-/// the existing ones.
-const MIGRATE_10: &str = "ALTER TABLE sessions ADD COLUMN parent INTEGER;
-ALTER TABLE sessions ADD COLUMN detached_turn TEXT;";
 /// The columns of a [`Session`], as [`session_row`] reads them.
 const SESSION: &str = "SELECT id, key, system_prompt, route, parent, detached_turn FROM sessions";
 
 /// Failure of a journal operation.
 #[derive(Debug)]
 pub enum Error {
-    /// The file carries another schema version than [`SCHEMA_VERSION`].
-    SchemaVersion(i64),
+    /// The file carries another schema version than [`SCHEMA_VERSION`], such as one an earlier
+    /// release wrote; it is never converted.
+    SchemaVersion(PathBuf, i64),
     /// The session key is empty or longer than [`MAX_KEY_CHARS`].
     InvalidKey,
     /// No session has this id.
@@ -141,9 +121,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SchemaVersion(found) => write!(
+            Self::SchemaVersion(path, found) => write!(
                 f,
-                "journal schema version {found}, this engine reads {SCHEMA_VERSION}"
+                "journal {} has schema version {found}, this engine reads only {SCHEMA_VERSION}: \
+                 remove the file or reinstall",
+                path.display()
             ),
             Self::InvalidKey => write!(f, "session key must have 1 to {MAX_KEY_CHARS} chars"),
             Self::UnknownSession(id) => write!(f, "no session {id} in the journal"),
@@ -249,7 +231,7 @@ pub struct Writer(Arc<Mutex<Journal>>);
 
 impl Writer {
     /// The writer of the journal at `path`: the one this process holds already, else a new one
-    /// from [`Journal::open`], which creates the file, migrates it and switches it to WAL once.
+    /// from [`Journal::open`], which creates the file and switches it to WAL once.
     /// A writer lives while a clone of it does; the C6 server holds one for its life.
     ///
     /// # Errors
@@ -306,21 +288,20 @@ pub fn busy_line(e: &Error, what: fmt::Arguments<'_>, start: Instant) {
 
 impl Journal {
     /// Opens the journal at `path` read-write, creating a missing directory 0700, a missing file
-    /// 0600 and its schema, migrating a file of an older version and switching it to WAL; the
-    /// conversation history is readable by the owner only. The engine opens it once per process,
-    /// through [`Writer::open`].
+    /// 0600 and its schema at [`SCHEMA_VERSION`] and switching it to WAL; the conversation history
+    /// is readable by the owner only. The engine opens it once per process, through
+    /// [`Writer::open`].
     ///
     /// # Errors
-    /// [`Error::Io`], [`Error::SchemaVersion`] when the file has a version above
-    /// [`SCHEMA_VERSION`], [`Error::Json`] for a message of a migrated file that is not a C4G
-    /// `Message`, or [`Error::Sqlite`].
+    /// [`Error::Io`], [`Error::SchemaVersion`] when the file has another version, which is never
+    /// converted, or [`Error::Sqlite`].
     pub fn open(path: &Path) -> Result<Self, Error> {
         Self::open_waiting(path, BUSY_TIMEOUT)
     }
 
     /// Opens the journal at `path` read-only, for reads beside the writer: no schema check
-    /// beyond its version, no migration, no write lock. The file must exist at
-    /// [`SCHEMA_VERSION`]; the writer's [`Journal::open`] made it so.
+    /// beyond its version, no write lock. The file must exist at [`SCHEMA_VERSION`]; the writer's
+    /// [`Journal::open`] made it so.
     ///
     /// # Errors
     /// [`Error::SchemaVersion`] for a file at another version, or [`Error::Sqlite`], as for a
@@ -337,7 +318,7 @@ impl Journal {
                 conn,
                 busy: BUSY_TIMEOUT,
             }),
-            found => Err(Error::SchemaVersion(found)),
+            found => Err(Error::SchemaVersion(path.to_owned(), found)),
         }
     }
 
@@ -390,33 +371,7 @@ impl Journal {
                 tx.execute_batch(detached::SCHEMA)?;
             }
             SCHEMA_VERSION => {}
-            found @ 1..SCHEMA_VERSION => {
-                for (from, step) in (1..).zip([MIGRATE_1, MIGRATE_2, MIGRATE_3, MIGRATE_4]) {
-                    if from >= found {
-                        tx.execute_batch(step)?;
-                    }
-                }
-                if found < 6 {
-                    migrate_5(&tx)?;
-                }
-                if found < 7 {
-                    migrate_6(&tx)?;
-                }
-                if found < 8 {
-                    tx.execute_batch(MARKS)?;
-                }
-                if found < 9 {
-                    tx.execute_batch(SETTINGS)?;
-                }
-                if found < 10 {
-                    tx.execute_batch(jobs::SCHEMA)?;
-                }
-                if found < 11 {
-                    tx.execute_batch(MIGRATE_10)?;
-                }
-                tx.execute_batch(detached::SCHEMA)?;
-            }
-            found => return Err(Error::SchemaVersion(found)),
+            found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1334,91 +1289,6 @@ fn index(
         text.tool_calls,
         text.role.as_str()
     ])?;
-    Ok(())
-}
-
-/// Version 5 to 6, second half: copies the set-aside messages into the version 6 table, numbered
-/// in `(session, seq)` order without `at`. A message is `compaction` when it is a handoff summary
-/// or its bytes equal those of an archived message of its session with a lower `seq`, as a kept
-/// head or tail does; `turn` otherwise.
-fn migrate_5(conn: &Connection) -> Result<(), Error> {
-    conn.execute_batch(MIGRATE_5)?;
-    conn.execute_batch(MESSAGES)?;
-    {
-        let mut select = conn.prepare(
-            "SELECT session, seq, turn, message, active, compacted FROM messages5 ORDER BY session, seq",
-        )?;
-        let mut insert = conn.prepare(
-            "INSERT INTO messages (session, seq, turn, message, active, compacted, n, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        )?;
-        let mut rows = select.query([])?;
-        let mut session = None;
-        let mut archived: HashSet<String> = HashSet::new();
-        let mut n: i64 = 0;
-        while let Some(row) = rows.next()? {
-            let id: i64 = row.get(0)?;
-            let message: String = row.get(3)?;
-            let active: bool = row.get(4)?;
-            if session != Some(id) {
-                session = Some(id);
-                archived.clear();
-            }
-            let origin = if archived.contains(&message)
-                || compress::is_summary(&serde_json::from_str(&message)?)
-            {
-                MessageOrigin::Compaction
-            } else {
-                MessageOrigin::Turn
-            };
-            n += 1;
-            insert.execute(params![
-                id,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                message,
-                active,
-                row.get::<_, bool>(5)?,
-                n,
-                origin.as_str(),
-            ])?;
-            if !active {
-                archived.insert(message);
-            }
-        }
-    }
-    conn.execute_batch("DROP TABLE messages5;")?;
-    Ok(())
-}
-
-/// Version 6 to 7: the history index, filled from the `turn` messages of each session with the
-/// tool calls of the whole session naming their results.
-fn migrate_6(conn: &Connection) -> Result<(), Error> {
-    conn.execute_batch(FTS)?;
-    let mut insert = conn.prepare(INDEX)?;
-    let mut select = conn.prepare(
-        "SELECT session, n, message, origin = 'turn' FROM messages ORDER BY session, seq",
-    )?;
-    let mut rows = select.query([])?;
-    let mut session: Vec<(i64, Message, bool)> = Vec::new();
-    let mut current = None;
-    loop {
-        let row = rows.next()?;
-        let id = row.map(|r| r.get::<_, i64>(0)).transpose()?;
-        if id != current && !session.is_empty() {
-            let names = compress::tool_names(session.iter().map(|(_, m, _)| m));
-            for (n, message, _) in session.iter().filter(|(_, _, turn)| *turn) {
-                index(&mut insert, *n, message, &names)?;
-            }
-            session.clear();
-        }
-        let Some(row) = row else { break };
-        current = id;
-        session.push((
-            row.get(1)?,
-            serde_json::from_str(&row.get::<_, String>(2)?)?,
-            row.get(3)?,
-        ));
-    }
     Ok(())
 }
 

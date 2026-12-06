@@ -11,7 +11,7 @@ use super::{Error, Journal, Turn, insert_messages, next_turn};
 use crate::agent::{Outcome, text_message};
 use crate::compress;
 
-/// The table, created with the schema and by the migration to version 12.
+/// The table, created with the schema.
 pub(super) const SCHEMA: &str = "CREATE TABLE detached (
   turn TEXT PRIMARY KEY, session INTEGER NOT NULL UNIQUE REFERENCES sessions (id),
   parent_turn INTEGER NOT NULL, card TEXT NOT NULL, since REAL NOT NULL, ended REAL,

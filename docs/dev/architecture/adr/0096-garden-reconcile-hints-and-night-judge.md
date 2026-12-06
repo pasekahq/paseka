@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-26
 Affects: crates/garden, crates/engine, contract:C7, contract:C9, docs/dev/runbooks/night-gardener.md, docs/ulei.example.toml, ci/night_run.py, ci/judge_eval.py, .github/workflows/encoder.yml, .github/workflows/ci.yml
 Amends: ADR-0046 section 2 ("top-k reconciliation"), ADR-0047 section 4 (`garden.edge.reconcile_min_cosine`), section 6 (the worker), card 13, section 9 and its consequences; ADR-0078 sections 2, 5 and 6 (a stage d with its own budget); ADR-0087 section 8 (what a failed content check undoes)
+Amended by: ADR-0172 (section 7: `garden.edge.reconcile_min_cosine` leaves C9 in 0.32.0, a file holding it is refused as an unknown key)
 
 ## Context
 

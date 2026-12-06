@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-02
 Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, crates/contracts, contract:C12, contract:C9
+Amended by: ADR-0172 (a leftover `engine.web_env_file` or `telegram.stt_env_file` gets the unknown-key line, without its own text)
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context

@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.32.0
+- Breaking (ADR-0172): `engine.index_file` and `garden.edge.reconcile_min_cosine`, kept only so
+  that a file an earlier release wrote still started, are removed. A `paseka.toml` that holds
+  either is refused with `unknown key <key>`; delete the line.
+
 ## C9 0.31.2
 - Descriptions of `garden.embedder.model_dir`, `ort_library` and `threads`: the directory holds
   the encoder engine's weight file `model.paseka-infer`, which the released helper reads and

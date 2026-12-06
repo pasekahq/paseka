@@ -341,12 +341,11 @@ impl Engine {
         fs::create_dir_all(&brain).expect("brain");
         fs::write(brain.join("SOUL.md"), "You are the test assistant.\n").expect("soul");
         let config = format!(
-            "[qb]\nsocket = \"{}\"\n\n[engine]\njournal = \"{}\"\nterminal_output = \"{}\"\nsoul_file = \"{}\"\nindex_file = \"{}\"\nmemory_file = \"{}\"\nuser_file = \"{}\"\nskills_dir = \"{}\"\nc6_socket = \"{}\"\nowner_session = \"{OWNER}\"\ndefault_route = \"main\"\n",
+            "[qb]\nsocket = \"{}\"\n\n[engine]\njournal = \"{}\"\nterminal_output = \"{}\"\nsoul_file = \"{}\"\nmemory_file = \"{}\"\nuser_file = \"{}\"\nskills_dir = \"{}\"\nc6_socket = \"{}\"\nowner_session = \"{OWNER}\"\ndefault_route = \"main\"\n",
             gateway.socket.display(),
             dir.path("journal.sqlite3").display(),
             dir.path("terminal-output").display(),
             brain.join("SOUL.md").display(),
-            brain.join("INDEX.md").display(),
             brain.join("MEMORY.md").display(),
             brain.join("USER.md").display(),
             brain.join("skills").display(),

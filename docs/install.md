@@ -286,8 +286,7 @@ connector runner needs the `[connectors]` keys and the hive tools the `[hive_mcp
 
 In every profile the owner's turns run on route `main`, compaction on `compact` and the night
 gardener on `small`; `paseka.toml` gives each route alias its context window in
-`[engine.routes.<alias>]`, of which compaction's threshold is a share, and names no
-`engine.index_file` (the engine ignores the key in an older file). On a first install
+`[engine.routes.<alias>]`, of which compaction's threshold is a share. On a first install
 the run says `first install into <dir>`, prints one `info:` line on the IOPS caps and the engine's
 sandbox, and ends naming the CLI by its full path, `the CLI is <home>/.local/bin/paseka: ...`,
 which a shell without `~/.local/bin` on `PATH` needs. Before it restarts the engine, it waits up

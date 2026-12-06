@@ -561,7 +561,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(settings) => settings,
         Err(e) => return refused(&e),
     };
-    // The process's one writer: created, migrated and switched to WAL once, here (ADR-0108).
+    // The process's one writer: created and switched to WAL once, here (ADR-0108).
     let journal = match Writer::open(&db).and_then(|writer| {
         let reader = Journal::open_read_only(&db)?;
         Ok((writer, reader))
@@ -1505,7 +1505,6 @@ fn answer(outcome: &Outcome) -> Finish {
 }
 
 /// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.
-/// `engine.index_file` is not read: the prompt no longer points to an INDEX.md (ADR-0020).
 fn brain(config: &Config) -> Result<(Brain, Option<String>), config::Error> {
     let path = |setting: config::Setting| config.path(setting, env(setting.env));
     let count =

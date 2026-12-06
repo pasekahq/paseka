@@ -1450,14 +1450,6 @@ fn flatten(messages: &[Message]) -> Vec<Row> {
     rows
 }
 
-/// Whether the summary recognizer accepts `message`: one of its rows is a standalone or merged
-/// handoff summary.
-pub(crate) fn is_summary(message: &Message) -> bool {
-    flatten(std::slice::from_ref(message))
-        .iter()
-        .any(|row| text::is_summary_content(&row.text()))
-}
-
 /// The text the history index holds for one message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IndexText {

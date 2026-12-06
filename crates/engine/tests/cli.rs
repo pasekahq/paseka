@@ -1069,15 +1069,7 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
     let fake = FakeGateway::start(vec![text_step("one"), text_step("two"), text_step("three")]);
     let dir = Scratch::new();
     let db = dir.0.join("journal.sqlite3");
-    // `engine.index_file` of an earlier install is still accepted and ignored.
-    let config = write_config(
-        &dir.0,
-        &format!(
-            "{}index_file = \"{}\"\n",
-            config_text(fake.socket(), &db, &dir.0),
-            dir.0.join("brain/INDEX.md").display()
-        ),
-    );
+    let config = write_config(&dir.0, &config_text(fake.socket(), &db, &dir.0));
     let run = |prompt: &str, new: bool| {
         let mut args = run_args("chat", prompt);
         if new {
@@ -1117,7 +1109,6 @@ fn the_system_prompt_is_built_once_per_session_and_survives_brain_changes_and_re
     let sent = systems(&fake);
     assert!(sent[0].starts_with("You are the test assistant.\n\n# Safeguards\n"));
     assert!(sent[0].contains("Say so instead.\n\n# Finishing the job\n"));
-    assert!(!sent[0].contains("INDEX.md"));
     assert!(sent[0].contains(
         "]\n══════════════════════════════════════════════\nNotes live in the test brain.\n\n"
     ));
@@ -1639,62 +1630,34 @@ fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_recall_and_one_std
 }
 
 #[test]
-fn a_session_of_a_version_1_journal_gets_its_prompt_built_and_stored_on_its_next_turn() {
-    let fake = FakeGateway::start(vec![text_step("again"), text_step("still")]);
+fn a_journal_an_earlier_release_wrote_refuses_the_turn_naming_the_file() {
+    let fake = FakeGateway::start(vec![]);
     let dir = Scratch::new();
     let db = dir.0.join("journal.sqlite3");
+    drop(Journal::open(&db).unwrap());
+    let older = SCHEMA_VERSION - 1;
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch(
-            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, key TEXT NOT NULL);
-CREATE INDEX sessions_key ON sessions (key, id);
-CREATE TABLE messages (
-  session INTEGER NOT NULL REFERENCES sessions (id), seq INTEGER NOT NULL,
-  turn INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY (session, seq)) WITHOUT ROWID;
-CREATE TABLE steps (
-  session INTEGER NOT NULL REFERENCES sessions (id), turn INTEGER NOT NULL,
-  step INTEGER NOT NULL, request_id TEXT NOT NULL UNIQUE, route TEXT, usage TEXT,
-  PRIMARY KEY (session, turn, step)) WITHOUT ROWID;
-INSERT INTO sessions (key) VALUES ('chat');
-INSERT INTO messages VALUES (1, 0, 1, '{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]}');
-INSERT INTO messages VALUES (1, 1, 1, '{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"noted\"}]}');
-INSERT INTO steps VALUES (1, 1, 0, 's1-t1-0', NULL, NULL);
-PRAGMA user_version=1;",
-        )
+        .execute_batch(&format!("PRAGMA user_version={older}"))
         .unwrap();
     let config = write_config(&dir.0, &config_text(fake.socket(), &db, &dir.0));
-    for prompt in ["are you there", "and now"] {
-        let out = engine(&dir.0)
-            .args(run_args("chat", prompt))
-            .env("PASEKA_CONFIG", &config)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    }
 
-    let bodies = turns(&fake);
-    let sent = systems(&fake);
-    assert!(sent[0].starts_with("You are the test assistant.\n\n"));
-    assert_eq!(sent[1], sent[0]);
-    assert_eq!(
-        texts(&bodies[0]),
-        [
-            ("user".to_owned(), "earlier".to_owned()),
-            ("assistant".to_owned(), "noted".to_owned()),
-            ("user".to_owned(), "are you there".to_owned())
-        ]
-    );
-    assert_eq!(untagged(&request(&bodies[0]).request_id), "s1-t2-0");
-    let session = Journal::open(&db).unwrap().session("chat").unwrap();
-    assert_eq!(
-        (session.id, session.system_prompt),
-        (1, Some(sent[0].clone()))
-    );
-    let version: i64 = rusqlite::Connection::open(&db)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
+    let out = engine(&dir.0)
+        .args(run_args("chat", "are you there"))
+        .env("PASEKA_CONFIG", &config)
+        .output()
         .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "paseka-engine: journal {} has schema version {older}, this engine reads only \
+             {SCHEMA_VERSION}: remove the file or reinstall\n",
+            db.display()
+        )
+    );
+    assert_eq!(turns(&fake).len(), 0);
 }
 
 #[test]
@@ -2422,41 +2385,6 @@ fn the_prompt_cache_mode_reaches_the_turn_compaction_and_classifier_requests() {
             assert_eq!(cache_field(body).as_deref(), want, "{file:?} {variable:?}");
         }
     }
-}
-
-#[test]
-fn a_web_env_file_left_in_the_config_refuses_serve_naming_the_stash_entry() {
-    let dir = Scratch::new();
-    let fake = FakeGateway::start(Vec::new());
-    let db = dir.0.join("journal.sqlite3");
-    let config = write_config(
-        &dir.0,
-        &format!(
-            "{}web_env_file = \"/synthetic/web.env\"\n",
-            config_text(fake.socket(), &db, &dir.0)
-        ),
-    );
-    let out = engine(&dir.0)
-        .arg("serve")
-        .env("PASEKA_CONFIG", &config)
-        .env("PASEKA_ENGINE_C6_SOCKET", dir.0.join("c6.sock"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let err = stderr(&out);
-    assert!(
-        err.starts_with(&format!("paseka-engine: config {} line ", config.display())),
-        "{err}"
-    );
-    assert!(
-        err.ends_with(
-            ": engine.web_env_file is not read, its key lives in the stash: delete the line and \
-             send the bot /secret EXA_API_KEY with the key\n"
-        ),
-        "{err}"
-    );
-    assert_eq!(turns(&fake).len(), 0);
-    assert!(!dir.0.join("c6.sock").exists());
 }
 
 #[test]
