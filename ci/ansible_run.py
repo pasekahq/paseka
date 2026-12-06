@@ -14,6 +14,11 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             sshd left, and the classic login still works;
   first     the default run (probe through the current connection) over a classic key: the
             backport built (or not, on a distribution with OpenSSH 10.6), sshd switched;
+  crash     systemd's merged config holds the role's drop-in, CrashReboot=yes before systemd 256
+            and CrashAction=reboot from 256, and PID 1 logged no warning about it;
+  toolchain the build packages the role installed for the backport are gone again, and those on
+            the host before it (zlib1g-dev and its libc6-dev from the image) stay, still marked
+            manual;
   pq        the post-quantum login works with ML-KEM and ML-DSA negotiated; a classic key
             exchange, sntrup761, a classic host key type, a classic user key, root, password and
             keyboard-interactive, and the runner's own older ssh are each refused; sshd -T shows
@@ -21,6 +26,10 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             masked; the firewall passes ssh and the listed port and drops another; fail2ban's sshd
             jail runs; unattended-upgrades is on and its dry run passes;
   idempotent a second run over the post-quantum key changes nothing;
+  upgrade   a reinstall of openssh-server, which runs its maintainer scripts as an upgrade from
+            the installed version does (deb-systemd-helper's unmask and enable of ssh.socket, a
+            daemon-reload, a restart), leaves ssh.socket masked, inactive and with the same links,
+            and ssh.service on the role's sshd with the post-quantum login working;
   stray     an sshd that systemd does not track holds the ssh port (what a restart of
             ssh.service by needrestart in the middle of a run left on a fresh Ubuntu VPS): the
             next run ends it, and ssh.service binds the port again;
@@ -56,13 +65,19 @@ ADMIN = "admin"
 PROBE_PORT = 22022
 OPEN_PORT = 8443
 CLOSED_PORT = 8081
+CRASH_DROPIN = "/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf"
+BUILD_LIST = "/usr/local/src/paseka-openssh/build-packages"
+# The role's build dependencies and some of what they pull in; zlib1g-dev and libc6-dev come with
+# the image, so they were on the host before the role.
+TOOLCHAIN = ("build-essential", "gcc", "g++", "make", "dpkg-dev", "pkg-config", "libssl-dev",
+             "libpam0g-dev", "zlib1g-dev", "libc6-dev")
 DOCKERFILE = """\
 ARG IMAGE
 FROM ${IMAGE}
 ENV container=docker DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \\
  && apt-get install -y --no-install-recommends systemd systemd-sysv dbus openssh-server sudo \\
-    python3 python3-apt iproute2 ca-certificates \\
+    python3 python3-apt iproute2 ca-certificates zlib1g-dev \\
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -s /bin/bash -G sudo admin && usermod -p '*' admin \\
  && useradd -m -s /bin/bash nosudo && usermod -p '*' nosudo \\
@@ -205,6 +220,9 @@ class Suite:
         # that its refusal is by PermitRootLogin, not by a missing key.
         self.box.put(f"/home/{ADMIN}/.ssh/authorized_keys", self.classic_pub + "\n", owner=ADMIN)
         self.box.put("/root/.ssh/authorized_keys", f"{self.classic_pub}\n{self.pq_pub}\n")
+        self.toolchain_before = self.installed(TOOLCHAIN)
+        if "zlib1g-dev" not in self.toolchain_before:
+            raise Failure(f"the image has no zlib1g-dev: {sorted(self.toolchain_before)}")
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -291,6 +309,18 @@ class Suite:
         prefix = f"/opt/paseka-openssh/{self.version}/sbin/sshd"
         return prefix if self.expect_backport else "/usr/sbin/sshd"
 
+    def installed(self, names: tuple[str, ...]) -> set[str]:
+        out = self.box.run("dpkg-query -W -f='${db:Status-Status} ${Package}\\n' "
+                           + " ".join(names) + " 2>/dev/null", check=False).stdout
+        return {f[1] for f in (line.split() for line in out.splitlines()) if len(f) == 2 and f[0] == "installed"}
+
+    def hold_apt(self) -> None:
+        """apt's timers off and their jobs done, as the role holds them, for a scenario that runs apt."""
+        self.box.run("systemctl stop apt-daily.timer apt-daily-upgrade.timer; "
+                     "while systemctl is-active apt-daily.service apt-daily-upgrade.service "
+                     "| grep -q -x -E 'active|activating|deactivating|reloading'; do sleep 5; done",
+                     timeout=1800)
+
     # -- scenarios -----------------------------------------------------------------------------
 
     def refused_runs(self) -> None:
@@ -335,6 +365,35 @@ class Suite:
         if built != self.expect_backport:
             raise Failure(f"first: backport built {built}, expected {self.expect_backport}")
         self.ok("first", f"exit 0, changed={recap.get('changed')}, backport {'built' if built else 'not needed'}")
+
+    def crash(self) -> None:
+        version = self.box.run("systemctl show --property=Version --value").stdout.strip()
+        m = re.match(r"\d+", version)
+        if not m:
+            raise Failure(f"crash: no version in {version!r}")
+        want = "CrashAction=reboot" if int(m.group(0)) >= 256 else "CrashReboot=yes"
+        merged = self.box.run("systemd-analyze cat-config systemd/system.conf").stdout
+        if f"# {CRASH_DROPIN}" not in merged or want not in merged.splitlines():
+            raise Failure(f"crash: {want} from {CRASH_DROPIN} not in systemd's config:\n{merged[-3000:]}")
+        # The run reloaded systemd since it wrote the file (the switch); a key systemd does not
+        # know is logged by PID 1 with the file's name.
+        logged = self.box.run(f"journalctl -b --no-pager -o cat _PID=1 2>/dev/null | grep -F {CRASH_DROPIN} || true").stdout
+        if logged.strip():
+            raise Failure(f"crash: systemd warned about {CRASH_DROPIN}: {logged.strip()}")
+        self.ok("crash", f"systemd {version}: {want} in {CRASH_DROPIN}, no warning from PID 1")
+
+    def toolchain(self) -> None:
+        listed = self.box.run(f"cat {BUILD_LIST}", check=False)
+        if listed.returncode == 0:
+            raise Failure(f"toolchain: {BUILD_LIST} is still there: {listed.stdout.split()}")
+        after = self.installed(TOOLCHAIN)
+        if after != self.toolchain_before:
+            raise Failure(f"toolchain: installed before the role {sorted(self.toolchain_before)}, after {sorted(after)}")
+        manual = self.box.run("apt-mark showmanual zlib1g-dev").stdout.split()
+        if manual != ["zlib1g-dev"]:
+            raise Failure(f"toolchain: zlib1g-dev is no longer marked manual: {manual}")
+        what = "the build packages the role installed are gone" if self.expect_backport else "no build"
+        self.ok("toolchain", f"{what}; installed before and still: {', '.join(sorted(after))}")
 
     def pq(self) -> None:
         # The runner's own address must not get banned by the refusals below; the ban scenario
@@ -420,6 +479,44 @@ class Suite:
             raise Failure(f"{name}: exit {rc}, recap {recap}:\n{out[-6000:]}\n{changed}")
         self.ok(name, f"second run over the post-quantum key: {recap}")
 
+    def upgrade(self) -> None:
+        # The role's own reading of ssh.socket (sshd.yml): absent when the distribution has none.
+        state = ("if systemctl cat ssh.socket >/dev/null 2>&1; then systemctl is-enabled ssh.socket || true; "
+                 "else echo absent; fi")
+        links = "find /etc/systemd/system -name ssh.socket -printf '%p -> %l\\n' | sort"
+        socket_before = self.box.run(state).stdout.strip()
+        links_before = self.box.run(links).stdout
+        self.hold_apt()
+        try:
+            # A newer openssh-server in the archive by now makes it a real upgrade; fine as well.
+            p = self.box.run("apt-get update -q >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "
+                             "--reinstall -o Dpkg::Options::=--force-confold openssh-server 2>&1", timeout=900)
+        finally:
+            self.box.run("systemctl start apt-daily.timer apt-daily-upgrade.timer")
+        if "Setting up openssh-server" not in p.stdout:
+            raise Failure(f"upgrade: openssh-server's maintainer scripts did not run:\n{p.stdout[-3000:]}")
+        socket = self.box.run(state).stdout.strip()
+        active = self.box.run("systemctl is-active ssh.socket || true").stdout.strip()
+        links_after = self.box.run(links).stdout
+        if socket != socket_before or socket not in ("masked", "absent") or active == "active" \
+                or links_after != links_before:
+            raise Failure(f"upgrade: ssh.socket {socket_before} -> {socket}, {active}; links before:\n"
+                          f"{links_before}after:\n{links_after}{p.stdout[-3000:]}")
+        wait_port(self.box.ip, 22)
+        deadline = time.time() + 30
+        while (unit := self.box.run("systemctl is-active ssh.service || true").stdout.strip()) != "active":
+            if time.time() > deadline:
+                raise Failure(f"upgrade: ssh.service {unit} after the reinstall")
+            time.sleep(1)
+        if self.sshd() not in self.box.run("systemctl show -p ExecStart --value ssh.service").stdout:
+            raise Failure("upgrade: ssh.service no longer runs the role's sshd")
+        login = self.login(command="echo pq-ok")
+        if login.returncode != 0 or "pq-ok" not in login.stdout:
+            raise Failure(f"upgrade: post-quantum login exit {login.returncode}: {login.stderr[-1500:]}")
+        version = self.box.run("dpkg-query -W -f='${Version}' openssh-server").stdout.strip()
+        self.ok("upgrade", f"openssh-server {version} reinstalled, its scripts ran: ssh.socket still {socket}, "
+                           f"{active}, same links; ssh.service on {self.sshd()}, post-quantum login works")
+
     def stray(self) -> None:
         sshd = self.sshd()
         self.box.run(f"systemctl stop ssh.service && {sshd} -f /etc/ssh/paseka/sshd_config")
@@ -491,8 +588,11 @@ class Suite:
             self.refused_runs()
             self.lockout()
             self.first()
+            self.crash()
+            self.toolchain()
             self.pq()
             self.idempotent("idempotent", {})
+            self.upgrade()
             self.stray()
             self.manual()
             self.ban()

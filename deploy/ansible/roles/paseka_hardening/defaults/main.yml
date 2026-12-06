@@ -52,6 +52,14 @@ paseka_hardening_openssh_version: "10.6p2"
 paseka_hardening_openssh_sha256: 9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
 paseka_hardening_openssh_url: "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-{{ paseka_hardening_openssh_version }}.tar.gz"
 paseka_hardening_openssh_prefix: "/opt/paseka-openssh/{{ paseka_hardening_openssh_version }}"
+# Once the backport is built, remove the build packages the role installed for it (the compiler,
+# the -dev packages and what they pulled in), only those that were not on the host before. Off
+# keeps them; their list stays in /usr/local/src/paseka-openssh/build-packages for a later run.
+paseka_hardening_openssh_build_cleanup: true
+
+# Reboot instead of freezing when systemd (PID 1) crashes: a drop-in in /etc/systemd/system.conf.d,
+# live from the next boot or daemon-reload. Off removes it.
+paseka_hardening_crash_reboot: true
 
 # The firewall: everything inbound is dropped but loopback, replies, ICMP, DHCP replies, ssh and
 # these ports.
