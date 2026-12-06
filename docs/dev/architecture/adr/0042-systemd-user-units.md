@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-20
 Affects: deploy/systemd, deploy/install.sh, ci/units_run.py, ci/release.sh, ci/install_run.py, .github/workflows/ci.yml, crates/engine, crates/channels
+Amended by: ADR-0170 (sections 6 and 7: the engine drains at SIGTERM, `KillMode=mixed` and `TimeoutStopSec=180s`).
 
 ## Context
 

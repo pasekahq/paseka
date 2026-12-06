@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: contract:C6, contract:C1, contract:C8, crates/engine, dep:rustix
-Amended by: ADR-0036 (the inbox delivery: `inject` runs the core's model text, the free owner session, the retry delay, turn-end detection and the ack); ADR-0037 (the durable delivery record of `inject`, C6 0.6.0, C8 0.5.0).
+Amended by: ADR-0036 (the inbox delivery: `inject` runs the core's model text, the free owner session, the retry delay, turn-end detection and the ack); ADR-0037 (the durable delivery record of `inject`, C6 0.6.0, C8 0.5.0); ADR-0170 (section 8: `serve` drains at SIGTERM or SIGINT).
 
 ## Context
 

@@ -17,7 +17,10 @@
 //! `answer_detached`, one more turn on the owner's answer to its card's question, reach it by its
 //! id, and `steer_turn` queues a steer for a running turn's next model request (ADR-0140).
 //! The journal's record of a detached turn answers for it once memory no longer holds it, and
-//! [`lose_detached`] ends `lost` at the start every one a stop left running.
+//! [`lose_detached`] ends `lost` at the start every one a stop left running. A stop drains the
+//! server ([`Stopper::drain`], ADR-0170): no turn starts any more, the running turns go on to
+//! their end within a bound and the attached ones still running then are interrupted, and the
+//! outcome of each ended turn is waited for until its reader took it.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -106,6 +109,44 @@ pub const TITLE_CHARS: usize = 80;
 pub const DESCRIPTION_CHARS: usize = 400;
 /// Most tool names a turn's [`Progress`] keeps, the latest.
 pub const KEPT_TOOLS: usize = 32;
+/// The message of a C6 call refused because it would start a turn while the server drains.
+pub const STOPPING: &str = "the engine is stopping; send it again once the engine is back";
+
+/// How a stop drains the server (ADR-0170).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drain {
+    /// How long the running turns, attached and detached, may go on to their end.
+    pub bound: Duration,
+    /// How long the attached turns interrupted at the bound may take to unwind and journal.
+    pub unwind: Duration,
+    /// How long after its end the outcome of a turn is waited for: its last event read by a
+    /// `turn_events` page, or for an inbox turn its delivery read by a `status`.
+    pub handoff: Duration,
+    /// How long the connection being served then may still take.
+    pub linger: Duration,
+}
+
+impl Drain {
+    /// The deployed drain: 120 s, the wait `deploy/bootstrap.sh` gives the owner's turn, 10 s to
+    /// unwind (the tool groups' kill grace and wait, the gateway cancel), 15 s for the channel
+    /// to send an answer and report it and for the inbox to read it, and [`READ_TIMEOUT`]. The
+    /// units' `TimeoutStopSec=` covers their sum.
+    pub const DEFAULT: Self = Self {
+        bound: Duration::from_secs(120),
+        unwind: Duration::from_secs(10),
+        handoff: Duration::from_secs(15),
+        linger: READ_TIMEOUT,
+    };
+}
+
+/// What a drain left behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drained {
+    /// The attached turns it interrupted at the bound.
+    pub interrupted: usize,
+    /// The turns still running as it ended, attached ones that did not unwind and detached ones.
+    pub cut: usize,
+}
 
 /// The hand-off line of a detached turn in `language`.
 pub fn hand_off(language: Language) -> &'static str {
@@ -668,6 +709,9 @@ impl Shared {
                 tickets: 0,
                 holds: HashMap::new(),
                 inbox_hold: None,
+                draining: false,
+                stopped: false,
+                serving: false,
             }),
             appended: Condvar::new(),
             runner,
@@ -695,6 +739,12 @@ struct Lanes {
     /// The ticket of the `inbox_turns` request that waits for the owner session's next inbox
     /// turn on a connection still open.
     inbox_hold: Option<u64>,
+    /// A stop drains the server: no turn starts (ADR-0170).
+    draining: bool,
+    /// The drain ended: [`Server::run`] serves no connection any more.
+    stopped: bool,
+    /// [`Server::run`] serves a connection now.
+    serving: bool,
 }
 
 impl Lanes {
@@ -872,6 +922,69 @@ impl Lanes {
         }
         Some(page)
     }
+
+    /// Marks the kept turn `turn` of `session` read to its last event; whether a drain waits.
+    fn served(&mut self, session: &str, turn: &str) -> bool {
+        let kept = self
+            .sessions
+            .get_mut(session)
+            .and_then(|lane| lane.ended.iter_mut().find(|k| k.report.turn == turn));
+        if let Some(kept) = kept {
+            kept.served = true;
+        }
+        self.draining
+    }
+
+    /// Marks the delivery of the kept inbox turn `turn` of `session` read, when it has one;
+    /// whether a drain waits.
+    fn delivery_read(&mut self, session: &str, turn: &str) -> bool {
+        let inbox = self
+            .sessions
+            .get_mut(session)
+            .and_then(|lane| lane.ended.iter_mut().find(|k| k.report.turn == turn))
+            .filter(|kept| kept.report.delivery.is_some())
+            .and_then(|kept| kept.inbox.as_mut());
+        if let Some(inbox) = inbox {
+            inbox.read = true;
+        }
+        self.draining
+    }
+
+    /// The turns running attached in a lane and the detached turns running.
+    fn running(&self) -> (usize, usize) {
+        let attached = self
+            .sessions
+            .values()
+            .filter(|lane| lane.running.is_some())
+            .count();
+        let detached = self
+            .detached
+            .iter()
+            .filter(|d| d.record.ending.is_none())
+            .count();
+        (attached, detached)
+    }
+
+    /// Interrupts every turn running attached in a lane; how many it interrupted.
+    fn interrupt_attached(&self) -> usize {
+        self.sessions
+            .values()
+            .filter_map(|lane| lane.running.as_ref())
+            .filter(|running| running.interrupt.interrupt())
+            .count()
+    }
+
+    /// When the earliest wait for the outcome of a kept turn ends: of the turns not
+    /// [`Kept::settled`] that ended less than `handoff` before `now`; none without one.
+    fn handoff(&self, now: Instant, handoff: Duration) -> Option<Instant> {
+        self.sessions
+            .values()
+            .flat_map(|lane| &lane.ended)
+            .filter(|kept| !kept.settled())
+            .map(|kept| kept.at + handoff)
+            .filter(|until| *until > now)
+            .min()
+    }
 }
 
 /// Journals the end of the last run of `detached`, which ended at `ended`, as its status says; a
@@ -907,6 +1020,8 @@ struct Inbox {
     handovers: u8,
     /// Whether a `report_delivery` named it while it was handed over, stored or not.
     reported: bool,
+    /// Whether a `status` answered its stored delivery.
+    read: bool,
 }
 
 impl Inbox {
@@ -969,6 +1084,7 @@ impl Running {
                 handover: Handover::Waiting,
                 handovers: 0,
                 reported: false,
+                read: false,
             }),
         }
     }
@@ -1016,6 +1132,8 @@ impl Running {
             report,
             events,
             inbox: self.inbox,
+            at: Instant::now(),
+            served: false,
         }
     }
 
@@ -1136,6 +1254,32 @@ struct Kept {
     events: Vec<TurnEvent>,
     /// Its event and handover when it is an inbox turn; a dropped turn never is one.
     inbox: Option<Inbox>,
+    /// When it ended or was dropped.
+    at: Instant,
+    /// Whether a `turn_events` page that holds its last event was answered.
+    served: bool,
+}
+
+impl Kept {
+    /// The turn `turn` dropped from its queue at `ended`, before it ran.
+    fn dropped(turn: TurnId, ended: f64) -> Self {
+        Self {
+            report: TurnReport {
+                ended: Some(ended),
+                ..bare_report(turn, TurnState::Dropped)
+            },
+            events: vec![event(1, TurnEventType::Dropped)],
+            inbox: None,
+            at: Instant::now(),
+            served: false,
+        }
+    }
+
+    /// Whether its outcome reached its reader (ADR-0170): an inbox turn's delivery read by a
+    /// `status`, any other turn's last event by a `turn_events` page.
+    fn settled(&self) -> bool {
+        self.inbox.as_ref().map_or(self.served, |inbox| inbox.read)
+    }
 }
 
 /// One session key's turns.
@@ -1269,15 +1413,42 @@ impl Server {
     }
 
     /// Serves connections one at a time, blocking in `accept`; returns only on an accept
-    /// failure other than an aborted connection.
+    /// failure other than an aborted connection. Once a drain has ended it closes every
+    /// connection unserved, and the drain waits for the one it serves (ADR-0170).
     pub fn run(&self, listener: &UnixListener) -> io::Error {
         loop {
             match listener.accept() {
-                Ok((stream, _)) => self.serve(&stream),
+                Ok((stream, _)) => {
+                    if self.enter() {
+                        self.serve(&stream);
+                        self.leave();
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {}
                 Err(e) => return e,
             }
         }
+    }
+
+    /// Marks a connection served now; false once a drain has ended.
+    fn enter(&self) -> bool {
+        let mut lanes = lock(&self.shared.lanes);
+        lanes.serving = !lanes.stopped;
+        lanes.serving
+    }
+
+    /// Marks the connection served, waking a drain that waits for it.
+    fn leave(&self) {
+        let mut lanes = lock(&self.shared.lanes);
+        lanes.serving = false;
+        if lanes.draining {
+            self.shared.appended.notify_all();
+        }
+    }
+
+    /// The handle that drains this server at a stop.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(Arc::clone(&self.shared))
     }
 
     /// Serves one accepted connection: checks the peer uid before reading, then reads one
@@ -1386,7 +1557,8 @@ impl Server {
     }
 
     /// Answers `turn_events` at once when its page is ready, else hands `stream` to a thread
-    /// that waits for it; a request releases the held one of the same turn.
+    /// that waits for it; a request releases the held one of the same turn. A page that holds
+    /// the last event of an ended or dropped turn marks it read, which a drain waits for.
     fn turn_events(&self, stream: &UnixStream, input: Value) -> Result<Option<Reply>, Reply> {
         let request: TurnEventsRequest =
             serde_json::from_value(input).map_err(|_| invalid_body())?;
@@ -1402,7 +1574,12 @@ impl Server {
             (ticket, lanes.page(&request, ticket))
         };
         if let Some(page) = ready {
-            return page_reply(&request.turn, page).map(Some);
+            let (reply, ends) = page_reply(&request.turn, page)?;
+            // Written after this returns, while [`Server::run`] holds `serving`.
+            if ends && lock(&self.shared.lanes).served(&request.session, &request.turn) {
+                self.shared.appended.notify_all();
+            }
+            return Ok(Some(reply));
         }
         let turn = request.turn.clone();
         let failed = || {
@@ -1417,8 +1594,13 @@ impl Server {
         std::thread::Builder::new()
             .spawn(move || {
                 let page = hold(&shared, &request, ticket);
-                let reply = page_reply(&request.turn, page).unwrap_or_else(|e| e);
-                send(&held, &reply, timeout);
+                let (reply, ends) = page_reply(&request.turn, page).unwrap_or_else(|e| (e, false));
+                if send(&held, &reply, timeout)
+                    && ends
+                    && lock(&shared.lanes).served(&request.session, &request.turn)
+                {
+                    shared.appended.notify_all();
+                }
             })
             .map_err(|_| failed())?;
         Ok(None)
@@ -1575,10 +1757,13 @@ impl Server {
             .map_err(|_| error(ErrorCode::Internal, "journal read failed"))
     }
 
-    /// Whether the owner session is free for an inbox turn: it runs and queues none, a channel
-    /// holds `inbox_turns` for it and its key is `journaled` (`Bridge.tick`, `Bridge.blocked`).
+    /// Whether the owner session is free for an inbox turn: the server does not drain, the
+    /// session runs and queues none, a channel holds `inbox_turns` for it and its key is
+    /// `journaled` (`Bridge.tick`, `Bridge.blocked`). A draining server refuses the event, which
+    /// stays in the inbox for the next start (ADR-0170).
     fn free(&self, lanes: &Lanes, journaled: bool) -> bool {
         journaled
+            && !lanes.draining
             && lanes.inbox_hold.is_some()
             && !lanes.sessions.get(&self.owner).is_some_and(Lane::busy)
     }
@@ -1811,7 +1996,8 @@ impl Server {
         })
     }
 
-    /// The status `request` asks for; a journal read is given up at `deadline`.
+    /// The status `request` asks for; a journal read is given up at `deadline`. An inbox turn
+    /// answered with its delivery has its outcome read, which a drain waits for (ADR-0170).
     fn status(&self, request: StatusRequest, deadline: Instant) -> Result<SessionStatus, Reply> {
         let journal = &self.journal;
         let failed = |_| error(ErrorCode::Internal, "journal read failed");
@@ -1824,10 +2010,10 @@ impl Server {
                 .unwrap_or_else(|| self.route.clone()),
         };
         let mut status = {
-            let lanes = lock(&self.shared.lanes);
+            let mut lanes = lock(&self.shared.lanes);
             let lane = lanes.sessions.get(&request.session);
             let running = lane.and_then(|lane| lane.running.as_ref());
-            SessionStatus {
+            let status = SessionStatus {
                 running: running.is_some(),
                 since: running
                     .map(|r| r.since)
@@ -1836,9 +2022,19 @@ impl Server {
                 queue_depth: lane.map_or(0, |lane| lane.queue.len() as u64),
                 route,
                 last_turn: lane.and_then(Lane::last_turn).cloned(),
-                turn: request.turn.map(|id| lanes.report(&request.session, &id)),
+                turn: request
+                    .turn
+                    .as_deref()
+                    .map(|id| lanes.report(&request.session, id)),
                 session: request.session,
+            };
+            // The inbox reads the delivery of its turn here and settles the event by it.
+            if let Some(turn) = status.turn.as_ref().filter(|t| t.delivery.is_some())
+                && lanes.delivery_read(&status.session, &turn.turn)
+            {
+                self.shared.appended.notify_all();
             }
+            status
         };
         if status.last_turn.is_none() {
             let stored = journal
@@ -1858,9 +2054,13 @@ impl Server {
     }
 
     /// Starts `turn` when its session runs none, else queues it behind the session's turns
-    /// (`_queue_or_replace_pending_event`, `_enqueue_fifo`); a full queue refuses it.
+    /// (`_queue_or_replace_pending_event`, `_enqueue_fifo`); a full queue refuses it, and a
+    /// draining server answers [`STOPPING`] (ADR-0170).
     fn submit(&self, turn: SubmitTurnRequest) -> Result<SubmitTurnResponse, Reply> {
         let mut lanes = lock(&self.shared.lanes);
+        if lanes.draining {
+            return Err(error(ErrorCode::Internal, STOPPING));
+        }
         let busy = lanes
             .sessions
             .get(&turn.session)
@@ -2054,14 +2254,7 @@ impl Server {
         };
         let dropped = fired.as_ref().and_then(|_| lane.queue.pop_front());
         let dropped = dropped.map(|(id, _)| {
-            lane.keep(Kept {
-                report: TurnReport {
-                    ended: Some(now()),
-                    ..bare_report(id.clone(), TurnState::Dropped)
-                },
-                events: vec![event(1, TurnEventType::Dropped)],
-                inbox: None,
-            });
+            lane.keep(Kept::dropped(id.clone(), now()));
             self.shared.appended.notify_all();
             id
         });
@@ -2234,9 +2427,13 @@ impl Server {
     }
 
     /// Runs detached turn `turn` once more under its id as a new turn of its background session
-    /// on a thread of its own, as `again` says; its status then.
+    /// on a thread of its own, as `again` says; its status then. A draining server answers
+    /// [`STOPPING`] (ADR-0170).
     fn again(&self, turn: &str, again: Again<'_>) -> Result<DetachedStatus, Reply> {
         let mut lanes = lock(&self.shared.lanes);
+        if lanes.draining {
+            return Err(error(ErrorCode::Internal, STOPPING));
+        }
         let Some(detached) = lanes.detached_by_id(turn) else {
             drop(lanes);
             let journaled = self.journaled(turn)?;
@@ -2307,6 +2504,92 @@ impl Server {
     }
 }
 
+/// Drains the server of [`Server::stopper`] at a stop (ADR-0170).
+#[derive(Clone)]
+pub struct Stopper(Arc<Shared>);
+
+impl Stopper {
+    /// Drains the server as `drain` says and returns once the process may exit, one stderr line
+    /// at its start and one at the bound. From the call on no turn starts: `submit_turn`,
+    /// `rerun_detached` and `answer_detached` answer [`STOPPING`], `inject` is refused as by a
+    /// busy owner session and `is_idle` answers busy, so the inbox keeps its event for the next
+    /// start, and a queued turn stays queued. The running turns, attached and detached, go on
+    /// to their end until `drain.bound`; then the attached ones are interrupted and have
+    /// `drain.unwind` to be journaled, and the detached ones are left to the next start, which
+    /// ends them `lost`. Each turn that ended less than `drain.handoff` ago is waited for until
+    /// its outcome is read ([`Kept::settled`]), and the connection being served for at most
+    /// `drain.linger`. Then the server serves no connection any more. Waits without a timer
+    /// but these deadlines, woken by every turn's end, page and delivery read.
+    pub fn drain(&self, drain: &Drain) -> Drained {
+        let shared = &self.0;
+        let bound = Instant::now() + drain.bound;
+        let mut lanes = lock(&shared.lanes);
+        lanes.draining = true;
+        let (attached, detached) = lanes.running();
+        let queued: usize = lanes.sessions.values().map(|lane| lane.queue.len()).sum();
+        eprintln!(
+            "paseka-engine: stopping: {attached} attached and {detached} detached turns may run \
+             to their end within {} s; {queued} queued turns do not start",
+            drain.bound.as_secs()
+        );
+        let mut interrupted = None;
+        let mut linger = None;
+        loop {
+            let now = Instant::now();
+            if interrupted.is_none() && now >= bound {
+                let fired = lanes.interrupt_attached();
+                if fired > 0 {
+                    eprintln!(
+                        "paseka-engine: stop bound reached: {fired} running turns interrupted"
+                    );
+                }
+                interrupted = Some((fired, now + drain.unwind));
+            }
+            let (attached, detached) = lanes.running();
+            let turns = match interrupted {
+                None => attached + detached,
+                Some((_, unwind)) if now < unwind => attached,
+                Some(_) => 0,
+            };
+            let handoff = lanes.handoff(now, drain.handoff);
+            if turns == 0 && handoff.is_none() {
+                let until = *linger.get_or_insert(now + drain.linger);
+                if !lanes.serving || now >= until {
+                    lanes.stopped = true;
+                    return Drained {
+                        interrupted: interrupted.map_or(0, |(fired, _)| fired),
+                        cut: attached + detached,
+                    };
+                }
+            } else {
+                linger = None;
+            }
+            let next = [
+                interrupted.is_none().then_some(bound),
+                interrupted.map(|(_, unwind)| unwind).filter(|u| *u > now),
+                handoff,
+                linger,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            lanes = match next {
+                Some(next) => {
+                    shared
+                        .appended
+                        .wait_timeout(lanes, next.saturating_duration_since(now))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => shared
+                    .appended
+                    .wait(lanes)
+                    .unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+}
+
 /// What runs a detached turn that has ended once more.
 #[derive(Debug, Clone, Copy)]
 enum Again<'a> {
@@ -2344,14 +2627,14 @@ fn start(
 }
 
 /// Runs `input` as turn `id` under `interrupt` and `detach` and then each turn its session queued
-/// meanwhile, each under handles of its own, in order, until the queue is empty or a turn is detached
-/// (`_dequeue_pending_event`, `_promote_queued_event`). A turn's outcome is decided as its handle
-/// is finished, under the handle's lock: a turn an `interrupt` claimed first ends `interrupted`,
-/// and an `interrupt` that comes later neither claims the turn nor drops the queue head. A turn
-/// appends its `interim` events while it runs in its lane, and none and no `final` once claimed
-/// (`_is_session_run_current`) or detached; a detached turn's ending goes to its record only. A
-/// runner that panics ends its turn `failed` in unwind builds. Every event appended wakes the
-/// held `turn_events`.
+/// meanwhile, each under handles of its own, in order, until the queue is empty, a turn is
+/// detached or the server drains (`_dequeue_pending_event`, `_promote_queued_event`). A turn's
+/// outcome is decided as its handle is finished, under the handle's lock: a turn an `interrupt`
+/// claimed first ends `interrupted`, and an `interrupt` that comes later neither claims the turn
+/// nor drops the queue head. A turn appends its `interim` events while it runs in its lane, and
+/// none and no `final` once claimed (`_is_session_run_current`) or detached; a detached turn's
+/// ending goes to its record only. A runner that panics ends its turn `failed` in unwind builds.
+/// Every event appended wakes the held `turn_events`.
 fn drive(
     shared: &Arc<Shared>,
     mut id: TurnId,
@@ -2382,11 +2665,17 @@ fn drive(
             shared.appended.notify_all();
             return;
         }
+        let draining = lanes.draining;
         let lane = lanes.sessions.entry(session).or_default();
         if let Some(running) = lane.running.take() {
             lane.keep(running.end(ending, ended));
         }
-        let next = lane.queue.pop_front();
+        // A draining server starts no turn; the queue stays until the process ends (ADR-0170).
+        let next = if draining {
+            None
+        } else {
+            lane.queue.pop_front()
+        };
         if let Some((next, queued)) = &next {
             let background = background(&lanes.detached, queued, ended);
             let running = Running::new(next.clone(), ended, None, background);
@@ -2555,9 +2844,9 @@ fn detach_at(
 /// it still runs in its lane, its runner still holds its seat and no `interrupt` claimed it: its
 /// home moved to a background session with the request and `hand_off` journaled in its session as
 /// one turn, its events ended with `detached`, its record kept and its session's next queued turn
-/// started; the texts of its interim events and the tools it called, the steps it did so far. None
-/// leaves the turn attached; a failed journal write is said in one stderr line unless the turn had
-/// already appended.
+/// started unless the server drains; the texts of its interim events and the tools it called, the
+/// steps it did so far. None leaves the turn attached; a failed journal write is said in one
+/// stderr line unless the turn had already appended.
 fn commit(
     shared: &Arc<Shared>,
     (hand_off, card, title): (&str, &str, &str),
@@ -2566,6 +2855,7 @@ fn commit(
 ) -> Option<Vec<String>> {
     let session = &input.request.session;
     let mut lanes = lock(&shared.lanes);
+    let draining = lanes.draining;
     let lane = lanes.sessions.get_mut(session)?;
     // Only a turn its runner still works on and no `interrupt` claimed: its runner holds the
     // seat until it returns, and an interrupted turn ends `interrupted`.
@@ -2602,7 +2892,12 @@ fn commit(
     detach.card.get_or_init(|| card.to_owned());
     detach.detached.store(true, Ordering::SeqCst);
     let at = now();
-    let next = lane.queue.pop_front();
+    // A draining server starts no turn (ADR-0170).
+    let next = if draining {
+        None
+    } else {
+        lane.queue.pop_front()
+    };
     let mut steps: Vec<String> = turn
         .events
         .iter()
@@ -2635,14 +2930,7 @@ fn commit(
             .sessions
             .entry(session.clone())
             .or_default()
-            .keep(Kept {
-                report: TurnReport {
-                    ended: Some(at),
-                    ..bare_report(next, TurnState::Dropped)
-                },
-                events: vec![event(1, TurnEventType::Dropped)],
-                inbox: None,
-            });
+            .keep(Kept::dropped(next, at));
     }
     shared.appended.notify_all();
     Some(steps)
@@ -2779,11 +3067,12 @@ fn hand_over(
 }
 
 /// The `200` answer of `turn`'s `events` in `state`, as many from the first as fit
-/// [`MAX_BODY`]; `500` when the first does not fit alone.
+/// [`MAX_BODY`], and whether it holds the turn's last event, `end` or `dropped`; `500` when the
+/// first does not fit alone.
 fn page_reply(
     turn: &str,
     (state, mut events): (TurnState, Vec<TurnEvent>),
-) -> Result<Reply, Reply> {
+) -> Result<(Reply, bool), Reply> {
     let unserializable = || error(ErrorCode::Internal, "answer does not serialize");
     let mut page = TurnEventsPage {
         turn: turn.to_owned(),
@@ -2809,10 +3098,16 @@ fn page_reply(
         return Err(error(ErrorCode::Internal, "an event is over 512 KiB"));
     }
     events.truncate(fit);
+    let ends = events
+        .last()
+        .is_some_and(|last| matches!(last.r#type, TurnEventType::End | TurnEventType::Dropped));
     page.events = events;
     Ok((
-        200,
-        serde_json::to_vec(&page).map_err(|_| unserializable())?,
+        (
+            200,
+            serde_json::to_vec(&page).map_err(|_| unserializable())?,
+        ),
+        ends,
     ))
 }
 

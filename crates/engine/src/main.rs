@@ -3,9 +3,9 @@
 //!
 //! `run` runs one turn of a journaled session on the qb gateway and prints the answer, and
 //! SIGINT, SIGTERM or SIGHUP interrupts that turn; `serve` runs such turns for the C6 callers
-//! of its socket; `night` runs the night gardener once (ADR-0078); `turn` is the client of the
-//! hive's executor `engine` for a detached turn (ADR-0140); `--version` prints the version;
-//! anything else is a usage error.
+//! of its socket, and SIGTERM or SIGINT drains it and exits 0 (ADR-0170); `night` runs the
+//! night gardener once (ADR-0078); `turn` is the client of the hive's executor `engine` for a
+//! detached turn (ADR-0140); `--version` prints the version; anything else is a usage error.
 
 #![forbid(unsafe_code)]
 
@@ -43,8 +43,8 @@ use paseka_engine::prompt::{
     self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host,
 };
 use paseka_engine::serve::{
-    self, Detach, Detaching, Ending, Input, Progress, PromptAnswer, PromptCall, READ_TIMEOUT,
-    Runner, TurnCard,
+    self, Detach, Detaching, Drain, Ending, Input, Progress, PromptAnswer, PromptCall,
+    READ_TIMEOUT, Runner, Stopper, TurnCard,
 };
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::plugins::{self, PluginHost};
@@ -483,8 +483,9 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
     (code, line)
 }
 
-/// Serves C6 on the configured socket until `accept` fails; the exit status and the line saying
-/// why it stopped: [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
+/// Serves C6 on the configured socket until `accept` fails or a signal drains it
+/// ([`stop_on_signals`], which exits); the exit status and the line saying why it stopped:
+/// [`EXIT_CONFIG`] when the config is refused, else [`EXIT_FAILURE`].
 #[allow(
     clippy::too_many_lines,
     reason = "the server's settings, journal, jobs and socket in start order"
@@ -581,13 +582,6 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
-    let mut out = std::io::stdout().lock();
-    if let Err(e) =
-        writeln!(out, "paseka-engine ready {}", socket.display()).and_then(|()| out.flush())
-    {
-        return fail(&format!("stdout: {e}"));
-    }
-    drop(out);
     let turns = Turns {
         config,
         route: route.clone(),
@@ -596,11 +590,57 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         jobs: jobs.clone(),
         pins,
     };
-    let e = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
+    let writer = journal.0.clone();
+    let server = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
         .with_jobs(jobs)
-        .with_detach(detaching)
-        .run(&listener);
+        .with_detach(detaching);
+    // Before the ready line, so that a caller that saw it may stop the engine with a signal.
+    if let Err(e) = stop_on_signals(server.stopper(), writer) {
+        return fail(&format!("signal handler: {e}"));
+    }
+    let mut out = std::io::stdout().lock();
+    if let Err(e) =
+        writeln!(out, "paseka-engine ready {}", socket.display()).and_then(|()| out.flush())
+    {
+        return fail(&format!("stdout: {e}"));
+    }
+    drop(out);
+    let e = server.run(&listener);
     fail(&format!("accept: {e}"))
+}
+
+/// Makes the first SIGTERM or SIGINT drain `serve` through `stopper` (ADR-0170): the signal
+/// handler writes to a socket pair whose reader thread `signals` sleeps in `read` until then,
+/// drains with [`Drain::DEFAULT`] and exits 0 with one stderr line, holding the journal's
+/// `writer` so that no write is cut. Later signals change nothing; one before this call has its
+/// default action.
+fn stop_on_signals(stopper: Stopper, writer: Writer) -> io::Result<()> {
+    let (mut reader, handler) = UnixStream::pair()?;
+    signal_hook::low_level::pipe::register(SIGTERM, handler.try_clone()?)?;
+    signal_hook::low_level::pipe::register(SIGINT, handler)?;
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            let mut byte = [0; 1];
+            loop {
+                match reader.read(&mut byte) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => break,
+                }
+            }
+            let drained = stopper.drain(&Drain::DEFAULT);
+            let line = match drained.cut {
+                0 => "paseka-engine: stopped".to_owned(),
+                cut => format!("paseka-engine: stopped; {cut} turns still running were cut"),
+            };
+            // The writer's lock is taken even when a panic poisoned it, and `exit` never returns.
+            let _ = writer.write(format_args!("stop"), |_| -> Result<(), journal::Error> {
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+                std::process::exit(0)
+            });
+        })?;
+    Ok(())
 }
 
 /// When `serve` detaches a top-level owner turn under the settings of `config`, with the

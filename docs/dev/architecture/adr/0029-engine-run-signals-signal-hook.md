@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: crates/engine, dep:signal-hook
+Amended by: ADR-0170 (section 3: `serve` drains at SIGTERM or SIGINT and exits 0).
 
 ## Context
 
