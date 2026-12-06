@@ -18,6 +18,13 @@
 # readable file bootstrap.sh beside them (a checkout), else from the source archive of TAG. The
 # base URLs are --github (or PASEKA_GITHUB, default https://github.com) and --github-api (or
 # PASEKA_GITHUB_API, default https://api.github.com).
+# Outside a checkout (read from a pipe, or a downloaded file) it first runs the release's own
+# script: it unpacks the source archive of TAG into a temporary directory, prints `running
+# bootstrap.sh of TAG` and runs that deploy/bootstrap.sh with PASEKA_BOOTSTRAP_RELEASED=1 and its
+# own arguments, --tag TAG first in an install without one and /dev/null as input when read from
+# a pipe, then removes the directory and exits with that script's status: a release always
+# installs with its own script. --release-dir, PASEKA_BOOTSTRAP_RELEASED=1 and --uninstall or
+# --qb-code-file of a readable file *.sh, such as the root record's copy, run this script itself.
 # It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
 # the current paseka.toml, else from LANG), the bot token without echo, the owner's Telegram id and
 # the bot name (Ботик for ru, Buzz for en); on a rerun Enter keeps the current language, token, id
@@ -846,20 +853,26 @@ uninstall() {
   echo "uninstalled: the kept files above hold the configuration, the bot token and the state"
 }
 
+# Sets an empty $tag to the newest release the API lists, prereleases included, and checks that
+# $tag is a release tag, failing the step release.
+release_tag() {
+  if [ -z "$tag" ]; then
+    fetch "$api/repos/$repo/releases?per_page=1" "$work/releases.json" release
+    tag=$(tr ',{}' '[\n*]' < "$work/releases.json" |
+      sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
+    [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
+  fi
+  case "$tag" in
+    "" | -* | *[!A-Za-z0-9._-]*) fail release "$tag is not a release tag" ;;
+  esac
+}
+
 # Sets $release to the unpacked release: --release-dir, or the archive of $tag (by default the
 # newest release) checked against its .sha256 line and unpacked into $work/release.
 release_step() {
   if [ -z "$release" ]; then
     need curl curl
-    if [ -z "$tag" ]; then
-      fetch "$api/repos/$repo/releases?per_page=1" "$work/releases.json" release
-      tag=$(tr ',{}' '[\n*]' < "$work/releases.json" |
-        sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
-      [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
-    fi
-    case "$tag" in
-      "" | -* | *[!A-Za-z0-9._-]*) fail release "$tag is not a release tag" ;;
-    esac
+    release_tag
     mkdir "$work/download" "$work/release"
     base=$github/$repo/releases/download/$tag
     fetch "$base/$asset" "$work/download/$asset" download
@@ -885,27 +898,42 @@ release_step() {
   release=$(cd "$release" && pwd) || fail release "cannot resolve $release"
 }
 
-# Sets $deploy to the absolute directory of install.sh, the units, paseka.toml.in and
-# bootstrap.sh: this script's when $0 is a readable file bootstrap.sh beside them, else the
-# source archive of $tag. A shell reading this script from a pipe has its own name in $0.
-deploy_step() {
+# Sets $here to the directory of this script when $0 is a readable file bootstrap.sh beside
+# install.sh, paseka.toml.in and systemd/ (a checkout, or an unpacked source archive), else to
+# nothing. A shell reading this script from a pipe has its own name in $0.
+checkout() {
   here=""
   case "$0" in
     bootstrap.sh | */bootstrap.sh)
       if [ -f "$0" ] && [ -r "$0" ]; then here=$(dirname "$0"); fi ;;
   esac
-  if [ -n "$here" ] && [ -f "$here/install.sh" ] && [ -f "$here/paseka.toml.in" ] && [ -d "$here/systemd" ]; then
+  if [ -z "$here" ] || [ ! -f "$here/install.sh" ] || [ ! -f "$here/paseka.toml.in" ] || [ ! -d "$here/systemd" ]; then
+    here=""
+  fi
+}
+
+# Unpacks the source archive of $tag into $work/source and sets $deploy to its deploy/, which
+# must hold install.sh, paseka.toml.in and bootstrap.sh.
+source_step() {
+  mkdir "$work/source"
+  fetch "$github/$repo/archive/refs/tags/$tag.tar.gz" "$work/source.tar.gz" source
+  reason=$(tar -xzf "$work/source.tar.gz" -C "$work/source" 2>&1) ||
+    fail source "cannot unpack the source archive of $tag: $reason"
+  set -- "$work/source"/*
+  { [ "$#" -eq 1 ] && [ -f "$1/deploy/install.sh" ] && [ -f "$1/deploy/paseka.toml.in" ] &&
+    [ -f "$1/deploy/bootstrap.sh" ]; } ||
+    fail source "the source archive of $tag holds no deploy/install.sh, deploy/paseka.toml.in and deploy/bootstrap.sh"
+  deploy=$1/deploy
+}
+
+# Sets $deploy to the absolute directory of install.sh, the units, paseka.toml.in and
+# bootstrap.sh: this script's in a checkout, else the source archive of $tag.
+deploy_step() {
+  checkout
+  if [ -n "$here" ]; then
     deploy=$(cd "$here" && pwd) || fail source "cannot resolve $here"
   elif [ -n "$tag" ]; then
-    mkdir "$work/source"
-    fetch "$github/$repo/archive/refs/tags/$tag.tar.gz" "$work/source.tar.gz" source
-    reason=$(tar -xzf "$work/source.tar.gz" -C "$work/source" 2>&1) ||
-      fail source "cannot unpack the source archive of $tag: $reason"
-    set -- "$work/source"/*
-    { [ "$#" -eq 1 ] && [ -f "$1/deploy/install.sh" ] && [ -f "$1/deploy/paseka.toml.in" ] &&
-      [ -f "$1/deploy/bootstrap.sh" ]; } ||
-      fail source "the source archive of $tag holds no deploy/install.sh, deploy/paseka.toml.in and deploy/bootstrap.sh"
-    deploy=$1/deploy
+    source_step
   else
     fail source "with --release-dir, run deploy/bootstrap.sh of a checkout, whose deploy/install.sh installs the release"
   fi
@@ -2122,9 +2150,73 @@ root_main() {
   echo "installed for the account $user, profile $profile$where, with qb's gateway $gw and route main; systemctl as root: ${calls:-no call}"
 }
 
+# Sets $tag, $github and $api from the flags $@ over their defaults, $install to 0 for
+# --uninstall or --qb-code-file, and $resolve to 0 for --release-dir or a last flag that lacks its
+# value. A light scan: main's flag loop checks the flags.
+released_flags() {
+  tag="" install=1 resolve=1
+  github=${PASEKA_GITHUB:-https://github.com}
+  api=${PASEKA_GITHUB_API:-https://api.github.com}
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --release-dir) resolve=0; return 0 ;;
+      --uninstall) install=0 ;;
+      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url)
+        if [ "$#" -lt 2 ]; then resolve=0; return 0; fi
+        case "$1" in
+          --tag) tag=$2 ;;
+          --github) github=$2 ;;
+          --github-api) api=$2 ;;
+          --qb-code-file) install=0 ;;
+        esac
+        shift ;;
+    esac
+    shift
+  done
+}
+
+# Runs the bootstrap.sh of the release it installs, so a newer script (main's, read from a pipe)
+# never drives an older release's install.sh. It returns, and this script runs on, when $0 is the
+# bootstrap.sh of a checkout or of an unpacked source archive, when PASEKA_BOOTSTRAP_RELEASED=1
+# marks the script it starts, with --release-dir, and when a readable file *.sh runs --uninstall
+# or --qb-code-file, which install no release: the copy bootstrap.NAME.sh of the root record
+# runs both, as NAME under env -i or as root under sudo. Otherwise it takes --tag, else the newest
+# release, unpacks the tag's source archive into a temporary directory, runs its
+# deploy/bootstrap.sh with these arguments, --tag first in an install that names none, its input
+# /dev/null when this script is read from a pipe, and exits with its status.
+released_bootstrap() {
+  [ "${PASEKA_BOOTSTRAP_RELEASED:-}" != 1 ] || return 0
+  checkout
+  [ -z "$here" ] || return 0
+  released_flags "$@"
+  [ "$resolve" -eq 1 ] || return 0
+  script_file=0
+  case "$0" in
+    *.sh) if [ -f "$0" ] && [ -r "$0" ]; then script_file=1; fi ;;
+  esac
+  if [ "$install" -eq 0 ] && [ "$script_file" -eq 1 ]; then return 0; fi
+  given=$tag
+  need curl curl
+  work=$(mktemp -d) || fail work "mktemp -d failed"
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 130' HUP INT TERM
+  release_tag
+  source_step
+  if [ "$install" -eq 1 ] && [ -z "$given" ]; then set -- --tag "$tag" "$@"; fi
+  echo "running bootstrap.sh of $tag"
+  status=0
+  if [ "$script_file" -eq 1 ]; then
+    PASEKA_BOOTSTRAP_RELEASED=1 sh "$deploy/bootstrap.sh" "$@" || status=$?
+  else
+    PASEKA_BOOTSTRAP_RELEASED=1 sh "$deploy/bootstrap.sh" "$@" < /dev/null || status=$?
+  fi
+  exit "$status"
+}
+
 # The whole run is one function, so a shell reading this script from a pipe runs nothing of a
 # truncated download.
 main() {
+  released_bootstrap "$@"
   tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
   user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from=""
   github=${PASEKA_GITHUB:-https://github.com}
