@@ -13,7 +13,13 @@ check, not for general use.
 
 ## Install
 
-On a fresh Ubuntu 24.04 host, as root, for the account that will own the assistant:
+**Step 0, recommended: harden the server.** Before installing, run the Ansible playbook
+[`deploy/ansible/hardening.yml`](deploy/ansible/README.md) from your computer: ssh keys only
+(post-quantum, OpenSSH 10.6+ on your side), no root or password logins, a firewall, fail2ban and
+automatic security updates. Root logins are off afterwards, so run the install below with `sudo`
+from the account the playbook let in.
+
+**Step 1, install.** On a fresh Ubuntu 24.04 host, as root, for the account that will own the assistant:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
