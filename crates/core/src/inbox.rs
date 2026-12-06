@@ -595,6 +595,20 @@ impl Inbox {
         Ok(changed == 1)
     }
 
+    /// Settles the `leased` event `id` holding `lease` as `done` with outcome `silent` without
+    /// a turn: the delivery loop's path for a kind that takes none (ADR-0169). The Python store
+    /// has no such step. True when that row changed.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn settle_without_turn(&mut self, id: &str, lease: &str) -> Result<bool, Error> {
+        let changed = self.conn.execute(
+            "UPDATE events SET status='done',outcome='silent' WHERE id=?1 AND lease=?2 AND status='leased'",
+            params![id, lease],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Python `ack(row, outcome)` at time `now`: settles the `processing` event `id` holding
     /// `lease` with `outcome`, status `done` for `success` and `silent`, else the outcome
     /// itself; `deferred` becomes available at `now +` [`DEFER_SECONDS`]. True when that row

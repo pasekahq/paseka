@@ -1,7 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The owner inbox delivery loop of `paseka-inbox serve` with `inbox.deliver` (ADR-0036 sections
 //! 1 to 3 and 7): the single consumer of a root, taking each claimable event into the engine's
-//! owner session over C6 and settling it from the turn's report. After a C1 `pull` it also
+//! owner session over C6 and settling it from the turn's report; a `garden_miss` takes no turn
+//! and is settled `silent` at its claim (ADR-0169). After a C1 `pull` it also
 //! publishes the engine's ended background jobs as `job_result` events (ADR-0102), and it hands
 //! each event that ended `uncertain` to the agent as an event of its own (ADR-0135).
 
@@ -251,7 +252,8 @@ impl Consumer {
     }
 
     /// One step of `Bridge.tick`: follow the turn in flight, or replay an unanswered
-    /// `inject`, or recover, check `ENABLED`, the engine's owner session, claim and inject.
+    /// `inject`, or recover, check `ENABLED`, the engine's owner session, claim and inject, or
+    /// settle a claimed event of a kind that takes no turn ([`takes_turn`]).
     fn step(&mut self) -> Result<Wait, Failed> {
         if self
             .pull
@@ -292,10 +294,18 @@ impl Consumer {
         if !idle.is_ok_and(|status| status.idle) {
             return Ok(Wait::Tick);
         }
-        match self.inbox.claim(now()?, self.pace.lease_ttl)? {
-            Some(row) => self.inject(claimed(&row)?),
-            None => Ok(Wait::Now),
+        let Some(row) = self.inbox.claim(now()?, self.pace.lease_ttl)? else {
+            return Ok(Wait::Now);
+        };
+        let kind = packet_kind(&row)?;
+        if takes_turn(&kind) {
+            return self.inject(claimed(&row, kind)?);
         }
+        let lease = row.lease.as_deref().ok_or(Failed)?;
+        if !self.inbox.settle_without_turn(&row.id, lease)? {
+            return Err(Failed);
+        }
+        Ok(Wait::Now)
     }
 
     /// Publishes each ended job the engine holds as a `job_result` event signed with the
@@ -623,11 +633,22 @@ fn uncertain_packet(id: &str, event: &UncertainEvent) -> Map<String, Value> {
     packet
 }
 
-/// The `inject` request of a claimed row: its id, the packet's `kind`, the model text, the
-/// lease and the row's `attempts` as `attempt`.
-fn claimed(row: &EventRow) -> Result<Claimed, Failed> {
+/// Whether an event of `kind` runs a turn. A `garden_miss` does not (ADR-0169): the turn whose
+/// search found nothing already had the empty answer, so the loop settles it `silent` at once
+/// and the stored row is its only record.
+fn takes_turn(kind: &str) -> bool {
+    kind != Kind::GardenMiss.as_str()
+}
+
+/// The packet's `kind` of a claimed row.
+fn packet_kind(row: &EventRow) -> Result<String, Failed> {
     let packet: Value = serde_json::from_slice(&row.packet).map_err(|_| Failed)?;
-    let kind = packet["kind"].as_str().ok_or(Failed)?.to_owned();
+    packet["kind"].as_str().map(str::to_owned).ok_or(Failed)
+}
+
+/// The `inject` request of a claimed row of `kind`: its id, the packet's `kind`, the model
+/// text, the lease and the row's `attempts` as `attempt`.
+fn claimed(row: &EventRow, kind: String) -> Result<Claimed, Failed> {
     Ok(Claimed {
         request: InjectRequest {
             event_id: row.id.clone(),

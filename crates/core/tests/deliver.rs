@@ -522,6 +522,37 @@ fn either_silence_of_a_weekly_event_acks_silent() {
 }
 
 #[test]
+fn a_garden_miss_is_settled_silent_without_a_model_turn() {
+    const MISS: &str = "garden:miss:1763290000:00ff";
+    let mut run = Run::start();
+    run.engine.script("is_idle", idle(true));
+    run.engine.script("inject", accepted());
+    run.engine.script("status", status("ended", Some("sent")));
+    run.publish(
+        MISS,
+        "garden_miss",
+        "The garden has nothing for: the shed key",
+    );
+    let row = run.wait_row(MISS, settled);
+    assert_eq!(state(&row), ("done", Some("silent"), 1));
+    assert_eq!(row.session_id, None);
+    assert_eq!(row.available, 0.0);
+
+    // The next event still takes its turn, and it is the only turn the engine is asked for.
+    run.publish("evt:2", "task_result", "The nightly backup finished.");
+    let next = run.wait_row("evt:2", settled);
+    assert_eq!(state(&next), ("done", Some("success"), 1));
+    let injected: Vec<Value> = run
+        .engine
+        .calls("inject")
+        .into_iter()
+        .map(|(body, _)| body)
+        .collect();
+    assert_eq!(injected.len(), 1, "{injected:?}");
+    assert_eq!(injected[0]["event_id"], "evt:2");
+}
+
+#[test]
 fn a_dropped_or_unknown_turn_acks_uncertain() {
     for turn in ["dropped", "unknown"] {
         let (row, _) = settle("task_result", status(turn, None));
