@@ -352,9 +352,11 @@ fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_
     let config = dir.0.join("paseka.toml");
     fs::write(&config, format!("[stash]\ndir = \"{}\"\n", stash.display())).expect("config");
     let checks = Checks::start();
-    let google = "ok google: not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot \
-                  /secret GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client \
-                  from Google Cloud Console";
+    let google = format!(
+        "ok google: not connected: no GOOGLE_OAUTH_CLIENT in the stash, send the bot /secret \
+         GOOGLE_OAUTH_CLIENT with the JSON of a Web application OAuth client from Google Cloud \
+         Console; {GOOGLE_ADDS}"
+    );
     let last = |checks: &Checks| {
         let (_, stdout) = doctor_on(&dir.0, &config, Some(checks));
         for secret in SECRETS {
@@ -375,10 +377,18 @@ fn the_binary_gives_each_keyed_connector_its_line_by_its_live_check_and_never_a_
     assert_eq!(
         last(&checks),
         [
-            "ok exa: not connected: no EXA_API_KEY in the stash",
-            "ok groq: not connected: no GROQ_API_KEY in the stash",
-            "ok github: not connected: no GITHUB_TOKEN in the stash",
-            "ok cloudflare: not connected: no CLOUDFLARE_API_TOKEN in the stash"
+            "ok exa: not connected: no EXA_API_KEY in the stash; adds web search and page \
+             reading for the agent (web_search, web_extract): send the bot /secret with the name \
+             EXA_API_KEY and a key from https://exa.ai",
+            "ok groq: not connected: no GROQ_API_KEY in the stash; adds speech to text of voice \
+             messages: send the bot /secret with the name GROQ_API_KEY and a Groq API key",
+            "ok github: not connected: no GITHUB_TOKEN in the stash; adds GitHub for the agent, \
+             within the token's rights: send the bot /secret with the name GITHUB_TOKEN and a \
+             personal access token (the steps are on the dashboard's Settings -> Connectors)",
+            "ok cloudflare: not connected: no CLOUDFLARE_API_TOKEN in the stash; adds Cloudflare \
+             for the agent, within the token's rights, and R2 backups: send the bot /secret with \
+             the name CLOUDFLARE_API_TOKEN and an API token (the steps are on the dashboard's \
+             Settings -> Connectors)"
         ]
     );
     assert!(checks.requests.try_recv().is_err());
@@ -462,8 +472,10 @@ fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_sec
     put_google(&stash, None);
     assert_eq!(
         google(&checks),
-        "ok google: not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on \
-         Settings -> Connectors and allow it on Google's screen"
+        format!(
+            "ok google: not connected: no GOOGLE_OAUTH_TOKEN in the stash, tick a service on \
+             Settings -> Connectors and allow it on Google's screen; {GOOGLE_ADDS}"
+        )
     );
     put_google(&stash, Some(&format!("{GMAIL} {CALENDAR}")));
     checks.answer_with(
@@ -498,13 +510,22 @@ fn the_binary_gives_google_its_line_by_its_refresh_in_each_state_and_never_a_sec
     assert_eq!(requests, ["POST /token HTTP/1.1", "POST /token HTTP/1.1"]);
 }
 
+/// What google adds, after the line of its check while it is not connected.
+const GOOGLE_ADDS: &str = "adds Gmail, Calendar, Drive, Sheets, Docs, Contacts and Tasks for the \
+                           agent (the steps are on the dashboard's Settings -> Connectors)";
+
 #[test]
 fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_todo() {
     let garmin = connectors::find("garmin").expect("garmin is in the registry");
     let none = "not connected: no GARMIN_API_KEY in the stash";
     assert_eq!(
         doctor::connector(garmin, &Checked::NotConnected(none.to_owned())),
-        ok(&format!("ok garmin: {none}"))
+        ok(&format!(
+            "ok garmin: {none}; adds steps, workouts, weigh-ins and nights from Garmin Connect: \
+             turn the plugin on with paseka plugin enable garmin and send the bot /secret with \
+             the name GARMIN_API_KEY and a Personal API key from Garmin Connect (Settings -> \
+             Personal API)"
+        ))
     );
     let passed = "connected: the key-for-token exchange at personal.connectapi.garmin.com \
                   answered HTTP 200";
@@ -521,6 +542,36 @@ fn a_connector_is_ok_when_not_connected_or_passing_and_fails_with_the_secret_tod
              that works"
         ))
     );
+}
+
+#[test]
+fn every_connector_not_connected_says_what_it_adds_and_how_to_connect_it() {
+    // The messages name only the connector: its line holds stash names, which a scanner reads as
+    // secrets.
+    for connector in connectors::CONNECTORS {
+        let name = connector.name;
+        let none = format!("not connected: no {} in the stash", connector.secret());
+        let line = doctor::connector(connector, &Checked::NotConnected(none.clone()));
+        assert!(line.ok, "{name}");
+        let offer = line
+            .text
+            .strip_prefix(&format!("ok {name}: {none}; adds "))
+            .expect(name);
+        // A header connector without its own offer would add only its title and take its key.
+        assert!(
+            !offer.starts_with(&format!("{}: ", connector.title_en)),
+            "{name}"
+        );
+        if let connectors::Check::Header(_) = connector.check {
+            let send = format!("send the bot /secret with the name {}", connector.secret());
+            assert!(offer.contains(&send), "{name}");
+        }
+        assert_eq!(
+            offer.ends_with("(the steps are on the dashboard's Settings -> Connectors)"),
+            connector.guide.is_some(),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -746,9 +797,12 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
             doctor::QB_LOGIN
         ))
     );
+    assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
     assert!(
         line.text
-            .contains("qb login --config $HOME/.config/qb/gateway.toml")
+            .ends_with(&format!("run as this account: {QB_TERMINAL}")),
+        "{}",
+        line.text
     );
 
     let unknown = doctor::qb_routes(
@@ -781,6 +835,43 @@ fn qb_fails_with_the_qb_login_todo_when_no_login_can_serve_the_turn_route() {
              1970-01-02T00:00:00Z: every login of it waits, wait for the reset or add a login \
              to the gateway"
         ))
+    );
+}
+
+/// The root command that hands the sign-in page's code#state to the waiting `qb login`.
+const QB_CODE_FILE: &str =
+    "sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -";
+/// The command for a shell of the account at a terminal.
+const QB_TERMINAL: &str = "stty -echo; qb login --config $HOME/.config/qb/gateway.toml \
+                           anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user \
+                           reload qb-gateway.service; stty echo";
+
+#[test]
+fn the_qb_login_todo_gives_the_url_and_code_first_and_ends_with_the_terminal_command() {
+    let todo = doctor::QB_LOGIN;
+    let rerun = todo
+        .find(
+            "sign the gateway in by URL and code: run the install again as root, sudo sh \
+             /var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this \
+             account",
+        )
+        .expect("the install run again");
+    let url = todo
+        .find(
+            "without a terminal it prints a URL: open it in a browser on any device, sign in \
+             with the Claude account of the subscription and within 30 minutes pipe the \
+             code#state the page shows into this command as root: ",
+        )
+        .expect("the URL");
+    let code = todo.find(QB_CODE_FILE).expect("the code");
+    let terminal = todo.find("; or, at a terminal").expect("the terminal");
+    assert!(rerun < url && url < code && code < terminal, "{todo}");
+    // The text after its one `run as this account: ` pastes into a shell of the account.
+    assert_eq!(todo.matches("run as this account: ").count(), 1, "{todo}");
+    assert_eq!(
+        todo.split_once("run as this account: ")
+            .map(|(_, command)| command),
+        Some(QB_TERMINAL)
     );
 }
 
@@ -866,9 +957,12 @@ fn qb_fails_on_a_ready_route_when_the_gateway_login_has_no_credential() {
             doctor::QB_LOGIN
         ))
     );
+    assert!(line.text.contains(QB_CODE_FILE), "{}", line.text);
     assert!(
         line.text
-            .contains("qb login --config $HOME/.config/qb/gateway.toml")
+            .ends_with(&format!("run as this account: {QB_TERMINAL}")),
+        "{}",
+        line.text
     );
 
     fs::create_dir(dir.0.join("credentials")).expect("credentials dir");
