@@ -32,8 +32,10 @@ const FAKE_FLOOR: f64 = 0.595;
 /// E15's re-implementation of the query found too, rounded down.
 const LEXICAL_FLOOR: f64 = 0.625;
 /// Recall at 5 of e5-small E15 measured on this set.
+#[cfg(feature = "native")]
 const E5_MEASURED: f64 = 0.886;
 /// How far below [`E5_MEASURED`] the real model may land.
+#[cfg(feature = "native")]
 const E5_TOLERANCE: f64 = 0.02;
 
 const NOW: i64 = 1_800_000_000;

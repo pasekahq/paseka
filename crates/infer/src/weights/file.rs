@@ -58,9 +58,7 @@ use crate::{Error, Result};
 /// The first eight bytes of a weight file.
 pub const MAGIC: [u8; 8] = *b"ULEIINFW";
 
-/// The format version this module writes and reads. Version 2 (ADR-0087 E2) added the `u8` and
-/// `f64` element types, which the tokenizer section of a model file needs; version 3 (E6c) the
-/// file's length and its content digest in the preamble. A file of version 1 or 2 is refused
+/// The format version this module writes and reads; a file of any other version is refused
 /// with a message saying to convert the model again.
 pub const VERSION: u32 = 3;
 
@@ -574,29 +572,16 @@ impl WeightFile {
 fn preamble(b: &[u8]) -> Result<(u64, [u8; 32])> {
     let len = b.len();
     let truncated = || Error::Corrupt(format!("truncated file of {len} bytes"));
-    // The version first: a file of an older version has another preamble.
+    // The version first: a file of another version may have another preamble.
     let pre = b.get(..12).ok_or_else(truncated)?;
     if pre[..8] != MAGIC {
         return Err(Error::Corrupt("not a weight file (bad magic)".into()));
     }
-    match u32::from_le_bytes([pre[8], pre[9], pre[10], pre[11]]) {
-        VERSION => {}
-        v @ (1 | 2) => {
-            let what = if v == 1 {
-                "the tokenizer section (ADR-0087 E2)"
-            } else {
-                "the content digest (ADR-0087 E6c)"
-            };
-            return Err(Error::Weights(format!(
-                "format version {v}, expected {VERSION}: the file predates {what}; convert \
-                 the model again"
-            )));
-        }
-        v => {
-            return Err(Error::Weights(format!(
-                "format version {v}, expected {VERSION}"
-            )));
-        }
+    let version = u32::from_le_bytes([pre[8], pre[9], pre[10], pre[11]]);
+    if version != VERSION {
+        return Err(Error::Weights(format!(
+            "format version {version}, expected {VERSION}: convert the model again"
+        )));
     }
     let pre = b.get(..DIGEST.end).ok_or_else(truncated)?;
     let u64_at = |at: usize| {
@@ -827,16 +812,14 @@ mod tests {
         let mut magic = good.clone();
         magic[0] = b'X';
         assert!(WeightFile::read(magic.as_slice()).is_err());
+        // A file of any other version is refused as such, not as a corrupted file.
         let mut version = good.clone();
-        version[8] = 4;
-        assert!(refused(&version).contains("version 4"));
-        // A file of version 1 (before the tokenizer section) or 2 (before the digest) is refused
-        // with its own message, not as a corrupted file.
-        for old in [1, 2] {
-            version[8] = old;
+        for other in [2, 4] {
+            version[8] = other;
             assert!(matches!(
                 WeightFile::read(version.as_slice()),
-                Err(Error::Weights(m)) if m.ends_with("convert the model again")
+                Err(Error::Weights(m))
+                    if m == format!("format version {other}, expected 3: convert the model again")
             ));
         }
         // Too short or too long against the length in the preamble: corrupted, with both.

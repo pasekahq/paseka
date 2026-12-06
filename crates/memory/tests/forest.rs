@@ -1,7 +1,6 @@
 //! The forest (ADR-0079) through the archive's public operations, on synthetic items and records
 //! in a scratch file: a put and its search, the replace of a rerun, a continuation kept beside
-//! its first part, links checked against the archive, forget and undo, and a version 4 file
-//! gaining the forest's tables without a rewrite.
+//! its first part, links checked against the archive, forget and undo.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -406,41 +405,4 @@ fn a_deleted_archive_item_leaves_the_links_of_a_hit() {
         .map(|l| l.external_id.as_str())
         .collect();
     assert_eq!(left, ["s-1/m-2"]);
-}
-
-#[test]
-fn a_version_4_file_gains_the_forest_without_a_rewrite() {
-    let dir = Scratch::new("upgrade-4");
-    let (archive, entries) = archive(&dir);
-    drop(archive);
-    let conn = Connection::open(dir.file()).unwrap();
-    conn.execute_batch(
-        "DROP TABLE forest_marks; DROP TABLE forest_fts; DROP TABLE forest_superseded; \
-         DROP TABLE forest_links; DROP TABLE forest; PRAGMA user_version = 4;",
-    )
-    .unwrap();
-    let dump = |conn: &Connection| -> Vec<(String, String, f64)> {
-        conn.prepare("SELECT external_id, id, put_at FROM entries ORDER BY rowid")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    let before = dump(&conn);
-    drop(conn);
-
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    assert_eq!(archive.items().unwrap(), 6);
-    archive
-        .forest_put(&record(&entries, "s-1", "The shed.", &["s-1/m-1"]))
-        .unwrap();
-    assert_eq!(found(&archive, "shed"), [1]);
-    drop(archive);
-    let conn = Connection::open(dir.file()).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 5);
-    assert_eq!(dump(&conn), before);
 }

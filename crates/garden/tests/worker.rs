@@ -15,7 +15,7 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -799,6 +799,8 @@ fn drain_embeddings(
 #[cfg(feature = "native")]
 #[test]
 fn moving_to_the_engines_weight_file_changes_the_model_id_and_the_worker_embeds_every_fact_again() {
+    use std::path::PathBuf;
+
     use paseka_garden::embed::ENGINE_FILE;
     use paseka_garden::serve::EmbedderSettings;
 

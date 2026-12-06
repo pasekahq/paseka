@@ -631,39 +631,85 @@ fn a_store_directory_of_another_uid_is_refused_and_nothing_is_created() {
 }
 
 #[test]
-fn a_version_1_file_gains_the_skipped_table_and_keeps_its_items() {
-    let dir = Scratch::new("upgrade");
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    let id = archive
-        .put(&item("notes", "note-1", "orchard", b"kept"))
-        .unwrap()
-        .id;
-    drop(archive);
-    Connection::open(dir.file())
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE forest_marks; DROP TABLE forest_fts; DROP TABLE forest_superseded; \
-             DROP TABLE forest_links; DROP TABLE forest; \
-             DROP TABLE skipped; DROP TABLE chunked; DROP TABLE parts; DROP TABLE uploads; \
-             DROP TRIGGER entries_seq; DROP TRIGGER entries_seq_gone; DROP TABLE entry_seq; \
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    assert_eq!(archive.read(&id).unwrap().bytes, b"kept");
-    let page = Page {
-        source: "dialogue",
-        items: vec![],
-        skipped: vec![Skip {
-            external_id: "owner/1/0",
-            len: 1,
-            at: None,
-        }],
-        cursor: Some(1),
+fn a_file_of_another_schema_version_is_refused_and_keeps_its_version() {
+    let dir = Scratch::new("version");
+    drop(Archive::open(&dir.file(), own()).unwrap());
+    let version = || -> i64 {
+        Connection::open(dir.file())
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
     };
-    archive.pull(&page).unwrap();
-    assert_eq!(archive.skipped().unwrap().len(), 1);
+    for (found, says) in [
+        (
+            4,
+            "archive schema version 4 is older than 5, the one v0.1.0-alpha.9 writes, and no \
+             build upgrades an archive that old: remove the file or reinstall",
+        ),
+        (
+            6,
+            "archive schema version 6 is not 5, the one this build reads",
+        ),
+    ] {
+        Connection::open(dir.file())
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version = {found}"))
+            .unwrap();
+        let refused = Archive::open(&dir.file(), own()).unwrap_err();
+        assert!(
+            matches!(refused, Error::SchemaVersion(v) if v == found),
+            "{refused}"
+        );
+        assert_eq!(refused.to_string(), says);
+        assert_eq!(refused.code(), ErrorCode::StoreFailed);
+        assert_eq!(version(), found);
+    }
+}
+
+/// A new file has the schema of an archive v0.1.0-alpha.9 wrote, byte for byte: the fixture was
+/// recorded by running that release's own statements. So an archive of alpha.9 opens as it is,
+/// and a schema change that fails here must upgrade such a file instead (see `SCHEMA_VERSION`).
+#[test]
+fn a_new_file_has_the_schema_of_v0_1_0_alpha_9_so_its_archives_open_as_they_are() {
+    let dir = Scratch::new("alpha9");
+    drop(Archive::open(&dir.file(), own()).unwrap());
+    let dump = schema_dump(&Connection::open(dir.file()).unwrap());
+    assert_eq!(dump, include_str!("fixtures/archive-v0.1.0-alpha.9.schema"));
+    drop(Archive::open(&dir.file(), own()).unwrap());
+    assert_eq!(schema_dump(&Connection::open(dir.file()).unwrap()), dump);
+}
+
+/// The schema of the database at `conn` as the fixture of a release records it: `user_version`,
+/// then every `sqlite_master` row by type and name.
+fn schema_dump(conn: &Connection) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    writeln!(out, "user_version {version}").unwrap();
+    let mut rows = conn
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    let rows = rows
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (kind, name, table, sql) = row.unwrap();
+        writeln!(out, "-- {kind} {name} on {table}").unwrap();
+        match sql {
+            Some(sql) => writeln!(out, "{sql};").unwrap(),
+            None => writeln!(out, "(automatic)").unwrap(),
+        }
+    }
+    out
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -993,97 +1039,6 @@ fn delete_removes_an_item_in_parts_with_every_part() {
     );
 }
 
-/// The schema of version 2, as the archive wrote it before parts.
-const VERSION_2: &str = "
-CREATE TABLE blobs (row INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, len INTEGER NOT NULL,
-  codec TEXT NOT NULL CHECK (codec IN ('deflate', 'none')), body BLOB NOT NULL);
-CREATE TABLE entries (source TEXT NOT NULL, external_id TEXT NOT NULL,
-  id TEXT NOT NULL REFERENCES blobs (id), who TEXT, at REAL, kind TEXT NOT NULL,
-  put_at REAL NOT NULL, UNIQUE (source, external_id));
-CREATE INDEX entries_id ON entries (id);
-CREATE VIRTUAL TABLE item_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
-CREATE TABLE cursors (source TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
-CREATE TABLE deletions (row INTEGER PRIMARY KEY, deleted_at REAL NOT NULL, id TEXT NOT NULL,
-  len INTEGER NOT NULL, entries TEXT NOT NULL, reason TEXT NOT NULL, pid INTEGER NOT NULL,
-  uid INTEGER NOT NULL);
-CREATE TRIGGER blobs_immutable BEFORE UPDATE ON blobs
-  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
-CREATE TRIGGER entries_immutable BEFORE UPDATE ON entries
-  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
-CREATE TRIGGER deletions_immutable BEFORE UPDATE ON deletions
-  BEGIN SELECT RAISE(ABORT, 'the audit is never changed'); END;
-CREATE TRIGGER deletions_kept BEFORE DELETE ON deletions
-  BEGIN SELECT RAISE(ABORT, 'the audit is never removed'); END;
-CREATE TABLE skipped (row INTEGER PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
-  len INTEGER NOT NULL, at REAL, skipped_at REAL NOT NULL, UNIQUE (source, external_id));
-CREATE TRIGGER skipped_immutable BEFORE UPDATE ON skipped
-  BEGIN SELECT RAISE(ABORT, 'skipped references are immutable'); END;
-CREATE TRIGGER skipped_kept BEFORE DELETE ON skipped
-  BEGIN SELECT RAISE(ABORT, 'skipped references are never removed'); END;
-PRAGMA user_version = 2;
-";
-
-#[test]
-fn a_version_2_file_opens_without_a_rewrite_and_reads_and_takes_parts() {
-    let dir = Scratch::new("upgrade-2");
-    fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
-    fs::set_permissions(
-        dir.file().parent().unwrap(),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
-    let id = sha(b"old item");
-    {
-        let conn = Connection::open(dir.file()).unwrap();
-        conn.execute_batch(VERSION_2).unwrap();
-        conn.execute(
-            "INSERT INTO blobs (id, len, codec, body) VALUES (?1, 8, 'none', CAST('old item' AS BLOB))",
-            [&id],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO item_fts (rowid, text) VALUES (1, 'heirloom')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO entries (source, external_id, id, kind, put_at) \
-             VALUES ('notes', 'old-1', ?1, 'text/plain', 1)",
-            [&id],
-        )
-        .unwrap();
-    }
-    fs::set_permissions(dir.file(), fs::Permissions::from_mode(0o600)).unwrap();
-    let before: Vec<u8> = Connection::open(dir.file())
-        .unwrap()
-        .query_row("SELECT body FROM blobs", [], |r| r.get(0))
-        .unwrap();
-
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    assert_eq!(archive.read(&id).unwrap().bytes, b"old item");
-    assert_eq!(archive.search(&search("heirloom")).unwrap()[0].id, id);
-    let original = noise(MAX_PART + 3);
-    let big_id = sha(&original);
-    let n = send(
-        &mut archive,
-        &upload("library/i.bin", "i", &original, &big_id),
-        &original,
-        MAX_PART,
-    );
-    archive.end(n).unwrap();
-    assert_eq!(archive.items().unwrap(), 2);
-    drop(archive);
-    let conn = Connection::open(dir.file()).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 5);
-    let after: Vec<u8> = conn
-        .query_row("SELECT body FROM blobs WHERE id = ?1", [&id], |r| r.get(0))
-        .unwrap();
-    assert_eq!(after, before);
-}
-
 #[test]
 fn list_walks_a_source_by_seq_in_pages_and_leaves_other_sources_out() {
     let dir = Scratch::new("list");
@@ -1254,71 +1209,6 @@ fn a_list_page_ends_before_its_body_would_pass_the_byte_cap() {
     let one_more = serde_json::to_vec(&next.entries[0]).unwrap().len();
     assert!(body + 1 + one_more > MAX_LIST_BODY, "{body} + {one_more}");
     assert_eq!(walk(&archive, "notes", MAX_LIST_LIMIT).len(), 20);
-}
-
-#[test]
-fn a_version_3_file_numbers_its_entries_in_put_order_and_new_ones_after() {
-    let dir = Scratch::new("upgrade-3");
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    let a = archive.put(&item("notes", "a", "a", b"a")).unwrap().id;
-    archive.put(&item("notes", "b", "b", b"b")).unwrap();
-    archive.put(&item("mail", "c", "c", b"c")).unwrap();
-    drop(archive);
-    let conn = Connection::open(dir.file()).unwrap();
-    conn.execute_batch(
-        "DROP TABLE forest_marks; DROP TABLE forest_fts; DROP TABLE forest_superseded; \
-         DROP TABLE forest_links; DROP TABLE forest; \
-         DROP TRIGGER entries_seq; DROP TRIGGER entries_seq_gone; DROP TABLE entry_seq; \
-         PRAGMA user_version = 3;",
-    )
-    .unwrap();
-    // A later row put earlier: the upgrade numbers by `put_at`, then by row.
-    conn.execute(
-        "INSERT INTO entries (source, external_id, id, kind, put_at) \
-         VALUES ('notes', 'early', ?1, 'text/plain', 1)",
-        [&a],
-    )
-    .unwrap();
-    let rows = |conn: &Connection| -> Vec<(String, String, f64)> {
-        let mut st = conn
-            .prepare("SELECT external_id, id, put_at FROM entries ORDER BY rowid")
-            .unwrap();
-        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    let before = rows(&conn);
-    drop(conn);
-
-    let mut archive = Archive::open(&dir.file(), own()).unwrap();
-    let notes = walk(&archive, "notes", 2);
-    assert_eq!(names(&notes), ["early", "a", "b"]);
-    let mail = walk(&archive, "mail", 2);
-    assert_eq!(mail, [(4, "c".to_owned())]);
-    assert_eq!(
-        notes.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    archive.put(&item("mail", "d", "d", b"d")).unwrap();
-    archive.put(&item("notes", "e", "e", b"a")).unwrap();
-    assert_eq!(
-        walk(&archive, "mail", 9),
-        [(4, "c".to_owned()), (5, "d".to_owned())]
-    );
-    assert_eq!(
-        walk(&archive, "notes", 9).last().unwrap(),
-        &(6, "e".to_owned())
-    );
-    drop(archive);
-
-    let conn = Connection::open(dir.file()).unwrap();
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 5);
-    assert_eq!(rows(&conn)[..before.len()], before[..]);
-    assert!(conn.execute("UPDATE entry_seq SET seq = 99", []).is_err());
 }
 
 #[test]

@@ -130,7 +130,7 @@ debt   crates/garden/src/morph.rs 59
 debt   crates/garden/src/store.rs 7
 debt   crates/garden/src/translit.rs 51
 debt   crates/garden/tests/eval_synthetic.rs 4
-debt   crates/garden/tests/store.rs 23
+debt   crates/garden/tests/store.rs 14
 debt   crates/plugin-activity/src/entry.rs 11
 debt   crates/plugin-activity/src/kind.rs 18
 debt   crates/plugin-activity/src/report.rs 3

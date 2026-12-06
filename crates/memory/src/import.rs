@@ -281,8 +281,8 @@ impl<'a, R: BufRead> Bytes<'a, R> {
         Self { input }
     }
 
-    /// The rest of the input's buffer up to the line's end, empty at the end of the line.
-    fn window(&mut self) -> io::Result<&[u8]> {
+    /// The input's buffer, filled when empty; empty at the end of the input.
+    fn buffer(&mut self) -> io::Result<&[u8]> {
         loop {
             match self.input.fill_buf() {
                 Ok(_) => break,
@@ -291,7 +291,12 @@ impl<'a, R: BufRead> Bytes<'a, R> {
             }
         }
         // Filled above: this call only returns the buffer.
-        let buf = self.input.fill_buf()?;
+        self.input.fill_buf()
+    }
+
+    /// The rest of the input's buffer up to the line's end, empty at the end of the line.
+    fn window(&mut self) -> io::Result<&[u8]> {
+        let buf = self.buffer()?;
         let end = buf.iter().position(|&b| b == b'\n').unwrap_or(buf.len());
         Ok(&buf[..end])
     }
@@ -300,8 +305,10 @@ impl<'a, R: BufRead> Bytes<'a, R> {
         self.input.consume(n);
     }
 
+    /// The next byte of the line; a look at the buffer's first byte only, so a member read a
+    /// byte at a time costs no scan of the buffer per byte.
     fn peek(&mut self) -> io::Result<Option<u8>> {
-        Ok(self.window()?.first().copied())
+        Ok(self.buffer()?.first().copied().filter(|&b| b != b'\n'))
     }
 
     fn next(&mut self) -> io::Result<Option<u8>> {

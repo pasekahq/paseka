@@ -19,14 +19,12 @@
 //! reaches wait in `forget_queue` until the night closes them with no new version and marks
 //! the row taken (ADR-0051 section 5).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
 
-use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::edge::{secs, seed_ref, ttl_kind};
@@ -43,9 +41,18 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// Schema migrations; entry `i` moves `PRAGMA user_version` from `i` to `i + 1`.
-const MIGRATIONS: &[&str] = &[
-    r"
+/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA`: the one
+/// v0.1.0-alpha.9 writes. An older store predates that release and is refused. Stores of
+/// alpha.9 must keep opening, so a later schema change bumps this version and upgrades a store
+/// of version 17 to the schema a fresh store gets.
+pub const SCHEMA_VERSION: i64 = 17;
+
+/// The schema of a fresh store, created in one transaction. Its text is byte for byte the
+/// `sqlite_master` of a store v0.1.0-alpha.9 made, the columns its migrations added to a table
+/// included (after its column list, before its table constraints), so such a store opens as it
+/// is; `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema and a test
+/// compares them.
+const SCHEMA: &str = r"
 CREATE TABLE domains (
     slug TEXT PRIMARY KEY,
     label TEXT NOT NULL,
@@ -59,7 +66,7 @@ CREATE TABLE entities (
     name_norm TEXT NOT NULL,
     domain TEXT REFERENCES domains(slug),
     attrs TEXT
-) STRICT;
+, merged_into TEXT REFERENCES entities(id)) STRICT;
 CREATE INDEX entities_name ON entities(name_norm);
 CREATE TABLE entity_aliases (
     entity TEXT NOT NULL REFERENCES entities(id),
@@ -101,31 +108,30 @@ CREATE INDEX facts_entity ON facts(entity, recorded_at);
 CREATE INDEX facts_current_attribute ON facts(entity, attribute) WHERE superseded_at IS NULL;
 CREATE INDEX facts_expiry ON facts(expires_at)
     WHERE superseded_at IS NULL AND expires_at IS NOT NULL;
+-- When each vector was computed: a failed content check of the encoder engine's weight file
+-- drops the vectors computed since the last passed one (ADR-0087 open question 15).
 CREATE TABLE fact_vectors (
     model TEXT NOT NULL,
     fact INTEGER NOT NULL REFERENCES facts(seq),
     dim INTEGER NOT NULL,
-    v BLOB NOT NULL,
+    v BLOB NOT NULL, computed_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (model, fact)
 ) STRICT;
 CREATE TABLE rechecks (
     fact TEXT PRIMARY KEY REFERENCES facts(id),
     marked_at INTEGER NOT NULL
 ) STRICT;
+-- The lexical index: text and names, the Snowball stems and the transliteration of both, which
+-- the store writes in Rust.
 CREATE VIRTUAL TABLE fact_fts USING fts5(
-    text, names,
+    text, names, stems, translit,
     content = '', contentless_delete = 1,
     tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4'
 );
-",
-    r"
-ALTER TABLE entities ADD COLUMN merged_into TEXT REFERENCES entities(id);
-",
-    // The edge's queue. A schema 2 store may already hold it, created by the edge; its rows
-    // without an outcome (`pending`, `failed`) are proposes whose write failed, which leave no
-    // row.
-    r"
-CREATE TABLE IF NOT EXISTS edge_proposal (
+-- The edge's queue; `entity_candidates` holds the ids of the entities an `ambiguous_entity`
+-- item's name could name, as a JSON array, and `seed` the record a proposal of the night's
+-- processing came from.
+CREATE TABLE edge_proposal (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     status TEXT NOT NULL,
     reason TEXT,
@@ -135,13 +141,11 @@ CREATE TABLE IF NOT EXISTS edge_proposal (
     source_ref TEXT,
     created_at INTEGER NOT NULL,
     resolved_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS edge_proposal_open ON edge_proposal(status, id);
+, entity_candidates TEXT, seed INTEGER);
+CREATE INDEX edge_proposal_open ON edge_proposal(status, id);
 CREATE INDEX edge_proposal_duplicates ON edge_proposal(fact_id) WHERE status = 'duplicate';
-DELETE FROM edge_proposal WHERE status IN ('pending', 'failed');
-",
-    // The miss outbox of `crate::miss`; `next_attempt` is NULL once the row is published.
-    r"
+-- The miss outbox of `crate::miss`; `next_attempt` is NULL once the row is published, `query`
+-- holds the query until the worker asks the second level.
 CREATE TABLE miss_outbox (
     seq INTEGER PRIMARY KEY,
     query_hash TEXT NOT NULL,
@@ -150,74 +154,35 @@ CREATE TABLE miss_outbox (
     event_id TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt INTEGER,
-    published_at INTEGER,
+    published_at INTEGER, query TEXT,
     CHECK ((published_at IS NULL) = (next_attempt IS NOT NULL))
 ) STRICT;
 CREATE INDEX miss_outbox_query ON miss_outbox(query_hash, missed_at);
 CREATE INDEX miss_outbox_due ON miss_outbox(next_attempt) WHERE published_at IS NULL;
-",
-    // History copies (`valid_to` at or before `recorded_at`) drop the expiry they took from
-    // the version they were cut from; a copy is found by that version, closed when the copy
-    // was recorded, with the same text and observation.
-    r"
-UPDATE facts SET expires_at = NULL
-WHERE expires_at IS NOT NULL AND valid_to IS NOT NULL AND valid_to <= recorded_at
-  AND EXISTS (
-    SELECT 1 FROM facts o
-    WHERE o.seq < facts.seq AND o.superseded_at = facts.recorded_at AND o.text = facts.text
-      AND o.source_ref = facts.source_ref AND o.observed_at = facts.observed_at
-  );
-",
-    r"
 CREATE TABLE maintenance (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     last_pass INTEGER NOT NULL
 ) STRICT;
-",
-    // The query of a miss that does not look secret, until the worker asks the second level.
-    r"
-ALTER TABLE miss_outbox ADD COLUMN query TEXT;
-",
-    // The ids of the entities an `ambiguous_entity` item's name could name, as a JSON array.
-    r"
-ALTER TABLE edge_proposal ADD COLUMN entity_candidates TEXT;
-",
-    // Facts the edge accepted without an attribute, with their candidate as C7 JSON, until the
-    // night's judge weighs them against their hints (ADR-0096).
-    r"
+-- Facts the edge accepted without an attribute, with their candidate as C7 JSON, until the
+-- night's judge weighs them against their hints (ADR-0096).
 CREATE TABLE reconcile_queue (
     fact TEXT PRIMARY KEY REFERENCES facts(id),
     candidate TEXT NOT NULL
-) STRICT;
-",
-    // Failed embeddings of a passage under a model; at `PASSAGE_TRIES` the passage is skipped.
-    r"
+, state TEXT NOT NULL DEFAULT 'waiting'
+    CHECK (state IN ('waiting', 'hinted'))) STRICT;
+-- Failed embeddings of a passage under a model; at `PASSAGE_TRIES` the passage is skipped.
 CREATE TABLE passage_failures (
     model TEXT NOT NULL,
     fact INTEGER NOT NULL REFERENCES facts(seq),
     failures INTEGER NOT NULL CHECK (failures >= 1),
     PRIMARY KEY (model, fact)
 ) STRICT;
-",
-    // The lexical index gains the Snowball stems and the transliteration of text and names;
-    // [`migrate`] refills it in Rust.
-    r"
-DROP TABLE IF EXISTS fact_fts;
-CREATE VIRTUAL TABLE fact_fts USING fts5(
-    text, names, stems, translit,
-    content = '', contentless_delete = 1,
-    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4'
-);
-",
-    // The versions in the pinned core profile and when their chain was first pinned.
-    r"
-CREATE TABLE IF NOT EXISTS pins (
+-- The versions in the pinned core profile and when their chain was first pinned.
+CREATE TABLE pins (
     fact TEXT PRIMARY KEY REFERENCES facts(id),
     pinned_at INTEGER NOT NULL
 ) STRICT;
-",
-    // The seedbed and the record each proposal of the night's processing came from.
-    r"
+-- The seedbed (ADR-0055 section 1).
 CREATE TABLE seedbed (
     seq INTEGER PRIMARY KEY,
     candidate TEXT NOT NULL,
@@ -234,11 +199,8 @@ CREATE TABLE seedbed (
     CHECK ((processed_at IS NULL) = (outcome IS NULL))
 ) STRICT;
 CREATE INDEX seedbed_unprocessed ON seedbed(written_at, seq) WHERE processed_at IS NULL;
-ALTER TABLE edge_proposal ADD COLUMN seed INTEGER;
-",
-    // Forget marks of seedbed records, and the facts forgotten refs reach until the night
-    // reconciles them; apart from `reconcile_queue`.
-    r"
+-- Forget marks of seedbed records, and the facts forgotten refs reach until the night
+-- reconciles them; apart from `reconcile_queue`.
 CREATE TABLE seed_marks (
     id INTEGER PRIMARY KEY,
     seed INTEGER NOT NULL REFERENCES seedbed(seq),
@@ -260,9 +222,7 @@ CREATE TABLE forget_queue (
     taken_at INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX forget_queue_waiting ON forget_queue(ref, fact_id) WHERE taken_at IS NULL;
-",
-    // The places bed and the TTL policy of type `place` (ADR-0080 sections 2 and 3).
-    r"
+-- The places bed and the TTL policy of type `place` (ADR-0080 sections 2 and 3).
 CREATE TABLE attr_policy (
     type TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -363,13 +323,7 @@ INSERT INTO attr_policy (type, key, form, ttl_days, on_stale) VALUES
     ('place', 'warnings', 'list', NULL, 'show'),
     ('place', 'notes', 'text', NULL, 'show'),
     ('place', 'verdict', 'verdict', NULL, 'show');
-",
-    // When each vector was computed, 0 (before any check of the model file, so trusted) for the
-    // vectors stored before, and the last content checks of the encoder engine's weight file
-    // (ADR-0087 open question 15): a failed check drops the vectors computed since the last
-    // passed one.
-    r"
-ALTER TABLE fact_vectors ADD COLUMN computed_at INTEGER NOT NULL DEFAULT 0;
+-- The last content checks of the encoder engine's weight file (ADR-0087 open question 15).
 CREATE TABLE model_checks (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     passed_at INTEGER,
@@ -379,16 +333,11 @@ CREATE TABLE model_checks (
     CHECK ((passed_at IS NULL) = (digest IS NULL)),
     CHECK ((failed_at IS NULL) = (failure IS NULL))
 ) STRICT;
-",
-    // The night's judge (ADR-0096): a queued fact gets its hints, the earlier facts of its
-    // entity nearest to it, before the judge sees it; every verdict is a row of
-    // `reconcile_judgement` (the audit an undo reverses), a judged fact a row of
-    // `reconcile_judged`, a pair an undo keeps a row of `reconcile_kept`, and the anonymous
-    // counters of `health` rows of `reconcile_stats`. The open contradiction items the cosine
-    // rule wrote are withdrawn; their facts are not judged again.
-    r"
-ALTER TABLE reconcile_queue ADD COLUMN state TEXT NOT NULL DEFAULT 'waiting'
-    CHECK (state IN ('waiting', 'hinted'));
+-- The night's judge (ADR-0096): a queued fact gets its hints, the earlier facts of its entity
+-- nearest to it, before the judge sees it; every verdict is a row of `reconcile_judgement`
+-- (the audit an undo reverses), a judged fact a row of `reconcile_judged`, a pair an undo
+-- keeps a row of `reconcile_kept`, and the anonymous counters of `health` rows of
+-- `reconcile_stats`.
 CREATE TABLE reconcile_hint (
     fact TEXT NOT NULL REFERENCES facts(id),
     rank INTEGER NOT NULL CHECK (rank >= 1),
@@ -436,23 +385,11 @@ CREATE TABLE reconcile_stats (
     name TEXT PRIMARY KEY,
     n INTEGER NOT NULL CHECK (n >= 0)
 ) STRICT;
-UPDATE edge_proposal SET status = 'withdrawn', candidate = NULL, entity_candidates = NULL,
-    resolved_at = CAST(strftime('%s', 'now') AS INTEGER)
-WHERE status = 'queued' AND reason = 'contradiction' AND fact_id IS NOT NULL;
-",
-];
+";
 
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
 /// same text this often will do it again, and each crash costs a restart.
 pub const PASSAGE_TRIES: i64 = 3;
-
-/// The schema version whose migration also re-normalises the stored names in Rust
-/// ([`renormalise`]): SQLite cannot fold Unicode case or collapse runs of whitespace.
-const RENORMALISED: usize = 2;
-
-/// The schema version whose migration refills `fact_fts` in Rust ([`reindex_all`]): SQLite has
-/// no Russian stemmer. The refill runs after the last migration, when the seedbed exists.
-const REINDEXED: usize = 11;
 
 /// bm25 weights of the `fact_fts` columns text, names, stems and translit, set on the synthetic
 /// eval.
@@ -742,12 +679,12 @@ pub struct ForgetQueued {
 }
 
 impl Store {
-    /// Opens or creates the database at `path` in WAL mode with a bounded page cache and
-    /// migrates it.
+    /// Opens or creates the database at `path` in WAL mode with a bounded page cache.
     ///
     /// # Errors
     ///
-    /// SQLite errors, or [`StoreError::Invalid`] for a schema newer than this code.
+    /// SQLite errors, or [`StoreError::Invalid`] for a store of another schema version than
+    /// [`SCHEMA_VERSION`].
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
         conn.execute_batch(
@@ -768,7 +705,7 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        migrate(&mut conn)?;
+        create(&mut conn)?;
         Ok(Self {
             conn,
             ttl: TtlTable::default(),
@@ -2725,29 +2662,27 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Moves the store to the last schema version in one transaction, so a failed migration leaves
-/// it as it was.
-fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+/// Creates [`SCHEMA`] in an empty database (`user_version` 0) in one transaction, so a failed
+/// creation leaves it empty; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+fn create(conn: &mut Connection) -> Result<(), StoreError> {
     let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let want = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
-    if have > want {
-        return invalid(format!("schema version {have} is newer than {want}"));
-    }
-    if have == want {
+    if have == SCHEMA_VERSION {
         return Ok(());
     }
-    let from = usize::try_from(have).unwrap_or(0);
+    if have > SCHEMA_VERSION {
+        return invalid(format!(
+            "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
+        ));
+    }
+    if have != 0 {
+        return invalid(format!(
+            "schema version {have} is older than {SCHEMA_VERSION}, the one v0.1.0-alpha.9 writes, \
+             and no build upgrades a store that old: remove the store or reinstall"
+        ));
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(from) {
-        tx.execute_batch(sql)?;
-        if i + 1 == RENORMALISED {
-            renormalise(&tx)?;
-        }
-    }
-    if from < REINDEXED {
-        reindex_all(&tx)?;
-    }
-    tx.execute_batch(&format!("PRAGMA user_version = {want}"))?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
@@ -2758,26 +2693,6 @@ fn norm(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
-}
-
-/// Recomputes `name_norm` and `alias_norm` of every stored row with [`norm`].
-fn renormalise(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    for (table, name, normed) in [
-        ("entities", "name", "name_norm"),
-        ("entity_aliases", "alias", "alias_norm"),
-    ] {
-        let rows: Vec<(i64, String)> = tx
-            .prepare(&format!("SELECT rowid, {name} FROM {table}"))?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        for (k, n) in rows {
-            tx.execute(
-                &format!("UPDATE {table} SET {normed} = ?2 WHERE rowid = ?1"),
-                params![k, norm(&n)],
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Fails with [`StoreError::NotFound`] naming `seed:<seq>` unless the record exists.
@@ -3153,27 +3068,6 @@ fn reindex_seeds(tx: &Connection, of: &EntityId, named_by: &EntityId) -> Result<
     for r in query_seeds(tx, &sql, [&of.0])? {
         tx.execute("DELETE FROM fact_fts WHERE rowid = ?1", [-r.seq])?;
         index_seed(tx, r.seq, &r.candidate, Some(named_by))?;
-    }
-    Ok(())
-}
-
-/// Indexes every non-secret version and record into an empty `fact_fts`.
-fn reindex_all(tx: &Connection) -> Result<(), StoreError> {
-    let rows: Vec<(i64, String, String)> = tx
-        .prepare("SELECT seq, text, entity FROM facts WHERE sensitivity != 'secret'")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<Result<_, _>>()?;
-    let mut names: HashMap<String, String> = HashMap::new();
-    for (seq, text, entity) in rows {
-        if !names.contains_key(&entity) {
-            let n = entity_names(tx, &EntityId(entity.clone()))?;
-            names.insert(entity.clone(), n);
-        }
-        index_row(tx, seq, &text, &names[&entity])?;
-    }
-    let sql = format!("SELECT {SEED_COLS} FROM seedbed s WHERE s.sensitivity != 'secret'");
-    for r in query_seeds(tx, &sql, [])? {
-        index_seed(tx, r.seq, &r.candidate, r.entity.as_ref())?;
     }
     Ok(())
 }
@@ -3641,107 +3535,6 @@ mod tests {
             .join(" ");
         let e = match_expression(&long).unwrap();
         assert_eq!(e.matches("\"*").count(), 2 * MAX_QUERY_TERMS);
-    }
-
-    #[test]
-    fn the_refill_of_the_index_restores_facts_and_records_but_no_secret_pointer() {
-        let mut s = Store::open_in_memory().unwrap();
-        let mira = EntityId("p-mira".into());
-        s.upsert_entity(&Entity {
-            id: mira.clone(),
-            kind: EntityKind::Person,
-            name: "Mira Velde".into(),
-            aliases: vec!["Mirka".into()],
-            domain: None,
-            attrs: Attrs::None,
-        })
-        .unwrap();
-        let fact = Fact {
-            id: FactId("f1".into()),
-            entity: mira.clone(),
-            text: "Mira plays the cello.".into(),
-            domain: None,
-            attribute: None,
-            ttl: TtlKind::Personal,
-            valid_from: 0,
-            valid_to: None,
-            recorded_at: 10,
-            superseded_at: None,
-            superseded_by: None,
-            provenance: Provenance {
-                kind: SourceKind::Owner,
-                source_ref: "msg:1".into(),
-                observed_at: 10,
-                quote: None,
-                proof_count: 1,
-            },
-            expires_at: None,
-            sensitivity: Sensitivity::Public,
-            confidence: 1.0,
-        };
-        s.insert_fact(&fact).unwrap();
-        let candidate = |text: &str, secret_ref: Option<&str>| c7::ProposeRequest {
-            fact: text.into(),
-            entity: Some("M. Velde".into()),
-            source_ref: "msg:2".into(),
-            valid_from: None,
-            kind: None,
-            domain: None,
-            attribute: None,
-            valid_to: None,
-            source_kind: Some(c7::SourceKind::Owner),
-            observed_at: None,
-            confidence: None,
-            ttl_kind: None,
-            secret_ref: secret_ref.map(str::to_owned),
-            private: None,
-            pin: None,
-        };
-        let seq = s
-            .write_seed(
-                &candidate("Bought new cello strings.", None),
-                Some(&mira),
-                None,
-                10,
-            )
-            .unwrap();
-        s.write_seed(
-            &candidate(
-                "The cello case code is in the vault.",
-                Some("vault:mira/case"),
-            ),
-            None,
-            None,
-            10,
-        )
-        .unwrap();
-        let found = |s: &Store, q: &str| -> Vec<Indexed> {
-            s.lexical(q, 10, 10, 10, true)
-                .unwrap()
-                .into_iter()
-                .map(|(h, _)| h)
-                .collect()
-        };
-        let before = found(&s, "cello");
-        s.conn()
-            .execute_batch("INSERT INTO fact_fts (fact_fts) VALUES ('delete-all')")
-            .unwrap();
-        assert_eq!(found(&s, "cello"), []);
-        reindex_all(s.conn()).unwrap();
-        assert_eq!(found(&s, "cello"), before);
-        assert_eq!(before.len(), 2);
-        assert!(before.contains(&Indexed::Seed(seq)));
-        // Names as written and the resolved entity's alias.
-        assert_eq!(
-            found(&s, "strings Velde"),
-            [Indexed::Seed(seq), Indexed::Fact(fact.id)]
-        );
-        assert_eq!(found(&s, "Mirka strings")[0], Indexed::Seed(seq));
-        let rows: i64 = s
-            .conn()
-            .query_row("SELECT count(*) FROM fact_fts", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(rows, 2);
     }
 
     #[test]
