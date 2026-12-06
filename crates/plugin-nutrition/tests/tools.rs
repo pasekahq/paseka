@@ -1243,17 +1243,14 @@ fn the_wider_query_runs_only_when_thirty_days_hold_no_weigh_in() {
 }
 
 #[test]
-fn no_weight_while_the_type_is_moved_or_when_the_run_may_not_call() {
+fn no_weight_when_the_run_may_not_call() {
     let s = Store::new("weight-absent");
     let mut day = s.request(Op::Call, Some("nutrition_day"), json!({}), None);
-    let moving = run(&day, &[query_refused("unavailable")]);
-    assert_eq!(moving.queries().len(), 1);
-    assert_eq!(moving.ok().get("weight"), None);
-    assert_eq!(moving.ok()["day"], json!("2026-01-15"));
     day.may_call = false;
     let relayed = run(&day, &[]);
     assert_eq!(relayed.calls, Vec::<Value>::new());
     assert_eq!(relayed.ok().get("weight"), None);
+    assert_eq!(relayed.ok()["day"], json!("2026-01-15"));
 }
 
 #[test]

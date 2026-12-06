@@ -125,6 +125,10 @@ fn run(request: &Request, host: &mut Calls<'_>) -> Result<(Value, Vec<EventOut>)
                     message: "the store is not migrated; enable the plugin again".to_owned(),
                 });
             }
+            store::current(&conn, package).map_err(|message| Fail {
+                code: RefusalCode::Unavailable,
+                message,
+            })?;
             let args = request.args.clone().unwrap_or_default();
             let mut events = source::follow_primary(&mut conn, &ctx)?;
             let done = if tool == source::DATA_TOOL {

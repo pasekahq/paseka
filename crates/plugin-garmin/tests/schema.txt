@@ -1,0 +1,18 @@
+user_version 6
+index activity_by_day on activity: CREATE INDEX activity_by_day ON activity(day)
+index sqlite_autoindex_activity_1 on activity: -
+index sqlite_autoindex_day_1 on day: -
+index sqlite_autoindex_fetched_1 on fetched: -
+index sqlite_autoindex_night_1 on night: -
+index sqlite_autoindex_weigh_in_1 on weigh_in: -
+index weigh_in_by_day on weigh_in: CREATE INDEX weigh_in_by_day ON weigh_in(day)
+table activity on activity: CREATE TABLE activity(id TEXT PRIMARY KEY,day TEXT NOT NULL CHECK(length(day)= 10),kind TEXT NOT NULL,name TEXT NOT NULL,start_local TEXT NOT NULL,duration_s INTEGER NOT NULL CHECK(duration_s >= 0),distance_m INTEGER,steps INTEGER,kcal INTEGER,synced_at INTEGER NOT NULL,avg_hr INTEGER,elevation_gain_m INTEGER,utc_offset INTEGER)
+table day on day: CREATE TABLE day(day TEXT PRIMARY KEY CHECK(length(day)= 10),steps INTEGER NOT NULL CHECK(steps >= 0),distance_m INTEGER,goal INTEGER,synced_at INTEGER NOT NULL)
+table fetched on fetched: CREATE TABLE fetched(type TEXT PRIMARY KEY,last_day TEXT NOT NULL CHECK(length(last_day)= 10),history_read INTEGER NOT NULL CHECK(history_read IN(0,1)))
+table night on night: CREATE TABLE night(day TEXT PRIMARY KEY CHECK(length(day)= 10),start_at INTEGER NOT NULL,start_offset INTEGER NOT NULL,end_at INTEGER NOT NULL,end_offset INTEGER NOT NULL,asleep_s INTEGER,deep_s INTEGER,light_s INTEGER,rem_s INTEGER,awake_s INTEGER,score INTEGER,synced_at INTEGER NOT NULL)
+table sqlite_sequence on sqlite_sequence: CREATE TABLE sqlite_sequence(name,seq)
+table sync on sync: CREATE TABLE sync(id INTEGER PRIMARY KEY CHECK(id = 1),last_try_at INTEGER,last_ok_at INTEGER,trouble TEXT,detail TEXT,history TEXT CHECK(history IS NULL OR history IN('asked','imported','declined')),weight_trouble TEXT)
+table token on token: CREATE TABLE token(id INTEGER PRIMARY KEY CHECK(id = 1),value TEXT NOT NULL,expires_at INTEGER NOT NULL)
+table waiting on waiting: CREATE TABLE waiting(id INTEGER PRIMARY KEY AUTOINCREMENT,about TEXT NOT NULL,question_en TEXT NOT NULL,question_ru TEXT NOT NULL,created_at INTEGER NOT NULL,answered_at INTEGER,answer TEXT)
+table weigh_in on weigh_in: CREATE TABLE weigh_in(id TEXT PRIMARY KEY,day TEXT NOT NULL CHECK(length(day)= 10),at INTEGER NOT NULL,utc_offset INTEGER NOT NULL,grams INTEGER NOT NULL CHECK(grams > 0),source_type TEXT,synced_at INTEGER NOT NULL)
+row of sync: 1, NULL, NULL, NULL, NULL, NULL, NULL

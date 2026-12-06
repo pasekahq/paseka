@@ -3,21 +3,21 @@
 //! each record checked against its C12 type or its user type's schema, a routed type's readers,
 //! the filing of a kept type into the data layer under the core's primary source with its change
 //! events from `core`, the host's tools `data_query` and `data_correct`, the types of a writer
-//! that are subscribed, the writers' replays, a package's import of its own records with the
-//! hold that orders it, and the hint of a user type that looks like a core type.
+//! that are subscribed, the writers' replays, and the hint of a user type that looks like a core
+//! type.
 
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    CallResult, CallResultType, DataCorrect, DataImportPage, DataQuery, DataQueryResult,
-    DataRecord, DataSource, DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, Sleep,
-    StepsDay, UserRecord, Weight, Workout,
+    CallResult, CallResultType, DataCorrect, DataQuery, DataQueryResult, DataRecord, DataSource,
+    DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, Sleep, StepsDay, UserRecord,
+    Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::{DEADLINE, Host, answer, internal, is_day, lock, now, shaped};
-use crate::plugins::layer::{self, Batch, Change, Correction, Mark, Query, Select, Time, UserType};
+use crate::plugins::layer::{self, Batch, Change, Correction, Query, Select, Time, UserType};
 use crate::plugins::manifest::Package;
 use crate::plugins::registry::{Due, Emitted};
 use crate::plugins::run::{refusal, refused_call};
@@ -537,8 +537,7 @@ impl Host {
     }
 
     /// The one-time replay of each kept type `package` writes with a `replay` and has not
-    /// replayed yet, after a run of its own that is not one of those replays; a held type's
-    /// waits for its hold to lift.
+    /// replayed yet, after a run of its own that is not one of those replays.
     pub(super) fn first_replays(&self, package: &Package, tool: Option<&str>, lang: &str) {
         let kept: Vec<(&str, &str)> = package
             .writes()
@@ -549,20 +548,10 @@ impl Host {
         if kept.is_empty() || kept.iter().any(|(_, replay)| Some(*replay) == tool) {
             return;
         }
-        let held = match self.held() {
-            Ok(held) => held,
-            Err(e) => {
-                self.audit(package.name(), &format!("first replays: {e}"));
-                return;
-            }
-        };
         for (ty, replay) in kept {
-            if held.iter().any(|h| h == ty) {
-                continue;
-            }
             let marked = self.kept_type(ty).and_then(|layered| match layered {
                 Some(layered) => lock(&self.layer)
-                    .marked(package.name(), layered.ty(), Mark::Replay)
+                    .marked(package.name(), layered.ty())
                     .map(Some)
                     .map_err(|e| e.to_string()),
                 // No installed package introduces it: its records would be dropped.
@@ -581,21 +570,8 @@ impl Host {
     }
 
     /// Calls `writer`'s replay `tool` of `ty` for `whom` with face `host`; its audit line says
-    /// how it went. A successful replay of a kept type marks the writer's one-time replay done;
-    /// a held type's replay is not called.
+    /// how it went. A successful replay of a kept type marks the writer's one-time replay done.
     fn replay(&self, writer: &Package, tool: &str, ty: &str, whom: &str, lang: &str) {
-        if kept(ty) {
-            let waits = match self.held() {
-                Ok(held) if held.iter().any(|h| h == ty) => Some(format!("{ty} is being moved")),
-                Ok(_) => None,
-                Err(e) => Some(e),
-            };
-            if let Some(why) = waits {
-                let what = format!("replay of {ty} for {whom} waits: {why}");
-                self.audit(writer.name(), &what);
-                return;
-            }
-        }
         let mut args = Map::new();
         args.insert("type".to_owned(), Value::from(ty));
         let outcome = self
@@ -625,7 +601,7 @@ impl Host {
     fn mark_replayed(&self, writer: &Package, ty: &str) -> Result<(), String> {
         match self.kept_type(ty)? {
             Some(layered) => lock(&self.layer)
-                .mark(writer.name(), layered.ty(), Mark::Replay, now())
+                .mark(writer.name(), layered.ty(), now())
                 .map_err(|e| e.to_string()),
             None => Ok(()),
         }
@@ -703,173 +679,6 @@ impl Host {
         Ok(())
     }
 
-    /// The kept types held for an import (ADR-0167 section 10): each that an installed package
-    /// enabled before declares an `import` of and has not done. No record of a held type is
-    /// filed, no replay of it is called and `data_query` of it is refused.
-    ///
-    /// # Errors
-    /// The registry or the layer failed.
-    pub(super) fn held(&self) -> Result<Vec<String>, String> {
-        let mut held = Vec::new();
-        for package in self.packages() {
-            let imports: Vec<(&str, layer::Type<'static>)> = package
-                .writes()
-                .iter()
-                .filter(|w| w.import.is_some())
-                .filter_map(|w| Some((w.r#type.as_str(), core_type(&w.r#type).and_then(layered)?)))
-                .collect();
-            if imports.is_empty() || lock(&self.registry).plugin(package.name())?.is_none() {
-                continue;
-            }
-            for (name, ty) in imports {
-                let done = lock(&self.layer)
-                    .marked(package.name(), ty, Mark::Import)
-                    .map_err(|e| e.to_string())?;
-                if !done && !held.iter().any(|h| h == name) {
-                    held.push(name.to_owned());
-                }
-            }
-        }
-        Ok(held)
-    }
-
-    /// The names `data.<type>` of the held types, whose deliveries to the layer wait.
-    ///
-    /// # Errors
-    /// As [`Host::held`].
-    pub(super) fn held_events(&self) -> Result<Vec<String>, String> {
-        Ok(self
-            .held()?
-            .into_iter()
-            .map(|ty| format!("{NAMESPACE}{ty}"))
-            .collect())
-    }
-
-    /// Marks each import of `package` done without a call: a package never enabled before has
-    /// nothing to import.
-    ///
-    /// # Errors
-    /// An import of a type the layer does not keep, a store error.
-    pub(super) fn skip_imports(&self, package: &Package) -> Result<(), Refusal> {
-        for (ty, _) in imports(package)? {
-            lock(&self.layer)
-                .mark(package.name(), ty, Mark::Import, now())
-                .map_err(|e| layer_refusal(&e))?;
-        }
-        Ok(())
-    }
-
-    /// Runs each import of `package` not marked done: its tool with face `host`, page by page
-    /// until a page has no `next`, each page filed in one layer transaction, then the package's
-    /// own `primary_source` copied into the core's when that is unset, then the mark. Answers the
-    /// types whose hold this lifted.
-    ///
-    /// # Errors
-    /// An import of a type the layer does not keep, a refused or malformed page, a store error;
-    /// the import stays unmarked, said in an audit line.
-    pub(super) fn import(&self, package: &Package, lang: &str) -> Result<Vec<String>, Refusal> {
-        let mut lifted = Vec::new();
-        for (ty, tool) in imports(package)? {
-            let name = ty.as_str();
-            let done = lock(&self.layer)
-                .marked(package.name(), ty, Mark::Import)
-                .map_err(|e| layer_refusal(&e))?;
-            if done {
-                continue;
-            }
-            let filed = self
-                .import_pages(package, ty, tool, lang)
-                .and_then(|filed| {
-                    self.adopt_primary_source(package.name())
-                        .map_err(internal)?;
-                    lock(&self.layer)
-                        .mark(package.name(), ty, Mark::Import, now())
-                        .map_err(|e| layer_refusal(&e))?;
-                    Ok(filed)
-                })
-                .map_err(|r| {
-                    let what = format!("import of {name} failed: {}", r.message);
-                    self.audit(package.name(), &what);
-                    refusal(r.code, what)
-                })?;
-            self.audit(package.name(), &format!("imported {filed} {name} records"));
-            if !self.held().map_err(internal)?.iter().any(|h| h == name) {
-                lifted.push(name.to_owned());
-            }
-        }
-        Ok(lifted)
-    }
-
-    /// Files the pages of `package`'s import `tool` of `ty`; answers how many records it filed.
-    fn import_pages(
-        &self,
-        package: &Package,
-        ty: layer::Type<'_>,
-        tool: &str,
-        lang: &str,
-    ) -> Result<usize, Refusal> {
-        let invalid = |why: String| refusal(RefusalCode::Invalid, format!("{tool}: {why}"));
-        let mut after: Option<String> = None;
-        let mut filed = 0;
-        loop {
-            let mut args = Map::new();
-            args.insert("type".to_owned(), Value::from(ty.as_str()));
-            if let Some(after) = &after {
-                args.insert("after".to_owned(), Value::from(after.as_str()));
-            }
-            let result = self
-                .invoke(
-                    package,
-                    Op::Call,
-                    Some(tool),
-                    args,
-                    RequestFace::Host,
-                    None,
-                    None,
-                    lang,
-                    Instant::now() + DEADLINE,
-                )
-                .and_then(answer)?;
-            let page: DataImportPage = typed(&result, "a DataImportPage").map_err(invalid)?;
-            if page.records.len() > MAX_RECORDS {
-                return Err(invalid(format!(
-                    "a page has more than {MAX_RECORDS} records"
-                )));
-            }
-            let records = result
-                .get("records")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("a page has no records".to_owned()))?;
-            let at = now();
-            let ids = lock(&self.layer)
-                .import(ty, records, at)
-                .map_err(|e| layer_refusal(&e))?;
-            filed += ids.len();
-            self.tell_readers(ty, &ids, at)?;
-            match page.next {
-                None => return Ok(filed),
-                Some(next) if after.as_deref() == Some(next.as_str()) => {
-                    return Err(invalid("a page's next repeats its after".to_owned()));
-                }
-                Some(next) => after = Some(next),
-            }
-        }
-    }
-
-    /// Calls each enabled writer's replay of `ty` after its hold lifted.
-    pub(super) fn replay_lifted(&self, ty: &str, lang: &str) {
-        for writer in self.enabled_packages() {
-            let replay = writer
-                .writes()
-                .iter()
-                .find(|w| w.r#type == ty)
-                .and_then(|w| w.replay.clone());
-            if let Some(replay) = replay {
-                self.replay(&writer, &replay, ty, LAYER, lang);
-            }
-        }
-    }
-
     /// The answer to `caller`'s `Call` of [`QUERY`]: a page of the layer's records of a type
     /// `caller` reads and the layer keeps.
     pub(super) fn data_query(&self, caller: &Package, args: &Map<String, Value>) -> CallResult {
@@ -900,12 +709,6 @@ impl Host {
             return Err(invalid(format!(
                 "{name} is delivered to its readers' tools, the core keeps none"
             )));
-        }
-        if self.held().map_err(internal)?.iter().any(|h| h == name) {
-            return Err(refusal(
-                RefusalCode::Unavailable,
-                format!("{QUERY}: {name} is being moved"),
-            ));
         }
         let signed =
             |n: u64| i64::try_from(n).map_err(|_| invalid("an id is too large".to_owned()));
@@ -1014,12 +817,6 @@ impl Host {
                 format!("{CORRECT}: no installed package introduces {name}"),
             )
         })?;
-        if self.held().map_err(internal)?.iter().any(|h| h == name) {
-            return Err(refusal(
-                RefusalCode::Unavailable,
-                format!("{CORRECT}: {name} is being moved"),
-            ));
-        }
         let given = [
             ("at", c.at.map(Value::from)),
             ("at_local", c.at_local.map(Value::from)),
@@ -1061,30 +858,6 @@ impl Host {
         let answer = data_record(record)?;
         serde_json::to_value(answer).map_err(|e| internal(e.to_string()))
     }
-}
-
-/// The layer's type and the tool of each `import` of `package`.
-///
-/// # Errors
-/// An import of a type the layer does not keep or of a user type.
-fn imports(package: &Package) -> Result<Vec<(layer::Type<'static>, &str)>, Refusal> {
-    package
-        .writes()
-        .iter()
-        .filter_map(|w| Some((w.r#type.as_str(), w.import.as_deref()?)))
-        .map(|(ty, tool)| {
-            let kept = core_type(ty).and_then(layered).ok_or_else(|| {
-                refusal(
-                    RefusalCode::Invalid,
-                    format!(
-                        "{} imports {ty}, which the data layer does not keep",
-                        package.name()
-                    ),
-                )
-            })?;
-            Ok((kept, tool))
-        })
-        .collect()
 }
 
 /// The refusal of a layer error.

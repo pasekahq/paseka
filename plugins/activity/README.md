@@ -7,8 +7,9 @@ chat and the web. Every number is computed by the program; the agent and the cli
 it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); one typed setting, `primary_source`.
-- `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only), the tools' input and output
-  schemas (`tools.json`) and the events' payloads (`events.json`).
+- `schema/`: the store's migrations (`NNNN-<slug>.sql`: the first creates the whole schema, a
+  later one only goes forward; a store older than the first is refused), the tools' input and
+  output schemas (`tools.json`) and the events' payloads (`events.json`).
 - `skills/activity-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-activity` while the plugin is on.
 - `views/web.json`: the tab; `views/settings.json`: the kinds and goals form of Settings →
@@ -42,9 +43,7 @@ else another connector's, else the hand entry, and names every source. The owner
 (`activity_weight_correct`, the host's `data_correct`) wins over any later record. The tab shows the
 last weigh-in with its change over 30 days, the weight of each day over 90 days (the day's last
 weigh-in; a day without one is unknown, never 0) on a chart that starts at the whole kilogram under
-the period's lowest, and the weigh-ins with their sources, all read by `data_query`. The upgrade
-to 0.4.0 moves the weigh-ins of the store's three weight tables into the layer once
-(`activity_weight_export`, run only by the host) and leaves the tables untouched.
+the period's lowest, and the weigh-ins with their sources, all read by `data_query`.
 
 Sleep (ADR-0167 sections 4.2 and 10) is outside the kinds too. A night or a nap is logged by hand
 (`activity_sleep_log`, from the chat, «went to bed at 1:30, got up at 9», or the tab's form "Log

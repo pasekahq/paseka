@@ -41,8 +41,8 @@ status names it.
 
 Nights (ADR-0167 section 10): one `GET /wellness-service/wellness/dailySleep?date=YYYY-MM-DD` per
 date of the sync's days, which answers one flat night. A date whose answer has no start or no end
-stores and sends nothing. The store keeps each night by its `calendarDate` (migration
-`0006-night.sql`) and sends it as a `data.sleep` record of kind `night`:
+stores and sends nothing. The store keeps each night by its `calendarDate` (table `night`)
+and sends it as a `data.sleep` record of kind `night`:
 `garmin:sleep:<calendarDate>`, `day` the `calendarDate`, the interval from `sleepStartTimestampGMT`
 and `sleepEndTimestampGMT` (epoch milliseconds), each offset from the matching `...Local` value,
 `asleep_s` from `sleepTimeSeconds`, `deep_s`, `light_s`, `rem_s` and `awake_s` from Garmin's
@@ -51,11 +51,12 @@ Garmin's daily sleep has no nap list: `napTimeSeconds`, a total without an inter
 garmin writes no nap. A night Garmin scores again is sent again; the layer keeps it as a revision of
 Garmin's path.
 
-- `plugin.toml`: the manifest (C12 0.4.0): `rights.network` (one host), `rights.secrets`, the
+- `plugin.toml`: the manifest (C12 0.5.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`,
   `weight` and `sleep`.
 - `locale.json`: the Russian of the texts the program builds that are not in the manifest.
-- `schema/`: the store's migrations and the tools' schemas.
+- `schema/`: the store's migrations (the first creates the whole schema; a store older than it is
+  refused) and the tools' schemas.
 - `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync
   and its error, the key's expiry note, and the history's question ("Waiting for you").
 - `evals/`: the scenarios.

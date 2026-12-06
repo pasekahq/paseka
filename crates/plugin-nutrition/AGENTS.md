@@ -20,10 +20,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The program reads the layer's `weight` only for `nutrition_day`'s `weight` (`weight.rs`, ADR-0167
   section 10), through the host's `data_query` over the C12 call exchange of `main.rs`: the last
   live weigh-in by time on or before the day, from the 30 days up to it, else from all days before.
-  It writes no weight and computes nothing from one. No weigh-in, a run that may not call or
-  `unavailable` leave the field out; any other refusal fails the tool.
+  It writes no weight and computes nothing from one. No weigh-in or a run that may not call leave
+  the field out; a refusal of `data_query` fails the tool.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
-  forward on `migrate`; never edit an applied one. The tools' input schemas live in
+  forward on `migrate`; never edit an applied one. The first migration creates the whole schema,
+  pinned by `tests/schema.rs`; a store whose version is below it is refused, never upgraded
+  (ADR-0175). The tools' input schemas live in
   `plugins/nutrition/schema/tools.json`; the argument types here deny unknown fields and must
   match it.
 - The package is data: nothing of `plugins/nutrition/` is compiled in; migrations and the seed are

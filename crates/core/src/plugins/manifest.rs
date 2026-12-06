@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.4.0";
+pub const CONTRACT: &str = "0.5.0";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -139,8 +139,8 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
 /// least one type and has no tab view (`has_tab`), `[evening]`, `[goals]`, `[[uses]]` or
 /// `[[reads]]`; each type a core type or `x.<author>.<type>`, at most once per table; each `tool`
 /// and `replay` is its tool; a delivered type's reader names a `tool`, and a connector's or a
-/// delivered type's writer a `replay`; only a kept core type has an `import`; `[[introduces]]`
-/// only of the manifest's `author`; no `[[event]]` or `[[on]]` is in `data.`.
+/// delivered type's writer a `replay`; `[[introduces]]` only of the manifest's `author`; no
+/// `[[event]]` or `[[on]]` is in `data.`.
 ///
 /// # Errors
 /// One line naming what is wrong.
@@ -207,7 +207,6 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
             _ => {}
         }
     }
-    check_imports(writes, &declared)?;
     check_introduces(manifest)?;
     let namespaced = manifest
         .event
@@ -226,31 +225,6 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
         .find(|(_, name)| data::in_namespace(name));
     if let Some((table, name)) = namespaced {
         return Err(format!("{table} {name}: the namespace data is the host's"));
-    }
-    Ok(())
-}
-
-/// The `import` rules: each a tool of the package (`declared`), only of a kept core type.
-fn check_imports(writes: &[Writes], declared: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    for w in writes {
-        let (name, Some(import)) = (w.r#type.as_str(), w.import.as_deref()) else {
-            continue;
-        };
-        if !declared(import) {
-            return Err(format!(
-                "[[writes]] {name} import {import} is not a tool of the plugin"
-            ));
-        }
-        if data::delivered(name) {
-            return Err(format!(
-                "[[writes]] {name} import {import}: {name} is a delivered type"
-            ));
-        }
-        if data::user_type(name).is_some() {
-            return Err(format!(
-                "[[writes]] {name} import {import}: only a core type is imported"
-            ));
-        }
     }
     Ok(())
 }
@@ -738,7 +712,7 @@ mod tests {
     const TOML: &str = r#"
 name = "example"
 version = "0.1.0"
-contract = "0.4.0"
+contract = "0.5.0"
 class = "product"
 default_enabled = false
 title_en = "Example"
@@ -788,8 +762,8 @@ tool = "example_add"
         assert!(
             !is_name("Nutrition") && !is_name("1a") && !is_name("") && !is_name(&"a".repeat(33))
         );
-        assert!(compatible("0.4.0") && compatible("0.4.7"));
-        assert!(!compatible("0.3.2") && !compatible("0.5.0") && !compatible("1.4.0"));
+        assert!(compatible("0.5.0") && compatible("0.5.7"));
+        assert!(!compatible("0.4.2") && !compatible("0.6.0") && !compatible("1.5.0"));
         assert!(!compatible("0.3"));
     }
 

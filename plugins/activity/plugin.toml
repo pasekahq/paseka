@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.5.0"
-contract = "0.4.1"
+version = "0.6.0"
+contract = "0.5.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -195,19 +195,9 @@ description_ru = "Принимает записи шагов и трениров
 input = "schema/tools.json#/activity_data/input"
 output = "schema/tools.json#/activity_data/output"
 
-[[tool]]
-name = "activity_weight_export"
-kind = "read"
-faces = []
-description_en = "Answers the weigh-ins this plugin kept itself as pages of the core's weight records, with every source and revision (ADR-0167 section 10); the host calls it when the plugin is turned on, until the weigh-ins are moved."
-description_ru = "Отдаёт взвешивания, которые плагин хранил сам, страницами записей веса ядра со всеми источниками и правками; хост вызывает его при включении плагина, пока взвешивания не перенесены."
-input = "schema/tools.json#/activity_weight_export/input"
-output = "schema/tools.json#/activity_weight_export/output"
-
 # The connector whose values an entry shows first when two connectors sent one workout or one
-# day's steps (ADR-0160 section 5); unset, the first connector a record was filed from. When the
-# weigh-ins move, the host copies it into the core's primary source if that is unset (ADR-0167
-# section 10). An enum of one value is not shown in Settings.
+# day's steps (ADR-0160 section 5); unset, the first connector a record was filed from. An enum of
+# one value is not shown in Settings.
 [[setting]]
 key = "primary_source"
 type = "enum"
@@ -247,14 +237,13 @@ tool = "activity_data"
 type = "workout"
 tool = "activity_data"
 
-# Weight from the core's data layer, read with data_query and written by hand as data.weight; the
-# import moves the weigh-ins this plugin kept itself (ADR-0167 section 10).
+# Weight from the core's data layer, read with data_query and written by hand as data.weight
+# (ADR-0167 section 10).
 [[reads]]
 type = "weight"
 
 [[writes]]
 type = "weight"
-import = "activity_weight_export"
 
 # Sleep from the core's data layer, read with data_query and written by hand as data.sleep; a
 # watch's nights join the owner's in the layer (ADR-0167 sections 4.2 and 10).

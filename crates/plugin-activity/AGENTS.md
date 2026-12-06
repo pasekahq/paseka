@@ -15,8 +15,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0167 section 10), outside the day's sums, goals and nudges. The weight tools reach it with
   the C12 call exchange (`src/main.rs`: a `Call` line out, a `CallResult` line in), only in a run
   that may call: a hand entry is a `data.weight` record `activity:hand:<id>`, a correction is
-  `data_correct`, the view pages `data_query`. `activity_weight_export` pages the store's
-  weight tables for the host's one import; nothing else reads them.
+  `data_correct`, the view pages `data_query`.
 - Sleep is not a kind either and is kept by the same layer (ADR-0167 sections 4.2 and 10,
   `src/sleep.rs`): a hand night or nap is a `data.sleep` record `activity:hand:<id>`, refused when
   a hand record of its kind overlaps it; whether it joins a watch's night is the layer's rule, never
@@ -35,7 +34,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `activity_goals` is the C12 `GoalState` of the core's goal nudges (ADR-0143): at most 64 items,
   the `under` ones kept first. No schedule reminds about a goal; the core's nudges do.
 - The store changes only by a new migration in `plugins/activity/schema/NNNN-<slug>.sql`, applied
-  forward on `migrate`; never edit an applied one. The tools' input schemas live in
+  forward on `migrate`; never edit an applied one. The first migration creates the whole schema,
+  pinned by `tests/schema.rs`; a store whose version is below it is refused, never upgraded
+  (ADR-0175). The tools' input schemas live in
   `plugins/activity/schema/tools.json`; the argument types here deny unknown fields and must
   match it.
 - The package is data: nothing of `plugins/activity/` is compiled in; migrations are read from the

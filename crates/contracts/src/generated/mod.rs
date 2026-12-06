@@ -121,7 +121,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C12",
-        version: "0.4.2",
+        version: "0.5.0",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",

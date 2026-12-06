@@ -678,31 +678,5 @@
    "type": "object",
    "description": "{from, to, last: Stat {value (hours, one decimal) | null, target: null, state: unknown, unit, note}, last_night: the latest live night by its end with day on or before to | null, naps: [the naps of to], records: [the period's nights and naps oldest first], count}; each sleep {id, revision, kind, day (the date it ended), start_local, end_local, duration_s, asleep_s?, deep_s?, light_s?, rem_s?, awake_s?, score?, text, detail, corrected, sources: [{source, label, start_local, end_local, words?}]}"
   }
- },
- "activity_weight_export": {
-  "input": {
-   "type": "object",
-   "additionalProperties": false,
-   "required": [
-    "type"
-   ],
-   "properties": {
-    "type": {
-     "type": "string",
-     "enum": [
-      "weight"
-     ],
-     "description": "The type to move."
-    },
-    "after": {
-     "type": "string",
-     "description": "The next of the page before; absent for the first page."
-    }
-   }
-  },
-  "output": {
-   "type": "object",
-   "description": "C12 DataImportPage: {records: [at most 100 weigh-ins, live and deleted, each {at, at_local, value: {weight_g, source_type?}, corrected, deleted?: owner, sources: [{source, source_ref, delivered, first_seen, last_seen, removed}], revisions: [{at, cause, reason?, previous}]}], next?}"
-  }
  }
 }

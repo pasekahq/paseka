@@ -8,9 +8,9 @@
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
-//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The events of one response are written to the outbox in one commit. Weight moves from
-//! activity's store into the data layer on activity's upgrade (ADR-0167 section 10); the owner's
-//! sleep by hand joins a watch's night there and shows the owner's interval. The last
+//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The events of one response are written to the outbox in one commit. Activity logs, corrects
+//! and reads weight through the data layer (ADR-0167 section 10); the owner's sleep by hand
+//! joins a watch's night there and shows the owner's interval. The last
 //! test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
 //! Fictional data only.
 
@@ -38,7 +38,7 @@ use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
 version = "0.1.0"
-contract = "0.4.0"
+contract = "0.5.0"
 class = "developer"
 default_enabled = false
 title_en = "Fake"
@@ -696,7 +696,7 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
 /// A reader of meals without a tool: it asks the host's `data_query` through `fake_call`.
 const DIARY_TOML: &str = r#"name = "diary"
 version = "0.1.0"
-contract = "0.4.0"
+contract = "0.5.0"
 class = "product"
 default_enabled = false
 title_en = "Diary"
@@ -1628,12 +1628,6 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
             "Часто".to_owned()
         ])
     );
-    // No tone of its own: the line speaks in the agent's usual voice (ADR-0143, amendment).
-    assert!(
-        host.core_settings("ru")
-            .iter()
-            .all(|s| s.key != "goal_nudges_tone")
-    );
     let exclude = entry("goal_nudges_exclude", "ru");
     assert_eq!(exclude.options, Some(vec!["nutrition".to_owned()]));
     assert_eq!(
@@ -1650,7 +1644,6 @@ fn core_settings_of_the_goal_nudges_are_checked_and_labelled() {
         invalid("goal_nudges_min_gap_hours", "0"),
         RefusalCode::Invalid
     );
-    assert_eq!(invalid("goal_nudges_tone", "harsh"), RefusalCode::NotFound);
     assert_eq!(invalid("goal_nudges_exclude", "fake"), RefusalCode::Invalid);
     assert_eq!(invalid("quiet_start", "08:00"), RefusalCode::Invalid);
     assert_eq!(invalid("quiet_end", "8:00"), RefusalCode::Invalid);
@@ -1706,7 +1699,6 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     let t = now();
     let first = host.goals_context(t, "ru");
     let offer = first.offer.expect("an offer");
-    assert_eq!(offer.tone, None);
     let protein = offer.items.iter().find(|i| i.label == "protein").unwrap();
     let mine = goals["items"]
         .as_array()
@@ -1766,50 +1758,6 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     assert_eq!(
         host.goals_context(late + 3_600 + 1, "ru").none,
         Some(GoalsNone::MaxPerDay)
-    );
-}
-
-#[test]
-fn a_tone_stored_by_an_older_host_is_ignored_and_the_tool_refuses_it_in_plain_words() {
-    let (_scratch, settings) = install("goals-old-tone");
-    let host = Host::open(settings).unwrap();
-    let settings = host.settings().clone();
-    drop(host);
-    // The reference deployment stored `harsh` under the removed setting (ADR-0143 phase 1).
-    rusqlite::Connection::open(settings.state.join("host.sqlite"))
-        .unwrap()
-        .execute(
-            "INSERT INTO core_state (key, value) VALUES ('setting.goal_nudges_tone', 'harsh')",
-            [],
-        )
-        .unwrap();
-    let host = Host::open(settings).unwrap();
-    for lang in ["ru", "en"] {
-        assert!(
-            host.core_settings(lang)
-                .iter()
-                .all(|s| s.key != "goal_nudges_tone")
-        );
-    }
-    host.enable("nutrition", "en").unwrap();
-    turned_on_before_today(&host, "nutrition");
-    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
-        .unwrap();
-    host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
-        .unwrap();
-    waking_now(&host, 600, 900);
-    let offer = host.goals_context(now(), "ru").offer.expect("an offer");
-    assert_eq!(offer.tone, None);
-    let wire = serde_json::to_value(&offer).unwrap();
-    assert!(wire.get("tone").is_none(), "{wire}");
-    let refused = host
-        .agent_goal_nudges(&args(json!({"set": {"goal_nudges_tone": "soft"}})), "en")
-        .unwrap_err();
-    assert_eq!(refused.code, RefusalCode::NotFound);
-    assert!(
-        refused.message.contains("usual voice"),
-        "{}",
-        refused.message
     );
 }
 
@@ -1942,8 +1890,6 @@ fn the_lone_goal_nudge_is_one_inbox_event_when_the_owner_was_silent() {
     assert_eq!(payload["source"], json!("core"));
     assert_eq!(payload["day"], json!(day));
     assert_eq!(payload["lang"], json!("en"));
-    // No tone of its own (ADR-0143, amendment of the tone).
-    assert!(payload.get("tone").is_none(), "{payload}");
     let fibre = payload["items"]
         .as_array()
         .unwrap()
@@ -2484,10 +2430,10 @@ fn the_daemon_answers_waiting_from_its_kept_list() {
     assert_eq!(host.waiting("ru"), Vec::new());
 }
 
-/// The fake connector `garmin` of the move of weight: `fake_data` sends its events.
+/// The fake connector `garmin` of weight: `fake_data` sends its events.
 const GARMIN_TOML: &str = r#"name = "garmin"
 version = "0.1.0"
-contract = "0.4.0"
+contract = "0.5.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"
@@ -2512,219 +2458,6 @@ input = "schema/tools.json#/any"
 type = "weight"
 replay = "fake_keep"
 "#;
-
-/// UTC+3: Unix seconds of local `YYYY-MM-DD HH:MM:SS` and its local minute.
-fn msk(local: &str) -> (i64, String) {
-    let day = date_days(&local[..10]);
-    let secs = local[11..13].parse::<i64>().unwrap() * 3_600
-        + local[14..16].parse::<i64>().unwrap() * 60
-        + local[17..19].parse::<i64>().unwrap();
-    (day * 86_400 + secs - 3 * 3_600, local[..16].to_owned())
-}
-
-/// Days since the epoch of `YYYY-MM-DD`.
-fn date_days(day: &str) -> i64 {
-    (0..40_000).find(|n| date_of_days(*n) == day).unwrap()
-}
-
-/// A path of a 0.3.0 weigh-in: `(source_ref, source, origin, grams, local time, source_type,
-/// words)`.
-type Stored<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    i64,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-/// Writes a weigh-in of activity 0.3.0's tables: shown `grams` at local `shown`, its paths and its
-/// revisions `(reason, previous grams)`.
-fn weigh_in(
-    conn: &rusqlite::Connection,
-    id: i64,
-    (grams, shown): (i64, &str),
-    (fixed, deleted): (bool, bool),
-    paths: &[Stored<'_>],
-    revisions: &[(&str, i64)],
-) {
-    let (at, local_at) = msk(shown);
-    let revision = i64::try_from(revisions.len()).unwrap() + 1;
-    conn.execute(
-        "INSERT INTO weigh_in (id, grams, at, local_at, day, fixed, created_at, revision, deleted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        rusqlite::params![
-            id,
-            grams,
-            at,
-            local_at,
-            &local_at[..10],
-            fixed,
-            at,
-            revision,
-            deleted
-        ],
-    )
-    .unwrap();
-    for (source_ref, source, origin, path_grams, local, kind, words) in paths {
-        let (path_at, path_local) = msk(local);
-        conn.execute(
-            "INSERT INTO weigh_in_source (source_ref, weigh_in_id, source, origin, grams, at,
-                                          local_at, source_type, words, seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            rusqlite::params![
-                source_ref, id, source, origin, path_grams, path_at, path_local, kind, words,
-                path_at
-            ],
-        )
-        .unwrap();
-    }
-    for (n, (reason, previous)) in (1_i64..).zip(revisions) {
-        let previous = json!({"grams": previous, "at": at, "local_at": local_at,
-                              "day": &local_at[..10], "fixed": false});
-        conn.execute(
-            "INSERT INTO weigh_in_revision (weigh_in_id, revision, at, reason, previous)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, n, at + n * 60, reason, previous.to_string()],
-        )
-        .unwrap();
-    }
-}
-
-/// Activity 0.3.0's synthetic weigh-ins: by hand only, Garmin only, Garmin and hand joined, two
-/// Garmin weigh-ins of one morning, one corrected, two connectors joined, one deleted, and one a
-/// month before, with revisions of every cause.
-fn weigh_ins(store: &Path) {
-    let conn = rusqlite::Connection::open(store.join("store.sqlite")).unwrap();
-    let garmin = |r: &'static str, g: i64, at: &'static str| -> Stored<'static> {
-        (
-            r,
-            "garmin",
-            "source:garmin",
-            g,
-            at,
-            Some("index_scale"),
-            None,
-        )
-    };
-    weigh_in(
-        &conn,
-        1,
-        (79_100, "2026-01-10 08:00:00"),
-        (false, false),
-        &[(
-            "hand:1",
-            "hand",
-            "chat",
-            79_100,
-            "2026-01-10 08:00:00",
-            None,
-            Some("79,1 утром"),
-        )],
-        &[],
-    );
-    weigh_in(
-        &conn,
-        2,
-        (78_900, "2026-01-11 07:50:00"),
-        (false, false),
-        &[garmin("garmin:weight:7001", 78_900, "2026-01-11 07:50:00")],
-        &[],
-    );
-    weigh_in(
-        &conn,
-        3,
-        (78_450, "2026-01-12 07:52:30"),
-        (false, false),
-        &[
-            garmin("garmin:weight:7002", 78_450, "2026-01-12 07:52:30"),
-            (
-                "hand:3",
-                "hand",
-                "web",
-                78_400,
-                "2026-01-12 08:30:00",
-                None,
-                Some("утром 78,4"),
-            ),
-        ],
-        &[("the owner logged the same weigh-in by hand", 78_400)],
-    );
-    weigh_in(
-        &conn,
-        4,
-        (78_600, "2026-01-13 07:10:00"),
-        (false, false),
-        &[garmin("garmin:weight:7003", 78_600, "2026-01-13 07:10:00")],
-        &[],
-    );
-    weigh_in(
-        &conn,
-        5,
-        (78_200, "2026-01-13 07:40:00"),
-        (false, false),
-        &[garmin("garmin:weight:7004", 78_200, "2026-01-13 07:40:00")],
-        &[],
-    );
-    weigh_in(
-        &conn,
-        6,
-        (78_000, "2026-01-14 07:40:00"),
-        (true, false),
-        &[garmin("garmin:weight:7005", 78_460, "2026-01-14 07:40:00")],
-        &[
-            ("the source sent it again changed", 78_450),
-            ("весы врут на 460 г", 78_460),
-        ],
-    );
-    weigh_in(
-        &conn,
-        7,
-        (78_300, "2026-01-15 07:30:00"),
-        (false, false),
-        &[
-            (
-                "scale:weight:31",
-                "scale",
-                "source:scale",
-                78_350,
-                "2026-01-15 07:32:00",
-                None,
-                None,
-            ),
-            garmin("garmin:weight:7006", 78_300, "2026-01-15 07:30:00"),
-        ],
-        &[
-            ("a second source of the same weigh-in", 78_350),
-            ("the primary source changed", 78_350),
-        ],
-    );
-    weigh_in(
-        &conn,
-        8,
-        (80_000, "2026-01-09 21:00:00"),
-        (false, true),
-        &[(
-            "hand:8",
-            "hand",
-            "chat",
-            80_000,
-            "2026-01-09 21:00:00",
-            None,
-            None,
-        )],
-        &[("записал дважды", 80_000)],
-    );
-    weigh_in(
-        &conn,
-        9,
-        (80_000, "2025-12-15 07:30:00"),
-        (false, false),
-        &[garmin("garmin:weight:6900", 80_000, "2025-12-15 07:30:00")],
-        &[],
-    );
-}
 
 /// A Garmin `weight` record as the connector sends it.
 fn garmin_weight(id: u32, at: &str, at_local: &str, grams: i64) -> Value {
@@ -2758,15 +2491,15 @@ fn path_of<'a>(records: &'a [layer::Record], source_ref: &str) -> &'a layer::Rec
         .unwrap_or_else(|| panic!("no record with {source_ref}"))
 }
 
-/// The proof of ADR-0167 section 10: activity's weigh-ins of its 0.3.0 tables move into the layer
-/// on the upgrade to 0.4.0, Garmin's weigh-ins sent before wait for the import and arrive as
-/// redeliveries, and from then on activity logs, corrects and reads weight through the layer.
+/// Activity logs, corrects and reads weight through the data layer with the real program
+/// (ADR-0167 section 10): a hand weigh-in joins Garmin's of the same morning, the same weight by
+/// hand within the hour is refused unless forced, a correction and a deletion go through
+/// `data_correct`, and the view shows the day's last record by time and the change over 30 days.
 #[test]
-fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
-    let (scratch, settings) = install("weight-move");
+fn activity_logs_corrects_and_reads_weight_through_the_data_layer() {
+    let (scratch, settings) = install("weight-layer");
     let state = settings.state.clone();
     let dir = settings.dir.clone();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity");
     let garmin = dir.join("garmin");
     fs::create_dir_all(garmin.join("schema")).unwrap();
     fs::write(garmin.join("plugin.toml"), GARMIN_TOML).unwrap();
@@ -2775,43 +2508,25 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
         r#"{"any": {"type": "object"}}"#,
     )
     .unwrap();
-    // Activity before the move: its schema up to 0007 and no `[[writes]]` of weight.
-    copy_tree(&real, &dir.join("activity"));
-    fs::remove_file(dir.join("activity/schema/0008-weight-layer.sql")).unwrap();
-    let manifest = dir.join("activity/plugin.toml");
-    let current = fs::read_to_string(&manifest).unwrap();
-    let writes = "[[writes]]\ntype = \"weight\"\nimport = \"activity_weight_export\"\n";
-    assert!(current.contains(writes));
-    fs::write(
-        &manifest,
-        current
-            .replace(writes, "")
-            .replace("version = \"0.5.0\"", "version = \"0.3.1\""),
-    )
-    .unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity"),
+        &dir.join("activity"),
+    );
     let host = Host::open(settings).unwrap();
     host.enable("garmin", "en").unwrap();
     host.enable("activity", "ru").unwrap();
-    host.set_setting("activity", "primary_source", "garmin", None, "en")
-        .unwrap();
-    let store = host.store_dir("activity");
-    assert_eq!(count(&store, "PRAGMA user_version"), 7);
-    weigh_ins(&store);
-
-    // Activity 0.4.0 in place; Garmin sends its weigh-ins and a replay of them before the enable.
-    copy_tree(&real, &dir.join("activity"));
-    let held = [
+    let scale = [
         garmin_weight(
-            7005,
-            "2026-01-14T07:40:00+03:00",
-            "2026-01-14 07:40",
-            78_460,
+            7001,
+            "2025-12-17T07:50:00+03:00",
+            "2025-12-17 07:50",
+            80_000,
         ),
         garmin_weight(
-            7002,
-            "2026-01-12T07:52:30+03:00",
-            "2026-01-12 07:52",
-            78_450,
+            7004,
+            "2026-01-13T07:50:00+03:00",
+            "2026-01-13 07:50",
+            78_200,
         ),
         garmin_weight(
             7010,
@@ -2820,175 +2535,17 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
             78_100,
         ),
     ];
-    for _ in 0..2 {
-        host.call(
-            "garmin",
-            "fake_data",
-            args(json!({"events": [{"name": "data.weight", "payload": {"records": held}}]})),
-            Face::Client,
-            "en",
-        )
-        .unwrap();
-    }
-    assert_eq!(host.deliver_due(now() + 1), 0);
-    assert_eq!(layer_weights(&state).1, Vec::new());
-    let moving = |tool: &str, a: Value| {
-        let refused = host
-            .call("activity", tool, args(a), Face::Agent, "ru")
-            .unwrap_err();
-        assert_eq!(refused.code, RefusalCode::Unavailable, "{refused:?}");
-        refused.message
-    };
-    assert_eq!(
-        moving("activity_weight", json!({})),
-        "data_query: weight is being moved"
-    );
-    assert_eq!(
-        moving(
-            "activity_weight_correct",
-            json!({"id": 1, "weight_kg": 78, "reason": "x"})
-        ),
-        "data_correct: weight is being moved"
-    );
-
-    host.enable("activity", "ru").unwrap();
-    assert_eq!(host.core_value("primary_source"), "garmin");
-    let (layer, records) = layer_weights(&state);
-    let conn = rusqlite::Connection::open(store.join("store.sqlite")).unwrap();
-    let rows: Vec<(i64, i64, String, bool, bool)> = {
-        let mut stmt = conn
-            .prepare("SELECT id, grams, local_at, fixed, deleted FROM weigh_in ORDER BY id")
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-    };
-    assert_eq!(records.len(), rows.len());
-    for (id, grams, local_at, fixed, deleted) in &rows {
-        let paths: Vec<(String, i64, String, Option<String>)> = {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT source_ref, grams, local_at, words FROM weigh_in_source
-                     WHERE weigh_in_id = ?1 ORDER BY rowid",
-                )
-                .unwrap();
-            stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap()
-        };
-        let refs: Vec<String> = paths
-            .iter()
-            .map(|(r, ..)| match r.strip_prefix("hand:") {
-                Some(n) => format!("activity:hand:{n}"),
-                None => r.clone(),
-            })
-            .collect();
-        let filed = path_of(&records, &refs[0]);
-        let filed_refs: Vec<&str> = filed
-            .sources
-            .iter()
-            .map(|s| s.source_ref.as_str())
-            .collect();
-        assert_eq!(filed_refs, refs, "weigh-in {id}");
-        for (s, (_, path_grams, path_local, words)) in filed.sources.iter().zip(&paths) {
-            assert_eq!(s.delivered["weight_g"], json!(path_grams), "weigh-in {id}");
-            assert_eq!(s.delivered["at_local"], json!(path_local), "weigh-in {id}");
-            assert_eq!(
-                s.delivered.get("words").and_then(Value::as_str),
-                words.as_deref()
-            );
-        }
-        assert_eq!(filed.value["weight_g"], json!(grams), "weigh-in {id}");
-        let layer::Time::Instant(at) = &filed.time else {
-            panic!("weigh-in {id} is not an instant")
-        };
-        assert_eq!(&at.local, local_at);
-        assert_eq!(
-            (filed.corrected, filed.deleted),
-            (*fixed, *deleted),
-            "weigh-in {id}"
-        );
-        let stored: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM weigh_in_revision WHERE weigh_in_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let revisions = layer.revisions(filed.id).unwrap();
-        assert_eq!(
-            i64::try_from(revisions.len()).unwrap(),
-            stored + 1,
-            "weigh-in {id}"
-        );
-        assert_eq!(revisions.last().unwrap().cause, Cause::Imported);
-    }
-    let causes = |source_ref: &str| -> Vec<Cause> {
-        layer
-            .revisions(path_of(&records, source_ref).id)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.cause)
-            .collect()
-    };
-    assert_eq!(
-        causes("garmin:weight:7005"),
-        [Cause::SourceChanged, Cause::OwnerCorrected, Cause::Imported]
-    );
-    assert_eq!(
-        causes("garmin:weight:7006"),
-        [Cause::SourceAdded, Cause::PrimaryChanged, Cause::Imported]
-    );
-    assert_eq!(
-        causes("activity:hand:3"),
-        [Cause::SourceAdded, Cause::Imported]
-    );
-    assert_eq!(
-        causes("activity:hand:8"),
-        [Cause::OwnerDeleted, Cause::Imported]
-    );
-    drop(layer);
-
-    // Garmin's held weigh-ins arrive after the import: the corrected one keeps the owner's weight.
-    assert!(host.deliver_due(now() + 1) >= 1);
-    let (layer, records) = layer_weights(&state);
-    let corrected = path_of(&records, "garmin:weight:7005");
-    assert_eq!(corrected.value["weight_g"], json!(78_000));
-    assert!(corrected.corrected);
-    let joined = path_of(&records, "garmin:weight:7002");
-    assert_eq!(joined.sources.len(), 2);
-    assert_eq!(joined.sources[1].source, "hand");
-    assert_eq!(joined.sources[1].delivered["words"], json!("утром 78,4"));
-    let mut refs: Vec<&str> = records
-        .iter()
-        .flat_map(|r| r.sources.iter().map(|s| s.source_ref.as_str()))
-        .collect();
-    let all = refs.len();
-    refs.sort_unstable();
-    refs.dedup();
-    assert_eq!((refs.len(), all), (12, 12));
-    drop(layer);
-
-    // A second import files nothing.
-    let data = rusqlite::Connection::open(state.join("data.sqlite")).unwrap();
-    data.execute(
-        "DELETE FROM mark WHERE package = 'activity' AND kind = 'import'",
-        [],
+    host.call(
+        "garmin",
+        "fake_data",
+        args(json!({"events": [{"name": "data.weight", "payload": {"records": scale}}]})),
+        Face::Client,
+        "en",
     )
     .unwrap();
-    host.enable("activity", "ru").unwrap();
-    assert!(
-        host.audit_lines("activity")
-            .iter()
-            .any(|(_, what)| what == "imported 0 weight records")
-    );
-    assert_eq!(layer_weights(&state).1.len(), records.len());
+    assert!(host.deliver_due(now() + 1) >= 1);
+    assert_eq!(layer_weights(&state).1.len(), 3);
 
-    // From now on through the real program: a hand weigh-in joins Garmin's of the same morning.
     let call = |tool: &str, a: Value| host.call("activity", tool, args(a), Face::Agent, "ru");
     let logged = call(
         "activity_weight_log",
@@ -3004,7 +2561,11 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
         .iter()
         .map(|s| s.source_ref.as_str())
         .collect();
-    assert_eq!(morning_refs, ["garmin:weight:7010", "activity:hand:9"]);
+    assert_eq!(morning_refs, ["garmin:weight:7010", "activity:hand:1"]);
+    assert_eq!(
+        morning.sources[1].delivered["words"],
+        json!("78,1 после пробежки")
+    );
     // The same weight by hand within the hour is refused; force logs another weigh-in.
     let twin = call(
         "activity_weight_log",
@@ -3041,6 +2602,20 @@ fn activitys_weigh_ins_move_into_the_data_layer_on_its_upgrade() {
     )
     .unwrap();
     assert_eq!(deleted["deleted"], forced["id"]);
+    let (layer, records) = layer_weights(&state);
+    let gone = records
+        .iter()
+        .find(|r| r.id == forced["id"].as_i64().unwrap())
+        .unwrap();
+    assert!(gone.deleted);
+    let causes: Vec<Cause> = layer
+        .revisions(gone.id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.cause)
+        .collect();
+    assert_eq!(causes, [Cause::OwnerCorrected, Cause::OwnerDeleted]);
+    drop(layer);
     // The view: the day's last record by time and the change over 30 days.
     let view = call("activity_weight", json!({"to": "2026-01-16", "days": 7})).unwrap();
     let days = view["days"].as_array().unwrap();
@@ -3099,6 +2674,11 @@ fn nutrition_shows_the_days_weight_that_activity_logged() {
     assert_eq!(weight("2026-01-20"), Some(evening.clone()));
     assert_eq!(weight("2026-01-11"), None);
     assert_eq!(weight("2026-03-01"), Some(evening));
+}
+
+/// Days since the epoch of `YYYY-MM-DD`.
+fn date_days(day: &str) -> i64 {
+    (0..40_000).find(|n| date_of_days(*n) == day).unwrap()
 }
 
 /// A Garmin `sleep` night of `day` from `start` to `end` (UTC `HH:MM`, the start the day before

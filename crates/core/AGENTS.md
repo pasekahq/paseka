@@ -125,17 +125,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
   to each enabled reader with a tool, then marks the delivery done; its writers' replays run when
   it gains its first enabled reader, and once on each writer's first run (the layer's `mark` of
-  kind `replay`). A reader's `Call` of the host's tool `data_query` is answered from the layer, and a
+  the package and type). A reader's `Call` of the host's tool `data_query` is answered from the layer, and a
   writer's `Call` of `data_correct` in a run of face `agent` or `client` corrects or deletes a
   record of `weight`, `sleep` (its interval and `kind`) or a user type; a package tool of either
-  name is refused. A package's `[[writes]] import` of a kept type runs inside
-  its enable after its migration and before it is marked enabled: the tool with face `host`, page
-  by page until a page has no `next`, each page filed in one layer transaction, then the `mark` of
-  kind `import`; a failed page refuses the enable with an audit line, and a package never enabled
-  before is marked without a call. While an installed package that was enabled before has not
-  done its import of a type, the type is held: its layer deliveries are not due (no attempt, no
-  expiry), its replays are not called and `data_query` of it is refused `unavailable`; when the
-  import lifts the hold, every enabled writer's replay of the type is called. Every run of a writer carries `Request.subscribed`,
+  name is refused. Nothing is moved into the layer from a package's store (ADR-0175). Every run
+  of a writer carries `Request.subscribed`,
   its written types that an enabled package reads. A user type's records are checked against
   the schema of the installed package that introduces it (`Host::kept_type`,
   `Package::type_schema`); its event from a package when no installed package introduces it is
@@ -148,8 +142,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Registry::owned`), and with that token it removes in three steps: the layer's records of the
   types the package introduces and its marks (`Layer::remove`), its registry rows with one audit
   line (`Registry::remove`), then its skills, store and package directory, so `plugin_remove`
-  again finishes a removal cut short. A hold it ends calls the type's replays and wakes the
-  delivery loop. `PluginEntry.type_hints` comes
+  again finishes a removal cut short. `PluginEntry.type_hints` comes
   from `data::type_hint`; a hint never refuses. Once a logical day at the core setting `summary_time` it publishes one C1
   `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
   key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
@@ -179,11 +172,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's
-  pragmas, `user_version`, compiled migrations): records of the stored core types `weight`,
+  pragmas, one compiled schema at `user_version` 3; a file of another version is refused, never
+  upgraded, ADR-0175): records of the stored core types `weight`,
   `sleep` and `meal` and of user types (`layer::Type::User` with the introducer's `Schema`: the
   time form `instant`, `interval` or `day`, and the fields; never merged), every path by its type
-  and `source_ref`, and a revision for each change of what a record shows, the pages of a
-  package's import, and the `mark` of each package's one-time replay and import of a type. Each
+  and `source_ref`, a revision for each change of what a record shows, and the `mark` of each
+  package's one-time replay of a type. Each
   type's join and precedence rule, and the check of a user type's record against its schema, is in
   `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.

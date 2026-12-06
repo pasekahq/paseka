@@ -630,10 +630,6 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.sleep.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.user_type.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.weight.json");
-    roundtrip::<c::DataImport>("c12/valid/DataImport.after.json");
-    roundtrip::<c::DataImport>("c12/valid/DataImport.first.json");
-    roundtrip::<c::DataImportPage>("c12/valid/DataImportPage.last.json");
-    roundtrip::<c::DataImportPage>("c12/valid/DataImportPage.page.json");
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.days.json");
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.ids.json");
     roundtrip::<c::DataQuery>("c12/valid/DataQuery.user_type.json");
@@ -655,7 +651,6 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Introduces>("c12/valid/Introduces.glucose.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.connector.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
-    roundtrip::<c::Manifest>("c12/valid/Manifest.importer.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.introducer.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.reader.json");

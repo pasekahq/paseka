@@ -1,7 +1,6 @@
 //! The core data layer at its public API: the store's file, filing batches of synthetic records
 //! of `weight`, `sleep`, `meal` and user types, the merge rule of each, revisions, the owner's
-//! correction and deletion, paged reads, import pages and the one-time marks. Fictional data
-//! only.
+//! correction and deletion, paged reads and the one-time replay marks. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -9,8 +8,8 @@ mod common;
 
 use common::Scratch;
 use paseka_core::plugins::layer::{
-    Batch, Cause, Change, Correction, Error, HAND, Layer, MAX_LIMIT, Mark, Query, Record,
-    SCHEMA_VERSION, Schema, Select, Time, Type, UserType,
+    Batch, Cause, Change, Correction, Error, HAND, Layer, MAX_LIMIT, Query, Record, SCHEMA_VERSION,
+    Schema, Select, Time, Type, UserType,
 };
 use serde_json::{Map, Value, json};
 
@@ -171,7 +170,7 @@ fn the_store_is_created_with_its_tables_and_schema_version() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(usize::try_from(version).unwrap(), SCHEMA_VERSION);
+    assert_eq!(version, SCHEMA_VERSION);
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -190,13 +189,34 @@ fn the_store_is_created_with_its_tables_and_schema_version() {
     } = s;
     drop(layer);
     Layer::open(&path, DAY_START_MIN).unwrap();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch("PRAGMA user_version = 99").unwrap();
-    drop(conn);
-    assert!(matches!(
-        Layer::open(&path, DAY_START_MIN),
-        Err(Error::Store(_))
-    ));
+}
+
+/// A file of an earlier release (or a later one) is refused with its path and what to do, and
+/// left as it was: it is never upgraded (ADR-0175).
+#[test]
+fn a_file_of_another_schema_version_is_refused_and_left_alone() {
+    for version in [1, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+        let dir = Scratch::new();
+        let path = dir.0.join("data.sqlite");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE mark (package TEXT NOT NULL); PRAGMA user_version = {version};"
+        ))
+        .unwrap();
+        drop(conn);
+        let refused = Layer::open(&path, DAY_START_MIN).unwrap_err();
+        let Error::Store(text) = &refused else {
+            panic!("{refused:?}");
+        };
+        let head = format!("{}: schema version {version}, ", path.display());
+        assert!(text.starts_with(&head), "{text}");
+        assert!(text.contains("remove it"), "{text}");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let kept: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, version);
+    }
 }
 
 #[test]
@@ -798,124 +818,15 @@ fn reads_are_paged_by_id_and_filtered_by_day() {
     ));
 }
 
-/// An import record of `meal` with a live path for each of `delivered`, showing the first.
-fn moved(delivered: &[Value]) -> Value {
-    let sources: Vec<Value> = delivered
-        .iter()
-        .map(|d| {
-            let writer = d["source_ref"].as_str().unwrap().split(':').next().unwrap();
-            json!({"source": writer, "source_ref": d["source_ref"], "delivered": d,
-                   "first_seen": NOW - 600, "last_seen": NOW - 60, "removed": false})
-        })
-        .collect();
-    let first = &delivered[0];
-    json!({
-        "at": first["at"], "at_local": first["at_local"],
-        "value": {"energy_kcal": first["energy_kcal"], "protein_g": first["protein_g"],
-                  "fat_g": first["fat_g"], "carbs_g": first["carbs_g"],
-                  "estimate": first["estimate"]},
-        "corrected": false, "sources": sources, "revisions": []
-    })
-}
-
 #[test]
-fn an_import_page_files_each_record_once_with_one_imported_revision() {
+fn a_replay_mark_is_kept_once_per_package_and_type() {
     let mut s = store();
-    let page = [
-        moved(&[meal("pantry:meal:1", "2026-03-02T08:00", 410.0)]),
-        moved(&[meal("pantry:meal:2", "2026-03-02T13:00", 640.0)]),
-    ];
-    let filed = s.layer.import(Type::Meal, &page, NOW).unwrap();
-    assert_eq!(filed.len(), 2);
-    assert_eq!(
-        s.layer.import(Type::Meal, &page, NOW + 1).unwrap(),
-        Vec::<i64>::new()
-    );
-    let all = s.all(Type::Meal, false);
-    assert_eq!(all.len(), 2);
-    for record in &all {
-        assert_eq!(record.revision, 2);
-        assert_eq!(record.sources[0].last_seen, NOW - 60);
-        let revisions = s.layer.revisions(record.id).unwrap();
-        assert_eq!(revisions.len(), 1);
-        assert_eq!(
-            (revisions[0].cause, revisions[0].at),
-            (Cause::Imported, NOW)
-        );
-    }
-}
-
-#[test]
-fn an_import_record_whose_paths_the_layer_holds_in_part_refuses_its_page() {
-    let mut s = store();
-    s.file(
-        Type::Meal,
-        "kitchen",
-        &[meal("kitchen:meal:1", "2026-03-02T08:00", 410.0)],
-        None,
-    );
-    let page = [
-        moved(&[meal("pantry:meal:5", "2026-03-02T19:00", 300.0)]),
-        moved(&[
-            meal("kitchen:meal:1", "2026-03-02T08:00", 410.0),
-            meal("pantry:meal:6", "2026-03-02T08:00", 410.0),
-        ]),
-    ];
-    let refused = s.layer.import(Type::Meal, &page, NOW).unwrap_err();
-    assert!(
-        matches!(&refused, Error::Invalid(m) if m.starts_with("kitchen:meal:1")),
-        "{refused}"
-    );
-    assert_eq!(s.all(Type::Meal, true).len(), 1);
-}
-
-#[test]
-fn a_malformed_import_record_names_its_field_and_refuses_its_page() {
-    let mut s = store();
-    let mut lost = moved(&[meal("pantry:meal:1", "2026-03-02T08:00", 410.0)]);
-    lost["sources"] = json!([]);
-    let mut cause = moved(&[meal("pantry:meal:2", "2026-03-02T08:00", 410.0)]);
-    cause["revisions"] = json!([{"at": NOW, "cause": "merged", "previous": {}}]);
-    let mut other = moved(&[meal("pantry:meal:3", "2026-03-02T08:00", 410.0)]);
-    other["sources"][0]["source"] = json!(HAND);
-    for (record, needle) in [
-        (lost, "imported record 0: sources is empty"),
-        (
-            cause,
-            "imported record 0: a revision's cause is not one of the layer",
-        ),
-        (
-            other,
-            "imported record 0: pantry:meal:3: source is not pantry",
-        ),
-    ] {
-        let refused = s.layer.import(Type::Meal, &[record], NOW).unwrap_err();
-        assert_eq!(refused, Error::Invalid(needle.to_owned()));
-    }
-    assert_eq!(s.all(Type::Meal, true).len(), 0);
-}
-
-#[test]
-fn a_store_of_schema_one_keeps_its_replay_marks_apart_from_import_marks() {
-    let dir = Scratch::new();
-    let path = dir.0.join("data.sqlite");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE mark (package TEXT NOT NULL, type TEXT NOT NULL, at INTEGER NOT NULL,
-                            PRIMARY KEY (package, type));
-         INSERT INTO mark (package, type, at) VALUES ('kitchen', 'meal', 1);
-         PRAGMA user_version = 1;",
-    )
-    .unwrap();
-    drop(conn);
-    let mut layer = Layer::open(&path, DAY_START_MIN).unwrap();
-    assert!(layer.marked("kitchen", Type::Meal, Mark::Replay).unwrap());
-    assert!(!layer.marked("kitchen", Type::Meal, Mark::Import).unwrap());
-    layer
-        .mark("kitchen", Type::Meal, Mark::Import, NOW)
-        .unwrap();
-    assert!(layer.marked("kitchen", Type::Meal, Mark::Import).unwrap());
-    assert!(!layer.marked("pantry", Type::Meal, Mark::Replay).unwrap());
+    assert!(!s.layer.marked("kitchen", Type::Meal).unwrap());
+    s.layer.mark("kitchen", Type::Meal, NOW).unwrap();
+    s.layer.mark("kitchen", Type::Meal, NOW + 1).unwrap();
+    assert!(s.layer.marked("kitchen", Type::Meal).unwrap());
+    assert!(!s.layer.marked("pantry", Type::Meal).unwrap());
+    assert!(!s.layer.marked("kitchen", Type::Weight).unwrap());
 }
 
 /// A user type of `form` with a decimal `mmol_l` from 0.5 to 40.

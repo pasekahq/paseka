@@ -2,7 +2,7 @@
 //! `weight` on or before a day, read through the host's `data_query`. Nutrition shows it and
 //! computes nothing from it; it writes no weigh-in.
 
-use paseka_contracts::generated::c12::{DataQueryResult, DataRecord, RefusalCode};
+use paseka_contracts::generated::c12::{DataQueryResult, DataRecord};
 use serde_json::{Value, json};
 
 use crate::time;
@@ -87,17 +87,13 @@ fn last_by(host: &mut Calls<'_>, day: i64) -> Result<Option<Weigh>, Fail> {
 }
 
 /// `nutrition_day`'s `weight` of `day`: the last weigh-in on or before it as the C12 `Stat` fields
-/// of its kg (its local time as the note) with its `day` and `local_at`. None when there is none
-/// or the layer holds the type for a move.
+/// of its kg (its local time as the note) with its `day` and `local_at`. None when there is none.
 ///
 /// # Errors
-/// Any other refusal of `data_query`; a record that does not parse.
+/// A refusal of `data_query`; a record that does not parse.
 pub fn of_day(host: &mut Calls<'_>, day: i64) -> Result<Option<Value>, Fail> {
-    let w = match last_by(host, day) {
-        Ok(Some(w)) => w,
-        Ok(None) => return Ok(None),
-        Err(f) if f.code == RefusalCode::Unavailable => return Ok(None),
-        Err(f) => return Err(f),
+    let Some(w) = last_by(host, day)? else {
+        return Ok(None);
     };
     Ok(Some(json!({
         "value": kg(w.grams)?,

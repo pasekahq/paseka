@@ -33,9 +33,6 @@ pub const INTENSITY: &str = "goal_nudges_intensity";
 pub const MAX_PER_DAY: &str = "goal_nudges_max_per_day";
 /// M, at least so many hours between two used nudges; empty takes the intensity's.
 pub const MIN_GAP_HOURS: &str = "goal_nudges_min_gap_hours";
-/// The removed setting of the goal line's tone (ADR-0143, amendment of the tone): the line speaks
-/// in the agent's usual voice. A value still stored under it is never read, shown or offered.
-pub const REMOVED_TONE: &str = "goal_nudges_tone";
 /// Plugins whose goals are never nudged about, separated by commas.
 pub const EXCLUDE: &str = "goal_nudges_exclude";
 /// The lone evening message of ADR-0143 section 8.
@@ -198,31 +195,6 @@ impl Host {
         Ok(lock(&self.registry)
             .state(&state_key(PRIMARY_SOURCE))?
             .filter(|v| !v.is_empty()))
-    }
-
-    /// Sets the core's [`PRIMARY_SOURCE`] to `package`'s own setting of that name when the core's
-    /// is unset and the package's is not; the copy is an audit line of the core.
-    ///
-    /// # Errors
-    /// The registry failed.
-    pub(super) fn adopt_primary_source(&self, package: &str) -> Result<(), String> {
-        if self.primary_source()?.is_some() {
-            return Ok(());
-        }
-        let rows = lock(&self.registry).settings(package)?;
-        let Some((_, _, value)) = rows
-            .into_iter()
-            .rfind(|(key, _, value)| key == PRIMARY_SOURCE && !value.trim().is_empty())
-        else {
-            return Ok(());
-        };
-        let value = value.trim();
-        lock(&self.registry).set_state(&state_key(PRIMARY_SOURCE), value)?;
-        self.audit(
-            "core",
-            &format!("setting {PRIMARY_SOURCE} = {value:?} from {package}"),
-        );
-        Ok(())
     }
 
     /// The installed plugins with a `[goals]`, as `(name, title in lang)`.

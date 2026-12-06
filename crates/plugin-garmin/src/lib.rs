@@ -157,6 +157,10 @@ fn run(
                     message: "the store is not migrated; enable the plugin again".to_owned(),
                 });
             }
+            store::current(&conn, package).map_err(|message| Fail {
+                code: RefusalCode::Unavailable,
+                message,
+            })?;
             let args = request.args.clone().unwrap_or_default();
             tools::call(&mut conn, &ctx, tool, &args, connect)
         }

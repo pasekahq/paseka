@@ -307,7 +307,6 @@ mod tests {
         GoalOffer {
             id: "o1".into(),
             lang,
-            tone: None,
             items: vec![
                 GoalOfferItem {
                     plugin: "nutrition".into(),

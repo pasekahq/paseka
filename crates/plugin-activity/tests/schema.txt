@@ -1,0 +1,29 @@
+user_version 9
+index entry_day on entry: CREATE INDEX entry_day ON entry(day)
+index entry_kind_at on entry: CREATE INDEX entry_kind_at ON entry(kind_id,at)
+index entry_source_entry on entry_source: CREATE INDEX entry_source_entry ON entry_source(entry_id)
+index entry_source_ref on entry: CREATE UNIQUE INDEX entry_source_ref ON entry(source_ref)WHERE source_ref IS NOT NULL
+index entry_source_type on entry: CREATE INDEX entry_source_type ON entry(device_type)WHERE device_type IS NOT NULL
+index goal_kind on goal: CREATE INDEX goal_kind ON goal(kind_id,period,valid_from)
+index kind_builtin on kind: CREATE UNIQUE INDEX kind_builtin ON kind(builtin)WHERE builtin IS NOT NULL
+index source_pending_type on source_pending: CREATE INDEX source_pending_type ON source_pending(device_type,day)
+index sqlite_autoindex_entry_source_1 on entry_source: -
+index sqlite_autoindex_kind_1 on kind: -
+index sqlite_autoindex_source_event_1 on source_event: -
+index sqlite_autoindex_source_map_1 on source_map: -
+index sqlite_autoindex_source_pending_1 on source_pending: -
+index sqlite_autoindex_source_skip_1 on source_skip: -
+index waiting_about on waiting: CREATE INDEX waiting_about ON waiting(about_ref)
+table entry on entry: CREATE TABLE entry(id INTEGER PRIMARY KEY,kind_id INTEGER NOT NULL REFERENCES kind(id),amount_milli INTEGER NOT NULL CHECK(amount_milli > 0),at INTEGER NOT NULL,local_at TEXT NOT NULL,day TEXT NOT NULL,words TEXT NOT NULL,origin TEXT NOT NULL,source_ref TEXT,created_at INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,held INTEGER NOT NULL DEFAULT 0,title TEXT,device_type TEXT,source_data TEXT)
+table entry_revision on entry_revision: CREATE TABLE entry_revision(id INTEGER PRIMARY KEY,entry_id INTEGER NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT NOT NULL)
+table entry_source on entry_source: CREATE TABLE entry_source(source_ref TEXT PRIMARY KEY,entry_id INTEGER NOT NULL REFERENCES entry(id),source TEXT NOT NULL,data TEXT)
+table goal on goal: CREATE TABLE goal(id INTEGER PRIMARY KEY,kind_id INTEGER NOT NULL REFERENCES kind(id),period TEXT NOT NULL CHECK(period IN('day','week')),min_milli INTEGER CHECK(min_milli > 0),max_milli INTEGER CHECK(max_milli > 0),valid_from TEXT NOT NULL,set_at INTEGER NOT NULL)
+table kind on kind: CREATE TABLE kind(id INTEGER PRIMARY KEY,key TEXT NOT NULL UNIQUE,name TEXT NOT NULL,aliases TEXT NOT NULL DEFAULT '[]',unit TEXT NOT NULL,aggregate TEXT NOT NULL CHECK(aggregate IN('sum','max')),one_go INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,position INTEGER NOT NULL DEFAULT 0,origin TEXT NOT NULL,created_at INTEGER NOT NULL,builtin TEXT,shown TEXT NOT NULL DEFAULT 'auto' CHECK(shown IN('auto','always','never')))
+table source_event on source_event: CREATE TABLE source_event(id TEXT PRIMARY KEY,at INTEGER NOT NULL)
+table source_map on source_map: CREATE TABLE source_map(device_type TEXT PRIMARY KEY,kind_id INTEGER REFERENCES kind(id),ignored INTEGER NOT NULL DEFAULT 0,confirmed_at INTEGER NOT NULL)
+table source_pending on source_pending: CREATE TABLE source_pending(source_ref TEXT PRIMARY KEY,source TEXT NOT NULL,device_type TEXT NOT NULL,day TEXT NOT NULL,data TEXT NOT NULL,seen_at INTEGER NOT NULL)
+table source_primary on source_primary: CREATE TABLE source_primary(id INTEGER PRIMARY KEY CHECK(id = 1),first TEXT NOT NULL,applied TEXT NOT NULL)
+table source_skip on source_skip: CREATE TABLE source_skip(source_ref TEXT PRIMARY KEY,at INTEGER NOT NULL)
+table waiting on waiting: CREATE TABLE waiting(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,kind_of TEXT NOT NULL DEFAULT 'free',question TEXT NOT NULL,options TEXT NOT NULL DEFAULT '[]',draft TEXT,entry_id INTEGER,answer TEXT,answered_at INTEGER,about_ref TEXT)
+table weight_hand on weight_hand: CREATE TABLE weight_hand(id INTEGER PRIMARY KEY CHECK(id = 1),last INTEGER NOT NULL)
+row of weight_hand: 1, 0
