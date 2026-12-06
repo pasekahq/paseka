@@ -68,7 +68,8 @@ same answers changes nothing and says so. A rerun keeps every section, key and v
 current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
 keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
-units it enabled, removes the binaries, units and install record `install.sh` wrote, and keeps
+units it enabled, removes the binaries, units and install record `install.sh` wrote and the
+garden's model, and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
@@ -261,9 +262,17 @@ While `hive.toml` exists, every profile also enables the hive's units ([Hive](#h
 Profile `full` adds `[memory]`, `[garden]` and `[night]` to `paseka.toml`. The night gardener
 (`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
 dialogue into the garden's facts every night on route `small`, within `night.max_usd`, which is
-only a notional cap on a subscription login. It also installs the garden's embedder model,
-multilingual-e5-small converted for paseka's encoder, from the release after its SHA-256 check
-and turns the embedder on, so the garden finds facts by meaning as well as by words. In root mode `full` installs the packages `restic`
+only a notional cap on a subscription login. It also installs the garden's embedder model
+(ADR-0171): from a release downloaded by tag, its asset `paseka-garden-e5-small.paseka-infer`
+(multilingual-e5-small converted for paseka's encoder, about 121 MiB), downloaded only when the
+installed model lacks the bytes of the asset's `.sha256` line, or with `--model FILE` that file
+after `FILE.sha256` beside it; a file that does not match its line fails the run before any
+write. Once the release's `paseka-garden-embed verify` passes it, it goes to
+`~/.local/share/paseka/garden/e5-small/model.paseka-infer` and `paseka.toml` gets
+`[garden.embedder]`, so the garden searches by meaning as well as by words, and the run says
+`the garden searches by meaning and words: ...`. A release without the asset, or a
+`--release-dir` run, keeps an installed model that verifies; without one the garden searches by
+words only, and one line says so. In root mode `full` installs the packages `restic`
 and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` component, which
 `add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
 units it leaves out go in one line, `left out until what each lacks is there, then rerun
@@ -292,6 +301,15 @@ or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.
 state directory, and restarts the units it enabled when anything changed. Installing an older tag
 is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
 the release does the same for the files, and prints the `systemctl --user` commands to run.
+
+An upgrade keeps the qb files of an earlier install, so its routes stay where they were: every
+route on `claude-opus-5-5`, and an install of v0.1.0-alpha.3 to alpha.7 has only route `main` in
+`gateway.toml`. To move it to the ladder of [Release and install](#release-and-install) (`compact`
+and `small` on `claude-sonnet-5-5`), move `~/.config/qb/gateway.toml` of the account and
+`/etc/qb/qbd.toml` away (the earlier `qbd.toml` has only the Opus step) and run the root command
+again: it writes both from the templates and keeps the login's credential and the qbd bearer.
+Compaction stays on the route `engine.compression.route` of `paseka.toml` names, `main` in an
+earlier install, since a rerun keeps the values there; set it to `compact` to move it too.
 
 ## Hive
 

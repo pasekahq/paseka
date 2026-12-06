@@ -30,9 +30,9 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 It installs the newest [release](https://github.com/pasekahq/paseka/releases), which holds the
 binaries, the task hive with its own Python venv and the systemd user units. It asks for your
 Telegram bot token and id, and starts the services: the bot, the memory archive, the garden of
-facts with its night gardener, backups, the dashboard, and the plugins, which stay off until you
-say yes when the bot offers one (`--profile minimal` leaves out the memory, the garden and the
-backups).
+facts with its vector search and night gardener, backups, the dashboard, and the plugins, which
+stay off until you say yes when the bot offers one (`--profile minimal` leaves out the memory,
+the garden and the backups).
 
 - **Upgrade:** run the same command again and press Enter at each question to keep the answer.
   It installs the newest release, migrates the stores, keeps your config and data, and restarts

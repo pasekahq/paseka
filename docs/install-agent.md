@@ -139,13 +139,14 @@ ssh admin@<host> 'rm paseka-bot.token'
 ```
 
 It takes a few minutes. It creates the account `paseka`, installs the release, the model gateway
-qb at its pinned version, the garden's search model and the packages the backup needs, and starts
-the services of profile `full`: the bot, the memory archive, the garden, the night gardener, the
-backup, the plugins' host with every plugin off, and the dashboard ([install](install.md) has the
-details and `--profile minimal`, the five units without memory, garden and backups). These lines
-are expected and not errors:
+qb at its pinned version, the garden's search model (about 121 MiB, downloaded once) and the
+packages the backup needs, and starts the services of profile `full`: the bot, the memory
+archive, the garden, the night gardener, the backup, the plugins' host with every plugin off, and
+the dashboard ([install](install.md) has the details and `--profile minimal`, the five units
+without memory, garden and backups). These lines are expected, not errors:
 
 - `first install into ...`;
+- `the garden searches by meaning and words: its model ... verified, ...`: vector search is on;
 - one `info:` line about IOPS caps and the engine's sandbox;
 - one `left out until what each lacks is there, then rerun bootstrap.sh: ...` line naming the
   connector runner, the hive's tools and watchdog and the backup replication, which need settings
@@ -258,6 +259,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `the bot token is not of the form <digits>:<letters, digits, _ or ->` | The token file's first line holds quotes, spaces or something else besides the token. |
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
+| `the garden searches by words only: ...` or `the release <tag> has no paseka-garden-e5-small.paseka-infer, the garden's model` | The release predates the model asset: the garden works, by words only. Once a newer release is out, the upgrade command below downloads the model and turns the vector search on. |
 | `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
 | `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
 | `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
@@ -273,4 +275,5 @@ To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --us
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
 other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
 with no other flag: it installs the newest release and keeps every answer, the config and the
-data; `--tag <tag>` with an older tag rolls back ([install](install.md#upgrade-and-rollback)).
+data; `--tag <tag>` with an older tag rolls back. An install made before the route ladder keeps
+every route on Opus; [install](install.md#upgrade-and-rollback) says how to move it.
