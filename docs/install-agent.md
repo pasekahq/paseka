@@ -275,5 +275,4 @@ To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --us
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
 other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
 with no other flag: it installs the newest release and keeps every answer, the config and the
-data; `--tag <tag>` with an older tag rolls back. An install made before the route ladder keeps
-every route on Opus; [install](install.md#upgrade-and-rollback) says how to move it.
+data; `--tag <tag>` with an older tag rolls back.

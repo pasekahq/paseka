@@ -304,15 +304,6 @@ state directory, and restarts the units it enabled when anything changed. Instal
 is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
 the release does the same for the files, and prints the `systemctl --user` commands to run.
 
-An upgrade keeps the qb files of an earlier install, so its routes stay where they were: every
-route on `claude-opus-5-5`, and an install of v0.1.0-alpha.3 to alpha.7 has only route `main` in
-`gateway.toml`. To move it to the ladder of [Release and install](#release-and-install) (`compact`
-and `small` on `claude-sonnet-5-5`), move `~/.config/qb/gateway.toml` of the account and
-`/etc/qb/qbd.toml` away (the earlier `qbd.toml` has only the Opus step) and run the root command
-again: it writes both from the templates and keeps the login's credential and the qbd bearer.
-Compaction stays on the route `engine.compression.route` of `paseka.toml` names, `main` in an
-earlier install, since a rerun keeps the values there; set it to `compact` to move it too.
-
 ## Hive
 
 The task hive (`hive-py/`, ADR-0068) ships in every release (ADR-0158): its Python code, its
