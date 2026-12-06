@@ -1,0 +1,52 @@
+---
+# When systemd itself (PID 1) crashes it freezes by default: what runs keeps running, but nothing
+# starts or restarts any more, so a host whose sshd went down with it stays unreachable until a
+# reset from the provider's console (systemd 255 froze that way in an sshd switch, see
+# switch.yml). With this drop-in it reboots instead. systemd reads system.conf.d at boot and again
+# at every daemon-reload, so no daemon-reexec is needed; the role never reloads systemd for it,
+# because no reload may run while ssh.service has a main process (switch.yml). It is live after
+# the next boot or reload: on a first run the reboot after the upgrade (apt.yml) or the switch's
+# own reload, which runs while ssh.service is stopped; on a later run at the next reload of
+# anything (a package upgrade) or the next boot.
+- name: Reboot when systemd crashes
+  vars:
+    _ph_crash_dropin: /etc/systemd/system.conf.d/50-paseka-crash-reboot.conf
+  block:
+    - name: Read the version of the running systemd
+      ansible.builtin.command: systemctl show --property=Version --value
+      changed_when: false
+      register: _ph_systemd_version
+      when: paseka_hardening_crash_reboot | bool
+
+    - name: Make the drop-in directory of system.conf
+      ansible.builtin.file:
+        path: /etc/systemd/system.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: paseka_hardening_crash_reboot | bool
+
+    # systemd 256 replaced CrashReboot= by CrashAction= and still reads the old key; 255 does not
+    # know the new one. A version that does not parse gets the old key.
+    - name: Write the drop-in
+      ansible.builtin.copy:
+        dest: "{{ _ph_crash_dropin }}"
+        content: |
+          # Managed by Ansible.
+          # paseka deploy/ansible, role paseka_hardening (ADR-0162): reboot instead of freezing
+          # when systemd (PID 1) crashes. Read at boot and at every daemon-reload.
+          [Manager]
+          {{ 'CrashAction=reboot' if _ph_systemd_major | int >= 256 else 'CrashReboot=yes' }}
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        _ph_systemd_major: "{{ _ph_systemd_version.stdout | trim | regex_search('^[0-9]+') | default('0', true) }}"
+      when: paseka_hardening_crash_reboot | bool
+
+    - name: Remove the drop-in when the reboot is off
+      ansible.builtin.file:
+        path: "{{ _ph_crash_dropin }}"
+        state: absent
+      when: not paseka_hardening_crash_reboot | bool

@@ -2,6 +2,13 @@
 # Upstream portable OpenSSH built on the host into its own prefix, for distributions whose
 # package is older than 10.6. The distribution's openssh-server stays installed (its account,
 # PAM config and unit); only the drop-in of ssh.service runs this sshd instead.
+- name: Build paths
+  ansible.builtin.set_fact:
+    _ph_src_root: /usr/local/src/paseka-openssh
+    # The packages the role installed for the build that were not on the host before, one per
+    # line, until they are removed: also when a build failed and a later run finishes it.
+    _ph_build_packages: /usr/local/src/paseka-openssh/build-packages
+
 - name: Look the backport up
   ansible.builtin.stat:
     path: "{{ paseka_hardening_openssh_prefix }}/sbin/sshd"
@@ -10,14 +17,11 @@
 - name: Build the backport
   when: not _ph_backport_sshd.stat.exists
   vars:
-    _ph_src_root: /usr/local/src/paseka-openssh
-    _ph_src: "/usr/local/src/paseka-openssh/openssh-{{ paseka_hardening_openssh_version }}"
+    _ph_src: "{{ _ph_src_root }}/openssh-{{ paseka_hardening_openssh_version }}"
+    # dpkg's view of a package, "<status> <name>": present unless not-installed or config-files.
+    _ph_dpkg_format: "-f=${db:Status-Status} ${binary:Package}\\n"
+    _ph_dpkg_absent: "^(not-installed|config-files) "
   block:
-    - name: Install the build dependencies
-      ansible.builtin.apt:
-        name: [build-essential, pkg-config, libssl-dev, zlib1g-dev, libpam0g-dev]
-        state: present
-
     - name: Make the source directory
       ansible.builtin.file:
         path: "{{ _ph_src_root }}"
@@ -25,6 +29,46 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Read the packages on the host before the build dependencies
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, "{{ _ph_dpkg_format }}"]
+      changed_when: false
+      register: _ph_pkgs_before
+
+    # apt installs only the missing ones, so the marks of those already there stay as they were.
+    # Without recommends: the build needs none, and they would bring packages with units.
+    - name: Install the build dependencies
+      ansible.builtin.apt:
+        name: [build-essential, pkg-config, libssl-dev, zlib1g-dev, libpam0g-dev]
+        state: present
+        install_recommends: false
+      register: _ph_build_deps
+
+    - name: Read the packages on the host after
+      ansible.builtin.command:
+        argv: [dpkg-query, -W, "{{ _ph_dpkg_format }}"]
+      changed_when: false
+      register: _ph_pkgs_after
+      when: _ph_build_deps is changed
+
+    - name: Add the new ones to the list of packages installed for the build
+      ansible.builtin.shell: |
+        set -e
+        { cat {{ _ph_build_packages | quote }} 2>/dev/null || true
+          printf '%s\n' {{ _ph_pkgs_new | map('quote') | join(' ') }}
+        } | sort -u > {{ (_ph_build_packages ~ '.new') | quote }}
+        mv -f {{ (_ph_build_packages ~ '.new') | quote }} {{ _ph_build_packages | quote }}
+      vars:
+        _ph_pkgs_new: >-
+          {{ _ph_pkgs_after.stdout_lines | default([]) | reject('match', _ph_dpkg_absent)
+             | map('regex_replace', '^[^ ]+ ', '')
+             | difference(_ph_pkgs_before.stdout_lines | reject('match', _ph_dpkg_absent)
+                          | map('regex_replace', '^[^ ]+ ', '')) }}
+      when:
+        - _ph_build_deps is changed
+        - _ph_pkgs_new | length > 0
+      changed_when: true
 
     - name: Download the release, checked by its SHA-256
       ansible.builtin.get_url:
@@ -71,6 +115,72 @@
       ansible.builtin.file:
         path: "{{ _ph_src }}"
         state: absent
+
+- name: Look for packages installed for a build
+  ansible.builtin.stat:
+    path: "{{ _ph_build_packages }}"
+  register: _ph_build_list
+
+# Exactly the listed packages that are still there, not apt autoremove: that would also take
+# whatever else had become unneeded on the host, an old kernel or the owner's own leftovers. None
+# may hold a library the backport links, and apt's dry run must remove them and nothing else (so
+# nothing of the host depends on them); otherwise they all stay and the run says why. Removing
+# them restarts and reloads nothing: no build package ships a unit.
+- name: Remove the packages installed for the build
+  when: paseka_hardening_openssh_build_cleanup | bool and _ph_build_list.stat.exists
+  ansible.builtin.shell: |
+    set -eu
+    export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+    list={{ _ph_build_packages | quote }}
+    prefix={{ paseka_hardening_openssh_prefix | quote }}
+    apt_opts="-o APT::Get::AutomaticRemove=false -o DPkg::Lock::Timeout={{ paseka_hardening_apt_wait | int }}"
+    pkgs=$(xargs -r dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n' < "$list" 2>/dev/null \
+      | awk '$1 != "not-installed" && $1 != "config-files" { print $2 }')
+    if [ -z "$pkgs" ]; then
+      rm -f "$list"
+      echo "forgot: none of them is installed"
+      exit 0
+    fi
+    want=$(printf '%s\n' $pkgs | sed 's/:.*//' | sort -u)
+    # The packages that own the libraries the backport links, by the path ldd shows, its target
+    # and both sides of the /lib -> /usr/lib merge.
+    libs=$(ldd "$prefix"/sbin/* "$prefix"/bin/* "$prefix"/libexec/* 2>/dev/null \
+      | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u)
+    if [ -z "$libs" ]; then
+      echo "kept: the libraries the backport links could not be read"
+      exit 0
+    fi
+    owners=$(for lib in $libs $(readlink -f $libs); do
+        for path in "$lib" "/usr$lib" "${lib#/usr}"; do dpkg -S "$path" 2>/dev/null || true; done
+      done | sed 's/: \/.*//' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | sort -u)
+    held=$(printf '%s\n' "$owners" | grep -F -x "$want" || true)
+    if [ -n "$held" ]; then
+      echo "kept: they hold libraries the backport links:" $held
+      exit 0
+    fi
+    if ! sim=$(apt-get -s $apt_opts remove $pkgs 2>&1); then
+      echo "kept: apt's dry run failed: $(printf '%s\n' "$sim" | tail -n 1)"
+      exit 0
+    fi
+    extra=$(printf '%s\n' "$sim" | awk '$1 == "Remv" { print $2 }' | sed 's/:.*//' | sort -u \
+      | grep -v -F -x "$want" || true)
+    if [ -n "$extra" ]; then
+      echo "kept: removing them would also remove" $extra
+      exit 0
+    fi
+    apt-get -y -q $apt_opts remove $pkgs >&2
+    rm -f "$list"
+    echo "removed:" $pkgs
+  register: _ph_build_cleanup
+  changed_when: _ph_build_cleanup.stdout is match('(removed|forgot):')
+
+- name: Say why the build packages stay
+  ansible.builtin.debug:
+    msg: >-
+      The packages installed for the OpenSSH build stay on the host ({{ _ph_build_cleanup.stdout[6:] }}).
+      Their list is {{ _ph_build_packages }}: remove them with apt-get remove when nothing needs them,
+      then delete the list.
+  when: _ph_build_cleanup.stdout | default('') is match('kept:')
 
 - name: Read the backport's version
   ansible.builtin.command: "{{ paseka_hardening_openssh_prefix }}/bin/ssh -V"

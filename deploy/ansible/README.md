@@ -33,6 +33,13 @@ distribution ships 10.6 or newer, the next run switches to its package. To refus
 set `paseka_hardening_openssh_source=distro`; the run then stops on a distribution older than
 10.6.
 
+The compiler and the `-dev` packages the build needs come from apt. Once the build is done, the
+run removes those of them that were not on the server before, with what they pulled in, and
+nothing else (no `apt autoremove`). Until then their names are in
+`/usr/local/src/paseka-openssh/build-packages`, so the packages of a build that failed go with
+the run that finishes it; a newer pin installs them again for its build and removes them after.
+`paseka_hardening_openssh_build_cleanup=false` keeps them.
+
 ## Your computer
 
 You need OpenSSH 10.6 or newer on the computer you connect from (`ssh -V`):
@@ -89,11 +96,12 @@ ansible-playbook -i inventory.ini hardening.yml -e ansible_user=root -e paseka_h
 
 A fresh host's own apt jobs restart services, `ssh.service` among them, at their first chance:
 `apt-daily` and unattended-upgrades fire soon after the first boot, and needrestart restarts what
-an upgrade touched. So right after the preflight the run stops apt's timers (they start again at
-its end, also after a failure), waits for a job already running (`paseka_hardening_apt_wait`),
-installs the pending upgrades itself and holds needrestart for the whole run. When the upgrade
-asks for a reboot and sshd does not run the role's settings yet, as on the first run on a fresh
-host, the run reboots the host once and goes on; later runs only say that a reboot is pending.
+an upgrade touched. So right after the preflight (and the crash setting below) the run stops apt's
+timers (they start again at its end, also after a failure), waits for a job already running
+(`paseka_hardening_apt_wait`), installs the pending upgrades itself and holds needrestart for the
+whole run. When the upgrade asks for a reboot and sshd does not run the role's settings yet, as on
+the first run on a fresh host, the run reboots the host once and goes on; later runs only say that
+a reboot is pending.
 
 The first run may connect with your current (classic) key; it authorizes the post-quantum key's
 `.pub`. Every later run connects with the post-quantum key:
@@ -117,6 +125,20 @@ ansible-playbook -i inventory.ini hardening.yml \
   -e '{"paseka_hardening_admin_pubkeys": ["ssh-mldsa44-ed25519 AAAA... you@laptop"]}'
 ```
 
+### When systemd itself crashes
+
+By default systemd (PID 1) freezes when it crashes: what runs keeps running, but nothing starts
+or restarts any more, and a server whose sshd went down with it stays unreachable until a reset
+from the provider's console (systemd 255 on Ubuntu 24.04 once did that in the middle of an sshd
+switch). The run writes `/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf`, with
+`CrashReboot=yes` on systemd older than 256 and `CrashAction=reboot` on 256 and newer, so the
+server reboots instead. systemd reads it at boot and at every `systemctl daemon-reload`. The run
+never reloads systemd for it, because no reload may run while `ssh.service` has a main process
+(that is how systemd 255 froze), so it is live from the next boot or reload: on a first run
+usually at once, by the reboot after the upgrade or by the sshd switch's own reload, which runs
+while `ssh.service` is stopped; on a later run, with the next package upgrade that reloads systemd
+or the next reboot. `paseka_hardening_crash_reboot=false` removes the file.
+
 ## Variables
 
 All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely to set:
@@ -134,6 +156,8 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
 | `paseka_hardening_ssh_penalty_exempt` | `[]` | addresses (CIDR) sshd's own per-source penalties never refuse |
 | `paseka_hardening_fail2ban_ignoreip` | `[]` | addresses fail2ban never bans |
 | `paseka_hardening_openssh_source` | `auto` | `distro` or `backport` |
+| `paseka_hardening_openssh_build_cleanup` | `true` | remove the build packages the run installed, once the build is done |
+| `paseka_hardening_crash_reboot` | `true` | reboot instead of freezing when systemd crashes |
 | `paseka_hardening_auto_reboot` | `false` | reboot after updates that need it, at `_auto_reboot_time` |
 | `paseka_hardening_upgrade` | `true` | install the pending upgrades before any change |
 | `paseka_hardening_reboot_if_required` | `true` | reboot once when they need it, only before sshd first switches |
@@ -145,8 +169,12 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
 - `/etc/ssh/paseka/sshd_config` and `/etc/systemd/system/ssh.service.d/50-paseka-pq.conf`;
   `ssh.socket` disabled and masked; host key `/etc/ssh/ssh_host_mldsa44_ed25519_key`. The
   distribution's `/etc/ssh/sshd_config` and `sshd_config.d/` are no longer read: change the
-  role's variables, not those files.
-- `/opt/paseka-openssh/<version>` (the build, when needed).
+  role's variables, not those files. An `openssh-server` upgrade keeps `ssh.socket` masked: the
+  package's scripts unmask only a mask they made themselves, and enable it again only while its
+  links are still there.
+- `/opt/paseka-openssh/<version>` (the build, when needed) and the tarball it was built from in
+  `/usr/local/src/paseka-openssh`.
+- `/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf`.
 - `/etc/paseka/firewall.nft` and `paseka-firewall.service` (`nft list table inet paseka_filter`).
 - `/etc/fail2ban/jail.d/paseka-sshd.local`, `/etc/fail2ban/filter.d/sshd.local`
   (`fail2ban-client status sshd`).

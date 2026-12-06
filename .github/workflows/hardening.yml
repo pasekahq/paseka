@@ -3,10 +3,12 @@ name: Hardening
 # ADR-0162: the host hardening playbook deploy/ansible/hardening.yml on Ubuntu 24.04 LTS,
 # Ubuntu 26.04 LTS and Debian 13, each on x86_64 and native aarch64, in a systemd container
 # driven over real ssh by ci/ansible_run.py: refusals before any change, the lockout guard,
-# the first run with the OpenSSH backport, post-quantum algorithms only (classic ones refused),
-# firewall, fail2ban, automatic updates, idempotence and the manual probe. Debian testing
-# (OpenSSH 10.6 in the distribution, no backport) runs informationally. Path-filtered, so not a
-# required check; weekly, because the images and their packages move.
+# the first run with the OpenSSH backport and its build packages removed again, the reboot on a
+# crash of systemd, post-quantum algorithms only (classic ones refused), firewall, fail2ban,
+# automatic updates, idempotence, ssh.socket still masked after an openssh-server upgrade and the
+# manual probe. Debian testing (OpenSSH 10.6 in the distribution, no backport) runs
+# informationally. Path-filtered, so not a required check; weekly, because the images and their
+# packages move.
 
 on:
   push:

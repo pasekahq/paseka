@@ -1,9 +1,11 @@
 ---
-# Order matters: everything that can be checked is checked before any change (preflight), apt's
-# own jobs are held and the pending upgrades installed before anything else (apt), the firewall
-# keeps the port Ansible came in on until sshd has switched, and sshd switches last, only after a
-# login with the post-quantum key worked against the new settings (probe), so no later task of
-# this run needs a new ssh connection.
+# Order matters: everything that can be checked is checked before any change (preflight), the
+# reboot on a crash of systemd is set first so that a reboot or reload later in the run makes it
+# live before sshd switches (crash), apt's own jobs are held and the pending upgrades installed
+# before anything is installed or restarted (apt), the firewall keeps the port Ansible came in on
+# until sshd has switched, and sshd switches last, only after a login with the post-quantum key
+# worked against the new settings (probe), so no later task of this run needs a new ssh
+# connection.
 - name: Harden the host
   # needrestart restarts the services an upgrade touched, ssh.service among them, from apt's
   # hook; held for the whole run so that only the role restarts sshd (apt.yml).
@@ -12,6 +14,9 @@
   block:
     - name: Preflight
       ansible.builtin.import_tasks: preflight.yml
+
+    - name: Reboot instead of freezing when systemd crashes
+      ansible.builtin.import_tasks: crash.yml
 
     - name: apt's own jobs held, pending upgrades installed
       ansible.builtin.import_tasks: apt.yml
